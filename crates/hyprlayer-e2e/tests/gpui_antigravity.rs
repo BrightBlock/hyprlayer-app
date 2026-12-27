@@ -800,14 +800,22 @@ fn gpui_antigravity() {
         .expect("list_active_sessions")
         .len();
     let waiting = queued(&d_ended);
+    let chip_state = d_ended["painted"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .find_map(|id| id.strip_prefix("queued:0:state:"))
+        .map(str::to_string);
     let relaunched = agy_stub::launches(&sandbox).len() - launches;
     j.guard(
         "No new agy starts for it, and the message waits in the chat unsent",
         ended
             && live == 0
             && relaunched == 0
-            && waiting == [("typed before the end".to_string(), false)],
-        json!({ "live": live, "newLaunches": relaunched, "queued": waiting }),
+            && waiting == [("typed before the end".to_string(), false)]
+            && chip_state.as_deref() == Some("Not delivered, waiting for you"),
+        json!({ "live": live, "newLaunches": relaunched, "queued": waiting, "chipState": chip_state }),
     );
 
     j.step("The person sends again in the ended chat");

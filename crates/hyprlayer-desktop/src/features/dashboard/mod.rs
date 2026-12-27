@@ -15,10 +15,10 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, BoxShadow, Context, Div, Entity, EntityId, FontWeight,
-    HighlightStyle, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, StyledText, Subscription,
-    Task, WeakEntity, Window, div, linear_color_stop, linear_gradient, point, relative, rems,
+    AnyElement, App, AppContext as _, Context, Div, Entity, EntityId, FontWeight, HighlightStyle,
+    Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Task, WeakEntity,
+    Window, div, linear_color_stop, linear_gradient, relative, rems,
 };
 use gpui_component::tooltip::Tooltip;
 use hyprlayer_client::client::RpcClient;
@@ -26,7 +26,9 @@ use hyprlayer_core::index::indexer::{QueryResult, SortKey, ThoughtQuery};
 use hyprlayer_core::runtime::projects::BootstrapResult;
 use hyprlayer_models::{PtyAgent, Stage};
 use hyprlayer_ui::dot::pulsing as dot;
+use hyprlayer_ui::elevation;
 use hyprlayer_ui::icon::{Key, Size, icon};
+use hyprlayer_ui::note;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{Ground, Tokens, tokens};
 use hyprlayer_ui::track::tracked;
@@ -307,10 +309,24 @@ impl Dashboard {
         let discover = (self.discover.as_ref())
             .and_then(WeakEntity::upgrade)
             .map(|d| d.read(cx).dump());
+        let live_badge = self
+            .shown
+            .as_ref()
+            .and_then(|h| h.panels.as_ref())
+            .filter(|p| !p.live.is_empty())
+            .map(|p| live_panel_badge(p.live.len()));
+        let running_pill = self
+            .shown
+            .as_ref()
+            .and_then(|h| h.pills.as_ref())
+            .filter(|p| p.agents_live > 0)
+            .map(|p| running_pill_text(p.agents_live));
         json!({
             "ticks": self.ticks,
             "wide": self.wide,
             "home": self.shown,
+            "liveBadge": live_badge,
+            "runningPill": running_pill,
             "firstRun": self.first_run,
             "graph": self.knowledge.read(cx).dump(),
             "discover": discover,
@@ -382,17 +398,6 @@ fn bold(text: String, at: std::ops::Range<usize>, ink: Hsla) -> StyledText {
 }
 
 /// A CSS `box-shadow` of black at `alpha`, in zoomed pixels.
-fn shadow(y: f32, blur: f32, alpha: f32, zoom: f32) -> Vec<BoxShadow> {
-    vec![BoxShadow {
-        color: gpui::black().opacity(alpha),
-        offset: point(gpui::px(0.0), gpui::px(y * zoom)),
-        // gpui's shader takes this as sigma; a CSS blur radius is 2σ.
-        blur_radius: gpui::px(blur * zoom / 2.0),
-        spread_radius: gpui::px(0.0),
-        inset: false,
-    }]
-}
-
 /// A `bg-panel/N` fill that casts a shadow, made opaque: GPUI paints the shadow under the box
 /// too, where CSS casts it outside only, so it would darken a translucent fill.
 fn frosted(t: Tokens, alpha: f32) -> Hsla {
@@ -660,6 +665,7 @@ impl Dashboard {
             ));
         div()
             .flex()
+            .flex_wrap()
             .items_start()
             .justify_between()
             .gap(zpx(16.0))
@@ -799,7 +805,7 @@ impl Dashboard {
                         .typed(Type::UiSm)
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(t.accent)
-                        .child(format!("{} live", panels.live.len())),
+                        .child(live_panel_badge(panels.live.len())),
                 )
             });
         let body = if panels.live.is_empty() {
@@ -902,7 +908,7 @@ impl Dashboard {
                     (del_at..del_at + del.len(), tint(t.diff_del)),
                 ])
             }
-            Detail::Text(text) => StyledText::new(text.clone()),
+            Detail::Text(text) => StyledText::new(note::collapsed(text)),
         };
         let badge = card.badge.as_ref().map(|badge| {
             let (bg, ink, text) = match badge {
@@ -965,7 +971,8 @@ impl Dashboard {
                 el.child(
                     div()
                         .flex_none()
-                        .w(zpx(36.0))
+                        .min_w(zpx(36.0))
+                        .whitespace_nowrap()
                         .text_right()
                         .typed(Type::Meta)
                         .text_color(t.ink_dim)
@@ -1182,7 +1189,7 @@ fn glass(t: Tokens, zoom: f32) -> Div {
         .border_color(t.edge)
         .bg(frosted(t, 0.75))
         .p(zpx(16.0))
-        .shadow(shadow(16.0, 48.0, 0.35, zoom))
+        .shadow(elevation::float(16.0, 48.0, zoom, &t))
 }
 
 /// `PANEL_SCRIM`: one band per pair of stops, as GPUI's gradient takes two.
@@ -1210,6 +1217,24 @@ fn scrim(t: Tokens) -> Div {
         .children(bands)
 }
 
+fn live_panel_badge(count: usize) -> String {
+    format!(
+        "{count} {}",
+        if count == 1 {
+            "workstream"
+        } else {
+            "workstreams"
+        }
+    )
+}
+
+fn running_pill_text(count: usize) -> String {
+    format!(
+        "{count} {} running",
+        if count == 1 { "agent" } else { "agents" }
+    )
+}
+
 fn stat_pills(p: &Pills, nav: &WeakEntity<Navigation>, t: Tokens) -> Stateful<Div> {
     let pill = |n: usize, word: &str| {
         let count = n.to_string();
@@ -1229,7 +1254,7 @@ fn stat_pills(p: &Pills, nav: &WeakEntity<Navigation>, t: Tokens) -> Stateful<Di
     let docs = p.documents as usize;
     let tail = if p.agents_live > 0 {
         let count = p.agents_live.to_string();
-        let text = format!("{count} {} live", plural(p.agents_live, "agent", "agents"));
+        let text = running_pill_text(p.agents_live);
         Some(
             div()
                 .rounded_full()
@@ -1319,7 +1344,7 @@ fn hero_search(
         .bg(frosted(t, 0.7))
         .px(zpx(18.0))
         .py(zpx(14.0))
-        .shadow(shadow(12.0, 40.0, 0.35, zoom))
+        .shadow(elevation::float(12.0, 40.0, zoom, &t))
         .cursor_pointer()
         .hover(move |s| s.border_color(t.ink_dim.opacity(0.5)))
         .child(

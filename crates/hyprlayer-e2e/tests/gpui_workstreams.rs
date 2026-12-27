@@ -125,6 +125,35 @@ fn gpui_workstreams() {
         json!({}),
     );
 
+    j.step("the project row's New workstream button opens the dialog and its own tooltip never covers it");
+    let add = (shell.dump()["painted"].as_array().into_iter().flatten())
+        .find_map(|id| id.as_str().filter(|id| id.starts_with("projects-new:")))
+        .unwrap_or_default()
+        .to_string();
+    let tips = |d: &Value| -> Vec<Value> {
+        (d["painted"].as_array().into_iter().flatten())
+            .filter(|id| id.as_str().is_some_and(|id| id.starts_with("tooltip:")))
+            .cloned()
+            .collect()
+    };
+    let hovered = !shell.hover_tips(&add).is_empty();
+    shell.move_to(gpui::point(gpui::px(600.0), gpui::px(300.0)));
+    shell.advance_clock(Duration::from_secs(1));
+    shell.hover(&add);
+    shell.advance_clock(Duration::from_millis(150));
+    shell.click(&add);
+    let (open, _) = shell.wait(SETTLE, |d| painted(d, "create-title"));
+    shell.next_frames(3);
+    shell.advance_clock(Duration::from_secs(1));
+    let over = tips(&shell.dump());
+    shell.key("escape");
+    let (closed, _) = shell.wait(SETTLE, |d| d["shell"]["createWorkstream"].is_null());
+    j.guard(
+        "a hover shows the tooltip, and a click before it shows leaves the dialog clear",
+        hovered && open && over.is_empty() && closed,
+        json!({ "hovered": hovered, "open": open, "over": over }),
+    );
+
     j.step("the title bar hides and shows the aside, and its edge resizes it within 380 to 700");
     shell.resize(1180.0, 620.0);
     let (shown, _) = shell.wait(SETTLE, |d| painted(d, "changes-resize"));

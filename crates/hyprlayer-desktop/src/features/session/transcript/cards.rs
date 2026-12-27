@@ -5,6 +5,7 @@ use gpui::{
     relative,
 };
 use hyprlayer_client::session::transcript::ToolResult;
+use hyprlayer_core::SessionState;
 use hyprlayer_ui::button::{Look, Scale, web_button, web_button_state};
 use hyprlayer_ui::icon::{Key, Size, icon, spinner};
 use hyprlayer_ui::scale::zpx;
@@ -685,13 +686,18 @@ impl Transcript {
                     .on_click(self.toggler(id.to_string(), cx))
                     .child(
                         div()
+                            .min_w_0()
                             .flex()
                             .items_center()
                             .gap(zpx(4.))
                             .typed(Type::Ui)
                             .text_color(t.ink_dim)
-                            .child(icon(Key::Warning, Size::Xs).text_color(t.warn))
-                            .child(detail.to_string()),
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .child(icon(Key::Warning, Size::Xs).text_color(t.warn)),
+                            )
+                            .child(div().min_w_0().child(detail.to_string())),
                     )
                     .child(chevron(open, None, cx)),
             )
@@ -802,8 +808,12 @@ impl Transcript {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = tokens(cx);
-        let state = if message.undelivered && message.client_message_id.is_none() {
-            "Not delivered: the session ended first. Queued to send again"
+        let ended = self.model.read(cx).entry().is_some_and(|e| {
+            e.view.state == SessionState::Crashed
+                || (e.view.state == SessionState::Killed && !e.handed_over)
+        });
+        let state = if message.client_message_id.is_none() && (message.undelivered || ended) {
+            "Not delivered, waiting for you"
         } else {
             "Queued"
         };
@@ -846,7 +856,10 @@ impl Transcript {
                     .typed(Type::UiSm)
                     .text_color(t.ink_dim)
                     .child(icon(Key::Queued, Size::Xs))
-                    .child(state)
+                    .child(tracked_with(
+                        || format!("queued:{index}:state:{state}"),
+                        div().relative().child(state),
+                    ))
                     .when(cancel, |el| {
                         el.child(tracked(
                             cancel_id.clone(),

@@ -11,6 +11,7 @@ use gpui_component::popover::Popover;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{Disableable as _, Sizable as _};
 use hyprlayer_client::session::transcript::is_terminal;
+use hyprlayer_core::models::TurnKind;
 use hyprlayer_ui::button::primary as primary_button;
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{Key, Size, icon, spinner, work_pulse};
@@ -65,6 +66,16 @@ impl Notice {
             Notice::Guard { .. } => "guard",
         }
     }
+
+    pub(super) fn count(&self) -> Option<u64> {
+        match self {
+            Notice::Behind { count, .. }
+            | Notice::Retry { count, .. }
+            | Notice::Syncing { count }
+            | Notice::Guard { count, .. } => Some(*count),
+            Notice::Synced { .. } => None,
+        }
+    }
 }
 
 fn notice(
@@ -76,11 +87,15 @@ fn notice(
     if sync.gone || terminal {
         return None;
     }
-    let count = sync.remote_rev.saturating_sub(sync.local_rev);
+    let pending = sync.behind() || sync.flushable;
+    let count = sync
+        .pending_turns
+        .iter()
+        .filter(|turn| turn.kinds.contains(&TurnKind::User))
+        .count() as u64;
     let device = sync.device_label().to_string();
     // A pull started from the guard keeps the card, so the draft's warning doesn't flicker away.
-    if sync.phase == SyncPhase::Guard
-        || (sync.phase == SyncPhase::Syncing && sync.draft && count > 0)
+    if sync.phase == SyncPhase::Guard || (sync.phase == SyncPhase::Syncing && sync.draft && pending)
     {
         let device = if device == "another device" {
             "Another device".into()
@@ -106,7 +121,7 @@ fn notice(
                 at: held_at,
             }),
         },
-        SyncPhase::Syncing if count > 0 => Some(Notice::Syncing { count }),
+        SyncPhase::Syncing if pending => Some(Notice::Syncing { count }),
         _ => sync
             .synced_with
             .clone()
@@ -507,13 +522,17 @@ impl Composer {
                     .child(pull("now", false, false, cx))
                     .into_any_element()
             }
-            Notice::Syncing { count } => line()
-                .child(icon(Key::Loading, Size::Xs))
-                .child(format!(
-                    "Syncing {} · keep typing, send waits",
+            Notice::Syncing { count } => {
+                let what = if *count > 0 {
                     turns(*count)
-                ))
-                .into_any_element(),
+                } else {
+                    "new turns".into()
+                };
+                line()
+                    .child(icon(Key::Loading, Size::Xs))
+                    .child(format!("Syncing {what} · keep typing, send waits"))
+                    .into_any_element()
+            }
             Notice::Synced { device } => line()
                 .child(icon(Key::Check, Size::Xs).text_color(t.info))
                 .child(format!("Synced with {device}"))

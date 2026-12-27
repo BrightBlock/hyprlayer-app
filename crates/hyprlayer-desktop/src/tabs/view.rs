@@ -18,6 +18,7 @@ use hyprlayer_core::settings::Engine;
 use hyprlayer_models::{PtyAgent, PtyAgentState, SessionState, Stage};
 use hyprlayer_ui::icon::{Key, Size, dot, icon};
 use hyprlayer_ui::popover::context_menu_trigger;
+use hyprlayer_ui::reveal::reveal_offset;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::splitter::{self, Axis};
 use hyprlayer_ui::theme::{Tokens, tokens};
@@ -287,26 +288,6 @@ const STRIP_MIN: f32 = 200.0;
 const STRIP_BUTTONS: f32 = 32.0 + 4.0;
 
 const BADGES_YIELD: f32 = 1000.0;
-
-/// `scrollIntoView({ inline: "nearest" })`'s offset for tab `at` of `count`, once the strip has
-/// laid out all of them.
-fn reveal_offset(handle: &gpui::ScrollHandle, at: usize, count: usize) -> Option<f32> {
-    let laid_out = count
-        .checked_sub(1)
-        .is_some_and(|last| handle.bounds_for_item(last).is_some())
-        && handle.bounds_for_item(count).is_none();
-    let item = handle.bounds_for_item(at).filter(|_| laid_out)?;
-    let view = handle.bounds();
-    let x = f32::from(handle.offset().x);
-    let (left, right) = (f32::from(item.left()), f32::from(item.right()));
-    let (start, end) = (f32::from(view.left()), f32::from(view.right()));
-    let to = match () {
-        _ if right - left > end - start || left + x < start => start - left,
-        _ if right + x > end => end - right,
-        _ => x,
-    };
-    Some(to.clamp(-f32::from(handle.max_offset().x), 0.0))
-}
 
 /// The active tab's pill width as last laid out.
 fn pill_width(handle: &gpui::ScrollHandle, at: Option<usize>) -> Option<f32> {
@@ -855,7 +836,7 @@ impl Navigation {
                 scroller.shown = active;
                 let handle = &scroller.handle;
                 // A tab the strip has yet to lay out, a new one or the first shown, jumps in.
-                match at.map(|at| (at, reveal_offset(handle, at, count))) {
+                match at.map(|at| (at, reveal_offset(handle, at, count, 0.0))) {
                     Some((_, Some(to))) => {
                         let from = f32::from(handle.offset().x);
                         if (to - from).abs() > 0.5 {
@@ -875,7 +856,7 @@ impl Navigation {
                 // into view at once, not as a glide. A glide set out for the old strip width, as when
                 // the new tab's badge narrows it, ends here; one for a pill restyled active re-aims.
                 let handle = &scroller.handle;
-                if let Some(to) = at.and_then(|at| reveal_offset(handle, at, count)) {
+                if let Some(to) = at.and_then(|at| reveal_offset(handle, at, count, 0.0)) {
                     match scroller.glide.as_mut().filter(|_| !resized) {
                         Some(glide) => glide.to = to,
                         None => {
