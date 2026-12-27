@@ -283,7 +283,8 @@
               "kind": "agent",
               "links": [
                 "Open agent"
-              ]
+              ],
+              "title": "Message from Scout"
             },
             "linked": true,
             "reached": true,

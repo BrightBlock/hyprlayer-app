@@ -1779,7 +1779,9 @@ impl Navigation {
                             dashboard::fleet::classify(e, None),
                         )
                     }),
-                    ask: entry.and_then(dashboard::fleet::entry_ask),
+                    ask: entry.and_then(|e| {
+                        dashboard::fleet::entry_ask(e, &|id| crate::services::agent_title(id, cx))
+                    }),
                     stage: tab.composer(cx).map(|c| c.read(cx).stage()),
                 };
                 let prev = this.tab_pills.get(&at);

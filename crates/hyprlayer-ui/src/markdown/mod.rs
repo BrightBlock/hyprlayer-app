@@ -220,11 +220,43 @@ pub fn keep_breaks(text: &str) -> String {
             Some(if code || start.is_empty() {
                 line.to_string()
             } else {
-                format!("{line}  ")
+                format!("{}  ", keep_tags(line))
             })
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+fn keep_tags(line: &str) -> String {
+    let mut out = String::with_capacity(line.len() + 8);
+    let mut rest = line;
+    while let Some(at) = rest.find(['`', '<', '\\']) {
+        let (before, tail) = rest.split_at(at);
+        out.push_str(before);
+        let taken = match tail.as_bytes()[0] {
+            b'`' => code_span(tail),
+            b'\\' => tail.chars().take(2).map(char::len_utf8).sum(),
+            _ => {
+                out.push('\\');
+                1
+            }
+        };
+        out.push_str(&tail[..taken]);
+        rest = &tail[taken..];
+    }
+    out + rest
+}
+
+fn code_span(text: &str) -> usize {
+    let run_at = |at: usize| text[at..].len() - text[at..].trim_start_matches('`').len();
+    let run = run_at(0);
+    std::iter::successors(Some(run), |&end| {
+        let start = end + text[end..].find('`')?;
+        Some(start + run_at(start))
+    })
+    .skip(1)
+    .find(|&end| text[..end].len() - text[..end].trim_end_matches('`').len() == run)
+    .unwrap_or(run)
 }
 
 /// A line that can fence code: its mark, the mark's run, and whether nothing follows the run.

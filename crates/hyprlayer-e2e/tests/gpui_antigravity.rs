@@ -485,6 +485,7 @@ fn gpui_antigravity() {
                 hyprlayer_core::SessionEvent::CommandLifecycle {
                     command_uuid,
                     state,
+                    ..
                 } if command_uuid == &queued_cmid && state == "cancelled"
             )
         });

@@ -37,7 +37,7 @@ use crate::features::session::model::SessionModel;
 use crate::format::now_ms;
 use crate::navigation::Navigation;
 use crate::query::Query;
-use crate::services::Services;
+use crate::services::{Services, agent_title};
 use crate::state::{BoardView as BoardMode, TableRows};
 use crate::tabs::tree::SESSION;
 
@@ -564,7 +564,8 @@ impl BoardView {
             question: pending
                 .and_then(|q| q.questions.first())
                 .map(|q| q.question.clone()),
-            line: entry.map(|e| fleet::pending_line(e, fleet::naming(e))),
+            line: entry
+                .map(|e| fleet::pending_line(e, fleet::naming(e, &|id| agent_title(id, cx)))),
             since: entry.and_then(|e| e.awaiting_since),
         })
     }

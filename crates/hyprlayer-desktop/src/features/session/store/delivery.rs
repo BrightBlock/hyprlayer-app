@@ -19,6 +19,7 @@ pub fn handed_back_by(event: &SessionEvent) -> Option<HandBack> {
         SessionEvent::CommandLifecycle {
             command_uuid,
             state,
+            ..
         } if state == "cancelled" => Some(HandBack::Declined(command_uuid.clone())),
         // WHY: the server relaunches a harness in place only once it holds no message, so one
         // sent as it relaunches is the new harness's.
