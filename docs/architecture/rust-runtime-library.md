@@ -738,6 +738,19 @@ the workstreams it drives (an unarchived `agent` session whose parent is one of 
 Lead sessions). Both RPCs are closed to agents. `ProjectService::remove` archives main first
 when it holds a Lead session and no other workstream is active.
 
+Leads of different projects write to each other in threads
+(`runtime/agent_control/lead_threads.rs`, `store/lead_threads.rs`). A sitting Lead calls
+`list_peer_leads`, `read_lead_thread`, `send_lead_message` (a `title` makes it a handover) and
+`update_lead_handover`. `gate` decides in the storing transaction whether a message goes or
+waits for the user: a marked risk, a replacement for a sent-back handover and the
+`LEAD_UNATTENDED_MAX`th message in a row always wait, and otherwise it goes when both Leads run
+in bypass mode or the user allowed the thread. `lead_reviews`, `decide_lead_review` and
+`allow_lead_thread` are the user's and closed to agents. `lead_post.rs` hands a project's Lead one
+cleared message at a time, starting it if needed, and calls it delivered once that Lead's stored
+log holds it. An accepted handover joins the project's queue with `handover_id` and `asked_by`.
+Every change sends `RuntimeEvent::LeadThreadsChanged`. The protocol is model-checked by
+`verify-lead-threads`.
+
 PTY agents: `spawn_pty_agent(&AgentIdentity, SpawnPtyAgentRequest) -> PtyAgent` refuses an
 engine id that is neither configured nor builtin, or a stage other than General on an engine
 other than claude-code, runs the spawn checks for its stage (bypass only from a bypass caller), launches through `launch_agent` at 120×32,
