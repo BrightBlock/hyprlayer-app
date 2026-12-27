@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use hyprlayer_client::session::transcript::{ItemKind, add_user_message};
+use hyprlayer_core::slash;
 use hyprlayer_core::{Harness, SessionEvent, SessionState};
 use hyprlayer_proto::WireError;
 
@@ -203,17 +204,37 @@ pub fn settle_folded(entry: &mut SessionEntry, ctx: &Ctx) -> Vec<Effect> {
     effects
 }
 
-// Claude, codex and OpenCode take a message in at their next step, as their own CLIs do.
 // Another device's turn would refuse it as stale, and a starting session may have no harness yet.
 fn steers_into(entry: &SessionEntry) -> bool {
     entry.harness.is_some()
         && entry.view.state != SessionState::Starting
         && entry.turn_author != TurnAuthor::Other
+        && !runs_agy_builtin(entry)
 }
 
-// WHY: agy's chat keeps its queue for the turn's end; Cmd+Enter alone joins a running turn.
-pub fn reads_at_next_step(entry: &SessionEntry) -> bool {
+// WHY: agy's session/cancel kills running commands, so its chat has no send that cuts the turn.
+pub fn can_cut_to_send(entry: &SessionEntry) -> bool {
     entry.harness != Some(Harness::Antigravity)
+}
+
+// WHY: agy is only known to run a `/` command that opens a turn.
+fn opens_its_own_turn(entry: &SessionEntry, message: &QueuedMessage) -> bool {
+    entry.harness == Some(Harness::Antigravity) && message.text.trim_start().starts_with('/')
+}
+
+fn runs_agy_builtin(entry: &SessionEntry) -> bool {
+    entry.harness == Some(Harness::Antigravity)
+        && entry
+            .view
+            .items
+            .iter()
+            .rev()
+            .find_map(|it| match &it.kind {
+                ItemKind::User { text, .. } => Some(slash::invocation(text)),
+                _ => None,
+            })
+            .flatten()
+            .is_some_and(|(name, _)| slash::find(Harness::Antigravity, name).is_some())
 }
 
 pub fn send_message(entry: &mut SessionEntry, message: QueuedMessage, ctx: &Ctx) -> Vec<Effect> {
@@ -298,6 +319,7 @@ pub fn deliver_message(
     // Busy from here on, so this turn's end may flush the next queued message.
     entry.flushing = false;
     entry.hold = Hold::None;
+    entry.stop_unsettled = false;
     stamp(entry, ctx.now);
     vec![Effect::Send(Outgoing {
         client_message_id: id,
@@ -313,6 +335,12 @@ pub fn deliver_message(
 
 fn first_waiting(entry: &SessionEntry) -> Option<usize> {
     entry.queued.iter().position(|m| !m.delivered())
+}
+
+fn next_into_turn(entry: &SessionEntry) -> Option<&QueuedMessage> {
+    first_waiting(entry)
+        .map(|at| &entry.queued[at])
+        .filter(|m| !opens_its_own_turn(entry, m))
 }
 
 fn hand_over_first(entry: &mut SessionEntry, now: bool, ctx: &Ctx) -> Vec<Effect> {
@@ -347,11 +375,9 @@ pub fn hand_over(entry: &mut SessionEntry, ctx: &Ctx) -> Vec<Effect> {
     let takes = entry.link == Link::Attached
         && entry.hold == Hold::None
         && is_working(&entry.view)
-        && reads_at_next_step(entry)
         && steers_into(entry);
-    let due = |entry: &SessionEntry| {
-        first_waiting(entry).is_some_and(|at| entry.queued[at].timing != Timing::TurnEnd)
-    };
+    let due =
+        |entry: &SessionEntry| next_into_turn(entry).is_some_and(|m| m.timing != Timing::TurnEnd);
     let mut effects = Vec::new();
     while takes && due(entry) {
         effects.extend(hand_over_first(entry, false, ctx));
@@ -361,12 +387,10 @@ pub fn hand_over(entry: &mut SessionEntry, ctx: &Ctx) -> Vec<Effect> {
 
 fn deliver_waiting(entry: &mut SessionEntry, ctx: &Ctx) -> Vec<Effect> {
     let now = |m: &QueuedMessage| !m.delivered() && m.timing == Timing::Now;
-    match entry.queued.iter().position(now) {
-        Some(at) if !reads_at_next_step(entry) && steers_into(entry) => {
-            hand_over_at(entry, at, false, ctx)
-        }
-        Some(_) => send_waiting_now(entry, ctx),
-        None => hand_over(entry, ctx),
+    if entry.queued.iter().any(now) {
+        send_waiting_now(entry, ctx)
+    } else {
+        hand_over(entry, ctx)
     }
 }
 
@@ -384,9 +408,11 @@ pub fn send_waiting_now(entry: &mut SessionEntry, ctx: &Ctx) -> Vec<Effect> {
             .into_iter()
             .collect();
     }
-    let mut effects = hand_over_first(entry, ctx.send_now, ctx);
-    while first_waiting(entry).is_some() {
-        effects.extend(hand_over_first(entry, false, ctx));
+    let mut effects = Vec::new();
+    let mut now = ctx.send_now;
+    while next_into_turn(entry).is_some() {
+        effects.extend(hand_over_first(entry, now, ctx));
+        now = false;
     }
     effects
 }

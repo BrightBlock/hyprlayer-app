@@ -26,6 +26,22 @@ pub fn requests(sandbox: &Sandbox) -> Vec<Value> {
     read_jsonl(&control_dir(sandbox).join("requests.jsonl"))
 }
 
+pub fn prompts(sandbox: &Sandbox) -> Vec<String> {
+    requests(sandbox)
+        .iter()
+        .filter(|req| req["method"] == "session/prompt")
+        .filter_map(|req| {
+            req.pointer("/params/prompt/0/text")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .collect()
+}
+
+pub fn release_command(sandbox: &Sandbox) {
+    std::fs::write(control_dir(sandbox).join("release-command"), "").expect("release command");
+}
+
 pub fn cleaned(sandbox: &Sandbox) -> Vec<String> {
     std::fs::read_to_string(control_dir(sandbox).join("cleaned.jsonl"))
         .unwrap_or_default()

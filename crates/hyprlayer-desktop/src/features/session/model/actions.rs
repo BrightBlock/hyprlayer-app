@@ -506,7 +506,7 @@ impl SessionModel {
     }
 
     pub fn sends_now(&self, cx: &App) -> bool {
-        (self.entry.as_ref()).is_none_or(store::reads_at_next_step)
+        (self.entry.as_ref()).is_none_or(store::can_cut_to_send)
             && (self.connection.read(cx).client())
                 .is_some_and(|client| client.server_features().send_now)
     }
