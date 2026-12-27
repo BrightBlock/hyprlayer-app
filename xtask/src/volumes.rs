@@ -19,11 +19,12 @@ pub struct Volume {
     pub why: String,
 }
 
-// WHY: DOCKER_HOST may name another machine, and a sweep is only about this one.
+// WHY: these may name another machine, and a sweep is only about this one.
 pub fn docker(args: &[&str], seconds: u64) -> Result<Output> {
     Cmd::new("docker")
         .args(args)
         .env_remove("DOCKER_HOST")
+        .env_remove("DOCKER_CONTEXT")
         .timeout(seconds)
         .output()
 }

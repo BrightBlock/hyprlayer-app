@@ -1,4 +1,5 @@
 use crate::cmd::{Cmd, dry_run};
+use crate::sweep::Mode;
 use crate::ui;
 use anyhow::{Context, Result, bail};
 use regex::bytes::Regex;
@@ -145,24 +146,22 @@ pub fn cli(root: &Path, args: &[String]) -> Result<i32> {
                 [flag, dir] if flag == "--target-dir" => Some(PathBuf::from(dir)),
                 _ => bail!("usage: cargo xtask prune-target [--target-dir <dir>]"),
             };
+            let mode = Mode::now()?;
             match target {
-                Some(dir) => prune(&dir)?,
-                None => prune(&locate(&Cmd::new("cargo").dir(root))?.build)?,
+                Some(dir) => prune(&dir, mode)?,
+                None => after(root, mode)?,
             }
             Ok(0)
         }
     }
 }
 
-pub fn after(root: &Path) {
-    let pruned = locate(&Cmd::new("cargo").dir(root)).and_then(|dirs| prune(&dirs.build));
-    if let Err(e) = pruned {
-        ui::warn(format!("prune-target: {e:#}"));
-    }
+pub fn after(root: &Path, mode: Mode) -> Result<()> {
+    prune(&locate(&Cmd::new("cargo").dir(root))?.build, mode)
 }
 
 pub fn after_dir(build: &Path) {
-    if let Err(e) = prune(build) {
+    if let Err(e) = Mode::now().and_then(|mode| prune(build, mode)) {
         ui::warn(format!("prune-target: {e:#}"));
     }
 }
@@ -599,15 +598,20 @@ struct Plan {
     kept: usize,
 }
 
-pub fn prune(build: &Path) -> Result<()> {
+fn prune(build: &Path, mode: Mode) -> Result<()> {
     let start = SystemTime::now() - SLACK;
+    if mode == Mode::Off {
+        say("prune-target: HYPRLAYER_SWEEP is off, so nothing goes");
+        return Ok(());
+    }
     if !build.is_dir() {
         return Ok(());
     }
+    let removes = mode == Mode::Remove && !dry_run();
     let build = std::fs::canonicalize(build)?;
-    let _held = match dry_run() {
-        true => None,
-        false => {
+    let _held = match removes {
+        false => None,
+        true => {
             let own = lock(&build)?;
             let active = open_active(&build)?;
             let cargo = match active.try_lock() {
@@ -647,9 +651,9 @@ pub fn prune(build: &Path) -> Result<()> {
         .chain(&plan.objects)
         .collect();
     let freed = freed_bytes(&doomed);
-    let verb = match dry_run() {
-        true => "would free",
-        false => {
+    let verb = match removes {
+        false => "would free",
+        true => {
             doomed.iter().try_for_each(|p| {
                 match p.is_dir() {
                     true => std::fs::remove_dir_all(p),

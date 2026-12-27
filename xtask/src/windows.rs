@@ -9,6 +9,7 @@ use crate::cmd::{Cmd, dry_run};
 use crate::config::env;
 use crate::files;
 use crate::names::Names;
+use crate::sweep::Mode;
 use crate::ui;
 use anyhow::{Context, Result, bail};
 use base64::Engine;
@@ -292,6 +293,11 @@ pub fn e2e(
 ) -> Result<i32> {
     let host = test_host()?;
     let (max_age, min_free) = (max_age_days()?, min_free_gb()?);
+    let sweep = match Mode::now()? {
+        Mode::Off => "off",
+        Mode::List => "list",
+        Mode::Remove => "on",
+    };
     if !dry_run() {
         idle_check(&host)?;
     }
@@ -387,7 +393,7 @@ pub fn e2e(
     launched.store(true, Ordering::SeqCst);
     let code = ssh(&host)
         .arg(format!(
-            r"powershell -NoProfile -ExecutionPolicy Bypass -File %USERPROFILE%\{run}\e2e.ps1 -Work %USERPROFILE%\{work} -Run %USERPROFILE%\{run} -MaxAgeDays {max_age} -MinFreeGB {min_free} -LegsB64 {}{}",
+            r"powershell -NoProfile -ExecutionPolicy Bypass -File %USERPROFILE%\{run}\e2e.ps1 -Work %USERPROFILE%\{work} -Run %USERPROFILE%\{run} -MaxAgeDays {max_age} -MinFreeGB {min_free} -Sweep {sweep} -LegsB64 {}{}",
             base64::engine::general_purpose::STANDARD.encode(spec),
             if filtered { " -Filtered" } else { "" }
         ))
@@ -419,6 +425,13 @@ pub fn e2e(
 const PRUNE_SCRIPT: &str = "scripts/builders/windows/prune-e2e.ps1";
 
 pub fn prune(root: &Path, list: bool) -> Result<i32> {
+    let list = match Mode::now()? {
+        Mode::Off if !list => {
+            ui::say("HYPRLAYER_SWEEP is off, so nothing is pruned");
+            return Ok(0);
+        }
+        mode => list || mode == Mode::List,
+    };
     crate::config::load_hosts();
     let host = test_host()?;
     let max_age = max_age_days()?;

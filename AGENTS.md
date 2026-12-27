@@ -78,11 +78,13 @@ build holds the dir or a recorded step (its build or its test run) holds `hl-pru
   idle: 1 hour in a throwaway copy, 12 hours in a worktree or `lead-scratch`. Docker target volumes labelled
   `hyprlayer.per-checkout` go a day after they were made when their worktree is archived, else after 7 days.
 - *Always kept:* sources, reports, logs, hand-written files in `target/`, a build that a process or container uses or cargo
-  has locked, a build nothing proves is this repo's, and every build in a main checkout (its own `.git` folder, outside `lead-scratch`).
+  has locked, a build with a file of another user in it, a build nothing proves is this repo's, and every build in a main
+  checkout (its own `.git` folder, outside `lead-scratch`). No build goes while Docker runs but does not answer.
 - *Only these sweep:* `cargo xtask e2e` (`affected`, `full`, `containers`, `smoke`) and `cargo xtask gate` when they end, and
   `cargo xtask sweep` by hand. No lint, build, test or script does. The Windows leg prunes its own dirs instead, before it starts.
 - Each removal is printed with its size and kept in `${XDG_CACHE_HOME:-~/.cache}/hyprlayer-e2e/sweep.log`.
-  `HYPRLAYER_SWEEP=list` only prints what would go, `off` skips it; the Linux test host gets either, Windows neither.
+  `HYPRLAYER_SWEEP=list` only prints what would go and `off` removes nothing, for every command above, `prune-target` and
+  `prune-windows`, on all three hosts. A test's own sandbox still goes: `HYPRLAYER_E2E_KEEP=1` keeps it.
 
 **The test hosts.** Remote work goes to the Linux and Windows test hosts named in the untracked
 `~/.config/hyprlayer-dev/hosts.env` (copy `scripts/hosts.env.example`; `scripts/hosts.sh` loads it, and the environment wins).

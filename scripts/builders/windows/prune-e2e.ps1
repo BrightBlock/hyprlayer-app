@@ -51,18 +51,30 @@ function Size($dir) {
 # WHY: Windows refuses to rename a folder while a file in it is open or a process works in it, so one in use is left
 # whole, not half removed. A running exe does not stop the rename, so the processes are read again after it.
 # WHY: rmdir takes the \\?\ form, so it removes paths past 260 characters that Remove-Item gives up on.
+function RemoveTree($path) {
+  # WHY: under 'Stop', Windows PowerShell ends the script at the first line rmdir writes to the redirected stderr.
+  $ErrorActionPreference = 'Continue'
+  cmd /c rmdir /s /q "\\?\$path" 2>&1 | Out-Null
+  -not (Test-Path -LiteralPath $path)
+}
+
+function MoveBack($gone, $path) {
+  foreach ($try in 1..20) {
+    try { [IO.Directory]::Move($gone, $path); return } catch { $why = $_; Start-Sleep -Milliseconds 500 }
+  }
+  Write-Host "prune: could not move $gone back to ${path}: $why"
+}
+
 function RemoveUnused($path) {
-  $gone = if ($path -like '*.gone') { $path } else { "$path.gone" }
+  $name = $path -replace '\.gone$', ''
+  $gone = "$name.gone"
+  if (UsedByProcess $name) { return $false }
   if ($gone -ne $path) {
-    if (Test-Path -LiteralPath $gone) { cmd /c rmdir /s /q "\\?\$gone" 2>&1 | Out-Null }
+    if ((Test-Path -LiteralPath $gone) -and -not (RemoveTree $gone)) { return $false }
     try { [IO.Directory]::Move($path, $gone) } catch { return $false }
+    if (UsedByProcess $name) { MoveBack $gone $path; return $false }
   }
-  if (UsedByProcess $path) {
-    if ($gone -ne $path) { [IO.Directory]::Move($gone, $path) }
-    return $false
-  }
-  cmd /c rmdir /s /q "\\?\$gone" 2>&1 | Out-Null
-  -not (Test-Path -LiteralPath $gone)
+  RemoveTree $gone
 }
 
 $dirs = @(Get-ChildItem -LiteralPath $Root -Directory -Force | Where-Object { $_.Name -match '^[0-9a-f]{8}(\.gone)?$' })
@@ -71,7 +83,7 @@ $plan = $dirs | ForEach-Object {
     ForEach-Object { $_.LastWriteTime } | Sort-Object -Descending | Select-Object -First 1
   $days = ($now - $written).TotalDays
   $path = $_.FullName
-  $busy = UsedByProcess $path
+  $busy = UsedByProcess ($path -replace '\.gone$', '')
   $why = if ($_.Name -eq $Current) { $null }
     elseif ($_.Name -eq $held) { $null }
     elseif ($busy) { $null }

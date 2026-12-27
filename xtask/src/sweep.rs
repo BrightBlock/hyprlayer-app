@@ -32,17 +32,15 @@ const CRATES: [&str; 8] = [
 ];
 
 #[derive(Clone, Copy, PartialEq)]
-enum Mode {
+pub enum Mode {
     Off,
     List,
     Remove,
 }
 
 impl Mode {
-    fn now() -> Result<Self> {
+    pub fn now() -> Result<Self> {
         match env("HYPRLAYER_SWEEP").as_deref() {
-            // WHY: prune-e2e.ps1 cleans the Windows test host.
-            _ if dry_run() || cfg!(windows) => Ok(Self::Off),
             Some("off") => Ok(Self::Off),
             Some("list") => Ok(Self::List),
             None => Ok(Self::Remove),
@@ -93,50 +91,59 @@ enum When {
 }
 
 pub fn after(root: &Path) {
-    let kept = env("HYPRLAYER_E2E_KEEP").is_some();
-    let ended = || -> Result<bool> {
-        if kept || Mode::now()? != Mode::Remove {
-            return Ok(false);
-        }
-        let Ok(target) = std::fs::canonicalize(prune::target_dir(root)?) else {
-            return Ok(true);
-        };
-        remove_run_copies(root, &target)?;
-        let throwaway = place(&target, &throwaway_roots(), &[]) == Place::Throwaway;
-        if throwaway {
-            sweep(
-                root,
-                &builds_in(&[target], 2, root),
-                When::Now,
-                Mode::Remove,
-            )?;
-        }
-        Ok(throwaway)
-    };
-    match ended() {
-        Ok(true) => {}
-        Ok(false) => prune::after(root),
-        Err(e) => {
-            ui::warn(format!("sweep: {e:#}"));
-            prune::after(root);
-        }
-    }
-    idle(root);
-}
-
-fn idle(root: &Path) {
     let swept = Mode::now().and_then(|mode| match mode {
         Mode::Off => Ok(()),
-        mode => match hold_host()? {
-            Some(_held) => {
-                sweep_volumes(root, mode)?;
-                sweep(root, &everywhere(root), When::Idle, mode)
-            }
-            None => Ok(()),
-        },
+        // WHY: prune-e2e.ps1 cleans the Windows test host.
+        mode if dry_run() || cfg!(windows) => prune::after(root, mode),
+        mode => clean(root, mode),
     });
+    warn(swept);
+}
+
+fn warn(swept: Result<()>) {
     if let Err(e) = swept {
         ui::warn(format!("sweep: {e:#}"));
+    }
+}
+
+fn clean(root: &Path, mode: Mode) -> Result<()> {
+    need_home()?;
+    let throwaway = match env("HYPRLAYER_E2E_KEEP") {
+        Some(_) => Ok(false),
+        None => own(root, mode),
+    };
+    if !matches!(throwaway, Ok(true)) {
+        warn(prune::after(root, mode));
+    }
+    warn(throwaway.map(|_| ()));
+    let _held = match mode {
+        Mode::Remove => match hold_host()? {
+            None => return Ok(()),
+            held => held,
+        },
+        _ => None,
+    };
+    sweep_volumes(root, mode)?;
+    sweep(root, &everywhere(root), When::Idle, mode)
+}
+
+fn own(root: &Path, mode: Mode) -> Result<bool> {
+    let Ok(target) = std::fs::canonicalize(prune::target_dir(root)?) else {
+        return Ok(true);
+    };
+    remove_run_copies(root, &target, mode)?;
+    let throwaway = place(&target, &throwaway_roots(), &[]) == Place::Throwaway;
+    if throwaway {
+        sweep(root, &builds_in(&[target], 2, root), When::Now, mode)?;
+    }
+    Ok(throwaway)
+}
+
+// WHY: without a home the lock and the log would land in the current folder, and a home would pass for a folder of checkouts.
+fn need_home() -> Result<()> {
+    match home().is_absolute() && crate::e2e::cache().is_absolute() {
+        true => Ok(()),
+        false => bail!("HOME or XDG_CACHE_HOME names no folder, so nothing is swept"),
     }
 }
 
@@ -151,16 +158,17 @@ pub fn cli(root: &Path, args: &[String]) -> Result<i32> {
         true => Mode::List,
         false => Mode::now()?,
     };
+    if mode == Mode::Off {
+        ui::say("sweep: HYPRLAYER_SWEEP is off, so nothing goes");
+        return Ok(0);
+    }
+    need_home()?;
     let below = |dir: &str| -> Result<Vec<Build>> {
         let dir = std::fs::canonicalize(dir).with_context(|| format!("resolving {dir}"))?;
         Ok(builds_in(&[dir], DEPTH, root))
     };
     match rest[..] {
-        [] if list => {
-            sweep_volumes(root, mode)?;
-            sweep(root, &everywhere(root), When::Idle, mode)?
-        }
-        [] => after(root),
+        [] => clean(root, mode)?,
         [how @ ("--under" | "--now"), dir] => {
             let builds = below(dir)?;
             if builds.is_empty() {
@@ -325,10 +333,9 @@ fn builds_in(starts: &[PathBuf], depth: usize, root: &Path) -> Vec<Build> {
     let mut found = Vec::new();
     let mut left: Vec<(PathBuf, usize)> = starts.iter().map(|s| (s.clone(), 0)).collect();
     while let Some((dir, at)) = left.pop() {
-        let dirs = subdirs(&dir);
-        let (profiles, others): (Vec<PathBuf>, Vec<PathBuf>) = dirs
-            .into_iter()
-            .partition(|d| d.join(".cargo-lock").is_file());
+        let dirs = subdirs(&dir).into_iter().filter(|d| mine(d));
+        let (profiles, others): (Vec<PathBuf>, Vec<PathBuf>) =
+            dirs.partition(|d| d.join(".cargo-lock").is_file());
         let inside: Vec<PathBuf> = match (profiles.is_empty(), dir.join("Cargo.toml").is_file()) {
             (false, _) => others
                 .into_iter()
@@ -356,6 +363,29 @@ fn builds_in(starts: &[PathBuf], depth: usize, root: &Path) -> Vec<Build> {
     }
     found.sort_by(|a, b| a.target.cmp(&b.target));
     found
+}
+
+#[cfg(unix)]
+fn mine(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: geteuid takes no argument and always succeeds.
+    let me = unsafe { libc::geteuid() };
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.uid() == me)
+}
+
+#[cfg(not(unix))]
+fn mine(_: &Path) -> bool {
+    true
+}
+
+fn someone_elses(path: &Path) -> Option<PathBuf> {
+    match mine(path) {
+        false => Some(path.to_path_buf()),
+        true if std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) => entries(path)
+            .iter()
+            .find_map(|entry| someone_elses(&entry.path())),
+        true => None,
+    }
 }
 
 fn checkout(target: &Path) -> Option<&Path> {
@@ -467,6 +497,10 @@ fn verdict(
     };
     still_wanted(build, idle, when)
         .or_else(|| processes.user_of(profile, checkout(&build.target)))
+        // WHY: the process check cannot see what another user's processes have open.
+        .or_else(|| {
+            someone_elses(profile).map(|p| format!("{} belongs to another user", p.display()))
+        })
         .map(Verdict::Stays)
         .unwrap_or_else(|| {
             Verdict::Goes(format!(
@@ -516,15 +550,18 @@ fn remove_builds(root: &Path, builds: &[Build], when: When) -> Result<()> {
             let Verdict::Goes(why) = verdict(build, profile, idle, when, &Processes::now()?) else {
                 continue;
             };
-            let size = size(&parts);
-            remove(&parts)?;
-            freed += size;
-            let removed = format!(
-                "removed {}, {} of build output",
-                profile.display(),
-                gigabytes(size)
+            let before = size(&parts);
+            let removed = remove(&parts);
+            let gone = before.saturating_sub(size(&parts));
+            freed += gone;
+            let (profile, gone) = (profile.display(), gigabytes(gone));
+            say(
+                root,
+                match removed {
+                    Ok(()) => format!("removed {profile}, {gone} of build output ({why})"),
+                    Err(e) => format!("left part of {profile}, {gone} went: {e:#}"),
+                },
             );
-            say(root, format!("{removed} ({why})"));
         }
     }
     if freed > 0 {
@@ -628,7 +665,7 @@ fn remove(parts: &[PathBuf]) -> Result<()> {
     })
 }
 
-fn remove_run_copies(root: &Path, target: &Path) -> Result<()> {
+fn remove_run_copies(root: &Path, target: &Path, mode: Mode) -> Result<()> {
     let copies: Vec<PathBuf> = RUN_COPIES
         .iter()
         .map(|c| target.join("e2e").join(c))
@@ -637,28 +674,43 @@ fn remove_run_copies(root: &Path, target: &Path) -> Result<()> {
     if copies.is_empty() {
         return Ok(());
     }
+    let build = Build {
+        target: target.to_path_buf(),
+        profiles: subdirs(target)
+            .into_iter()
+            .filter(|d| d.join(".cargo-lock").is_file() && name(d) != "xtask")
+            .collect(),
+        place: Place::Worktree,
+    };
+    // WHY: a test of another run in this checkout starts its server from the same copy, and between two tests only
+    // that run's marker or its nextest shows.
+    let Some(_held) = hold_locks(&build) else {
+        return Ok(());
+    };
     let processes = Processes::now()?;
-    let profiles = subdirs(target)
-        .into_iter()
-        .filter(|d| d.join(".cargo-lock").is_file() && name(d) != "xtask");
-    // WHY: a test of another run in this checkout starts its server from the same copy.
-    match profiles
-        .chain(copies.clone())
-        .find_map(|dir| processes.user_of(&dir, None))
-    {
-        Some(_) => Ok(()),
-        None => copies.iter().try_for_each(|copy| {
-            let copy = std::slice::from_ref(copy);
-            let size = size(copy) as f64 / 1e6;
-            remove(copy)?;
-            say(
-                root,
-                format!(
-                    "removed {}, {size:.0} MB, this run's copied server",
-                    copy[0].display()
-                ),
-            );
-            Ok(())
-        }),
+    let used = build
+        .profiles
+        .iter()
+        .chain(&copies)
+        .find_map(|dir| processes.user_of(dir, checkout(target)));
+    if used.is_some() {
+        return Ok(());
     }
+    copies.iter().try_for_each(|copy| {
+        let copy = std::slice::from_ref(copy);
+        let what = format!(
+            "{}, {:.0} MB, this run's copied server",
+            copy[0].display(),
+            size(copy) as f64 / 1e6
+        );
+        match mode {
+            Mode::Off => {}
+            Mode::List => println!("would remove {what}"),
+            Mode::Remove => {
+                remove(copy)?;
+                say(root, format!("removed {what}"));
+            }
+        }
+        Ok(())
+    })
 }
