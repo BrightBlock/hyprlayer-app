@@ -331,6 +331,19 @@
       "guards": [
         {
           "evidence": {
+            "hasBody": true,
+            "title": "Lead couldn't relaunch"
+          },
+          "guard": "the dock's note strip shows the relaunch failure reason",
+          "ok": true
+        }
+      ],
+      "step": "when the Lead cannot relaunch, the dock shows why"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "ask": "E2E_AFTER",
             "ended": true,
             "restored": true,

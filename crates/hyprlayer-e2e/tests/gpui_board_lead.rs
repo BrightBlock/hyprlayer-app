@@ -916,14 +916,22 @@ fn gpui_board_lead() {
     let tools = text(&tools, "/path");
     let chat_ws = workstream(&io, &mut j, &client, &tools, "Now chat");
     let ask_ws = workstream(&io, &mut j, &client, &tools, "Now ask");
+    let q_ws = workstream(&io, &mut j, &client, &tools, "Now question");
+    let bg_ws = workstream(&io, &mut j, &client, &tools, "Now background");
     let pty_ws = workstream(&io, &mut j, &client, &tools, "Now terminal");
     j.alias(&chat_ws, "$NOW_CHAT_WS");
     j.alias(&ask_ws, "$NOW_ASK_WS");
+    j.alias(&q_ws, "$NOW_Q_WS");
+    j.alias(&bg_ws, "$NOW_BG_WS");
     j.alias(&pty_ws, "$NOW_PTY_WS");
     let chat = start(&io, &mut j, &client, &chat_ws, Stage::Implement);
     let ask = start(&io, &mut j, &client, &ask_ws, Stage::Implement);
+    let question = start(&io, &mut j, &client, &q_ws, Stage::Implement);
+    let bg = start(&io, &mut j, &client, &bg_ws, Stage::Implement);
     j.alias(&chat, "$NOW_CHAT");
     j.alias(&ask, "$NOW_ASK");
+    j.alias(&question, "$NOW_Q");
+    j.alias(&bg, "$NOW_BG");
     // WHY: a script staged while the first turn runs plays there, and the next message clears NOW.
     let started = [&chat, &ask].map(|session| self::listed(&mut shell, session, false));
     assert_eq!(started, [true, true], "both first turns end");
@@ -954,8 +962,23 @@ fn gpui_board_lead() {
     });
     goal_stub::control_for(&sandbox, &ask, "script", &wants.to_string());
     goal_stub::control_for(&sandbox, &ask, "script-hold", "");
+    goal_stub::control_for(&sandbox, &question, "ask-question", "");
+    goal_stub::control_for(
+        &sandbox,
+        &question,
+        "questions",
+        r#"[{"question":"Which database?\nUse the primary","header":"DB","multiSelect":false,"options":[{"label":"Postgres","description":"primary"}]}]"#,
+    );
+    let bg_script = concat!(
+        r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu-bg","name":"Agent","input":{"description":"Run background check","prompt":"check","subagent_type":"Explore","run_in_background":true}}]},"session_id":"{sid}"}"#,
+        "\n",
+        r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu-bg","content":"Task ID: bg-1\nAgent launched in background.","is_error":false}]},"session_id":"{sid}"}"#,
+        "\n",
+        r#"{"type":"system","subtype":"task_started","task_id":"bg-1","tool_use_id":"toolu-bg","description":"Run background check","session_id":"{sid}"}"#,
+    );
+    goal_stub::control_for(&sandbox, &bg, "script", bg_script);
     let (terminal, agy) = io.handle().block_on(async {
-        for session in [&chat, &ask] {
+        for session in [&chat, &ask, &question, &bg] {
             client
                 .send_user_message(
                     session.clone(),
@@ -1018,7 +1041,12 @@ fn gpui_board_lead() {
     });
     j.alias(&terminal, "$NOW_TERMINAL");
     j.alias(&agy, "$NOW_AGY");
-    for (ws, session) in [(&ask_ws, &ask), (&chat_ws, &chat)] {
+    for (ws, session) in [
+        (&ask_ws, &ask),
+        (&q_ws, &question),
+        (&bg_ws, &bg),
+        (&chat_ws, &chat),
+    ] {
         shell.nav(|nav, _, cx| {
             nav.go(
                 hyprlayer_desktop::navigation::Route::workstream(&tools, ws),
@@ -1049,6 +1077,7 @@ fn gpui_board_lead() {
     let expected = [
         (&chat, summary),
         (&ask, "Fetch · https://e2e.invalid/first second line"),
+        (&question, "Which database? Use the primary"),
         (
             &terminal,
             "Running 2 shell commands, searching for 1 pattern, calling quarterly_planning_and_forecasting, calling engineering_incident_history_archive…",
@@ -1057,13 +1086,17 @@ fn gpui_board_lead() {
     ];
     let (read, d) = shell.wait(SETTLE, |d| {
         (expected.iter()).all(|(key, now)| table_row(d, key)["now"] == *now)
+            && table_row(d, &bg)["state"] == "Background"
     });
-    let shown: serde_json::Map<String, Value> = (expected.iter())
-        .map(|(key, _)| (key.to_string(), table_row(&d, key).clone()))
+    let shown: serde_json::Map<String, Value> = (expected.iter().map(|(key, _)| *key))
+        .chain(std::iter::once(&bg))
+        .map(|key| (key.to_string(), table_row(&d, key).clone()))
         .collect();
     j.guard(
-        "each row counts its turn's actions in the chat's words, the open question stays, and Antigravity shows its mark",
-        read && chat_row.starts_with(summary) && table_row(&d, &agy)["brand"] == "Antigravity",
+        "each row counts its turn's actions in the chat's words, open questions show their text, background tasks read Background, and Antigravity shows its mark",
+        read && chat_row.starts_with(summary)
+            && table_row(&d, &bg)["state"] == "Background"
+            && table_row(&d, &agy)["brand"] == "Antigravity",
         json!({ "chat": chat_row, "table": shown }),
     );
 

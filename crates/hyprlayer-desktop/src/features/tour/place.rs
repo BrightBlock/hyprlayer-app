@@ -44,6 +44,14 @@ fn room(a: &Rect, side: Side, view: (f32, f32)) -> f32 {
     }
 }
 
+pub fn max_height_for(anchor: Bounds<Pixels>, side: Side, view: Size<Pixels>) -> f32 {
+    let view = (f32::from(view.width), f32::from(view.height));
+    match side {
+        Side::Top | Side::Bottom => room(&rect(anchor), side, view).max(0.0),
+        Side::Left | Side::Right => (view.1 - 2.0 * MARGIN).max(0.0),
+    }
+}
+
 fn need(side: Side, panel: (f32, f32)) -> f32 {
     match side {
         Side::Top | Side::Bottom => panel.1,

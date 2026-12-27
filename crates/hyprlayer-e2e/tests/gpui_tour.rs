@@ -223,6 +223,19 @@ fn gpui_tour() {
         chip && also_at(&mut shell, &d, "lead-dock-header"),
         json!({ "also": !tour(&d)["view"]["also"].is_null() }),
     );
+    shell.resize(1280.0, 420.0);
+    shell.wait(Duration::from_millis(250), |_| false);
+    let clear_of_dock = shell
+        .bounds_of("tour-coach")
+        .zip(shell.bounds_of("lead-dock"))
+        .is_some_and(|(c, dock)| f32::from(c.bottom()) <= f32::from(dock.top()));
+    j.guard(
+        "in a short window, the dock step's card stays above the dock instead of covering its expand control",
+        clear_of_dock,
+        json!({ "clearOfDock": clear_of_dock }),
+    );
+    shell.resize(1280.0, 800.0);
+    shell.wait(Duration::from_millis(250), |_| false);
     shell.click("tour-use-prompt");
     let d = shell.dump();
     j.guard(
@@ -257,6 +270,19 @@ fn gpui_tour() {
             && tour(&d)["active"]["tryIt"] == json!("waiting"),
         json!({ "active": active(&d), "side": tour(&d)["view"]["side"], "tryIt": tour(&d)["active"]["tryIt"] }),
     );
+    shell.resize(1280.0, 420.0);
+    shell.wait(Duration::from_millis(250), |_| false);
+    let clear_of_expand = shell
+        .bounds_of("tour-coach")
+        .zip(shell.bounds_of("lead-dock-expand"))
+        .is_some_and(|(c, e)| c.intersect(&e).is_empty());
+    j.guard(
+        "in a short window, the coach card does not cover the expand control",
+        clear_of_expand,
+        json!({ "clearOfExpand": clear_of_expand }),
+    );
+    shell.resize(1280.0, 800.0);
+    shell.wait(Duration::from_millis(250), |_| false);
     shell.click("lead-dock-expand");
     let (opened, d) = shell.wait(SETTLE, |d| {
         tour(d)["active"]["tryIt"] == json!("done") && d["shell"]["lead"]["dock"] == json!("open")
@@ -485,6 +511,59 @@ fn gpui_tour() {
         restarted && tour(&d)["active"]["index"] == json!(0),
         json!({ "active": active(&d) }),
     );
+
+    j.step(
+        "clicking a project that opens a remembered workstream does not tick the Lead dock step",
+    );
+    let remembered = io
+        .handle()
+        .block_on(hyprlayer_e2e::flows::create_workstream(
+            &mut j,
+            &client,
+            &project,
+            "Remembered",
+        ));
+    let remembered_id = text(&remembered, "/item/id");
+    j.alias(&remembered_id, "$REMEMBERED_WS");
+    shell.nav({
+        let (project, remembered_id) = (project.clone(), remembered_id.clone());
+        move |nav, _, cx| {
+            nav.go(
+                hyprlayer_desktop::navigation::Route::workstream(&project, &remembered_id),
+                cx,
+            );
+        }
+    });
+    shell.wait(SETTLE, |d| {
+        d["shell"]["route"]["page"] == json!("workstream")
+    });
+    shell.nav(|nav, _, cx| nav.go(hyprlayer_desktop::navigation::Route::Home, cx));
+    shell.wait(SETTLE, |d| d["shell"]["route"]["page"] == json!("home"));
+    shell.click("tour-next");
+    shell.wait(SETTLE, |d| at(d, "fr.how"));
+    shell.click("tour-next");
+    shell.wait(SETTLE, |d| at(d, "fr.open"));
+    shell.click(&row);
+    let (on_ws, d_ws) = shell.wait(SETTLE, |d| {
+        d["shell"]["route"]["page"] == json!("workstream")
+    });
+    let still_waiting = tour(&d_ws)["active"]["tryIt"] == json!("waiting");
+    shell.nav({
+        let project = project.clone();
+        move |nav, _, cx| nav.open_lead(&project, cx)
+    });
+    let (opened_board, d_board) = shell.wait(SETTLE, |d| {
+        d["shell"]["route"]["page"] == json!("board") && tour(d)["active"]["tryIt"] == json!("done")
+    });
+    j.guard(
+        "the step stays waiting on the workstream and ticks only when the board opens",
+        on_ws && still_waiting && opened_board,
+        json!({
+            "onWorkstreamTryIt": tour(&d_ws)["active"]["tryIt"],
+            "onBoardTryIt": tour(&d_board)["active"]["tryIt"],
+        }),
+    );
+
     shell.click("tour-skip-tour");
     let (skipped, d) = shell.wait(SETTLE, |d| {
         tour(d)["firstRun"]["status"] == json!("skipped")

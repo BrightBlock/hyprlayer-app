@@ -363,17 +363,19 @@
               },
               "tone": "attention"
             },
+            "liveBadge": "1 workstream",
             "pin": {
               "border": "attention",
               "label": "Beta · needs you"
             },
+            "runningPill": null,
             "status": {
               "pulse": true,
               "text": "1 agent waiting on you",
               "tone": "attention"
             }
           },
-          "guard": "the status, its card and its pin pulse in the attention tone",
+          "guard": "the status, its card and its pin pulse in the attention tone, and the Live now badge counts workstreams",
           "ok": true
         },
         {
