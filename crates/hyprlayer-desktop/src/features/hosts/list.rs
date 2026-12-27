@@ -86,22 +86,26 @@ impl HostList {
                 let mut draft = rows(&file);
                 let pending = this.pending_saves.front();
                 this.editing.retain(|&i, editor| {
-                    let same = file.hosts.get(i).is_some_and(|h| {
-                        this.sent
-                            .hosts
-                            .get(i)
-                            .is_some_and(|old| old.destination == h.destination)
-                            || pending
-                                .and_then(|p| p.hosts.get(i))
-                                .is_some_and(|old| old.destination == h.destination)
+                    let unchanged = file.hosts.get(i).is_some_and(|h| {
+                        this.sent.hosts.get(i) == Some(h)
+                            || pending.and_then(|p| p.hosts.get(i)) == Some(h)
                     });
-                    if same {
+                    let typed_dest = editor.destination.read(cx).value();
+                    let trimmed = typed_dest.trim();
+                    let collides = !trimmed.is_empty()
+                        && file
+                            .hosts
+                            .iter()
+                            .enumerate()
+                            .any(|(j, h)| j != i && h.destination == trimmed);
+                    let keep = unchanged && !collides;
+                    if keep {
                         draft[i] = (
                             editor.label.read(cx).value().to_string(),
-                            editor.destination.read(cx).value().to_string(),
+                            typed_dest.to_string(),
                         );
                     }
-                    same
+                    keep
                 });
                 this.draft = draft;
                 this.sent = file;

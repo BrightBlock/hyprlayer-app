@@ -328,6 +328,69 @@
         }
       ],
       "step": "merging a peer server keeps an open row editor alive for further typing"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "hosts": [
+              "e2e-renamed=One edited",
+              "e2e-two=Two",
+              "e2e-peer=Peer",
+              "e2e-peer-2=Peer 2"
+            ],
+            "stayedOpen": true
+          },
+          "guard": "Cancel restores the original label and keeps the merged peer server",
+          "ok": true
+        }
+      ],
+      "step": "Cancel after a peer server merges in puts the edited row back and keeps the peer"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "checks": [
+              {
+                "action": "host-cancel:e2e-one",
+                "closed": true,
+                "kept": true,
+                "shown": "New"
+              },
+              {
+                "action": "host-done:e2e-one",
+                "closed": true,
+                "kept": true,
+                "shown": "Newer"
+              }
+            ]
+          },
+          "guard": "reopening after Settings renames the row closes the untouched editor and keeps the new label",
+          "ok": true
+        }
+      ],
+      "step": "an untouched open editor drops when Settings changes the server's label"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "addSaved": true,
+            "editSaved": true,
+            "editorClosed": true,
+            "hosts": [
+              "e2e-one=One",
+              "e2e-two=Two updated",
+              "e2e-x=Peer X",
+              "e2e-added=Added"
+            ]
+          },
+          "guard": "refused duplicate address closes its editor so later edits and adds save cleanly",
+          "ok": true
+        }
+      ],
+      "step": "after a refused duplicate address in the dialog, later edits and adds still save"
     }
   ]
 }
