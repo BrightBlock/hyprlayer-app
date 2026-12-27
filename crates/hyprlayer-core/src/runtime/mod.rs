@@ -30,6 +30,7 @@ pub mod shutdown;
 pub mod skills;
 pub mod terminal_registry;
 pub mod terminals;
+mod tool_images;
 pub mod workstreams;
 
 use std::collections::{HashMap, HashSet};

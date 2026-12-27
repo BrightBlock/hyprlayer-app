@@ -218,6 +218,13 @@
           },
           "guard": "it joins the running turn, which ends once, and the command is not killed",
           "ok": true
+        },
+        {
+          "evidence": {
+            "backgroundPending": true
+          },
+          "guard": "the command it moved aside counts as background work, so no update stops the server",
+          "ok": true
         }
       ],
       "step": "opencode: Enter during a command is answered in the same turn"
@@ -234,7 +241,7 @@
             "toolKilled": false,
             "turnEnds": [
               {
-                "cutBy": "user",
+                "cutBy": "send_now",
                 "status": "interrupted"
               },
               {
@@ -261,7 +268,7 @@
             "toolKilled": false,
             "turnEnds": [
               {
-                "cutBy": "user",
+                "cutBy": "send_now",
                 "status": "interrupted"
               },
               {
@@ -288,7 +295,7 @@
             "toolKilled": false,
             "turnEnds": [
               {
-                "cutBy": "user",
+                "cutBy": "send_now",
                 "status": "interrupted"
               },
               {
@@ -298,6 +305,13 @@
             ]
           },
           "guard": "the waiting message cuts the turn and is answered once",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "backgroundPending": false
+          },
+          "guard": "the commands it moved aside have ended, and none counts any more",
           "ok": true
         }
       ],

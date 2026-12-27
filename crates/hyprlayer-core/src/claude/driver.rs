@@ -12,7 +12,7 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 
 use super::events::{ExitOutcome, SessionEvent};
 use super::protocol::{self, Block, ParsedLine};
-use crate::agent::{AskReply, AskTaken, KillFlag, Message, UsageSoFar, declined_message};
+use crate::agent::{AskReply, AskTaken, KillFlag, Message, Pace, UsageSoFar, declined_message};
 use crate::error::{CoreError, Result};
 use crate::store::session_event_codec::questions_from_value;
 use hyprlayer_models::session::{ClientRef, QuestionAnswers, QuestionSubject};
@@ -71,13 +71,6 @@ const REMOTE_CONTROL_TIMEOUT: Duration = Duration::from_secs(30);
 const CANCEL_TIMEOUT: Duration = Duration::from_secs(5);
 const MOVE_TIMEOUT: Duration = Duration::from_secs(6);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Pace {
-    Queued,
-    NextStep,
-    Now,
-}
-
 struct RewindOutcome {
     rewound: bool,
     error: Option<String>,
@@ -86,13 +79,15 @@ struct RewindOutcome {
 struct Waiting {
     wire: String,
     echo: SessionEvent,
+    unwritten: Option<String>,
+    person: bool,
     next_step: bool,
 }
 
 struct Call {
     id: String,
     shell: bool,
-    started: bool,
+    task: Option<String>,
     moved: bool,
 }
 
@@ -101,8 +96,7 @@ struct Call {
 #[derive(Default)]
 struct Inbox {
     busy: bool,
-    /// Claude has sent a lifecycle frame for one of our messages.
-    lifecycle: bool,
+    lifecycle: Option<bool>,
     waiting: Vec<Waiting>,
     calls: Vec<Call>,
     armed: Option<String>,
@@ -139,12 +133,17 @@ impl Inbox {
     // WHY: claude only moves a shell command to the background a few seconds in, once it has
     // reported it as a task, and an interrupt kills one that has not moved.
     fn due(&mut self, asking: &HashSet<String>) -> Vec<String> {
+        if self.lifecycle.is_none() {
+            return Vec::new();
+        }
         let armed = self.armed.is_some();
         let next_step = self.waiting.iter().any(|w| w.next_step);
         let moves: Vec<String> = self
             .calls
             .iter_mut()
-            .filter(|call| call.started && !call.moved && (armed || (call.shell && next_step)))
+            .filter(|call| {
+                call.task.is_some() && !call.moved && (armed || (call.shell && next_step))
+            })
             .map(|call| {
                 call.moved = true;
                 own_control("background_tasks", json!({ "tool_use_id": call.id }))
@@ -167,7 +166,7 @@ impl Inbox {
                     Block::ToolUse { id, name, .. } => movable(name).map(|shell| Call {
                         id: id.clone(),
                         shell,
-                        started: false,
+                        task: None,
                         moved: false,
                     }),
                     _ => None,
@@ -181,14 +180,60 @@ impl Inbox {
                     |block| matches!(block, Block::ToolResult { tool_use_id, .. } if *tool_use_id == call.id),
                 )
             }),
-            ParsedLine::TaskStarted { tool_use_id } => self
+            ParsedLine::TaskStarted {
+                task_id,
+                tool_use_id,
+            } => self
                 .calls
                 .iter_mut()
                 .filter(|call| call.id == *tool_use_id)
-                .for_each(|call| call.started = true),
+                .for_each(|call| call.task = Some(task_id.clone())),
             ParsedLine::Result { .. } => self.turn_ended(),
             _ => {}
         }
+    }
+
+    // WHY: a claude that dies while it boots loses whatever it was written, so only the message
+    // it boots for is written before it answers. One without lifecycle frames never says when it
+    // took a message in, so those waiting echo at once.
+    fn answers(&mut self, lifecycle: bool) -> (Vec<String>, Vec<SessionEvent>) {
+        if self.lifecycle == Some(true) || (self.lifecycle.is_some() && !lifecycle) {
+            return Default::default();
+        }
+        self.lifecycle = Some(lifecycle);
+        let lines = self
+            .waiting
+            .iter_mut()
+            .filter_map(|waiting| waiting.unwritten.take())
+            .collect();
+        let echoes = match lifecycle {
+            true => Vec::new(),
+            false => self.waiting.drain(..).map(|waiting| waiting.echo).collect(),
+        };
+        (lines, echoes)
+    }
+
+    fn withdraw_unwritten(&mut self, client_message_id: &str) -> bool {
+        let Some(wire) = self.wire_for(client_message_id) else {
+            return false;
+        };
+        let unwritten = |waiting: &Waiting| waiting.wire == wire && waiting.unwritten.is_some();
+        self.waiting.iter().any(unwritten) && {
+            self.own.remove(&wire);
+            self.take(&wire).is_some()
+        }
+    }
+
+    fn moved(&self, task: &str) -> Option<SessionEvent> {
+        let call = self
+            .calls
+            .iter()
+            .find(|call| call.task.as_deref() == Some(task))?;
+        Some(SessionEvent::BackgroundTaskUpdate {
+            task_id: task.to_string(),
+            tool_use_id: Some(call.id.clone()),
+            status: "running".into(),
+        })
     }
 
     fn wire_for(&self, client_message_id: &str) -> Option<String> {
@@ -203,7 +248,6 @@ impl Inbox {
         if !self.own.contains(wire) {
             return None;
         }
-        self.lifecycle = true;
         Some(match state {
             "queued" => None,
             "started" => {
@@ -521,7 +565,8 @@ impl ClaudeDriver {
 
     pub fn send_waiting_now(&self) -> Result<()> {
         let mut inbox = lock(&self.inbox);
-        match inbox.waiting.last().map(|waiting| waiting.wire.clone()) {
+        let newest = inbox.waiting.iter().rfind(|waiting| waiting.person);
+        match newest.map(|waiting| waiting.wire.clone()) {
             Some(newest) => self.arm(&mut inbox, newest),
             None => Ok(()),
         }
@@ -543,7 +588,11 @@ impl ClaudeDriver {
             let (inbox, stdin) = (self.inbox.clone(), self.stdin_tx.downgrade());
             tokio::spawn(async move {
                 tokio::time::sleep(MOVE_TIMEOUT).await;
-                let overdue = lock(&inbox).armed.take_if(|armed| *armed == wire);
+                let overdue = {
+                    let mut inbox = lock(&inbox);
+                    let answers = inbox.lifecycle.is_some();
+                    inbox.armed.take_if(|armed| answers && *armed == wire)
+                };
                 if let Some((wire, stdin)) = overdue.zip(stdin.upgrade()) {
                     let _ = stdin.send(cut_for(&wire));
                 }
@@ -588,10 +637,13 @@ impl ClaudeDriver {
         // Without lifecycle frames nothing would say when claude took it in: it still
         // waits in claude's queue, but echoes now.
         let mid_turn = !inbox.idle();
-        if mid_turn && inbox.lifecycle {
+        let booting = mid_turn && inbox.lifecycle.is_none();
+        if mid_turn && inbox.lifecycle != Some(false) {
             inbox.waiting.push(Waiting {
                 wire: wire.clone(),
                 echo,
+                unwritten: booting.then(|| format!("{line}\n")),
+                person: pace.is_person(),
                 // WHY: claude runs a slash command only once the turn ends, so moving a shell
                 // command aside would not get it read any sooner.
                 next_step: pace == Pace::NextStep && !text.trim_start().starts_with('/'),
@@ -600,7 +652,10 @@ impl ClaudeDriver {
             inbox.busy = true;
             let _ = self.events.send(echo);
         }
-        let written = self.write_line(line);
+        let written = match booting {
+            true => Ok(()),
+            false => self.write_line(line),
+        };
         if written.is_err() {
             inbox.own.remove(&wire);
             inbox.take(&wire);
@@ -616,6 +671,9 @@ impl ClaudeDriver {
     pub async fn cancel_queued_message(&self, client_message_id: &str) -> Result<bool> {
         let wire = {
             let mut inbox = lock(&self.inbox);
+            if inbox.withdraw_unwritten(client_message_id) {
+                return Ok(true);
+            }
             let Some(wire) = inbox.wire_for(client_message_id) else {
                 return Ok(false);
             };
@@ -1008,6 +1066,28 @@ fn asked_questions<'a>(tool_name: &str, input: &'a Value) -> Option<&'a Value> {
         .filter(|q| q.as_array().is_some_and(|a| !a.is_empty()))
 }
 
+fn answered(
+    inbox: &mut Inbox,
+    lifecycle: bool,
+    stdin: &mpsc::WeakUnboundedSender<String>,
+    events: &broadcast::Sender<SessionEvent>,
+    pending: &StdMutex<HashMap<String, PendingAsk>>,
+) {
+    let (lines, echoes) = inbox.answers(lifecycle);
+    let due = match lines.is_empty() {
+        true => Vec::new(),
+        false => inbox.due(&asking(pending)),
+    };
+    if let Some(stdin) = stdin.upgrade() {
+        for line in lines.into_iter().chain(due) {
+            let _ = stdin.send(line);
+        }
+    }
+    for echo in echoes {
+        let _ = events.send(echo);
+    }
+}
+
 #[expect(clippy::too_many_arguments)]
 async fn read_and_wait(
     mut child: crate::process::SupervisedChild,
@@ -1037,8 +1117,10 @@ async fn read_and_wait(
                 match &parsed {
                     ParsedLine::Init { model: m, .. } => {
                         model = m.clone();
+                        let mut inbox = lock(&inbox);
                         // Every turn opens with one, including those claude starts itself.
-                        lock(&inbox).busy = true;
+                        inbox.busy = true;
+                        answered(&mut inbox, false, &stdin, &events, &pending_permissions);
                     }
                     ParsedLine::CommandLifecycle {
                         command_uuid,
@@ -1046,6 +1128,13 @@ async fn read_and_wait(
                     } => {
                         let ours = lock(&inbox).frame(command_uuid, state);
                         if let Some(emit) = ours {
+                            answered(
+                                &mut lock(&inbox),
+                                true,
+                                &stdin,
+                                &events,
+                                &pending_permissions,
+                            );
                             if let Some(event) = emit {
                                 let _ = events.send(event);
                             }
@@ -1091,6 +1180,12 @@ async fn read_and_wait(
                                 },
                             );
                         }
+                    }
+                    ParsedLine::TaskMoved { task_id } => {
+                        if let Some(event) = lock(&inbox).moved(task_id) {
+                            let _ = events.send(event);
+                        }
+                        continue;
                     }
                     ParsedLine::Elicitation { request_id } => {
                         if let Some(stdin) = stdin.upgrade() {
@@ -1362,7 +1457,9 @@ pub(crate) fn parsed_to_events(parsed: ParsedLine) -> Vec<SessionEvent> {
         ParsedLine::ControlResponse { .. }
         | ParsedLine::ControlCancel { .. }
         | ParsedLine::Elicitation { .. } => Vec::new(),
-        ParsedLine::System { .. } | ParsedLine::TaskStarted { .. } => Vec::new(),
+        ParsedLine::System { .. }
+        | ParsedLine::TaskStarted { .. }
+        | ParsedLine::TaskMoved { .. } => Vec::new(),
     }
 }
 
@@ -1444,7 +1541,7 @@ fn rewind_local_start(ordinal: usize, len: usize) -> std::result::Result<usize, 
 
 /// Prefers the copy under `cwd`'s project key: claude appends there, and a
 /// restore to a new path leaves a stale copy under the old key.
-pub(super) fn transcript_path(
+pub(crate) fn transcript_path(
     session_id: &str,
     claude_config_dir: Option<&Path>,
     cwd: Option<&Path>,

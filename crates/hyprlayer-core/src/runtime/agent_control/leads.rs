@@ -274,7 +274,7 @@ impl AgentControlService<'_> {
                         .reserve_user_turn(
                             session_id,
                             reservation.clone(),
-                            context.base_rev,
+                            context.answers(),
                             context.author.clone(),
                             false,
                         )

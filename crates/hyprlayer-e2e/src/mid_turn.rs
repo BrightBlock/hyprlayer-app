@@ -28,11 +28,19 @@ impl Heard {
     }
 
     pub fn cut_in(&self) -> bool {
-        !self.tool_killed && self.answered_after_a_cut()
+        !self.tool_killed && self.answered_after_a_cut(CutBy::SendNow)
     }
 
     fn cut_in_past_an_ask(&self) -> bool {
-        self.ask_closed && self.answered_after_a_cut()
+        self.ask_closed && self.answered_after_a_cut(CutBy::SendNow)
+    }
+
+    pub fn answered_after_a_stop(&self) -> bool {
+        self.answered_after_a_cut(CutBy::User)
+    }
+
+    pub fn answered_next(&self) -> bool {
+        self.answered_once(&[("completed", None), ("completed", None)])
     }
 
     pub fn stopped_and_handed_back(&self) -> bool {
@@ -41,8 +49,8 @@ impl Heard {
             && self.handed_back
     }
 
-    fn answered_after_a_cut(&self) -> bool {
-        self.answered_once(&[("interrupted", Some(CutBy::User)), ("completed", None)])
+    fn answered_after_a_cut(&self, by: CutBy) -> bool {
+        self.answered_once(&[("interrupted", Some(by)), ("completed", None)])
     }
 
     fn answered_once(&self, ends: &[(&str, Option<CutBy>)]) -> bool {
@@ -211,6 +219,15 @@ pub async fn cut_or_join(
         heard.joined_the_turn(),
         heard.report(),
     );
+    let moves = harness != "codex";
+    if moves {
+        let pending = background_pending(client, session).await;
+        j.guard(
+            "the command it moved aside counts as background work, so no update stops the server",
+            pending == Some(true),
+            json!({ "backgroundPending": pending }),
+        );
+    }
 
     j.step(&format!(
         "{harness}: send now during a command cuts the turn and is answered next"
@@ -272,6 +289,25 @@ pub async fn cut_or_join(
         heard.cut_in(),
         heard.report(),
     );
+    if moves {
+        let pending = background_pending(client, session).await;
+        j.guard(
+            "the commands it moved aside have ended, and none counts any more",
+            pending == Some(false),
+            json!({ "backgroundPending": pending }),
+        );
+    }
+}
+
+async fn background_pending(client: &RpcClient, session: &str) -> Option<bool> {
+    let active = client
+        .list_active_sessions()
+        .await
+        .expect("list_active_sessions");
+    active
+        .iter()
+        .find(|row| row.session.id == session)
+        .map(|row| row.background_pending)
 }
 
 pub fn is_writing(e: &SessionEvent) -> bool {

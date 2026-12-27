@@ -163,11 +163,17 @@ pub const MID_TURN: &str = r#"#!/bin/sh
 sid=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    --session-id) sid="$2"; shift 2 ;;
+    --session-id|--resume) sid="$2"; shift 2 ;;
     *) shift ;;
   esac
 done
-log="$(dirname "$0")/../harness.log"
+root="$(dirname "$0")/.."
+log="$root/harness.log"
+if [ -n "$sid" ] && [ -e "$root/boot-slow" ]; then sleep 1; fi
+if [ -n "$sid" ] && [ -e "$root/boot-dies" ]; then sleep 2; exit 1; fi
+moved=""
+move_aside() { moved="$1"; printf '{"type":"system","subtype":"task_updated","task_id":"task-%s","patch":{"is_backgrounded":true},"session_id":"%s"}\n' "$1" "$sid"; }
+moved_ends() { printf '{"type":"system","subtype":"task_notification","task_id":"task-%s","tool_use_id":"%s","status":"completed","summary":"slept","session_id":"%s"}\n' "$moved" "$moved" "$sid"; moved=""; }
 field() { printf '%s' "$1" | sed -n "s/.*\"$2\":\"\([^\"]*\)\".*/\1/p"; }
 lifecycle() { printf '{"type":"command_lifecycle","command_uuid":"%s","state":"%s","uuid":"lc-%s","session_id":"%s"}\n' "$1" "$2" "$2" "$sid"; }
 init() { printf '{"type":"system","subtype":"init","session_id":"%s","model":"claude-e2e","tools":[]}\n' "$sid"; }
@@ -184,6 +190,7 @@ aborted() { printf '{"type":"result","subtype":"error_during_execution","is_erro
 own_turn() { lifecycle "$next" started; init; reply "$1"; result; lifecycle "$next" completed; }
 while IFS= read -r line; do
   printf '%s\n' "$line" >> "$log"
+  [ -z "$moved" ] || moved_ends
   uuid=$(field "$line" uuid)
   lifecycle "$uuid" queued
   lifecycle "$uuid" started
@@ -229,6 +236,7 @@ while IFS= read -r line; do
       hold_next
       sent="$got"
       take
+      move_aside toolu_long
       answer "$got" '{"backgrounded":true}'
       tool_result toolu_long
       case "$sent" in
@@ -257,6 +265,19 @@ while IFS= read -r line; do
       user_text "[Request interrupted by user for tool use]"
       aborted aborted_tools
       own_turn "E2E_HEARD_NOW"
+      continue
+      ;;
+    *E2E_CROWDED*)
+      reply "E2E_WRITING"
+      hold_next
+      other="$next"
+      hold_next
+      take
+      answer "$got" '{"send_now":"stopped"}'
+      user_text "[Request interrupted by user]"
+      aborted aborted_streaming
+      lifecycle "$other" started
+      own_turn "E2E_HEARD_BOTH"
       continue
       ;;
     *E2E_WRITES*)

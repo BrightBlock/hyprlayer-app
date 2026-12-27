@@ -113,7 +113,7 @@ pub fn runs(entry: &SessionEntry, naming: Naming) -> Vec<Run> {
             started: view
                 .call_times
                 .get(&run.tool_use_id)
-                .map(|(start, _)| *start),
+                .map(|times| times.logged),
             ..run
         })
         .collect()
@@ -136,10 +136,8 @@ fn running(items: &[TranscriptItem], busy: bool, questions: &[&str], naming: Nam
             else {
                 return None;
             };
-            let alive = match background::is_spawn(name, input) {
-                true => open.iter().any(|t| &t.tool_use_id == tool_use_id),
-                false => busy && result.is_none(),
-            };
+            let alive = open.iter().any(|t| &t.tool_use_id == tool_use_id)
+                || (!background::is_spawn(name, input) && busy && result.is_none());
             (matches!(name.as_str(), "Agent" | "Task") && alive)
                 .then(|| run(current, tool_use_id, input, questions, naming))
         })
@@ -341,7 +339,7 @@ pub fn lines(entry: &SessionEntry, spawned: &Spawned) -> Lines {
                 .call_times
                 .get(id)
                 .filter(|_| timed)
-                .and_then(|(start, end)| end.map(|end| end - start));
+                .and_then(|times| times.closed.map(|closed| closed - times.logged));
             Some((id.clone(), Some(line(&title(input), outcome, took))))
         })
         .collect()

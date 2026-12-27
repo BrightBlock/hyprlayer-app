@@ -137,7 +137,12 @@ impl GlanceFold {
                 tool_use_id: Some(id),
                 status,
                 ..
-            } if status != "running" => self.run.spawn_done(id),
+            } => match status.as_str() {
+                "running" => {
+                    self.backgrounded.insert(id.clone());
+                }
+                _ => self.run.spawn_done(id),
+            },
             _ => {}
         }
     }

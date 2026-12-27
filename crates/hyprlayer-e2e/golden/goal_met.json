@@ -145,7 +145,7 @@
             "toolKilled": false,
             "turnEnds": [
               {
-                "cutBy": "user",
+                "cutBy": "send_now",
                 "status": "interrupted"
               },
               {

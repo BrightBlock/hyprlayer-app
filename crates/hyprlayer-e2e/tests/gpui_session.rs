@@ -732,13 +732,13 @@ impl Settled {
             .count()
     }
 
-    fn user_cuts(&self) -> usize {
+    fn sent_now_cuts(&self) -> usize {
         self.live
             .iter()
             .filter(|it| {
                 it.kind
                     == ItemKind::Interrupted {
-                        cut_by: Some(CutBy::User),
+                        cut_by: Some(CutBy::SendNow),
                     }
             })
             .count()
@@ -2092,9 +2092,9 @@ fn gpui_session() {
     j.guard(
         "the reply comes right after the message, and no row says the turn was interrupted",
         after == [instead, "E2E_HEARD_NOW"]
-            && cut.user_cuts() == 1
+            && cut.sent_now_cuts() == 1
             && cut.interrupted_rows() == 0,
-        json!({ "after": after, "userCuts": cut.user_cuts(), "interruptedRows": cut.interrupted_rows() }),
+        json!({ "after": after, "sentNowCuts": cut.sent_now_cuts(), "interruptedRows": cut.interrupted_rows() }),
     );
     compare(&mut j, "now.rest", &cut);
 

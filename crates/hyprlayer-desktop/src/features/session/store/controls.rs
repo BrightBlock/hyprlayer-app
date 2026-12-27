@@ -217,9 +217,17 @@ fn stop_interrupt(entry: &mut SessionEntry, ctx: &Ctx) -> Vec<Effect> {
     }]
 }
 
+// WHY: the stopped turn can end behind another device's send, whose items wait for a pull.
+fn holds_turn_end(entry: &SessionEntry) -> bool {
+    entry
+        .held
+        .iter()
+        .any(|arrival| matches!(arrival.item.event, SessionEvent::TurnDone { .. }))
+}
+
 /// `STOP_ESCALATION` after Stop's interrupt.
 pub fn stop_check(entry: &mut SessionEntry, ctx: &Ctx) -> Vec<Effect> {
-    if !entry.stop_unsettled || !is_working(&entry.view) {
+    if !entry.stop_unsettled || !is_working(&entry.view) || holds_turn_end(entry) {
         return Vec::new();
     }
     log::info!("{} did not stop after an interrupt; killing it", entry.id);

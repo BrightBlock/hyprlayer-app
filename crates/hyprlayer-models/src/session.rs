@@ -38,6 +38,7 @@ impl ExitOutcome {
 #[serde(rename_all = "snake_case")]
 pub enum CutBy {
     User,
+    SendNow,
     Agent,
     Goal,
     #[serde(other)]

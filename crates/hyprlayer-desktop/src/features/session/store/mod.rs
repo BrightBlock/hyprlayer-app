@@ -2,7 +2,7 @@
 //! TS `await` is a boundary: a step returns the effects to run, and their result comes back
 //! through another step. GPUI-free, so the E2E and the TLA+ mapping can name it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use hyprlayer_client::session::transcript::{
@@ -53,6 +53,8 @@ pub struct QueuedMessage {
     #[serde(default)]
     pub undelivered: bool,
     #[serde(default)]
+    pub unconfirmed: bool,
+    #[serde(default)]
     pub timing: Timing,
     /// The `send_tracked` call it came from; a requeue keeps it.
     #[serde(skip)]
@@ -71,6 +73,7 @@ impl QueuedMessage {
             client_message_id: None,
             held_after_seq: None,
             undelivered: false,
+            unconfirmed: false,
             timing: Timing::TurnEnd,
             ticket: None,
             resume: None,
@@ -472,8 +475,10 @@ pub enum HandBack {
     Declined(String),
     /// Its process ended holding them.
     All,
-    /// A logged exit or relaunch newer than when each was handed over dropped them.
-    HeldBefore(i64),
+    Logged {
+        declined: HashSet<String>,
+        ended: i64,
+    },
 }
 
 impl HandBack {
@@ -481,7 +486,12 @@ impl HandBack {
         match self {
             HandBack::Declined(id) => m.is(id),
             HandBack::All => true,
-            HandBack::HeldBefore(ended) => m.held_after_seq.is_some_and(|seq| seq < *ended),
+            HandBack::Logged { declined, ended } => {
+                m.held_after_seq.is_some_and(|seq| seq < *ended)
+                    || m.client_message_id
+                        .as_ref()
+                        .is_some_and(|id| declined.contains(id))
+            }
         }
     }
 }

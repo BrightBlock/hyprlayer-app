@@ -1,0 +1,223 @@
+{
+  "scenario": "gpui_session_images_kept",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "first": true,
+            "seen": [
+              [
+                "c81e1e",
+                "c81e1e"
+              ],
+              [
+                "1e3cc8",
+                "1e3cc8"
+              ]
+            ]
+          },
+          "guard": "the first card is red and opens red, the second is blue and opens blue",
+          "ok": true
+        }
+      ],
+      "step": "an agent reads an image, overwrites the file with another one and reads it again: each card shows and opens its own picture"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "seen": [
+              [
+                "14a03c",
+                "14a03c"
+              ],
+              [
+                "dcaa14",
+                "dcaa14"
+              ]
+            ]
+          },
+          "guard": "the group shows a green and a gold thumbnail, and each opens its own picture",
+          "ok": true
+        }
+      ],
+      "step": "two reads of one path in one step show two pictures"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "copy": true,
+            "file": true
+          },
+          "guard": "the blue picture opens the file itself, and the red one opens a copy that holds red",
+          "ok": true
+        }
+      ],
+      "step": "Open externally opens the file while it still holds the picture shown, and a copy of the picture once it does not"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "changed": true,
+            "changedOffline": true,
+            "goneOffline": {
+              "opened": false,
+              "said": "Couldn't open the image"
+            },
+            "unchanged": true,
+            "unchangedOffline": true
+          },
+          "guard": "unchanged it opens the file, connected or not; changed it opens the picture seen, or the file when that cannot be fetched; with neither it says so",
+          "ok": true
+        }
+      ],
+      "step": "a picture the agent saw scaled down: Open externally opens the file while it is as the agent read it, with the server gone too, and the copy once it changed"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "deleted": [
+              [
+                "c81e1e",
+                "c81e1e"
+              ],
+              [
+                "1e3cc8",
+                "1e3cc8"
+              ]
+            ],
+            "restarted": [
+              [
+                "c81e1e",
+                "c81e1e"
+              ],
+              [
+                "1e3cc8",
+                "1e3cc8"
+              ]
+            ]
+          },
+          "guard": "red opens red and blue opens blue with no file, before and after the restart",
+          "ok": true
+        }
+      ],
+      "step": "the cards keep their pictures after the file is deleted, and after the app restarts"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "loaded": true,
+            "seen": [
+              [
+                "1e3cc8",
+                "1e3cc8"
+              ]
+            ]
+          },
+          "guard": "the thumbnail loads red, and after the overwrite both it and the opened view are blue",
+          "ok": true
+        }
+      ],
+      "step": "a read whose picture was not kept shows the file: once the file changes, opening it brings the thumbnail along"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "agreed": true
+          },
+          "guard": "the agreeing copies show green, and the reused id shows the file, never another call's picture",
+          "ok": true
+        }
+      ],
+      "step": "a repeated tool id shows its picture while every copy agrees, and the file when they differ"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "shown": [
+              "14a03c",
+              "1e3cc8"
+            ]
+          },
+          "guard": "the file with a kept picture shows it, and the other shows its own file",
+          "ok": true
+        }
+      ],
+      "step": "a tool id used for two files never shows one file's picture on the other's card"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "followed": true,
+            "renamed": true,
+            "shown": true
+          },
+          "guard": "the green preview and its opened view both turn gold on open, and the next reply that names it shows the file as it is then",
+          "ok": true
+        }
+      ],
+      "step": "a picture named in a reply follows its file when it is opened, and when a later reply names it again"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "missing": true,
+            "refused": true
+          },
+          "guard": "an unknown tool call is unreferenced, and a read with no kept picture is missing",
+          "ok": true
+        }
+      ],
+      "step": "the server gives a picture only for a read this session made"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "loaded": true,
+            "seen": [
+              [
+                "dcaa14",
+                "dcaa14"
+              ],
+              [
+                "dcaa14",
+                "dcaa14"
+              ]
+            ]
+          },
+          "guard": "both cards show the file, and after it changes each thumbnail and opened view show it as it is now",
+          "ok": true
+        }
+      ],
+      "step": "against a server from before kept pictures, a thumbnail and its opened view still agree"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "changed": "the picture the agent saw",
+            "tooLarge": "the picture the agent saw",
+            "unchanged": "the file",
+            "viewed": [
+              "14a03c",
+              "14a03c"
+            ]
+          },
+          "guard": "the card and its opened view show the picture the agent saw, and the copy opened holds the unchanged file, or that picture",
+          "ok": true
+        }
+      ],
+      "step": "on a remote host, Open externally gets the file at full size while it is as the agent read it, and the picture the agent saw once it changed or is too large to send"
+    }
+  ]
+}

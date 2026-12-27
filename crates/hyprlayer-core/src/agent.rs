@@ -212,6 +212,19 @@ pub trait AgentDriver: Send + Sync {
     fn pid(&self) -> Option<u32>;
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Pace {
+    Queued,
+    NextStep,
+    Now,
+}
+
+impl Pace {
+    pub fn is_person(self) -> bool {
+        self != Self::Queued
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Message<'a> {
     pub text: &'a str,

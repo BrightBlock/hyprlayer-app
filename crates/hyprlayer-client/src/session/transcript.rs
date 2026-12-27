@@ -250,16 +250,22 @@ pub struct SessionView {
     pub pending_question: Option<PendingQuestion>,
     /// Asked while `pending_question` was open; shown in turn.
     pub queued_questions: Vec<PendingQuestion>,
-    /// When each top-level call was logged and when it last closed (its result, or the update
-    /// ending its background task), by tool use id.
     #[serde(skip)]
-    pub call_times: HashMap<String, (f64, Option<f64>)>,
+    pub call_times: HashMap<String, CallTimes>,
+    #[serde(skip)]
+    pub declined: HashSet<String>,
     /// Undecided permission cards currently in `items`.
     #[serde(skip)]
     open_permissions: usize,
     /// Index of the open top-level streaming assistant item in `items`, if any.
     #[serde(skip)]
     open_assistant_idx: Option<usize>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CallTimes {
+    pub logged: f64,
+    pub closed: Option<f64>,
 }
 
 impl SessionView {
@@ -281,6 +287,7 @@ impl SessionView {
             pending_question: None,
             queued_questions: Vec::new(),
             call_times: HashMap::new(),
+            declined: HashSet::new(),
             open_permissions: 0,
             open_assistant_idx: None,
         }
@@ -314,12 +321,11 @@ impl SessionView {
     /// The log time of an event just folded.
     pub fn note_time(&mut self, event: &SessionEvent, at: f64) {
         match event {
-            SessionEvent::ToolUse {
-                id,
-                parent_id: None,
-                ..
-            } => {
-                self.call_times.entry(id.clone()).or_insert((at, None));
+            SessionEvent::ToolUse { id, .. } => {
+                self.call_times.entry(id.clone()).or_insert(CallTimes {
+                    logged: at,
+                    closed: None,
+                });
             }
             SessionEvent::ToolResult {
                 tool_use_id: id, ..
@@ -334,8 +340,8 @@ impl SessionView {
     }
 
     fn close_call(&mut self, id: &str, at: f64) {
-        if let Some((_, end)) = self.call_times.get_mut(id) {
-            *end = Some(at);
+        if let Some(times) = self.call_times.get_mut(id) {
+            times.closed = Some(at);
         }
     }
 }
@@ -1057,6 +1063,9 @@ fn reduce_inner(view: &mut SessionView, event: &SessionEvent, seq: Option<i64>) 
             command_uuid,
             state,
         } => {
+            if state == "cancelled" {
+                view.declined.insert(command_uuid.clone());
+            }
             if state != "started" {
                 return false;
             }

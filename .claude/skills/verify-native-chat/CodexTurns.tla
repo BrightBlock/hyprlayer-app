@@ -40,7 +40,10 @@ VARIABLES
   checking, checkProc,
   restarts,
   \* sends now, and whether one cut the turn that was already answering its own message
-  nows, cutOwn
+  nows, cutOwn,
+  \* the unread messages a send now asked a new turn for (its own, or all that waited), less those
+  \* withdrawn, stopped or read since; whether a turn's end started a new one with none left
+  wants, unasked
 
 vars == <<alive, busy, turn, pipe, queue, cOpen, asked, starting, otherTools, noSteer, out,
           dActive, dReq, waiting, pending, stdinOpen, bus, dStarts, dUnnamed, dIntr, dHeld, dRestart,
@@ -48,7 +51,7 @@ vars == <<alive, busy, turn, pipe, queue, cOpen, asked, starting, otherTools, no
           vLive, streaming, vSeq, clicked, chip, sends,
           held, resent, toldSet,
           accepted, failed, delivered, interrupts, droppedStop,
-          dropped, resendDue, stopped, checking, checkProc, restarts, nows, cutOwn>>
+          dropped, resendDue, stopped, checking, checkProc, restarts, nows, cutOwn, wants, unasked>>
 
 codexVars == <<alive, busy, turn, pipe, queue, cOpen, asked, starting, otherTools, noSteer, out>>
 driverVars == <<dActive, dReq, waiting, pending, stdinOpen, bus, dStarts, dUnnamed, dIntr, dHeld, dRestart>>
@@ -69,7 +72,7 @@ Init ==
   /\ cOpen = {} /\ asked = {} /\ starting = {} /\ otherTools = 0 /\ noSteer = FALSE /\ out = <<>>
   /\ dActive = 0 /\ dReq = 0 /\ waiting = {} /\ pending = {} /\ stdinOpen = TRUE /\ bus = <<>>
   /\ dStarts = 0 /\ dUnnamed = FALSE /\ dIntr = FALSE /\ dHeld = <<>> /\ dRestart = FALSE
-  /\ nows = 0 /\ cutOwn = FALSE
+  /\ nows = 0 /\ cutOwn = FALSE /\ wants = {} /\ unasked = FALSE
   /\ live = TRUE /\ procs = 1 /\ exits = 0 /\ inTurn = FALSE /\ stored = {}
   /\ vLive = TRUE /\ streaming = FALSE /\ vSeq = <<>> /\ clicked = {}
   /\ chip = [m \in Composer |-> "none"] /\ sends = [m \in Composer |-> 0]
@@ -146,7 +149,7 @@ ClientSend(m) ==
        /\ Outcome(m, result, TRUE)
        /\ streaming' = (streaming \/ (~steer /\ result = "ok"))
   /\ sends' = [sends EXCEPT ![m] = @ + 1]
-  /\ stopped' = FALSE /\ UNCHANGED <<dropped, resendDue, checking, checkProc, restarts, nows, cutOwn>>
+  /\ stopped' = FALSE /\ UNCHANGED <<dropped, resendDue, checking, checkProc, restarts, nows, cutOwn, wants, unasked>>
   /\ UNCHANGED <<heldVars, alive, busy, turn, queue, cOpen, asked, starting, otherTools, noSteer, out,
                  live, procs, exits, inTurn, stored, vLive, vSeq, clicked, delivered,
                  interrupts, droppedStop>>
@@ -164,9 +167,9 @@ ClientNow(m) ==
   /\ m \in Composer /\ vLive /\ sends[m] = 0 /\ chip[m] = "none" /\ (streaming \/ vOpen /= {})
   /\ nows < MaxNows /\ nows' = nows + 1
   /\ IF live /\ InTurnNow /\ stdinOpen
-       THEN /\ CutFor({m})
+       THEN /\ CutFor({m}) /\ wants' = (IF m \in Commands THEN waiting ELSE wants \cup {m})
             /\ accepted' = accepted \cup {m} /\ failed' = failed
-            /\ dRestart' = TRUE
+            /\ dRestart' = (wants' /= {})
             /\ IF m \in Commands
                  THEN bus' = Append(bus, <<"declined", m>>) /\ UNCHANGED <<waiting, dHeld>>
                  ELSE waiting' = waiting \cup {m} /\ dHeld' = Append(dHeld, m) /\ bus' = bus
@@ -176,9 +179,9 @@ ClientNow(m) ==
             /\ SendServer(m, result) /\ Outcome(m, result, TRUE)
             /\ chip' = [chip EXCEPT ![m] = CASE result = "ok" -> "delivered" [] result = "gone" -> "queued"
                                              [] OTHER -> "none"]
-            /\ streaming' = streaming
+            /\ streaming' = streaming /\ wants' = wants
   /\ sends' = [sends EXCEPT ![m] = @ + 1]
-  /\ stopped' = FALSE /\ UNCHANGED <<dropped, resendDue, checking, checkProc, restarts, cutOwn>>
+  /\ stopped' = FALSE /\ UNCHANGED <<dropped, resendDue, checking, checkProc, restarts, cutOwn, unasked>>
   /\ UNCHANGED <<heldVars, alive, busy, turn, queue, cOpen, asked, starting, otherTools, noSteer, out,
                  live, procs, exits, inTurn, stored, vLive, vSeq, clicked, delivered,
                  interrupts, droppedStop>>
@@ -188,8 +191,8 @@ ClientNowWaiting ==
   LET S == Range(dHeld) \cap Composer IN
   /\ S /= {} /\ vLive /\ live /\ stdinOpen /\ InTurnNow
   /\ nows < MaxNows /\ nows' = nows + 1
-  /\ CutFor(S) /\ dRestart' = TRUE
-  /\ UNCHANGED <<dropped, resendDue, stopped, checking, checkProc, restarts, cutOwn>>
+  /\ CutFor(S) /\ dRestart' = TRUE /\ wants' = waiting
+  /\ UNCHANGED <<dropped, resendDue, stopped, checking, checkProc, restarts, cutOwn, unasked>>
   /\ UNCHANGED <<heldVars, alive, busy, turn, queue, cOpen, asked, starting, otherTools, noSteer, out,
                  dActive, dReq, waiting, pending, bus, dStarts, dUnnamed, dHeld, live, procs, exits,
                  inTurn, stored, viewVars, accepted, failed, delivered, interrupts, droppedStop>>
@@ -231,6 +234,17 @@ AgentHold(m) ==
                  procs, exits, inTurn, stored, viewVars, resent, toldSet, delivered,
                  interrupts, droppedStop, dropped, resendDue, stopped, restarts>>
 
+\* The chip's cancel, and Stop's first step: only a message not yet steered comes back.
+ClientWithdraw(m) ==
+  /\ m \in Range(dHeld) \cap Composer /\ vLive /\ live /\ chip[m] = "delivered"
+  /\ waiting' = waiting \ {m} /\ dHeld' = Remove(dHeld, m) /\ wants' = wants \ {m}
+  /\ dRestart' = (dRestart /\ wants' /= {})
+  /\ chip' = [chip EXCEPT ![m] = "returned"]
+  /\ UNCHANGED <<heldVars, codexVars, dActive, dReq, pending, stdinOpen, bus, dStarts, dUnnamed, dIntr,
+                 live, procs, exits, inTurn, stored, vLive, streaming, vSeq, clicked, sends, accepted,
+                 failed, delivered, interrupts, droppedStop, dropped, resendDue, stopped, checking,
+                 checkProc, restarts, nows, cutOwn, unasked>>
+
 (* ---- respond_permission and interrupt ---- *)
 
 \* respond_permission: an approval the Translator still holds is resolved and replied to;
@@ -269,7 +283,7 @@ CodexOwesTurn ==
 \* returns Ok and sends nothing, though codex may already run (or be about to run) a turn.
 Interrupt ==
   /\ interrupts < MaxInterrupts /\ live /\ stdinOpen
-  /\ interrupts' = interrupts + 1
+  /\ interrupts' = interrupts + 1 /\ wants' = {} /\ dRestart' = FALSE
   /\ IF dActive /= 0
        THEN WriteOk(<<"interrupt", dActive, {}>>) /\ UNCHANGED <<droppedStop, dIntr>>
      ELSE IF dReq /= 0 \/ dStarts > 0 \/ dUnnamed
@@ -277,9 +291,10 @@ Interrupt ==
      ELSE /\ UNCHANGED <<pipe, stdinOpen, dIntr>>
           /\ droppedStop' = (droppedStop \/ CodexOwesTurn)
   \* the composer's Stop, or another's: an agent's stop_agent, a goal
-  /\ stopped' \in {stopped, TRUE} /\ UNCHANGED <<dropped, resendDue, checking, checkProc, restarts>>
+  /\ stopped' \in {stopped, TRUE}
+  /\ UNCHANGED <<dropped, resendDue, checking, checkProc, restarts, nows, cutOwn, unasked>>
   /\ UNCHANGED <<heldVars, alive, busy, turn, queue, cOpen, asked, starting, otherTools, noSteer, out,
-                 dActive, dReq, waiting, pending, bus, dStarts, dUnnamed, dHeld, dRestart, live, procs, exits,
+                 dActive, dReq, waiting, pending, bus, dStarts, dUnnamed, dHeld, live, procs, exits,
                  inTurn, stored, viewVars, accepted, failed, delivered>>
 
 (* ---- codex app-server ---- *)
@@ -451,9 +466,8 @@ DriverRead ==
                       [] line[1] = "turnCompleted" /\ Restarts -> dStarts + 1
                       [] OTHER -> dStarts
      /\ dHeld' = SelectSeq(dHeld, LAMBDA m : m \in waiting')
-     /\ dRestart' = (dRestart /\ line[1] /= "turnCompleted"
-                       /\ ~(line[1] \in {"startOk", "startErr"} /\ dStarts' = 0 /\ dActive = 0 /\ dReq' = 0
-                              /\ ~dUnnamed'))
+     /\ wants' = wants \cap waiting'
+     /\ dRestart' = (dRestart /\ wants' /= {})
      \* an accepted start that names no turn still begins one: turn/started names it
      /\ dUnnamed' = CASE line[1] = "startOk" /\ line[2] = 0 -> TRUE
                        [] line[1] \in {"turnStarted", "turnCompleted"} -> FALSE
@@ -470,6 +484,7 @@ DriverRead ==
                dIntr' = FALSE /\ UNCHANGED <<pipe, stdinOpen>>
           [] OTHER -> UNCHANGED <<dIntr, pipe, stdinOpen>>
      /\ droppedStop' = (droppedStop \/ (dIntr /\ ~dIntr' /\ dActive' = 0 /\ CodexOwesTurn))
+     /\ unasked' = (unasked \/ (line[1] = "turnCompleted" /\ Restarts /\ wants = {}))
   /\ UNCHANGED <<heldVars, alive, busy, turn, queue, cOpen, asked, starting, otherTools, noSteer,
                  live, procs, exits, inTurn, stored, viewVars, accepted, failed,
                  delivered, interrupts>>
@@ -582,20 +597,22 @@ Quiet ==
 Done == Quiet /\ UNCHANGED vars
 
 \* The steps that send nothing now.
-Same(A) == A /\ UNCHANGED <<nows, cutOwn>>
+Same(A) == A /\ UNCHANGED <<nows, cutOwn, wants, unasked>>
 
 \* The steps that leave the relay's resends and the desktop's Stop as they are.
-Frame(A) == Same(A /\ UNCHANGED <<dropped, resendDue, stopped, checking, checkProc, restarts>>)
+Still(A) == A /\ UNCHANGED <<dropped, resendDue, stopped, checking, checkProc, restarts>>
+Frame(A) == Same(Still(A))
 
 Next ==
-  \/ \E m \in Composer : ClientSend(m) \/ ClientNow(m)
+  \/ \E m \in Composer : ClientSend(m) \/ ClientNow(m) \/ ClientWithdraw(m)
   \/ ClientNowWaiting
   \/ \E m \in Agent : Same(AgentCheck(m) \/ AgentHold(m))
   \/ \E r \in Asks : Frame(ClientAnswer(r) \/ AgentAnswer(r) \/ CodexAsk(r))
-  \/ Same(Interrupt) \/ Frame(DriverRelease)
-  \/ CodexRead /\ UNCHANGED <<dropped, resendDue, stopped, checking, checkProc, restarts, nows>>
+  \/ Interrupt \/ Frame(DriverRelease)
+  \/ CodexRead /\ UNCHANGED <<dropped, resendDue, stopped, checking, checkProc, restarts, nows, wants, unasked>>
   \/ Frame(CodexBegin \/ CodexOtherTool \/ CodexCommitSteer \/ CodexFinish \/ CodexExit)
-  \/ Frame(DriverRead \/ ClientReload \/ ClientResume)
+  \/ Still(DriverRead) /\ UNCHANGED <<nows, cutOwn>>
+  \/ Frame(ClientReload \/ ClientResume)
   \/ Same(Relay \/ RelayResend \/ ClientRestart) \/ Done
 
 Spec == Init /\ [][Next]_vars
@@ -641,6 +658,10 @@ InterruptHonored == ~droppedStop
 
 \* A send now never cuts the turn already answering its message: codex would not run it again.
 NowAnswered == ~cutOwn
+
+\* A cut turn is followed by a new one only for a send now nobody took back: after a withdrawal
+\* or a Stop, what codex left unread goes back to its sender.
+RestartWanted == ~unasked
 
 TypeOK ==
   /\ Range(dHeld) \subseteq waiting /\ dRestart \in BOOLEAN /\ nows \in Nat /\ cutOwn \in BOOLEAN

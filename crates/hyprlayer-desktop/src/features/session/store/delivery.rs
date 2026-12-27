@@ -42,6 +42,7 @@ pub fn hand_back(
         .collect();
     for (m, _) in entry.queued.iter_mut().zip(&back).filter(|(_, b)| **b) {
         m.client_message_id = None;
+        m.unconfirmed = false;
     }
     if unechoed {
         let returned = take_unechoed(entry, which);
@@ -152,8 +153,6 @@ pub(super) fn settle_unechoed(entry: &mut SessionEntry, echoed: &HashSet<&str>) 
     });
 }
 
-/// A fold or pull can bring a delivered message's echo, or the process end that dropped it, in
-/// without its live event.
 pub fn settle_folded(entry: &mut SessionEntry, ctx: &Ctx) -> Vec<Effect> {
     if !entry.queued.iter().any(QueuedMessage::delivered) && entry.unechoed.is_empty() {
         return Vec::new();
@@ -191,8 +190,15 @@ pub fn settle_folded(entry: &mut SessionEntry, ctx: &Ctx) -> Vec<Effect> {
         settle_delivered(entry, id, ctx.now);
     }
     settle_unechoed(entry, &stored.iter().map(String::as_str).collect());
-    let (returned, mut effects) = hand_back(entry, &HandBack::HeldBefore(ended), true);
+    let which = HandBack::Logged {
+        declined: entry.view.declined.clone(),
+        ended,
+    };
+    let (returned, mut effects) = hand_back(entry, &which, true);
     if returned {
+        if entry.view.streaming {
+            entry.hold = Hold::HandedBack;
+        }
         effects.extend(flush_queued_message(entry, ctx));
     }
     effects
@@ -464,33 +470,92 @@ pub fn send_failed(
             effects.push(Effect::Returned(vec![send.message]));
             effects.push(Effect::Failed(error));
         }
-        SendHow::HandOver { .. } => {
-            // Kept for the turn's end: its flush pulls first, and resumes a harness not yet live.
-            if stale.is_some() || not_found {
-                if let Some(chip) = entry.queued.iter_mut().find(|m| m.is(&id)) {
-                    chip.client_message_id = None;
-                }
-                if entry.view.streaming {
-                    entry.hold = Hold::HandedBack;
-                }
-                if let Some(s) = stale {
-                    effects.extend(sync_input(
-                        entry,
-                        SyncInput::Stale {
-                            rev: s.rev,
-                            committed_rev: s.committed_rev,
-                        },
-                        ctx,
-                    ));
+        SendHow::HandOver { now } => {
+            let at = entry.queued.iter().position(|m| m.is(&id));
+            let dropped = error.code == WireError::disconnected().code;
+            if let (Some(at), true, false) = (at, dropped, entry.stopped) {
+                entry.queued[at].unconfirmed = true;
+                return effects;
+            }
+            let returned = stale.is_none() && !not_found;
+            if returned || entry.stopped {
+                entry.queued.retain(|m| !m.is(&id));
+                effects.push(Effect::Returned(vec![send.message]));
+                if returned {
+                    effects.push(Effect::Failed(error));
                 }
                 return effects;
             }
-            entry.queued.retain(|m| !m.is(&id));
-            effects.push(Effect::Returned(vec![send.message]));
-            effects.push(Effect::Failed(error));
+            // WHY: kept for the turn's end, whose flush pulls first and resumes a harness not yet live.
+            if let Some(at) = at {
+                entry.queued[at].client_message_id = None;
+            }
+            if entry.view.streaming {
+                entry.hold = Hold::HandedBack;
+            }
+            let Some(s) = stale else {
+                return effects;
+            };
+            let missed = entry
+                .sync
+                .as_ref()
+                .is_some_and(|sync| s.committed_rev > sync.local_rev);
+            let again = at.filter(|_| now && missed && entry.view.streaming);
+            let again = again.map(|at| entry.queued.remove(at));
+            effects.extend(sync_input(
+                entry,
+                SyncInput::Stale {
+                    rev: s.rev,
+                    committed_rev: s.committed_rev,
+                },
+                ctx,
+            ));
+            match again {
+                Some(message) => {
+                    effects.extend(defer_pulled(entry, message, Later::HandOver { now }, ctx));
+                }
+                None if !is_busy(&entry.view) => effects.extend(requeued(entry, ctx)),
+                None => {}
+            }
         }
     }
     effects
+}
+
+// WHY: the link dropped before the server's reply, so it may or may not have the message. It
+// ignores one it already took in; a server without `send_now` would run it twice.
+pub(super) fn settle_unconfirmed(entry: &mut SessionEntry, ctx: &Ctx) -> Vec<Effect> {
+    if !ctx.send_now {
+        let (back, kept) = std::mem::take(&mut entry.queued)
+            .into_iter()
+            .partition::<Vec<_>, _>(|m| m.unconfirmed);
+        entry.queued = kept;
+        return (!back.is_empty())
+            .then(|| Effect::Returned(back.iter().map(QueuedMessage::unsent).collect()))
+            .into_iter()
+            .collect();
+    }
+    let busy = is_busy(&entry.view);
+    let base_rev = entry.sync.as_ref().map(|s| s.local_rev);
+    entry
+        .queued
+        .iter_mut()
+        .filter(|m| m.unconfirmed)
+        .filter_map(|m| {
+            m.unconfirmed = false;
+            let id = m.client_message_id.take()?;
+            let message = m.clone();
+            m.client_message_id = busy.then(|| id.clone());
+            busy.then_some(Effect::Send(Outgoing {
+                client_message_id: id,
+                how: SendHow::HandOver {
+                    now: message.timing == Timing::Now,
+                },
+                message,
+                base_rev,
+            }))
+        })
+        .collect()
 }
 
 // A refused send never reached the harness, so the turn it opened locally never ran. But a log

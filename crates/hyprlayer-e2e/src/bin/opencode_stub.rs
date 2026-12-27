@@ -72,6 +72,7 @@ struct Stub {
     cut: Mutex<Option<String>>,
     ids: AtomicU64,
     answer_lost: AtomicBool,
+    aside: AtomicBool,
     /// Sign-in attempts: their label and how often their status was read.
     attempts: Mutex<HashMap<String, (String, u32)>>,
 }
@@ -105,6 +106,7 @@ fn main() {
         cut: Mutex::new(None),
         ids: AtomicU64::new(0),
         answer_lost: AtomicBool::new(false),
+        aside: AtomicBool::new(false),
         attempts: Mutex::new(HashMap::new()),
     });
     let auth = format!("Basic {}", base64(&format!("opencode:{password}")));
@@ -440,6 +442,12 @@ impl Stub {
             let session = live.get_mut(id).unwrap();
             (session.stop, session.moved) = (stop.clone(), moved.clone());
         }
+        if self.aside.swap(false, Ordering::SeqCst) {
+            self.tell_result(
+                id,
+                "<background-result kind=\"shell\" id=\"sh_stub\" state=\"completed\">\nslept\n</background-result>",
+            );
+        }
         self.tell(id, "session.execution.started", json!({ "sessionID": id }));
         let (stub, id) = (self.clone(), id.to_string());
         std::thread::spawn(move || {
@@ -706,7 +714,8 @@ impl Stub {
                 return false;
             }
         }
-        let result = json!([{ "type": "text", "text": "Command moved to the background." }]);
+        let result = json!([{ "type": "text", "text": "Command moved to the background (shell ID: sh_stub)" }]);
+        self.aside.store(true, Ordering::SeqCst);
         self.part(
             id,
             step,
@@ -860,12 +869,20 @@ impl Stub {
         while !release.exists() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(50));
         }
+        self.tell_result(
+            id,
+            &format!(
+                "<background-result kind=\"subagent\" sessionID=\"{child}\" state=\"completed\" description=\"Read the config\">\nSTUB_CHILD_RESULT\n</background-result>"
+            ),
+        );
+    }
+
+    fn tell_result(&self, id: &str, text: &str) {
         self.tell(
             id,
             "session.inbox.enqueued",
-            json!({ "sessionID": id, "inboxID": format!("msg_stub{}", self.next()), "item": { "type": "synthetic", "payload": { "text": format!(
-                "<background-result kind=\"subagent\" sessionID=\"{child}\" state=\"completed\" description=\"Read the config\">\nSTUB_CHILD_RESULT\n</background-result>"
-            ) } } }),
+            json!({ "sessionID": id, "inboxID": format!("msg_stub{}", self.next()),
+                    "item": { "type": "synthetic", "payload": { "text": text } } }),
         );
     }
 

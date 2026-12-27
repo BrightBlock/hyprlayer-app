@@ -1,0 +1,171 @@
+{
+  "scenario": "gpui_mid_turn",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "chat": {
+              "composer": "first note\n\nsecond note",
+              "kinds": [
+                "user",
+                "assistant",
+                "user",
+                "tool",
+                "interrupted"
+              ],
+              "link": "attached",
+              "queued": [],
+              "state": "running",
+              "streaming": false
+            },
+            "turnsOpened": [
+              "E2E_HELLO",
+              "E2E_SLOW run it"
+            ]
+          },
+          "guard": "both wait in the composer, codex opens no turn for either, and the chat stays live",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "chat": {
+              "composer": "",
+              "kinds": [
+                "user",
+                "assistant",
+                "user",
+                "tool",
+                "interrupted",
+                "user",
+                "assistant"
+              ],
+              "link": "attached",
+              "queued": [],
+              "state": "running",
+              "streaming": false
+            }
+          },
+          "guard": "sent again, they are answered",
+          "ok": true
+        }
+      ],
+      "step": "Stop after Enter and a send now gives both messages back"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "chat": {
+              "composer": "",
+              "kinds": [
+                "user",
+                "assistant",
+                "user",
+                "tool",
+                "interrupted",
+                "user",
+                "assistant",
+                "user",
+                "interrupted",
+                "user",
+                "assistant"
+              ],
+              "link": "attached",
+              "queued": [],
+              "state": "running",
+              "streaming": false
+            },
+            "turnsOpened": [
+              "E2E_HELLO",
+              "E2E_SLOW run it",
+              "first note\n\nsecond note",
+              "E2E_WRITES a long answer",
+              "E2E_HELLO my follow-up"
+            ]
+          },
+          "guard": "it opens the next turn and is answered once, and nothing stays queued",
+          "ok": true
+        }
+      ],
+      "step": "a message handed back while the desktop was away is sent when it returns"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "chat": {
+              "composer": "",
+              "kinds": [
+                "user",
+                "assistant",
+                "user",
+                "tool",
+                "interrupted",
+                "user",
+                "assistant",
+                "user",
+                "interrupted",
+                "user",
+                "assistant",
+                "user",
+                "tool",
+                "user",
+                "assistant"
+              ],
+              "link": "attached",
+              "queued": [],
+              "state": "running",
+              "streaming": false
+            },
+            "keptQueued": true,
+            "timesSent": 1
+          },
+          "guard": "the composer stays empty and the message shows once",
+          "ok": true
+        }
+      ],
+      "step": "a message whose reply was lost with the link stays queued, and is answered once"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "chat": {
+              "composer": "",
+              "kinds": [
+                "user",
+                "assistant",
+                "user",
+                "tool",
+                "interrupted",
+                "user",
+                "assistant",
+                "user",
+                "interrupted",
+                "user",
+                "assistant",
+                "user",
+                "tool",
+                "user",
+                "assistant",
+                "user",
+                "tool",
+                "interrupted",
+                "user",
+                "assistant"
+              ],
+              "link": "attached",
+              "queued": [],
+              "state": "running",
+              "streaming": false
+            }
+          },
+          "guard": "the message is answered and nothing force-stops the chat",
+          "ok": true
+        }
+      ],
+      "step": "another desktop's Stop leaves the chat running once the message it handed back opens a turn"
+    }
+  ]
+}
