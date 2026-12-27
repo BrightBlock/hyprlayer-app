@@ -742,13 +742,18 @@ impl Transcript {
                     .on_click(self.toggler(id.to_string(), cx))
                     .child(
                         div()
+                            .min_w_0()
                             .flex()
                             .items_center()
                             .gap(zpx(4.))
                             .typed(Type::Ui)
                             .text_color(t.ink_dim)
-                            .child(icon(Key::Warning, Size::Xs).text_color(t.warn))
-                            .child(detail.to_string()),
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .child(icon(Key::Warning, Size::Xs).text_color(t.warn)),
+                            )
+                            .child(div().min_w_0().child(detail.to_string())),
                     )
                     .child(chevron(open, None, cx)),
             )

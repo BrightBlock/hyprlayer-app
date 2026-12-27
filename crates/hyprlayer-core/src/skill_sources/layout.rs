@@ -26,6 +26,16 @@ pub struct Layout {
     agents_skills: PathBuf,
 }
 
+pub(super) trait AtPath<T> {
+    fn at(self, path: &Path) -> std::io::Result<T>;
+}
+
+impl<T> AtPath<T> for std::io::Result<T> {
+    fn at(self, path: &Path) -> std::io::Result<T> {
+        self.map_err(|e| std::io::Error::new(e.kind(), format!("{}: {e}", path.display())))
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinkMade {
     Symlink,
@@ -243,8 +253,8 @@ impl Layout {
         let mut out: Vec<(Vec<SkillTarget>, PathBuf, PathBuf)> = Vec::new();
         for &target in targets {
             let parent = self.link_dir(target);
-            std::fs::create_dir_all(parent)?;
-            let physical = std::fs::canonicalize(parent)?;
+            std::fs::create_dir_all(parent).at(parent)?;
+            let physical = std::fs::canonicalize(parent).at(parent)?;
             match out.iter_mut().find(|(_, _, seen)| *seen == physical) {
                 Some((carried, link, _)) => {
                     carried.push(target);
@@ -382,7 +392,7 @@ impl Layout {
                     remove_link(&link).map_err(std::io::Error::other)?;
                 }
             }
-            self.link_skill(carried[0], folder)?;
+            self.link_skill(carried[0], folder).at(&link)?;
             changed = true;
         }
         Ok(changed)
@@ -462,8 +472,11 @@ pub fn remove_any(path: &Path) {
 
 /// Removes a link, a junction or an owned copy; the caller has already proven it's ours.
 pub fn remove_link(link: &Path) -> crate::error::Result<()> {
-    let meta = std::fs::symlink_metadata(link)?;
-    crate::worktree::thoughts_links::remove_existing_link(link, &meta)
+    let meta = std::fs::symlink_metadata(link).at(link)?;
+    match crate::worktree::thoughts_links::remove_existing_link(link, &meta) {
+        Err(crate::error::CoreError::Io(e)) => Ok(Err(e).at(link)?),
+        removed => removed,
+    }
 }
 
 impl Layout {
@@ -527,14 +540,14 @@ impl Layout {
 }
 
 pub fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
-    for entry in std::fs::read_dir(from)? {
-        let entry = entry?;
+    for entry in std::fs::read_dir(from).at(from)? {
+        let entry = entry.at(from)?;
         let dest = to.join(entry.file_name());
-        if entry.file_type()?.is_dir() {
-            std::fs::create_dir(&dest)?;
+        if entry.file_type().at(&entry.path())?.is_dir() {
+            std::fs::create_dir(&dest).at(&dest)?;
             copy_tree(&entry.path(), &dest)?;
         } else {
-            std::fs::copy(entry.path(), &dest)?;
+            std::fs::copy(entry.path(), &dest).at(&dest)?;
         }
     }
     Ok(())

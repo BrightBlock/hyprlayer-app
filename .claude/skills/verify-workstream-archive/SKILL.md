@@ -62,18 +62,19 @@ one goes in the spec and in this table, with how archive confirms it is gone.
 | `watch` | `WatchHandle::release`, index/watcher.rs:34 | `configure` after the unwatches; notify's Windows thread answers it only after closing their handles (watcher.rs:44) |
 | `terminal` | `TerminalRegistry::remove_for_workstream` (runtime/terminal_registry.rs:101) → `PtySession::kill_all` (terminal/mod.rs:816) ends the terminal's job | `PtySession::released` (terminal/mod.rs:849): the job has no processes; awaited in `stop_for_archive` (workstreams.rs:2216) |
 | `script` | `ScriptRegistry::clear_workstream` (runtime/script_registry.rs:153), a `PtySession` | as `terminal` |
-| `harness` | `end_quietly_and_await_exit` (workstreams.rs:2202) | `SupervisedChild::wait` (process/mod.rs:905) returns only once the harness's job is empty, before the session leaves the registry |
+| `archive_script` | what the Archive script left running: `Run::drive` ends its job once the script exits (`ends_with_child`, runtime/scripts.rs) | `end_tree` (process/mod.rs): the job has no processes, before the run returns and the archive goes on |
+| `harness` | `end_quietly_and_await_exit` (workstreams.rs:2202) | `SupervisedChild::wait` (process/mod.rs:957) returns only once the harness's job is empty, before the session leaves the registry |
 
 | Model action | Code |
 |---|---|
 | `Start` | `stop_for_archive`, workstreams.rs:2184 (called at 2005), then the watch release at workstreams.rs:2062 |
 | `Released(h)` | the OS closing the handles: a job emptying, notify's thread closing a directory handle |
 | `Stopped` | the waits above |
-| `Move` with retries | `move_worktree`, worktree/manager.rs:811; `MOVE_RETRY_BACKOFFS` (manager.rs:16) |
+| `Move` with retries | `move_worktree`, worktree/manager.rs:815; `MOVE_RETRY_BACKOFFS` (manager.rs:16) |
 | rollback re-arm | `watch.insert` on a failed move, workstreams.rs:2084 |
-| `Look`, `Prune` | `prune_listed`, `prune` and `hold`, worktree/manager.rs:670, 699 and 775; git only lists (`clean_ignored`, manager.rs:543), with the worktree's own folder held (`hold_root`, manager.rs:749) |
-| `Refuse` | `ensure_git_removes`, manager.rs:642 |
-| `TakeOut`, `Remove` | `take_out_links` (manager.rs:621), then `git worktree remove`: `WorktreeManager::remove` (manager.rs:415) and `remove_claude_layout` (hook.rs:297) |
+| `Look`, `Prune` | `prune_listed`, `prune` and `hold`, worktree/manager.rs:674, 703 and 779; git only lists (`clean_ignored`, manager.rs:547), with the worktree's own folder held (`hold_root`, manager.rs:753) |
+| `Refuse` | `ensure_git_removes`, manager.rs:646 |
+| `TakeOut`, `Remove` | `take_out_links` (manager.rs:625), then `git worktree remove`: `WorktreeManager::remove` (manager.rs:419) and `remove_claude_layout` (hook.rs:298) |
 
 ## What it leaves out
 

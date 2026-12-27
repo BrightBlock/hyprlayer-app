@@ -74,14 +74,11 @@ pub async fn probe(bin: &Path, path_env: &OsString) -> Result<AntigravityProbe> 
             .into_iter()
             .find(|s| !s.is_empty());
         let detail = match (output.exit_code, message) {
-            (_, Some(msg)) => msg.to_string(),
+            (_, Some(msg)) => msg.trim_start_matches("Error: ").to_string(),
             (Some(code), None) => format!("`agy models` exited with status {code}"),
             (None, None) => "`agy models` terminated unexpectedly".to_string(),
         };
-        return Err(CoreError::OutputParse {
-            program: "agy".into(),
-            detail,
-        });
+        return Err(CoreError::AntigravityUnchecked { detail });
     }
     let (account, method) = status_res
         .ok()

@@ -169,6 +169,14 @@
         },
         {
           "evidence": {
+            "between": true,
+            "listed": true
+          },
+          "guard": "with two long comments over it, Binary file still sits between them and the footer",
+          "ok": true
+        },
+        {
+          "evidence": {
             "blocks": [
               {
                 "line": 2,
@@ -309,6 +317,42 @@
         }
       ],
       "step": "submit a change request: the implement agent receives it once and the round is delivered"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "oneLine": true,
+            "shown": true
+          },
+          "guard": "Changes requested is as tall as it is with room to spare, and Submit review stays in the window",
+          "ok": true
+        }
+      ],
+      "step": "the review's status stays on one line at 1180 wide"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "apart": true,
+            "besideTheList": true,
+            "cut": [],
+            "drawn": [
+              "review-mark-all",
+              "review-submit",
+              "review-ship",
+              "review-file-viewed",
+              "review-mode:unified",
+              "review-mode:split",
+              "review-next"
+            ]
+          },
+          "guard": "none is cut short or over another, and the footer's button stays right of the file list",
+          "ok": true
+        }
+      ],
+      "step": "at 1180 wide and the largest text the review's controls stay apart and in reach"
     },
     {
       "guards": [

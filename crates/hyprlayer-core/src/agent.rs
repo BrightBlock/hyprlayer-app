@@ -188,6 +188,10 @@ pub trait AgentDriver: Send + Sync {
 
     fn interrupt(&self) -> Result<()>;
 
+    fn stay_stopped(&self) -> Result<()> {
+        Ok(())
+    }
+
     // WHY: agy can carry a stopped prompt out later, so a Stop is stored with the ones it left open.
     fn open_prompts(&self) -> Vec<OpenPrompt> {
         Vec::new()
@@ -299,6 +303,9 @@ impl AgentDriver for ClaudeDriver {
     }
     fn interrupt(&self) -> Result<()> {
         self.interrupt()
+    }
+    fn stay_stopped(&self) -> Result<()> {
+        self.stay_stopped()
     }
     fn reports_context(&self) -> bool {
         self.reports_context()

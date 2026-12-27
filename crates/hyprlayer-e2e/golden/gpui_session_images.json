@@ -100,6 +100,14 @@
       "guards": [
         {
           "evidence": {
+            "hovered": true,
+            "over": []
+          },
+          "guard": "a hover shows the thumbnail's name, and a click before it shows leaves the picture clear",
+          "ok": true
+        },
+        {
+          "evidence": {
             "arrows": true,
             "closed": true,
             "left": true,

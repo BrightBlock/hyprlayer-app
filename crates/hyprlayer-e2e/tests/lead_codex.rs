@@ -2259,6 +2259,20 @@ async fn relative_forms(
         expected &= verdict == says;
         verdicts.insert(case.into(), verdict.into());
     }
+    let checkout_file = format!("touch '{}/a'", slashed(repo));
+    let answer = hook_answer(&guard, env, repo, "Bash", &checkout_file).await;
+    let reason = text(&answer, "/hookSpecificOutput/permissionDecisionReason");
+    let names = |folder: &Path| {
+        let folder = std::fs::canonicalize(folder).expect("a folder of the Lead's");
+        let folder = folder.display().to_string();
+        reason.contains(&format!("`{}`", folder.trim_start_matches(r"\\?\")))
+    };
+    let named = json!({ "scratch": names(&scratch), "worktree": names(own) });
+    j.guard(
+        "a refused full path names the folders the Lead may write in",
+        named == json!({ "scratch": true, "worktree": true }),
+        named,
+    );
     std::fs::remove_dir_all(&scratch).expect("remove the scratch folder");
     j.guard(
         "a refused relative write names the folder it was judged in, or a `cd` into a folder that isn't there yet, and advises a full path only when that would pass",

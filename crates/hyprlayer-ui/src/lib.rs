@@ -31,6 +31,7 @@ pub mod meter;
 pub mod note;
 pub mod picture;
 pub mod popover;
+pub mod reveal;
 pub mod rows;
 pub mod scale;
 pub mod segmented;

@@ -403,6 +403,10 @@ impl ScriptService<'_> {
             .timeout(Duration::from_secs(timeout))
             .finishes_on_stop()
             .in_repo(&launch.cwd);
+        let exec = match kind {
+            ScriptKind::Archive => exec.ends_with_child(),
+            _ => exec,
+        };
 
         let started = std::time::Instant::now();
         let (phase, code, output) = match exec.run_unchecked().await {

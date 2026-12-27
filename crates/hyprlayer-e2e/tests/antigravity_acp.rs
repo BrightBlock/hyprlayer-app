@@ -110,7 +110,7 @@ async fn antigravity_acp() {
         "signed-out probe succeeds with signed_in false and network error fails with Err",
         !signed_out.signed_in
             && signed_out.models.is_empty()
-            && probe_err.code == "output_parse"
+            && probe_err.code == "antigravity_unchecked"
             && probe_err.message.contains("network unreachable"),
         json!({
             "signedOut": signed_out.signed_in,

@@ -504,6 +504,10 @@ fn gpui_add_project() {
     j.step("the server picker lists the server's folders, filters, descends and hands one back");
     // Browse opens it only for a remote host, which this sandbox is not, so it is opened directly.
     let chosen = Rc::new(RefCell::new(None::<String>));
+    for n in 0..30 {
+        std::fs::write(sandbox.home.join("code").join(format!("note-{n:02}")), "")
+            .expect("write a file beside the repositories");
+    }
     let start = format!("{}/", path(&sandbox.home.join("code")));
     let start_text = start.clone();
     let picked = chosen.clone();
@@ -518,6 +522,13 @@ fn gpui_add_project() {
     let (listed, _) = shell.wait(SETTLE, |d| {
         painted(d, "browse:demo") && painted(d, "browse:upstream")
     });
+    let [folder, file] = ["browse:demo", "browse:note-00"]
+        .map(|id| shell.bounds_of(id).map(|b| f32::from(b.size.height)));
+    j.guard(
+        "in a folder with more files than fit, a file's row is as tall as a folder's",
+        folder.is_some() && file == folder,
+        json!({ "sameHeight": file == folder }),
+    );
     fill(&mut shell, "browse-path", &format!("{}de", start_text));
     let (filtered, _) = shell.wait(SETTLE, |d| {
         painted(d, "browse:demo") && !painted(d, "browse:upstream")

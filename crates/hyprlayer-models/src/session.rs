@@ -71,6 +71,10 @@ pub enum CommandCause {
 }
 
 impl CutBy {
+    pub fn is_stop(self) -> bool {
+        matches!(self, CutBy::User | CutBy::Agent | CutBy::Goal)
+    }
+
     pub fn is_noticed(self) -> bool {
         matches!(self, CutBy::Agent | CutBy::Goal)
     }

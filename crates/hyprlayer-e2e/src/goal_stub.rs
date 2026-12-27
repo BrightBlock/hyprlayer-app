@@ -35,6 +35,14 @@ fn control_dir(sandbox: &Sandbox) -> PathBuf {
     sandbox.root.join("goal-control")
 }
 
+pub fn hooks(sandbox: &Sandbox, session_id: &str) -> Vec<String> {
+    std::fs::read_to_string(control_dir(sandbox).join(session_id).join("hooks.log"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
 fn write(dir: &Path, name: &str, contents: &str) {
     std::fs::create_dir_all(dir).expect("create the control dir");
     std::fs::write(dir.join(name), contents).expect("write a control");

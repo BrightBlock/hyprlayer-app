@@ -22,6 +22,7 @@ const WAKE_PASS: &str = "session(s) the last server stopped";
 const WAKE_CAPPED: &str = "restart wakes never finished a turn";
 const WAKES_LEFT: &str = "wake(s) an earlier start never ran";
 const TASK: &str = "Watch the build";
+const STOPPED_WORK: &str = "do not start or go on with the stopped work";
 
 /// Logs each launch's argv and every stdin line under `stub-sessions/<session id>/`. A turn
 /// carrying `ASK_PERMISSION` asks and waits for the answer; one carrying `BACKGROUND` starts a
@@ -50,8 +51,10 @@ if [ -n "$sid" ] && [ -f "$stubs/slow" ]; then
 fi
 [ -z "$noinit" ] && printf '{"type":"system","subtype":"init","session_id":"%s","model":"claude-e2e","tools":[]}\n' "$sid"
 turn=0
+hooked=""
 while IFS= read -r line; do
   printf '%s\n' "$line" >> "$dir/stdin.log"
+  case "$line" in *'"subtype":"initialize"'*) hooked=1 ;; esac
   case "$line" in *'"type":"user"'*) ;; *) continue ;; esac
   [ -f "$dir/hang" ] || [ -n "$noinit" ] && continue
   turn=$((turn + 1))
@@ -61,12 +64,30 @@ while IFS= read -r line; do
       IFS= read -r response || break
       printf '%s\n' "$response" >> "$dir/stdin.log"
       ;;
-    *BACKGROUND*)
+    *BACKGROUND*|*CUT_SHORT*)
       printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu-bg-%s","name":"Bash","input":{"command":"make watch","run_in_background":true,"description":"Watch the build"}}]},"session_id":"%s"}\n' "$turn" "$sid"
       printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu-bg-%s","content":"Command running in background with ID: bg%s."}]},"session_id":"%s"}\n' "$turn" "$turn" "$sid"
       ;;
   esac
+  case "$line" in
+    *CUT_SHORT*|*SLOW_STOP*)
+      while IFS= read -r stop; do
+        printf '%s\n' "$stop" >> "$dir/stdin.log"
+        case "$stop" in *'"subtype":"interrupt"'*) break ;; esac
+      done
+      case "$line" in *SLOW_STOP*) sleep 0.4 ;; esac
+      printf '{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_streaming","session_id":"%s","num_turns":%s,"total_cost_usd":0,"usage":{"input_tokens":1,"output_tokens":1,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}\n' "$sid" "$turn"
+      continue
+      ;;
+  esac
   printf '{"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"%s","num_turns":%s,"total_cost_usd":0,"usage":{"input_tokens":1,"output_tokens":1,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}\n' "$sid" "$turn"
+  case "$hooked$line" in
+    1*'[from hyprlayer]'*)
+      printf '{"type":"control_request","request_id":"hook-1","request":{"subtype":"hook_callback","callback_id":"stopped","input":{"prompt":"<task-notification>"}}}\n'
+      IFS= read -r answered || break
+      printf '%s\n' "$answered" >> "$dir/stdin.log"
+      ;;
+  esac
 done
 "#;
 
@@ -109,6 +130,23 @@ async fn stale_session_rows() {
         "a turn starts a background task and ends",
         opened && started.last().is_some_and(is_turn_done),
         json!({ "opened": opened, "turnDone": started.last().is_some_and(is_turn_done) }),
+    );
+    let (cut_short, mut stopped_events) =
+        start_session(&mut j, &client, &ws, "CUT_SHORT watch the build").await;
+    j.alias(&cut_short, "$STOPPED");
+    recv_until(&mut stopped_events, |e| {
+        matches!(e, SessionEvent::ToolUse { .. })
+    })
+    .await;
+    client
+        .interrupt_session(cut_short.clone())
+        .await
+        .expect("interrupt_session");
+    let cut = recv_until(&mut stopped_events, is_turn_done).await;
+    j.guard(
+        "a turn with a background task open is stopped",
+        cut.last().is_some_and(is_turn_done),
+        json!({ "turnDone": cut.last().is_some_and(is_turn_done) }),
     );
     let (idle, mut idle_events) = start_session(&mut j, &client, &ws, "hello").await;
     j.alias(&idle, "$IDLE");
@@ -170,14 +208,25 @@ async fn stale_session_rows() {
         ("ended", ended.as_str()),
     ];
 
-    j.step("restart after a clean shutdown");
+    let (slow, mut slow_events) = start_session(&mut j, &client, &ws, "SLOW_STOP hello").await;
+    j.alias(&slow, "$SLOW");
+    recv_until(&mut slow_events, |e| matches!(e, SessionEvent::Init { .. })).await;
+    eventually(IO, || user_lines(&stubs, &slow) == 1).await;
+
+    j.step("restart after a clean shutdown, right after a stop");
     drop((
         parked_events,
         background_events,
+        stopped_events,
         idle_events,
         loop_events,
         ended_events,
+        slow_events,
     ));
+    client
+        .interrupt_session(slow.clone())
+        .await
+        .expect("interrupt_session");
     let stopped = server.shutdown(&client).await;
     j.guard(
         "the server stops",
@@ -216,6 +265,39 @@ async fn stale_session_rows() {
             .iter()
             .all(|name| record[name]["launches"] == 1 && record[name]["wakes"] == 0),
         record.clone(),
+    );
+    let slow_wakes = stub_lines(&stubs, &slow, "stdin.log")
+        .iter()
+        .filter(|line| line.contains(WAKE_HEADER))
+        .count();
+    j.guard(
+        "a stop still landing as the server stops is kept: nothing wakes the session",
+        slow_wakes == 0,
+        json!({ "wakes": slow_wakes }),
+    );
+    let told = |id: &str| {
+        let lines = stub_lines(&stubs, id, "stdin.log");
+        let has = |needle: &str| lines.iter().any(|line| line.contains(needle));
+        json!({
+            "wakeNamesTask": lines.iter().any(|l| l.contains(WAKE_HEADER) && l.contains(TASK)),
+            "carryOn": has("carry on"),
+            "wakeSaysStopped": lines.iter().any(|l| l.contains(WAKE_HEADER) && l.contains(STOPPED_WORK)),
+            "laterTurnReminded": lines.iter().any(|l| l.contains("hook-1") && l.contains(STOPPED_WORK)),
+        })
+    };
+    eventually(IO, || told(&cut_short)["laterTurnReminded"] == true).await;
+    let (after_a_stop, uncut) = (told(&cut_short), told(&background));
+    j.guard(
+        "a stopped session's wake says what ended but not to carry on, and is not taken for the user writing",
+        after_a_stop
+            == json!({ "wakeNamesTask": true, "carryOn": false, "wakeSaysStopped": true, "laterTurnReminded": true }),
+        after_a_stop.clone(),
+    );
+    j.guard(
+        "one nobody stopped is still told to carry on",
+        uncut
+            == json!({ "wakeNamesTask": true, "carryOn": true, "wakeSaysStopped": false, "laterTurnReminded": false }),
+        uncut.clone(),
     );
     let live = live_names(&mut j, &client, &names).await;
     j.guard(

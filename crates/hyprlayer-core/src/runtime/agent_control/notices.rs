@@ -10,9 +10,9 @@ use hyprlayer_models::{
     AgentCaller, AgentSignal, CutBy, GoalStatus, PendingPrompt, PtyAgentState, RuntimeEvent,
     SessionState,
 };
-use tokio::sync::broadcast::error::RecvError;
-use tokio::sync::oneshot;
-use tokio::sync::oneshot::error::TryRecvError;
+use tokio::sync::broadcast::{self, error::RecvError};
+use tokio::sync::oneshot::{self, error::TryRecvError};
+use tokio::sync::watch;
 
 use super::AgentControlService;
 use super::prompts::shown_prompt;
@@ -28,6 +28,7 @@ use crate::runtime::sessions::wake::open_background_tasks;
 use crate::runtime::shutdown::TrackedTask;
 use crate::store::SessionLogEntry;
 
+const HAND_ON_POLL: std::time::Duration = std::time::Duration::from_millis(10);
 const REPLY_CHARS: usize = 8_000;
 
 type Waits = HashMap<(String, String), Told>;
@@ -163,6 +164,7 @@ pub(crate) struct ChildNotices {
     /// Each child's newest notice, which closes once it is sent or dropped.
     lines: Mutex<HashMap<String, oneshot::Receiver<()>>>,
     continued: Mutex<HashMap<String, Continued>>,
+    stopping: watch::Sender<bool>,
 }
 
 type HeldEnd = (f64, f64);
@@ -262,6 +264,25 @@ impl ChildNotices {
             ahead: lines.insert(child.to_string(), last),
             _gone: gone,
         }
+    }
+
+    pub(crate) async fn server_stopping(&self) {
+        let _ = (self.stopping.subscribe())
+            .wait_for(|stopping| *stopping)
+            .await;
+    }
+
+    pub(crate) async fn hand_on_all(&self) {
+        self.stopping.send_replace(true);
+        while self.any_in_line() {
+            tokio::time::sleep(HAND_ON_POLL).await;
+        }
+    }
+
+    fn any_in_line(&self) -> bool {
+        locked(&self.lines)
+            .values_mut()
+            .any(|newest| matches!(newest.try_recv(), Err(TryRecvError::Empty)))
     }
 
     pub(crate) fn relay(&self, ask: RelayedAsk, spawner: AgentCaller, project: String) {
@@ -723,10 +744,23 @@ pub(crate) fn spawn_worker(
     let runtime = Arc::downgrade(runtime);
     TrackedTask::spawn(async move |stop| {
         let mut children: HashMap<String, Child> = HashMap::new();
+        let mut stopping = false;
         loop {
-            let event = tokio::select! {
-                event = events.recv() => event,
-                _ = stop.notified() => return,
+            let event = match stopping {
+                true => match events.try_recv() {
+                    Ok(event) => Ok(event),
+                    Err(broadcast::error::TryRecvError::Lagged(missed)) => {
+                        Err(RecvError::Lagged(missed))
+                    }
+                    Err(_) => return,
+                },
+                false => tokio::select! {
+                    event = events.recv() => event,
+                    _ = stop.notified() => {
+                        stopping = true;
+                        continue;
+                    }
+                },
             };
             let Some(rt) = runtime.upgrade() else {
                 return;

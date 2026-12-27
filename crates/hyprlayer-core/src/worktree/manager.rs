@@ -223,6 +223,10 @@ impl WorktreeManager {
     ) -> Result<CreatedWorktree> {
         let named = slug.is_some();
         let slug = slug.map_or_else(|| unique_slug(&spec.title), str::to_string);
+        let folder = match named {
+            true => slug.clone(),
+            false => openable_folder(&spec.project_repo, &slug),
+        };
         let overlay = self.child_env().await;
 
         // Best effort: offline still creates, from whatever refs are local.
@@ -245,7 +249,7 @@ impl WorktreeManager {
 
         match &spec.mode {
             CreateMode::Isolated => {
-                let path = self.prepare_worktree_dir(&spec.mapped_name, &slug)?;
+                let path = self.prepare_worktree_dir(&spec.mapped_name, &folder)?;
                 let base = match &spec.base_override {
                     Some(b) => b.clone(),
                     None => detect_base_branch(git, &spec.project_repo, &overlay).await?,
@@ -270,12 +274,12 @@ impl WorktreeManager {
                 Ok(CreatedWorktree {
                     path: path.display().to_string(),
                     branch,
-                    slug,
+                    slug: folder,
                     base_branch: base,
                 })
             }
             CreateMode::Existing { branch } => {
-                let path = self.prepare_worktree_dir(&spec.mapped_name, &slug)?;
+                let path = self.prepare_worktree_dir(&spec.mapped_name, &folder)?;
                 let base = detect_base_branch(git, &spec.project_repo, &overlay)
                     .await
                     .unwrap_or_else(|_| branch.clone());
@@ -285,7 +289,7 @@ impl WorktreeManager {
                 Ok(CreatedWorktree {
                     path: path.display().to_string(),
                     branch: branch.clone(),
-                    slug,
+                    slug: folder,
                     base_branch: base,
                 })
             }
@@ -1577,6 +1581,25 @@ fn claim_branch(repo_path: &Path, base: &str, stem: &str) -> Result<(String, boo
 pub fn unique_slug(title: &str) -> String {
     let suffix = &uuid::Uuid::new_v4().simple().to_string()[..4];
     format!("{}-{suffix}", slug_stem(title))
+}
+
+// WHY: libgit2 on Windows caps a git dir at MAX_PATH less its longest pack name (68), whatever
+// `core.longpaths` says.
+fn openable_folder(project_repo: &Path, slug: &str) -> String {
+    const MAX_GIT_DIR: usize = 260 - 68;
+    let common = cfg!(windows)
+        .then(|| crate::gitops::open_repo(project_repo).ok())
+        .flatten()
+        .map(|repo| crate::gitops::common_dir(&repo));
+    let Some((common, (stem, suffix))) = common.zip(slug.rsplit_once('-')) else {
+        return slug.to_string();
+    };
+    let common = dunce::canonicalize(&common).unwrap_or(common);
+    let around = common.join("worktrees").join("-").display().to_string();
+    let taken = around.chars().count() + suffix.len() + 1;
+    let room = MAX_GIT_DIR.saturating_sub(taken).max(1);
+    let kept = stem[..stem.len().min(room)].trim_end_matches('-');
+    format!("{kept}-{suffix}")
 }
 
 pub fn slug_stem(title: &str) -> String {

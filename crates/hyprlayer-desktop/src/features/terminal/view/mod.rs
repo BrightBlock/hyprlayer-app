@@ -563,10 +563,9 @@ impl Render for TerminalView {
             tracked(
                 "terminal-ended",
                 div()
-                    .absolute()
-                    .bottom(zpx(8.0))
-                    .left(zpx(12.0))
-                    .right(zpx(12.0))
+                    .flex_none()
+                    .px(zpx(12.0))
+                    .pb(zpx(8.0))
                     .flex()
                     .items_center()
                     .gap(zpx(10.0))
@@ -604,6 +603,8 @@ impl Render for TerminalView {
                 .relative()
                 .size_full()
                 .overflow_hidden()
+                .flex()
+                .flex_col()
                 .bg(t.surface)
                 .on_key_down(cx.listener(Self::on_key_down))
                 .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
@@ -619,22 +620,14 @@ impl Render for TerminalView {
                         this.dropped(dropped.paths().to_vec(), cx)
                     }))
                 })
-                .child(
-                    div()
-                        .absolute()
-                        .top(zpx(8.0))
-                        .left(zpx(8.0))
-                        .right(zpx(8.0))
-                        .bottom(zpx(8.0))
-                        .child(grid(
-                            Rc::new(snapshot),
-                            colors,
-                            metrics,
-                            self.shapes.clone(),
-                            self.painted.clone(),
-                            laid_out,
-                        )),
-                )
+                .child(div().flex_1().min_h_0().p(zpx(8.0)).child(grid(
+                    Rc::new(snapshot),
+                    colors,
+                    metrics,
+                    self.shapes.clone(),
+                    self.painted.clone(),
+                    laid_out,
+                )))
                 .children(take)
                 .children(status)
                 .children(ended)

@@ -204,6 +204,7 @@ impl LeadWait {
 }
 
 const MERGED_VISIBLE: usize = 2;
+const HEADING_BASIS: f32 = 220.0;
 
 /// `triageKeyOf` over the workstream's live sessions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -1022,12 +1023,16 @@ impl Render for BoardView {
             ),
         };
         let header = div()
-            .h(hyprlayer_ui::rows::header_height())
+            .min_h(hyprlayer_ui::rows::header_height())
             .px(zpx(20.0))
+            .py(zpx(4.0))
             .flex()
             .flex_none()
+            .flex_wrap()
             .items_center()
-            .gap(zpx(14.0))
+            .justify_end()
+            .gap_x(zpx(14.0))
+            .gap_y(zpx(4.0))
             .overflow_hidden()
             .border_b_1()
             .border_color(t.edge)
@@ -1035,6 +1040,7 @@ impl Render for BoardView {
                 div()
                     .flex()
                     .flex_1()
+                    .flex_basis(zpx(HEADING_BASIS))
                     .min_w_0()
                     .items_center()
                     .gap(zpx(10.0))
