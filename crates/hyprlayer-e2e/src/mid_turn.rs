@@ -248,6 +248,14 @@ pub async fn cut_or_join(
         heard.cut_in(),
         heard.report(),
     );
+    if harness == "claude" {
+        let pending = background_pending(client, session).await;
+        j.guard(
+            "the command send now moved aside counts as background work while it runs",
+            pending == Some(true),
+            json!({ "backgroundPending": pending }),
+        );
+    }
 
     j.step(&format!(
         "{harness}: send now with an ask open closes the ask"
@@ -299,7 +307,7 @@ pub async fn cut_or_join(
     }
 }
 
-async fn background_pending(client: &RpcClient, session: &str) -> Option<bool> {
+pub async fn background_pending(client: &RpcClient, session: &str) -> Option<bool> {
     let active = client
         .list_active_sessions()
         .await

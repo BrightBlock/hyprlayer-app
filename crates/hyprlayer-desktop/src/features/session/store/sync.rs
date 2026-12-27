@@ -8,7 +8,7 @@ use super::super::sync::{
     PendingTurn, SyncEffect, SyncInput, SyncState, attributed, held_summary, transition,
     turn_openers,
 };
-use super::delivery::{flush_queued_message, resolve, settle_folded};
+use super::delivery::{flush_unless_crashed, resolve, settle_folded};
 use super::dispatch::{apply_held, end_stream, report_held, trim_held};
 use super::restore::{idle_view, resync};
 use super::{Ctx, Divider, Effect, Link, Pull, Revs, SessionEntry, Until, epoch_advanced, stamp};
@@ -231,7 +231,7 @@ pub fn sync_input(entry: &mut SessionEntry, input: SyncInput, ctx: &Ctx) -> Vec<
     }
     if flushes || caught_up {
         effects.extend(unstick(entry, ctx));
-        effects.extend(flush_queued_message(entry, ctx));
+        effects.extend(flush_unless_crashed(entry, ctx));
     }
     effects
 }

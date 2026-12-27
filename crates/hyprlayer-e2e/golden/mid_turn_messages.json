@@ -254,6 +254,13 @@
           },
           "guard": "the user's cut ends the turn, the message is answered once, and the command is not killed",
           "ok": true
+        },
+        {
+          "evidence": {
+            "backgroundPending": true
+          },
+          "guard": "the command send now moved aside counts as background work while it runs",
+          "ok": true
         }
       ],
       "step": "claude: send now during a command cuts the turn and is answered next"
@@ -372,6 +379,37 @@
           },
           "guard": "the queued message opens the next turn once",
           "ok": true
+        }
+      ],
+      "step": "claude: a stop with a message queued ends the turn, then the message is answered"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "heard": {
+              "askClosed": false,
+              "echoes": 1,
+              "endsBeforeEcho": 1,
+              "handedBack": false,
+              "repliedAfterEcho": true,
+              "toolKilled": true,
+              "turnEnds": [
+                {
+                  "cutBy": "user",
+                  "status": "interrupted"
+                },
+                {
+                  "cutBy": null,
+                  "status": "completed"
+                }
+              ]
+            },
+            "onceItEnds": false,
+            "whileItRuns": true
+          },
+          "guard": "claude's error result for the moved command does not end it, only its own finish does",
+          "ok": true
         },
         {
           "evidence": {
@@ -390,6 +428,9 @@
               "send_now",
               null,
               "user",
+              null,
+              "user",
+              null,
               null
             ]
           },
@@ -397,7 +438,7 @@
           "ok": true
         }
       ],
-      "step": "claude: a stop with a message queued ends the turn, then the message is answered"
+      "step": "claude: a stop as a command moves aside leaves it counted until it ends"
     },
     {
       "guards": [
@@ -498,6 +539,22 @@
               "userMessage:esc-queued",
               "init",
               "assistantText:E2E_HEARD_WAITING",
+              "turnDone",
+              "userMessage:gap-turn",
+              "init",
+              "toolUse",
+              "backgroundTaskUpdate",
+              "toolResult",
+              "assistantText:[Request interrupted by user for tool use]",
+              "turnDone",
+              "userMessage:gap-queued",
+              "init",
+              "assistantText:E2E_HEARD_AFTER_STOP",
+              "turnDone",
+              "userMessage:gap-ended",
+              "backgroundTaskUpdate",
+              "init",
+              "assistantText:E2E_REPLY",
               "turnDone",
               "userMessage:hold-turn",
               "init",

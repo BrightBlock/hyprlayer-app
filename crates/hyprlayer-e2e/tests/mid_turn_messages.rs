@@ -11,7 +11,9 @@ use std::time::Duration;
 use hyprlayer_core::models::{CutBy, LogCursor};
 use hyprlayer_core::{Harness, SessionEvent, Stage};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
-use hyprlayer_e2e::mid_turn::{Heard, cut_or_join, enter, hear, hear_stop, is_writing, wait_for};
+use hyprlayer_e2e::mid_turn::{
+    Heard, background_pending, cut_or_join, enter, hear, hear_stop, is_writing, wait_for,
+};
 use hyprlayer_e2e::{
     Journey, Request, Sandbox, Server, Value, claude_stubs, codex_lead_stub, json, text,
 };
@@ -353,6 +355,55 @@ async fn mid_turn_messages() {
         heard.answered_after_a_stop(),
         heard.report(),
     );
+
+    j.step("claude: a stop as a command moves aside leaves it counted until it ends");
+    enter(
+        &mut j,
+        &client,
+        &session.id,
+        "E2E_CUT_AS_IT_MOVES run the slow command",
+        "gap-turn",
+    )
+    .await;
+    wait_for(&mut events, |e| matches!(e, SessionEvent::ToolUse { .. })).await;
+    enter(
+        &mut j,
+        &client,
+        &session.id,
+        "E2E_QUEUED how far is it?",
+        "gap-queued",
+    )
+    .await;
+    wait_for(
+        &mut events,
+        |e| matches!(e, SessionEvent::BackgroundTaskUpdate { status, .. } if status == "running"),
+    )
+    .await;
+    client
+        .interrupt_session(session.id.clone())
+        .await
+        .expect("interrupt_session");
+    let heard = hear(&mut events, "gap-queued").await;
+    let running = background_pending(&client, &session.id).await;
+    enter(
+        &mut j,
+        &client,
+        &session.id,
+        "E2E_HELLO is it done?",
+        "gap-ended",
+    )
+    .await;
+    hear(&mut events, "gap-ended").await;
+    let ended = background_pending(&client, &session.id).await;
+    j.guard(
+        "claude's error result for the moved command does not end it, only its own finish does",
+        heard.answered_after_a_stop() && running == Some(true) && ended == Some(false),
+        json!({
+            "whileItRuns": running,
+            "onceItEnds": ended,
+            "heard": heard.report(),
+        }),
+    );
     let log = j
         .call(
             &client,
@@ -368,7 +419,7 @@ async fn mid_turn_messages() {
         causes
             == json!([
                 null, null, null, "user", null, "send_now", null, "send_now", null, "send_now",
-                null, "send_now", null, "user", null
+                null, "send_now", null, "user", null, "user", null, null
             ]),
         json!({ "cutBy": causes }),
     );
