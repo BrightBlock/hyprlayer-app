@@ -75,6 +75,21 @@
       "guards": [
         {
           "evidence": {
+            "over": [
+              [],
+              []
+            ]
+          },
+          "guard": "neither Settings nor the account button leaves a tooltip over its menu",
+          "ok": true
+        }
+      ],
+      "step": "a menu opened before its button's tooltip shows stays clear of it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "chordCloses": true,
             "chordOpens": true,
             "escape": true

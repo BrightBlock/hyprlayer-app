@@ -217,6 +217,32 @@ fn gpui_quick_settings() {
         }),
     );
 
+    j.step("a menu opened before its button's tooltip shows stays clear of it");
+    shell.key("escape");
+    let _ = shell.wait(PAINT, closed);
+    let over = [GEAR, "account"].map(|button| {
+        shell.move_to(gpui::point(gpui::px(600.0), gpui::px(300.0)));
+        shell.advance_clock(Duration::from_secs(1));
+        shell.hover(button);
+        shell.advance_clock(Duration::from_millis(150));
+        shell.click(button);
+        shell.next_frames(3);
+        shell.advance_clock(Duration::from_secs(1));
+        let tips: Vec<Value> = (shell.dump()["painted"].as_array().into_iter().flatten())
+            .filter(|id| id.as_str().is_some_and(|id| id.contains("tooltip")))
+            .cloned()
+            .collect();
+        shell.key("escape");
+        shell.next_frames(1);
+        tips
+    });
+    j.guard(
+        "neither Settings nor the account button leaves a tooltip over its menu",
+        over.iter().all(Vec::is_empty),
+        json!({ "over": over }),
+    );
+    let _ = open_popover(&mut shell);
+
     j.step("Escape, the chord and an outside press each close it");
     let escaped = shell.key("escape");
     let (gone, _) = shell.wait(PAINT, closed);

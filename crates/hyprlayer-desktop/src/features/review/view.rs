@@ -41,7 +41,7 @@ use crate::navigation::Navigation;
 use crate::plan_doc as plan;
 use crate::state::DiffMode;
 
-const PROGRESS_YIELD: f32 = 100.0;
+const PATH_BASIS: f32 = 80.0;
 
 /// `CHANGE_GLYPH`.
 fn glyph(change: FileChangeKind, t: &Tokens) -> (&'static str, gpui::Hsla) {
@@ -242,8 +242,8 @@ impl ReviewTab {
                 )
                 .child(
                     div()
-                        .w(zpx(112.))
-                        .min_w_0()
+                        .flex_1()
+                        .max_w(zpx(112.))
                         .h(zpx(4.))
                         .rounded(zpx(3.))
                         .bg(t.panel_2)
@@ -330,48 +330,67 @@ impl ReviewTab {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
-                    .gap(zpx(12.))
-                    .child(back(self.services.nav.clone(), &t))
+                    .gap_x(zpx(12.))
+                    .gap_y(zpx(8.))
                     .child(
                         div()
                             .min_w_0()
-                            .truncate()
-                            .typed(Type::Title)
-                            .text_color(t.ink)
-                            .child("Review changes"),
-                    )
-                    .children(
-                        chip.map(|c| {
-                            tracked("review-status", div().relative().flex_none().child(c))
-                        }),
-                    )
-                    .child(div().flex_1())
-                    .children(progress.map(|p| p.min_w_0().flex_shrink(PROGRESS_YIELD)))
-                    .child(
-                        div()
-                            .flex_none()
-                            .relative()
-                            .child(submit)
-                            // `Popover align="end"`: under Submit, right edges flush, 4px down.
-                            .children(self.submit.as_ref().map(|s| {
-                                div().absolute().right_0().top_full().child(
-                                    hyprlayer_ui::popover::layer(
-                                        hyprlayer_ui::popover::Layer::Page,
-                                        anchored().anchor(Anchor::TopRight).snap_to_window().child(
-                                            div().mt(zpx(4.)).child(s.render(self, weak, cx)),
-                                        ),
-                                    ),
-                                )
+                            .flex()
+                            .items_center()
+                            .gap(zpx(12.))
+                            .child(back(self.services.nav.clone(), &t))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .typed(Type::Title)
+                                    .text_color(t.ink)
+                                    .child("Review changes"),
+                            )
+                            .children(chip.map(|c| {
+                                tracked("review-status", div().relative().flex_none().child(c))
                             })),
                     )
-                    .children(
-                        changes::ship_for(&self.ws, cx)
-                            .filter(|(_, gate)| !gate.live_pr)
-                            .and_then(|_| {
-                                ship::ship_button("review-ship", &self.ws, Variant::Primary, cx)
-                            })
-                            .map(|b| div().flex_none().child(b)),
+                    .child(
+                        div()
+                            .flex()
+                            .flex_grow_1()
+                            .items_center()
+                            .justify_end()
+                            .gap(zpx(12.))
+                            .children(progress.map(|p| p.flex_grow_1().justify_end()))
+                            .child(div().flex_none().relative().child(submit).children(
+                                self.submit.as_ref().map(|s| {
+                                    div().absolute().right_0().top_full().child(
+                                        hyprlayer_ui::popover::layer(
+                                            hyprlayer_ui::popover::Layer::Page,
+                                            anchored()
+                                                .anchor(Anchor::TopRight)
+                                                .snap_to_window()
+                                                .child(
+                                                    div()
+                                                        .mt(zpx(4.))
+                                                        .child(s.render(self, weak, cx)),
+                                                ),
+                                        ),
+                                    )
+                                }),
+                            ))
+                            .children(
+                                changes::ship_for(&self.ws, cx)
+                                    .filter(|(_, gate)| !gate.live_pr)
+                                    .and_then(|_| {
+                                        ship::ship_button(
+                                            "review-ship",
+                                            &self.ws,
+                                            Variant::Primary,
+                                            cx,
+                                        )
+                                    })
+                                    .map(|b| div().flex_none().child(b)),
+                            ),
                     ),
             )
             .child(sub)
@@ -802,18 +821,21 @@ impl ReviewTab {
             )
         };
         let header = div()
-            .h(zpx(40.))
+            .min_h(zpx(40.))
             .flex_none()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap(zpx(8.))
             .px(zpx(16.))
+            .py(zpx(6.))
             .border_b_1()
             .border_color(t.edge)
             .child(glyph_cell(ch, color))
             .child(
                 div()
                     .flex_1()
+                    .flex_basis(zpx(PATH_BASIS))
                     .min_w_0()
                     .truncate()
                     .typed(Type::Meta)
@@ -933,6 +955,10 @@ impl ReviewTab {
                         Scale::Md,
                         cx,
                     )
+                    .block()
+                    .flex_shrink_1()
+                    .min_w_0()
+                    .truncate()
                     .tab_index(0)
                     .focus_visible(move |s| s.bg(hover))
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())

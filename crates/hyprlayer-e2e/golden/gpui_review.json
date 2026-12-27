@@ -326,6 +326,29 @@
     {
       "guards": [
         {
+          "evidence": {
+            "apart": true,
+            "besideTheList": true,
+            "cut": [],
+            "drawn": [
+              "review-mark-all",
+              "review-submit",
+              "review-ship",
+              "review-file-viewed",
+              "review-mode:unified",
+              "review-mode:split",
+              "review-next"
+            ]
+          },
+          "guard": "none is cut short or over another, and the footer's button stays right of the file list",
+          "ok": true
+        }
+      ],
+      "step": "at 1180 wide and the largest text the review's controls stay apart and in reach"
+    },
+    {
+      "guards": [
+        {
           "evidence": {},
           "guard": "with a stub agent killed, a change request (the default verdict) reaches that same session once, resumed, and starts no general session",
           "ok": true

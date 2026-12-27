@@ -443,7 +443,7 @@ impl SearchPalette {
 }
 
 impl Render for SearchPalette {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens(cx);
         let hits = self.hits(cx);
         let active = self.index.min(hits.len().saturating_sub(1));
@@ -526,12 +526,16 @@ impl Render for SearchPalette {
             );
         }
         let nav = self.nav.clone();
+        let rem = window.rem_size();
+        let top = zpx(80.0).to_pixels(rem);
+        let room = (window.viewport_size().height - top - zpx(16.0).to_pixels(rem))
+            .min(zpx(420.0).to_pixels(rem));
         div()
             .size_full()
             .flex()
             .items_start()
             .justify_center()
-            .pt(zpx(80.0))
+            .pt(top)
             .bg(gpui::black().opacity(0.25))
             .id("search-backdrop")
             .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
@@ -546,7 +550,7 @@ impl Render for SearchPalette {
                     .relative()
                     .w(zpx(560.0))
                     .h_auto()
-                    .max_h(zpx(420.0))
+                    .max_h(room)
                     .rounded(zpx(5.0))
                     .border_1()
                     .border_color(t.edge)

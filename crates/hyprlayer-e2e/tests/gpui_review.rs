@@ -681,6 +681,50 @@ fn gpui_review() {
         json!({ "shown": shown, "oneLine": narrow == wide }),
     );
 
+    j.step("at 1180 wide and the largest text the review's controls stay apart and in reach");
+    let controls = [
+        "review-mark-all",
+        "review-submit",
+        "review-ship",
+        "review-file-viewed",
+        "review-mode:unified",
+        "review-mode:split",
+        "review-next",
+    ];
+    let laid = |shell: &mut Shell| controls.map(|id| shell.bounds_of(id));
+    let normal = laid(&mut shell);
+    shell.resize(1180.0, 900.0);
+    for _ in 0..4 {
+        shell.chord("view.zoomIn");
+    }
+    let largest = laid(&mut shell);
+    let list = shell.bounds_of("review-filter").map(|b| b.right());
+    shell.chord("view.zoomReset");
+    shell.resize(f32::from(window.width), f32::from(window.height));
+    let drawn: Vec<&str> = (controls.iter().zip(&normal))
+        .filter_map(|(id, b)| b.map(|_| *id))
+        .collect();
+    let zoomed = (normal[2].zip(largest[2])).map_or(f32::MAX, |(n, l)| l.size.width / n.size.width);
+    let cut: Vec<&str> = (controls.iter().zip(normal.iter().zip(&largest)))
+        .filter(|(id, (normal, largest))| {
+            normal.is_some_and(|normal| {
+                largest.is_none_or(|b| {
+                    **id != "review-next" && b.size.width < normal.size.width * zoomed * 0.98
+                })
+            })
+        })
+        .map(|(id, _)| *id)
+        .collect();
+    let shown: Vec<_> = largest.iter().flatten().collect();
+    let apart =
+        (shown.iter().enumerate()).all(|(i, a)| shown[i + 1..].iter().all(|b| !a.intersects(b)));
+    let beside = (largest[6].zip(list)).is_none_or(|(next, list)| next.left() > list);
+    j.guard(
+        "none is cut short or over another, and the footer's button stays right of the file list",
+        cut.is_empty() && apart && beside,
+        json!({ "drawn": drawn, "cut": cut, "apart": apart, "besideTheList": beside }),
+    );
+
     j.step("an ended implement session is resumed for the next change request, not replaced");
     let resumed = resume(&mut j, &io, &mut shell, &client, &sandbox, &ws, &implement);
     j.guard(

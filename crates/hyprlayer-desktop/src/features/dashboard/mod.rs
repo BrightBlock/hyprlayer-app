@@ -651,6 +651,7 @@ impl Dashboard {
             ));
         div()
             .flex()
+            .flex_wrap()
             .items_start()
             .justify_between()
             .gap(zpx(16.0))

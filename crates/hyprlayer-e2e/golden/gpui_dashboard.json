@@ -490,6 +490,20 @@
       "guards": [
         {
           "evidence": {
+            "fits": true,
+            "greetingWhole": true,
+            "lastRow": true
+          },
+          "guard": "the palette ends above the window's edge with its last row in reach, and the greeting grows as much as the button beside it",
+          "ok": true
+        }
+      ],
+      "step": "at 1180 wide and the largest text the palette fits the window and the greeting is whole"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "emptyHint": "Nothing running.",
             "noDocs": true,
             "status": "All quiet. No agents running"

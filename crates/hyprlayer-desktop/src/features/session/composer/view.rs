@@ -337,7 +337,9 @@ impl Render for Composer {
                 .text_color(mode_ink)
                 .cursor_pointer()
                 .hover(|s| s.opacity(0.8))
-                .tooltip(move |window, cx| mode_tooltip(stage, harness, window, cx))
+                .when(self.open != Popup::Mode, |el| {
+                    el.tooltip(move |window, cx| mode_tooltip(stage, harness, window, cx))
+                })
                 .child(icon(mode_icon(self.stage), Size::Md)),
         );
         let mode = self.menu_popover(Popup::Mode, menu_tile(mode_tile), Anchor::BottomLeft, cx);
@@ -374,7 +376,9 @@ impl Render for Composer {
         let attach_tile = tracked(
             "composer:attach",
             ghost("composer:attach")
-                .tooltip(|window, cx| Tooltip::new("Attach context").build(window, cx))
+                .when(self.open != Popup::Attach, |el| {
+                    el.tooltip(|window, cx| Tooltip::new("Attach context").build(window, cx))
+                })
                 .child(icon(Key::Add, Size::Md)),
         );
         let attach = self.menu_popover(

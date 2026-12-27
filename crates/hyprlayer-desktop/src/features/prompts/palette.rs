@@ -429,6 +429,10 @@ impl Render for PromptPalette {
                     .relative()
                     .w(zpx(576.0))
                     .h_auto()
+                    .max_h(
+                        window.viewport_size().height * 0.88
+                            - zpx(16.0).to_pixels(window.rem_size()),
+                    )
                     .overflow_hidden()
                     .rounded(zpx(8.0))
                     .border_1()
@@ -469,6 +473,7 @@ impl Render for PromptPalette {
                     .child(
                         div()
                             .id("prompts-palette-results")
+                            .min_h_0()
                             .max_h(zpx(320.0))
                             .overflow_y_scroll()
                             .track_scroll(&self.scroll)

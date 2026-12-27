@@ -640,7 +640,13 @@ impl BoardView {
             .flex_wrap()
             .gap_x(zpx(6.0))
             .child(row.workstream.clone())
-            .child(mono(div()).text_color(t.ink_4).child(row.branch.clone()));
+            .child(
+                mono(div())
+                    .min_w_0()
+                    .truncate()
+                    .text_color(t.ink_4)
+                    .child(row.branch.clone()),
+            );
         let close = cx.listener(|board, event: &ClickEvent, _, cx| {
             board.set_details_hidden(true, Trigger::of("close button", event), cx)
         });

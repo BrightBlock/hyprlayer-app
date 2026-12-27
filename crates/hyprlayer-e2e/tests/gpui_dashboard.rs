@@ -813,11 +813,41 @@ fn gpui_dashboard() {
     shell.key("up");
     shell.next_frames(1);
     let last = whole(&mut shell, hits.last());
-    shell.key("escape");
     j.guard(
         "the first row is a full row tall, and so is the last once Up wraps to it",
         crowded && first && last,
         json!({ "crowded": crowded, "first": first, "last": last }),
+    );
+
+    j.step(
+        "at 1180 wide and the largest text the palette fits the window and the greeting is whole",
+    );
+    let window = shell.bounds().size;
+    shell.resize(1180.0, 800.0);
+    for _ in 0..4 {
+        shell.chord("view.zoomIn");
+    }
+    shell.key("down");
+    shell.key("up");
+    shell.next_frames(1);
+    let last = hits.last().and_then(|id| shell.bounds_of(id)).is_some();
+    let fits = shell
+        .bounds_of("search")
+        .is_some_and(|b| b.bottom() < shell.bounds().size.height);
+    shell.key("escape");
+    let widths = |shell: &mut Shell| {
+        ["dashboard:greeting", "dashboard:discover"]
+            .map(|id| shell.bounds_of(id).map_or(0.0, |b| f32::from(b.size.width)))
+    };
+    let largest = widths(&mut shell);
+    shell.chord("view.zoomReset");
+    let normal = widths(&mut shell);
+    shell.resize(f32::from(window.width), f32::from(window.height));
+    let whole = normal[0] > 0.0 && largest[0] / normal[0] > 0.98 * largest[1] / normal[1];
+    j.guard(
+        "the palette ends above the window's edge with its last row in reach, and the greeting grows as much as the button beside it",
+        fits && last && whole,
+        json!({ "fits": fits, "lastRow": last, "greetingWhole": whole }),
     );
 
     j.step("on a fresh launch whose workstreams and docs reads fail, Home reads them as empty");
