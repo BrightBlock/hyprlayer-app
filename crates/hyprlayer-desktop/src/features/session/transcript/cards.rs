@@ -846,7 +846,10 @@ impl Transcript {
                     .typed(Type::UiSm)
                     .text_color(t.ink_dim)
                     .child(icon(Key::Queued, Size::Xs))
-                    .child(state)
+                    .child(tracked_with(
+                        || format!("queued:{index}:state:{state}"),
+                        div().relative().child(state),
+                    ))
                     .when(cancel, |el| {
                         el.child(tracked(
                             cancel_id.clone(),

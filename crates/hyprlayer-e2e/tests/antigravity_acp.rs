@@ -2,8 +2,11 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
-use hyprlayer_core::models::{AgentControlLevel, QuestionAnswers};
+use hyprlayer_core::models::{
+    AgentControlLevel, Goal, GoalCheck, GoalLimits, GoalSource, GoalSpec, QuestionAnswers,
+};
 use hyprlayer_core::process::binaries::BinaryKind;
+use hyprlayer_core::runtime::goals::{GoalTarget, StartGoalRequest};
 use hyprlayer_core::{Harness, LogCursor, PermissionMode, SessionEvent, Stage};
 use hyprlayer_e2e::agent_stub::{McpDriver, agent_env, env_var, set_level, tool_text};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
@@ -1573,7 +1576,7 @@ async fn antigravity_acp() {
 async fn antigravity_stopped_request() {
     let sandbox = Sandbox::new();
     goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
-    agy_stub::stage(&sandbox, env!("CARGO_BIN_EXE_agy_stub"));
+    let agy_bin = agy_stub::stage(&sandbox, env!("CARGO_BIN_EXE_agy_stub"));
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
     let mut j = Journey::new("antigravity_stopped_request", &sandbox);
     let mut server = Server::start(&sandbox).await;
@@ -2029,10 +2032,65 @@ async fn antigravity_stopped_request() {
     );
     drop(events);
 
+    j.step("a Stop pressed just as agy finishes does not block a later restart wake");
+    let late_stop = started(
+        &mut j,
+        &client,
+        &ws,
+        Harness::Antigravity,
+        "before late stop",
+    )
+    .await;
+    let mut events = resume(&client, &late_stop).await;
+    seen.skip(&sandbox);
+    hang(
+        &mut j,
+        &client,
+        &mut events,
+        &late_stop,
+        "E2E_COMMAND_RUNNING E2E_HANG late-stop",
+    )
+    .await;
+    send(
+        &mut j,
+        &client,
+        &late_stop,
+        "E2E_COMMAND_RUNNING after-late-stop",
+        "after-late-stop",
+    )
+    .await;
+    recv_until(&mut events, |e| {
+        matches!(e, SessionEvent::UserMessage { text, .. } if text == "E2E_COMMAND_RUNNING after-late-stop")
+    })
+    .await;
+    let before_wakes = wakes(&sandbox).len();
+    drop(events);
+    (server, client) = restart(&sandbox, server, &client).await;
+    set_overlay(&mut j, &client).await;
+    eventually(IO, || wakes(&sandbox).len() > before_wakes).await;
+    let checked = wakes(&sandbox).pop();
+    let woke_one = checked
+        .as_deref()
+        .is_some_and(|line| line.starts_with("woke 1 of "));
+    if woke_one {
+        self::idle(&client, &ws, &late_stop).await;
+    }
+    let woke_prompt = agy_stub::prompts(&sandbox)
+        .split_off(seen.prompts)
+        .iter()
+        .any(|t| t.starts_with("[from hyprlayer]\n\nhyprlayer restarted"));
+    j.guard(
+        "the restart wakes the session whose next message joined after the late Stop",
+        woke_one && woke_prompt,
+        json!({ "log": checked, "wokePrompt": woke_prompt }),
+    );
+
     j.step("a Lead messages an agy it started, whose request the person stopped, and the chat is relaunched");
     set_level(&mut j, &client, AgentControlLevel::Full).await;
     let lead = started(&mut j, &client, &ws, Harness::Claude, "E2E_START").await;
     let mut mcp = connect_mcp(&sandbox, &lead).await;
+    let lead_env = agent_env(&sandbox, &lead);
+    let lead_token_before = env_var(&lead_env, "HYPRLAYER_AGENT_TOKEN").to_string();
     let spawned = mcp
         .call(
             "spawn_agent",
@@ -2102,6 +2160,203 @@ async fn antigravity_stopped_request() {
         );
     }
     drop(events);
+
+    j.step("a failed rewind relaunch puts back the Stops it cleared");
+    let mut mcp = connect_mcp_after(&sandbox, &lead, &lead_token_before).await;
+    let spawned = mcp
+        .call(
+            "spawn_agent",
+            json!({ "prompt": "before failed rewind", "title": "RewindFail", "harness": "antigravity" }),
+        )
+        .await;
+    let rf_child = serde_json::from_str::<Value>(&tool_text(&spawned))
+        .map(|v| text(&v, "/sessionId"))
+        .expect("spawn_agent names the session");
+    answers(&client, &ws, &rf_child, "before failed rewind").await;
+    let mut events = resume(&client, &rf_child).await;
+    seen.skip(&sandbox);
+    hang(
+        &mut j,
+        &client,
+        &mut events,
+        &rf_child,
+        "E2E_COMMAND_RUNNING E2E_HANG rewind-fail",
+    )
+    .await;
+    drop(events);
+    let missing_agy = sandbox.root.join("missing-agy").display().to_string();
+    client
+        .set_binary_override(BinaryKind::Antigravity, Some(missing_agy))
+        .await
+        .expect("break agy binary override");
+    let rewind_failed = client
+        .rewind_session_stream(rf_child.clone(), 2, None)
+        .await
+        .is_err();
+    client
+        .set_binary_override(BinaryKind::Antigravity, Some(agy_bin.display().to_string()))
+        .await
+        .expect("restore agy binary override");
+    let follow = "E2E_AFTER_FAILED_REWIND";
+    mcp.call(
+        "message_agent",
+        json!({ "session_id": rf_child, "text": follow }),
+    )
+    .await;
+    let answered = answers(&client, &ws, &rf_child, follow).await;
+    let last = agy_stub::prompt_blocks(&sandbox).pop().unwrap_or_default();
+    let noted = last.len() == 2 && last[0] == agy_stub::STOP_NOTE && last[1].contains(follow);
+    let ran = agy_stub::carried_out(&sandbox).split_off(seen.carried_out);
+    j.guard(
+        "the failed rewind keeps the Stop, so a later agent message carries the note and never runs the stopped request",
+        rewind_failed && answered == 1 && noted && ran.is_empty(),
+        json!({ "rewindFailed": rewind_failed, "answers": answered, "noted": noted, "stoppedRequestsRun": ran }),
+    );
+
+    j.step("stopping a goal records a stop so a restart does not resume that work");
+    let spawned_goal = mcp
+        .call(
+            "spawn_agent",
+            json!({ "prompt": "before goal", "title": "GoalAgy", "harness": "antigravity" }),
+        )
+        .await;
+    let goal_sid = serde_json::from_str::<Value>(&tool_text(&spawned_goal))
+        .map(|v| text(&v, "/sessionId"))
+        .expect("spawn_agent names the goal session");
+    answers(&client, &ws, &goal_sid, "before goal").await;
+    let mut events = resume(&client, &goal_sid).await;
+    seen.skip(&sandbox);
+    let cancels_before = agy_stub::requests(&sandbox)
+        .iter()
+        .filter(|req| req["method"] == "session/cancel")
+        .count();
+    let goal_started = j
+        .call(
+            &client,
+            Request::StartGoal {
+                request: StartGoalRequest {
+                    target: GoalTarget::Session {
+                        session_id: goal_sid.clone(),
+                    },
+                    spec: GoalSpec {
+                        condition: "goal stops cleanly".into(),
+                        work_prompt: "E2E_COMMAND_RUNNING E2E_HANG goal-work".into(),
+                        source: GoalSource::Composer,
+                        source_ref: None,
+                        source_phase: None,
+                        checks: vec![GoalCheck::Evaluator { model: None }],
+                        limits: GoalLimits {
+                            max_iterations: 2,
+                            max_cost_usd: None,
+                            max_tokens: Some(1_000_000),
+                            max_active_secs: 300,
+                        },
+                    },
+                },
+            },
+        )
+        .await
+        .expect("start_goal");
+    let goal: Goal = serde_json::from_value(goal_started).expect("start_goal returns a goal");
+    recv_until(&mut events, |e| matches!(e, SessionEvent::ToolUse { .. })).await;
+    j.call(
+        &client,
+        Request::StopGoal {
+            goal_id: goal.id.clone(),
+        },
+    )
+    .await
+    .expect("stop_goal");
+    eventually(IO, || {
+        agy_stub::requests(&sandbox)
+            .iter()
+            .filter(|req| req["method"] == "session/cancel")
+            .count()
+            > cancels_before
+    })
+    .await;
+    let lead_env = agent_env(&sandbox, &lead);
+    let lead_token_before_goal = env_var(&lead_env, "HYPRLAYER_AGENT_TOKEN").to_string();
+    let before_wakes = wakes(&sandbox).len();
+    drop(events);
+    (server, client) = restart(&sandbox, server, &client).await;
+    set_overlay(&mut j, &client).await;
+    eventually(IO, || wakes(&sandbox).len() > before_wakes).await;
+    let checked = wakes(&sandbox).pop();
+    let woke_goal = agy_stub::prompts(&sandbox)
+        .split_off(seen.prompts)
+        .iter()
+        .any(|t| t.starts_with("[from hyprlayer]\n\nhyprlayer restarted"));
+    let _lead_events = resume(&client, &lead).await;
+    let mut mcp = connect_mcp_after(&sandbox, &lead, &lead_token_before_goal).await;
+    let goal_follow = "E2E_AFTER_STOPPED_GOAL";
+    mcp.call(
+        "message_agent",
+        json!({ "session_id": goal_sid, "text": goal_follow }),
+    )
+    .await;
+    let goal_answered = answers(&client, &ws, &goal_sid, goal_follow).await;
+    let last = agy_stub::prompt_blocks(&sandbox).pop().unwrap_or_default();
+    let noted = last.len() == 2 && last[0] == agy_stub::STOP_NOTE && last[1].contains(goal_follow);
+    let ran = agy_stub::carried_out(&sandbox).split_off(seen.carried_out);
+    j.guard(
+        "stopping a goal records the Stop so restart does not wake it and a later agent message carries the note",
+        checked
+            .as_deref()
+            .is_some_and(|line| line.starts_with("woke 0 of "))
+            && !woke_goal
+            && goal_answered == 1
+            && noted
+            && ran.is_empty(),
+        json!({ "log": checked, "wokeGoal": woke_goal, "answers": goal_answered, "noted": noted, "stoppedRequestsRun": ran }),
+    );
+    drop(_lead_events);
+
+    j.step("after a restart, the Lead is told when a stopped child stayed stopped");
+    self::idle(&client, &ws, &lead).await;
+    let mut events = resume(&client, &child).await;
+    send(
+        &mut j,
+        &client,
+        &child,
+        "E2E_COMMAND_RUNNING E2E_HANG child-stopped",
+        "child-stopped",
+    )
+    .await;
+    recv_until(&mut events, |e| matches!(e, SessionEvent::ToolUse { .. })).await;
+    mcp.call("stop_agent", json!({ "session_id": child })).await;
+    seen.skip(&sandbox);
+    let before_wakes = wakes(&sandbox).len();
+    drop(events);
+    (server, client) = restart(&sandbox, server, &client).await;
+    set_overlay(&mut j, &client).await;
+    eventually(IO, || wakes(&sandbox).len() > before_wakes).await;
+    let checked = wakes(&sandbox).pop();
+    let child_not_woken = agy_stub::prompts(&sandbox)
+        .split_off(seen.prompts)
+        .is_empty();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
+    let mut lead_told = false;
+    while tokio::time::Instant::now() < deadline {
+        if log_texts(&client, &lead)
+            .await
+            .iter()
+            .any(|t| t.contains("was stopped, not resumed") && t.contains(&child))
+        {
+            lead_told = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    j.guard(
+        "the stopped child is not resumed and the Lead is told it was stopped, not resumed",
+        checked
+            .as_deref()
+            .is_some_and(|line| line.starts_with("woke 0 of "))
+            && child_not_woken
+            && lead_told,
+        json!({ "log": checked, "childNotWoken": child_not_woken, "leadTold": lead_told }),
+    );
 
     j.step("shutdown");
     let stopped = server.shutdown(&client).await;
@@ -2279,6 +2534,18 @@ async fn started(
 async fn connect_mcp(sandbox: &Sandbox, id: &str) -> McpDriver {
     eventually(IO, || {
         !env_var(&agent_env(sandbox, id), "HYPRLAYER_AGENT_TOKEN").is_empty()
+    })
+    .await;
+    let mut mcp = McpDriver::start(&agent_env(sandbox, id), false);
+    mcp.initialize("2025-06-18").await;
+    mcp
+}
+
+async fn connect_mcp_after(sandbox: &Sandbox, id: &str, previous_token: &str) -> McpDriver {
+    eventually(IO, || {
+        let env = agent_env(sandbox, id);
+        let token = env_var(&env, "HYPRLAYER_AGENT_TOKEN");
+        !token.is_empty() && token != previous_token
     })
     .await;
     let mut mcp = McpDriver::start(&agent_env(sandbox, id), false);
