@@ -1034,7 +1034,7 @@ fn gpui_open_in() {
                 let _ = std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755));
             }
             Registry {
-                path_dirs: vec![bin],
+                path: vec![bin],
                 ..Registry::default()
             }
         }
@@ -1044,10 +1044,12 @@ fn gpui_open_in() {
         .any(|b| b.id == "helium" && b.name == "Helium");
     let file_manager_ok = !hyprlayer_client::editors::open_in_file_manager_label().is_empty()
         && !hyprlayer_client::editors::reveal_in_file_manager_label().is_empty();
+    let utf8_label_ok = hyprlayer_client::editors::browser_label("éabc") == "éabc (not installed)"
+        && hyprlayer_client::editors::browser_label("é.app") == "é (not installed)";
     j.guard(
         "Helium is offered as a detected browser",
-        helium_found && file_manager_ok,
-        json!({ "heliumFound": helium_found }),
+        helium_found && file_manager_ok && utf8_label_ok,
+        json!({ "heliumFound": helium_found, "utf8LabelOk": utf8_label_ok }),
     );
 
     drop(server);

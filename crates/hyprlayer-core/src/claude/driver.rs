@@ -264,6 +264,7 @@ impl Inbox {
             "queued" => None,
             "started" => {
                 self.busy = true;
+                self.cut = false;
                 self.take(wire)
             }
             _ => {
@@ -699,6 +700,7 @@ impl ClaudeDriver {
             });
         } else {
             inbox.busy = true;
+            inbox.cut = false;
             let _ = self.events.send(echo);
         }
         let written = match booting {
@@ -863,7 +865,9 @@ impl ClaudeDriver {
         {
             let mut inbox = lock(&self.inbox);
             inbox.armed = None;
-            inbox.cut = true;
+            if inbox.busy {
+                inbox.cut = true;
+            }
         }
         let id = self.next_control_id();
         self.write_line(protocol::control_request_json(&id, "interrupt", json!({})))
@@ -1191,6 +1195,7 @@ async fn read_and_wait(
                         let mut inbox = lock(&inbox);
                         // Every turn opens with one, including those claude starts itself.
                         inbox.busy = true;
+                        inbox.cut = false;
                         answered(&mut inbox, false, &stdin, &events, &pending_permissions);
                     }
                     ParsedLine::CommandLifecycle {

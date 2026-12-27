@@ -851,8 +851,11 @@ fn strip_app_suffix(name: &str) -> &str {
         .find_map(|suffix| {
             name.len()
                 .checked_sub(suffix.len())
-                .filter(|&at| name[at..].eq_ignore_ascii_case(suffix))
-                .map(|at| &name[..at])
+                .filter(|&at| {
+                    name.get(at..)
+                        .is_some_and(|tail| tail.eq_ignore_ascii_case(suffix))
+                })
+                .and_then(|at| name.get(..at))
         })
         .unwrap_or(name)
 }

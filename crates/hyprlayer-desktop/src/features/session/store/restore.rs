@@ -15,13 +15,14 @@ use hyprlayer_server::streams::SessionFrame;
 use super::super::sync::{SyncInput, TurnAuthor, turn_openers};
 use super::controls::settle_owed;
 use super::delivery::{
-    abandon_resumed, flush_queued_message, hand_over, resolve, settle_folded, settle_unconfirmed,
+    abandon_resumed, flush_queued_message, hand_back, hand_over, resolve, settle_folded,
+    settle_unconfirmed,
 };
 use super::dispatch::receive;
 use super::sync::{finish_reload, sync_input};
 use super::{
-    Ctx, Effect, Fetched, Fold, Hold, Link, Meta, Pull, Read, ReadFor, Revs, SessionEntry, Until,
-    epoch_advanced, stamp, truthy,
+    Ctx, Effect, Fetched, Fold, HandBack, Hold, Link, Meta, Pull, Read, ReadFor, Revs,
+    SessionEntry, Until, epoch_advanced, stamp, truthy,
 };
 
 /// Who opened a fold's turns, and where it ended.
@@ -177,6 +178,8 @@ pub fn restore(meta: Meta, read: &Read, live: bool, ctx: &Ctx) -> (SessionEntry,
     effects.extend(settle_folded(&mut entry, ctx));
     if live {
         effects.extend(resume(&mut entry, Fold::None));
+    } else {
+        effects.extend(hand_back(&mut entry, &HandBack::All, false).1);
     }
     (entry, effects)
 }
@@ -234,6 +237,7 @@ pub fn read_landed(
             entry.live = false;
             let mut effects = fold_loaded(entry, &read, ctx);
             effects.extend(settle_folded(entry, ctx));
+            effects.extend(hand_back(entry, &HandBack::All, false).1);
             effects.extend(finish_reload(entry, ctx));
             effects
         }
@@ -348,6 +352,7 @@ pub fn attach_failed(
     stamp(entry, ctx.now);
     let keep = error.code == "harness_crashed_at_start";
     let mut effects = abandon_resumed(entry, keep);
+    effects.extend(hand_back(entry, &HandBack::All, false).1);
     effects.extend(settle_owed(entry));
     effects.push(Effect::Failed(error));
     effects.extend(finish_reload(entry, ctx));

@@ -547,6 +547,35 @@
         }
       ],
       "step": "renaming an open doc updates its path, including a case-only rename"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "error": "doc_not_found",
+            "id": "$EPHEMERAL",
+            "olderUnchanged": true
+          },
+          "guard": "deleting a doc with an older identical copy refuses to save and leaves the older copy untouched",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "error": "doc_not_found",
+            "renamedUnchanged": true
+          },
+          "guard": "saving a dirty tab under its old id after a rename is refused and leaves the renamed file untouched",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "followed": false
+          },
+          "guard": "when multiple newly appeared identical copies match a removed doc, none is followed",
+          "ok": true
+        }
+      ],
+      "step": "deleting a doc never follows an older identical copy, and writes never follow a rename"
     }
   ]
 }

@@ -320,7 +320,7 @@ impl LibraryService<'_> {
 
     pub async fn get(&self, id: &str) -> Result<Document> {
         ensure_running(self.runtime)?;
-        if let Some(resolved) = self.runtime.index.resolve_id(id)
+        if let Some(resolved) = self.runtime.index.resolve_for_read(id)
             && let Some(mut meta) = self.runtime.index.get(&resolved)
         {
             let hash = self.runtime.index.content_hash(&resolved);

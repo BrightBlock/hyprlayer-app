@@ -197,7 +197,8 @@
         },
         {
           "evidence": {
-            "heliumFound": true
+            "heliumFound": true,
+            "utf8LabelOk": true
           },
           "guard": "Helium is offered as a detected browser",
           "ok": true
