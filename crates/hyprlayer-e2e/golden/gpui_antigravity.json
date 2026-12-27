@@ -385,6 +385,25 @@
       "guards": [
         {
           "evidence": {
+            "endedAsked": false,
+            "endedCleared": true,
+            "endedModel": "claude:haiku",
+            "leftChat": true,
+            "liveAsked": true,
+            "liveCleared": true,
+            "liveKept": true,
+            "restarted": true
+          },
+          "guard": "from outside the chat the shortcut clears an ended chat at once, and a live one once confirmed",
+          "ok": true
+        }
+      ],
+      "step": "Clear Context's shortcut clears an ended and a live chat while focus is outside it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "afterHarness": "antigravity",
             "afterUnit": "tokens",
             "beforeUnit": "usd",

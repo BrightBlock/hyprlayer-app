@@ -1311,6 +1311,13 @@ done
             && painted(d, "composer:input")
             && !painted(d, "clear-context-confirm")
     });
+    shell.fill("composer:input", "after the second shortcut");
+    shell.click("composer:send");
+    let (restarted, _) = shell.wait(SETTLE, |d| {
+        d["session"]["link"] == json!("attached")
+            && d["session"]["live"] == json!(true)
+            && d["session"]["id"] != live_id
+    });
     j.guard(
         "from outside the chat the shortcut clears an ended chat at once, and a live one once confirmed",
         ended
@@ -1323,7 +1330,8 @@ done
             && live_asked
             && live_kept
             && live_confirmed
-            && live_cleared,
+            && live_cleared
+            && restarted,
         json!({
             "leftChat": left_ended && left_live,
             "endedCleared": ended_cleared,
@@ -1332,6 +1340,7 @@ done
             "liveAsked": live_asked,
             "liveKept": live_kept,
             "liveCleared": live_cleared,
+            "restarted": restarted,
         }),
     );
 
