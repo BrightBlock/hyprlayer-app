@@ -923,14 +923,40 @@ impl ClaudeDriver {
     }
 
     pub fn interrupt(&self) -> Result<()> {
-        let mut inbox = lock(&self.inbox);
-        inbox.armed = None;
-        self.hook_prompts(&mut inbox)?;
-        if inbox.busy {
-            inbox.cut = true;
+        {
+            let mut inbox = lock(&self.inbox);
+            inbox.armed = None;
+            self.hook_prompts(&mut inbox)?;
+            if inbox.busy {
+                inbox.cut = true;
+            }
         }
         let id = self.next_control_id();
-        self.write_line(protocol::control_request_json(&id, "interrupt", json!({})))
+        self.write_line(protocol::control_request_json(&id, "interrupt", json!({})))?;
+        let asks: Vec<(String, PendingAsk)> = lock(&self.pending_permissions).drain().collect();
+        for (request_id, ask) in asks {
+            let event = match ask.question {
+                true => SessionEvent::QuestionAnswered {
+                    request_id: request_id.clone(),
+                    withdrawn: true,
+                    by: None,
+                },
+                false => SessionEvent::PermissionResolved {
+                    request_id: request_id.clone(),
+                    allow: false,
+                    withdrawn: true,
+                    by: None,
+                },
+            };
+            let _ = self.events.send(event);
+            let _ = self.write_line(protocol::permission_response_json(
+                &request_id,
+                false,
+                Some(ask.input),
+                None,
+            ));
+        }
+        Ok(())
     }
 
     pub fn stay_stopped(&self) -> Result<()> {

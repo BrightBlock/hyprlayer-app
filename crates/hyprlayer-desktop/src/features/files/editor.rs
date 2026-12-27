@@ -401,22 +401,15 @@ impl TextEditor {
     /// Reload and adopt: the buffer becomes the file, edits and undo history gone.
     fn replace(&mut self, base: Base, window: &mut Window, cx: &mut Context<Self>) {
         self.source.follow(&base.id);
-        if let Some(place) = &mut self.place {
-            let renamed = place.spec.key.as_deref() != Some(base.id.as_str());
-            if renamed {
-                place.spec.key = Some(base.id.clone());
-            }
-            if renamed || base.title.is_some() {
-                kinds::update(
-                    place,
-                    TabUpdate {
-                        key: renamed.then(|| base.id.clone()),
-                        title: base.title.clone(),
-                        ..Default::default()
-                    },
-                    cx,
-                );
-            }
+        if let (Some(place), Some(title)) = (&self.place, &base.title) {
+            kinds::update(
+                place,
+                TabUpdate {
+                    title: Some(title.clone()),
+                    ..Default::default()
+                },
+                cx,
+            );
         }
         if let Some(editor) = &self.editor {
             let text = base.text.clone();

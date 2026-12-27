@@ -897,11 +897,11 @@ fn pty_readiness(rt: &HyprlayerRuntime, terminal_id: &str) -> Readiness {
     }
 }
 
-fn lead_relaunch_error_body(why: &CoreError) -> String {
-    match why.remedy() {
-        Some(remedy) => format!("{why} {remedy}"),
-        None => why.to_string(),
-    }
+fn is_launch_failure(why: &CoreError) -> bool {
+    !matches!(
+        why,
+        CoreError::AgentControlDenied { .. } | CoreError::SessionNotFound { .. }
+    )
 }
 
 fn notify_lead_relaunch_failed(
@@ -910,11 +910,14 @@ fn notify_lead_relaunch_failed(
     workstream_id: String,
     why: &CoreError,
 ) {
+    if !is_launch_failure(why) {
+        return;
+    }
     let _ = rt.events.send(RuntimeEvent::UiRequested {
         request: UiRequest::Notify {
             workstream_id,
             title: "Lead couldn't relaunch".into(),
-            body: lead_relaunch_error_body(why),
+            body: why.to_string(),
             session_id: Some(session_id.to_string()),
             terminal_id: None,
             from_lead: true,

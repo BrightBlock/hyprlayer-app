@@ -24,6 +24,7 @@ use hyprlayer_core::runtime::projects::{
     BootstrapResult, ConfigSummary, CreateProjectRequest, GithubOwnersOutcome, GithubTarget,
     ProjectView,
 };
+use hyprlayer_core::storage_path::PathStyle;
 use hyprlayer_proto::WireError;
 use hyprlayer_server::rpc::CreatedProject;
 use hyprlayer_ui::dialog::{Size, sized};
@@ -202,7 +203,7 @@ struct Inputs {
 }
 
 impl Inputs {
-    fn new(window: &mut Window, cx: &mut App) -> Self {
+    fn new(windows_server: bool, window: &mut Window, cx: &mut App) -> Self {
         let mut make = |placeholder: &str, value: &str| {
             let (placeholder, value) = (placeholder.to_string(), value.to_string());
             cx.new(|cx| {
@@ -213,16 +214,9 @@ impl Inputs {
         };
         Self {
             url: make("https://github.com/user/thoughts.git", ""),
-            location: make(
-                if cfg!(target_os = "windows") {
-                    r"~\thoughts"
-                } else {
-                    "~/thoughts"
-                },
-                "",
-            ),
+            location: make("~/thoughts", ""),
             path: make(
-                if cfg!(target_os = "windows") {
+                if windows_server {
                     r"C:\path\to\repo-or-folder"
                 } else {
                     "/path/to/repo-or-folder"
@@ -232,24 +226,10 @@ impl Inputs {
             init_branch: make("main", "main"),
             user: make("e.g. jane", ""),
             name: make("my-project", ""),
-            create_location: make(
-                if cfg!(target_os = "windows") {
-                    r"~\hyprlayer\repos"
-                } else {
-                    "~/hyprlayer/repos"
-                },
-                "",
-            ),
+            create_location: make("~/hyprlayer/repos", ""),
             branch: make("main", "main"),
             profile_name: make("work", ""),
-            profile_repo: make(
-                if cfg!(target_os = "windows") {
-                    r"~\work-thoughts"
-                } else {
-                    "~/work-thoughts"
-                },
-                "",
-            ),
+            profile_repo: make("~/work-thoughts", ""),
             new_folder: make("my-project", ""),
             retry_name: make("", ""),
         }
@@ -735,7 +715,12 @@ impl AddProject {
             profiles,
             recents,
         } = reads;
-        let inputs = Inputs::new(window, cx);
+        let windows_server = connection
+            .read(cx)
+            .client()
+            .and_then(|c| c.server_os().and_then(PathStyle::for_os))
+            == Some(PathStyle::Windows);
+        let inputs = Inputs::new(windows_server, window, cx);
         if let Some(url) = url {
             inputs.url.update(cx, |i, cx| i.set_value(url, window, cx));
         }
@@ -962,17 +947,10 @@ impl AddProject {
     /// The placeholders that follow what is typed: `~/<profile name>-thoughts` and the repo's name.
     fn placeholders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = text(&self.inputs.profile_name, cx);
-        let repo = if cfg!(target_os = "windows") {
-            format!(
-                r"~\{}-thoughts",
-                non_empty(name.trim()).unwrap_or_else(|| "work".into())
-            )
-        } else {
-            format!(
-                "~/{}-thoughts",
-                non_empty(name.trim()).unwrap_or_else(|| "work".into())
-            )
-        };
+        let repo = format!(
+            "~/{}-thoughts",
+            non_empty(name.trim()).unwrap_or_else(|| "work".into())
+        );
         let folder = non_empty(&self.form(cx).repo_name()).unwrap_or_else(|| "my-project".into());
         for (input, wanted) in [
             (&self.inputs.profile_repo, repo),

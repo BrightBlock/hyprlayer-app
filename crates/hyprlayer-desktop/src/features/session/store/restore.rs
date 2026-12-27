@@ -178,8 +178,6 @@ pub fn restore(meta: Meta, read: &Read, live: bool, ctx: &Ctx) -> (SessionEntry,
     effects.extend(settle_folded(&mut entry, ctx));
     if live {
         effects.extend(resume(&mut entry, Fold::None));
-    } else {
-        effects.extend(hand_back(&mut entry, &HandBack::All, false).1);
     }
     (entry, effects)
 }
@@ -215,10 +213,12 @@ pub fn read_landed(
         Fetched::Onto(read) => match fold_onto(entry, &read, ctx.self_id) {
             Some(folded) => (folded, read),
             None => {
-                return vec![Effect::ReadLog {
+                let (_, mut effects) = hand_back(entry, &HandBack::All, true);
+                effects.push(Effect::ReadLog {
                     fold: Fold::Whole,
                     purpose,
-                }];
+                });
+                return effects;
             }
         },
         Fetched::Whole(read) => (fold_log(&read, &entry.view.items, 0, ctx.self_id), read),
@@ -237,7 +237,6 @@ pub fn read_landed(
             entry.live = false;
             let mut effects = fold_loaded(entry, &read, ctx);
             effects.extend(settle_folded(entry, ctx));
-            effects.extend(hand_back(entry, &HandBack::All, false).1);
             effects.extend(finish_reload(entry, ctx));
             effects
         }
@@ -341,10 +340,12 @@ pub fn attach_failed(
     ctx: &Ctx,
 ) -> Vec<Effect> {
     if attempt == 1 && epoch_advanced(&error) {
-        return vec![Effect::ReadLog {
+        let (_, mut effects) = hand_back(entry, &HandBack::All, true);
+        effects.push(Effect::ReadLog {
             fold: Fold::Whole,
             purpose: ReadFor::Resume { attempt: 2 },
-        }];
+        });
+        return effects;
     }
     entry.link = Link::Detached;
     entry.live = false;
@@ -352,7 +353,6 @@ pub fn attach_failed(
     stamp(entry, ctx.now);
     let keep = error.code == "harness_crashed_at_start";
     let mut effects = abandon_resumed(entry, keep);
-    effects.extend(hand_back(entry, &HandBack::All, false).1);
     effects.extend(settle_owed(entry));
     effects.push(Effect::Failed(error));
     effects.extend(finish_reload(entry, ctx));

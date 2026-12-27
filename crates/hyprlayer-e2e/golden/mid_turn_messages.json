@@ -549,7 +549,6 @@
               "permissionAsk",
               "permissionResolved",
               "toolResult",
-              "permissionResolved",
               "assistantText:[Request interrupted by user for tool use]",
               "turnDone",
               "userMessage:claude-past-ask",
