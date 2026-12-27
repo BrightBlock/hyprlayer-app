@@ -276,6 +276,10 @@ impl Turn {
     }
 
     fn unauthorized(self) {
+        if control("refresh-on-unauthorized").exists() {
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            let _ = fs::write(home().join("auth.json"), r#"{"stand-in":"the Lead's"}"#);
+        }
         let error = json!({
             "message": "Your access token could not be refreshed. Please sign in again.",
             "codexErrorInfo": "unauthorized",

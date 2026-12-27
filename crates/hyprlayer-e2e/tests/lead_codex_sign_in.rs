@@ -483,6 +483,154 @@ async fn lead_codex_sign_in() {
         route3.clone(),
     );
 
+    j.step("a token refresh before refusal still gets a sign-in by the second press");
+    message_lead(&mut j, &c, &first, "E2E_REFRESH_WARM")
+        .await
+        .expect("warm refresh");
+    turns_done(&c, &next, 13).await;
+    codex_lead_stub::expire_sign_in(&sandbox);
+    codex_lead_stub::set_control(&sandbox, "refresh-on-unauthorized");
+    message_lead(&mut j, &c, &first, "E2E_REFRESH_FAIL_1")
+        .await
+        .expect("refresh fail 1");
+    turns_done(&c, &next, 14).await;
+    let logins_before = codex_lead_stub::logins(&sandbox).len();
+    let press1_exit = sign_in(&c).await;
+    let logins_after_press1 = codex_lead_stub::logins(&sandbox).len() - logins_before;
+    let restarted = c
+        .restart_session_stream(next.clone(), None, None, None)
+        .await
+        .expect("restart after press 1");
+    message_lead(&mut j, &c, &first, "E2E_REFRESH_FAIL_2")
+        .await
+        .expect("refresh fail 2");
+    turns_done(&c, &next, 15).await;
+    drop(restarted);
+    let status_before_press2 = status(&mut j, &c, &next).await;
+    let press2_exit = sign_in(&c).await;
+    codex_lead_stub::clear_control(&sandbox, "refresh-on-unauthorized");
+    let logins_after_press2 = codex_lead_stub::logins(&sandbox).len() - logins_before;
+    let status_after_press2 = status(&mut j, &c, &next).await;
+    let press3_exit = sign_in(&c).await;
+    let logins_after_press3 = codex_lead_stub::logins(&sandbox).len() - logins_before;
+    let refreshed_refusal = json!({
+        "press1Exit": press1_exit,
+        "loginsAfterPress1": logins_after_press1,
+        "statusBeforePress2": status_before_press2,
+        "press2Exit": press2_exit,
+        "loginsAfterPress2": logins_after_press2,
+        "statusAfterPress2": status_after_press2,
+        "press3Exit": press3_exit,
+        "loginsAfterPress3": logins_after_press3,
+    });
+    j.guard(
+        "a refusal after a token refresh runs codex login on the second press and clears after",
+        refreshed_refusal
+            == json!({
+                "press1Exit": 0,
+                "loginsAfterPress1": 0,
+                "statusBeforePress2": { "own": true, "signedIn": false },
+                "press2Exit": 0,
+                "loginsAfterPress2": 1,
+                "statusAfterPress2": { "own": true, "signedIn": true },
+                "press3Exit": 0,
+                "loginsAfterPress3": 1,
+            }),
+        refreshed_refusal.clone(),
+    );
+
+    j.step("a clock set back behind auth.json still gets a sign-in by the second press");
+    let restarted = c
+        .restart_session_stream(next.clone(), None, None, None)
+        .await
+        .expect("restart for clock step");
+    message_lead(&mut j, &c, &first, "E2E_CLOCK_WARM")
+        .await
+        .expect("warm clock");
+    turns_done(&c, &next, 16).await;
+    drop(restarted);
+    let future = std::time::SystemTime::now() + Duration::from_secs(3600);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&auth_path)
+        .expect("open stand-in auth.json")
+        .set_modified(future)
+        .expect("date stand-in auth.json ahead");
+    codex_lead_stub::expire_sign_in(&sandbox);
+    message_lead(&mut j, &c, &first, "E2E_CLOCK_FAIL_1")
+        .await
+        .expect("clock fail 1");
+    turns_done(&c, &next, 17).await;
+    let logins_before = codex_lead_stub::logins(&sandbox).len();
+    let press1_exit = sign_in(&c).await;
+    let logins_after_press1 = codex_lead_stub::logins(&sandbox).len() - logins_before;
+    let restarted = c
+        .restart_session_stream(next.clone(), None, None, None)
+        .await
+        .expect("restart clock fail 2");
+    message_lead(&mut j, &c, &first, "E2E_CLOCK_FAIL_2")
+        .await
+        .expect("clock fail 2");
+    turns_done(&c, &next, 18).await;
+    drop(restarted);
+    let status_before_press2 = status(&mut j, &c, &next).await;
+    let press2_exit = sign_in(&c).await;
+    let logins_after_press2 = codex_lead_stub::logins(&sandbox).len() - logins_before;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&auth_path)
+        .expect("open stand-in auth.json after login")
+        .set_modified(std::time::SystemTime::now() + Duration::from_secs(3600))
+        .expect("date stand-in auth.json ahead again");
+    codex_lead_stub::expire_sign_in(&sandbox);
+    server.shutdown(&c).await;
+    let server = Server::start(&sandbox).await;
+    let c = server.client();
+    message_lead(&mut j, &c, &first, "E2E_CLOCK_RESTART_1")
+        .await
+        .expect("clock restart fail 1");
+    turns_done(&c, &next, 19).await;
+    let restart_press1_exit = sign_in(&c).await;
+    let logins_after_restart_press1 = codex_lead_stub::logins(&sandbox).len() - logins_before;
+    let restarted = c
+        .restart_session_stream(next.clone(), None, None, None)
+        .await
+        .expect("restart clock fail after server restart");
+    message_lead(&mut j, &c, &first, "E2E_CLOCK_RESTART_2")
+        .await
+        .expect("clock restart fail 2");
+    turns_done(&c, &next, 20).await;
+    drop(restarted);
+    let restart_press2_exit = sign_in(&c).await;
+    let logins_after_restart_press2 = codex_lead_stub::logins(&sandbox).len() - logins_before;
+    let clock_step = json!({
+        "press1Exit": press1_exit,
+        "loginsAfterPress1": logins_after_press1,
+        "statusBeforePress2": status_before_press2,
+        "press2Exit": press2_exit,
+        "loginsAfterPress2": logins_after_press2,
+        "restartPress1Exit": restart_press1_exit,
+        "loginsAfterRestartPress1": logins_after_restart_press1,
+        "restartPress2Exit": restart_press2_exit,
+        "loginsAfterRestartPress2": logins_after_restart_press2,
+    });
+    j.guard(
+        "a refusal with auth.json dated ahead runs codex login by the second press, before and after restart",
+        clock_step
+            == json!({
+                "press1Exit": 0,
+                "loginsAfterPress1": 0,
+                "statusBeforePress2": { "own": true, "signedIn": false },
+                "press2Exit": 0,
+                "loginsAfterPress2": 1,
+                "restartPress1Exit": 0,
+                "loginsAfterRestartPress1": 1,
+                "restartPress2Exit": 0,
+                "loginsAfterRestartPress2": 2,
+            }),
+        clock_step.clone(),
+    );
+
     j.step("the shared home is a link to the user's codex home");
     std::fs::remove_dir_all(&own_home).expect("remove the shared home");
     symlinks::folder_link(sandbox.home.join(".codex"), &own_home).expect("link the shared home");
