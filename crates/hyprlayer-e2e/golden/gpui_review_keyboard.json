@@ -334,11 +334,12 @@
         {
           "evidence": {
             "asked": true,
+            "clear": true,
             "closed": false,
             "ready": true,
             "sessions": 0
           },
-          "guard": "Enter held from the palette opens the check and stops there",
+          "guard": "Enter held from the palette opens a clear check and stops there",
           "ok": true
         },
         {

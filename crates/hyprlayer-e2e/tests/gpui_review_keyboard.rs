@@ -175,13 +175,17 @@ fn text_of(d: &Value, key: &str) -> Value {
     composer(d, key).map_or(Value::Null, |c| c["text"].clone())
 }
 
-fn ships(io: &Io, client: &RpcClient, ws: &str) -> usize {
-    io.handle()
-        .block_on(client.list_sessions(ws.to_string()))
-        .expect("list_sessions")
-        .iter()
-        .filter(|s| s.stage == Stage::Ship)
-        .count()
+fn ships(shell: &mut Shell, io: &Io, client: &RpcClient, ws: &str) -> usize {
+    let count = || {
+        io.handle()
+            .block_on(client.list_sessions(ws.to_string()))
+            .expect("list_sessions")
+            .iter()
+            .filter(|s| s.stage == Stage::Ship)
+            .count()
+    };
+    shell.wait(Duration::from_secs(2), |_| count() > 0);
+    count()
 }
 
 fn composing(shell: &mut Shell, text: &str) -> bool {
@@ -883,19 +887,37 @@ fn gpui_review_keyboard() {
     );
 
     j.step("Ship asks for its own press of Enter, and only while every check is clear");
-    let (ready, _) = shell.wait(SETTLE, |d| d["shell"]["changes"]["ship"]["ready"] == true);
+    read(&io, &client, &ws)
+        .comments
+        .into_iter()
+        .filter(|c| c.parent_id.is_none())
+        .for_each(|c| {
+            io.handle()
+                .block_on(client.delete_review_comment(ws.clone(), c.id))
+                .expect("delete_review_comment");
+        });
+    let (ready, _) = shell.wait(SETTLE, |d| {
+        d["shell"]["changes"]["ship"]["ready"] == true && review(d)["unsent"] == json!(0)
+    });
     press(&mut shell, "mod+k");
     shell.type_text("ship");
     shell.wait(Duration::from_secs(1), |_| false);
     press(&mut shell, "down");
-    hold(&mut shell, "enter");
+    shell.key("enter");
+    (0..60).for_each(|_| {
+        std::thread::sleep(Duration::from_millis(33));
+        shell.advance_clock(Duration::from_millis(33));
+        shell.key_held("enter");
+    });
+    shell.release("enter");
     let (asked, _) = shell.wait(SETTLE, |d| painted(d, "ship-check-ship"));
-    let (left, _) = shell.wait(Duration::from_secs(2), |d| !painted(d, "ship-check-ship"));
-    let shipped = ships(&io, &client, &ws);
+    let (left, d) = shell.wait(Duration::from_secs(2), |d| !painted(d, "ship-check-ship"));
+    let clear = (0..3).all(|ix| !painted(&d, &format!("ship-check-action-{ix}")));
+    let shipped = ships(&mut shell, &io, &client, &ws);
     j.guard(
-        "Enter held from the palette opens the check and stops there",
-        ready && asked && !left && shipped == 0,
-        json!({ "ready": ready, "asked": asked, "closed": left, "sessions": shipped }),
+        "Enter held from the palette opens a clear check and stops there",
+        ready && asked && clear && !left && shipped == 0,
+        json!({ "ready": ready, "asked": asked, "clear": clear, "closed": left, "sessions": shipped }),
     );
     write(
         &worktree,
@@ -904,7 +926,7 @@ fn gpui_review_keyboard() {
     let (revoked, _) = shell.wait(SETTLE, |d| painted(d, "ship-check-action-0"));
     press(&mut shell, "enter");
     let (closed, _) = shell.wait(SETTLE, |d| !painted(d, "ship-check-ship"));
-    let shipped = ships(&io, &client, &ws);
+    let shipped = ships(&mut shell, &io, &client, &ws);
     j.guard(
         "a file changed under the open check takes Enter away from Ship",
         revoked && closed && shipped == 0,
@@ -914,7 +936,7 @@ fn gpui_review_keyboard() {
     let (unviewed, _) = shell.wait(SETTLE, |d| painted(d, "ship-check-action-0"));
     press(&mut shell, "enter");
     let (closed, _) = shell.wait(SETTLE, |d| !painted(d, "ship-check-ship"));
-    let shipped = ships(&io, &client, &ws);
+    let shipped = ships(&mut shell, &io, &client, &ws);
     j.guard(
         "once a file is unviewed again, Enter in the check cancels",
         unviewed && closed && shipped == 0,
