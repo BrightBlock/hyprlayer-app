@@ -943,6 +943,77 @@ async fn skill_sources() {
         }),
     );
 
+    let links = [
+        claude_config.join("skills/demo"),
+        sandbox.home.join(".agents/skills/demo"),
+    ];
+    for link in &links {
+        remove_symlink(link).expect("remove a global link");
+        copy_tree(&store_demo, link);
+        hyprlayer_core::skill_sources::layout::mark_copy(link).expect("mark the copy");
+    }
+    let listed = j
+        .call(&client, Request::ListSkillFiles { project_path: None })
+        .await
+        .expect("list with two copies");
+    for link in &links {
+        std::fs::remove_dir_all(link).expect("remove a global copy");
+        symlink(&store_demo, link).expect("restore the global link");
+    }
+    let rows: Vec<Value> = rows_named(&listed, "demo")
+        .into_iter()
+        .map(|row| json!({ "targets": strings(row, "/targets"), "installed": row["installed"] }))
+        .collect();
+    j.guard(
+        "a skill copied for both targets is listed once",
+        rows == [json!({ "targets": ["claude", "agents"], "installed": true })],
+        json!(rows),
+    );
+
+    j.step("an install that can't write names the path");
+    let locked = sandbox.fixture_repo("locked", &[("README.md", "# locked\n")]);
+    let skills_dir = locked.join(".claude/skills");
+    #[cfg(unix)]
+    {
+        std::fs::create_dir_all(&skills_dir).expect("create the skills dir");
+        std::fs::set_permissions(
+            &skills_dir,
+            std::os::unix::fs::PermissionsExt::from_mode(0o555),
+        )
+        .expect("make the skills dir read-only");
+    }
+    // WHY: a read-only dir on Windows still takes new entries.
+    #[cfg(windows)]
+    {
+        std::fs::create_dir_all(locked.join(".claude")).expect("create .claude");
+        std::fs::write(&skills_dir, "").expect("a file where the skills dir goes");
+    }
+    let locked_path = locked.display().to_string();
+    let staged = preview(&mut j, &client, &locked_path, "tree/main/skills/demo")
+        .await
+        .expect("preview for the locked project");
+    j.alias(text(&staged, "/token"), "$TOKEN_DEMO_LOCKED");
+    let refused = install_with(
+        &client,
+        &locked_path,
+        &text(&staged, "/token"),
+        SkillScope::Project,
+        &[SkillTarget::Claude],
+    )
+    .await
+    .err()
+    .map(|e| e.message)
+    .unwrap_or_default();
+    let named = refused.contains(&skills_dir.display().to_string());
+    j.guard(
+        "the error names where the install couldn't write",
+        named,
+        match named {
+            true => json!(true),
+            false => json!(refused),
+        },
+    );
+
     j.step("skills.sh");
     let searched = j
         .call(

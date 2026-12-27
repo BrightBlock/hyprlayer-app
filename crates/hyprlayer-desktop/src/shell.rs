@@ -118,6 +118,12 @@ pub fn run(config: Config, io: Io, instance: Guard, relaunch_args: Vec<String>) 
                 args: relaunch_args.clone(),
             });
             bind(cx);
+            let data = config.paths.data.clone();
+            cx.on_app_quit(move |_| {
+                crate::endpoint::remove(&data);
+                async {}
+            })
+            .detach();
             cx.spawn(async move |cx| {
                 let (window, desktop) = match open(config.clone(), io.clone(), cx).await {
                     Ok(opened) => opened,

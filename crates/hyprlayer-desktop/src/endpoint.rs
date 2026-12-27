@@ -10,6 +10,9 @@ pub type Stream = tokio::net::UnixStream;
 #[cfg(windows)]
 pub type Stream = tokio::net::windows::named_pipe::NamedPipeServer;
 
+pub const NATIVE: &str = "native";
+pub const DRIVE: &str = "drive";
+
 /// Not the server's `hyprlayer-<hash>` pipe, which shares the profile hash.
 #[cfg(windows)]
 pub fn path(data: &Path, name: &str) -> PathBuf {
@@ -26,20 +29,43 @@ pub fn path(data: &Path, name: &str) -> PathBuf {
 /// `socket::runtime_dir`: a server starting on this profile deletes every socket in that one.
 #[cfg(unix)]
 fn socket_dir(data: &Path) -> PathBuf {
+    let dir = socket_dir_path(data);
+    match make_private(&dir) {
+        Ok(()) => dir,
+        Err(_) => data.to_path_buf(),
+    }
+}
+
+#[cfg(unix)]
+fn make_private(dir: &Path) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
 
+    std::fs::create_dir_all(dir)?;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+}
+
+#[cfg(unix)]
+fn socket_dir_path(data: &Path) -> PathBuf {
     let base = match std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
         Some(xdg) if cfg!(target_os = "linux") => PathBuf::from(xdg).join("hyprlayer"),
         _ => std::env::temp_dir(),
     };
     let hash = hyprlayer_server::socket::profile_hash(data);
-    let dir = base.join(format!("hl-native-{hash}"));
-    let made = std::fs::create_dir_all(&dir)
-        .and_then(|()| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)));
-    match made {
-        Ok(()) => dir,
-        Err(_) => data.to_path_buf(),
+    base.join(format!("hl-native-{hash}"))
+}
+
+// WHY: call it while this process holds the profile's instance lock, or it takes the next client's sockets.
+pub fn remove(data: &Path) {
+    #[cfg(unix)]
+    {
+        let dir = socket_dir_path(data);
+        for name in [NATIVE, DRIVE] {
+            let _ = std::fs::remove_file(dir.join(format!("{name}.sock")));
+        }
+        let _ = std::fs::remove_dir(&dir);
     }
+    #[cfg(windows)]
+    let _ = data;
 }
 
 pub struct Listener {
@@ -57,6 +83,10 @@ impl Listener {
     pub fn bind(path: &Path) -> io::Result<Self> {
         #[cfg(unix)]
         {
+            // WHY: a relaunch resolves its path before the quitting client removes the dir.
+            if let Some(dir) = path.parent().filter(|dir| !dir.exists()) {
+                make_private(dir)?;
+            }
             let _ = std::fs::remove_file(path);
             Ok(Self {
                 inner: tokio::net::UnixListener::bind(path)?,

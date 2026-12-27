@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::{CoreError, Result};
 
 use super::fetch::Fetched;
-use super::layout::{self, Layout, LinkMade, LinkState, remove_any, remove_link};
+use super::layout::{self, AtPath as _, Layout, LinkMade, LinkState, remove_any, remove_link};
 use super::lock::{self, LockEntry};
 use super::swaps::{self, Kind, Swap};
 use super::{
@@ -322,16 +322,18 @@ pub fn commit(
     let outcome = (|| -> Result<()> {
         let store_dir = layout.store_dir(folder);
         if store_dir.exists() {
-            std::fs::remove_dir_all(&store_dir)?;
+            std::fs::remove_dir_all(&store_dir).at(&store_dir)?;
         }
         let started = Instant::now();
         let tmp = layout
             .store
             .join(format!(".tmp-{token}-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&tmp)?;
+        std::fs::create_dir_all(&tmp).at(&layout.store)?;
         undo.tmp = Some(tmp.clone());
         layout::copy_tree(&staged, &tmp)?;
-        std::fs::rename(&tmp, &store_dir).map_err(|e| collision(e, folder))?;
+        std::fs::rename(&tmp, &store_dir)
+            .at(&store_dir)
+            .map_err(|e| collision(e, folder))?;
         undo.tmp = None;
         undo.store = Some(store_dir);
         record(&mut steps, SkillInstallStepKind::Store, None, None, started);
@@ -340,6 +342,7 @@ pub fn commit(
             let started = Instant::now();
             let made = layout
                 .link_skill(carried[0], folder)
+                .at(&link)
                 .map_err(|e| collision(e, folder))?;
             undo.links.push(link);
             let detail = match made {
@@ -441,7 +444,7 @@ pub fn remove(layout: &Layout, folder: &str) -> Result<()> {
         }
     }
     if store_dir.exists() {
-        std::fs::remove_dir_all(&store_dir)?;
+        std::fs::remove_dir_all(&store_dir).at(&store_dir)?;
     }
     if lock.skills.remove(folder).is_some() {
         lock::write(&layout.lock, &lock)?;
@@ -502,11 +505,11 @@ fn refresh_copy(
     let swap = swaps::begin_or_unrecorded(journal, Kind::Copy, side, folder, link);
     let (tmp, old) = (swap.tmp.clone(), swap.old.clone());
     undo.swaps.push((link.to_path_buf(), swap));
-    std::fs::create_dir(&tmp)?;
+    std::fs::create_dir(&tmp).at(link)?;
     layout::copy_tree(store_dir, &tmp)?;
-    layout::mark_copy(&tmp)?;
-    std::fs::rename(link, &old)?;
-    std::fs::rename(&tmp, link)?;
+    layout::mark_copy(&tmp).at(link)?;
+    std::fs::rename(link, &old).at(link)?;
+    std::fs::rename(&tmp, link).at(link)?;
     Ok(())
 }
 
@@ -519,7 +522,7 @@ fn set_aside(
     let swap = swaps::begin_or_unrecorded(journal, Kind::Copy, side, folder, link);
     let old = swap.old.clone();
     undo.swaps.push((link.to_path_buf(), swap));
-    std::fs::rename(link, &old)?;
+    std::fs::rename(link, &old).at(link)?;
     Ok(())
 }
 
@@ -560,21 +563,21 @@ fn replace(
     let mut undo = ReplaceUndo::default();
     let outcome = (|| -> Result<()> {
         let started = Instant::now();
-        std::fs::create_dir_all(&layout.store)?;
+        std::fs::create_dir_all(&layout.store).at(&layout.store)?;
         if store_dir.exists() {
             let old = layout
                 .store
                 .join(format!(".old-{token}-{}", uuid::Uuid::new_v4()));
-            std::fs::rename(&store_dir, &old)?;
+            std::fs::rename(&store_dir, &old).at(&store_dir)?;
             undo.old_store = Some(old);
         }
         let tmp = layout
             .store
             .join(format!(".tmp-{token}-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&tmp)?;
+        std::fs::create_dir_all(&tmp).at(&layout.store)?;
         undo.tmps.push(tmp.clone());
         layout::copy_tree(staged, &tmp)?;
-        std::fs::rename(&tmp, &store_dir)?;
+        std::fs::rename(&tmp, &store_dir).at(&store_dir)?;
         undo.new_store = true;
         record(steps, SkillInstallStepKind::Store, None, None, started);
 
@@ -595,7 +598,7 @@ fn replace(
                     if *state == LinkState::TextFile {
                         set_aside(journal.as_deref(), side, link, &mut undo)?;
                     }
-                    let made = layout.link_skill(carried[0], folder)?;
+                    let made = layout.link_skill(carried[0], folder).at(link)?;
                     if *state == LinkState::Absent {
                         undo.links.push(link.clone());
                     }
@@ -654,12 +657,12 @@ fn replace(
 /// Moves a staged skill whose bytes match the lock into the store dir, setting aside a
 /// missing-or-stale one until the new one is in.
 pub fn adopt_into_store(layout: &Layout, staged: &Path, folder: &str, token: &str) -> Result<()> {
-    std::fs::create_dir_all(&layout.store)?;
+    std::fs::create_dir_all(&layout.store).at(&layout.store)?;
     let store_dir = layout.store_dir(folder);
     let tmp = layout
         .store
         .join(format!(".tmp-{token}-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&tmp)?;
+    std::fs::create_dir_all(&tmp).at(&layout.store)?;
     let old = layout
         .store
         .join(format!(".old-{token}-{}", uuid::Uuid::new_v4()));
@@ -667,12 +670,12 @@ pub fn adopt_into_store(layout: &Layout, staged: &Path, folder: &str, token: &st
     let moved = layout::copy_tree(staged, &tmp)
         .and_then(|()| {
             if std::fs::symlink_metadata(&store_dir).is_ok() {
-                std::fs::rename(&store_dir, &old)?;
+                std::fs::rename(&store_dir, &old).at(&store_dir)?;
                 set_aside = true;
             }
             Ok(())
         })
-        .and_then(|()| std::fs::rename(&tmp, &store_dir));
+        .and_then(|()| std::fs::rename(&tmp, &store_dir).at(&store_dir));
     match moved {
         Ok(()) => {
             if set_aside {

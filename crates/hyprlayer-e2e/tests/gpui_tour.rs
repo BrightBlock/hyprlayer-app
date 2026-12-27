@@ -8,7 +8,7 @@ use gpui::{AppContext as _, Focusable as _};
 use hyprlayer_core::models::AgentControlLevel;
 use hyprlayer_desktop::features::tour::steps::SAFE_FIRST_TASK;
 use hyprlayer_desktop::io::Io;
-use hyprlayer_e2e::agent_stub::{McpDriver, agent_env, env_var, set_level, tool_text};
+use hyprlayer_e2e::agent_stub::{McpDriver, env_var, set_level, tool_text, wait_agent_env};
 use hyprlayer_e2e::desktop::{Shell, painted};
 use hyprlayer_e2e::flows::onboard_and_import;
 use hyprlayer_e2e::goal_stub;
@@ -309,7 +309,9 @@ fn gpui_tour() {
     let lead = text(&d, "/shell/lead/session");
     io.handle()
         .block_on(set_level(&mut j, &client, AgentControlLevel::Full));
-    let env = agent_env(&sandbox, &lead);
+    let env = io
+        .handle()
+        .block_on(wait_agent_env(&sandbox, &lead, SETTLE));
     j.alias(env_var(&env, "HYPRLAYER_AGENT_TOKEN"), "$LEAD_TOKEN");
     let mut mcp = io.handle().block_on(async {
         let mut mcp = McpDriver::start(&env, false);

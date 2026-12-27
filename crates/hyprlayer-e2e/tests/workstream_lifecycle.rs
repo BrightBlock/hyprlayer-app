@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use hyprlayer_core::WorktreeMode;
 use hyprlayer_core::runtime::projects::ThoughtsSource;
+use hyprlayer_e2e::flows::create_workstream;
 use hyprlayer_e2e::{
     Journey, RAW_DESKTOP, Request, Sandbox, Server, Value, eventually, json, keystrokes,
     read_until, text, wait_for_exit,
@@ -585,6 +586,48 @@ async fn workstream_lifecycle() {
         json!({ "upstream": git["upstream"] }),
     );
 
+    j.step("a long title in a project with a long path");
+    let above = sandbox.home.join("code").display().to_string().len();
+    let long = sandbox.fixture_repo(
+        &"p".repeat(150_usize.saturating_sub(above + 1).max(8)),
+        &[("README.md", "# long\n")],
+    );
+    j.alias(long.display().to_string(), "$LONG_PROJECT");
+    let imported = j
+        .call(
+            &client,
+            Request::ImportProject {
+                path: sandbox.as_given(&long).display().to_string(),
+                branch: None,
+                directory_name: Some("long".into()),
+                thoughts_dir: None,
+                profile: None,
+                bootstrap_user: None,
+            },
+        )
+        .await
+        .expect("import the long project");
+    let view = create_workstream(
+        &mut j,
+        &client,
+        &text(&imported, "/path"),
+        "A title long enough to fill the whole forty-eight characters",
+    )
+    .await;
+    let read = j
+        .call(
+            &client,
+            Request::WorktreeGitStatus {
+                id: text(&view, "/item/id"),
+            },
+        )
+        .await;
+    j.guard(
+        "its worktree's git status reads",
+        read.is_ok(),
+        json!({ "error": read.err().map(|e| e.message) }),
+    );
+
     j.step("shutdown");
     let stopped = server.shutdown(&client).await;
     j.guard(
@@ -596,6 +639,12 @@ async fn workstream_lifecycle() {
         "the socket stops accepting",
         !stopped.still_listening,
         json!({ "listening": stopped.still_listening }),
+    );
+    let runtime_dir = sandbox.runtime_dir();
+    j.guard(
+        "a stopped server leaves no runtime folder",
+        !runtime_dir.exists(),
+        json!({ "left": runtime_dir.exists() }),
     );
 
     j.finish();

@@ -85,6 +85,8 @@ tracked and unignored files, pruning the rest except the host's own `target/`.
 `scripts/remote-host.sh win-clippy [args]` runs Windows clippy (cargo-xwin) there.
 `cargo xtask e2e smoke claude|codex|opencode|prompts [name…] [--exact] [--skip name]` runs hyprlayer-e2e's real-CLI driver and PTY prompt smokes there (`SMOKE_HOST=local` runs them
 here). The test host's codex login is a free plan, so `HYPRLAYER_CODEX_MODEL` defaults to one it allows.
+`prompts` never uses your own logins: claude and codex run on that host's test logins (verify-hyprlayer's `real-login.sh`, which
+prints the steps when one is missing), opencode runs logged out and only when named, and agy is refused.
 
 TLA+ runs only when its skill's trigger files are touched, and each `verify-*/check.sh` runs TLC on the Linux test host
 (`.claude/skills/tlc.sh`; `TLC_HOST=local` runs it on the Mac). nextest defaults to 8 threads (`-j` overrides), and the Windows leg of `e2e full` and the gate to 4, since its gpui scenarios miss timing guards on the VM at 8 (`HYPRLAYER_E2E_WINDOWS_THREADS` or `--test-threads` overrides): nextest's

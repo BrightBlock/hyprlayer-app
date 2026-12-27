@@ -27,17 +27,12 @@ use crate::query::{Query, fetch};
 use crate::seams::{self, FolderPick};
 
 const DEFAULT: &str = "Default";
+const ERROR: &str = "settings:storage:error";
+const NOT_FULL_PATH: &str = "Use a full path, like /home/you/worktrees or ~/worktrees.";
+const NOT_FULL_WINDOWS_PATH: &str =
+    r"Use a full path, like C:\worktrees, \\server\share\worktrees or ~\worktrees.";
 const RESTART_NOTE: &str = "The server uses the new location once it restarts. Restarting ends \
                             running chats and terminals; idle CLI agents come back.";
-
-fn not_full_path_note(style: Option<PathStyle>) -> &'static str {
-    let windows =
-        style == Some(PathStyle::Windows) || (style.is_none() && cfg!(target_os = "windows"));
-    match windows {
-        true => r"Use a full path, like C:\Users\you\worktrees or ~\worktrees.",
-        false => "Use a full path, like /home/you/worktrees or ~/worktrees.",
-    }
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Location {
@@ -280,6 +275,13 @@ impl Storage {
             .or_else(|| self.started.as_ref().and_then(|s| s.style))
     }
 
+    fn not_full_path(&self, cx: &App) -> &'static str {
+        match self.server_style(cx) {
+            Some(PathStyle::Windows) => NOT_FULL_WINDOWS_PATH,
+            Some(PathStyle::Unix) | None => NOT_FULL_PATH,
+        }
+    }
+
     /// The stored worktree location differs from the one the running server opened with.
     fn restart_needed(&self, cx: &App) -> bool {
         let stored = self.ctx.settings.read(cx).view().map(|a| a.worktree_root);
@@ -396,9 +398,11 @@ impl Storage {
                     )),
             )
             .when(invalid, |el| {
-                el.child(div().mt(zpx(6.0)).child(
-                    ui::note(not_full_path_note(self.server_style(cx)), true, cx).max_w(zpx(330.0)),
-                ))
+                el.child(
+                    div()
+                        .mt(zpx(6.0))
+                        .child(ui::note(self.not_full_path(cx), true, cx).max_w(zpx(330.0))),
+                )
             })
     }
 
@@ -443,6 +447,7 @@ impl Storage {
 impl Render for Storage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let restart = self.restart_needed(cx);
+        let error = self.ctx.settings.read(cx).error.clone();
         div()
             .flex()
             .flex_col()
@@ -451,6 +456,7 @@ impl Render for Storage {
                 Location::ALL.map(|l| self.location_row(l, cx).into_any_element()),
                 cx,
             )))
+            .children(error.map(|e| ui::error_note(ERROR, &e, None, cx)))
             .when(restart, |el| el.child(self.restart_banner(cx)))
     }
 }

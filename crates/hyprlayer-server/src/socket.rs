@@ -56,13 +56,7 @@ pub fn socket_path(app_data_dir: &Path) -> PathBuf {
 pub fn runtime_dir(app_data_dir: &Path) -> Option<PathBuf> {
     use std::os::unix::fs::PermissionsExt;
 
-    let hash = profile_hash(app_data_dir);
-    let xdg = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty());
-    let dir = match xdg {
-        Some(xdg) if cfg!(target_os = "linux") => PathBuf::from(xdg).join("hyprlayer").join(hash),
-        _ if cfg!(target_os = "macos") => std::env::temp_dir().join(format!("hl-{hash}")),
-        _ => app_data_dir.join("run"),
-    };
+    let dir = runtime_dir_path(app_data_dir);
     let made = std::fs::create_dir_all(&dir)
         .and_then(|()| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)));
     match made {
@@ -74,6 +68,23 @@ pub fn runtime_dir(app_data_dir: &Path) -> Option<PathBuf> {
             );
             None
         }
+    }
+}
+
+// WHY: call it while holding the profile lock, or it takes the dir the next server just made.
+#[cfg(unix)]
+pub fn remove_runtime_dir(app_data_dir: &Path) {
+    let _ = std::fs::remove_dir(runtime_dir_path(app_data_dir));
+}
+
+#[cfg(unix)]
+fn runtime_dir_path(app_data_dir: &Path) -> PathBuf {
+    let hash = profile_hash(app_data_dir);
+    let xdg = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty());
+    match xdg {
+        Some(xdg) if cfg!(target_os = "linux") => PathBuf::from(xdg).join("hyprlayer").join(hash),
+        _ if cfg!(target_os = "macos") => std::env::temp_dir().join(format!("hl-{hash}")),
+        _ => app_data_dir.join("run"),
     }
 }
 

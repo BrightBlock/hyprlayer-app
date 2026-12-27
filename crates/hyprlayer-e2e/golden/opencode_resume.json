@@ -100,6 +100,111 @@
       "guards": [
         {
           "evidence": {
+            "noted": true,
+            "notesWithoutJob": 0,
+            "turnStatus": "interrupted",
+            "turnsAfter": 0
+          },
+          "guard": "the stop leaves one note, which starts nothing, and a stop with nothing in the background leaves none",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "replies": [
+              "STUB_OFFERS to go on"
+            ]
+          },
+          "guard": "the command that ends is reported, and the stopped work only offered",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "shown": false
+          },
+          "guard": "the next message is answered as usual, and the log never shows the note",
+          "ok": true
+        }
+      ],
+      "step": "stopped work stays stopped when a background command ends"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "noted": true,
+            "replies": [
+              "STUB_OFFERS to go on"
+            ]
+          },
+          "guard": "the relaunched session reports the command that ends, and only offers the stopped work",
+          "ok": true
+        }
+      ],
+      "step": "a relaunch that ends the stopped turn before the stop does still leaves the note"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "noted": true,
+            "replies": [
+              "STUB_OFFERS to go on"
+            ]
+          },
+          "guard": "the subagent's command that ends is reported, and the stopped work only offered",
+          "ok": true
+        }
+      ],
+      "step": "a stop with only a subagent's command running leaves the note too"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "runs": [
+              {
+                "answered": [],
+                "endsDuring": false,
+                "reported": [
+                  "STUB_OFFERS to go on"
+                ]
+              },
+              {
+                "answered": [],
+                "endsDuring": true,
+                "reported": [
+                  "STUB_OFFERS to go on"
+                ]
+              }
+            ]
+          },
+          "guard": "nothing answers the note, and a command that ends after the compaction or during it is only reported",
+          "ok": true
+        }
+      ],
+      "step": "a stop, then /compact, answers nothing, and the stop outlasts it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "notes": [
+              1,
+              0,
+              0,
+              0
+            ]
+          },
+          "guard": "the first notice after the stop brings the note, once",
+          "ok": true
+        }
+      ],
+      "step": "a notice from hyprlayer does not end a stop, and what the user writes does"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "asked": true,
             "turnStatus": "interrupted"
           },

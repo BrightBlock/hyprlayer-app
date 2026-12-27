@@ -27,7 +27,7 @@ turn=0
 while IFS= read -r line; do
   printf '%s\n' "$line" >> "$log"
   case "$line" in
-    *control_response*) continue ;;
+    *control_response*|*'"subtype":"initialize"'*) continue ;;
   esac
   turn=$((turn + 1))
   [ "$turn" = 1 ] && printf '{"type":"system","subtype":"init","session_id":"%s","model":"claude-e2e","tools":[]}\n' "$sid"
@@ -159,6 +159,8 @@ done
 /// reads to `<sandbox>/harness.log`. A turn whose text carries `E2E_STEER` or `E2E_WITHDRAW` starts
 /// a tool and reads the next line while it "runs", the way claude queues input that arrives
 /// mid-turn. `E2E_STOP` ends on that line as 2.1.330 ends a turn stopped mid-tool.
+// WHY: 2.1.358 asks a registered prompt hook before every turn and waits for the answer. A background
+// command that ends starts a turn, which goes on with stopped work unless the answer forbids it.
 pub const MID_TURN: &str = r#"#!/bin/sh
 sid=""
 while [ $# -gt 0 ]; do
@@ -185,17 +187,55 @@ rejected() { printf '{"type":"user","message":{"role":"user","content":[{"type":
 started() { printf '{"type":"system","subtype":"task_started","task_id":"task-%s","tool_use_id":"%s","description":"sleep 8","task_type":"local_bash","session_id":"%s"}\n' "$1" "$1" "$sid"; }
 user_text() { printf '{"type":"user","message":{"role":"user","content":[{"type":"text","text":"%s"}]},"session_id":"%s"}\n' "$1" "$sid"; }
 answer() { printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":%s}}\n' "$(field "$1" request_id)" "$2"; }
-take() { IFS= read -r got || exit 0; printf '%s\n' "$got" >> "$log"; }
+hooked=""
+hook_asked() { hooked=1; answer "$1" '{"commands":[]}'; }
+nl='
+'
+waiting=""
+next_line() {
+  if [ -n "$waiting" ]; then got="${waiting%%"$nl"*}"; waiting="${waiting#*"$nl"}"; return 0; fi
+  IFS= read -r got || return 1
+  printf '%s\n' "$got" >> "$log"
+}
+take() {
+  next_line || exit 0
+  case "$got" in *'"subtype":"initialize"'*) hook_asked "$got"; take ;; esac
+}
+ask_hook() {
+  reminded=""
+  [ -n "$hooked" ] || return 0
+  printf '{"type":"control_request","request_id":"hook-%s","request":{"subtype":"hook_callback","callback_id":"stopped","input":{"hook_event_name":"UserPromptSubmit","prompt":"%s"}}}\n' "$2" "$1"
+  while :; do
+    IFS= read -r got || exit 0
+    printf '%s\n' "$got" >> "$log"
+    case "$got" in
+      *"hook-$2"*) break ;;
+      *'"subtype":"initialize"'*) hook_asked "$got" ;;
+      *) waiting="$waiting$got$nl" ;;
+    esac
+  done
+  case "$got" in *"hook-$2"*"do not start or go on with the stopped work"*) reminded=1 ;; esac
+}
+background_ends() {
+  printf '{"type":"system","subtype":"task_notification","task_id":"bg-%s","status":"completed","summary":"slept","session_id":"%s"}\n' "$1" "$sid"
+  ask_hook "<task-notification>\\n<task-id>bg-$1</task-id>\\n</task-notification>" "bg-$1"
+  init
+  if [ -n "$reminded" ]; then reply "E2E_OFFERS_$1"; else reply "E2E_GOES_ON_$1"; fi
+  result
+}
 hold_next() { take; next=$(field "$got" uuid); lifecycle "$next" queued; }
 aborted() { printf '{"type":"result","subtype":"error_during_execution","is_error":true,"session_id":"%s","num_turns":1,"total_cost_usd":0.01,"terminal_reason":"%s","usage":{"input_tokens":1,"output_tokens":1}}\n' "$sid" "$1"; lifecycle "$uuid" cancelled; }
-own_turn() { lifecycle "$next" started; init; reply "$1"; result; lifecycle "$next" completed; }
-while IFS= read -r line; do
-  printf '%s\n' "$line" >> "$log"
+own_turn() { lifecycle "$next" started; ask_hook typed "$next"; init; reply "$1"; result; lifecycle "$next" completed; }
+while next_line; do
+  line="$got"
   [ -z "$moved" ] || moved_ends
+  case "$line" in *'"subtype":"initialize"'*) hook_asked "$line"; continue ;; esac
   uuid=$(field "$line" uuid)
   lifecycle "$uuid" queued
   lifecycle "$uuid" started
+  ask_hook typed "$uuid"
   init
+  [ -z "$reminded" ] || reply "E2E_REMINDED_THE_PERSON"
   case "$line" in
     *E2E_STEER*)
       tool_use toolu_steer
@@ -225,8 +265,7 @@ while IFS= read -r line; do
       ;;
     *E2E_STOP*)
       tool_use toolu_stop
-      IFS= read -r stop || break
-      printf '%s\n' "$stop" >> "$log"
+      take
       printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_stop","content":"[Request interrupted by user for tool use]","is_error":true}]},"session_id":"%s"}\n' "$sid"
       printf '{"type":"user","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user for tool use]"}]},"session_id":"%s"}\n' "$sid"
       printf '{"type":"result","subtype":"error_during_execution","is_error":true,"session_id":"%s","num_turns":1,"total_cost_usd":0.01,"terminal_reason":"aborted_tools","usage":{"input_tokens":1,"output_tokens":1}}\n' "$sid"
@@ -305,6 +344,28 @@ while IFS= read -r line; do
       aborted aborted_streaming
       own_turn "E2E_HEARD_WAITING"
       continue
+      ;;
+    *E2E_CUT_SHORT*)
+      reply "E2E_WRITING"
+      take
+      answer "$got" '{"still_queued":[]}'
+      user_text "[Request interrupted by user]"
+      aborted aborted_streaming
+      background_ends 1
+      background_ends 2
+      continue
+      ;;
+    *E2E_THEN_ENDS*)
+      reply "E2E_REPLY"
+      result
+      background_ends 3
+      ;;
+    *E2E_DONE_FIRST*)
+      reply "E2E_WRITING"
+      take
+      result
+      answer "$got" '{"still_queued":[]}'
+      background_ends 4
       ;;
     *)
       reply "E2E_REPLY"

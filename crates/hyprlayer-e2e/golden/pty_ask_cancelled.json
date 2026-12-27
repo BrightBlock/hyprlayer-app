@@ -147,6 +147,20 @@
         }
       ],
       "step": "a question still on screen keeps refusing messages"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "changed": "applied",
+            "sent": "ok",
+            "typed": true
+          },
+          "guard": "with /model's picker still up after claude reports the switch, a message sent once the change ends is typed and submitted",
+          "ok": true
+        }
+      ],
+      "step": "a message right after a model change waits for its picker to close"
     }
   ]
 }
