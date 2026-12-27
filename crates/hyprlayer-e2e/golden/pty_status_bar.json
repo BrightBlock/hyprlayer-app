@@ -412,6 +412,14 @@
           },
           "guard": "with /effort's slider still up after the statusLine reports it, the change waits for it to close, and a mode change right after applies, as does an effort change right after that",
           "ok": true
+        },
+        {
+          "evidence": {
+            "next": "pty_control_failed: the agent is showing a prompt",
+            "stuck": "ok"
+          },
+          "guard": "a change claude reported still applies when its picker never closes, and the next one is refused as over a prompt",
+          "ok": true
         }
       ],
       "step": "a change ends only once its own picker has closed, so the next one goes through"
@@ -458,6 +466,7 @@
               "/effort",
               "/effort",
               "/model",
+              "/effort",
               "/effort",
               "/effort",
               "/effort",

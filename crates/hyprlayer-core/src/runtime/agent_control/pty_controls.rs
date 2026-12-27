@@ -373,7 +373,7 @@ impl Drive {
     // WHY: claude can report a change before it repaints. No Esc here: it would land on the input box and stop the turn.
     async fn picker_closed(&self) {
         let closed = |rows: &[String]| !showing_picker(rows) && (ready(rows) || covered(rows));
-        if !matches!(self.until(SCREEN_WAIT, closed).await, Ok(true)) {
+        if let Ok(false) = self.until(SCREEN_WAIT, closed).await {
             tracing::warn!(
                 "claude's picker on terminal {} is still open after the change it made",
                 self.terminal_id
