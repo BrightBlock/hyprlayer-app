@@ -68,7 +68,7 @@ use hyprlayer_core::runtime::scripts::{
 use hyprlayer_core::runtime::session_images::SessionImageLookup;
 use hyprlayer_core::runtime::sessions::{ActiveSession, SendContext};
 use hyprlayer_core::runtime::settings_service::{
-    CliInstallMethod, CliInstallMethodId, CliUpdateResult,
+    CliInstallMethod, CliInstallMethodId, CliUpdateResult, ToolInstallMethods,
 };
 use hyprlayer_core::runtime::terminals::{
     CaptureSessionRequest, CloseTerminalRequest, FocusTerminalRequest, MintCodexSessionRequest,
@@ -2334,6 +2334,22 @@ impl Dispatch for Server {
         self.runtime
             .settings()
             .install_hyprlayer_cli(method)
+            .await
+            .wire()
+    }
+
+    async fn detect_tool_install_methods(&self) -> Result<Vec<ToolInstallMethods>, WireError> {
+        Ok(self.runtime.settings().detect_tool_install_methods().await)
+    }
+
+    async fn install_tool(
+        &self,
+        kind: BinaryKind,
+        method: CliInstallMethodId,
+    ) -> Result<BinaryStatus, WireError> {
+        self.runtime
+            .settings()
+            .install_tool(kind, method)
             .await
             .wire()
     }

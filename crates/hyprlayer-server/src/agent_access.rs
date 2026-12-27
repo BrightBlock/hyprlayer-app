@@ -355,6 +355,8 @@ pub(crate) fn access(request: &Request) -> Access {
         | Request::HyprlayerCliUpdateCheck { .. }
         | Request::UpdateHyprlayerCli { .. }
         | Request::InstallHyprlayerCli { .. }
+        | Request::DetectToolInstallMethods { .. }
+        | Request::InstallTool { .. }
         | Request::GetAppSettings { .. }
         | Request::GithubUsername { .. }
         | Request::DefaultUsername { .. }

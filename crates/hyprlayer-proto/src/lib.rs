@@ -79,6 +79,7 @@ pub const SEND_NOW: &str = "send_now";
 
 pub const ANTIGRAVITY_HARNESS: &str = "antigravity_harness";
 pub const SESSION_CONTEXT: &str = "session_context";
+pub const TOOL_INSTALL: &str = "tool_install";
 
 /// The hello features a peer announced.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -106,6 +107,7 @@ pub struct Features {
     pub send_now: bool,
     pub antigravity_harness: bool,
     pub session_context: bool,
+    pub tool_install: bool,
 }
 
 impl Features {
@@ -133,6 +135,7 @@ impl Features {
         send_now: true,
         antigravity_harness: true,
         session_context: true,
+        tool_install: true,
     };
 
     /// Unknown names are a newer peer's, so they are ignored.
@@ -162,6 +165,7 @@ impl Features {
             send_now: has(SEND_NOW),
             antigravity_harness: has(ANTIGRAVITY_HARNESS),
             session_context: has(SESSION_CONTEXT),
+            tool_install: has(TOOL_INSTALL),
         }
     }
 
@@ -190,6 +194,7 @@ impl Features {
             (self.send_now, SEND_NOW),
             (self.antigravity_harness, ANTIGRAVITY_HARNESS),
             (self.session_context, SESSION_CONTEXT),
+            (self.tool_install, TOOL_INSTALL),
         ]
         .into_iter()
         .filter(|&(on, _)| on)

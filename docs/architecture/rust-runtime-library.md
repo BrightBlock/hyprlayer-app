@@ -254,8 +254,17 @@ Every method takes `&self` and returns `Result<T>` unless shown otherwise.
 | `get()` | `AppSettings` (not a `Result`) |
 | `set(AppSettings)` | `()` |
 | `update(impl FnOnce(&mut AppSettings))` | `AppSettings` |
+| `detect_tool_install_methods()` | `Vec<ToolInstallMethods>` (not a `Result`) |
+| `install_tool(BinaryKind, CliInstallMethodId)` | `BinaryStatus` |
 | `binaries()` | `Arc<BinaryResolver>` (sync) |
 | `config()` | `Arc<ConfigService>` (sync) |
+
+`detect_tool_install_methods()` says how Git, Claude Code, Codex, Antigravity and
+OpenCode can each be installed here, and asks each package manager once.
+`install_tool` runs one of those ways and refuses anything else, including the
+ones marked `in_terminal`. It judges by the tool it then finds and runs, not by
+the installer's exit code. Apple's developer tools are the exception: their
+installer only opens a window, so the returned status can still say `Missing`.
 
 `binaries()` and `config()` hand back the concrete component rather than a
 DTO-shaped operation. They are deliberate desktop carve-outs, not compat

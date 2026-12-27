@@ -1,0 +1,120 @@
+{
+  "scenario": "tool_install",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "announced": true,
+            "kinds": [
+              "git",
+              "claude",
+              "codex",
+              "antigravity",
+              "opencode"
+            ],
+            "probes": 1
+          },
+          "guard": "one answer covers all five, and asks the package manager once",
+          "ok": true
+        }
+      ],
+      "step": "ask how each tool can be installed"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "error": "cli_install_unsupported",
+            "ran": 0
+          },
+          "guard": "the Hyprlayer CLI is refused, and nothing runs",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "error": "cli_install_unsupported",
+            "ran": 0
+          },
+          "guard": "gh is refused, and nothing runs",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "error": "cli_install_unsupported",
+            "ran": 0
+          },
+          "guard": "ollama is refused, and nothing runs",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "error": "cli_install_unsupported",
+            "ran": 0
+          },
+          "guard": "another system's manager is refused, and nothing runs",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "error": "cli_install_unsupported",
+            "ran": 0
+          },
+          "guard": "a way that needs a terminal is refused, and nothing runs",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "error": "cli_install_unsupported",
+            "ran": 0
+          },
+          "guard": "codex from Apple is refused, and nothing runs",
+          "ok": true
+        }
+      ],
+      "step": "ask for what the table doesn't hold"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "state": {
+              "state": "ok"
+            },
+            "table_command": true,
+            "version": "0.180.0"
+          },
+          "guard": "it runs the table's command and returns the codex it then found",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "heard": true
+          },
+          "guard": "every client hears of it",
+          "ok": true
+        }
+      ],
+      "step": "install codex"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "error": "binary_missing"
+          },
+          "guard": "one that reports success and installs nothing is an error",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "version": "2.4.0"
+          },
+          "guard": "one that reports failure and leaves a working tool is not",
+          "ok": true
+        }
+      ],
+      "step": "the installer's own word doesn't count"
+    }
+  ]
+}

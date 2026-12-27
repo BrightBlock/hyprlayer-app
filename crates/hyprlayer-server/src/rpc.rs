@@ -60,7 +60,7 @@ use hyprlayer_core::runtime::reviews::{
 };
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_core::runtime::settings_service::{
-    CliInstallMethod, CliInstallMethodId, CliUpdateResult,
+    CliInstallMethod, CliInstallMethodId, CliUpdateResult, ToolInstallMethods,
 };
 use hyprlayer_core::runtime::workstreams::{
     ArchiveCleanupReport, ArchiveInfo, BranchRename, ProjectMemory, WorkstreamBases,
@@ -364,6 +364,8 @@ hyprlayer_proto::commands! {
     HyprlayerCliUpdateCheck: hyprlayer_cli_update_check() -> CliUpdateCheck;
     UpdateHyprlayerCli: update_hyprlayer_cli() -> CliUpdateResult;
     InstallHyprlayerCli: install_hyprlayer_cli(method: CliInstallMethodId) -> ();
+    DetectToolInstallMethods: detect_tool_install_methods() -> Vec<ToolInstallMethods>;
+    InstallTool: install_tool(kind: BinaryKind, method: CliInstallMethodId) -> BinaryStatus;
     GetAppSettings: get_app_settings() -> AppSettings;
     SetAppSettings: set_app_settings(settings: AppSettings) -> AppSettings;
     GithubUsername: github_username() -> Option<String>;
