@@ -29,28 +29,40 @@ pub(crate) const BOTTOM: f32 = 58.0;
 pub(crate) const RIGHT: f32 = 24.0;
 /// Between a raised toast and the composer under it.
 const CLEARANCE: f32 = 8.0;
+const TOP: f32 = 48.0;
 
 /// The composers painted this frame.
 #[derive(Default)]
-pub struct Composers(Vec<Bounds<Pixels>>);
+pub struct Composers {
+    kept: Vec<Bounds<Pixels>>,
+    asks: Vec<Bounds<Pixels>>,
+}
 
 impl Global for Composers {}
 
 impl Composers {
     /// Called by the root view at the top of its render, before this frame's composers record.
     pub fn clear(cx: &mut App) {
-        cx.default_global::<Self>().0.clear();
+        *cx.default_global::<Self>() = Self::default();
     }
 }
 
 /// A toast never covers `el`, which must be positioned: the probe fills its padding box.
 pub fn keep_clear<E: ParentElement + Styled>(el: E) -> E {
+    noted(el, |composers, bounds| composers.kept.push(bounds))
+}
+
+pub(crate) fn clear_of_cards<E: ParentElement + Styled>(el: E) -> E {
+    noted(el, |composers, bounds| composers.asks.push(bounds))
+}
+
+fn noted<E: ParentElement + Styled>(el: E, note: fn(&mut Composers, Bounds<Pixels>)) -> E {
     el.child(
         canvas(
-            |bounds, window, cx| {
+            move |bounds, window, cx| {
                 let visible = bounds.intersect(&window.content_mask().bounds);
                 if !visible.is_empty() {
-                    cx.default_global::<Composers>().0.push(visible);
+                    note(cx.default_global(), visible);
                 }
             },
             |_, _, _, _| {},
@@ -80,12 +92,17 @@ fn rise(toast: Bounds<Pixels>, mut kept: Vec<Bounds<Pixels>>, clearance: Pixels)
 /// in this same frame.
 pub(crate) struct Raised {
     pub el: AnyElement,
-    pub over: Option<Rc<Cell<f32>>>,
+    pub above: Above,
+}
+
+pub(crate) enum Above {
+    Composers,
+    Asks { dock: Rc<Cell<f32>> },
 }
 
 impl Element for Raised {
     type RequestLayoutState = ();
-    type PrepaintState = ();
+    type PrepaintState = bool;
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -113,17 +130,23 @@ impl Element for Raised {
         _: &mut (),
         window: &mut Window,
         cx: &mut App,
-    ) {
-        let clearance = zpx(CLEARANCE).to_pixels(window.rem_size());
-        let over = px(self.over.as_ref().map_or(0.0, |height| height.get()));
-        let lifted = Bounds::new(bounds.origin - point(px(0.0), over), bounds.size);
-        let up = over
-            + rise(
-                lifted,
-                cx.default_global::<Composers>().0.clone(),
-                clearance,
-            );
-        window.with_element_offset(point(px(0.0), -up), |window| self.el.prepaint(window, cx));
+    ) -> bool {
+        let rem = window.rem_size();
+        let clearance = zpx(CLEARANCE).to_pixels(rem);
+        let Composers { kept, asks } = cx.default_global();
+        let (up, fits) = match &self.above {
+            Above::Composers => (rise(bounds, kept.clone(), clearance), true),
+            Above::Asks { dock } => {
+                let dock = px(dock.get());
+                let lifted = Bounds::new(bounds.origin - point(px(0.0), dock), bounds.size);
+                let up = dock + rise(lifted, [&kept[..], &asks[..]].concat(), clearance);
+                (up, bounds.top() - up >= zpx(TOP).to_pixels(rem))
+            }
+        };
+        if fits {
+            window.with_element_offset(point(px(0.0), -up), |window| self.el.prepaint(window, cx));
+        }
+        fits
     }
 
     fn paint(
@@ -132,11 +155,13 @@ impl Element for Raised {
         _: Option<&InspectorElementId>,
         _: Bounds<Pixels>,
         _: &mut (),
-        _: &mut (),
+        fits: &mut bool,
         window: &mut Window,
         cx: &mut App,
     ) {
-        self.el.paint(window, cx);
+        if *fits {
+            self.el.paint(window, cx);
+        }
     }
 }
 
@@ -455,7 +480,7 @@ impl Navigation {
         );
         let raised = Raised {
             el: placed.into_any_element(),
-            over: None,
+            above: Above::Composers,
         };
         Some(raised.into_any_element())
     }

@@ -112,6 +112,17 @@
           },
           "guard": "the accepted work is in the other project's queue, marked with who asked",
           "ok": true
+        },
+        {
+          "evidence": {
+            "cards": [
+              "The order history page needs a list endpoint.\nPlease add GET /v1/orders.",
+              "Merge the order totals\nMerge the totals into one column.",
+              "The user approved \"Merge the order totals\", which you sent back."
+            ]
+          },
+          "guard": "that Lead's chat shows what was written to it, and none of what is meant for the agent",
+          "ok": true
         }
       ],
       "step": "work sent back opens from its notification, and once approved it joins the queue"
@@ -164,6 +175,33 @@
         }
       ],
       "step": "the thread reads in order beside the Lead panel, and its switch turns the allowance off"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "fits": [
+              {
+                "apart": true,
+                "askShown": true,
+                "button": true,
+                "cardShown": true,
+                "window": "1180 wide"
+              },
+              {
+                "apart": true,
+                "askShown": true,
+                "button": true,
+                "cardShown": false,
+                "window": "1180 wide, largest zoom"
+              }
+            ]
+          },
+          "guard": "it moves above them, or stays behind its button when there is no room",
+          "ok": true
+        }
+      ],
+      "step": "in a narrow window and at the largest zoom, the card covers neither the composer nor an ask"
     }
   ]
 }

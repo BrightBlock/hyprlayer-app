@@ -123,7 +123,10 @@
             "askerHeard": true,
             "followUpRead": true,
             "started": "ok",
-            "state": "done"
+            "state": "done",
+            "whileRunning": [
+              "accepted working true"
+            ]
           },
           "guard": "the asking Lead hears it finished, once, and its follow-up reaches the other",
           "ok": true
@@ -136,9 +139,9 @@
               "storefront message: delivered",
               "storefront message: declined",
               "storefront handover: delivered",
-              "orders-api report: delivered",
-              "orders-api report: delivered",
-              "orders-api report: delivered",
+              "orders-api user_declined: delivered",
+              "orders-api accepted: delivered",
+              "orders-api done: delivered",
               "storefront message: delivered"
             ]
           },

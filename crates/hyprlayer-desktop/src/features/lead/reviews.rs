@@ -35,7 +35,7 @@ use crate::error::{UiError, error_note_raw};
 use crate::events::{self, Topic};
 use crate::features::projects::row;
 use crate::keymap::Dismiss;
-use crate::navigation::toast::{BOTTOM, RIGHT, Raised, keep_clear};
+use crate::navigation::toast::{Above, BOTTOM, RIGHT, Raised, keep_clear};
 use crate::navigation::{Navigation, Route};
 use crate::query::{Query, fetch};
 use crate::services::Services;
@@ -202,7 +202,7 @@ struct Full {
 
 struct CardPlace {
     right: f32,
-    over: Option<Rc<Cell<f32>>>,
+    dock: Rc<Cell<f32>>,
     width: f32,
     height: f32,
     reading: Option<String>,
@@ -763,7 +763,7 @@ impl LeadReviews {
         Some(
             deferred(Raised {
                 el: placed.into_any_element(),
-                over: at.over,
+                above: Above::Asks { dock: at.dock },
             })
             .with_priority(PAGE_LAYER - 1)
             .into_any_element(),
@@ -903,7 +903,7 @@ impl Navigation {
         let right = RIGHT + self.toast_aside_width();
         let at = CardPlace {
             right,
-            over: on_board.then(|| self.lead_dock.read(cx).docked_height()),
+            dock: (on_board.then(|| self.lead_dock.read(cx).docked_height())).unwrap_or_default(),
             width: CARD_W.min(width - right - RIGHT).max(0.0),
             height: height * CARD_SHARE,
             reading: self.lead_reading(cx),

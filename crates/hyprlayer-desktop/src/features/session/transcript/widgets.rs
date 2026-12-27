@@ -22,6 +22,7 @@ use hyprlayer_ui::{elevation, fonts};
 use super::super::model::SessionModel;
 use super::super::rows::{Body, Row, Status};
 use super::super::tools::{DiffCache, DiffKind, DiffLine, EditDiff, base_name};
+use crate::navigation::toast::clear_of_cards;
 
 /// `gapForKinds`: space above a row by what it and the row before it are.
 pub(super) fn gap(prev: Option<&Row>, row: &Row) -> f32 {
@@ -359,7 +360,7 @@ pub(super) fn notice(label: &str, bad: bool, cx: &App) -> gpui::Div {
 /// `rounded-card border-q-card-border bg-q-card-bg p-3.5 shadow-card`.
 pub(super) fn q_card(cx: &App) -> gpui::Div {
     let t = tokens(cx);
-    div()
+    clear_of_cards(div().relative())
         .flex()
         .flex_col()
         .rounded(zpx(5.))

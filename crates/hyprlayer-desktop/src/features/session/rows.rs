@@ -1311,6 +1311,11 @@ fn without_spawner_note(body: &str) -> String {
         .to_string()
 }
 
+fn without_lead_note(body: &str) -> &str {
+    let note = format!("\n\n{}", hyprlayer_core::runtime::agent_control::LEAD_NOTE);
+    (body.rfind(&note)).map_or(body, |at| body[..at].trim_end())
+}
+
 /// `parseIncomingMessage`.
 fn parse_incoming(text: &str) -> Option<Incoming> {
     if !text.contains("[from ") {
@@ -1327,7 +1332,7 @@ fn parse_incoming(text: &str) -> Option<Incoming> {
             None => (text, "", true),
         }
     };
-    let body = rest.trim().to_string();
+    let body = without_lead_note(rest.trim()).to_string();
     if !trailing {
         if let Some(wake) = WAKE.captures(header) {
             return Some(wake_report(&body, &wake[1]));

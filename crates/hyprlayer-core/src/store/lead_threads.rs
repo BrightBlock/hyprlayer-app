@@ -569,7 +569,7 @@ impl Db {
                 (LeadReviewDecision::Approve | LeadReviewDecision::ApproveThread, false) => {
                     set_handover(&tx, id, LeadHandoverState::Offered, None)?;
                     let text = format!(
-                        "The user approved \"{}\", which you sent back. Accept or decline handover {id}.",
+                        "The user approved \"{}\", which you sent back.",
                         message.name()
                     );
                     report(
@@ -596,7 +596,8 @@ impl Db {
                     if message.handover.is_some() {
                         set_handover(&tx, id, LeadHandoverState::Declined, note)?;
                     }
-                    let text = format!("The user declined \"{}\"{}.", message.name(), because(note));
+                    let text =
+                        format!("The user declined \"{}\"{}.", message.name(), because(note));
                     let told = [
                         Some((&message.to_project, &message.from_project)),
                         (!unsent).then_some((&message.from_project, &message.to_project)),

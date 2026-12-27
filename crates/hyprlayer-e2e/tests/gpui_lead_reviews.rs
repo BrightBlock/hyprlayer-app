@@ -44,6 +44,23 @@ fn messages(dump: &Value) -> Vec<String> {
     .collect()
 }
 
+fn incoming(dump: &Value) -> Vec<String> {
+    (dump["shell"]["lead"]["chat"]
+        .as_array()
+        .into_iter()
+        .flatten())
+    .filter_map(|row| row["incoming"]["body"].as_str().map(str::to_string))
+    .collect()
+}
+
+fn question(dump: &Value) -> Vec<String> {
+    (dump["painted"].as_array().into_iter().flatten())
+        .filter_map(|id| id.as_str())
+        .filter(|id| id.starts_with("question:"))
+        .map(str::to_string)
+        .collect()
+}
+
 fn activity(dump: &Value, workstream: &str) -> Value {
     dump["shell"]["rowActivity"][workstream].clone()
 }
@@ -239,10 +256,30 @@ fn gpui_lead_reviews() {
     shell.wait(SETTLE, |d| painted(d, "lead-dock-expand"));
     shell.click("lead-dock-expand");
     let (marked, _) = shell.wait(SETTLE, |d| painted(d, &marking));
+    let (_, d) = shell.wait(SETTLE, |d| !incoming(d).is_empty());
+    let cards = incoming(&d);
     j.guard(
         "the accepted work is in the other project's queue, marked with who asked",
         accepted["handover"]["state"] == json!("accepted") && marked,
         json!({ "state": accepted["handover"]["state"], "marked": marked }),
+    );
+    j.guard(
+        "that Lead's chat shows what was written to it, and none of what is meant for the agent",
+        cards
+            .iter()
+            .any(|card| card == "Merge the order totals\nMerge the totals into one column.")
+            && !cards.iter().any(|card| {
+                [
+                    "For the agent",
+                    "update_handover",
+                    "message_lead",
+                    thread.as_str(),
+                    work_id.as_str(),
+                ]
+                .iter()
+                .any(|agents| card.contains(agents))
+            }),
+        json!({ "cards": cards }),
     );
 
     j.step(
@@ -296,7 +333,49 @@ fn gpui_lead_reviews() {
     let (chat, _) = shell.wait(SETTLE, |d| with_others(d)["reading"].is_null());
     j.guard("the arrow goes back to the Lead's chat", chat, json!({}));
 
-    let _ = asker;
+    j.step("in a narrow window and at the largest zoom, the card covers neither the composer nor an ask");
+    goal_stub::control_for(&sandbox, &asker, "ask-question", "");
+    io.handle().block_on(async {
+        message_lead(&mut j, &c, &shop).await;
+        let last = json!({ "thread_id": thread, "summary": "Can it sort by total too?" });
+        b.call("message_lead", last).await
+    });
+    shell.wait(SETTLE, |d| !question(d).is_empty() && asks(d).len() == 1);
+    let mut fits = Vec::new();
+    for (name, zoomed) in [("1180 wide", false), ("1180 wide, largest zoom", true)] {
+        shell.resize(1180.0, 760.0);
+        if zoomed {
+            for _ in 0..9 {
+                shell.chord("view.zoomIn");
+            }
+        }
+        shell.wait(QUIET, |_| false);
+        let d = shell.dump();
+        let card = shell.bounds_of("lead-review-card");
+        let ask = (question(&d).first()).and_then(|id| shell.bounds_of(id));
+        let composer = shell.bounds_of("composer:send");
+        let apart = [ask, composer]
+            .into_iter()
+            .flatten()
+            .all(|other| !card.is_some_and(|card| card.intersects(&other)));
+        fits.push(json!({
+            "window": name,
+            "askShown": ask.is_some(),
+            "cardShown": card.is_some(),
+            "button": painted(&d, "lead-reviews"),
+            "apart": apart,
+        }));
+    }
+    j.guard(
+        "it moves above them, or stays behind its button when there is no room",
+        fits.iter().all(|fit| {
+            fit["askShown"] == json!(true)
+                && fit["button"] == json!(true)
+                && fit["apart"] == json!(true)
+        }),
+        json!({ "fits": fits }),
+    );
+
     drop((a, b));
     shell.quit();
     io.handle().block_on(server.shutdown(&c));
