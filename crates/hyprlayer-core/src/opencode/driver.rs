@@ -627,7 +627,8 @@ impl Core {
 
     fn stop_missed(&mut self) {
         if self.turn.stopping && !self.turn.executing {
-            if self.turn.open {
+            // WHY: a message the stop hands back needs an end after it, a turn open or not.
+            if self.turn.open || self.lone_end_due() || self.withdrawals_pending() {
                 self.finish("interrupted");
             }
             self.turn.stopping = false;
