@@ -16,6 +16,10 @@
 //! as a stop lands; the stop drops the ask with no reply event, as 2.4.1 does. `"cut": "<event
 //! type>"` closes every event stream in place of the next event of that type; the events sent
 //! before the driver reconnects are lost, and each new stream starts with `server.connected`.
+//! `"parks": true` leaves what waited out a refused ask unread, as 2.6.7 does; 2.4 reads it in
+//! another run. `/stub-hello` is a command, whose inbox item the stub names itself: `"cutCommand":
+//! true` loses that item's `session.inbox.enqueued`, and `commandAnswer` delays, in ms, the answer
+//! to its POST. A prompt that says `E2E_CONFLICT` is answered 409.
 //! `stubauth` offers an OAuth device sign-in: its attempt completes on the second status read and
 //! stores a credential under the label the sign-in asked for. A `DELETE` of the attempt closes it,
 //! and a closed attempt reads as not found.
@@ -39,7 +43,12 @@ const KEYED_MODEL: &str = "stub-keyed";
 const STOP_NOTE: &str = "stop note";
 const NOTE_ANSWERED: &str = "note answered";
 const COMPACTION: &str = "compaction";
+const COMMAND: &str = "stub-hello";
 const JOB_RESULT: &str = "job result: ";
+
+fn is_queued(item: &Value) -> bool {
+    item["delivery"] == "queue"
+}
 
 fn is_note(item: &Value) -> bool {
     item["type"] == "synthetic"
@@ -219,7 +228,8 @@ impl Stub {
                 }
                 respond(stream, 200, &json!({ "data": models }))
             }
-            ("GET", ["command" | "skill"]) => respond(stream, 200, &json!({ "data": [] })),
+            ("GET", ["command"]) => respond(stream, 200, &json!({ "data": [{ "name": COMMAND }] })),
+            ("GET", ["skill"]) => respond(stream, 200, &json!({ "data": [] })),
             ("GET", ["integration"]) => {
                 respond(stream, 200, &json!({ "data": [stub_integration()] }))
             }
@@ -349,15 +359,23 @@ impl Stub {
                     .as_str()
                     .unwrap_or_default()
                     .to_string();
+                if text.contains("E2E_CONFLICT") {
+                    return conflict(stream, "ConflictError", &message);
+                }
                 let entry = json!({ "id": message, "sessionID": id, "type": "user",
                     "payload": { "text": text }, "delivery": "steer" });
-                self.publish(id, "session.inbox.enqueued", |session, _| {
-                    list(session, "inbox").push(json!({ "id": message, "type": "user", "text": text }));
-                    json!({ "sessionID": id, "inboxID": message,
-                        "item": { "type": "user", "payload": { "text": text }, "delivery": "steer" } })
-                });
-                self.wake(id);
+                self.enqueue(id, &message, &text);
                 respond(stream, 200, &json!({ "data": entry }));
+            }
+            ("POST", ["session", id, "command"]) => {
+                let control = self.control();
+                if control.cut_command {
+                    *self.cut.lock().unwrap() = Some("session.inbox.enqueued".into());
+                }
+                let text = format!("{COMMAND} {}", request.body["text"].as_str().unwrap_or(""));
+                self.enqueue(id, &format!("msg_stub{}", self.next()), &text);
+                std::thread::sleep(control.command_answer);
+                respond_empty(stream);
             }
             ("GET", ["experimental", "session", id, "log"]) => {
                 let Some(session) = self.load(id) else {
@@ -415,8 +433,26 @@ impl Stub {
                 });
                 respond_empty(stream);
             }
-            ("PATCH", ["session", id, "inbox", _]) => {
-                self.wake(id);
+            // As 2.4.2 and 2.6.7: only a change is taken, and only one to `steer` starts a run.
+            ("PATCH", ["session", id, "inbox", message]) => {
+                let to = request.body["delivery"].as_str().unwrap_or_default();
+                let changed =
+                    self.publish_if(id, "session.inbox.delivery.changed", |session, _| {
+                        let item = (list(session, "inbox").iter_mut()).find(|item| {
+                            item["id"] == *message && is_queued(item) != (to == "queue")
+                        })?;
+                        item["delivery"] = json!(to);
+                        Some((
+                            json!({ "sessionID": id, "inboxID": message, "delivery": to }),
+                            (),
+                        ))
+                    });
+                if changed.is_none() {
+                    return conflict(stream, "ConflictError", message);
+                }
+                if to == "steer" {
+                    self.wake(id);
+                }
                 respond_empty(stream);
             }
             ("POST", ["session", id, "background"]) => {
@@ -476,6 +512,15 @@ impl Stub {
             }
             _ => respond(stream, 404, &json!({ "_tag": "NotFoundError" })),
         }
+    }
+
+    fn enqueue(self: &Arc<Self>, id: &str, item: &str, text: &str) {
+        self.publish(id, "session.inbox.enqueued", |session, _| {
+            list(session, "inbox").push(json!({ "id": item, "type": "user", "text": text }));
+            json!({ "sessionID": id, "inboxID": item,
+                "item": { "type": "user", "payload": { "text": text }, "delivery": "steer" } })
+        });
+        self.wake(id);
     }
 
     fn wait_until(&self, at_once: bool, ready: impl Fn() -> bool) {
@@ -561,7 +606,8 @@ impl Stub {
                 self.publish_if(id, "session.inbox.delivered", |session, _| {
                     let inbox = list(session, "inbox");
                     // WHY: as 2.6.7, a compaction runs ahead of whatever waits before it.
-                    let next = inbox.iter().position(|item| item["type"] == COMPACTION);
+                    let next = (inbox.iter().position(|item| item["type"] == COMPACTION))
+                        .or_else(|| inbox.iter().position(|item| !is_queued(item)));
                     let read =
                         (!inbox.is_empty()).then(|| inbox.remove(next.unwrap_or_default()))?;
                     if read["type"] == "synthetic" {
@@ -659,10 +705,14 @@ impl Stub {
                     Some(Asked::Stopped) => return self.stopped(id, stop, Some(&assistant)),
                     Some(Asked::Refused) => {
                         self.step_failed(id, &assistant, &aborted());
+                        let reason = if control.parks { "user" } else { "shutdown" };
+                        if control.parks {
+                            self.live.lock().unwrap().get_mut(id).unwrap().pending = false;
+                        }
                         return self.end(
                             id,
                             "interrupted",
-                            json!({ "sessionID": id, "reason": "shutdown" }),
+                            json!({ "sessionID": id, "reason": reason }),
                         );
                     }
                     _ => {}
@@ -1139,6 +1189,9 @@ impl Stub {
             }
         };
         let Some(waiting) = waiting else {
+            if kind.starts_with("form.") {
+                return conflict(stream, "FormAlreadySettledError", ask);
+            }
             let body = json!({ "_tag": "NotFoundError", "message": format!("No pending request {ask} in {owner}") });
             return respond(stream, 404, &body);
         };
@@ -1370,6 +1423,9 @@ impl Stub {
             deaf: on("deaf"),
             idle_cut: on("idleCut"),
             lose_answer: on("loseAnswer"),
+            parks: on("parks"),
+            cut_command: on("cutCommand"),
+            command_answer: ms("commandAnswer"),
             agent: control["agent"].as_str().unwrap_or("build").to_string(),
             events: control["events"].as_str().unwrap_or_default().to_string(),
             active_waits_for_end: on("activeWaitsForEnd"),
@@ -1449,6 +1505,9 @@ struct Control {
     deaf: bool,
     idle_cut: bool,
     lose_answer: bool,
+    parks: bool,
+    cut_command: bool,
+    command_answer: Duration,
     agent: String,
     events: String,
     active_waits_for_end: bool,
@@ -1588,6 +1647,7 @@ fn respond(mut stream: TcpStream, status: u16, body: &Value) {
     let reason = match status {
         200 => "OK",
         401 => "Unauthorized",
+        409 => "Conflict",
         503 => "Service Unavailable",
         _ => "Not Found",
     };
@@ -1600,6 +1660,14 @@ fn respond(mut stream: TcpStream, status: u16, body: &Value) {
 
 fn respond_empty(mut stream: TcpStream) {
     let _ = stream.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+}
+
+fn conflict(stream: TcpStream, tag: &str, id: &str) {
+    respond(
+        stream,
+        409,
+        &json!({ "_tag": tag, "id": id, "message": format!("Conflict on {id}") }),
+    )
 }
 
 fn not_found(stream: TcpStream, id: &str) {
