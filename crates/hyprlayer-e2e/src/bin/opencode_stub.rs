@@ -16,10 +16,6 @@
 //! as a stop lands; the stop drops the ask with no reply event, as 2.4.1 does. `"cut": "<event
 //! type>"` closes every event stream in place of the next event of that type; the events sent
 //! before the driver reconnects are lost, and each new stream starts with `server.connected`.
-//! `"parks": true` leaves what waited out a refused ask unread, as 2.6.7 does; 2.4 reads it in
-//! another run. `/stub-hello` is a command, whose inbox item the stub names itself: `"cutCommand":
-//! true` loses that item's `session.inbox.enqueued`, and `commandAnswer` delays, in ms, the answer
-//! to its POST. A prompt that says `E2E_CONFLICT` is answered 409.
 //! `stubauth` offers an OAuth device sign-in: its attempt completes on the second status read and
 //! stores a credential under the label the sign-in asked for. A `DELETE` of the attempt closes it,
 //! and a closed attempt reads as not found.
@@ -433,7 +429,7 @@ impl Stub {
                 });
                 respond_empty(stream);
             }
-            // As 2.4.2 and 2.6.7: only a change is taken, and only one to `steer` starts a run.
+            // WHY: as 2.4.2 and 2.6.7, only a change is taken, and only one to `steer` starts a run.
             ("PATCH", ["session", id, "inbox", message]) => {
                 let to = request.body["delivery"].as_str().unwrap_or_default();
                 let changed =
@@ -705,6 +701,7 @@ impl Stub {
                     Some(Asked::Stopped) => return self.stopped(id, stop, Some(&assistant)),
                     Some(Asked::Refused) => {
                         self.step_failed(id, &assistant, &aborted());
+                        // WHY: 2.6.7 leaves what waited out a refused ask unread; 2.4 reads it in another run.
                         let reason = if control.parks { "user" } else { "shutdown" };
                         if control.parks {
                             self.live.lock().unwrap().get_mut(id).unwrap().pending = false;

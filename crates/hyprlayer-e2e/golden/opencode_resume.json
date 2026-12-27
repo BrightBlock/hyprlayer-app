@@ -295,6 +295,83 @@
       "guards": [
         {
           "evidence": {
+            "heard": [
+              "end: interrupted",
+              "sent: Waited out the ask.",
+              "reply",
+              "sent: Waited out the ask too.",
+              "reply",
+              "end: completed"
+            ]
+          },
+          "guard": "after a refused ask, each message left waiting is read once, in order",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "heard": [
+              "end: interrupted",
+              "sent: Waited out the ask.",
+              "reply",
+              "sent: Waited out the ask too.",
+              "reply",
+              "end: completed"
+            ]
+          },
+          "guard": "after a refused question, each message left waiting is read once, in order",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "heard": [
+              "end: interrupted",
+              "sent: Waited out the ask.",
+              "reply",
+              "sent: Waited out the ask too.",
+              "reply",
+              "end: completed"
+            ]
+          },
+          "guard": "after a refused ask, each message read by OpenCode is read once, in order",
+          "ok": true
+        }
+      ],
+      "step": "what waits while an ask is open is read once the user refuses the ask"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "leftWaiting": 0,
+            "replies": 0
+          },
+          "guard": "the waiting message is not answered, and none is left for a later run",
+          "ok": true
+        }
+      ],
+      "step": "a stop pressed as an ask is refused leaves nothing running"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "expectedConflicts": [
+              0,
+              0,
+              0
+            ],
+            "realConflicts": 1
+          },
+          "guard": "only the refused prompt is logged as a warning",
+          "ok": true
+        }
+      ],
+      "step": "an answer OpenCode calls settled is no warning, and a prompt it refuses is"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "openAsks": 0,
             "turnStatus": "interrupted"
           },
@@ -496,6 +573,99 @@
         }
       ],
       "step": "what the event stream lost while it reconnected is read back from OpenCode"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "heard": [
+              "sent: /stub-hello alone",
+              "reply",
+              "end: completed"
+            ]
+          },
+          "guard": "answered after 0 ms and read after 0 ms, it ends its turn",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "heard": [
+              "sent: /stub-hello alone",
+              "reply",
+              "end: completed"
+            ]
+          },
+          "guard": "answered after 0 ms and read after 800 ms, it ends its turn",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "heard": [
+              "sent: /stub-hello alone",
+              "reply",
+              "end: completed"
+            ]
+          },
+          "guard": "answered after 1200 ms and read after 0 ms, it ends its turn",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "heard": [
+              "sent: /stub-hello alone",
+              "reply",
+              "end: completed"
+            ]
+          },
+          "guard": "answered after 1200 ms and read after 1500 ms, it ends its turn",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "heard": [
+              "reply",
+              "sent: /stub-hello mid-turn",
+              "reply",
+              "end: completed"
+            ]
+          },
+          "guard": "sent mid-turn and answered after 0 ms, it is read once",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "heard": [
+              "reply",
+              "sent: /stub-hello mid-turn",
+              "reply",
+              "end: completed"
+            ]
+          },
+          "guard": "sent mid-turn and answered after 1200 ms, it is read once",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "cancelledBeforeEnd": true,
+            "echoed": false,
+            "ran": false,
+            "turnStatus": "interrupted"
+          },
+          "guard": "a stop hands back the command the gap took, and OpenCode never runs it",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "cancelledBeforeEnd": true,
+            "echoed": false,
+            "ran": false,
+            "turnStatus": "interrupted"
+          },
+          "guard": "a stop hands back a command, and OpenCode never runs it",
+          "ok": true
+        }
+      ],
+      "step": "a /command whose place in OpenCode's inbox a gap took runs once, in its own turn"
     },
     {
       "guards": [

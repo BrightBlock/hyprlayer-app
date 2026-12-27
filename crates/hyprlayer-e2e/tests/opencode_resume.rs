@@ -495,7 +495,8 @@ async fn opencode_resume() {
         stub_delays(&sandbox, json!({ "parks": parks }));
         let waiting = ["Waited out the ask.", "Waited out the ask too."];
         for text in waiting {
-            send_steer(&mut j, &client, &id, text, text).await;
+            let cmid = format!("{ask} {parks} {text}");
+            send_steer(&mut j, &client, &id, text, &cmid).await;
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
         refuse(&client, &id, ask, &request).await;
@@ -701,12 +702,14 @@ async fn opencode_resume() {
         let running = "A turn a command joins.";
         send(&mut j, &client, &id, running).await;
         sent(&mut events, running).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
         stub_delays(
             &sandbox,
             json!({ "cutCommand": true, "commandAnswer": answer }),
         );
         let command = "/stub-hello mid-turn";
-        send_steer(&mut j, &client, &id, command, "command-in-gap").await;
+        let cmid = format!("command-in-gap-{answer}");
+        send_steer(&mut j, &client, &id, command, &cmid).await;
         let heard = heard(&mut events, 4).await;
         j.guard(
             &format!("sent mid-turn and answered after {answer} ms, it is read once"),
@@ -725,14 +728,16 @@ async fn opencode_resume() {
         let running = "A turn stopped with a command waiting.";
         send(&mut j, &client, &id, running).await;
         sent(&mut events, running).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
         stub_delays(&sandbox, json!({ "cutCommand": cut }));
         let command = "/stub-hello never";
-        send_steer(&mut j, &client, &id, command, "command-stopped").await;
+        let cmid = format!("command-stopped-{cut}");
+        send_steer(&mut j, &client, &id, command, &cmid).await;
         client
             .interrupt_session(id.clone())
             .await
             .expect("interrupt_session");
-        let back = hand_back(&mut events, "command-stopped").await;
+        let back = hand_back(&mut events, &cmid).await;
         stub_delays(&sandbox, json!({}));
         let after = "What did you run?";
         send(&mut j, &client, &id, after).await;
@@ -1762,7 +1767,6 @@ fn stub_inbox(sandbox: &Sandbox, session: &str) -> usize {
         .map_or(0, Vec::len)
 }
 
-/// The next `count` messages, replies and turn ends, hand-backs included, and any within a second after.
 async fn heard(events: &mut EventStream<SessionEvent>, count: usize) -> Vec<String> {
     let mut heard = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(8);
