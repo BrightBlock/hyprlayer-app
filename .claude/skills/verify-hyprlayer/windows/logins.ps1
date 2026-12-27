@@ -1,4 +1,4 @@
-# A run on Windows is logged out, so any login file or link named like one under run\ is the user's, or a copy. Names and types only.
+# A run on Windows is logged out, so any login file or link named like one under run\ is the user's, or a copy.
 param([string]$Dir = "$PSScriptRoot\run")
 if (-not (Test-Path -LiteralPath $Dir)) { "STOP: no $Dir"; exit 1 }
 $names = '^(\.credentials\.json|auth\.json|antigravity-oauth-token.*)$'

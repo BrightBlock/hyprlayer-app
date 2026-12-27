@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs a native test server logged out, or on logins made only for tests; the user's own never enter the run.
-# usage: real-login.sh ready [claude] [codex] | check [--seeded] <run or profile dir>
+# usage: real-login.sh ready [claude] [codex] | check [--links-only] <run or profile dir>
 #   | dir | serve <run> <hyprlayer-server> [claude=<binary>] [codex=<binary>]
 set -euo pipefail
 set +x
@@ -33,7 +33,6 @@ EOF
   exit 1
 }
 
-# Looks at names, types, inodes and link targets only; never opens a login file.
 paths() {
   python3 -I - "$HOME" "${CLAUDE_CONFIG_DIR:-}" "${CODEX_HOME:-}" "${XDG_DATA_HOME:-}" "$@" << 'EOF'
 import os, stat, sys
@@ -80,10 +79,9 @@ sys.exit(bool(bad))
 EOF
 }
 
-# --seeded: a kept E2E sandbox holds logins its scenario made up, so only links and hard links fail.
 check() {
   local mode=scan
-  [ "${1:-}" != --seeded ] || { mode=seeded; shift; }
+  [ "${1:-}" != --links-only ] || { mode=links; shift; }
   [ -d "${1:-}" ] || die "check needs a run or profile dir"
   paths $mode "$1" "$CODEX/auth.json" >&2 || die "STOP: use nothing in $1, stop the run's own processes and tell the Lead. Don't open, copy or delete what is listed."
 }
@@ -124,7 +122,7 @@ serve() {
   mkdir -p "$h/.claude" "$h/.codex" "$h/.config" "$h/.cache" "$h/.local/share" "$h/.local/state" \
     "$r/srv/config" "$r/srv/data" "$r/srv/logs" "$r/tmp" "$r/bin"
   [ -e "$h/.claude/.claude.json" ] || echo '{"hasCompletedOnboarding":true,"theme":"dark"}' > "$h/.claude/.claude.json"
-  # A provider not named gets a stand-in, on PATH too: on macOS a real agy may find the user's keychain login from any home.
+  # On macOS a real agy may find the user's keychain login from any home.
   for p in claude codex opencode antigravity; do
     cli=$p bin=''
     [ "$p" != antigravity ] || cli=agy
@@ -138,10 +136,7 @@ serve() {
     [ "$cli" = agy ] || overrides=$(jq -c --arg p "$p" --arg b "${bin:-$r/bin/$cli}" '.[$p] = $b' <<< "$overrides")
   done
   [ -e "$settings" ] || echo '{}' > "$settings"
-  # A stand-in of the run's own, such as goal_claude, stays only from inside the run dir.
-  jq --argjson o "$overrides" --arg r "$r/" '.providers.antigravity.binaryPath = $r + "bin/agy" | .binaryOverrides = ((.binaryOverrides // {}) as $had | $had + ($o | with_entries(
-    if (.value | startswith($r)) and (($had[.key] // "") | startswith($r)) then .value = $had[.key] else . end)))' \
-    "$settings" > "$settings.new"
+  jq --argjson o "$overrides" --arg agy "$r/bin/agy" '.providers.antigravity.binaryPath = $agy | .binaryOverrides += $o' "$settings" > "$settings.new"
   mv "$settings.new" "$settings"
 
   local codex_home=$h/.codex token=''

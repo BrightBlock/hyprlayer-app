@@ -203,7 +203,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<i32> {
         }
         crate::zig::setup(root)?;
         let home = prompts.then(smoke_home).transpose()?;
-        let _removed = home.clone().map(|dir| {
+        let removal = home.clone().map(|dir| {
             on_exit(format!("{} is removed", dir.display()), move || {
                 let _ = std::fs::remove_dir_all(&dir);
             })
@@ -211,7 +211,10 @@ pub fn run(root: &Path, args: &[String]) -> Result<i32> {
         if let Some(dir) = &home {
             let kept = PathBuf::from(real_login(root, "dir").read()?.trim());
             set_env("HYPRLAYER_SMOKE_HOME", dir);
-            set_env("HYPRLAYER_SMOKE_CLAUDE_TOKEN", kept.join("claude-token"));
+            set_env(
+                "HYPRLAYER_SMOKE_CLAUDE_TOKEN_FILE",
+                kept.join("claude-token"),
+            );
             set_env("HYPRLAYER_SMOKE_CODEX_HOME", kept.join("codex"));
         }
         let code = crate::prune::step(
@@ -225,6 +228,9 @@ pub fn run(root: &Path, args: &[String]) -> Result<i32> {
             Some(dir) => real_login(root, "check").arg(dir).code()?,
             None => 0,
         };
+        if let Some(removal) = removal.filter(|_| checked != 0) {
+            removal.cancel();
+        }
         return code.map(|code| if code == 0 { checked } else { code });
     }
     let remote = match prompts {

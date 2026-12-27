@@ -171,15 +171,14 @@ fn wrapper(engine: &Engine, home: &str) -> String {
         .and_then(|mut all| all.find(|p| !p.to_string_lossy().contains("/agent-accounts/bin/")))
         .map(|found| unshimmed(engine.binary, found))
         .unwrap_or_else(|| panic!("{} on PATH", engine.binary));
-    let login = login(engine.binary);
+    let exports = login_exports(engine.binary);
     format!(
-        "#!/bin/sh\nunset {USER_ENV}\nexport HOME='{home}' PATH='{path}' CLAUDE_CONFIG_DIR='{home}/.claude'\n{login}exec '{}' \"$@\"\n",
+        "#!/bin/sh\nunset {USER_ENV}\nexport HOME='{home}' PATH='{path}' CLAUDE_CONFIG_DIR='{home}/.claude'\n{exports}exec '{}' \"$@\"\n",
         binary.display()
     )
 }
 
-/// WHY: only the token's path goes into the wrapper, since a kept sandbox keeps the file.
-fn login(binary: &str) -> String {
+fn login_exports(binary: &str) -> String {
     let kept = |var: &str| {
         std::env::var(var)
             .unwrap_or_else(|_| panic!("{var}: run it with cargo xtask e2e smoke prompts"))
@@ -187,7 +186,7 @@ fn login(binary: &str) -> String {
     match binary {
         "claude" => format!(
             "CLAUDE_CODE_OAUTH_TOKEN=$(cat '{}') || exit 1\nexport CLAUDE_CODE_OAUTH_TOKEN\n",
-            kept("HYPRLAYER_SMOKE_CLAUDE_TOKEN")
+            kept("HYPRLAYER_SMOKE_CLAUDE_TOKEN_FILE")
         ),
         "codex" => format!(
             "export CODEX_HOME='{}'\n",
