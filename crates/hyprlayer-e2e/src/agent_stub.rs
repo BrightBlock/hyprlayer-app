@@ -266,6 +266,8 @@ run_line() {
 rule="────────────────────────────────────────"
 # Holds the next repaint for as long as `stall` is there, as a loaded machine does.
 stalled() { while [ -e "$dir/stall" ]; do sleep 0.1; done; }
+# Keeps a picker up after the change it made is reported, as a repaint that lags the report does.
+kept_open() { while [ -e "$dir/keep-open" ]; do sleep 0.1; done; }
 readkey() { k=$(dd bs=1 count=1 2>/dev/null; echo .); k=${k%.}; }
 # The next byte of an escape sequence, empty after a lone Esc. Git's sh ignores stty's read timeout and
 # can find nothing between an arrow's bytes, so there it takes several empty reads to call it over.
@@ -558,6 +560,7 @@ switch_to() {
     hook PostModelSwitch "$(ev PostModelSwitch ',"from_model":"claude-haiku-5-5","to_model":"claude-sonnet-5-5","source":"auto"')"
     model=claude-sonnet-5-5
   fi
+  kept_open
   paint_input; report
 }
 pick_model() {
@@ -621,6 +624,7 @@ on_key() {
         "esc[C") [ $eidx -lt 4 ] && eidx=$((eidx + 1)); paint_effort ;;
         s)
           eff_level $eidx; effort=$elevel; note="Set effort level to $effort (this session only)"
+          [ ! -e "$dir/keep-open" ] || { report; kept_open; }
           state=input; paint_input; report ;;
         esc) state=input; paint_input ;;
         "$cr"|"$tab"|[0-9]) trapped "$1" ;;

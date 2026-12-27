@@ -212,6 +212,48 @@ async fn pty_ask_cancelled() {
         json!({ "state": state, "refusal": refused }),
     );
 
+    j.step("a message right after a model change waits for its picker to close");
+    set_engine(&mut j, &c, "claude-code", &pty_claude, &["--stub-tui"]).await;
+    let spawned = mcp
+        .call("spawn_agent", json!({ "terminal_engine": "claude-code" }))
+        .await;
+    let tui = text(&parsed(&spawned), "/terminalId");
+    j.alias(&tui, "$TUI");
+    let idle = reaches(&c, &ws, &tui, "idle").await;
+    let log = launch_log(&sandbox, &tui);
+    let keep_open = log.join("keep-open");
+    std::fs::write(&keep_open, "").expect("keep the picker open");
+    let ((changed, sent), _) = tokio::join!(
+        async {
+            let changed = c
+                .pty_agent_set_model(tui.clone(), "claude-opus-5-5".into())
+                .await;
+            let sent = mcp
+                .call(
+                    "message_agent",
+                    json!({ "terminal_id": tui, "text": "E2E_AFTER_CHANGE" }),
+                )
+                .await;
+            (changed, sent)
+        },
+        async {
+            shows_model(&c, &ws, &tui, "claude-opus-5-5").await;
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            std::fs::remove_file(&keep_open).expect("let the picker close");
+        }
+    );
+    let typed = eventually(IO, || {
+        let input = typed_bytes(&lines(&log.join("keys.log")));
+        input.ends_with('\r') && input.contains("E2E_AFTER_CHANGE")
+    })
+    .await;
+    let changed = changed.map(|outcome| json!(outcome)).ok();
+    j.guard(
+        "with /model's picker still up after claude reports the switch, a message sent once the change ends is typed and submitted",
+        idle && changed == Some(json!("applied")) && !tool_failed(&sent) && typed,
+        json!({ "changed": changed, "sent": refusal(&sent), "typed": typed }),
+    );
+
     j.finish();
 }
 
@@ -255,6 +297,31 @@ async fn start_lead(j: &mut Journey, c: &RpcClient, sandbox: &Sandbox, ws: &str)
     })
     .await;
     session.id
+}
+
+async fn shows_model(c: &RpcClient, ws: &str, terminal: &str, model: &str) -> bool {
+    let deadline = tokio::time::Instant::now() + IO;
+    while tokio::time::Instant::now() < deadline {
+        let shown = c
+            .list_pty_agents(Some(ws.to_string()))
+            .await
+            .expect("list_pty_agents")
+            .into_iter()
+            .any(|a| a.terminal_id == terminal && a.status.model.as_deref() == Some(model));
+        if shown {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    false
+}
+
+fn typed_bytes(keys: &[String]) -> String {
+    let bytes: Vec<u8> = keys
+        .iter()
+        .filter_map(|key| u8::from_str_radix(key.strip_prefix("input ")?, 16).ok())
+        .collect();
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 fn parsed(result: &Value) -> Value {
