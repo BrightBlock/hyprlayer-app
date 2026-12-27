@@ -37,6 +37,9 @@ while IFS= read -r line; do
         sleep 0.03
       done
       ;;
+    *E2E_FAST*)
+      while :; do delta "fast "; sleep 0.001; done
+      ;;
   esac
   delta "Rivers carve "
   delta "their patience "
@@ -228,8 +231,8 @@ async fn streaming_attach() {
 
     j.step("a session killed or rewound as it writes leaves no pieces behind");
     let mut left = Vec::new();
-    for how in ["killed", "rewound"] {
-        let asked = format!("E2E_LONG until {how}");
+    for (how, says) in [("killed", "E2E_LONG"), ("rewound", "E2E_FAST")] {
+        let asked = format!("{says} until {how}");
         let (events, seen) = long_reply(&client, &id, &asked, 40).await;
         let saved = eventually(IO, || kept_pieces(&db, &id) > 0).await;
         drop(events);
@@ -250,18 +253,26 @@ async fn streaming_attach() {
             }
         }
         let gone = eventually(IO, || kept_pieces(&db, &id) == 0).await;
-        let replies = replies_after(&client, &id, &asked).await.len();
+        let log = client.get_session_log(id.clone()).await.expect("the log");
+        let ends_with: Vec<&str> = (log.iter().rev())
+            .take_while(|row| !matches!(row.event, SessionEvent::UserMessage { .. }))
+            .map(|row| row.event.kind())
+            .filter(|kind| ["assistantText", "rewound"].contains(kind))
+            .collect();
         left.push(
             json!({ "how": how, "streamed": !seen.is_empty(), "savedWhileWriting": saved,
-                          "noPiecesAfter": gone, "replies": replies }),
+                          "noPiecesAfter": gone, "endsWith": ends_with }),
         );
     }
     j.guard(
         "each takes its saved pieces with it, and only the killed one keeps the reply",
         left.iter()
-            .map(|run| run["replies"].clone())
+            .map(|run| run["endsWith"].clone())
             .collect::<Vec<_>>()
-            == [1, 0]
+            == [
+                json!(["assistantText"]),
+                json!(["rewound", "assistantText"]),
+            ]
             && (left.iter())
                 .all(|run| run["savedWhileWriting"] == true && run["noPiecesAfter"] == true),
         json!({ "runs": left }),
