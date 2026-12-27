@@ -272,8 +272,15 @@ impl ChildNotices {
             .await;
     }
 
-    pub(crate) async fn hand_on_all(&self) {
+    pub(crate) fn is_server_stopping(&self) -> bool {
+        *self.stopping.borrow()
+    }
+
+    pub(crate) fn server_stops(&self) {
         self.stopping.send_replace(true);
+    }
+
+    pub(crate) async fn hand_on_all(&self) {
         while self.any_in_line() {
             tokio::time::sleep(HAND_ON_POLL).await;
         }

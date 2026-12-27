@@ -897,10 +897,11 @@ fn pty_readiness(rt: &HyprlayerRuntime, terminal_id: &str) -> Readiness {
     }
 }
 
-// WHY: only a Lead is sure to relaunch or be replaced; for any other session a kept row might never be read.
+// WHY: only a Lead, or any session the next server resumes, is sure to read a kept row.
 async fn keep_notice(rt: &HyprlayerRuntime, session_id: &str, text: &str, why: &CoreError) -> bool {
     let (db, id) = (rt.db.clone(), session_id.to_string());
-    let kept = blocking(move || Ok(db.get_session(&id)?.is_some_and(|s| s.lead)))
+    let stopping = rt.child_notices.is_server_stopping();
+    let kept = blocking(move || Ok(db.get_session(&id)?.is_some_and(|s| s.lead || stopping)))
         .await
         .unwrap_or_else(|e| {
             tracing::warn!("session {session_id}: its row is unreadable: {e}");
@@ -988,11 +989,12 @@ impl Waiter {
         loop {
             let runtime = self.runtime.clone();
             let ready = tokio::select! {
+                biased;
                 _ = &mut cancelled => return,
-                ready = self.caller_ready() => ready,
                 () = server_stopping(runtime), if self.notice => {
                     return self.last_try(text).await;
                 }
+                ready = self.caller_ready() => ready,
             };
             // A Lead switching engines holds this until its successor stands.
             let _switch = self.wait_out_lead_switch().await;
@@ -1271,10 +1273,7 @@ impl Waiter {
                         ..SendContext::default()
                     };
                     let relayed = self.relaying(&rt);
-                    let sent = rt
-                        .sessions()
-                        .send(session_id, text, &[], None, None, ctx)
-                        .await;
+                    let sent = control.send_past_exit(None, session_id, text, ctx).await;
                     match &sent {
                         Ok(()) => self.told(&rt),
                         Err(e) => self.keep_or_drop(&rt, session_id, text, e).await,
@@ -1419,7 +1418,7 @@ impl Waiter {
         else {
             return tracing::warn!("a child's notice was dropped: {} is gone", self.caller.id());
         };
-        if let Err(e) = rt.agent_control().revive_spawner(session_id).await {
+        if let Err(e) = rt.agent_control().revive(None, session_id).await {
             return self.keep_or_drop(&rt, session_id, text, &e).await;
         }
         self.deliver(text).await;
@@ -1435,20 +1434,18 @@ impl Waiter {
         let Some(rt) = self.runtime.upgrade() else {
             return;
         };
-        let (agent, session) = match &self.caller {
+        match &self.caller {
+            // WHY: a harness given it now is killed before it reads it.
             AgentCaller::Session { session_id } => {
-                (Agent::Session(session_id.clone()), Some(session_id))
-            }
-            AgentCaller::Terminal { terminal_id } => (Agent::Terminal(terminal_id.clone()), None),
-        };
-        match (observe_agent(&rt, &agent).await, session) {
-            (Observed::Idle, _) => drop(self.deliver(&text).await),
-            (Observed::Exited, Some(_)) => self.revive_with(&text).await,
-            (_, Some(session_id)) => {
                 held::keep_across_restart(&rt, session_id, &text, author()).await;
                 self.told(&rt);
             }
-            (_, None) => self.dropped("the server is stopping"),
+            AgentCaller::Terminal { terminal_id } => {
+                match observe_agent(&rt, &Agent::Terminal(terminal_id.clone())).await {
+                    Observed::Idle => drop(self.deliver(&text).await),
+                    _ => self.dropped("the server is stopping"),
+                }
+            }
         }
     }
 
@@ -1499,7 +1496,7 @@ impl Waiter {
             return true;
         };
         let session_id = self.caller.id();
-        if !ready && let Err(e) = rt.agent_control().revive_spawner(session_id).await {
+        if !ready && let Err(e) = rt.agent_control().revive(None, session_id).await {
             tracing::warn!("session {session_id}: not resumed for its held notices: {e}");
             return false;
         }

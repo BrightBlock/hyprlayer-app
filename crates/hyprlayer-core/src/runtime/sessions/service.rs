@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -38,7 +39,7 @@ use crate::runtime::lead_dirs;
 use crate::skills;
 use crate::store::{
     FirstTurnRecord, HeldMessage, LeadHandoff, LogCursor, NewSession, Session, SessionLogEntry,
-    SessionStart, Workstream,
+    SessionStart, StoredEvent, Workstream, session_event_codec::decode_raw_event,
 };
 use hyprlayer_models::{ClientRef, CutBy, RuntimeEvent, SessionRev, SessionTurns};
 use serde::{Deserialize, Serialize};
@@ -627,9 +628,10 @@ impl SessionService<'_> {
         driver: &Arc<dyn AgentDriver>,
         turn: AppTurn<'_>,
     ) -> Result<()> {
+        let shown = super::held::is_shown(self.runtime, session_id, &turn.nonce).await;
         self.runtime
             .session_actors
-            .reserve_user_turn(session_id, turn.nonce.clone(), None, turn.author, false)
+            .reserve_user_turn(session_id, turn.nonce.clone(), None, turn.author, shown)
             .await?;
         let (db, id) = (self.runtime.db.clone(), session_id.to_string());
         if let Err(e) = blocking(move || db.set_session_archived(&id, false)).await {
@@ -1321,7 +1323,7 @@ impl SessionService<'_> {
         }
     }
 
-    async fn await_exit(&self, session_id: &str) {
+    pub(crate) async fn await_exit(&self, session_id: &str) {
         let mut waited_ms = 0u64;
         while self
             .runtime
@@ -2477,6 +2479,7 @@ impl SessionService<'_> {
             self.runtime.handle.clone(),
             session_id.clone(),
             session.harness,
+            driver.tells_reads(),
             token,
         );
         if resume {
@@ -3140,6 +3143,9 @@ impl SessionService<'_> {
             live_rewound = outcome.live_rewound,
             "session rewound"
         );
+        for id in outcome.removed.iter().filter_map(sent_id) {
+            super::held::release(self.runtime, &session_id, &id).await;
+        }
 
         if outcome.live_rewound {
             return Ok(RewindSessionOutcome {
@@ -3308,6 +3314,7 @@ fn spawn_relay(
     runtime: Weak<HyprlayerRuntime>,
     session_id: String,
     harness: Harness,
+    tells_reads: bool,
     token: Option<TokenGuard>,
 ) {
     // The driver's broadcast drops what a slow reader misses, so it is drained at once
@@ -3334,6 +3341,7 @@ fn spawn_relay(
         // Revoked when the relay ends, not when this function returns.
         let _token = token;
         let mut dropped = Vec::new();
+        let mut shown = HashSet::new();
         let mut came_up = false;
         while let Some(event) = pending.recv().await {
             let rt = runtime.upgrade();
@@ -3370,12 +3378,11 @@ fn spawn_relay(
                         .set_permission_mode(&session_id, mode)
                         .await;
                 }
-                if let SessionEvent::UserMessage {
-                    client_message_id: Some(id),
-                    ..
-                } = &event
-                {
-                    super::held::release(rt, &session_id, id).await;
+                if let Some(id) = read_id(&event, tells_reads, &mut shown) {
+                    super::held::release(rt, &session_id, &id).await;
+                    if !matches!(event, SessionEvent::UserMessage { .. }) {
+                        continue;
+                    }
                 }
             }
             // A detach is a relaunch or a server stop, which resends what it held; after any other
@@ -3419,6 +3426,35 @@ fn spawn_relay(
             }
         }
     });
+}
+
+fn sent_id(stored: &StoredEvent) -> Option<String> {
+    match decode_raw_event(&stored.payload).ok()? {
+        SessionEvent::UserMessage {
+            client_message_id, ..
+        } => client_message_id,
+        _ => None,
+    }
+}
+
+fn read_id(event: &SessionEvent, tells_reads: bool, shown: &mut HashSet<String>) -> Option<String> {
+    match event {
+        SessionEvent::UserMessage {
+            client_message_id: Some(id),
+            ..
+        } if tells_reads => {
+            shown.insert(id.clone());
+            None
+        }
+        SessionEvent::UserMessage {
+            client_message_id, ..
+        } => client_message_id.clone(),
+        SessionEvent::CommandLifecycle {
+            command_uuid,
+            state,
+        } if state == "started" => shown.take(command_uuid),
+        _ => None,
+    }
 }
 
 const START_CRASH_LIMIT: u32 = 3;

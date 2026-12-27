@@ -41,9 +41,7 @@ pub(crate) fn spawn_after_restart(
         let sessions = async {
             resume_running(&runners, &runtime).await;
             wake_stopped(&runtime, &restarted_at).await;
-            if let Some(rt) = runtime.upgrade() {
-                super::held::sweep_after_restart(&rt).await;
-            }
+            super::held::sweep_after_restart(&runtime).await;
         };
         let pickup = async {
             tokio::join!(sessions, resume_after_restart(&runtime));
@@ -68,15 +66,8 @@ async fn wake_stopped(runtime: &Weak<HyprlayerRuntime>, restarted_at: &str) {
             return;
         }
     };
-    let mut arrived = rt.overlay_arrived.subscribe();
     drop(rt);
-    if tokio::time::timeout(OVERLAY_WAIT, arrived.wait_for(|arrived| *arrived))
-        .await
-        .is_err()
-    {
-        tracing::info!("no client environment within {OVERLAY_WAIT:?}; waking sessions without it");
-    }
-    let Some(rt) = runtime.upgrade() else {
+    let Some(rt) = client_environment(runtime).await else {
         return;
     };
     let mut due = Vec::new();
@@ -108,6 +99,19 @@ async fn wake_stopped(runtime: &Weak<HyprlayerRuntime>, restarted_at: &str) {
     }
     let stopped = pending.len();
     tracing::info!("woke {woken} of {stopped} session(s) the last server stopped");
+}
+
+pub(super) async fn client_environment(
+    runtime: &Weak<HyprlayerRuntime>,
+) -> Option<Arc<HyprlayerRuntime>> {
+    let mut arrived = runtime.upgrade()?.overlay_arrived.subscribe();
+    if tokio::time::timeout(OVERLAY_WAIT, arrived.wait_for(|arrived| *arrived))
+        .await
+        .is_err()
+    {
+        tracing::info!("no client environment within {OVERLAY_WAIT:?}; waking sessions without it");
+    }
+    runtime.upgrade()
 }
 
 fn children(wake: &Wake, due: &[Wake]) -> Vec<String> {

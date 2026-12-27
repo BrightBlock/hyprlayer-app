@@ -89,6 +89,13 @@ pub(crate) fn declined_message(echo: &SessionEvent) -> Option<SessionEvent> {
     })
 }
 
+pub(crate) fn read_message(client_message_id: String) -> SessionEvent {
+    SessionEvent::CommandLifecycle {
+        command_uuid: client_message_id,
+        state: "started".into(),
+    }
+}
+
 /// The cumulative usage a driver has parsed so far: its process's, or Codex's thread's.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct UsageSoFar {
@@ -200,6 +207,11 @@ pub trait AgentDriver: Send + Sync {
         Vec::new()
     }
 
+    // WHY: a message can wait unread in claude's stdin, so its echo is no proof that it was read.
+    fn tells_reads(&self) -> bool {
+        false
+    }
+
     fn reports_context(&self) -> bool {
         false
     }
@@ -305,6 +317,9 @@ impl AgentDriver for ClaudeDriver {
     }
     fn stay_stopped(&self) -> Result<()> {
         self.stay_stopped()
+    }
+    fn tells_reads(&self) -> bool {
+        true
     }
     fn reports_context(&self) -> bool {
         self.reports_context()
