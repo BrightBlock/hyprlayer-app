@@ -31,9 +31,6 @@ const MENU_KEYS: &str = "↑/↓ Navigate";
 const COMPLETION_KEY: &str = "tab Complete";
 const PERMISSION_TITLE: &str = "Requesting permission for:";
 const QUESTION_PREFIX: &str = "Question ";
-/// A background task's row, listed between the input box and the footer.
-const TASK_ROW: &str = "● [";
-const SUBAGENT_ROW: &str = "● Agent(";
 const INTERRUPTED: &str = "Interrupted · What should Antigravity CLI do instead?";
 
 /// One repaint arrives over many writes.
@@ -84,26 +81,12 @@ fn is_rule(row: &str) -> bool {
 }
 
 fn is_panel_row(row: &str) -> bool {
-    let trimmed = row.trim_start();
-    if trimmed.starts_with(TASK_ROW) || trimmed.starts_with(SUBAGENT_ROW) {
-        return true;
-    }
-    let indented = trimmed.len() < row.len();
-    indented
-        && (trimmed
-            .strip_prefix(['●', '○', '✓', '✗', '✕', '…', '⎿'])
-            .is_some_and(|rest| rest.starts_with(' '))
-            || {
-                let mut chars = trimmed.chars();
-                chars
-                    .next()
-                    .is_some_and(|c| ('\u{2800}'..='\u{28FF}').contains(&c))
-                    && chars.next() == Some(' ')
-            }
-            || (trimmed.starts_with('+') && trimmed.ends_with(" more")))
+    row.trim_start()
+        .strip_prefix(['●', '○'])
+        .and_then(|rest| rest.strip_prefix(' '))
+        .is_some_and(|rest| rest.starts_with('[') || rest.starts_with("Agent("))
 }
 
-/// The turn as the input box and the footer under it show it.
 fn input_box(rows: &[&str]) -> Option<Seen> {
     let rules: Vec<usize> = (0..rows.len()).filter(|&i| is_rule(rows[i])).collect();
     let (top, bottom, footer) = rules.windows(2).rev().find_map(|pair| {

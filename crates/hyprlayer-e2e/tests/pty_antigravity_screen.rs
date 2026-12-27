@@ -23,6 +23,7 @@ rule="────────────────────────�
 model="auto · Model Neon · high · 1 subagent · /agents"
 subagent="  ● Agent(research: Codebase Helper) · Model Flash...  Checking files. · 8s"
 subagent_pulse="  ○ Agent(research: Codebase Helper) · Model Flash...  Checking files. · 12s"
+bg_task="  ● [12:12:43] cargo test running"
 esc=$(printf '\033')
 cr=$(printf '\r')
 lf=$(printf '\nx'); lf=${lf%x}
@@ -39,8 +40,8 @@ paint_idle() {
 }
 
 paint_busy() {
-  printf '\033[2J\033[H%s\n> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)\n%s\n%s\n%s\nesc to cancel                             %s\n' \
-    "$rule" "$rule" "$subagent_pulse" "$rule" "$model"
+  printf '\033[2J\033[H%s\n> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)\n%s\n%s\n%s\n%s\nesc to cancel                             %s\n' \
+    "$rule" "$rule" "$subagent_pulse" "$bg_task" "$rule" "$model"
 }
 
 paint_draft() {
@@ -196,7 +197,11 @@ async fn pty_antigravity_screen() {
 
     j.step("working Antigravity showing a pulsing subagent row queues a message until idle");
     command(&log, "busy").await;
-    let working = eventually_state(&mut mcp, &term, "working").await;
+    let working = eventually_state(&mut mcp, &term, "working").await
+        && eventually_screen(&mut mcp, &term, |s| {
+            s.contains("esc to cancel") && s.contains("○ Agent(")
+        })
+        .await;
     let queued = mcp
         .call(
             "message_agent",
@@ -224,7 +229,10 @@ async fn pty_antigravity_screen() {
 
     j.step("a person's draft is still refused while the subagent panel is showing");
     command(&log, "draft").await;
-    tokio::time::sleep(Duration::from_millis(250)).await;
+    let _ = eventually_screen(&mut mcp, &term, |s| {
+        s.contains("> my unfinished draft") && s.contains("auto · Model Neon")
+    })
+    .await;
     let refused_status = refusal(
         &mcp.call(
             "message_agent",
@@ -233,7 +241,10 @@ async fn pty_antigravity_screen() {
         .await,
     );
     command(&log, "draft_blank").await;
-    tokio::time::sleep(Duration::from_millis(250)).await;
+    let _ = eventually_screen(&mut mcp, &term, |s| {
+        s.contains("> my unfinished draft") && !s.contains("auto · Model Neon")
+    })
+    .await;
     let refused_blank = refusal(
         &mcp.call(
             "message_agent",
@@ -307,7 +318,7 @@ async fn pty_antigravity_screen() {
 
     j.step("model picker over a subagent panel refuses messages and fails safe on read_prompt");
     command(&log, "picker").await;
-    tokio::time::sleep(Duration::from_millis(250)).await;
+    let _ = eventually_screen(&mut mcp, &term, |s| s.contains("Select model")).await;
     let refused_picker = refusal(
         &mcp.call(
             "message_agent",
@@ -426,6 +437,28 @@ async fn eventually_state(mcp: &mut McpDriver, terminal_id: &str, want: &str) ->
     let deadline = tokio::time::Instant::now() + IO;
     while tokio::time::Instant::now() < deadline {
         if pty_state(mcp, terminal_id).await == want {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    false
+}
+
+async fn eventually_screen(
+    mcp: &mut McpDriver,
+    terminal_id: &str,
+    check: impl Fn(&str) -> bool,
+) -> bool {
+    let deadline = tokio::time::Instant::now() + IO;
+    while tokio::time::Instant::now() < deadline {
+        let res = mcp
+            .call(
+                "read_terminal",
+                json!({ "terminal_id": terminal_id, "lines": 30 }),
+            )
+            .await;
+        let screen = parsed(&res).as_str().unwrap_or_default().to_string();
+        if check(&screen) {
             return true;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
