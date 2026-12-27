@@ -69,6 +69,8 @@ fn sign_out(own_home: &Path) {
 }
 
 fn type_in_chat(shell: &mut Shell, message: &str) {
+    let (closed, _) = shell.wait(SETTLE, |d| !painted(d, DIALOG));
+    assert!(closed, "the sign-in dialog is still open");
     shell.click("composer:input");
     shell.type_text(message);
     shell.key("enter");
@@ -140,7 +142,7 @@ fn gpui_lead_codex_sign_in() {
     codex_lead_stub::clear_control(&sandbox, "login-fails");
     shell.click("lead-ask-sign-in:sign-in");
     let (started, d) = shell.wait(LEAD_START, |d| {
-        lead(d)["session"].is_string() && heard(d, 1)
+        lead(d)["session"].is_string() && heard(d, 1) && !painted(d, DIALOG)
     });
     let session = text(lead(&d), "/session");
     j.alias(&session, "$LEAD");
