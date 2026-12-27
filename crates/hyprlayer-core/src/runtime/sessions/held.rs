@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::sync::{Arc, Weak};
 
 use hyprlayer_models::agent_control::AgentCaller;
@@ -10,6 +11,7 @@ use crate::runtime::agent_control::notices::is_stale_notice;
 use crate::store::HeldMessage;
 
 use super::service::blocking;
+use super::wake::{client_environment, is_a_goals};
 
 const EXCERPT_CHARS: usize = 200;
 
@@ -319,7 +321,7 @@ async fn unmark_resent(rt: &HyprlayerRuntime, session_id: &str, nonce: &str) {
     }
 }
 
-pub(crate) async fn sweep_after_restart(runtime: &Weak<HyprlayerRuntime>) {
+pub(crate) async fn sweep_after_restart(runtime: &Weak<HyprlayerRuntime>, goals: &HashSet<String>) {
     let Some(rt) = runtime.upgrade() else {
         return;
     };
@@ -333,22 +335,25 @@ pub(crate) async fn sweep_after_restart(runtime: &Weak<HyprlayerRuntime>) {
         }
     };
     drop(rt);
-    let Some(rt) = super::wake::client_environment(runtime).await else {
+    let Some(rt) = client_environment(runtime).await else {
         return;
     };
     for id in ids {
-        if rt.sessions().is_live(&id).await {
+        let session = rt.sessions().get(&id).await.ok().flatten();
+        let is_a_goals = (session.as_ref()).is_some_and(|session| is_a_goals(session, goals));
+        if is_a_goals || rt.sessions().is_live(&id).await {
             continue;
         }
-        if is_awaited(&rt, &id).await {
+        let waiting = waiting(&rt, &id).await;
+        if waiting.message || waiting.notice {
             match rt.agent_control().revive_for_held(&id).await {
                 Ok(()) => continue,
                 Err(e) => tracing::info!("session {id}: not resumed for what it holds: {e}"),
             }
         }
-        let relaunchable = match rt.sessions().get(&id).await {
-            Ok(Some(s)) => s.lead || (s.archived_at.is_none() && has_notices(&rt, &id).await),
-            _ => false,
+        let relaunchable = match session {
+            Some(s) => s.lead || (s.archived_at.is_none() && waiting.notice),
+            None => false,
         };
         report_undelivered(
             &rt,
@@ -360,18 +365,26 @@ pub(crate) async fn sweep_after_restart(runtime: &Weak<HyprlayerRuntime>) {
     }
 }
 
-async fn is_awaited(rt: &HyprlayerRuntime, session_id: &str) -> bool {
+#[derive(Default)]
+struct Waiting {
+    message: bool,
+    notice: bool,
+}
+
+async fn waiting(rt: &HyprlayerRuntime, session_id: &str) -> Waiting {
     let (db, sid) = (rt.db.clone(), session_id.to_string());
     let held = blocking(move || db.held_messages(&sid))
         .await
         .unwrap_or_default();
+    let mut waiting = Waiting::default();
     for held in held {
-        let by_agent = held.author.as_ref().is_some_and(ClientRef::is_agent);
-        if by_agent && !(is_notice(&held) && is_stale_notice(rt, &held.text).await) {
-            return true;
+        if is_notice(&held) {
+            waiting.notice |= !is_stale_notice(rt, &held.text).await;
+        } else {
+            waiting.message |= held.author.as_ref().is_some_and(ClientRef::is_agent);
         }
     }
-    false
+    waiting
 }
 
 fn report(rt: &HyprlayerRuntime, held: Vec<HeldMessage>, why: &str) {

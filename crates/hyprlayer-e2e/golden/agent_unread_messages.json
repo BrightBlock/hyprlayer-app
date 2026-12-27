@@ -63,6 +63,62 @@
       "guards": [
         {
           "evidence": {
+            "prompt": true,
+            "reads": [
+              1,
+              1,
+              1,
+              1
+            ],
+            "sent": {
+              "0": "sent",
+              "1": "sent",
+              "2": "sent",
+              "3": "sent"
+            }
+          },
+          "guard": "none waits on the harness that took over, and each is read once",
+          "ok": true
+        }
+      ],
+      "step": "messages that wait for one exit all go to whoever is resumed by the first"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "capped": true,
+            "goal": "met",
+            "reads": 1,
+            "sent": "sent"
+          },
+          "guard": "the goal relaunches it with its spend cap, it reads the message once, and the goal is met",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "goal": "stopped",
+            "reads": 0,
+            "revived": false,
+            "sent": "sent"
+          },
+          "guard": "one whose goal was stopped just before the restart stays down",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "reads": 1
+          },
+          "guard": "its message is read once the session is resumed",
+          "ok": true
+        }
+      ],
+      "step": "a restart leaves a session with a running goal to the goal, whatever waits for it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "reads": 1,
             "readsBefore": 0,
             "sent": "sent",
@@ -116,6 +172,28 @@
         }
       ],
       "step": "a report the server's stop overtakes leaves a spawner a person stopped alone"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "prompt": true,
+            "ran": true,
+            "reads": 1
+          },
+          "guard": "the person's Restart goes ahead at once, and the relaunched Lead reads the report once",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "reads": 1,
+            "shown": 1
+          },
+          "guard": "a server stopped during the wait keeps the report, and the next one gives it once",
+          "ok": true
+        }
+      ],
+      "step": "a report that waits for its Lead to exit holds up neither the person nor the server's stop"
     }
   ]
 }

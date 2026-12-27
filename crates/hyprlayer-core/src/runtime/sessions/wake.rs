@@ -39,9 +39,9 @@ pub(crate) fn spawn_after_restart(
     TrackedTask::spawn(async move |stop| {
         // Waking only after the resumer's pass: a goal it skipped as paused is then this pass's to wake.
         let sessions = async {
-            resume_running(&runners, &runtime).await;
-            wake_stopped(&runtime, &restarted_at).await;
-            super::held::sweep_after_restart(&runtime).await;
+            let goals = resume_running(&runners, &runtime).await;
+            wake_stopped(&runtime, &restarted_at, &goals).await;
+            super::held::sweep_after_restart(&runtime, &goals).await;
         };
         let pickup = async {
             tokio::join!(sessions, resume_after_restart(&runtime));
@@ -53,7 +53,11 @@ pub(crate) fn spawn_after_restart(
     })
 }
 
-async fn wake_stopped(runtime: &Weak<HyprlayerRuntime>, restarted_at: &str) {
+async fn wake_stopped(
+    runtime: &Weak<HyprlayerRuntime>,
+    restarted_at: &str,
+    goals: &HashSet<String>,
+) {
     let Some(rt) = runtime.upgrade() else {
         return;
     };
@@ -72,7 +76,7 @@ async fn wake_stopped(runtime: &Weak<HyprlayerRuntime>, restarted_at: &str) {
     };
     let mut due = Vec::new();
     for (id, mid_turn) in &pending {
-        match check(&rt, id, *mid_turn).await {
+        match check(&rt, id, *mid_turn, goals).await {
             Ok(Some(wake)) => {
                 due.push(wake);
                 continue;
@@ -167,14 +171,23 @@ async fn forget(rt: &HyprlayerRuntime, id: &str) {
     }
 }
 
-async fn check(rt: &HyprlayerRuntime, id: &str, mid_turn: bool) -> Result<Option<Wake>> {
+pub(super) fn is_a_goals(session: &Session, handed_over: &HashSet<String>) -> bool {
+    handed_over.contains(&session.id)
+        || matches!(&session.goal, Some(goal) if goal.status == GoalStatus::Running)
+}
+
+async fn check(
+    rt: &HyprlayerRuntime,
+    id: &str,
+    mid_turn: bool,
+    goals: &HashSet<String>,
+) -> Result<Option<Wake>> {
     let sessions = rt.sessions();
     let Some(session) = sessions.get(id).await? else {
         return Ok(None);
     };
     // A running goal is the goal resumer's; a paused one's session is woken like any other.
-    let goal_running = matches!(&session.goal, Some(goal) if goal.status == GoalStatus::Running);
-    if session.ended_at.is_some() || session.archived_at.is_some() || goal_running {
+    if session.ended_at.is_some() || session.archived_at.is_some() || is_a_goals(&session, goals) {
         return Ok(None);
     }
     let workstream = rt.workstreams().find(&session.workstream_id).await?;

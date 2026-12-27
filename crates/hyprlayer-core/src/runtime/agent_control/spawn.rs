@@ -20,6 +20,7 @@ use super::pty_agents::{
 use super::pty_controls::{self, POLL as REPAINT_POLL, Paste, SCREEN_WAIT, composing, covered};
 use super::resume::{ResumeCause, Resumed};
 use super::{AgentControlService, AgentIdentity, blocking, denied, in_project};
+use crate::agent::AgentDriver;
 use crate::capability::launch_policy;
 use crate::claude::driver::permission_mode_flag;
 use crate::error::{CoreError, Result};
@@ -283,22 +284,32 @@ impl AgentControlService<'_> {
     }
 
     // WHY: a harness on its way out refuses a message before the registry lets go of it.
-    pub(super) async fn send_past_exit(
+    pub(super) async fn past_exit(&self, session_id: &str, leaving: Option<Arc<dyn AgentDriver>>) {
+        let Some(leaving) = leaving else { return };
+        let sessions = self.runtime.sessions();
+        tokio::select! {
+            () = sessions.await_exit(session_id, &leaving) => {}
+            () = self.runtime.child_notices.server_stopping() => {}
+        }
+    }
+
+    async fn send_past_exit(
         &self,
-        asker: Option<&AgentCaller>,
+        asker: &AgentCaller,
         session_id: &str,
         text: &str,
         ctx: SendContext,
     ) -> Result<()> {
         let sessions = self.runtime.sessions();
+        let driver = sessions.live_driver(session_id).await;
         let sent = sessions
             .send(session_id, text, &[], None, None, ctx.clone())
             .await;
         if !matches!(sent, Err(CoreError::SessionNotFound { .. })) {
             return sent;
         }
-        sessions.await_exit(session_id).await;
-        self.revive(asker, session_id).await?;
+        self.past_exit(session_id, driver).await;
+        self.revive(Some(asker), session_id).await?;
         sessions.send(session_id, text, &[], None, None, ctx).await
     }
 
@@ -543,7 +554,7 @@ impl AgentControlService<'_> {
             }),
             ..SendContext::default()
         };
-        self.send_past_exit(Some(&identity.caller), session_id, &text, ctx)
+        self.send_past_exit(&identity.caller, session_id, &text, ctx)
             .await?;
         if counted {
             self.record_hop(session_id).await;

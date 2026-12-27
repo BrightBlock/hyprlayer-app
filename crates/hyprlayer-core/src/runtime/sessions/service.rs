@@ -1295,7 +1295,7 @@ impl SessionService<'_> {
         if let Some(driver) = self.runtime.session_registry.get(session_id).await {
             tracing::info!("session {session_id}: stopping its harness to relaunch it");
             driver.kill_detached();
-            self.await_exit(session_id).await;
+            self.await_exit(session_id, &driver).await;
         }
     }
 
@@ -1312,7 +1312,7 @@ impl SessionService<'_> {
                 tracing::warn!("session {session_id}: its row keeps the harness's last state: {e}");
             }
             driver.kill_detached();
-            self.await_exit(session_id).await;
+            self.await_exit(session_id, &driver).await;
             super::held::report_undelivered(
                 self.runtime,
                 session_id,
@@ -1323,14 +1323,12 @@ impl SessionService<'_> {
         }
     }
 
-    pub(crate) async fn await_exit(&self, session_id: &str) {
+    pub(crate) async fn await_exit(&self, session_id: &str, driver: &Arc<dyn AgentDriver>) {
         let mut waited_ms = 0u64;
         while self
-            .runtime
-            .session_registry
-            .get(session_id)
+            .live_driver(session_id)
             .await
-            .is_some()
+            .is_some_and(|live| Arc::ptr_eq(&live, driver))
             && waited_ms < 10_000
         {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
