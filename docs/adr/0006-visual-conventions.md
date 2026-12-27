@@ -807,8 +807,8 @@ other animated property still repaints on the main thread each frame.
 - **Rows are full width**, so the bar meets the pane's edge.
 - **Scrolling follows the cursor** and leaves a margin of rows, through `cursor::reveal`, `page` and
   `bring_into_view`. It is not animated, so a held key never runs ahead of the view.
-- **A dialog's first button takes focus**, arrows and Tab move between its buttons, and Enter
-  presses the focused one (`dialog::ask`, `dialog::Buttons`). Closing it returns focus to the pane.
+- **A confirm opens on its action button** (`dialog::ask`), arrows and Tab move between its buttons,
+  and Enter presses the focused one (`dialog::Buttons`). Closing it returns focus to the pane.
 - **A held key repeats movement only.** Arrows, page keys and next or previous line, change, comment
   or file repeat. Every other review command and every confirm button needs its own press
   (`hyprlayer_ui::keys::once`), and a press that closed a layer does nothing more until it is
@@ -818,6 +818,6 @@ other animated property still repaints on the main thread each frame.
   box scrolled out of view stays drawn (`DiffView::keep_drawn`).
 - **Typing meant for a text box never runs as commands.** A box opened on a diff that is still
   loading opens at once and moves to its line when the diff arrives. When a key can't open its box,
-  or the box goes away mid-word, the letters that follow without a one-second pause do nothing.
+  or the box goes away mid-word, quick letters that follow do nothing until typing pauses.
 - **Enter in a confirm presses a primary button only on the current result.** If the check it shows
   stops being clear, focus moves to Cancel.
