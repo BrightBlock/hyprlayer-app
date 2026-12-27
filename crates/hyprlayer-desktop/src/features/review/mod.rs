@@ -298,10 +298,10 @@ struct Composer {
     /// A new thread's line text, as the server re-anchors by it.
     anchor: String,
     initial: String,
-    sent: bool,
+    sent_as: Option<Compose>,
     sending: bool,
     queued: bool,
-    maybe_posted: bool,
+    maybe_posted: Option<Compose>,
     outdated: bool,
     error: Option<UiError>,
     _events: Subscription,
@@ -309,7 +309,7 @@ struct Composer {
 
 impl Composer {
     fn unposted(&self, cx: &App) -> bool {
-        self.sent && (self.sending || !self.untouched(cx))
+        self.sent_as.is_some() && (self.sending || !self.untouched(cx))
     }
 
     fn untouched(&self, cx: &App) -> bool {
@@ -1366,12 +1366,14 @@ impl ReviewTab {
             return;
         }
         let gone: Vec<Compose> = (self.composers.iter())
-            .filter(|(compose, c)| c.sent && !c.sending && self.path_of(compose, cx).is_none())
+            .filter(|(compose, c)| {
+                c.sent_as.is_some() && !c.sending && self.path_of(compose, cx).is_none()
+            })
             .map(|(compose, _)| compose.clone())
             .collect();
         for compose in &gone {
             if let Some(c) = self.composers.get_mut(compose) {
-                c.sent = false;
+                c.sent_as = None;
                 c.queued = false;
             }
         }
@@ -1576,10 +1578,10 @@ impl ReviewTab {
             input,
             anchor,
             initial,
-            sent: false,
+            sent_as: None,
             sending: false,
             queued: false,
-            maybe_posted: false,
+            maybe_posted: None,
             outdated: false,
             error: None,
             _events: events,
@@ -1592,7 +1594,7 @@ impl ReviewTab {
         };
         for draft in store.read(cx).get(&self.ws) {
             let composer = Composer {
-                maybe_posted: draft.sent,
+                maybe_posted: draft.sent_as,
                 ..self.composer(draft.anchor, draft.initial, draft.text, window, cx)
             };
             self.composers.insert(draft.compose, composer);
@@ -1610,7 +1612,7 @@ impl ReviewTab {
                 text: c.input.read(cx).value().to_string(),
                 anchor: c.anchor.clone(),
                 initial: c.initial.clone(),
-                sent: c.sent || c.maybe_posted,
+                sent_as: c.sent_as.clone().or_else(|| c.maybe_posted.clone()),
             })
             .collect();
         store.update(cx, |s, _| s.set(&self.ws, drafts));
@@ -1620,9 +1622,9 @@ impl ReviewTab {
         let Some(review) = self.data(cx) else {
             return;
         };
-        self.composers.retain(|compose, c| {
-            !std::mem::take(&mut c.maybe_posted)
-                || !model::posted(review, compose, c.input.read(cx).value().trim())
+        self.composers.retain(|_, c| {
+            (c.maybe_posted.take())
+                .is_none_or(|at| !model::posted(review, &at, c.input.read(cx).value().trim()))
         });
     }
 
@@ -1647,21 +1649,35 @@ impl ReviewTab {
                 .collect::<Vec<_>>()
         });
         let mut moved = Vec::new();
+        let mut lost = Vec::new();
         for (from, mut composer) in here {
             let Compose::Line { path, side, line } = &from else {
                 continue;
             };
-            let now = reanchor(&lines[*side as usize], *line, &composer.anchor);
-            let at = |line| Compose::Line {
-                path: path.clone(),
-                side: *side,
-                line,
-            };
-            let free = (now.into_iter().chain(*line..))
-                .find(|line| !self.composers.contains_key(&at(*line)))
-                .unwrap_or(*line);
-            composer.outdated = now != Some(free);
-            let to = at(free);
+            let to = reanchor(&lines[*side as usize], *line, &composer.anchor)
+                .map(|line| Compose::Line {
+                    path: path.clone(),
+                    side: *side,
+                    line,
+                })
+                .filter(|to| !self.composers.contains_key(to));
+            match to {
+                Some(to) => {
+                    composer.outdated = false;
+                    self.composers.insert(to.clone(), composer);
+                    moved.push((from, to));
+                }
+                None => lost.push((from, composer)),
+            }
+        }
+        for (from, mut composer) in lost {
+            let mut to = from.clone();
+            while self.composers.contains_key(&to)
+                && let Compose::Line { line, .. } = &mut to
+            {
+                *line += 1;
+            }
+            composer.outdated = true;
             self.composers.insert(to.clone(), composer);
             moved.push((from, to));
         }
@@ -1773,8 +1789,13 @@ impl ReviewTab {
         if c.untouched(cx) {
             return self.close_composer(compose, cx);
         }
-        let (tab, compose) = (cx.weak_entity(), compose.clone());
-        slots::confirm_discard(tab, compose, window, cx);
+        slots::confirm_discard(cx.weak_entity(), c.input.entity_id(), window, cx);
+    }
+
+    fn compose_of(&self, draft: EntityId) -> Option<Compose> {
+        (self.composers.iter())
+            .find(|(_, c)| c.input.entity_id() == draft)
+            .map(|(compose, _)| compose.clone())
     }
 
     /// Sends a composer's text; it closes, and its text clears, only once the send lands.
@@ -1786,7 +1807,7 @@ impl ReviewTab {
         if body.is_empty() || composer.sending {
             return;
         }
-        composer.sent = true;
+        composer.sent_as = Some(compose.clone());
         self.save_drafts(cx);
         if let Compose::Pending(_) = compose {
             return self.queue_pending(compose, cx);

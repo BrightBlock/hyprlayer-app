@@ -18,7 +18,7 @@ pub struct Draft {
     pub text: String,
     pub anchor: String,
     pub initial: String,
-    pub sent: bool,
+    pub sent_as: Option<Compose>,
 }
 
 pub struct Drafts {

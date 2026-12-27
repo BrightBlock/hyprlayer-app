@@ -180,9 +180,8 @@ impl ReviewTab {
                 .flex()
                 .flex_col()
                 .gap(zpx(8.))
-                .children(self.placed.above.iter().enumerate().map(|(row, i)| {
+                .children(self.placed.above.iter().map(|i| {
                     div()
-                        .id(row)
                         .max_w(zpx(520.))
                         .child(item(self, weak, i, window, cx))
                 }))

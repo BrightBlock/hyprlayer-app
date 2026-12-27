@@ -1320,7 +1320,7 @@ impl ReviewTab {
                 self.composers.insert(compose.clone(), moved);
             }
             Some(kept) => {
-                kept.sent |= moved.sent;
+                kept.sent_as = kept.sent_as.take().or(moved.sent_as);
                 let (old, new) = (kept.input.read(cx).value(), moved.input.read(cx).value());
                 let text = [old.trim_end(), new.trim_start()]
                     .into_iter()
