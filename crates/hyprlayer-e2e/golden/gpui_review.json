@@ -313,6 +313,19 @@
     {
       "guards": [
         {
+          "evidence": {
+            "oneLine": true,
+            "shown": true
+          },
+          "guard": "Changes requested is as tall as it is with room to spare, and Submit review stays in the window",
+          "ok": true
+        }
+      ],
+      "step": "the review's status stays on one line at 1180 wide"
+    },
+    {
+      "guards": [
+        {
           "evidence": {},
           "guard": "with a stub agent killed, a change request (the default verdict) reaches that same session once, resumed, and starts no general session",
           "ok": true

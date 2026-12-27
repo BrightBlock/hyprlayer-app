@@ -663,6 +663,24 @@ fn gpui_review() {
         json!({}),
     );
 
+    j.step("the review's status stays on one line at 1180 wide");
+    let window = shell.bounds().size;
+    let (shown, _) = shell.wait(SETTLE, |d| painted(d, "review-status"));
+    shell.chord("view.zoomIn");
+    let [wide, narrow] = [1920.0, 1180.0].map(|width| {
+        shell.resize(width, 900.0);
+        shell.bounds_of("review-status").map(|b| b.size.height)
+    });
+    let submit = shell.bounds_of("review-submit").map(|b| b.right());
+    let edge = shell.bounds().size.width;
+    shell.chord("view.zoomReset");
+    shell.resize(f32::from(window.width), f32::from(window.height));
+    j.guard(
+        "Changes requested is as tall as it is with room to spare, and Submit review stays in the window",
+        shown && wide.is_some() && narrow == wide && submit.is_some_and(|right| right <= edge),
+        json!({ "shown": shown, "oneLine": narrow == wide }),
+    );
+
     j.step("an ended implement session is resumed for the next change request, not replaced");
     let resumed = resume(&mut j, &io, &mut shell, &client, &sandbox, &ws, &implement);
     j.guard(

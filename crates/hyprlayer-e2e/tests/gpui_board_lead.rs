@@ -1109,6 +1109,31 @@ fn gpui_board_lead() {
             }),
         json!({ "fits": fits, "grew": grew, "shared": shared }),
     );
+
+    j.step("at 1180 wide and the largest text, the board's header still names the project and the Lead");
+    let heading = |shell: &mut Shell| {
+        ["board-title", "lead-chip"]
+            .map(|id| (shell.bounds_of(id)).map_or(0.0, |b| f32::from(b.size.width)))
+    };
+    shell.resize(1920.0, 900.0);
+    let normal = heading(&mut shell);
+    shell.resize(1180.0, 900.0);
+    for _ in 0..4 {
+        shell.chord("view.zoomIn");
+    }
+    let largest = heading(&mut shell);
+    let edge = shell.bounds().size.width;
+    let inside = (shell.bounds_of("board-new")).is_some_and(|b| b.right() <= edge);
+    shell.chord("view.zoomReset");
+    let whole = normal
+        .iter()
+        .zip(&largest)
+        .all(|(normal, largest)| *normal > 0.0 && largest > normal);
+    j.guard(
+        "both are drawn wider than at the normal size, not cut short, and New worktree stays in the window",
+        whole && inside,
+        json!({ "whole": whole, "inside": inside }),
+    );
     std::fs::write(sandbox.root.join("goal-control").join("release"), "")
         .expect("release the turn");
 

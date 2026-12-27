@@ -454,27 +454,58 @@ fn gpui_workspace_extras() {
         json!({ "hid": hid, "back": back }),
     );
 
-    j.step("a dock that moves starts its tab strip at the first tab, as ScriptDock's remount does");
+    j.step("at 1180 wide a terminal opened in the dock shows its whole tab, clear of the strip's arrows");
     shell.resize(1180.0, 900.0);
+    let active_shows = |shell: &mut Shell| {
+        let n = scripts(&shell.dump())["dock"]["tab"]["terminal"].as_u64();
+        let tab = n.map(|n| format!("scripts-dock:tab:terminal:{n}"));
+        let [pill, close] = [tab.clone(), tab.map(|t| format!("{t}:close"))]
+            .map(|id| id.and_then(|id| shell.bounds_of(&id)));
+        let arrows =
+            ["scripts-dock:tabs-left", "scripts-dock:tabs-right"].map(|id| shell.bounds_of(id));
+        pill.zip(close).is_some_and(|(pill, close)| {
+            close.right() <= pill.right()
+                && arrows
+                    .iter()
+                    .flatten()
+                    .all(|arrow| !arrow.intersects(&pill))
+        })
+    };
+    let resized = active_shows(&mut shell);
+    shell.click("scripts-dock:new-terminal");
+    shell.wait(SETTLE, |d| {
+        scripts(d)["dock"]["shells"].as_array().map_or(0, Vec::len) == 2
+    });
+    let opened = active_shows(&mut shell);
+    j.guard(
+        "the shell's tab shows once the window narrows, and so does the next one's",
+        resized && opened,
+        json!({ "afterResize": resized, "afterOpen": opened }),
+    );
+
+    j.step("a dock that moves keeps its active tab in view, even one scrolled away before");
     let shells = |d: &Value| scripts(d)["dock"]["shells"].as_array().map_or(0, Vec::len);
     let before = shells(&shell.dump());
     for _ in 0..4 {
         shell.click("scripts-dock:new-terminal");
     }
     let (over, _) = shell.wait(SETTLE, |d| {
-        shells(d) == before + 4 && painted(d, "scripts-dock:tabs-right")
+        shells(d) == before + 4 && painted(d, "scripts-dock:tabs-left")
     });
-    shell.click("scripts-dock:tabs-right");
-    let (scrolled, _) = shell.wait(SETTLE, |d| painted(d, "scripts-dock:tabs-left"));
+    shell.click("scripts-dock:tabs-left");
+    let (scrolled, _) = shell.wait(SETTLE, |d| painted(d, "scripts-dock:tabs-right"));
+    let away = !active_shows(&mut shell);
     shell.click("scripts-dock:position");
-    let (moved, d) = shell.wait(SETTLE, |d| {
-        scripts(d)["position"] == json!("bottom") && painted(d, "scripts-dock:tabs-right")
-    });
+    let (moved, _) = shell.wait(SETTLE, |d| scripts(d)["position"] == json!("bottom"));
+    let kept = active_shows(&mut shell);
     j.guard(
-        "at the bottom the strip shows its first tabs, with only the right arrow",
-        over && scrolled && moved && !painted(&d, "scripts-dock:tabs-left"),
-        json!({ "overflowed": over, "scrolled": scrolled, "left": painted(&d, "scripts-dock:tabs-left") }),
+        "at the bottom the strip shows the last terminal's tab, clear of its arrows",
+        over && scrolled && away && moved && kept,
+        json!({ "overflowed": over, "scrolledAway": scrolled && away, "kept": kept }),
     );
+    (0..6).for_each(|_| {
+        shell.click("scripts-dock:tabs-left");
+    });
     shell.click("scripts-dock:tab:run");
     let (picked, d) = shell.wait(SETTLE, |d| scripts(d)["dock"]["tab"] == json!("run"));
     j.guard(

@@ -414,6 +414,19 @@
         }
       ],
       "step": "the table's columns fill any width under their headings, and every row stays one line"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "inside": true,
+            "whole": true
+          },
+          "guard": "both are drawn wider than at the normal size, not cut short, and New worktree stays in the window",
+          "ok": true
+        }
+      ],
+      "step": "at 1180 wide and the largest text, the board's header still names the project and the Lead"
     }
   ]
 }

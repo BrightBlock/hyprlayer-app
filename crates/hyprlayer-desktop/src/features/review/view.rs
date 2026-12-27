@@ -337,7 +337,9 @@ impl ReviewTab {
                             .text_color(t.ink)
                             .child("Review changes"),
                     )
-                    .children(chip.map(|c| div().min_w_0().child(c)))
+                    .children(
+                        chip.map(|c| tracked("review-status", div().relative().min_w_0().child(c))),
+                    )
                     .child(div().flex_1())
                     .children(progress.map(|p| p.flex_none()))
                     .child(

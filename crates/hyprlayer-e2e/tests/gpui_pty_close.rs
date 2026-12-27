@@ -142,6 +142,19 @@ fn gpui_pty_close() {
         json!({ "stopped": listed_stopped, "tabs": tab_keys(&d) }),
     );
 
+    j.step("the stopped agent's Restart bar sits under its terminal, over none of its rows");
+    let picked = select(&mut shell, &stopped_key);
+    let (ended, _) = shell.wait(SETTLE, |d| painted(d, "terminal-ended"));
+    shell.next_frames(2);
+    let grid = shell.bounds_of("terminal-grid");
+    let bar = shell.bounds_of("terminal-ended");
+    let clear = (grid.zip(bar)).is_some_and(|(grid, bar)| grid.bottom() <= bar.top());
+    j.guard(
+        "the terminal's last row ends above the bar",
+        picked && ended && clear,
+        json!({ "ended": ended, "clear": clear }),
+    );
+
     j.step("closing the stopped agent's tab drops it, so nothing resumes it");
     let closed = close_tab(&mut shell, &stopped_key);
     let dropped = io

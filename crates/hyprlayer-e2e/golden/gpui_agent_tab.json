@@ -36,7 +36,22 @@
       "guards": [
         {
           "evidence": {
-            "composer": "E2E_SECOND",
+            "inside": true,
+            "roomy": true,
+            "split": true,
+            "started": true
+          },
+          "guard": "the draft has over half the box, and every button ends within it",
+          "ok": true
+        }
+      ],
+      "step": "in a pane beside another at 1180 wide, a chat's draft keeps the box's width and its buttons stay inside"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "composer": "Add the price filter to the sidebar and keep the range on reload",
             "drawer": null
           },
           "guard": "the drawer closes though the focused composer takes Escape for its own turn",

@@ -751,6 +751,75 @@ fn gpui_dashboard() {
         json!({ "untickedFrames": drawn.saturating_sub(ticked) }),
     );
 
+    j.step("a request of several lines keeps its card one line tall");
+    let one_line = shell.bounds_of(&card_id).map(|b| b.size.height);
+    shell.click(&card_id);
+    shell.wait(SETTLE, |d| {
+        page(d) == "workstream" && session_tab(d, &session)
+    });
+    shell.click("composer:input");
+    shell.type_text("LONG_ASK");
+    shell.key("enter");
+    let (asked, _) = shell.wait(SETTLE, |d| {
+        sidebar_line(d, &beta).is_some_and(|line| line.contains("second line"))
+    });
+    shell.chord("nav.back");
+    let (named, d) = shell.wait(SETTLE, |d| {
+        page(d) == "home"
+            && painted(d, &card_id)
+            && home(d)["panels"]["live"][0]["detail"]["text"]
+                .as_str()
+                .is_some_and(|text| text.contains("second line"))
+    });
+    let detail = home(&d)["panels"]["live"][0]["detail"].clone();
+    let wrapped = shell.bounds_of(&card_id).map(|b| b.size.height);
+    allow(&mut j, "req-l");
+    let (done, _) = shell.wait(SETTLE, |d| {
+        home(d)["status"]["text"] == json!("1 in review")
+    });
+    j.guard(
+        "the card is as tall as it was with a one-line detail",
+        asked && named && done && one_line.is_some() && wrapped == one_line,
+        json!({ "asked": asked, "named": named, "detail": detail, "sameHeight": wrapped == one_line }),
+    );
+
+    j.step(
+        "with more workstreams and agents than fit, the palette keeps its rows' height and scrolls",
+    );
+    for n in 1..=6 {
+        io.handle().block_on(create_workstream(
+            &mut j,
+            &client,
+            &project,
+            &format!("Crowd {n}"),
+        ));
+    }
+    shell.chord("search.open");
+    let hits = |d: &Value| -> Vec<String> {
+        (d["shell"]["overlay"]["hits"]
+            .as_array()
+            .into_iter()
+            .flatten())
+        .filter_map(|h| h.as_str().map(str::to_string))
+        .collect()
+    };
+    let (crowded, d) = shell.wait(SETTLE, |d| hits(d).len() > 8 && painted(d, "search"));
+    let hits = hits(&d);
+    let whole = |shell: &mut Shell, id: Option<&String>| {
+        id.and_then(|id| shell.bounds_of(id))
+            .is_some_and(|b| b.size.height == gpui::px(36.0))
+    };
+    let first = whole(&mut shell, hits.first());
+    shell.key("up");
+    shell.next_frames(1);
+    let last = whole(&mut shell, hits.last());
+    shell.key("escape");
+    j.guard(
+        "the first row is a full row tall, and so is the last once Up wraps to it",
+        crowded && first && last,
+        json!({ "crowded": crowded, "first": first, "last": last }),
+    );
+
     j.step("on a fresh launch whose workstreams and docs reads fail, Home reads them as empty");
     let db = rusqlite::Connection::open(sandbox.app_data.join("hyprlayer.db"))
         .expect("open the profile db");
