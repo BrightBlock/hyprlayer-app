@@ -24,6 +24,9 @@ pub enum CoreError {
     #[error("required binary `{name}` was not found")]
     BinaryMissing { name: String },
 
+    #[error("Codex is installed as {path}, but a new terminal can't run it as `{name}`.")]
+    ToolHasNoCommand { name: String, path: String },
+
     #[error("`{name}` {found} is older than the minimum supported {min}")]
     BinaryTooOld {
         name: String,
@@ -690,6 +693,9 @@ impl CoreError {
             CoreError::BinaryTooOld { name, min, .. } => {
                 Some(format!("Update `{name}` to version {min} or newer."))
             }
+            CoreError::ToolHasNoCommand { .. } => {
+                Some("Check that its folder is on your PATH, then try again.".into())
+            }
             CoreError::WorkstreamWorktreeMissing { .. } => {
                 Some("The worktree may have been deleted; archive this workstream.".into())
             }
@@ -1031,6 +1037,7 @@ impl CoreError {
             CoreError::ConfigParse { .. } => "config_parse",
             CoreError::BinaryMissing { .. } => "binary_missing",
             CoreError::BinaryTooOld { .. } => "binary_too_old",
+            CoreError::ToolHasNoCommand { .. } => "tool_has_no_command",
             CoreError::Exec { .. } => "exec_failed",
             CoreError::ExecTimeout { .. } => "exec_timeout",
             CoreError::OutputParse { .. } => "output_parse",

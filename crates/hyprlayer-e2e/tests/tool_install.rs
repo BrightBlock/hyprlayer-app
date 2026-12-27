@@ -204,3 +204,257 @@ async fn tool_install() {
 
     j.finish();
 }
+
+// windows: runs only there, because winget is what leaves Codex without its command
+#[cfg(windows)]
+pub mod codex_command {
+    use std::ffi::OsString;
+    use std::os::windows::process::CommandExt;
+    use std::path::Path;
+    use std::process::Command;
+    use std::sync::Arc;
+
+    use hyprlayer_e2e::Value;
+    use hyprlayer_server::client::RpcClient;
+
+    use super::*;
+
+    const RELEASED: &str = "codex-x86_64-pc-windows-msvc";
+    const PROMPT: &str = "say \"hi there\" & 100% done!";
+
+    pub struct Machine {
+        pub sandbox: Sandbox,
+        pub package: PathBuf,
+        pub ran: PathBuf,
+        log: PathBuf,
+    }
+
+    impl Machine {
+        pub fn new() -> Self {
+            let mut sandbox = Sandbox::new();
+            sandbox.leave_out(&["codex"]);
+            let packages = sandbox.home.join("AppData/Local/Microsoft/WinGet/Packages");
+            let package = packages.join("OpenAI.Codex_Microsoft.Winget.Source_8wekyb3d8bbwe");
+            let (shelf, manager) = (sandbox.root.join("shelf"), sandbox.root.join("manager"));
+            let (ran, log) = (sandbox.root.join("ran"), sandbox.root.join("manager.log"));
+            for dir in [&package, &shelf, &manager] {
+                std::fs::create_dir_all(dir).expect("create a dir");
+            }
+            let codex = format!(
+                "#!/bin/sh\n[ \"$1\" = --version ] && {{ echo 'codex-cli 0.180.0'; exit 0; }}\nprintf '%s\\n' \"$@\" > '{}'\nexit 3\n",
+                ran.display()
+            );
+            sandbox.write_script(&shelf.join(RELEASED), &codex);
+            let winget = format!(
+                "#!/bin/sh\necho \"$*\" >> '{}'\n[ \"$1\" = --version ] && {{ echo v1.30.320; exit 0; }}\n\"{}\" '{}'/* '{}'\n",
+                log.display(),
+                sandbox.sh().with_file_name("cp").display(),
+                shelf.display(),
+                package.display(),
+            );
+            sandbox.write_script(&manager.join("winget"), &winget);
+            let mut env = sandbox.server_env();
+            env.reverse();
+            let path = env.into_iter().find(|(key, _)| *key == "PATH");
+            let path = path.expect("the sandbox's PATH").1;
+            let with_manager = std::iter::once(manager).chain(std::env::split_paths(&path));
+            let with_manager = std::env::join_paths(with_manager).expect("join PATH");
+            sandbox.set_env("PATH", with_manager);
+            std::fs::write(&sandbox.user_path, package.display().to_string())
+                .expect("put the package folder on the account's PATH");
+            Self {
+                sandbox,
+                package,
+                ran,
+                log,
+            }
+        }
+
+        fn installs(&self) -> usize {
+            let log = std::fs::read_to_string(&self.log).unwrap_or_default();
+            log.lines()
+                .filter(|line| line.starts_with("install"))
+                .count()
+        }
+
+        pub fn uninstall(&self) {
+            for file in [
+                RELEASED.to_string(),
+                format!("{RELEASED}.exe"),
+                format!("{RELEASED}.shell"),
+            ] {
+                std::fs::remove_file(self.package.join(file)).expect("remove the package's file");
+            }
+        }
+
+        pub fn commands(&self) -> [Option<String>; 2] {
+            ["codex.cmd", "codex"].map(|name| std::fs::read_to_string(self.package.join(name)).ok())
+        }
+
+        pub fn new_terminal(&self, shell: &Path, args: &[&str]) -> (Option<i32>, String) {
+            let system = std::env::var_os("SystemRoot").expect("SystemRoot");
+            let system32 = Path::new(&system).join("System32");
+            let path = std::env::join_paths([self.package.clone(), system32]).expect("join PATH");
+            let _ = std::fs::remove_file(&self.ran);
+            let mut command = Command::new(shell);
+            args.iter().for_each(|arg| {
+                command.raw_arg(arg);
+            });
+            let env: Vec<(&str, OsString)> = vec![
+                ("SystemRoot", system),
+                ("PATH", path),
+                ("PATHEXT", ".COM;.EXE;.BAT;.CMD".into()),
+                ("USERPROFILE", self.sandbox.home.clone().into()),
+                ("TEMP", self.sandbox.root.clone().into()),
+            ];
+            let ended = command
+                .env_clear()
+                .envs(env)
+                .current_dir(&self.sandbox.home)
+                .output()
+                .expect("run a shell");
+            let got = std::fs::read_to_string(&self.ran).unwrap_or_default();
+            (ended.status.code(), got)
+        }
+
+        pub fn shells(&self) -> [PathBuf; 3] {
+            let system = PathBuf::from(std::env::var_os("SystemRoot").expect("SystemRoot"));
+            [
+                system.join("System32/cmd.exe"),
+                system.join("System32/WindowsPowerShell/v1.0/powershell.exe"),
+                self.sandbox.sh(),
+            ]
+        }
+    }
+
+    async fn codex(j: &mut Journey, client: &Arc<RpcClient>) -> (String, bool) {
+        let status = j
+            .call(client, Request::GetSetupStatus {})
+            .await
+            .expect("get_setup_status");
+        let agents = status["agents"].as_array().cloned().unwrap_or_default();
+        let codex = agents
+            .into_iter()
+            .find(|agent| text(agent, "/harness") == "codex")
+            .unwrap_or_default();
+        (
+            text(&codex, "/binary/state/state"),
+            codex["needsCommand"] == true,
+        )
+    }
+
+    async fn install(j: &mut Journey, client: &Arc<RpcClient>) -> Result<Value, String> {
+        let request = Request::InstallTool {
+            kind: BinaryKind::Codex,
+            method: CliInstallMethodId::Winget,
+        };
+        j.call(client, request).await.map_err(|e| e.code)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn codex_gets_its_command() {
+        let machine = Machine::new();
+        let mut j = Journey::new("codex_gets_its_command", &machine.sandbox);
+        let server = Server::start(&machine.sandbox).await;
+        let client = server.client();
+        j.call(&client, Request::DetectToolInstallMethods {})
+            .await
+            .expect("detect_tool_install_methods");
+        assert!(
+            machine.log.is_file(),
+            "the stand-in winget is the one that answers"
+        );
+
+        j.step("install codex with winget");
+        let installed = install(&mut j, &client).await.expect("install_tool");
+        let ours = machine.commands();
+        let released = format!("{RELEASED}.exe");
+        let named = codex(&mut j, &client).await == ("ok".into(), false);
+        j.guard(
+            "both command files are written, and Hyprlayer still starts the real program",
+            ours.iter()
+                .all(|file| file.as_ref().is_some_and(|text| text.contains(&released)))
+                && text(&installed, "/path").ends_with(&released)
+                && named,
+            json!({ "files": ours, "version": installed["version"] }),
+        );
+        let [cmd, powershell, bash] = machine.shells();
+        let typed = [
+            (
+                &cmd,
+                vec!["/d /s /c", r#""codex "say \"hi there\" & 100% done!"""#],
+            ),
+            (
+                &powershell,
+                vec![
+                    "-NoProfile -Command",
+                    r#""codex 'say \\\"hi there\\\" & 100% done!'; exit $LASTEXITCODE""#,
+                ],
+            ),
+            (
+                &bash,
+                vec!["-c", r#""codex 'say \"hi there\" & 100% done!'""#],
+            ),
+        ];
+        let got: Vec<(Option<i32>, String)> = typed
+            .iter()
+            .map(|(shell, args)| machine.new_terminal(shell, args))
+            .collect();
+        j.guard(
+            "cmd, PowerShell and Git Bash each run it, with the prompt and exit code intact",
+            got.iter()
+                .all(|(code, prompt)| *code == Some(3) && prompt.trim_end() == PROMPT),
+            json!({ "got": got }),
+        );
+
+        j.step("someone installed codex with winget by themselves");
+        for file in ["codex.cmd", "codex"] {
+            std::fs::remove_file(machine.package.join(file)).expect("take our file away");
+        }
+        let before = codex(&mut j, &client).await;
+        j.guard(
+            "the status says it has no command, and nothing is written until they ask",
+            before == ("ok".into(), true) && machine.commands() == [None, None],
+            json!({ "codex": before, "files": machine.commands() }),
+        );
+        let installs = machine.installs();
+        let fixed = install(&mut j, &client).await.is_ok();
+        let after = codex(&mut j, &client).await;
+        j.guard(
+            "pressing Install adds it without running winget again",
+            fixed && machine.commands() == ours && machine.installs() == installs && !after.1,
+            json!({ "fixed": fixed, "ran_winget": machine.installs() - installs, "codex": after }),
+        );
+
+        j.step("a file of theirs is already called codex");
+        std::fs::remove_file(machine.package.join("codex.cmd")).expect("take our file away");
+        std::fs::write(machine.package.join("codex"), "theirs\n").expect("write their file");
+        let added = install(&mut j, &client).await.is_ok();
+        let [cmd_file, script] = machine.commands();
+        j.guard(
+            "it is left alone, and the other one is still added",
+            added && cmd_file == ours[0] && script.as_deref() == Some("theirs\n"),
+            json!({ "added": added, "theirs": script }),
+        );
+
+        j.step("codex is uninstalled, and our two files stay behind");
+        std::fs::write(
+            machine.package.join("codex"),
+            ours[1].as_deref().unwrap_or_default(),
+        )
+        .expect("put our file back");
+        machine.uninstall();
+        j.call(&client, Request::RedetectBinaries {})
+            .await
+            .expect("redetect_binaries");
+        let gone = codex(&mut j, &client).await;
+        let (code, _) = machine.new_terminal(&cmd, &["/d /s /c", "\"codex --version\""]);
+        j.guard(
+            "they don't count as an installed codex",
+            gone == ("missing".into(), false) && code == Some(1),
+            json!({ "codex": gone, "exit": code }),
+        );
+
+        j.finish();
+    }
+}

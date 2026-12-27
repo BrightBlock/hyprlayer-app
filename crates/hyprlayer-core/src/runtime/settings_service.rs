@@ -9,7 +9,7 @@ use crate::error::{CoreError, Result};
 use crate::hyprcli::{CliUpdateCheck, HyprCli};
 use crate::pr;
 use crate::process::Exec;
-use crate::process::binaries::{BinaryKind, BinaryStatus};
+use crate::process::binaries::{BinaryKind, BinaryState, BinaryStatus};
 use crate::process::login_shell::LoginCommand;
 use crate::runtime::terminals::login_command;
 use crate::settings::AppSettings;
@@ -352,10 +352,24 @@ impl SettingsService<'_> {
         if kind == BinaryKind::Hyprlayer {
             return Err(CoreError::CliInstallUnsupported);
         }
-        let ran = self.run_installer(&unattended_command(kind, method)?).await;
-        let status = self.runtime.binaries.status(kind).await;
+        let command = unattended_command(kind, method)?;
+        let binaries = &self.runtime.binaries;
+        let only_unnamed = method == CliInstallMethodId::Winget
+            && binaries.status(kind).await.state == BinaryState::Ok
+            && binaries.needs_command(kind).await;
+        let ran = match only_unnamed {
+            true => Ok(()),
+            false => self.run_installer(&command).await,
+        };
+        let status = binaries.status(kind).await;
         match (&status.version, ran) {
-            (Some(_), _) => Ok(status),
+            (Some(_), _) => {
+                binaries.add_command(kind).await?;
+                if only_unnamed {
+                    let _ = self.runtime.events.send(RuntimeEvent::BinariesChanged);
+                }
+                Ok(status)
+            }
             (None, Err(e)) => Err(e),
             (None, Ok(())) if method == CliInstallMethodId::AppleTools => Ok(status),
             (None, Ok(())) => Err(CoreError::BinaryMissing {

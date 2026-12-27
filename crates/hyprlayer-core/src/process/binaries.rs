@@ -75,9 +75,11 @@ impl BinaryKind {
 
     // WHY: winget's `codex` name is a link, which Windows refuses without Developer Mode; what is left
     // is the file under the name OpenAI released it as.
-    fn released_file(self) -> Option<String> {
-        (cfg!(windows) && self == BinaryKind::Codex)
-            .then(|| format!("codex-{}-pc-windows-msvc.exe", env::consts::ARCH))
+    fn released_files(self) -> &'static [&'static str] {
+        match self {
+            BinaryKind::Codex if cfg!(windows) => &CODEX_RELEASES,
+            _ => &[],
+        }
     }
 
     fn min_version(self) -> Option<(&'static str, [u64; 3])> {
@@ -111,6 +113,40 @@ impl BinaryKind {
                 | BinaryKind::Ollama
         )
     }
+}
+
+const CODEX_RELEASES: [&str; 2] = [
+    "codex-x86_64-pc-windows-msvc.exe",
+    "codex-aarch64-pc-windows-msvc.exe",
+];
+
+// WHY: cmd and PowerShell run `codex.cmd`; Git Bash skips `.cmd` files, so it needs the script beside it. Both
+// name the file winget replaces on an upgrade, where a hard link would keep the old version.
+fn codex_commands(released: &str) -> [(&'static str, String); 2] {
+    [
+        (
+            "codex.cmd",
+            format!(
+                "@if not exist \"%~dp0{released}\" (echo Codex is not installed. Install it again with: winget install OpenAI.Codex 1>&2 & exit /b 1)\r\n@\"%~dp0{released}\" %*\r\n"
+            ),
+        ),
+        (
+            "codex",
+            format!("#!/bin/sh\nexec \"$(dirname \"$0\")/{released}\" \"$@\"\n"),
+        ),
+    ]
+}
+
+fn is_our_codex_command(path: &Path) -> bool {
+    const LONGEST: u64 = 1024;
+    let small = std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() < LONGEST);
+    let text = small.then(|| std::fs::read_to_string(path).ok()).flatten();
+    text.is_some_and(|text| {
+        CODEX_RELEASES
+            .into_iter()
+            .flat_map(codex_commands)
+            .any(|(name, ours)| path.file_name() == Some(name.as_ref()) && text == ours)
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -277,11 +313,54 @@ impl BinaryResolver {
         let kind = BinaryKind::ALL
             .into_iter()
             .find(|kind| kind.command_name() == command)?;
-        let released = kind.released_file()?;
-        self.resolve(kind)
-            .await
-            .filter(|path| path.file_name() == Some(released.as_ref()))
-            .map(|path| path.display().to_string())
+        let released = self.released_path(kind).await?;
+        Some(released.display().to_string())
+    }
+
+    async fn released_path(&self, kind: BinaryKind) -> Option<PathBuf> {
+        let released = kind.released_files();
+        self.resolve(kind).await.filter(|path| {
+            released
+                .iter()
+                .any(|name| path.file_name() == Some(name.as_ref()))
+        })
+    }
+
+    pub async fn needs_command(&self, kind: BinaryKind) -> bool {
+        self.released_path(kind).await.is_some() && !self.runs_in_a_new_terminal(kind)
+    }
+
+    fn runs_in_a_new_terminal(&self, kind: BinaryKind) -> bool {
+        let path = self.machine_path.as_ref().and_then(|read| read());
+        let first = which::which_in_all(kind.command_name(), path, &self.cwd)
+            .ok()
+            .and_then(|mut hits| hits.next());
+        first.is_some_and(|hit| {
+            let beside = |name: &str| hit.with_file_name(name).is_file();
+            !is_our_codex_command(&hit)
+                || (beside("codex") && kind.released_files().iter().any(|name| beside(name)))
+        })
+    }
+
+    pub async fn add_command(&self, kind: BinaryKind) -> Result<()> {
+        let released = match self.released_path(kind).await {
+            Some(path) if !self.runs_in_a_new_terminal(kind) => path,
+            _ => return Ok(()),
+        };
+        let name = released.file_name().unwrap_or_default().to_string_lossy();
+        for (command, text) in codex_commands(&name) {
+            let file = released.with_file_name(command);
+            if !file.exists() || is_our_codex_command(&file) {
+                std::fs::write(file, text)?;
+            }
+        }
+        if self.runs_in_a_new_terminal(kind) {
+            return Ok(());
+        }
+        Err(crate::CoreError::ToolHasNoCommand {
+            name: kind.command_name().into(),
+            path: released.display().to_string(),
+        })
     }
 
     /// Where `kind` resolves to a runnable file, and when that file last
@@ -505,11 +584,15 @@ fn which_in_augmented(kind: BinaryKind, augmented_path: &OsString, cwd: &Path) -
     let exe = cfg!(windows).then(|| format!("{name}.exe"));
     exe.into_iter()
         .chain([name.to_string()])
-        .chain(kind.released_file())
+        .chain(kind.released_files().iter().map(|file| file.to_string()))
         .find_map(|file| {
             which::which_in_all(file, Some(augmented_path), cwd)
                 .ok()?
-                .find(|p| !is_build_artifact(p) && !only_opens_apples_installer(p))
+                .find(|p| {
+                    !is_build_artifact(p)
+                        && !only_opens_apples_installer(p)
+                        && !(cfg!(windows) && is_our_codex_command(p))
+                })
         })
 }
 

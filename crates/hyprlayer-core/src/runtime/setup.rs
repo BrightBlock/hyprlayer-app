@@ -45,6 +45,7 @@ pub struct ToolUpdate {
 pub struct AgentStatus {
     pub harness: Harness,
     pub binary: BinaryStatus,
+    pub needs_command: bool,
     pub linked: bool,
     pub conflicts: Vec<AgentConflict>,
 }
@@ -185,6 +186,7 @@ impl SetupService<'_> {
         let has_projects = !self.runtime.db.list_projects()?.is_empty();
         let lead = self.runtime.settings.get().await.agent_control.lead();
         let lead = lead_status(&lead, has_projects, &claude, &codex);
+        let codex_needs_command = binaries.needs_command(BinaryKind::Codex).await;
         let agents = [
             (Harness::Claude, claude),
             (Harness::Codex, codex),
@@ -195,6 +197,7 @@ impl SetupService<'_> {
         .map(|(harness, binary)| AgentStatus {
             harness,
             binary,
+            needs_command: harness == Harness::Codex && codex_needs_command,
             linked: links
                 .as_ref()
                 .is_some_and(|links| agent_bundle::is_linked(links, harness)),

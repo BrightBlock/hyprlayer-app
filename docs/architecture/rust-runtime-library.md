@@ -266,6 +266,13 @@ ones marked `in_terminal`. It judges by the tool it then finds and runs, not by
 the installer's exit code. Apple's developer tools are the exception: their
 installer only opens a window, so the returned status can still say `Missing`.
 
+Without Developer Mode, winget installs Codex with no `codex` command. After a
+winget install, `install_tool` writes `codex.cmd` and `codex` beside the real
+program, unless `codex` already runs in a new terminal. For a Codex someone
+installed with winget themselves, the same call writes only those two files. It
+never replaces a file Hyprlayer didn't write, and `ToolHasNoCommand` says when
+the command still doesn't run. Hyprlayer always starts the `.exe`.
+
 `binaries()` and `config()` hand back the concrete component rather than a
 DTO-shaped operation. They are deliberate desktop carve-outs, not compat
 scaffolding: CLI self-update, the login-shell probe, the OpenCode installer, the
@@ -412,7 +419,8 @@ linked, what the Lead needs and whether the thoughts folder can be used. It only
 reads. A CLI older than 1.7.0 isn't asked about agents while it has no config,
 because asking would install them, so they count as not linked. With a config,
 that CLI may first repair its links or download the agent files, as it does for
-every call. An agent is also not linked while one of its `conflicts` has
+every call. `needs_command` is true for a Codex that is installed but doesn't run
+as `codex` in a new terminal; `install_tool` with winget fixes it. An agent is also not linked while one of its `conflicts` has
 `kept: false`. All four are not
 linked, with no conflicts, until the agent files have been downloaded.
 
