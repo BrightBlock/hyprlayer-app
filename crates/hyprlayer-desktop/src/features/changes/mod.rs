@@ -43,6 +43,7 @@ use hyprlayer_server::rpc::WorkstreamView;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use serde_json::{Value, json};
+use tokio::sync::oneshot;
 
 use self::aside::shown;
 use self::changes_pane::{CachedTrees, ChangeRow};
@@ -184,16 +185,18 @@ fn set_committing(ws: &str, state: Option<Committing>, cx: &mut App) {
 #[derive(Clone, Default)]
 struct Watch(Arc<Mutex<Asked>>);
 
+type WatchRequest = (Arc<RpcClient>, String, oneshot::Sender<()>);
+
 #[derive(Default)]
 struct Asked {
-    next: Option<(Arc<RpcClient>, String)>,
+    next: Option<WatchRequest>,
     running: bool,
 }
 
 impl Global for Watch {}
 
 impl Watch {
-    fn take(&self) -> Option<(Arc<RpcClient>, String)> {
+    fn take(&self) -> Option<WatchRequest> {
         let mut asked = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let next = asked.next.take();
         asked.running = next.is_some();
@@ -511,25 +514,35 @@ impl ChangesPanel {
     }
 
     /// The server keeps one watch per connection, and a new connection starts with none.
-    fn watch(&self, cx: &mut App) {
+    fn watch(&self, cx: &mut Context<Self>) {
         let Some(client) = self.services.connection.read(cx).client() else {
             return;
         };
         let watch = cx.default_global::<Watch>().clone();
-        {
+        let (done, watched) = oneshot::channel();
+        let start = {
             let mut asked = watch.0.lock().unwrap_or_else(PoisonError::into_inner);
-            asked.next = Some((client, self.workstream.clone()));
-            if std::mem::replace(&mut asked.running, true) {
-                return;
-            }
-        }
-        self.services.io.handle().spawn(async move {
-            while let Some((client, ws)) = watch.take() {
-                if let Err(e) = client.watch_worktree(Some(ws)).await {
-                    log::warn!("watch_worktree: {}: {}", e.code, e.message);
+            asked.next = Some((client, self.workstream.clone(), done));
+            !std::mem::replace(&mut asked.running, true)
+        };
+        if start {
+            self.services.io.handle().spawn(async move {
+                while let Some((client, ws, done)) = watch.take() {
+                    match client.watch_worktree(Some(ws)).await {
+                        Ok(()) => {
+                            let _ = done.send(());
+                        }
+                        Err(e) => log::warn!("watch_worktree: {}: {}", e.code, e.message),
+                    }
                 }
+            });
+        }
+        cx.spawn(async move |this, cx| {
+            if watched.await.is_ok() {
+                let _ = this.update(cx, |this, cx| this.reread_git(false, cx));
             }
-        });
+        })
+        .detach();
     }
 
     fn on_notice(

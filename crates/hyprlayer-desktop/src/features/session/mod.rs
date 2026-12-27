@@ -16,7 +16,7 @@ pub mod model;
 mod place;
 pub(crate) mod question;
 pub mod rows;
-mod saved;
+pub(crate) mod saved;
 pub mod store;
 pub(crate) mod subagents;
 mod sync;
