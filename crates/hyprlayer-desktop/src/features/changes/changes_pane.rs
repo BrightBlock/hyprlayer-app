@@ -68,11 +68,27 @@ fn build_tree(entries: &[GitFileEntry]) -> TreeNode {
         })
 }
 
+// WHY: `gpui::list` measures a row without its outer margins, so the gap is padding.
+fn below_docs(spaced: bool, row: AnyElement) -> AnyElement {
+    if spaced {
+        div().w_full().pt(zpx(12.0)).child(row).into_any_element()
+    } else {
+        row
+    }
+}
+
 pub(super) enum ChangeRow {
     DocsCard(Vec<(String, &'static str)>),
-    Loading,
-    Error(UiError),
-    EmptyCard,
+    Loading {
+        spaced: bool,
+    },
+    Error {
+        error: UiError,
+        spaced: bool,
+    },
+    EmptyCard {
+        spaced: bool,
+    },
     LayoutToggle {
         spaced: bool,
     },
@@ -221,15 +237,18 @@ impl ChangesPanel {
             .as_ref()
             .and_then(|q| q.read(cx).error().cloned());
         let has_status_source = self.status.is_some() || self.git_status(cx).is_some();
-        if let Some(err) = status_error {
-            keys.push(format!("err:{}", err.message));
-            items.push(ChangeRow::Error(err));
+        if let Some(error) = status_error {
+            keys.push(format!("err:{has_docs}:{}", error.message));
+            items.push(ChangeRow::Error {
+                error,
+                spaced: has_docs,
+            });
         } else if !has_status_source {
             // Folder workstream has no git status.
         } else if let Some(status) = self.git_status(cx) {
             if status.staged.is_empty() && status.unstaged.is_empty() {
-                keys.push("empty-card".into());
-                items.push(ChangeRow::EmptyCard);
+                keys.push(format!("empty-card:{has_docs}"));
+                items.push(ChangeRow::EmptyCard { spaced: has_docs });
             } else {
                 if self.layout == Layout::Tree {
                     self.ensure_trees(cx);
@@ -289,8 +308,8 @@ impl ChangesPanel {
                 }
             }
         } else {
-            keys.push("loading".into());
-            items.push(ChangeRow::Loading);
+            keys.push(format!("loading:{has_docs}"));
+            items.push(ChangeRow::Loading { spaced: has_docs });
         }
         if let Some((range, count)) = changed_span(&self.changes_keys, &keys) {
             self.changes_list.splice(range, count);
@@ -310,23 +329,21 @@ impl ChangesPanel {
             };
             match item {
                 ChangeRow::DocsCard(docs) => this.docs_card(docs, &panel, cx),
-                ChangeRow::Loading => loading(&t),
-                ChangeRow::Error(e) => note_for(e, cx).into_any_element(),
-                ChangeRow::EmptyCard => card(
-                    "No changes yet",
-                    t.ink,
-                    "Edits in this workstream's worktree show up here.",
-                    &t,
+                ChangeRow::Loading { spaced } => below_docs(*spaced, loading(&t)),
+                ChangeRow::Error { error, spaced } => {
+                    below_docs(*spaced, note_for(error, cx).into_any_element())
+                }
+                ChangeRow::EmptyCard { spaced } => below_docs(
+                    *spaced,
+                    card(
+                        "No changes yet",
+                        t.ink,
+                        "Edits in this workstream's worktree show up here.",
+                        &t,
+                    ),
                 ),
                 ChangeRow::LayoutToggle { spaced } => {
-                    let el = this.layout_toggle(&panel, cx);
-                    if *spaced {
-                        // `gpui::list` lays out items with `layout_as_root`, whose returned height
-                        // excludes outer margins; use padding so vertical spacing is measured.
-                        div().w_full().pt(zpx(12.0)).child(el).into_any_element()
-                    } else {
-                        el
-                    }
+                    below_docs(*spaced, this.layout_toggle(&panel, cx))
                 }
                 ChangeRow::SectionHead {
                     staged,
