@@ -237,13 +237,17 @@ fn runs_agy_builtin(entry: &SessionEntry) -> bool {
             .is_some_and(|(name, _)| slash::find(Harness::Antigravity, name).is_some())
 }
 
+fn has_delivered(entry: &SessionEntry) -> bool {
+    entry.queued.iter().any(QueuedMessage::delivered)
+}
+
 pub fn send_message(entry: &mut SessionEntry, message: QueuedMessage, ctx: &Ctx) -> Vec<Effect> {
     entry.stopped = false;
     // WHY: once the server stops relaunching a failing harness, only a restart retries it.
     if !entry.live && entry.link == Link::Detached && open_failed_start(&entry.view).is_some() {
         return restart(entry, Relaunch::default(), Some(message));
     }
-    if entry.link == Link::Attached && is_busy(&entry.view) {
+    if entry.link == Link::Attached && (is_busy(&entry.view) || has_delivered(entry)) {
         entry.queued.push(message);
         return deliver_waiting(entry, ctx);
     }
@@ -380,7 +384,8 @@ pub fn hand_over(entry: &mut SessionEntry, ctx: &Ctx) -> Vec<Effect> {
         |entry: &SessionEntry| next_into_turn(entry).is_some_and(|m| m.timing != Timing::TurnEnd);
     let mut effects = Vec::new();
     while takes && due(entry) {
-        effects.extend(hand_over_first(entry, false, ctx));
+        let now = ctx.send_now && next_into_turn(entry).is_some_and(|m| m.timing == Timing::Now);
+        effects.extend(hand_over_first(entry, now, ctx));
     }
     effects
 }
@@ -587,7 +592,7 @@ pub(super) fn flush_unless_ended(entry: &mut SessionEntry, ctx: &Ctx) -> Vec<Eff
 
 pub fn flush_queued_message(entry: &mut SessionEntry, ctx: &Ctx) -> Vec<Effect> {
     // One flush per session: a pull's own trailing flush must not overtake the one waiting on it.
-    if is_busy(&entry.view) || entry.flushing {
+    if is_busy(&entry.view) || has_delivered(entry) || entry.flushing {
         return Vec::new();
     }
     let Some(at) = entry.queued.iter().position(|m| !m.delivered()) else {
@@ -713,8 +718,10 @@ pub fn cancel_queued_message(entry: &mut SessionEntry, index: usize) -> Vec<Effe
     }
 }
 
-pub fn cancelled(entry: &mut SessionEntry, id: &str, withdrawn: bool) {
+pub fn cancelled(entry: &mut SessionEntry, id: &str, withdrawn: bool, ctx: &Ctx) -> Vec<Effect> {
     if withdrawn {
         entry.queued.retain(|m| !m.is(id));
+        return flush_queued_message(entry, ctx);
     }
+    Vec::new()
 }

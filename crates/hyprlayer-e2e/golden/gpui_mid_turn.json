@@ -240,6 +240,47 @@
         }
       ],
       "step": "another desktop's Stop leaves the chat running once the message it handed back opens a turn"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "clicked": true,
+            "typed": "still focused"
+          },
+          "guard": "typing right after clicking Send stays in the composer",
+          "ok": true
+        }
+      ],
+      "step": "clicking Send keeps the caret in the chat box"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "nowPermissions": 0,
+            "stopPermissions": 0
+          },
+          "guard": "neither Stop nor send now leaves a denied permission row",
+          "ok": true
+        }
+      ],
+      "step": "Stop and send now withdraw a Codex approval without marking it denied"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "order": [
+              "E2E_NOW_ONE",
+              "E2E_NOW_TWO"
+            ]
+          },
+          "guard": "the first send now lands before the second in the transcript",
+          "ok": true
+        }
+      ],
+      "step": "two rapid Codex send now messages keep their order"
     }
   ]
 }

@@ -392,12 +392,6 @@ pub struct Undo {
     pub answered: Box<SessionView>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Decline {
-    Question(String),
-    Permission(String),
-}
-
 /// What a relaunch runs on; `None` keeps the session's own.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Relaunch {
@@ -461,9 +455,7 @@ pub enum Effect {
         answers: QuestionAnswers,
         undo: Undo,
     },
-    /// The declines go out first, in order; `check` re-checks the turn after `STOP_ESCALATION`.
     Interrupt {
-        declines: Vec<Decline>,
         check: bool,
     },
     /// `for_stop`: Stop's escalation, which leaves the session revivable by its agents.

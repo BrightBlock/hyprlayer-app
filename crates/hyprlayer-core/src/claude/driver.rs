@@ -107,6 +107,7 @@ struct Inbox {
     waiting: Vec<Waiting>,
     calls: Vec<Call>,
     armed: Option<String>,
+    cut: bool,
     /// Our messages claude has yet to settle; their frames are ours to swallow.
     own: HashSet<String>,
     /// Being withdrawn: claude's `cancelled` for these is the user's, not a drop.
@@ -135,6 +136,7 @@ impl Inbox {
         self.busy = false;
         self.calls.clear();
         self.armed = None;
+        self.cut = false;
     }
 
     // WHY: claude only moves a shell command to the background a few seconds in, once it has
@@ -157,7 +159,10 @@ impl Inbox {
             })
             .collect();
         let running = self.calls.iter().any(|call| !asking.contains(&call.id));
-        let cut = self.armed.take_if(|_| !running).map(|wire| cut_for(&wire));
+        let cut = self.armed.take_if(|_| !running).map(|wire| {
+            self.cut = true;
+            cut_for(&wire)
+        });
         moves.into_iter().chain(cut).collect()
     }
 
@@ -631,7 +636,11 @@ impl ClaudeDriver {
                 let overdue = {
                     let mut inbox = lock(&inbox);
                     let answers = inbox.lifecycle.is_some();
-                    inbox.armed.take_if(|armed| answers && *armed == wire)
+                    let wire = inbox.armed.take_if(|armed| answers && *armed == wire);
+                    if wire.is_some() {
+                        inbox.cut = true;
+                    }
+                    wire
                 };
                 if let Some((wire, stdin)) = overdue.zip(stdin.upgrade()) {
                     let _ = stdin.send(cut_for(&wire));
@@ -851,7 +860,11 @@ impl ClaudeDriver {
     }
 
     pub fn interrupt(&self) -> Result<()> {
-        lock(&self.inbox).armed = None;
+        {
+            let mut inbox = lock(&self.inbox);
+            inbox.armed = None;
+            inbox.cut = true;
+        }
         let id = self.next_control_id();
         self.write_line(protocol::control_request_json(&id, "interrupt", json!({})))
     }
@@ -1089,8 +1102,8 @@ struct PendingAsk {
 
 // Claude Code 2.1.330's texts for a tool that never ran: a rejection (a deny elsewhere, or an
 // interrupt), and a rule's or hook's denial.
-fn withdrawn_outcome(content: &str, is_error: bool) -> Option<bool> {
-    let denied = content.contains("The user doesn't want to proceed with this tool use")
+fn withdrawn_outcome(content: &str, is_error: bool, cut: bool) -> Option<bool> {
+    let denied = (!cut && content.contains("The user doesn't want to proceed with this tool use"))
         || (content.contains("Permission to use ") && content.contains(" has been denied"));
     match (is_error, denied) {
         (false, _) => Some(true),
@@ -1164,7 +1177,7 @@ async fn read_and_wait(
     let mut saw_error_result = false;
     let mut model: Option<String> = None;
     let mut sent_window: Option<u32> = None;
-    let mut withdrawn_tools: HashMap<String, (String, bool)> = HashMap::new();
+    let mut withdrawn_tools: HashMap<String, (String, bool, bool)> = HashMap::new();
     let mut lines = BufReader::new(stdout).lines();
 
     loop {
@@ -1260,8 +1273,9 @@ async fn read_and_wait(
                         if let Some(ask) = withdrawn {
                             let request_id = request_id.clone();
                             if let Some(tool_use_id) = ask.tool_use_id {
+                                let cut = lock(&inbox).cut;
                                 withdrawn_tools
-                                    .insert(tool_use_id, (request_id.clone(), ask.question));
+                                    .insert(tool_use_id, (request_id.clone(), ask.question, cut));
                             }
                             let _ = events.send(match ask.question {
                                 true => SessionEvent::QuestionAnswered {
@@ -1316,8 +1330,8 @@ async fn read_and_wait(
                             is_error,
                             ..
                         } => withdrawn_tools.remove(tool_use_id).and_then(
-                            |(request_id, question)| {
-                                withdrawn_outcome(content, *is_error)
+                            |(request_id, question, cut)| {
+                                withdrawn_outcome(content, *is_error, cut)
                                     .and_then(|allow| withdrawn_settle(request_id, question, allow))
                             },
                         ),

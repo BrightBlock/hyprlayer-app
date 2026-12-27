@@ -290,6 +290,103 @@ fn gpui_mid_turn() {
         json!({ "chat": brief(&d) }),
     );
     second.quit();
+
+    j.step("clicking Send keeps the caret in the chat box");
+    shell.click("composer:input");
+    shell.type_text("E2E_HELLO sent by mouse");
+    let clicked = shell.click("composer:send");
+    let (replied, _) = shell.wait(SETTLE, |d| idle(d) && last_kind(d) == Some("assistant"));
+    shell.type_text("still focused");
+    let typed = text(&shell.dump(), "/session/composer/text");
+    j.guard(
+        "typing right after clicking Send stays in the composer",
+        clicked && replied && typed == "still focused",
+        json!({ "clicked": clicked, "typed": typed }),
+    );
+    shell.clear_field();
+
+    j.step("Stop and send now withdraw a Codex approval without marking it denied");
+    shell.type_text("E2E_ASKS first approval");
+    shell.key("enter");
+    let (asked_stop, _) = shell.wait(SETTLE, |d| !d["session"]["pendingPermission"].is_null());
+    let stopped = shell.click("composer:stop");
+    let (settled_stop, d_stop) = shell.wait(SETTLE, |d| {
+        idle(d) && d["session"]["pendingPermission"].is_null()
+    });
+    let stop_perms = d_stop["session"]["rows"].as_array().map_or(0, |rows| {
+        rows.iter().filter(|r| r["kind"] == "permission").count()
+    });
+    shell.type_text("E2E_ASKS second approval");
+    shell.key("enter");
+    let (asked_now, _) = shell.wait(SETTLE, |d| !d["session"]["pendingPermission"].is_null());
+    shell.type_text("E2E_HELLO skip approval");
+    shell.key("cmd-enter");
+    let (settled_now, d_now) = shell.wait(SETTLE, |d| {
+        idle(d)
+            && queued(d).is_empty()
+            && d["session"]["pendingPermission"].is_null()
+            && d["session"]["rows"]
+                .as_array()
+                .is_some_and(|rows| rows.iter().any(|r| r["text"] == "E2E_HELLO skip approval"))
+    });
+    let now_perms = d_now["session"]["rows"].as_array().map_or(0, |rows| {
+        rows.iter().filter(|r| r["kind"] == "permission").count()
+    });
+    j.guard(
+        "neither Stop nor send now leaves a denied permission row",
+        asked_stop
+            && stopped
+            && settled_stop
+            && stop_perms == 0
+            && asked_now
+            && settled_now
+            && now_perms == 0,
+        json!({ "stopPermissions": stop_perms, "nowPermissions": now_perms }),
+    );
+
+    j.step("two rapid Codex send now messages keep their order");
+    shell.type_text("E2E_LONG first work");
+    shell.key("enter");
+    let (running, _) = shell.wait(SETTLE, |d| last_kind(d) == Some("tool"));
+    shell.type_text("E2E_NOW_ONE");
+    shell.key("cmd-enter");
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while std::time::Instant::now() < deadline {
+        shell.cx.run_until_parked();
+        let d = shell.dump();
+        if d["session"]["streaming"] == false
+            || d["session"]["rows"]
+                .as_array()
+                .is_some_and(|rows| rows.iter().any(|r| r["text"] == "E2E_NOW_ONE"))
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    shell.type_text("E2E_NOW_TWO");
+    shell.key("cmd-enter");
+    let (done, d) = shell.wait(SETTLE, |d| {
+        idle(d)
+            && queued(d).is_empty()
+            && d["session"]["rows"]
+                .as_array()
+                .is_some_and(|rows| rows.iter().any(|r| r["text"] == "E2E_NOW_TWO"))
+    });
+    let order: Vec<String> = d["session"]["rows"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| r["kind"] == "user")
+        .filter_map(|r| r["text"].as_str())
+        .filter(|t| *t == "E2E_NOW_ONE" || *t == "E2E_NOW_TWO")
+        .map(str::to_string)
+        .collect();
+    j.guard(
+        "the first send now lands before the second in the transcript",
+        running && done && order == ["E2E_NOW_ONE", "E2E_NOW_TWO"],
+        json!({ "order": order }),
+    );
+
     shell.quit();
     j.finish();
 }

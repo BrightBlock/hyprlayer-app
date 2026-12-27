@@ -1300,10 +1300,11 @@ fn gpui_session() {
         run.wait(Duration::from_millis(100), |_| false);
     }
     let (behind, dump) = run.wait(SETTLE, |d| d["session"]["phase"] == "behind");
+    let notice_count = dump["session"]["composer"]["noticeCount"].as_u64();
     j.guard(
-        "the desktop holds it: behind, and none of it shown",
-        behind && run.items().len() == before,
-        json!({ "phase": dump["session"]["phase"] }),
+        "the desktop holds it: behind, counting one new turn, and none of it shown",
+        behind && notice_count == Some(1) && run.items().len() == before,
+        json!({ "phase": dump["session"]["phase"], "noticeCount": notice_count }),
     );
     run.act(|m, cx| m.pull_now(cx));
     let pulled = run.settle(&s1, at_rest);
@@ -2104,6 +2105,16 @@ fn gpui_session() {
         !d["session"]["pendingPermission"].is_null()
             && sidebar_line(d, &ws).as_deref() == Some("Wants to run sleep 8")
     });
+    let ask_group = waiting["session"]["rows"]
+        .as_array()
+        .and_then(|rows| {
+            rows.iter()
+                .rev()
+                .find(|row| row["kind"] == "group")
+                .and_then(|row| row["text"].as_str())
+        })
+        .unwrap_or_default()
+        .to_string();
     let past = "E2E_NOW never mind the ask";
     let held = run.dump_after_enter(past, false)["session"].clone();
     run.wait(Duration::from_millis(500), |_| false);
@@ -2111,15 +2122,17 @@ fn gpui_session() {
     let elsewhere = run.open_asks_elsewhere(&s5);
     let still_asks = !run.dump()["session"]["pendingPermission"].is_null();
     j.guard(
-        "it waits here while the ask is open, and the harness is not sent it",
+        "it waits here while the ask is open, the pending shell group reads running, and the harness is not sent it",
         asked
             && still_asks
+            && ask_group.starts_with("Running 1 shell command…")
             && elsewhere == Some(1)
             && held["queued"][0]["text"] == past
             && held["queued"][0]["clientMessageId"].is_null()
             && !log.contains(past),
         json!({
             "sidebar": sidebar_line(&waiting, &ws),
+            "askGroup": ask_group,
             "queued": held["queued"].as_array().map(Vec::len),
             "stillAsks": still_asks,
             "openAsksElsewhere": elsewhere,
@@ -2132,13 +2145,20 @@ fn gpui_session() {
     });
     let after = answers(&cut.live, past);
     let elsewhere = run.open_asks_elsewhere(&s5);
+    let denied_rows = cut
+        .painted
+        .iter()
+        .flatten()
+        .filter(|row| row.kind() == "permission")
+        .count();
     j.guard(
-        "the message is answered once, and the ask is gone here, in the sidebar and on another device",
-        after == [past, "E2E_HEARD_NOW"] && cleared && elsewhere == Some(0),
+        "the message is answered once, the withdrawn ask does not read denied, and it is gone everywhere",
+        after == [past, "E2E_HEARD_NOW"] && cleared && elsewhere == Some(0) && denied_rows == 0,
         json!({
             "after": after,
             "sidebar": sidebar_line(&dump, &ws),
             "openAsksElsewhere": elsewhere,
+            "deniedRows": denied_rows,
             "interruptedRows": cut.interrupted_rows(),
         }),
     );

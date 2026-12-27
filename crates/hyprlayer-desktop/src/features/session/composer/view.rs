@@ -412,6 +412,7 @@ impl Render for Composer {
                         .text_color(t.accent_ink)
                         .hover(move |s| s.bg(t.accent.opacity(0.9)))
                         .on_click(cx.listener(|this, _, window, cx| {
+                            this.focus(window, cx);
                             this.submit(Timing::NextStep, window, cx)
                         })),
                     false => el.bg(t.edge.opacity(0.7)).text_color(t.ink_dim),
