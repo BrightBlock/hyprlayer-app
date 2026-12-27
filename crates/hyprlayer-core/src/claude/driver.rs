@@ -762,6 +762,10 @@ impl ClaudeDriver {
         self.write_line(line).map(|()| reply)
     }
 
+    pub fn reports_context(&self) -> bool {
+        self.reports_context
+    }
+
     pub fn context_usage(&self) -> Option<ContextReply> {
         if !self.reports_context {
             return None;

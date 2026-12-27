@@ -175,8 +175,7 @@ impl Sheet {
             percent: read.percent,
             buffer: (read.rows.iter())
                 .filter(|row| row.kind == ContextKind::Buffer)
-                .map(|row| row.tokens)
-                .sum(),
+                .fold(0, |sum, row| sum.saturating_add(row.tokens)),
             lines: lines.collect(),
             scroll,
         }

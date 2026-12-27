@@ -411,7 +411,9 @@ const MIGRATIONS: &[&str] = &[
         tokens INTEGER NOT NULL,
         window INTEGER NOT NULL,
         percent INTEGER NOT NULL,
-        rows TEXT NOT NULL
+        rows TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        logged_at REAL NOT NULL
     );
     ",
 ];

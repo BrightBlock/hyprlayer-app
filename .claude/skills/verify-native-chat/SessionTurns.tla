@@ -40,8 +40,8 @@ VARIABLES
   restarts,
   \* claude's context, as a count of its changes; the actor's ContextMeter: the request in flight
   \* (0 for none), its reply once the driver routed it, outdated, again, whether this process has
-  \* made a call, the answer held (0 for none); and the last compaction the actor heard
-  mark, ctxAsk, ctxReply, ctxOutdated, ctxAgain, ctxCalled, ctxHeld, ctxFloor, ctxTimeouts
+  \* made a call, the answer held (0 for none); and the last compaction and call the actor heard
+  mark, ctxAsk, ctxReply, ctxOutdated, ctxAgain, ctxCalled, ctxHeld, ctxFloor, ctxHeard, ctxTimeouts
 
 vars == <<alive, busy, turn, pipe, queue, cOpen, cRun, asked, out,
           dBusy, lifecycle, waiting, pending, stdinOpen, bus, eofSeen, gone,
@@ -50,13 +50,13 @@ vars == <<alive, busy, turn, pipe, queue, cOpen, cRun, asked, out,
           held, resent, toldSet,
           accepted, failed, delivered, interrupts, droppedStop,
           dropped, resendDue, stopped, resolves, checking, checkProc, restarts,
-          mark, ctxAsk, ctxReply, ctxOutdated, ctxAgain, ctxCalled, ctxHeld, ctxFloor, ctxTimeouts>>
+          mark, ctxAsk, ctxReply, ctxOutdated, ctxAgain, ctxCalled, ctxHeld, ctxFloor, ctxHeard, ctxTimeouts>>
 
 claudeVars == <<alive, busy, turn, pipe, queue, cOpen, cRun, asked, out>>
 driverVars == <<dBusy, lifecycle, waiting, pending, stdinOpen, bus, eofSeen, gone>>
 viewVars == <<vLive, streaming, vOpen, clicked, chip, sends>>
 heldVars == <<held, resent, toldSet>>
-meterVars == <<ctxAsk, ctxReply, ctxOutdated, ctxAgain, ctxCalled, ctxHeld, ctxFloor, ctxTimeouts>>
+meterVars == <<ctxAsk, ctxReply, ctxOutdated, ctxAgain, ctxCalled, ctxHeld, ctxFloor, ctxHeard, ctxTimeouts>>
 
 InSeq(x, s) == \E i \in 1..Len(s) : s[i] = x
 
@@ -77,7 +77,7 @@ Init ==
   /\ dropped = {} /\ resendDue = {} /\ stopped = FALSE /\ resolves = [r \in Asks |-> 0]
   /\ checking = {} /\ checkProc = 0 /\ restarts = 0
   /\ mark = 1 /\ ctxAsk = 0 /\ ctxReply = 0 /\ ctxOutdated = FALSE /\ ctxAgain = FALSE
-  /\ ctxCalled = FALSE /\ ctxHeld = 0 /\ ctxFloor = 0 /\ ctxTimeouts = 0
+  /\ ctxCalled = FALSE /\ ctxHeld = 0 /\ ctxFloor = 0 /\ ctxHeard = 0 /\ ctxTimeouts = 0
 
 (* ---- ClaudeDriver::send_user_turn plus write_line, under the op lock ---- *)
 
@@ -108,13 +108,16 @@ SendServer(m, result) ==
     /\ waiting' = waiting /\ pending' = pending /\ stdinOpen' = stdinOpen /\ pipe' = pipe
     /\ lifecycle' = lifecycle /\ eofSeen' = eofSeen /\ gone' = gone
 
-\* ContextMeter::ask, given what the step made of `called`, `asking` and `again`. The request's
-\* line goes behind whatever stdin already holds; a closed stdin asks nothing.
-AskContext(called, asking, again) ==
+\* ContextMeter::measure, given what the step made of `called`, `asking`, `again` and `held`. The
+\* request's line goes behind whatever stdin already holds; a closed stdin asks nothing, and the
+\* answer held is let go.
+AskContext(called, asking, again, held0) ==
   IF ~called \/ asking /= 0 \/ ~stdinOpen
     THEN /\ UNCHANGED <<pipe, stdinOpen>>
          /\ ctxAsk' = asking /\ ctxAgain' = (again \/ (called /\ asking /= 0))
-    ELSE /\ WriteOk(<<"context", ctxTimeouts' + 1>>)
+         /\ ctxHeld' = IF called /\ asking = 0 THEN 0 ELSE held0
+    ELSE /\ ctxHeld' = held0
+         /\ WriteOk(<<"context", ctxTimeouts' + 1>>)
          /\ ctxAsk' = ctxTimeouts' + 1 /\ ctxAgain' = FALSE
 
 Outcome(m, result, kept) ==
@@ -270,7 +273,7 @@ ClaudeReadContext ==
 ClaudeContext(kind) ==
   /\ alive /\ busy /\ mark <= MaxMarks
   /\ mark' = mark + 1
-  /\ out' = CASE kind = "usage" -> Append(out, <<"usage">>)
+  /\ out' = CASE kind = "usage" -> Append(out, <<"usage", mark + 1>>)
               [] kind = "compact" -> Append(out, <<"compact", mark + 1>>)
               [] OTHER -> out
   /\ UNCHANGED <<heldVars, alive, busy, turn, pipe, queue, cOpen, cRun, asked, driverVars, live,
@@ -399,29 +402,30 @@ DriverReadContext ==
   /\ UNCHANGED <<heldVars, alive, busy, turn, pipe, queue, cOpen, cRun, asked, driverVars, live,
                  procs, exits, inTurn, stored, viewVars, accepted, failed, delivered,
                  interrupts, droppedStop, mark, ctxAsk, ctxOutdated, ctxAgain, ctxCalled, ctxHeld,
-                 ctxFloor, ctxTimeouts>>
+                 ctxFloor, ctxHeard, ctxTimeouts>>
 
 (* ---- ContextMeter::settle, in the actor's loop beside its events ---- *)
 
-Settle ==
+Settle(held0) ==
   /\ ctxReply' = 0 /\ ctxOutdated' = FALSE
   /\ IF ctxAgain \/ ctxOutdated
-       THEN AskContext(ctxCalled, 0, FALSE)
-       ELSE ctxAsk' = 0 /\ ctxAgain' = FALSE /\ UNCHANGED <<pipe, stdinOpen>>
+       THEN AskContext(ctxCalled, 0, FALSE, held0)
+       ELSE ctxHeld' = held0 /\ ctxAsk' = 0 /\ ctxAgain' = FALSE /\ UNCHANGED <<pipe, stdinOpen>>
   /\ UNCHANGED <<heldVars, alive, busy, turn, queue, cOpen, cRun, asked, out, dBusy, lifecycle,
                  waiting, pending, bus, eofSeen, gone, live, procs, exits, inTurn, stored, viewVars,
-                 accepted, failed, delivered, interrupts, droppedStop, mark, ctxCalled, ctxFloor>>
+                 accepted, failed, delivered, interrupts, droppedStop, mark, ctxCalled, ctxFloor,
+                 ctxHeard>>
 
 ContextAnswered ==
   /\ ctxReply /= 0
-  /\ ctxHeld' = IF ctxOutdated THEN ctxHeld ELSE ctxReply
   /\ ctxTimeouts' = ctxTimeouts
-  /\ Settle
+  /\ Settle(IF ctxOutdated THEN 0 ELSE ctxReply)
 
+\* An unreadable answer ends the same way.
 ContextTimesOut ==
   /\ ctxAsk /= 0 /\ ctxReply = 0 /\ ctxTimeouts < MaxTimeouts
-  /\ ctxTimeouts' = ctxTimeouts + 1 /\ ctxHeld' = ctxHeld
-  /\ Settle
+  /\ ctxTimeouts' = ctxTimeouts + 1
+  /\ Settle(0)
 
 (* ---- spawn_relay + ActorState::handle_event, and the desktop's applyEvent ----
    One step: the actor's fan-out reaches the desktop in order, and no rule needs the
@@ -470,20 +474,25 @@ Relay ==
                     [] OTHER -> dropped
      /\ resendDue' = IF ev[1] = "turnDone" THEN dropped \cap held ELSE {}
      /\ resolves' = IF ev[1] = "resolved" THEN [resolves EXCEPT ![ev[2]] = @ + 1] ELSE resolves
-     \* ContextMeter: a call and a turn's end ask, a compaction forgets, an exit lets go
+     \* ContextMeter: a call and a turn's end ask, a compaction forgets, an exit lets go, of the
+     \* answer held too when it owes the next one
      /\ ctxTimeouts' = ctxTimeouts
      /\ ctxCalled' = CASE ev[1] = "usage" -> TRUE
                       [] ev[1] \in {"compact", "exited"} -> FALSE
                       [] OTHER -> ctxCalled
-     /\ ctxHeld' = IF ev[1] = "compact" THEN 0 ELSE ctxHeld
+     /\ ctxHeard' = IF ev[1] \in {"usage", "compact"} THEN ev[2] ELSE ctxHeard
      /\ ctxFloor' = IF ev[1] = "compact" THEN ev[2] ELSE ctxFloor
      /\ ctxOutdated' = CASE ev[1] = "compact" -> ctxAsk /= 0
                         [] ev[1] = "exited" -> FALSE
                         [] OTHER -> ctxOutdated
      /\ ctxReply' = IF ev[1] = "exited" THEN 0 ELSE ctxReply
-     /\ CASE ev[1] \in {"usage", "turnDone"} -> AskContext(ctxCalled', ctxAsk, ctxAgain)
-          [] ev[1] = "exited" -> ctxAsk' = 0 /\ ctxAgain' = FALSE /\ UNCHANGED <<pipe, stdinOpen>>
-          [] OTHER -> UNCHANGED <<ctxAsk, ctxAgain, pipe, stdinOpen>>
+     /\ CASE ev[1] \in {"usage", "turnDone"} -> AskContext(ctxCalled', ctxAsk, ctxAgain, ctxHeld)
+          [] ev[1] = "exited" ->
+               /\ ctxAsk' = 0 /\ ctxAgain' = FALSE /\ UNCHANGED <<pipe, stdinOpen>>
+               /\ ctxHeld' = IF ctxAsk /= 0 THEN 0 ELSE ctxHeld
+          [] OTHER ->
+               /\ UNCHANGED <<ctxAsk, ctxAgain, pipe, stdinOpen>>
+               /\ ctxHeld' = IF ev[1] = "compact" THEN 0 ELSE ctxHeld
   /\ UNCHANGED <<alive, busy, turn, queue, cOpen, cRun, asked, out, mark,
                  dBusy, lifecycle, waiting, pending, eofSeen, gone, procs, exits,
                  clicked, sends, resent, toldSet, accepted, delivered, interrupts, droppedStop,
@@ -548,7 +557,7 @@ ClientResume ==
   /\ failed' = failed \cup (lost \cap toldSet)
   \* ContextMeter::launched: the answer held stays until the new process's first call
   /\ ctxAsk' = 0 /\ ctxReply' = 0 /\ ctxOutdated' = FALSE /\ ctxAgain' = FALSE /\ ctxCalled' = FALSE
-  /\ UNCHANGED <<mark, ctxHeld, ctxFloor, ctxTimeouts>>
+  /\ UNCHANGED <<mark, ctxHeld, ctxFloor, ctxHeard, ctxTimeouts>>
   /\ UNCHANGED <<turn, asked, exits, inTurn, stored, streaming, vOpen, clicked, chip,
                  sends, toldSet, accepted, delivered, interrupts, droppedStop>>
 
@@ -638,6 +647,10 @@ OneContextRead ==
 \* No answer from before a compaction is held after it.
 NoStaleContext == ctxHeld = 0 \/ ctxHeld >= ctxFloor
 
+\* An answer older than the last call heard is held only while its replacement is on its way: once
+\* that request times out, dies with claude or can't be sent, nothing is.
+FailedAskLetsGo == ctxAsk = 0 /\ ctxHeld /= 0 => ctxHeld >= ctxHeard
+
 \* Once nothing is in flight, the meter waits on no answer, and a process that has made a call
 \* since it came up or compacted shows its context as it now is, however its last turn ended.
 ContextFollows ==
@@ -652,6 +665,6 @@ TypeOK ==
   /\ chip \in [Composer -> {"none", "delivered", "unechoed", "queued", "returned"}]
   /\ accepted \subseteq Msgs /\ failed \subseteq Msgs
   /\ held \subseteq Agent /\ resent \subseteq Agent /\ toldSet \subseteq Agent /\ checking \subseteq Agent
-  /\ mark \in 1..MaxMarks + 1 /\ {ctxHeld, ctxReply, ctxFloor} \subseteq 0..mark
+  /\ mark \in 1..MaxMarks + 1 /\ {ctxHeld, ctxReply, ctxFloor, ctxHeard} \subseteq 0..mark
   /\ ctxAsk \in 0..MaxTimeouts + 1 /\ {ctxOutdated, ctxAgain, ctxCalled} \subseteq BOOLEAN
 =============================================================================

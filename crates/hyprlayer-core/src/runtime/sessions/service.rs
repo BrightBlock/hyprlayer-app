@@ -45,6 +45,7 @@ use sha2::{Digest, Sha256};
 
 use super::SessionAttachment;
 use super::followup::{self, Followup, FollowupTurn};
+use super::forwarder::Ingress;
 use super::goal_loop::is_idle;
 use super::recap;
 use super::registry::LeadLaunch;
@@ -2397,17 +2398,20 @@ impl SessionService<'_> {
         };
 
         let workflow = WorkflowChannel::new();
-        if let Err(e) = self
+        let launched = self
             .runtime
             .session_actors
             .launched(&session_id, &driver, workflow.clone())
-            .await
-        {
-            // No relay runs yet, so nothing else would take the harness out of the registry.
-            self.runtime.session_registry.remove(&session_id).await;
-            driver.kill();
-            return Err(e);
-        }
+            .await;
+        let launch = match launched {
+            Ok(launch) => launch,
+            Err(e) => {
+                // No relay runs yet, so nothing else would take the harness out of the registry.
+                self.runtime.session_registry.remove(&session_id).await;
+                driver.kill();
+                return Err(e);
+            }
+        };
 
         if has_history {
             if params.boundary_on_relaunch {
@@ -2427,7 +2431,7 @@ impl SessionService<'_> {
 
         spawn_relay(
             rx,
-            ingress,
+            ingress.of_launch(launch),
             self.runtime.handle.clone(),
             session_id.clone(),
             session.harness,
@@ -3216,7 +3220,7 @@ fn without_url_credentials(url: &str) -> String {
 
 fn spawn_relay(
     mut rx: broadcast::Receiver<SessionEvent>,
-    ingress: mpsc::Sender<SessionEvent>,
+    ingress: Ingress,
     runtime: Weak<HyprlayerRuntime>,
     session_id: String,
     harness: Harness,
