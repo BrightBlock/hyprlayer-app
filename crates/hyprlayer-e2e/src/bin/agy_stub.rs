@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -11,6 +12,7 @@ const VERSION: &str = "1.6.4";
 const DEFAULT_MODEL: &str = "gemini-4-neon";
 const DEFAULT_EFFORT: &str = "high";
 const DEFAULT_MODE: &str = "default";
+const WRITING: [&str; 4] = ["One, tw", "o, thr", "ee, fo", "ur."];
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -129,7 +131,7 @@ fn run_acp(args: &[String]) {
     loop {
         match rx.recv_timeout(Duration::from_millis(25)) {
             Ok(msg) => state.handle_message(msg),
-            Err(RecvTimeoutError::Timeout) => state.finish_released_command(),
+            Err(RecvTimeoutError::Timeout) => state.finish_released(),
             Err(RecvTimeoutError::Disconnected) => break,
         }
     }
@@ -228,9 +230,14 @@ enum PermKind {
 }
 
 enum ActiveTurn {
-    SteerHold {
+    Writing {
         prompt_rpc_id: Value,
         first_text: String,
+        msg_id: String,
+        rest: VecDeque<&'static str>,
+        steers: Vec<String>,
+        held: bool,
+        background: Option<String>,
     },
     CommandRunning {
         prompt_rpc_id: Value,
@@ -557,30 +564,53 @@ impl AcpState {
         let text = extract_prompt_text(params);
 
         match self.active_turn.take() {
-            Some(ActiveTurn::SteerHold {
+            Some(ActiveTurn::Writing {
                 prompt_rpc_id,
                 first_text,
+                msg_id,
+                mut rest,
+                mut steers,
+                held,
+                background,
             }) => {
-                reply_ok(
-                    &prompt_rpc_id,
-                    json!({
-                        "stopReason": "end_turn",
-                        "usage": { "inputTokens": 120, "outputTokens": 30 },
-                    }),
-                );
-                let reply = format!("steered: {text}");
-                let msg_id = self.alloc_msg_id();
-                self.emit_message_chunk(&msg_id, &reply);
-                self.turns.push((first_text, "counting...".to_string()));
-                self.turns.push((text, reply));
-                self.save_session();
-                reply_ok(
-                    &id,
-                    json!({
-                        "stopReason": "end_turn",
-                        "usage": { "inputTokens": 220, "outputTokens": 50 },
-                    }),
-                );
+                let refused = text.contains("E2E_INTERNAL_ERROR");
+                let answers = if refused {
+                    reply_err(&id, -32603, "internal server error");
+                    prompt_rpc_id
+                } else {
+                    reply_ok(
+                        &prompt_rpc_id,
+                        json!({
+                            "stopReason": "end_turn",
+                            "usage": { "inputTokens": 120, "outputTokens": 30 },
+                        }),
+                    );
+                    steers.push(text);
+                    id
+                };
+                if let Some(more) = rest.pop_front() {
+                    self.emit_message_chunk(&msg_id, more);
+                }
+                if let Some(call_id) = background {
+                    self.emit_update(json!({
+                        "sessionUpdate": "tool_call_update",
+                        "toolCallId": call_id,
+                        "status": "completed",
+                        "rawOutput": { "output": "slept", "exit_code": 0 },
+                    }));
+                }
+                self.active_turn = Some(ActiveTurn::Writing {
+                    prompt_rpc_id: answers,
+                    first_text,
+                    msg_id,
+                    rest,
+                    steers,
+                    held,
+                    background: None,
+                });
+                if !held {
+                    self.finish_writing();
+                }
             }
             Some(ActiveTurn::CommandRunning {
                 prompt_rpc_id,
@@ -675,12 +705,11 @@ impl AcpState {
             return;
         }
         if text.contains("E2E_STEER_HOLD") {
-            let msg_id = self.alloc_msg_id();
-            self.emit_message_chunk(&msg_id, "counting...");
-            self.active_turn = Some(ActiveTurn::SteerHold {
-                prompt_rpc_id: id,
-                first_text: text,
-            });
+            self.start_writing(id, text, ["counting...", " done."].into(), false);
+            return;
+        }
+        if text.contains("E2E_WRITING") {
+            self.start_writing(id, text, WRITING.into(), true);
             return;
         }
         if text.contains("E2E_COMMAND_RUNNING") || text == "/compact" {
@@ -1041,6 +1070,99 @@ impl AcpState {
         });
     }
 
+    fn start_writing(
+        &mut self,
+        id: Value,
+        text: String,
+        mut rest: VecDeque<&'static str>,
+        held: bool,
+    ) {
+        let background = text.contains("E2E_BACKGROUND").then(|| {
+            let call_id = self.alloc_call_id("call");
+            self.emit_update(json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": call_id,
+                "name": "run_command",
+                "status": "in_progress",
+                "rawInput": { "CommandLine": "sleep 7 && echo slept", "WaitMsBeforeAsync": 500 },
+            }));
+            call_id
+        });
+        let msg_id = self.alloc_msg_id();
+        self.emit_message_chunk(&msg_id, rest.pop_front().unwrap_or_default());
+        self.active_turn = Some(ActiveTurn::Writing {
+            prompt_rpc_id: id,
+            first_text: text,
+            msg_id,
+            rest,
+            steers: Vec::new(),
+            held,
+            background,
+        });
+    }
+
+    // WHY: as 1.6.4, a steer ends the old prompt at once, but its message goes on under its own id, and one
+    // answer to every steer follows under a new one.
+    fn finish_writing(&mut self) {
+        let Some(ActiveTurn::Writing {
+            prompt_rpc_id,
+            first_text,
+            msg_id,
+            rest,
+            steers,
+            ..
+        }) = self.active_turn.take()
+        else {
+            return;
+        };
+        for more in rest {
+            self.emit_message_chunk(&msg_id, more);
+        }
+        self.emit_usage(120, 30);
+        self.turns.push((first_text, String::new()));
+        if !steers.is_empty() {
+            let reply = format!("steered: {}", steers.join("; "));
+            let answer_id = self.alloc_msg_id();
+            self.emit_update(json!({
+                "sessionUpdate": "agent_thought_chunk",
+                "messageId": answer_id,
+                "content": { "type": "text", "text": "Now the message." },
+            }));
+            self.emit_message_chunk(&answer_id, &reply);
+            self.turns.push((steers.join("; "), reply));
+        }
+        self.save_session();
+        reply_ok(
+            &prompt_rpc_id,
+            json!({
+                "stopReason": "end_turn",
+                "usage": { "inputTokens": 220, "outputTokens": 50 },
+            }),
+        );
+    }
+
+    fn emit_usage(&self, input: u64, output: u64) {
+        self.emit_update(json!({
+            "sessionUpdate": "usage_update",
+            "used": input + output,
+            "size": 1_048_576,
+            "_meta": {
+                "antigravity": { "turnUsage": { "inputTokens": input, "outputTokens": output } }
+            }
+        }));
+    }
+
+    fn finish_released(&mut self) {
+        match self.active_turn {
+            Some(ActiveTurn::Writing { .. })
+                if fs::remove_file(self.control.join("release-writing")).is_ok() =>
+            {
+                self.finish_writing()
+            }
+            _ => self.finish_released_command(),
+        }
+    }
+
     fn finish_released_command(&mut self) {
         if !matches!(self.active_turn, Some(ActiveTurn::CommandRunning { .. }))
             || fs::remove_file(self.control.join("release-command")).is_err()
@@ -1068,7 +1190,8 @@ impl AcpState {
 
     fn handle_cancel(&mut self) {
         match self.active_turn.take() {
-            Some(ActiveTurn::SteerHold { prompt_rpc_id, .. }) => {
+            Some(ActiveTurn::Writing { prompt_rpc_id, .. }) => {
+                self.emit_usage(50, 10);
                 reply_ok(
                     &prompt_rpc_id,
                     json!({

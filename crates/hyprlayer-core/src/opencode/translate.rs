@@ -97,6 +97,8 @@ struct OpenText {
     key: String,
     written: String,
     read_back: bool,
+    thinking: Option<String>,
+    ended: bool,
 }
 
 #[derive(Default)]
@@ -104,6 +106,7 @@ pub(crate) struct Translator {
     tool_names: HashMap<String, String>,
     shown: HashSet<String>,
     open: Option<OpenText>,
+    thinking: Option<String>,
     logged_so_far: HashMap<String, String>,
     // WHY: a background subagent goes by its session, a background command by its shell.
     tasks: HashMap<String, String>,
@@ -120,18 +123,29 @@ impl Translator {
         let message = ev.str("assistantMessageID");
         let ordinal = d.get("ordinal").and_then(Value::as_u64).unwrap_or(0);
         match ev.kind.as_str() {
-            "session.step.started" => self.agent(ev.str("agent")),
+            "session.step.started" => {
+                self.thinking = None;
+                self.agent(ev.str("agent"))
+            }
+            "session.reasoning.started" => {
+                self.thinking =
+                    Some(thought_key(message, ordinal)).filter(|key| !self.shown.contains(key));
+                Vec::new()
+            }
             "session.text.started" => {
                 let key = text_key(message, ordinal);
+                let held = self.close_held(|_| true);
                 if !self.shown.contains(&key) && !self.logged_so_far.contains_key(&key) {
                     self.open = Some(OpenText {
                         message: message.to_string(),
                         key,
                         written: String::new(),
                         read_back: false,
+                        thinking: self.thinking.clone(),
+                        ended: false,
                     });
                 }
-                Vec::new()
+                held
             }
             "session.text.delta" => {
                 let delta = ev.str("delta");
@@ -149,8 +163,28 @@ impl Translator {
                     parent_id: None,
                 }]
             }
-            "session.text.ended" => self.text(&text_key(message, ordinal), ev.str("text")),
-            "session.reasoning.ended" => self.reasoning(message, ordinal, ev.str("text")),
+            "session.text.ended" => {
+                let key = text_key(message, ordinal);
+                let thinking = &self.thinking;
+                // WHY: OpenCode closes a cut reply before the thinking that led to it.
+                let held = (self.open.as_mut())
+                    .filter(|t| t.key == key && t.thinking.is_some() && t.thinking == *thinking);
+                match held {
+                    Some(open) => {
+                        open.written = ev.str("text").to_string();
+                        open.ended = true;
+                        Vec::new()
+                    }
+                    None => self.text(&key, ev.str("text")),
+                }
+            }
+            "session.reasoning.ended" => {
+                let key = thought_key(message, ordinal);
+                self.thinking.take_if(|open| *open == key);
+                let mut out = self.reasoning(&key, ev.str("text"));
+                out.extend(self.close_held(|open| open.thinking.as_ref() == Some(&key)));
+                out
+            }
             "session.tool.input.started" => {
                 self.tool_names
                     .insert(ev.str("id").to_string(), ev.str("name").to_string());
@@ -271,6 +305,7 @@ impl Translator {
                 .unwrap_or_default(),
         );
         out.extend(self.close_text(None));
+        self.thinking = None;
         let streamed = ["/time/streamed", "/time/completed"]
             .iter()
             .any(|at| message.pointer(at).is_some());
@@ -297,12 +332,16 @@ impl Translator {
                             key,
                             written: text.to_string(),
                             read_back: true,
+                            thinking: self.thinking.clone(),
+                            ended: false,
                         });
                     }
                 }
                 Some("reasoning") => {
-                    out.extend(self.reasoning(id, thoughts, text));
+                    let key = thought_key(id, thoughts);
                     thoughts += 1;
+                    out.extend(self.reasoning(&key, text));
+                    self.thinking = (!streamed && text.is_empty()).then_some(key);
                 }
                 Some("tool") => {
                     let call = item.get("id").and_then(Value::as_str).unwrap_or_default();
@@ -338,6 +377,14 @@ impl Translator {
 
     pub fn forget_open_text(&mut self) {
         self.open = None;
+        self.thinking = None;
+    }
+
+    fn close_held(&mut self, which: impl Fn(&OpenText) -> bool) -> Vec<SessionEvent> {
+        self.open
+            .take_if(|open| open.ended && which(open))
+            .map(|open| self.text(&open.key, &open.written))
+            .unwrap_or_default()
     }
 
     pub fn close_text(&mut self, step: Option<&str>) -> Vec<SessionEvent> {
@@ -402,8 +449,8 @@ impl Translator {
         rest
     }
 
-    fn reasoning(&mut self, message: &str, ordinal: u64, text: &str) -> Vec<SessionEvent> {
-        if text.is_empty() || !self.shown.insert(format!("r:{message}:{ordinal}")) {
+    fn reasoning(&mut self, key: &str, text: &str) -> Vec<SessionEvent> {
+        if text.is_empty() || !self.shown.insert(key.to_string()) {
             return Vec::new();
         }
         vec![SessionEvent::Thinking {
@@ -560,6 +607,10 @@ fn input_streams(item: &Value) -> bool {
 
 fn call_key(id: &str) -> String {
     format!("u:{id}")
+}
+
+fn thought_key(message: &str, ordinal: u64) -> String {
+    format!("r:{message}:{ordinal}")
 }
 
 fn text_key(message: &str, ordinal: u64) -> String {

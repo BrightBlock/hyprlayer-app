@@ -179,6 +179,66 @@
       "guards": [
         {
           "evidence": {
+            "rows": [
+              [
+                "assistant",
+                "One, two, three, four."
+              ],
+              [
+                "user",
+                "mention figs"
+              ],
+              [
+                "thinking",
+                "Now the message."
+              ],
+              [
+                "assistant",
+                "steered: mention figs"
+              ]
+            ],
+            "waits": true
+          },
+          "guard": "The message waits below the reply agy is writing, then its answer follows it",
+          "ok": true
+        }
+      ],
+      "step": "Enter while agy writes leaves the reply whole, above the message and its answer"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "composer": "",
+            "rows": [
+              [
+                "user",
+                "E2E_WRITING another"
+              ],
+              [
+                "assistant",
+                "One, two, thr"
+              ],
+              [
+                "user",
+                "mention dates"
+              ]
+            ],
+            "sent": [
+              "E2E_WRITING another",
+              "mention dates"
+            ]
+          },
+          "guard": "It is neither handed back to the box nor sent again",
+          "ok": true
+        }
+      ],
+      "step": "Stop with a message agy has taken in keeps it in the chat, once"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "builtinsPresent": true,
             "copyPainted": true,
             "hasRewindCommand": false,

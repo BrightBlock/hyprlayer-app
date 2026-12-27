@@ -992,9 +992,13 @@ impl SessionTab {
     }
 
     /// `session.stop`, bound only while a turn runs, as `ProjectPage` registers it.
-    fn stop(&mut self, _: &SessionStop, _: &mut Window, cx: &mut Context<Self>) {
+    fn stop(&mut self, _: &SessionStop, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(model) = &self.model {
             model.update(cx, |m, cx| m.stop(cx));
+        }
+        // WHY: Stop can hand unread messages back to the composer; a focused text box keeps its focus.
+        if let Some(composer) = self.composer(cx).filter(|_| self.focus.is_focused(window)) {
+            composer.update(cx, |c, cx| c.focus(window, cx));
         }
     }
 

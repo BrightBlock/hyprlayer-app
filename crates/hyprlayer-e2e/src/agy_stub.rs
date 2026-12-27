@@ -42,6 +42,10 @@ pub fn release_command(sandbox: &Sandbox) {
     std::fs::write(control_dir(sandbox).join("release-command"), "").expect("release command");
 }
 
+pub fn release_writing(sandbox: &Sandbox) {
+    std::fs::write(control_dir(sandbox).join("release-writing"), "").expect("release writing");
+}
+
 pub fn cleaned(sandbox: &Sandbox) -> Vec<String> {
     std::fs::read_to_string(control_dir(sandbox).join("cleaned.jsonl"))
         .unwrap_or_default()

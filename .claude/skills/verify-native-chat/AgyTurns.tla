@@ -24,8 +24,9 @@ VARIABLES
   alive, busy, curId, pipe, cOpen, asked, otherTools, promptErrs, out,
   \* AgyDriver: next rpc id, ordered queue of in-flight prompts
   \* <<id, msg, echoed, resends, stopped>>, messages waiting behind an open ask,
-  \* open asks the driver tracks, ended flag, stdin open, broadcast event bus
-  dNextId, dActive, dBehind, pending, dEnded, stdinOpen, bus,
+  \* open asks the driver tracks, ended flag, stdin open, broadcast event bus,
+  \* taken-in messages whose echo waits for the end of the reply agy was writing
+  dNextId, dActive, dBehind, pending, dEnded, stdinOpen, bus, dOwed,
   \* server/relay/actor
   live, procs, exits, inTurn, stored,
   \* desktop view
@@ -41,7 +42,7 @@ VARIABLES
   restarts
 
 vars == <<alive, busy, curId, pipe, cOpen, asked, otherTools, promptErrs, out,
-          dNextId, dActive, dBehind, pending, dEnded, stdinOpen, bus,
+          dNextId, dActive, dBehind, pending, dEnded, stdinOpen, bus, dOwed,
           live, procs, exits, inTurn, stored,
           vLive, streaming, vSeq, clicked, chip, sends,
           held, resent, toldSet,
@@ -72,7 +73,7 @@ Init ==
   /\ alive = TRUE /\ busy = FALSE /\ curId = 0 /\ pipe = <<>>
   /\ cOpen = {} /\ asked = {} /\ otherTools = 0 /\ promptErrs = 0 /\ out = <<>>
   /\ dNextId = 1 /\ dActive = <<>> /\ dBehind = <<>> /\ pending = {}
-  /\ dEnded = FALSE /\ stdinOpen = TRUE /\ bus = <<>>
+  /\ dEnded = FALSE /\ stdinOpen = TRUE /\ bus = <<>> /\ dOwed = <<>>
   /\ live = TRUE /\ procs = 1 /\ exits = 0 /\ inTurn = FALSE /\ stored = {}
   /\ vLive = TRUE /\ streaming = FALSE /\ vSeq = <<>> /\ clicked = {}
   /\ chip = [m \in Composer |-> "none"] /\ sends = [m \in Composer |-> 0]
@@ -384,6 +385,9 @@ PromoteHead(slots) ==
        IF h[3] THEN << slots, <<>> >>
        ELSE << << <<h[1], h[2], TRUE, h[4], h[5]>> >> \o Tail(slots), << <<"echo", h[2]>> >> >>
 
+\* The owed echoes, in order: each step that ends the reply agy was writing logs them first.
+OwedEchoes == [i \in 1..Len(dOwed) |-> <<"echo", dOwed[i]>>]
+
 FinishTurn(rem, slotStopped, why) ==
   LET stoppedNow == slotStopped \/ HasStopped(rem)
       promo == PromoteHead(rem)
@@ -399,12 +403,13 @@ FinishTurn(rem, slotStopped, why) ==
       behindFlush == IF rem = <<>> /\ dBehind /= <<>> /\ ~stoppedNow
                        THEN BuildFlush(dBehind, dNextId, <<>>, <<>>)
                        ELSE <<dNextId, promo[1], promo[2], <<>>>>
-  IN IF rem = <<>> /\ dBehind /= <<>> /\ ~stoppedNow
+  IN /\ dOwed' = <<>>
+     /\ IF rem = <<>> /\ dBehind /= <<>> /\ ~stoppedNow
        THEN /\ pending' = {}
             /\ dBehind' = <<>>
             /\ dNextId' = behindFlush[1]
             /\ dActive' = behindFlush[2]
-            /\ bus' = bus \o askClose \o <<<<"turnDone", why, Len(rem)>>>> \o behindFlush[3]
+            /\ bus' = bus \o OwedEchoes \o askClose \o <<<<"turnDone", why, Len(rem)>>>> \o behindFlush[3]
             /\ IF alive /\ stdinOpen
                  THEN pipe' = pipe \o askCancelReplies \o behindFlush[4] /\ stdinOpen' = TRUE
                  ELSE UNCHANGED <<pipe, stdinOpen>>
@@ -412,7 +417,7 @@ FinishTurn(rem, slotStopped, why) ==
        ELSE /\ pending' = IF rem = <<>> THEN {} ELSE pending
             /\ dBehind' = IF rem = <<>> /\ stoppedNow THEN <<>> ELSE dBehind
             /\ dActive' = promo[1]
-            /\ bus' = bus \o askClose \o behindDeclines \o <<<<"turnDone", why, Len(rem)>>>> \o promo[2]
+            /\ bus' = bus \o OwedEchoes \o askClose \o behindDeclines \o <<<<"turnDone", why, Len(rem)>>>> \o promo[2]
             /\ IF rem = <<>> /\ askCancelReplies /= <<>> /\ alive /\ stdinOpen
                  THEN pipe' = pipe \o askCancelReplies /\ stdinOpen' = TRUE
                  ELSE UNCHANGED <<pipe, stdinOpen>>
@@ -429,7 +434,12 @@ DriverRead ==
                IN IF line[3] = "end_turn" /\ Len(dActive) > 1 /\ Head(dActive)[1] = line[2]
                     THEN LET promo == PromoteHead(rem)
                          IN /\ dActive' = promo[1]
-                            /\ bus' = bus \o promo[2]
+                            \* agy goes on with the reply it was writing, so the echo waits for its end.
+                            /\ \E writing \in {TRUE, FALSE} :
+                                 IF writing \/ dOwed /= <<>>
+                                   THEN /\ dOwed' = dOwed \o [i \in 1..Len(promo[2]) |-> promo[2][i][2]]
+                                        /\ bus' = bus
+                                   ELSE bus' = bus \o promo[2] /\ dOwed' = dOwed
                             /\ UNCHANGED <<dNextId, dBehind, pending, dEnded, pipe, stdinOpen>>
                   ELSE FinishTurn(rem, slotStopped, line[3])
           [] line[1] = "promptAskErr" ->
@@ -437,7 +447,7 @@ DriverRead ==
                LET found == FindSlotById(dActive, line[2])
                    rem == RemoveSlotById(dActive, line[2])
                IN IF found = <<>>
-                    THEN UNCHANGED <<driverVars, pipe>>
+                    THEN UNCHANGED <<driverVars, dOwed, pipe>>
                     ELSE LET slot == found[1]
                              m == slot[2]
                              echoed == slot[3]
@@ -448,19 +458,19 @@ DriverRead ==
                               THEN IF isStopped
                                      THEN /\ dActive' = rem
                                           /\ bus' = Append(bus, <<"declined", m>>)
-                                          /\ UNCHANGED <<dNextId, dBehind, pending, dEnded, pipe, stdinOpen>>
+                                          /\ UNCHANGED <<dOwed, dNextId, dBehind, pending, dEnded, pipe, stdinOpen>>
                                    ELSE IF pending /= {}
                                      THEN /\ dActive' = rem
                                           /\ dBehind' = Append(dBehind, m)
-                                          /\ UNCHANGED <<dNextId, pending, dEnded, bus, pipe, stdinOpen>>
+                                          /\ UNCHANGED <<dOwed, dNextId, pending, dEnded, bus, pipe, stdinOpen>>
                                    ELSE IF stdinOpen /\ resends < MaxAskResends
                                      THEN /\ dNextId' = dNextId + 1
                                           /\ dActive' = Append(rem, <<dNextId, m, FALSE, resends + 1, FALSE>>)
                                           /\ WriteOk(<<"prompt", dNextId, m>>)
-                                          /\ UNCHANGED <<dBehind, pending, dEnded, bus>>
+                                          /\ UNCHANGED <<dOwed, dBehind, pending, dEnded, bus>>
                                    ELSE /\ dActive' = rem
                                         /\ bus' = Append(bus, <<"declined", m>>)
-                                        /\ UNCHANGED <<dNextId, dBehind, pending, dEnded, pipe, stdinOpen>>
+                                        /\ UNCHANGED <<dOwed, dNextId, dBehind, pending, dEnded, pipe, stdinOpen>>
                             ELSE FinishTurn(rem, slotStopped, "error")
           [] line[1] = "promptErr" ->
                \* Generic internal error (non-ask -32603, etc.): decline an un-echoed steer while
@@ -469,7 +479,7 @@ DriverRead ==
                LET found == FindSlotById(dActive, line[2])
                    rem == RemoveSlotById(dActive, line[2])
                IN IF found = <<>>
-                    THEN UNCHANGED <<driverVars, pipe>>
+                    THEN UNCHANGED <<driverVars, dOwed, pipe>>
                     ELSE LET slot == found[1]
                              m == slot[2]
                              echoed == slot[3]
@@ -477,28 +487,38 @@ DriverRead ==
                          IN IF ~echoed /\ rem /= <<>>
                               THEN /\ dActive' = rem
                                    /\ bus' = Append(bus, <<"declined", m>>)
-                                   /\ UNCHANGED <<dNextId, dBehind, pending, dEnded, pipe, stdinOpen>>
+                                   /\ UNCHANGED <<dOwed, dNextId, dBehind, pending, dEnded, pipe, stdinOpen>>
                             ELSE FinishTurn(rem, slotStopped, "error")
           [] line[1] = "ask" ->
                /\ pending' = pending \cup {line[2]}
-               /\ bus' = Append(bus, <<"ask", line[2]>>)
+               /\ bus' = bus \o OwedEchoes \o <<<<"ask", line[2]>>>>
+               /\ dOwed' = <<>>
                /\ UNCHANGED <<dNextId, dActive, dBehind, dEnded, pipe, stdinOpen>>
           [] line[1] = "toolResult" ->
                /\ bus' = Append(bus, <<"toolResult", line[2]>>)
-               /\ UNCHANGED <<dNextId, dActive, dBehind, pending, dEnded, pipe, stdinOpen>>
+               /\ UNCHANGED <<dOwed, dNextId, dActive, dBehind, pending, dEnded, pipe, stdinOpen>>
           [] line[1] = "eof" ->
                \* Mark dEnded so no new send slips past Exited, decline every unechoed prompt
-               \* (both in dActive and in dBehind), then broadcast Exited.
+               \* (both in dActive and in dBehind), then broadcast Exited. agy took the owed ones in.
                LET declines == SetToSeq({<<"declined", m>> : m \in UnechoedActive(dActive) \cup Range(dBehind)}) IN
                /\ dEnded' = TRUE
                /\ dActive' = <<>>
                /\ dBehind' = <<>>
                /\ pending' = {}
-               /\ bus' = bus \o declines \o <<<<"exited">>>>
+               /\ bus' = bus \o OwedEchoes \o declines \o <<<<"exited">>>>
+               /\ dOwed' = <<>>
                /\ UNCHANGED <<dNextId, pipe, stdinOpen>>
   /\ UNCHANGED <<heldVars, alive, busy, curId, cOpen, asked, otherTools, promptErrs,
                  live, procs, exits, inTurn, stored, viewVars, accepted, failed,
                  delivered, interrupts, droppedStop>>
+
+\* The next step's first chunk, or a new tool call, ends the reply agy was writing.
+DriverStepEnds ==
+  /\ dOwed /= <<>>
+  /\ bus' = bus \o OwedEchoes /\ dOwed' = <<>>
+  /\ UNCHANGED <<heldVars, agyVars, dNextId, dActive, dBehind, pending, dEnded, stdinOpen,
+                 live, procs, exits, inTurn, stored, viewVars, accepted, failed, delivered,
+                 interrupts, droppedStop>>
 
 (* ---- spawn_relay + ActorState::handle_event, and the desktop's applyEvent ---- *)
 
@@ -584,7 +604,7 @@ ClientResume ==
   /\ out' = <<>>
   /\ dNextId' = f[1] /\ dActive' = f[2] /\ dBehind' = <<>> /\ pending' = {}
   /\ dEnded' = FALSE /\ stdinOpen' = TRUE
-  /\ bus' = f[3]
+  /\ bus' = f[3] /\ dOwed' = <<>>
   /\ live' = TRUE /\ procs' = procs + 1 /\ vLive' = TRUE
   /\ held' = again /\ resent' = resent \cup again
   /\ failed' = failed \cup (lost \cap toldSet)
@@ -601,14 +621,16 @@ Done == Quiet /\ UNCHANGED vars
 
 Frame(A) == A /\ UNCHANGED <<dropped, resendDue, stopped, checking, checkProc, restarts>>
 
+Owes(A) == A /\ UNCHANGED dOwed
+
 Next ==
-  \/ \E m \in Composer : ClientSend(m)
-  \/ \E m \in Agent : AgentCheck(m) \/ AgentHold(m)
-  \/ \E r \in Asks : Frame(ClientAnswer(r) \/ AgentAnswer(r) \/ AgyAsk(r))
-  \/ Interrupt
-  \/ Frame(AgyRead \/ AgyRefuseAfterAnswer \/ AgyRefuseCancelling \/ AgyOtherTool \/ AgyFinish \/ AgyPromptErr \/ AgyExit)
-  \/ Frame(DriverRead \/ ClientReload \/ ClientResume)
-  \/ Relay \/ RelayResend \/ ClientRestart \/ Done
+  \/ \E m \in Composer : Owes(ClientSend(m))
+  \/ \E m \in Agent : Owes(AgentCheck(m) \/ AgentHold(m))
+  \/ \E r \in Asks : Owes(Frame(ClientAnswer(r) \/ AgentAnswer(r) \/ AgyAsk(r)))
+  \/ Owes(Interrupt)
+  \/ Owes(Frame(AgyRead \/ AgyRefuseAfterAnswer \/ AgyRefuseCancelling \/ AgyOtherTool \/ AgyFinish \/ AgyPromptErr \/ AgyExit))
+  \/ Frame(DriverRead \/ DriverStepEnds \/ ClientResume) \/ Owes(Frame(ClientReload))
+  \/ Owes(Relay \/ RelayResend \/ ClientRestart) \/ Done
 
 Spec == Init /\ [][Next]_vars
 
@@ -616,6 +638,7 @@ OnItsWay(m) ==
   \/ alive /\ (\E i \in 1..Len(pipe) : pipe[i][1] = "prompt" /\ pipe[i][3] = m)
   \/ alive /\ InSeq(m, dBehind)
   \/ InSeq(<<"echo", m>>, bus)
+  \/ InSeq(m, dOwed)
 
 Kept(m) ==
   \/ m \notin accepted
@@ -651,6 +674,9 @@ InterruptHonored == ~droppedStop
 NoEarlyTurnEnd ==
   \A i \in 1..Len(bus) : bus[i][1] = "turnDone" /\ bus[i][2] = "end_turn" => bus[i][3] = 0
 
+\* An owed echo is logged before the turn's end or the exit, so nothing sends its message again.
+OwedSettles == (dActive = <<>> \/ dEnded) => dOwed = <<>>
+
 TypeOK ==
   /\ alive \in BOOLEAN /\ busy \in BOOLEAN /\ curId \in Nat
   /\ cOpen \subseteq Asks /\ asked \subseteq Asks /\ pending \subseteq Asks
@@ -659,6 +685,7 @@ TypeOK ==
   /\ \A i \in 1..Len(dActive) : dActive[i][5] \in BOOLEAN
   /\ vOpen \subseteq Asks /\ stored \subseteq Msgs \cup Asks
   /\ chip \in [Composer -> {"none", "delivered", "unechoed", "queued", "returned"}]
+  /\ Range(dOwed) \subseteq Msgs
   /\ accepted \subseteq Msgs /\ failed \subseteq Msgs
   /\ held \subseteq Agent /\ resent \subseteq Agent /\ toldSet \subseteq Agent /\ checking \subseteq Agent
 =============================================================================

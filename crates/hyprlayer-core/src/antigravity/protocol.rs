@@ -96,6 +96,12 @@ pub struct PromptSlot {
     pub stopped: bool,
 }
 
+#[derive(Debug)]
+struct OwedEchoes {
+    message_id: String,
+    echoes: Vec<SessionEvent>,
+}
+
 #[derive(Debug, Clone)]
 pub struct QueuedPrompt {
     pub text: String,
@@ -171,6 +177,7 @@ pub struct Translator {
     thought_buf: String,
     message_buf: String,
     current_message_id: Option<String>,
+    owed_echoes: Option<OwedEchoes>,
     last_context_used: Option<u32>,
     completed_thread_tokens: u64,
     current_turn_tokens: u64,
@@ -210,6 +217,7 @@ impl Translator {
             thought_buf: String::new(),
             message_buf: String::new(),
             current_message_id: None,
+            owed_echoes: None,
             last_context_used: None,
             completed_thread_tokens: config.prior_thread_tokens,
             current_turn_tokens: 0,
@@ -369,25 +377,15 @@ impl Translator {
             "user_message_chunk" => {}
             "agent_thought_chunk" => {
                 if !self.replaying {
+                    self.begin_chunk(update, &mut out.events);
                     let text = extract_chunk_text(update.get("content"));
                     self.thought_buf.push_str(&text);
                 }
             }
             "agent_message_chunk" => {
                 if !self.replaying {
+                    self.begin_chunk(update, &mut out.events);
                     self.flush_thought(&mut out.events);
-                    let msg_id = update.get("messageId").and_then(Value::as_str);
-                    if let Some(mid) = msg_id {
-                        if self
-                            .current_message_id
-                            .as_deref()
-                            .is_some_and(|cur| cur != mid)
-                            && !self.message_buf.is_empty()
-                        {
-                            self.flush_message(&mut out.events);
-                        }
-                        self.current_message_id = Some(mid.to_string());
-                    }
                     let text = extract_chunk_text(update.get("content"));
                     if !text.is_empty() {
                         self.message_buf.push_str(&text);
@@ -490,14 +488,13 @@ impl Translator {
                         .front()
                         .is_some_and(|slot| slot.rpc_id == rpc_id);
                 if superseded {
-                    self.flush_buffers(&mut out.events);
                     self.remove_prompt_slot(rpc_id);
                     let turn_tokens =
                         extract_response_usage(&res).unwrap_or(self.current_turn_tokens);
                     self.completed_thread_tokens =
                         self.completed_thread_tokens.saturating_add(turn_tokens);
                     self.current_turn_tokens = 0;
-                    self.promote_head(&mut out.events);
+                    self.take_in_head(&mut out.events);
                     return out;
                 }
                 self.flush_buffers(&mut out.events);
@@ -550,13 +547,13 @@ impl Translator {
                     }
                     return out;
                 }
-                self.flush_buffers(&mut out.events);
                 if !slot.echoed && !self.active_prompts.is_empty() {
                     if let Some(declined) = slot.echo.as_ref().and_then(declined_message) {
                         out.events.push(declined);
                     }
                     return out;
                 }
+                self.flush_buffers(&mut out.events);
                 self.completed_thread_tokens = self
                     .completed_thread_tokens
                     .saturating_add(self.current_turn_tokens);
@@ -720,6 +717,8 @@ impl Translator {
         self.pending_questions.clear();
         self.pending_mode_changes.clear();
         self.pending_deny_reasons.clear();
+        let mut events = Vec::new();
+        self.flush_buffers(&mut events);
         let active_declines = self
             .active_prompts
             .drain(..)
@@ -729,7 +728,8 @@ impl Translator {
             .queued_behind_ask
             .drain(..)
             .filter_map(|queued| queued.echo.as_ref().and_then(declined_message));
-        active_declines.chain(behind_declines).collect()
+        events.extend(active_declines.chain(behind_declines));
+        events
     }
 
     fn finish_prompt_turn(
@@ -788,7 +788,7 @@ impl Translator {
         } else {
             self.pending_deny_reasons.clear();
             out.events.push(turn_done);
-            self.promote_head(&mut out.events);
+            out.events.extend(self.promote_head());
         }
     }
 
@@ -863,15 +863,41 @@ impl Translator {
         self.active_prompts.remove(pos)
     }
 
-    fn promote_head(&mut self, events: &mut Vec<SessionEvent>) {
-        if let Some(head) = self.active_prompts.front_mut()
-            && !head.echoed
-        {
-            head.echoed = true;
-            if let Some(echo) = &head.echo {
-                events.push(echo.clone());
+    fn promote_head(&mut self) -> Option<SessionEvent> {
+        let head = self.active_prompts.front_mut().filter(|h| !h.echoed)?;
+        head.echoed = true;
+        head.echo.clone()
+    }
+
+    // WHY: agy takes a steer in at once but first finishes the message it is writing, under the same id.
+    fn take_in_head(&mut self, events: &mut Vec<SessionEvent>) {
+        let echo = self.promote_head();
+        let writing = !self.message_buf.is_empty() || !self.thought_buf.is_empty();
+        match (&mut self.owed_echoes, &self.current_message_id) {
+            (Some(owed), _) => owed.echoes.extend(echo),
+            (None, Some(message_id)) if writing => {
+                self.owed_echoes = Some(OwedEchoes {
+                    message_id: message_id.clone(),
+                    echoes: echo.into_iter().collect(),
+                });
+            }
+            _ => {
+                self.flush_buffers(events);
+                events.extend(echo);
             }
         }
+    }
+
+    fn begin_chunk(&mut self, update: &Value, events: &mut Vec<SessionEvent>) {
+        let Some(id) = update.get("messageId").and_then(Value::as_str) else {
+            return;
+        };
+        let open = (self.owed_echoes.as_ref().map(|owed| &owed.message_id))
+            .or(self.current_message_id.as_ref());
+        if open.is_some_and(|open| open != id) {
+            self.flush_buffers(events);
+        }
+        self.current_message_id = Some(id.to_string());
     }
 
     fn flush_thought(&mut self, events: &mut Vec<SessionEvent>) {
@@ -904,6 +930,7 @@ impl Translator {
     fn flush_buffers(&mut self, events: &mut Vec<SessionEvent>) {
         self.flush_thought(events);
         self.flush_message(events);
+        events.extend(self.owed_echoes.take().into_iter().flat_map(|o| o.echoes));
     }
 
     fn handle_tool_update(&mut self, update: &Value, events: &mut Vec<SessionEvent>) {
@@ -922,9 +949,9 @@ impl Translator {
         if self.suppressed_tool_calls.contains(call_id) {
             return;
         }
-        self.flush_buffers(events);
-
+        // WHY: a background command can end while agy writes; only a new call ends the reply above it.
         if self.emitted_tool_calls.insert(call_id.to_string()) {
+            self.flush_buffers(events);
             let (name, input) = normalize_tool_call(
                 merged.raw_name.as_deref(),
                 merged.raw_input.as_ref(),

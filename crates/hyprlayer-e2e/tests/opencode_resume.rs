@@ -9,7 +9,7 @@ use std::time::Duration;
 use hyprlayer_core::models::{CutBy, ExitOutcome, QuestionAnswers};
 use hyprlayer_core::{Harness, LogCursor, SessionEvent, Stage};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
-use hyprlayer_e2e::mid_turn::cut_or_join;
+use hyprlayer_e2e::mid_turn::{cut_or_join, is_writing, send_now, wait_for};
 use hyprlayer_e2e::{Journey, Request, Sandbox, Server, eventually, json, text};
 use hyprlayer_server::client::{EventStream, RpcClient};
 use hyprlayer_server::events::TARGETED_EVENTS;
@@ -355,6 +355,67 @@ async fn opencode_resume() {
     );
 
     cut_or_join(&mut j, &client, &id, &mut events, "opencode").await;
+
+    j.step("a turn cut while it writes keeps its thinking above the reply it led to");
+    let (half, whole) = ("Reading the README.", "Reading the README. It says demo.");
+    for (how, cut, reply, status) in [
+        ("finishes", None, whole, "completed"),
+        ("is stopped", None, half, "interrupted"),
+        ("is cut by a send now", None, half, "interrupted"),
+        (
+            "is stopped after a gap as it writes",
+            Some("session.text.delta"),
+            half,
+            "interrupted",
+        ),
+        (
+            "is stopped, and the end of its thinking is lost",
+            Some("session.reasoning.ended"),
+            half,
+            "interrupted",
+        ),
+    ] {
+        let mid_text = if status == "completed" { 0 } else { 5000 };
+        stub_delays(
+            &sandbox,
+            json!({ "thinks": true, "midText": mid_text, "cut": cut }),
+        );
+        let asked = format!("Think, then write, in a turn that {how}.");
+        send(&mut j, &client, &id, &asked).await;
+        if status == "interrupted" {
+            match cut {
+                Some("session.text.delta") => tokio::time::sleep(Duration::from_millis(1500)).await,
+                _ => {
+                    wait_for(&mut events, is_writing).await;
+                }
+            }
+            stub_delays(&sandbox, json!({}));
+            if how.contains("send now") {
+                send_now(&mut j, &client, &id, "Answer this instead.", "past-thought").await;
+            } else {
+                client
+                    .interrupt_session(id.clone())
+                    .await
+                    .expect("interrupt_session");
+            }
+        }
+        let ended = turn_status(&mut events).await;
+        let logged = parts_after(&client, &id, &asked).await;
+        if how.contains("send now") {
+            turn_status(&mut events).await;
+        }
+        j.guard(
+            &format!("when the turn {how}, the log has the thinking, then the reply, once each"),
+            ended.as_deref() == Some(status)
+                && logged
+                    == [
+                        "thinking: STUB_THOUGHT".to_string(),
+                        format!("reply: {reply}"),
+                    ],
+            json!({ "turnStatus": ended, "logged": logged }),
+        );
+    }
+    stub_delays(&sandbox, json!({}));
 
     j.step("what the event stream lost while it reconnected is read back from OpenCode");
     stub_delays(&sandbox, json!({ "ask": true, "cut": "permission.asked" }));
@@ -1001,6 +1062,23 @@ async fn opencode_resume() {
     );
 
     j.finish();
+}
+
+async fn parts_after(client: &RpcClient, id: &str, asked: &str) -> Vec<String> {
+    client
+        .get_session_log(id.to_string())
+        .await
+        .expect("get_session_log")
+        .into_iter()
+        .map(|row| row.event)
+        .skip_while(|e| !matches!(e, SessionEvent::UserMessage { text, .. } if text == asked))
+        .take_while(|e| !matches!(e, SessionEvent::TurnDone { .. }))
+        .filter_map(|e| match e {
+            SessionEvent::Thinking { text, .. } => Some(format!("thinking: {text}")),
+            SessionEvent::AssistantText { text, .. } => Some(format!("reply: {text}")),
+            _ => None,
+        })
+        .collect()
 }
 
 fn recalls(reply: &Option<String>) -> bool {

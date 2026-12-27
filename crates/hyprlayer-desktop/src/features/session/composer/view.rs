@@ -395,7 +395,8 @@ impl Render for Composer {
                         Tooltip::new("Stop the current turn (interrupt, then force-stop if it doesn't respond)")
                             .build(window, cx)
                     })
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.focus(window, cx);
                         this.update_session(cx, |m, cx| m.stop(cx));
                     }))
                     .child(icon(Key::Stop, Size::Md)),
