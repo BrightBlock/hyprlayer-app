@@ -41,6 +41,8 @@ use crate::navigation::Navigation;
 use crate::plan_doc as plan;
 use crate::state::DiffMode;
 
+const PROGRESS_YIELD: f32 = 100.0;
+
 /// `CHANGE_GLYPH`.
 fn glyph(change: FileChangeKind, t: &Tokens) -> (&'static str, gpui::Hsla) {
     match change {
@@ -232,6 +234,7 @@ impl ReviewTab {
                 })
                 .child(
                     div()
+                        .flex_none()
                         .typed(Type::Meta)
                         .tabular()
                         .text_color(t.ink_dim)
@@ -240,6 +243,7 @@ impl ReviewTab {
                 .child(
                     div()
                         .w(zpx(112.))
+                        .min_w_0()
                         .h(zpx(4.))
                         .rounded(zpx(3.))
                         .bg(t.panel_2)
@@ -338,10 +342,12 @@ impl ReviewTab {
                             .child("Review changes"),
                     )
                     .children(
-                        chip.map(|c| tracked("review-status", div().relative().min_w_0().child(c))),
+                        chip.map(|c| {
+                            tracked("review-status", div().relative().flex_none().child(c))
+                        }),
                     )
                     .child(div().flex_1())
-                    .children(progress.map(|p| p.flex_none()))
+                    .children(progress.map(|p| p.min_w_0().flex_shrink(PROGRESS_YIELD)))
                     .child(
                         div()
                             .flex_none()
@@ -862,8 +868,10 @@ impl ReviewTab {
         let above = (!self.placed.above.is_empty()).then(|| {
             div()
                 .id("review-above")
-                .flex_none()
-                .max_h(relative(0.4))
+                .min_h_0()
+                .when(self.shown_diff(cx).is_some(), |d| {
+                    d.flex_none().max_h(relative(0.4))
+                })
                 .overflow_y_scroll()
                 .track_scroll(&self.keys.above_scroll)
                 .border_b_1()

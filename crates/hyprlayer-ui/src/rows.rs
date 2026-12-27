@@ -39,6 +39,7 @@ pub fn row(id: impl Into<gpui::ElementId>, tier: Tier, cx: &App) -> Stateful<Div
     div()
         .id(id)
         .relative()
+        .flex_none()
         .h(tier.height())
         .rounded(tier.radius())
         .flex()

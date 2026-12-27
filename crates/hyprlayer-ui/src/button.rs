@@ -239,6 +239,16 @@ pub fn sm(button: Stateful<Div>) -> Stateful<Div> {
     button.h(zpx(24.0)).px(zpx(8.0))
 }
 
+pub fn small(button: Button, label: impl Into<SharedString>) -> Button {
+    let label = label.into();
+    button.small().accessibility_label(label.clone()).child(
+        div()
+            .typed(Type::Ui)
+            .font_weight(FontWeight::MEDIUM)
+            .child(label),
+    )
+}
+
 pub fn primary(button: Button, disabled: bool, cx: &App) -> Button {
     let button = button.primary().disabled(disabled);
     if !disabled {

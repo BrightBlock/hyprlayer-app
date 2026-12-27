@@ -7,12 +7,11 @@ use gpui::{
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
     WeakEntity, Window, div,
 };
-use gpui_component::Sizable as _;
 use gpui_component::button::Button;
 use hyprlayer_core::runtime::reviews::{ReviewComment, ReviewNote, ReviewView};
 use hyprlayer_models::review::{ReviewCommentState, ReviewNoteKind, ReviewSide};
 use hyprlayer_ui::badge::{Tone, soft as badge, tag};
-use hyprlayer_ui::button::{Variant, button, primary as primary_button};
+use hyprlayer_ui::button::{Variant, button, primary as primary_button, small as small_button};
 use hyprlayer_ui::cursor;
 use hyprlayer_ui::dialog::{Ask, ask};
 use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
@@ -374,14 +373,15 @@ fn thread_card(
             ))
             .child(tracked_with(
                 || format!("review-resolve:{}", root.id),
-                Button::new(SharedString::from(format!("review-resolve:{}", root.id)))
-                    .relative()
-                    .small()
-                    .outline()
-                    .icon(icon(Key::Check, IconSize::Xs).for_control(IconSize::Sm, window))
-                    .label(if resolved { "Resolved" } else { "Resolve" })
-                    .loading(busy)
-                    .on_click(act(weak, move |tab, _, cx| tab.resolve(&r2, !resolved, cx))),
+                small_button(
+                    Button::new(SharedString::from(format!("review-resolve:{}", root.id))),
+                    if resolved { "Resolved" } else { "Resolve" },
+                )
+                .relative()
+                .outline()
+                .icon(icon(Key::Check, IconSize::Xs).for_control(IconSize::Sm, window))
+                .loading(busy)
+                .on_click(act(weak, move |tab, _, cx| tab.resolve(&r2, !resolved, cx))),
             ))
             .into_any_element()
     };
@@ -591,15 +591,16 @@ fn note_conversation(
         })
         .child(tracked_with(
             || format!("review-note-resolve:{}", note.id),
-            Button::new(SharedString::from(format!(
-                "review-note-resolve:{}",
-                note.id
-            )))
+            small_button(
+                Button::new(SharedString::from(format!(
+                    "review-note-resolve:{}",
+                    note.id
+                ))),
+                if resolved { "Resolved" } else { "Resolve" },
+            )
             .relative()
-            .small()
             .outline()
             .icon(icon(Key::Check, IconSize::Xs).for_control(IconSize::Sm, window))
-            .label(if resolved { "Resolved" } else { "Resolve" })
             .loading(tab.busy.contains(&note.id))
             .on_click(act(weak, move |tab, _, cx| {
                 tab.resolve_note(&n2, !resolved, cx)
@@ -744,14 +745,13 @@ fn composer(
                     .child(tracked(
                         send_id.clone(),
                         primary_button(
-                            Button::new(SharedString::from(send_id))
-                                .relative()
-                                .small()
-                                .label(if editing { "Save" } else { "Add to review" })
-                                .loading(c.sending || c.queued)
-                                .on_click(act(weak, move |tab, _, cx| {
-                                    tab.send_composer(&send, cx)
-                                })),
+                            small_button(
+                                Button::new(SharedString::from(send_id)),
+                                if editing { "Save" } else { "Add to review" },
+                            )
+                            .relative()
+                            .loading(c.sending || c.queued)
+                            .on_click(act(weak, move |tab, _, cx| tab.send_composer(&send, cx))),
                             empty || c.sending || c.queued,
                             cx,
                         ),

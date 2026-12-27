@@ -7,7 +7,7 @@ use gpui::Focusable as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ParentElement as _, Render, SharedString,
+    IntoElement, KeyDownEvent, ParentElement as _, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
 };
 use gpui_component::Sizable as _;
@@ -81,6 +81,7 @@ pub struct PromptPalette {
     pub context: PromptContext,
     input: Entity<InputState>,
     index: usize,
+    scroll: ScrollHandle,
     /// The palette's own read: the changes panel keeps its count private.
     status: Option<Entity<Query<String, WorktreeGitStatus>>>,
     /// Read at the last render: the Ship gate reads `Navigation`, which a dump may be updating.
@@ -109,6 +110,7 @@ impl PromptPalette {
             |this, _, event: &InputEvent, _, cx| match event {
                 InputEvent::Change => {
                     this.index = 0;
+                    this.scroll.scroll_to_item(0);
                     cx.notify();
                 }
                 InputEvent::PressEnter { .. } => this.choose(cx),
@@ -141,6 +143,7 @@ impl PromptPalette {
             context,
             input,
             index: 0,
+            scroll: ScrollHandle::new(),
             status,
             gates: Gates {
                 commit: Some(NO_COMMIT.into()),
@@ -195,6 +198,7 @@ impl PromptPalette {
             return;
         }
         self.index = (self.index as isize + delta).rem_euclid(n as isize) as usize;
+        self.scroll.scroll_to_item(self.index);
         cx.notify();
     }
 
@@ -467,6 +471,7 @@ impl Render for PromptPalette {
                             .id("prompts-palette-results")
                             .max_h(zpx(320.0))
                             .overflow_y_scroll()
+                            .track_scroll(&self.scroll)
                             .py(zpx(4.0))
                             .flex()
                             .flex_col()

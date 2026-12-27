@@ -542,7 +542,6 @@ impl BoardView {
                 tracked(
                     key.clone(),
                     row(SharedString::from(key), Tier::Standard, cx)
-                        .flex_none()
                         .min_w(zpx(columns.least_width()))
                         .gap(zpx(GAP))
                         .typed(Type::Ui)

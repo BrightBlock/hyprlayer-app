@@ -8,8 +8,8 @@ use gpui::Focusable as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
-    KeyDownEvent, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Task, WeakEntity, Window, div,
+    KeyDownEvent, ParentElement as _, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window, div,
 };
 use hyprlayer_core::index::indexer::{DocMeta, SortKey, ThoughtQuery};
 use hyprlayer_models::{Session, SessionState};
@@ -127,6 +127,7 @@ pub struct SearchPalette {
     nav: WeakEntity<Navigation>,
     input: Entity<InputState>,
     index: usize,
+    scroll: ScrollHandle,
     docs: Vec<DocMeta>,
     _debounce: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -142,6 +143,13 @@ fn rank(state: SessionState, working: bool) -> f64 {
     }
 }
 
+fn child_showing(hits: &[Hit], index: usize) -> usize {
+    match index {
+        0 => 0,
+        _ => index + hits[..=index].chunk_by(|a, b| a.group == b.group).count(),
+    }
+}
+
 impl SearchPalette {
     pub fn new(nav: WeakEntity<Navigation>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| {
@@ -154,6 +162,7 @@ impl SearchPalette {
             |this, _, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => {
                     this.index = 0;
+                    this.scroll.scroll_to_item(0);
                     this.schedule(cx);
                     cx.notify();
                 }
@@ -165,6 +174,7 @@ impl SearchPalette {
             nav,
             input,
             index: 0,
+            scroll: ScrollHandle::new(),
             docs: Vec::new(),
             _debounce: None,
             _subscriptions: vec![subscription],
@@ -364,11 +374,12 @@ impl SearchPalette {
     }
 
     fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let n = self.hits(cx).len();
-        if n == 0 {
+        let hits = self.hits(cx);
+        if hits.is_empty() {
             return;
         }
-        self.index = (self.index as isize + delta).rem_euclid(n as isize) as usize;
+        self.index = (self.index as isize + delta).rem_euclid(hits.len() as isize) as usize;
+        self.scroll.scroll_to_item(child_showing(&hits, self.index));
         cx.notify();
     }
 
@@ -438,8 +449,9 @@ impl Render for SearchPalette {
         let active = self.index.min(hits.len().saturating_sub(1));
         let mut list = div()
             .id("search-results")
-            .max_h(zpx(320.0))
+            .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&self.scroll)
             .flex()
             .flex_col();
         let mut group = None;
