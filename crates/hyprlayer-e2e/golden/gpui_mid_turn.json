@@ -240,6 +240,31 @@
         }
       ],
       "step": "another desktop's Stop leaves the chat running once the message it handed back opens a turn"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "clicked": true,
+            "typed": "still focused"
+          },
+          "guard": "typing right after clicking Send stays in the composer",
+          "ok": true
+        }
+      ],
+      "step": "clicking Send keeps the caret in the chat box"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "nowPermissions": 0
+          },
+          "guard": "send now leaves no denied permission row",
+          "ok": true
+        }
+      ],
+      "step": "send now withdraws a Codex approval without marking it denied"
     }
   ]
 }

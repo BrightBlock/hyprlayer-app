@@ -199,6 +199,7 @@ pub enum ActionKind {
     Write,
     Skill,
     Agent,
+    Message,
     // WHY: a newer server may name a kind this client doesn't know.
     #[serde(other)]
     Other,
@@ -210,6 +211,8 @@ pub struct ActionCount {
     pub kind: ActionKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
     pub count: u32,
 }
 

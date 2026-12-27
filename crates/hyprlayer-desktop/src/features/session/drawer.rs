@@ -32,6 +32,7 @@ use crate::format::session_title;
 use crate::io::Io;
 use crate::navigation::Navigation;
 use crate::query::{Query, fetch};
+use crate::services::agent_title;
 use crate::tabs::tree::{SESSION, TabSpec};
 
 /// The sessions whose drawer is expanded, which the shell seeds from and saves to the host's state.
@@ -383,6 +384,7 @@ impl Drawer {
     }
 
     fn own_runs(&self, cx: &App) -> Vec<Row> {
+        let titles = |id: &str| agent_title(id, cx);
         let Some(entry) = self.model.as_ref().and_then(|m| m.read(cx).entry()) else {
             return Vec::new();
         };
@@ -391,6 +393,7 @@ impl Drawer {
             harness,
             mcp_servers: &entry.view.mcp_servers,
             cwd: Some(&self.root),
+            titles: Some(&titles),
         };
         subagents::runs(entry, naming)
             .into_iter()
@@ -409,6 +412,7 @@ impl Drawer {
     }
 
     fn session_row(&self, session: &Session, cx: &App) -> Row {
+        let titles = |id: &str| agent_title(id, cx);
         let entry = self
             .spawned
             .get(&session.id)
@@ -416,12 +420,12 @@ impl Drawer {
         let needs = awaiting(session.state) || entry.is_some_and(|e| store::is_awaiting(&e.view));
         let ask = needs.then(|| {
             entry.map_or_else(Ask::question, |e| {
-                subagents::session_ask(e, fleet::naming(e))
+                subagents::session_ask(e, fleet::naming(e, &titles))
             })
         });
         let step = entry.map_or_else(
             || "starting…".into(),
-            |e| fleet::working_line(&e.view.items, fleet::naming(e)),
+            |e| fleet::working_line(&e.view.items, fleet::naming(e, &titles)),
         );
         let title = session_title(session);
         Row {

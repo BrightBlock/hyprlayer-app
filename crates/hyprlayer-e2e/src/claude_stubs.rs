@@ -82,6 +82,12 @@ while IFS= read -r line; do
         printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_%s","content":"issue %s","is_error":false}]},"session_id":"%s"}\n' "$t" "$t" "$sid"
       done
       ;;
+    *LONG_ASK*)
+      printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_l","name":"WebSearch","input":{"query":"First line\\n\\nsecond line"}}]},"session_id":"%s"}\n' "$sid"
+      printf '{"type":"control_request","request_id":"req-l","request":{"subtype":"can_use_tool","tool_name":"WebSearch","input":{"query":"First line\\n\\nsecond line"},"tool_use_id":"toolu_l"}}\n'
+      IFS= read -r response || exit 0
+      printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_l","content":"issue l","is_error":false}]},"session_id":"%s"}\n' "$sid"
+      ;;
     *ELICIT*)
       printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_e","name":"mcp__probe__confirm","input":{}}]},"session_id":"%s"}\n' "$sid"
       printf '{"type":"control_request","request_id":"req-e","request":{"subtype":"elicitation","mcp_server_name":"probe","message":"Deploy to production?","mode":"form","requested_schema":{"type":"object","properties":{"ok":{"type":"boolean"}}}}}\n'
@@ -225,7 +231,8 @@ background_ends() {
 }
 hold_next() { take; next=$(field "$got" uuid); lifecycle "$next" queued; }
 aborted() { printf '{"type":"result","subtype":"error_during_execution","is_error":true,"session_id":"%s","num_turns":1,"total_cost_usd":0.01,"terminal_reason":"%s","usage":{"input_tokens":1,"output_tokens":1}}\n' "$sid" "$1"; lifecycle "$uuid" cancelled; }
-own_turn() { lifecycle "$next" started; ask_hook typed "$next"; init; reply "$1"; result; lifecycle "$next" completed; }
+echoed() { printf '{"type":"user","message":{"role":"user","content":"E2E_ECHOED"},"uuid":"%s","isReplay":true,"origin":{"kind":"human"},"session_id":"%s"}\n' "$1" "$sid"; }
+own_turn() { lifecycle "$next" started; ask_hook typed "$next"; init; echoed "$next"; reply "$1"; result; lifecycle "$next" completed; }
 while next_line; do
   line="$got"
   [ -z "$moved" ] || moved_ends
@@ -235,6 +242,7 @@ while next_line; do
   lifecycle "$uuid" started
   ask_hook typed "$uuid"
   init
+  echoed "$uuid"
   [ -z "$reminded" ] || reply "E2E_REMINDED_THE_PERSON"
   case "$line" in
     *E2E_STEER*)
@@ -244,6 +252,7 @@ while next_line; do
       next=$(field "$steer" uuid)
       lifecycle "$next" queued
       tool_result toolu_steer
+      echoed "$next"
       lifecycle "$next" started
       reply "E2E_HEARD_STEER"
       result
@@ -289,6 +298,7 @@ while next_line; do
           continue
           ;;
       esac
+      echoed "$next"
       lifecycle "$next" started
       reply "E2E_HEARD_ENTER"
       result

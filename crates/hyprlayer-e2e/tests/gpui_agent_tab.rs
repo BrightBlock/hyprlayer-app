@@ -485,6 +485,42 @@ fn gpui_agent_tab() {
         json!({ "attached": attached, "refocused": refocused }),
     );
 
+    j.step("in a pane beside another at 1180 wide, a chat's draft keeps the box's width and its buttons stay inside");
+    let window = shell.bounds().size;
+    shell.resize(1180.0, 800.0);
+    shell.chord("tab.toggleSplit");
+    let (split, _) = shell.wait(SETTLE, |d| {
+        active_tabs(d).len() == 2 && start_view(d).is_some()
+    });
+    shell.type_text("E2E_BESIDE");
+    shell.key("enter");
+    let (started, _) = shell.wait(SETTLE, |d| {
+        active_tabs(d).len() == 2 && start_view(d).is_none() && painted(d, "composer:clear")
+    });
+    shell.type_text("Add the price filter to the sidebar and keep the range on reload");
+    let [field, input] = ["composer:box", "composer:input"].map(|id| shell.bounds_of(id));
+    let buttons = [
+        "composer:mode",
+        "composer:goal",
+        "composer:clear",
+        "composer:attach",
+        "composer:send",
+    ]
+    .map(|id| shell.bounds_of(id));
+    let roomy = field
+        .zip(input)
+        .is_some_and(|(field, input)| input.size.width * 2.0 > field.size.width);
+    let inside = field.is_some_and(|field| {
+        (buttons.iter())
+            .all(|b| b.is_some_and(|b| b.left() >= field.left() && b.right() <= field.right()))
+    });
+    shell.resize(f32::from(window.width), f32::from(window.height));
+    j.guard(
+        "the draft has over half the box, and every button ends within it",
+        split && started && roomy && inside,
+        json!({ "split": split, "started": started, "roomy": roomy, "inside": inside }),
+    );
+
     j.step("Escape closes an open drawer while the composer holds focus, as `useEscape` does");
     let window = shell.bounds().size;
     shell.resize(1180.0, 620.0);

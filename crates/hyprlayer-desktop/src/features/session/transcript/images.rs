@@ -24,7 +24,7 @@ use hyprlayer_ui::dialog::{Size as DialogSize, sized};
 use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::{BASE_REM, zpx};
 use hyprlayer_ui::theme::tokens;
-use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::track::{tip, tracked};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{Value, json};
 
@@ -628,13 +628,10 @@ impl Transcript {
                     )
                     .hover(move |s| s.border_color(t.ink_dim).bg(t.edge.opacity(0.6)))
                     .focus_visible(move |s| s.border_color(t.ink_dim).bg(t.edge.opacity(0.6)))
-                    .tooltip({
-                        let label = match dims {
-                            Some(d) => format!("{} · {}×{}", file_name(&path), d.width, d.height),
-                            None => file_name(&path),
-                        };
-                        move |window, cx| Tooltip::new(label.clone()).build(window, cx)
-                    })
+                    .tooltip(tip(match dims {
+                        Some(d) => format!("{} · {}×{}", file_name(&path), d.width, d.height),
+                        None => file_name(&path),
+                    }))
                     .on_key_down(cx.listener({
                         let (pictures, id) = (pictures.clone(), id.clone());
                         move |this, event: &KeyDownEvent, window, cx| {

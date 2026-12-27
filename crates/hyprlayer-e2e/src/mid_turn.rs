@@ -91,6 +91,7 @@ impl Heard {
             SessionEvent::CommandLifecycle {
                 command_uuid,
                 state,
+                ..
             } => self.handed_back |= command_uuid == id && state == "cancelled",
             SessionEvent::PermissionResolved { allow, .. } => self.ask_closed |= !allow,
             SessionEvent::TurnDone {

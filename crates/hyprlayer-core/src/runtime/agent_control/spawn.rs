@@ -1416,7 +1416,7 @@ pub(super) fn author(identity: &AgentIdentity, label: String) -> ClientRef {
     }
 }
 
-pub(super) fn session_label(session: &Session) -> String {
+pub(crate) fn session_label(session: &Session) -> String {
     session
         .title
         .clone()

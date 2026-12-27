@@ -416,17 +416,22 @@ impl Render for Picker {
                     )
                     .into_any_element()
                 } else {
-                    div()
-                        .h(Tier::Compact.height())
-                        .flex()
-                        .items_center()
-                        .gap(zpx(8.0))
-                        .px(zpx(8.0))
-                        .typed(Type::Meta)
-                        .text_color(t.ink_dim.opacity(0.7))
-                        .child(icon(Key::Doc, IconSize::Xs))
-                        .child(div().min_w_0().flex_1().truncate().child(name))
-                        .into_any_element()
+                    tracked(
+                        id,
+                        div()
+                            .relative()
+                            .h(Tier::Compact.height())
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap(zpx(8.0))
+                            .px(zpx(8.0))
+                            .typed(Type::Meta)
+                            .text_color(t.ink_dim.opacity(0.7))
+                            .child(icon(Key::Doc, IconSize::Xs))
+                            .child(div().min_w_0().flex_1().truncate().child(name)),
+                    )
+                    .into_any_element()
                 }
             });
             let overflow = view.matches.len().saturating_sub(MAX_ROWS);

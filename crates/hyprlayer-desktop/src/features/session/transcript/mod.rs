@@ -359,9 +359,18 @@ impl Transcript {
                             row["active"] = json!(true);
                         }
                     }
+                    Body::Sent(_) => {
+                        row["body"] = json!(self.store.get(&format!("{}#text", r.id)).map(|s| s
+                            .read(cx)
+                            .rendered_text()
+                            .as_str()
+                            .trim_end()
+                            .to_string()));
+                    }
                     Body::User(User { incoming: Some(incoming), .. }) => {
                         row["incoming"] = json!({
                             "kind": incoming.kind,
+                            "title": incoming.title,
                             "links": incoming.links.iter().map(IncomingLink::label).collect::<Vec<_>>(),
                             "body": self.store.get(&r.id).map(|s| s.read(cx).rendered_text().as_str().trim_end().to_string()),
                         });

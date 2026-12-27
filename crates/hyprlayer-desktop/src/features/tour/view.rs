@@ -560,7 +560,14 @@ impl Tour {
         let view = css_size(viewport, zoom);
         let (view_w, view_h) = (f32::from(view.width), f32::from(view.height));
         // A zoomed or short window can be shorter than the coach: its body scrolls instead.
-        let max_height = (view_h - 2.0 * MARGIN).max(0.0);
+        let max_height =
+            match (anchored, placement) {
+                (Some(anchor), Some(p)) => (view_h - 2.0 * MARGIN).min(
+                    super::place::max_height_for(css_bounds(anchor, zoom), p.side, view),
+                ),
+                _ => view_h - 2.0 * MARGIN,
+            }
+            .max(0.0);
         let (left, top) = match (anchored, placement) {
             (Some(_), Some(p)) => (p.left, p.top),
             (Some(_), None) => (-10000.0, 0.0),

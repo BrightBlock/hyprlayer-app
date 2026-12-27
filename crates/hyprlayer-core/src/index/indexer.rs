@@ -1,11 +1,12 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
-use xxhash_rust::xxh3::xxh3_64;
+use xxhash_rust::xxh3::Xxh3;
 
 use super::roots::ThoughtsRoot;
 use super::search;
@@ -18,6 +19,7 @@ const BODY_SEARCH_CAP: usize = 256 * 1024;
 const FRONTMATTER_READ_CAP: usize = 64 * 1024;
 const MAX_SCAN_DEPTH: usize = 12;
 const UNLOCKED_REREADS: usize = 3;
+const REMOVED_TTL: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(
@@ -134,6 +136,7 @@ pub struct ScanStats {
 pub(super) struct DocRecord {
     pub(super) meta: DocMeta,
     pub(super) content_hash: u64,
+    pub(super) added_seq: u64,
 }
 
 type Records = HashMap<String, Arc<DocRecord>>;
@@ -141,6 +144,8 @@ type Records = HashMap<String, Arc<DocRecord>>;
 #[derive(Debug, Default)]
 pub struct ThoughtsIndex {
     pub(super) records: RwLock<Records>,
+    removed: RwLock<HashMap<String, (u64, f64, u64, Instant)>>,
+    seq: AtomicU64,
     roots: RwLock<Vec<PathBuf>>,
     changed_mid_scan: Mutex<Option<HashSet<PathBuf>>>,
     scan_lock: Mutex<()>,
@@ -176,8 +181,8 @@ impl Scan<'_> {
         };
         let id = abs.to_string_lossy().into_owned();
         match read_doc(abs) {
-            Some((meta, prefix)) => {
-                let record = build_record(root, abs, parts, &meta, prefix);
+            Some((meta, prefix, hash)) => {
+                let record = build_record(root, abs, parts, &meta, prefix, hash, 0);
                 self.records.insert(id, Arc::new(record));
             }
             None => {
@@ -230,6 +235,10 @@ impl Scan<'_> {
 impl ThoughtsIndex {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    fn next_seq(&self) -> u64 {
+        self.seq.fetch_add(1, Ordering::Relaxed) + 1
     }
 
     fn changed_mid_scan(&self) -> MutexGuard<'_, Option<HashSet<PathBuf>>> {
@@ -287,9 +296,27 @@ impl ThoughtsIndex {
                 scan.records.entry(id).or_insert(known);
             }
         }
+        let gone: Vec<(String, Arc<DocRecord>)> = map
+            .iter()
+            .filter(|(id, _)| !scan.records.contains_key(*id))
+            .map(|(id, rec)| (id.clone(), Arc::clone(rec)))
+            .collect();
+        let removed_seq = (!gone.is_empty()).then(|| self.next_seq());
+        let added_seq = self.next_seq();
+        for (id, rec) in &mut scan.records {
+            let seq = map.get(id).map(|prev| prev.added_seq).unwrap_or(added_seq);
+            if let Some(inner) = Arc::get_mut(rec)
+                && inner.added_seq == 0
+            {
+                inner.added_seq = seq;
+            }
+        }
         *map = scan.records;
         let indexed = map.len() as u32;
         drop(map);
+        if let Some(removed_seq) = removed_seq {
+            self.note_removed_at(gone, removed_seq);
+        }
         // WHY: the debouncer drops both events of a doc created and deleted within one window.
         self.remove_missing(
             &roots
@@ -314,22 +341,21 @@ impl ThoughtsIndex {
         let parts = Self::classify(root, abs)?;
         self.note_changed([abs]);
         let id = abs.to_string_lossy().into_owned();
-        let (meta, prefix) = read_doc(abs)?;
+        let (meta, prefix, hash) = read_doc(abs)?;
         let size_bytes = meta.len() as f64;
         let mtime_ms = mtime_ms_from(&meta);
-        let hash = xxh3_64(&prefix);
 
         let stored = {
             let map = self.records.read().expect("index lock poisoned");
             map.get(&id).map(|r| {
                 let unchanged = r.content_hash == hash && r.meta.size_bytes == size_bytes;
-                (unchanged, r.meta.mtime_ms)
+                (unchanged, r.meta.mtime_ms, r.added_seq)
             })
         };
         match stored {
-            Some((true, stored_mtime)) if stored_mtime == mtime_ms => return None,
-            Some((true, _)) => {
-                let record = build_record(root, abs, parts, &meta, prefix);
+            Some((true, stored_mtime, _)) if stored_mtime == mtime_ms => return None,
+            Some((true, _, added_seq)) => {
+                let record = build_record(root, abs, parts, &meta, prefix, hash, added_seq);
                 self.records
                     .write()
                     .expect("index lock poisoned")
@@ -339,11 +365,16 @@ impl ThoughtsIndex {
             _ => {}
         }
 
-        let record = build_record(root, abs, parts, &meta, prefix);
+        let added_seq = stored.map_or_else(|| self.next_seq(), |(_, _, seq)| seq);
+        let record = build_record(root, abs, parts, &meta, prefix, hash, added_seq);
         self.records
             .write()
             .expect("index lock poisoned")
             .insert(id.clone(), Arc::new(record));
+        self.removed
+            .write()
+            .expect("index lock poisoned")
+            .remove(&id);
         Some(id)
     }
 
@@ -357,14 +388,38 @@ impl ThoughtsIndex {
             .collect()
     }
 
+    fn note_removed(&self, entries: impl IntoIterator<Item = (String, Arc<DocRecord>)>) {
+        let entries: Vec<_> = entries.into_iter().collect();
+        if entries.is_empty() {
+            return;
+        }
+        let seq = self.next_seq();
+        self.note_removed_at(entries, seq);
+    }
+
+    fn note_removed_at(
+        &self,
+        entries: impl IntoIterator<Item = (String, Arc<DocRecord>)>,
+        seq: u64,
+    ) {
+        let now = Instant::now();
+        let mut removed = self.removed.write().expect("index lock poisoned");
+        removed.retain(|_, (_, _, _, at)| now.duration_since(*at) < REMOVED_TTL);
+        for (id, rec) in entries {
+            removed.insert(id, (rec.content_hash, rec.meta.size_bytes, seq, now));
+        }
+    }
+
     pub fn remove_path(&self, abs: &Path) -> Option<String> {
         self.note_changed([abs]);
         let id = abs.to_string_lossy().into_owned();
-        self.records
+        let rec = self
+            .records
             .write()
             .expect("index lock poisoned")
-            .remove(&id)
-            .map(|_| id)
+            .remove(&id)?;
+        self.note_removed([(id.clone(), rec)]);
+        Some(id)
     }
 
     pub(crate) fn remove_missing(&self, roots: &[&Path]) -> Vec<String> {
@@ -405,10 +460,14 @@ impl ThoughtsIndex {
         }
         self.note_changed(missing.iter().map(Path::new));
         let mut map = self.records.write().expect("index lock poisoned");
-        missing
+        let taken: Vec<(String, Arc<DocRecord>)> = missing
             .into_iter()
-            .filter(|id| map.remove(id).is_some())
-            .collect()
+            .filter_map(|id| map.remove(&id).map(|rec| (id, rec)))
+            .collect();
+        drop(map);
+        let ids = taken.iter().map(|(id, _)| id.clone()).collect();
+        self.note_removed(taken);
+        ids
     }
 
     pub(crate) fn remove_subtree(&self, prefix: &Path) -> Vec<String> {
@@ -419,9 +478,12 @@ impl ThoughtsIndex {
             .filter(|id| Path::new(id.as_str()).starts_with(prefix))
             .cloned()
             .collect();
-        for id in &ids {
-            map.remove(id);
-        }
+        let taken: Vec<(String, Arc<DocRecord>)> = ids
+            .iter()
+            .filter_map(|id| map.remove(id).map(|rec| (id.clone(), rec)))
+            .collect();
+        drop(map);
+        self.note_removed(taken);
         ids
     }
 
@@ -551,6 +613,27 @@ impl ThoughtsIndex {
             .or_else(|| dunce::canonicalize(path).ok().and_then(|c| indexed(&c)))
     }
 
+    pub fn resolve_for_read(&self, id: &str) -> Option<String> {
+        self.resolve_id(id).or_else(|| self.moved_to(id))
+    }
+
+    fn moved_to(&self, id: &str) -> Option<String> {
+        let (hash, size, removed_seq) = {
+            let removed = self.removed.read().expect("index lock poisoned");
+            let &(hash, size, seq, at) = removed.get(id)?;
+            (size > 0.0 && at.elapsed() < REMOVED_TTL).then_some((hash, size, seq))?
+        };
+        let map = self.records.read().expect("index lock poisoned");
+        let mut matches = map
+            .values()
+            .filter(|r| {
+                r.added_seq > removed_seq && r.content_hash == hash && r.meta.size_bytes == size
+            })
+            .map(|r| r.meta.id.as_str());
+        let only = matches.next()?;
+        matches.next().is_none().then(|| only.to_string())
+    }
+
     fn spelled(&self, path: &Path) -> Option<PathBuf> {
         let root = self
             .roots
@@ -647,10 +730,30 @@ fn doc_walk(dir: &Path) -> impl Iterator<Item = walkdir::Result<(PathBuf, bool)>
         })
 }
 
-fn read_doc(abs: &Path) -> Option<(std::fs::Metadata, Vec<u8>)> {
-    std::fs::metadata(abs)
-        .ok()
-        .zip(read_capped_prefix(abs, FRONTMATTER_READ_CAP))
+fn read_doc(abs: &Path) -> Option<(std::fs::Metadata, Vec<u8>, u64)> {
+    let meta = std::fs::metadata(abs).ok()?;
+    let (prefix, hash) = read_prefix_and_hash(abs, FRONTMATTER_READ_CAP)?;
+    Some((meta, prefix, hash))
+}
+
+fn read_prefix_and_hash(abs: &Path, cap: usize) -> Option<(Vec<u8>, u64)> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(abs).ok()?;
+    let mut hasher = Xxh3::new();
+    let mut prefix = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        let n = file.read(&mut chunk).ok()?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&chunk[..n]);
+        if prefix.len() < cap {
+            let take = (cap - prefix.len()).min(n);
+            prefix.extend_from_slice(&chunk[..take]);
+        }
+    }
+    Some((prefix, hasher.digest()))
 }
 
 fn read_capped_prefix(abs: &Path, cap: usize) -> Option<Vec<u8>> {
@@ -688,9 +791,10 @@ fn build_record(
     (rel_path, project, area, path_scope): (String, Option<String>, Area, String),
     meta: &std::fs::Metadata,
     prefix: Vec<u8>,
+    content_hash: u64,
+    added_seq: u64,
 ) -> DocRecord {
     let size_bytes = meta.len() as f64;
-    let content_hash = xxh3_64(&prefix);
     let content = String::from_utf8_lossy(&prefix);
     let parsed = frontmatter::parse(&content);
     let excerpt = excerpt(content.get(parsed.body_offset..).unwrap_or(""));
@@ -724,6 +828,7 @@ fn build_record(
             agent: None,
         },
         content_hash,
+        added_seq,
     }
 }
 
