@@ -101,9 +101,16 @@ All thirteen fields are required; there are no defaults.
 
 ```rust
 RuntimeOptions::new(environment: RuntimeEnvironment, paths: RuntimePaths) -> Self
+RuntimeOptions::with_machine_path(self, read: MachinePath) -> Self
 ```
 
-No port is injectable in production; every one is fixed at `open`, and the
+`with_machine_path` takes a function that returns the machine's `PATH` as it is
+now, because the environment is read once and an installer changes `PATH` later.
+The server passes one on Windows, where it reads the registry. While the runtime
+is open it calls the function every three seconds and adds new folders to the
+search, so it must be quick and start no process.
+
+No other port is injectable in production; every one is fixed at `open`, and the
 test-only `RuntimeBuilder` replaces them. The runtime reads no provider
 credentials: each provider CLI resolves its own login, and an explicit API key
 from Settings is passed to it as an environment variable.

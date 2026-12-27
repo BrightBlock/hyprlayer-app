@@ -56,7 +56,7 @@ use crate::index::respell;
 use crate::index::watcher::WatchHandle;
 use crate::opencode::runtime::OpenCodeManager;
 use crate::process::binaries::{
-    BinaryFingerprint, BinaryKind, BinaryResolver, BinaryState, BinaryStatus,
+    BinaryFingerprint, BinaryKind, BinaryResolver, BinaryState, BinaryStatus, MachinePath,
 };
 use crate::settings::SettingsStore;
 use crate::store::Db;
@@ -89,6 +89,7 @@ pub struct RuntimeOptions {
     pub environment: RuntimeEnvironment,
     pub paths: RuntimePaths,
     pub agent_control: Option<AgentControlEndpoint>,
+    pub machine_path: Option<MachinePath>,
 }
 
 impl RuntimeOptions {
@@ -97,12 +98,18 @@ impl RuntimeOptions {
             environment,
             paths,
             agent_control: None,
+            machine_path: None,
         }
     }
 
     /// Without an endpoint no spawn carries agent identity.
     pub fn with_agent_control(mut self, endpoint: AgentControlEndpoint) -> Self {
         self.agent_control = Some(endpoint);
+        self
+    }
+
+    pub fn with_machine_path(mut self, read: MachinePath) -> Self {
+        self.machine_path = Some(read);
         self
     }
 }
@@ -186,6 +193,7 @@ impl HyprlayerRuntime {
             environment,
             paths,
             agent_control,
+            machine_path,
         } = options;
 
         let profile_lock = ProfileLock::acquire(&paths.app_data_dir)?;
@@ -217,7 +225,11 @@ impl HyprlayerRuntime {
                 std::path::PathBuf::from(path),
             );
         }
-        let binaries = Arc::new(BinaryResolver::initialize(&environment, binary_overrides));
+        let binaries = Arc::new(BinaryResolver::initialize(
+            &environment,
+            binary_overrides,
+            machine_path,
+        ));
         crate::process::orphan::reap(
             &paths
                 .app_data_dir
@@ -439,7 +451,7 @@ impl HyprlayerRuntime {
         let startup = Arc::downgrade(self);
         let startup_task = TrackedTask::spawn(async move |stop| {
             let work = async move {
-                if startup_binaries.enrich_with_login_shell().await {
+                if startup_binaries.refresh_path().await {
                     let _ = startup_events.send(RuntimeEvent::BinariesChanged);
                 }
                 log_binaries(&startup_binaries).await;
@@ -726,45 +738,23 @@ impl HyprlayerRuntime {
             .collect()
     }
 
-    /// Whether a missing required binary now has a runnable file where it would resolve that
-    /// `seen` has not recorded, or has been found since the last look, as a launch's ask finds
-    /// it: a cheap look, no process.
-    async fn missing_binary_appeared(
-        &self,
-        seen: &mut HashMap<BinaryKind, Option<BinaryFingerprint>>,
-    ) -> Appeared {
-        let missing: Vec<BinaryKind> = self
-            .binaries
-            .status_all()
-            .await
-            .iter()
-            .filter(|status| is_missing_required(status))
-            .map(|status| status.kind)
-            .collect();
-        let found = seen.keys().any(|kind| !missing.contains(kind));
-        seen.retain(|kind, _| missing.contains(kind));
-        let mut appeared = false;
-        for kind in missing {
+    async fn missing_binary_appeared(&self, seen: &mut HashMap<BinaryKind, Look>) -> Appeared {
+        self.binaries.read_machine_path().await;
+        let mut appeared = Appeared::Nothing;
+        for kind in BinaryKind::INSTALLABLE {
             let file = self.binaries.fingerprint(kind).await;
-            let changed = seen.get(&kind) != Some(&file);
-            appeared |= changed && file.is_some();
-            seen.insert(kind, file);
+            if seen.get(&kind).is_some_and(|look| look.file == file) {
+                continue;
+            }
+            let state = self.binaries.status(kind).await.state;
+            let look = Look { file, state };
+            appeared = appeared.max(look.since(seen.get(&kind)));
+            seen.insert(kind, look);
         }
-        match (found, appeared) {
-            (true, _) => Appeared::Found,
-            (false, true) => Appeared::File,
-            (false, false) => Appeared::Nothing,
-        }
+        appeared
     }
 
-    /// Looks again only while a required binary is missing, and tells clients only when
-    /// something changed: `found` is a binary already found since they were last told. Once told,
-    /// `seen` keeps only what is still missing, so a binary this look found isn't told again.
-    async fn rescan_missing_binaries(
-        &self,
-        found: bool,
-        seen: &mut HashMap<BinaryKind, Option<BinaryFingerprint>>,
-    ) {
+    async fn rescan_missing_binaries(&self, found: bool, seen: &mut HashMap<BinaryKind, Look>) {
         let before = self.binaries.status_all().await;
         if !found && !before.iter().any(is_missing_required) {
             return;
@@ -779,11 +769,11 @@ impl HyprlayerRuntime {
         if !found && resolved(&before) == resolved(&after) {
             return;
         }
-        seen.retain(|kind, _| {
-            after
-                .iter()
-                .any(|status| status.kind == *kind && is_missing_required(status))
-        });
+        for status in &after {
+            if let Some(look) = seen.get_mut(&status.kind) {
+                look.state = status.state.clone();
+            }
+        }
         log_binaries(&self.binaries).await;
         let _ = self.events.send(RuntimeEvent::BinariesChanged);
         if self.migrate_config_if_needed().await {
@@ -1110,14 +1100,30 @@ fn is_agent_socket(_: &std::path::Path) -> bool {
     true
 }
 
-/// What the rescan loop's cheap look saw of the required binaries that were missing.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Appeared {
     Nothing,
     /// A runnable file showed up where one resolves.
     File,
     /// One reads as found already.
     Found,
+}
+
+struct Look {
+    file: Option<BinaryFingerprint>,
+    state: BinaryState,
+}
+
+impl Look {
+    fn since(&self, last: Option<&Look>) -> Appeared {
+        let changed =
+            last.is_some_and(|last| last.state != BinaryState::Ok && last.state != self.state);
+        match &self.file {
+            _ if changed => Appeared::Found,
+            Some(_) if self.state != BinaryState::Ok => Appeared::File,
+            _ => Appeared::Nothing,
+        }
+    }
 }
 
 fn is_missing_required(status: &BinaryStatus) -> bool {

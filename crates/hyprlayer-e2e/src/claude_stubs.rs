@@ -1,9 +1,5 @@
 //! The stream-json claude stubs that several scenarios share.
 
-/// A claude that only reads as installed: `--version` answers, anything else fails with no output,
-/// so no agent ever runs. A server whose required claude is missing stops once its last announced
-/// client leaves, so a scenario that quits its shell and opens another against the same server
-/// stages this to keep the server up across the gap.
 pub const PRESENT: &str =
     "#!/bin/sh\n[ \"$1\" = --version ] && { echo '2.1.322 (Claude Code)'; exit 0; }\nexit 1\n";
 
