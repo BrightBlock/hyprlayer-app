@@ -32,6 +32,8 @@ CONSTANTS
   SpawnerAnswers,         \* the spawner answers prompts with answer_prompt
   CodexDeclineContinues,  \* codex goes on with the turn after a declined call
   Remote,                 \* codex runs over its app-server (CodexRemote); FALSE: embedded
+  AutoReview,             \* codex approvals_reviewer is auto_review/guardian_subagent
+  SubTools,               \* sub-agent tool calls (requestApproval carries a child thread id)
   CodexDialog,            \* codex draws its composer, then a startup dialog over it (0.174)
   Prompted,               \* the launch has a first prompt for first_prompt's loop to paste
   MaxTurns,
@@ -44,8 +46,9 @@ OverServer == Codex /\ Remote
 \* The settle reads the screen: claude's input box, an embedded codex's composer.
 Screen == Claude \/ (Codex /\ ~Remote)
 Q == "AskUserQuestion"
+PermTools == Tools \cup SubTools
 \* opencode's question is a form (form.created), folded as claude's AskUserQuestion.
-AllTools == IF Claude \/ Opencode THEN Tools \cup {Q} ELSE Tools
+AllTools == (IF Claude \/ Opencode THEN Tools \cup {Q} ELSE Tools) \cup SubTools
 NoTool == ""
 Events == {"SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PermissionRequest",
            "Notification", "Stop", "Interrupt", "SessionEnd"}
@@ -57,11 +60,13 @@ VARIABLES
               \* "boot", "prompt" (at its input box), "turn"
   started,    \* it sent SessionStart
   running,    \* tool calls between PreToolUse and PostToolUse
+  reviewing,  \* calls under Codex auto_review being decided by Guardian (not waiting for a person)
   open,       \* asks on its screen
   asked,      \* tool calls that asked this turn (each asks at most once)
   allowed,    \* calls whose ask was allowed or answered and whose PostToolUse isn't sent yet
   state,      \* entry.agent.state
   asks,       \* entry.asks
+  deferred,   \* entry.deferred_asks (embedded codex under auto_review)
   askGen,     \* entry.ask: bumps when publish sees the agent start asking
   startup,    \* entry.startup_prompt: "no", or the state the prompt covers
   signalled,  \* entry.signals > 0
@@ -69,6 +74,7 @@ VARIABLES
   pipe,       \* hooks sent and not yet folded, oldest first
   first,      \* the first prompt: "owed" while first_prompt's loop runs, then "sent"
   answering,  \* a spawner's answer_screen between choose_with and answered(): its ask gen, or -1
+  delivered,  \* open asks whose app-server requestApproval reached CodexRemote
   seen,       \* approvals the remote holds (CodexRemote approvals): <<call, the ask gen it came in>>
   resolving,  \* their serverRequest/resolved, sent and not yet folded
   turns, idleNoted,
@@ -76,8 +82,9 @@ VARIABLES
   ending,     \* remote_turn_ended's timer: "none", "live" (on the turn it names), "stale" (a newer one began)
   waitOwed    \* opencode's plugin waits on session.wait for its last run (settle in the plugin)
 
-vars == <<phase, started, running, open, asked, allowed, state, asks, askGen, startup, signalled, settle,
-          pipe, first, answering, seen, resolving, turns, idleNoted, completed, ending, waitOwed>>
+vars == <<phase, started, running, reviewing, open, asked, allowed, state, asks, deferred, askGen,
+          startup, signalled, settle, pipe, first, answering, delivered, seen, resolving, turns,
+          idleNoted, completed, ending, waitOwed>>
 
 Asking(s) == s \in {"AwaitingPermission", "AwaitingQuestion"}
 MidTurn(s) == s \in {"Working", "AwaitingPermission", "AwaitingQuestion"}
@@ -85,16 +92,18 @@ MidTurn(s) == s \in {"Working", "AwaitingPermission", "AwaitingQuestion"}
 TypeOK ==
   /\ phase \in {"flash", "trust", "boot", "prompt", "turn"}
   /\ started \in BOOLEAN
-  /\ running \subseteq AllTools /\ open \subseteq AllTools /\ asked \subseteq AllTools
+  /\ running \subseteq AllTools /\ reviewing \subseteq PermTools /\ open \subseteq AllTools /\ asked \subseteq AllTools
   /\ allowed \subseteq AllTools
   /\ state \in States
   /\ asks \subseteq AllTools
+  /\ deferred \subseteq PermTools
   /\ startup \in {"no", "Starting", "Idle"}
   /\ signalled \in BOOLEAN
   /\ settle \in {"off", "armed", "stale"}
   /\ Len(pipe) <= MaxPipe
   /\ first \in {"owed", "sent"}
   /\ answering \in {-1} \cup Nat
+  /\ delivered \subseteq AllTools
   /\ seen \subseteq AllTools \X Nat /\ resolving \subseteq AllTools \X Nat
   /\ completed \in {"no", "current", "passed"} /\ ending \in {"none", "live", "stale"} /\ waitOwed \in BOOLEAN
 
@@ -103,10 +112,10 @@ Init ==
               [] Codex /\ CodexDialog -> "flash"
               [] Codex -> "prompt"
               [] OTHER -> "boot"
-  /\ started = FALSE /\ running = {} /\ open = {} /\ asked = {} /\ allowed = {}
-  /\ state = "Starting" /\ asks = {} /\ askGen = 0 /\ startup = "no" /\ signalled = FALSE
+  /\ started = FALSE /\ running = {} /\ reviewing = {} /\ open = {} /\ asked = {} /\ allowed = {}
+  /\ state = "Starting" /\ asks = {} /\ deferred = {} /\ askGen = 0 /\ startup = "no" /\ signalled = FALSE
   /\ settle = "off"
-  /\ pipe = <<>> /\ first = (IF Prompted THEN "owed" ELSE "sent") /\ answering = -1 /\ seen = {} /\ resolving = {}
+  /\ pipe = <<>> /\ first = (IF Prompted THEN "owed" ELSE "sent") /\ answering = -1 /\ delivered = {} /\ seen = {} /\ resolving = {}
   /\ turns = 0 /\ idleNoted = FALSE
   /\ completed = "no" /\ ending = "none" /\ waitOwed = FALSE
 
@@ -127,6 +136,8 @@ Fold(s, a, h) ==
                   THEN IF a \ {t} = {} THEN <<"Working", {}>> ELSE <<s, a \ {t}>>
                   ELSE <<s, a>>
              [] e \in {"PreToolUse", "PostToolUse"} -> <<"Working", a>>
+             [] e = "PermissionRequest" /\ Codex /\ AutoReview ->
+                  <<IF was THEN s ELSE "Working", a>>
              [] e = "PermissionRequest" ->
                   <<"AwaitingPermission",
                     IF t = NoTool THEN {}
@@ -160,6 +171,12 @@ Apply(h) ==
   LET r == Fold(S0, asks, h)
   IN /\ state' = r[1]
      /\ asks' = r[2]
+     /\ deferred' = IF Codex /\ ~Remote /\ AutoReview THEN
+                      IF ~MidTurn(r[1]) THEN {}
+                      ELSE IF h.ev = "PermissionRequest" /\ h.tool # NoTool THEN deferred \cup {h.tool}
+                      ELSE IF h.ev = "PostToolUse" THEN deferred \ {h.tool}
+                      ELSE deferred
+                    ELSE deferred
      /\ askGen' = Gen(state, r[1])
      /\ startup' = "no"
      /\ signalled' = TRUE
@@ -175,8 +192,8 @@ Deliver ==
           /\ completed' = IF completed = "current" /\ TurnStarts(h, state, Fold(S0, asks, h)[1])
                           THEN "passed" ELSE completed
           /\ pipe' = SubSeq(pipe, 1, i - 1) \o SubSeq(pipe, i + 1, Len(pipe))
-  /\ UNCHANGED <<phase, started, running, open, asked, allowed, first, answering, seen, resolving, turns, idleNoted,
-                 waitOwed>>
+  /\ UNCHANGED <<phase, started, running, reviewing, open, asked, allowed, first, answering, delivered,
+                 seen, resolving, turns, idleNoted, waitOwed>>
 
 \* settle: 2 s with no output and no signal since the last input idles it, once the screen
 \* shows claude's input box or an embedded codex's composer (read_screen; with no screen no
@@ -202,8 +219,8 @@ SettleWake ==
         /\ asks' = IF startup # "no" THEN asks ELSE {}
         /\ startup' = "no"
         /\ UNCHANGED settle
-  /\ UNCHANGED <<phase, started, running, open, asked, allowed, askGen, pipe, first, answering, seen, resolving,
-                 turns, idleNoted, completed, ending, waitOwed>>
+  /\ UNCHANGED <<phase, started, running, reviewing, open, asked, allowed, deferred, askGen, pipe, first,
+                 answering, delivered, seen, resolving, turns, idleNoted, completed, ending, waitOwed>>
 
 \* startup_prompt(showing): a prompt covers Starting, or a codex idle at its composer before any
 \* hook; its end goes back to what it covered (unprompt).
@@ -224,8 +241,8 @@ StartupPoll ==
   /\ state' = StartupEffect[1]
   /\ startup' = StartupEffect[2]
   /\ askGen' = Gen(state, StartupEffect[1])
-  /\ UNCHANGED <<phase, started, running, open, asked, allowed, asks, settle, pipe, first, answering, seen, resolving,
-                 turns, idleNoted, completed, ending, waitOwed>>
+  /\ UNCHANGED <<phase, started, running, reviewing, open, asked, allowed, asks, deferred, settle, pipe,
+                 first, answering, delivered, seen, resolving, turns, idleNoted, completed, ending, waitOwed>>
 
 \* watch_codex_tui, pty_agents.rs: until codex's first hook, each poll reads its screen. A dialog
 \* (codex_dialog: a numbered choice where the composer was; an approval is one too) is a startup
@@ -249,8 +266,19 @@ WatchPoll ==
   /\ startup' = WatchEffect[2]
   /\ askGen' = Gen(state, WatchEffect[1])
   /\ asks' = IF Asking(WatchEffect[1]) THEN asks ELSE {}
-  /\ UNCHANGED <<phase, started, running, open, asked, allowed, settle, pipe, first, answering, seen, resolving,
-                 turns, idleNoted, completed, ending, waitOwed>>
+  /\ UNCHANGED <<phase, started, running, reviewing, open, asked, allowed, deferred, settle, pipe, first,
+                 answering, delivered, seen, resolving, turns, idleNoted, completed, ending, waitOwed>>
+
+\* watch_codex_deferred_ask -> promote_deferred_ask (embedded codex under auto_review):
+\* once codex_dialog appears on screen while a deferred ask is pending, enter AwaitingPermission.
+PromoteDeferred ==
+  /\ Codex /\ ~Remote /\ AutoReview /\ deferred # {} /\ ~Asking(state) /\ MidTurn(state) /\ open # {}
+  /\ state' = "AwaitingPermission"
+  /\ asks' = asks \cup deferred
+  /\ deferred' = {}
+  /\ askGen' = askGen + 1
+  /\ UNCHANGED <<phase, started, running, reviewing, open, asked, allowed, startup, settle, pipe, first,
+                 answering, delivered, seen, resolving, turns, idleNoted, completed, ending, waitOwed>>
 
 Emit(hs) == Len(pipe) + Len(hs) <= MaxPipe /\ pipe' = pipe \o hs
 
@@ -275,8 +303,8 @@ SendFirst ==
   /\ Emit(PromptHooks)
   /\ phase' = "turn" /\ started' = TRUE /\ asked' = {} /\ first' = "sent" /\ turns' = turns + 1
   /\ waitOwed' = Opencode
-  /\ UNCHANGED <<running, open, allowed, state, asks, askGen, startup, settle, answering, seen, resolving, idleNoted,
-                 completed, ending>>
+  /\ UNCHANGED <<running, reviewing, open, allowed, state, asks, deferred, askGen, startup, settle,
+                 answering, delivered, seen, resolving, idleNoted, completed, ending>>
 
 \* answered(terminal_id, ask), pty_agents.rs, then note_input (prompts.rs choose_on_screen). It
 \* acts only on the ask answer_screen read (entry.ask unchanged) while one ask at most is open. A
@@ -293,43 +321,58 @@ AnswerLands ==
         /\ startup' = IF back THEN "no" ELSE startup
         /\ settle' = IF Settles(s1) THEN "armed" ELSE settle
   /\ answering' = -1
-  /\ UNCHANGED <<phase, started, running, open, asked, allowed, askGen, pipe, first, seen, resolving,
-                 turns, idleNoted, completed, ending, waitOwed>>
+  /\ UNCHANGED <<phase, started, running, reviewing, open, asked, allowed, deferred, askGen, pipe, first,
+                 delivered, seen, resolving, turns, idleNoted, completed, ending, waitOwed>>
 
-\* codex sends an approval request once its PermissionRequest hook returns, and the hook waits for
-\* the server, so in order the hook has folded when the remote hears of it (codex_remote.rs
-\* requested, which keeps the ask it came in, ask_of).
+\* codex_remote.rs requested -> pty_agents.rs remote_ask: accepts requests from any thread in this
+\* terminal's app-server (main thread and sub-agents). Under AutoReview, PermissionRequest was
+\* deferred, so this server request is what enters AwaitingPermission and records each open ask.
 RequestSeen(t) ==
   /\ OverServer /\ AgentReady
-  /\ t \in open /\ ~\E r \in seen: r[1] = t
-  /\ seen' = seen \cup {<<t, askGen>>}
-  /\ UNCHANGED <<phase, started, running, open, asked, allowed, state, asks, askGen, startup, settle,
+  /\ t \in open /\ t \notin delivered
+  /\ delivered' = delivered \cup {t}
+  /\ LET was == Asking(state)
+         s1 == IF was THEN state ELSE "AwaitingPermission"
+         a1 == IF ~was \/ AutoReview THEN asks \cup {t} ELSE asks
+         g1 == Gen(state, s1)
+     IN /\ state' = s1
+        /\ asks' = a1
+        /\ askGen' = g1
+        /\ seen' = seen \cup {<<t, g1>>}
+  /\ UNCHANGED <<phase, started, running, reviewing, open, asked, allowed, deferred, startup, settle,
                  pipe, first, answering, resolving, turns, idleNoted, completed, ending, waitOwed>>
 
-\* serverRequest/resolved, on the remote's own connection, so in any order with the hooks
-\* (notified → approval_resolved): it closes only the ask its request came in, while awaiting
-\* permission; of several open asks one goes (the oldest, in the code).
+\* serverRequest/resolved, on the remote's own connection, matched by request id before the ours
+\* check (notified -> approval_resolved): closes only the ask its request came in, while asking;
+\* of several open asks the matching tool goes (or any one if unknown).
 ResolvedLands ==
   /\ \E r \in resolving:
        /\ resolving' = resolving \ {r}
-       /\ IF state = "AwaitingPermission" /\ askGen = r[2]
-          THEN IF Cardinality(asks) <= 1
-               THEN /\ state' = IF startup # "no" THEN startup ELSE "Working"
-                    /\ asks' = IF startup # "no" THEN asks ELSE {}
-                    /\ startup' = "no"
-               ELSE /\ \E u \in asks: asks' = asks \ {u}
-                    /\ UNCHANGED <<state, startup>>
+       /\ IF Asking(state) /\ askGen = r[2]
+          THEN IF r[1] \in asks
+               THEN IF asks \ {r[1]} = {}
+                    THEN /\ state' = IF startup # "no" THEN startup ELSE "Working"
+                         /\ asks' = IF startup # "no" THEN asks ELSE {}
+                         /\ startup' = "no"
+                    ELSE /\ asks' = asks \ {r[1]}
+                         /\ UNCHANGED <<state, startup>>
+               ELSE IF asks = {}
+                    THEN /\ state' = IF startup # "no" THEN startup ELSE "Working"
+                         /\ asks' = IF startup # "no" THEN asks ELSE {}
+                         /\ startup' = "no"
+                    ELSE UNCHANGED <<state, asks, startup>>
           ELSE UNCHANGED <<state, asks, startup>>
-  /\ UNCHANGED <<phase, started, running, open, asked, allowed, askGen, settle, pipe, first, answering,
-                 seen, turns, idleNoted, completed, ending, waitOwed>>
+  /\ UNCHANGED <<phase, started, running, reviewing, open, asked, allowed, deferred, askGen, settle, pipe,
+                 first, answering, delivered, seen, turns, idleNoted, completed, ending, waitOwed>>
 
 \* codex_remote.rs notified's turn/completed, on the remote's own connection, in any order with the
 \* hooks: it keeps the turn id the notification names and arms a 5 s timer (TURN_HOOK_WAIT).
 RemoteHears ==
   /\ completed # "no" /\ ending = "none"
   /\ completed' = "no" /\ ending' = IF completed = "passed" THEN "stale" ELSE "live"
-  /\ UNCHANGED <<phase, started, running, open, asked, allowed, state, asks, askGen, startup, settle,
-                 pipe, first, answering, seen, resolving, turns, idleNoted, waitOwed>>
+  /\ UNCHANGED <<phase, started, running, reviewing, open, asked, allowed, state, asks, deferred, askGen,
+                 startup, settle, pipe, first, answering, delivered, seen, resolving, turns, idleNoted,
+                 waitOwed>>
 
 \* remote_turn_ended: when the timer fires, an agent whose last hook was of that turn and not Idle
 \* gets an Interrupt signal through apply, as a turn its hooks never ended.
@@ -338,9 +381,9 @@ RemoteTurnEnded ==
   /\ ending' = "none"
   /\ IF ending = "live" /\ state # "Idle"
      THEN Apply(Hook("Interrupt", NoTool, ""))
-     ELSE UNCHANGED <<state, asks, askGen, startup, signalled, settle>>
-  /\ UNCHANGED <<phase, started, running, open, asked, allowed, pipe, first, answering, seen, resolving,
-                 turns, idleNoted, completed, waitOwed>>
+     ELSE UNCHANGED <<state, asks, deferred, askGen, startup, signalled, settle>>
+  /\ UNCHANGED <<phase, started, running, reviewing, open, asked, allowed, pipe, first, answering,
+                 delivered, seen, resolving, turns, idleNoted, completed, waitOwed>>
 
 \* opencode_plugin.js settle: once session.wait says the last run is over and 2 s pass with no newer
 \* run or prompt, the plugin reports hyprlayer.idle, which trim_opencode makes a Stop.
@@ -348,8 +391,9 @@ PluginIdle ==
   /\ Opencode /\ waitOwed /\ phase = "prompt"
   /\ Emit(<<Hook("Stop", NoTool, "")>>)
   /\ waitOwed' = FALSE
-  /\ UNCHANGED <<phase, started, running, open, asked, allowed, state, asks, askGen, startup, settle,
-                 first, answering, seen, resolving, turns, idleNoted, completed, ending>>
+  /\ UNCHANGED <<phase, started, running, reviewing, open, asked, allowed, state, asks, deferred, askGen,
+                 startup, settle, first, answering, delivered, seen, resolving, turns, idleNoted,
+                 completed, ending>>
 
 (* ---------------- The agent, its person and its spawner ---------------- *)
 
@@ -357,8 +401,9 @@ PluginIdle ==
 CodexDraws ==
   /\ phase = "flash"
   /\ phase' = "trust"
-  /\ UNCHANGED <<started, running, open, asked, allowed, state, asks, askGen, startup, settle, pipe, first,
-                 answering, seen, resolving, turns, idleNoted, completed, ending, waitOwed>>
+  /\ UNCHANGED <<started, running, reviewing, open, asked, allowed, state, asks, deferred, askGen,
+                 startup, settle, pipe, first, answering, delivered, seen, resolving, turns, idleNoted,
+                 completed, ending, waitOwed>>
 
 \* The person answers the startup prompt by typing in the tab (terminals.rs:281 note_input). codex
 \* goes back to its composer, with no hook until its first turn.
@@ -367,8 +412,9 @@ PersonTrust ==
   /\ phase = "trust"
   /\ phase' = IF Codex THEN "prompt" ELSE "boot"
   /\ settle' = NoteInput(state)
-  /\ UNCHANGED <<started, running, open, asked, allowed, state, asks, askGen, startup, pipe, first,
-                 answering, seen, resolving, turns, idleNoted, completed, ending, waitOwed>>
+  /\ UNCHANGED <<started, running, reviewing, open, asked, allowed, state, asks, deferred, askGen,
+                 startup, pipe, first, answering, delivered, seen, resolving, turns, idleNoted,
+                 completed, ending, waitOwed>>
 
 \* answer_screen: choose_with picks an option and returns once the prompt is gone (prompts.rs:488).
 \* The screen must show a numbered prompt while the agent reads as asking (:445), and `choice`
@@ -380,8 +426,9 @@ SpawnerTrust ==
   /\ SpawnerAnswers /\ ~Codex /\ phase = "trust" /\ Asking(state) /\ answering = -1
   /\ phase' = "boot"
   /\ answering' = askGen
-  /\ UNCHANGED <<started, running, open, asked, allowed, state, asks, askGen, startup, settle, pipe, first,
-                 seen, resolving, turns, idleNoted, completed, ending, waitOwed>>
+  /\ UNCHANGED <<started, running, reviewing, open, asked, allowed, state, asks, deferred, askGen,
+                 startup, settle, pipe, first, delivered, seen, resolving, turns, idleNoted, completed,
+                 ending, waitOwed>>
 
 \* claude starts its session once the startup prompt is gone; opencode's plugin reports ready
 \* (hyprlayer.ready) once the server it runs in is up.
@@ -390,8 +437,9 @@ Boot ==
   /\ phase = "boot"
   /\ Emit(<<Hook("SessionStart", NoTool, "")>>)
   /\ phase' = "prompt" /\ started' = TRUE
-  /\ UNCHANGED <<running, open, asked, allowed, state, asks, askGen, startup, settle, first, answering, seen, resolving,
-                 turns, idleNoted, completed, ending, waitOwed>>
+  /\ UNCHANGED <<running, reviewing, open, asked, allowed, state, asks, deferred, askGen, startup, settle,
+                 first, answering, delivered, seen, resolving, turns, idleNoted, completed, ending,
+                 waitOwed>>
 
 \* The person types a prompt.
 PersonPrompt ==
@@ -401,19 +449,21 @@ PersonPrompt ==
   /\ phase' = "turn" /\ started' = TRUE /\ asked' = {} /\ turns' = turns + 1
   /\ settle' = NoteInput(state)
   /\ waitOwed' = Opencode
-  /\ UNCHANGED <<running, open, allowed, state, asks, askGen, startup, first, answering, seen, resolving, idleNoted,
-                 completed, ending>>
+  /\ UNCHANGED <<running, reviewing, open, allowed, state, asks, deferred, askGen, startup, first,
+                 answering, delivered, seen, resolving, idleNoted, completed, ending>>
 
-CanStartTool(t) == phase = "turn" /\ t \notin running /\ t \notin asked /\ open = {} /\
+CanStartTool(t) == phase = "turn" /\ t \notin running /\ t \notin asked /\
+                   ((open = {} /\ reviewing = {}) \/ (t \in SubTools /\ Parallel)) /\
                    (Parallel \/ running = {})
 
 ToolStart(t) ==
   /\ AgentReady
-  /\ t \in Tools /\ CanStartTool(t)
+  /\ t \in PermTools /\ CanStartTool(t)
   /\ Emit(<<Hook("PreToolUse", t, "")>>)
   /\ running' = running \cup {t}
-  /\ UNCHANGED <<phase, started, open, asked, allowed, state, asks, askGen, startup, settle, first,
-                 answering, seen, resolving, turns, idleNoted, completed, ending, waitOwed>>
+  /\ UNCHANGED <<phase, started, reviewing, open, asked, allowed, state, asks, deferred, askGen, startup,
+                 settle, first, answering, delivered, seen, resolving, turns, idleNoted, completed,
+                 ending, waitOwed>>
 
 \* claude's AskUserQuestion: its PreToolUse is the ask. opencode's form.created is its question's.
 AskQuestion ==
@@ -421,26 +471,53 @@ AskQuestion ==
   /\ (Claude \/ Opencode) /\ CanStartTool(Q)
   /\ Emit(<<Hook("PreToolUse", Q, "")>>)
   /\ running' = running \cup {Q} /\ open' = open \cup {Q} /\ asked' = asked \cup {Q}
-  /\ UNCHANGED <<phase, started, allowed, state, asks, askGen, startup, settle, first, answering, seen, resolving, turns,
-                 idleNoted, completed, ending, waitOwed>>
+  /\ UNCHANGED <<phase, started, reviewing, allowed, state, asks, deferred, askGen, startup, settle, first,
+                 answering, delivered, seen, resolving, turns, idleNoted, completed, ending, waitOwed>>
 
 \* A permission prompt: PermissionRequest, and for claude maybe its permission_prompt Notification.
+\* Under Codex AutoReview, the call either routes to Guardian (reviewing) or goes straight to the
+\* person (open, as a sub-agent's command does under untrusted policy).
 AskPermission(t) ==
   /\ AgentReady
-  /\ t \in Tools /\ t \in running /\ t \notin asked
-  /\ \E n \in IF Claude THEN {FALSE, TRUE} ELSE {FALSE}:
-       Emit(<<Hook("PermissionRequest", t, "")>> \o
-            (IF n THEN <<Hook("Notification", NoTool, "permission_prompt")>> ELSE <<>>))
-  /\ open' = open \cup {t} /\ asked' = asked \cup {t}
-  /\ UNCHANGED <<phase, started, running, allowed, state, asks, askGen, startup, settle, first, answering, seen, resolving,
-                 turns, idleNoted, completed, ending, waitOwed>>
+  /\ t \in PermTools /\ t \in running /\ t \notin asked
+  /\ asked' = asked \cup {t}
+  /\ IF Codex /\ AutoReview THEN
+       /\ Emit(<<Hook("PermissionRequest", t, "")>>)
+       /\ \/ (reviewing' = reviewing \cup {t} /\ UNCHANGED open)
+          \/ (open' = open \cup {t} /\ UNCHANGED reviewing)
+     ELSE
+       /\ \E n \in IF Claude THEN {FALSE, TRUE} ELSE {FALSE}:
+            Emit(<<Hook("PermissionRequest", t, "")>> \o
+                 (IF n THEN <<Hook("Notification", NoTool, "permission_prompt")>> ELSE <<>>))
+       /\ open' = open \cup {t} /\ UNCHANGED reviewing
+  /\ UNCHANGED <<phase, started, running, allowed, state, asks, deferred, askGen, startup, settle, first,
+                 answering, delivered, seen, resolving, turns, idleNoted, completed, ending, waitOwed>>
+
+\* Guardian settles a reviewed call itself (approved -> tool runs; denied -> no PostToolUse).
+AutoSettle(t) ==
+  /\ Codex /\ AutoReview /\ AgentReady /\ t \in reviewing
+  /\ reviewing' = reviewing \ {t}
+  /\ \/ (allowed' = allowed \cup {t} /\ UNCHANGED running)
+     \/ (running' = running \ {t} /\ UNCHANGED allowed)
+  /\ UNCHANGED <<phase, started, open, asked, state, asks, deferred, askGen, startup, settle, pipe, first,
+                 answering, delivered, seen, resolving, turns, idleNoted, completed, ending, waitOwed>>
+
+\* Guardian hands an ask over late to the person.
+Handover(t) ==
+  /\ Codex /\ AutoReview /\ AgentReady /\ t \in reviewing
+  /\ reviewing' = reviewing \ {t}
+  /\ open' = open \cup {t}
+  /\ UNCHANGED <<phase, started, running, asked, allowed, state, asks, deferred, askGen, startup, settle,
+                 pipe, first, answering, delivered, seen, resolving, turns, idleNoted, completed, ending,
+                 waitOwed>>
 
 \* An answer to a call's approval: the app-server resolves the request the remote holds. The TUI
 \* shows the request the app-server sends every client, the remote among them, so no answer comes
 \* before the remote has it.
-Shown(t) == ~OverServer \/ \E r \in seen: r[1] = t
+Shown(t) == ~OverServer \/ t \in delivered
 Resolve(ts) == /\ resolving' = resolving \cup {r \in seen: r[1] \in ts}
                /\ seen' = {r \in seen: r[1] \notin ts}
+               /\ delivered' = delivered \ ts
 
 \* The person allows a call or answers the question; the call goes on to its PostToolUse.
 \* opencode says so (permission.replied, form.replied), which the plugin sends carrying the ask
@@ -452,7 +529,7 @@ PersonAllow(t) ==
   /\ settle' = NoteInput(state)
   /\ IF Opencode THEN Emit(<<Hook("PostToolUse", t, "")>>) ELSE UNCHANGED pipe
   /\ Resolve({t})
-  /\ UNCHANGED <<phase, started, running, asked, state, asks, askGen, startup, first,
+  /\ UNCHANGED <<phase, started, running, reviewing, asked, state, asks, deferred, askGen, startup, first,
                  answering, turns, idleNoted, completed, ending, waitOwed>>
 
 \* An engine whose asks a spawner answers only through a hold (prompts.rs hook_backed): a codex
@@ -461,7 +538,7 @@ HookBacked == OverServer \/ Opencode
 
 \* A permission ask a hold keeps for the spawner (permission_holds.rs Hold): claude's and opencode's
 \* PermissionRequest hook opens it once folded (mod.rs hold_permission), a codex app-server's
-\* approval request once the remote has it (codex_remote.rs requested → hold), in the ask they came
+\* approval request once the remote has it (codex_remote.rs requested -> hold), in the ask they came
 \* in. A question or a plan approval is never held. A hold goes once its ask ends or a newer one
 \* opens, or its call finishes (permission_holds::settle, in apply and emit).
 Held(t) ==
@@ -479,16 +556,17 @@ SpawnerAllow(t) ==
   /\ open' = open \ {t} /\ allowed' = allowed \cup {t}
   /\ answering' = askGen
   /\ Resolve({t})
-  /\ UNCHANGED <<phase, started, running, asked, state, asks, askGen, startup, settle, pipe, first,
-                 turns, idleNoted, completed, ending, waitOwed>>
+  /\ UNCHANGED <<phase, started, running, reviewing, asked, state, asks, deferred, askGen, startup, settle,
+                 pipe, first, turns, idleNoted, completed, ending, waitOwed>>
 
 ToolEnd(t) ==
   /\ AgentReady
-  /\ t \in running /\ t \notin open
+  /\ t \in running /\ t \notin open /\ t \notin reviewing
   /\ Emit(<<Hook("PostToolUse", t, "")>>)
   /\ running' = running \ {t} /\ allowed' = allowed \ {t}
-  /\ UNCHANGED <<phase, started, open, asked, state, asks, askGen, startup, settle, first,
-                 answering, seen, resolving, turns, idleNoted, completed, ending, waitOwed>>
+  /\ UNCHANGED <<phase, started, reviewing, open, asked, state, asks, deferred, askGen, startup, settle,
+                 first, answering, delivered, seen, resolving, turns, idleNoted, completed, ending,
+                 waitOwed>>
 
 \* A declined call or an Esc on a prompt. claude ends the turn and fires no hook (the settle
 \* idles it); codex either aborts the turn with Interrupt or, if CodexDeclineContinues, goes on
@@ -501,9 +579,9 @@ DeclineHooks(t) ==
     [] Opencode -> <<Hook("PostToolUse", t, ""), Hook("PostToolUse", t, ""),
                      Hook("Interrupt", NoTool, "")>>
 DeclineEnds(t, by) ==
-  /\ phase' = "prompt" /\ running' = {} /\ open' = {} /\ allowed' = {}
+  /\ phase' = "prompt" /\ running' = {} /\ reviewing' = {} /\ open' = {} /\ allowed' = {}
   /\ IF Claude THEN UNCHANGED pipe ELSE Emit(DeclineHooks(t))
-  /\ Resolve({t})
+  /\ Resolve(AllTools)
   /\ completed' = IF OverServer THEN "current" ELSE completed
   /\ IF by = "person"
      THEN settle' = NoteInput(state) /\ UNCHANGED answering
@@ -518,8 +596,9 @@ Decline(t) ==
           /\ open' = open \ {t} /\ running' = running \ {t}
           /\ settle' = NoteInput(state)
           /\ Resolve({t})
-          /\ UNCHANGED <<phase, pipe, answering, allowed, completed>>
-  /\ UNCHANGED <<started, asked, state, asks, askGen, startup, first, turns, idleNoted, ending, waitOwed>>
+          /\ UNCHANGED <<phase, reviewing, pipe, answering, allowed, completed>>
+  /\ UNCHANGED <<started, asked, state, asks, deferred, askGen, startup, first, turns, idleNoted, ending,
+                 waitOwed>>
 
 \* The spawner answers a held ask (prompts.rs answer_held): decide hands the hold its decision, and
 \* answered() runs right after, with no note_input. claude's hook prints it; codex's remote sends
@@ -531,27 +610,31 @@ SpawnerHeld(t) ==
   /\ SpawnerAnswers /\ t \in open /\ Held(t) /\ answering = -1
   /\ state' = IF Cardinality(asks) <= 1 THEN "Working" ELSE state
   /\ asks' = IF Cardinality(asks) <= 1 THEN {} ELSE asks
-  /\ Resolve({t})
   /\ \/ /\ open' = open \ {t} /\ allowed' = allowed \cup {t}
         /\ IF Opencode THEN Emit(<<Hook("PostToolUse", t, "")>>) ELSE UNCHANGED pipe
-        /\ UNCHANGED <<phase, running, completed>>
+        /\ Resolve({t})
+        /\ UNCHANGED <<phase, running, reviewing, completed>>
      \/ /\ ~Opencode
         /\ open' = open \ {t} /\ running' = running \ {t}
-        /\ UNCHANGED <<phase, pipe, allowed, completed>>
+        /\ Resolve({t})
+        /\ UNCHANGED <<phase, reviewing, pipe, allowed, completed>>
      \/ /\ Opencode
-        /\ phase' = "prompt" /\ running' = {} /\ open' = {} /\ allowed' = {}
+        /\ phase' = "prompt" /\ running' = {} /\ reviewing' = {} /\ open' = {} /\ allowed' = {}
         /\ Emit(DeclineHooks(t))
+        /\ Resolve(AllTools)
         /\ UNCHANGED completed
-  /\ UNCHANGED <<started, asked, askGen, startup, settle, first, answering, turns, idleNoted, ending, waitOwed>>
+  /\ UNCHANGED <<started, asked, deferred, askGen, startup, settle, first, answering, turns, idleNoted,
+                 ending, waitOwed>>
 
 TurnEnds ==
   /\ AgentReady
-  /\ phase = "turn" /\ running = {} /\ open = {}
+  /\ phase = "turn" /\ running = {} /\ reviewing = {} /\ open = {}
   /\ Emit(<<Hook("Stop", NoTool, "")>>)
   /\ phase' = "prompt"
   /\ completed' = IF OverServer THEN "current" ELSE completed
-  /\ UNCHANGED <<started, running, open, asked, allowed, state, asks, askGen, startup, settle, first,
-                 answering, seen, resolving, turns, idleNoted, ending, waitOwed>>
+  /\ UNCHANGED <<started, running, reviewing, open, asked, allowed, state, asks, deferred, askGen,
+                 startup, settle, first, answering, delivered, seen, resolving, turns, idleNoted, ending,
+                 waitOwed>>
 
 \* Esc mid-turn, by the person or a spawner's interrupt (spawn.rs:1530 note_input). Once
 \* opencode's run is interrupted, its plugin marks a reply to an ask still open as outside the
@@ -560,11 +643,12 @@ Interrupt ==
   /\ AgentReady
   /\ phase = "turn"
   /\ IF Claude THEN UNCHANGED pipe ELSE Emit(<<Hook("Interrupt", NoTool, "")>>)
-  /\ phase' = "prompt" /\ running' = {} /\ open' = {} /\ allowed' = {}
+  /\ phase' = "prompt" /\ running' = {} /\ reviewing' = {} /\ open' = {} /\ allowed' = {}
   /\ settle' = NoteInput(state)
   /\ Resolve(AllTools)
   /\ completed' = IF OverServer THEN "current" ELSE completed
-  /\ UNCHANGED <<started, asked, state, asks, askGen, startup, first, answering, turns, idleNoted, ending, waitOwed>>
+  /\ UNCHANGED <<started, asked, state, asks, deferred, askGen, startup, first, answering, turns,
+                 idleNoted, ending, waitOwed>>
 
 \* claude's idle_prompt Notification, after a minute at its input box: long after any settle
 \* (2 s, SETTLE_QUIET) has run.
@@ -573,16 +657,18 @@ IdleNotice ==
   /\ Claude /\ phase = "prompt" /\ started /\ ~idleNoted /\ settle = "off"
   /\ Emit(<<Hook("Notification", NoTool, "idle_prompt")>>)
   /\ idleNoted' = TRUE
-  /\ UNCHANGED <<phase, started, running, open, asked, allowed, state, asks, askGen, startup, settle, first,
-                 answering, seen, resolving, turns, completed, ending, waitOwed>>
+  /\ UNCHANGED <<phase, started, running, reviewing, open, asked, allowed, state, asks, deferred, askGen,
+                 startup, settle, first, answering, delivered, seen, resolving, turns, completed, ending,
+                 waitOwed>>
 
 Next ==
   \/ Deliver \/ RemoteTurnEnded
-  \/ /\ \/ SettleWake \/ StartupPoll \/ WatchPoll \/ SendFirst \/ AnswerLands \/ ResolvedLands
-        \/ CodexDraws \/ PersonTrust \/ SpawnerTrust \/ Boot \/ PersonPrompt \/ AskQuestion \/ TurnEnds
-        \/ Interrupt \/ IdleNotice \/ RemoteHears \/ PluginIdle
-        \/ \E t \in AllTools: ToolStart(t) \/ AskPermission(t) \/ PersonAllow(t) \/ SpawnerAllow(t)
-                              \/ SpawnerHeld(t) \/ ToolEnd(t) \/ Decline(t) \/ RequestSeen(t)
+  \/ /\ \/ SettleWake \/ StartupPoll \/ WatchPoll \/ PromoteDeferred \/ SendFirst \/ AnswerLands
+        \/ ResolvedLands \/ CodexDraws \/ PersonTrust \/ SpawnerTrust \/ Boot \/ PersonPrompt
+        \/ AskQuestion \/ TurnEnds \/ Interrupt \/ IdleNotice \/ RemoteHears \/ PluginIdle
+        \/ \E t \in AllTools: ToolStart(t) \/ AskPermission(t) \/ AutoSettle(t) \/ Handover(t)
+                              \/ PersonAllow(t) \/ SpawnerAllow(t) \/ SpawnerHeld(t) \/ ToolEnd(t)
+                              \/ Decline(t) \/ RequestSeen(t)
      /\ UNCHANGED signalled
   \/ (turns = MaxTurns /\ phase = "prompt" /\ UNCHANGED vars)
 
@@ -591,12 +677,24 @@ Spec == Init /\ [][Next]_vars
 (* ---------------- The rules ---------------- *)
 
 \* Nothing left to change the state: every hook folded, no settle armed, no answer landing,
+\* every open remote ask delivered, no embedded deferred ask waiting on a dialog,
 \* and first_prompt's loop has nothing left to do.
 Quiescent ==
   /\ pipe = <<>> /\ settle = "off" /\ answering = -1 /\ resolving = {} /\ allowed = {}
+  /\ reviewing = {}
+  /\ (OverServer => open \subseteq delivered)
+  /\ ~(Codex /\ ~Remote /\ AutoReview /\ deferred # {} /\ ~Asking(state) /\ MidTurn(state) /\ open # {})
   /\ ~(first = "owed" /\ StartupEffect # <<state, startup>>)
   /\ ~(first = "owed" /\ CanPaste /\ turns < MaxTurns)
   /\ ~(Watching /\ WatchEffect # <<state, startup>>)
+
+\* An ask waiting for a person (main thread or sub-agent, direct or late handover) is always shown.
+PersonAskShown ==
+  Quiescent /\ open # {} => Asking(state)
+
+\* While Guardian is reviewing and no ask waits for a person, the agent never shows asking.
+AutoReviewSilent ==
+  pipe = <<>> /\ resolving = {} /\ open = {} /\ reviewing # {} => ~Asking(state)
 
 \* The agent shows asking exactly while one of its calls' asks is open.
 AskingIffAsk ==

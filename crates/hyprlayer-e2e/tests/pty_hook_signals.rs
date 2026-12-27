@@ -1532,6 +1532,7 @@ if args[:1] == ["app-server"]:
     thread_id = "codex-remote-thread"
     reviewer = "auto_review"
     resumed = False
+    overlap_resolved = set()
     cmd_file = os.path.join(log_dir, "remote.cmds")
     cmd_pos = 0
     open(os.path.join(log_dir, "remote.ready"), "w").close()
@@ -1561,6 +1562,18 @@ if args[:1] == ["app-server"]:
                     ws_send(conn, {"method": "serverRequest/resolved", "params": {"threadId": thread_id, "requestId": 9003}})
                     run_hook("PostToolUse", {"tool_name": "Bash", "tool_input": {"command": "rm -rf build"}})
                     run_hook("Stop", {"last_assistant_message": "done: lead-answered"})
+                elif msg["id"] == 9020:
+                    ws_send(conn, {"method": "serverRequest/resolved", "params": {"threadId": thread_id, "requestId": 9020}})
+                    run_hook("PostToolUse", {"tool_name": "Bash", "tool_input": {"command": "echo root"}})
+                    overlap_resolved.add(9020)
+                    if {9020, 9021}.issubset(overlap_resolved):
+                        run_hook("Stop", {"last_assistant_message": "done: overlap"})
+                elif msg["id"] == 9021:
+                    ws_send(conn, {"method": "serverRequest/resolved", "params": {"threadId": "kid-thread", "requestId": 9021}})
+                    run_hook("PostToolUse", {"tool_name": "Bash", "tool_input": {"command": "echo kid"}, "agent_id": "kid-thread", "agent_type": "default"})
+                    overlap_resolved.add(9021)
+                    if {9020, 9021}.issubset(overlap_resolved):
+                        run_hook("Stop", {"last_assistant_message": "done: overlap"})
                 continue
             if "id" not in msg or "method" not in msg:
                 continue
@@ -1626,6 +1639,24 @@ if args[:1] == ["app-server"]:
                     time.sleep(0.25)
                     ws_send(conn, {"method": "item/autoApprovalReview/completed", "params": {"threadId": thread_id, "turnId": "turn-r1", "reviewId": "r3", "review": {"status": "aborted"}}})
                     ws_send(conn, {"id": 9003, "method": "item/commandExecution/requestApproval", "params": {"threadId": thread_id, "turnId": "turn-r1", "itemId": "item-3", "command": "rm -rf build"}})
+                elif cmd == "kid-ask":
+                    run_hook("UserPromptSubmit", {"prompt": "kid-ask"})
+                    run_hook("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": "touch kid-file"}, "agent_id": "kid-thread", "agent_type": "default"})
+                    run_hook("PermissionRequest", {"tool_name": "Bash", "tool_input": {"command": "touch kid-file"}, "agent_id": "kid-thread", "agent_type": "default"})
+                    ws_send(conn, {"id": 9010, "method": "item/commandExecution/requestApproval", "params": {"threadId": "kid-thread", "turnId": "turn-k", "itemId": "item-k", "command": "touch kid-file"}})
+                elif cmd == "resolve-kid":
+                    ws_send(conn, {"method": "serverRequest/resolved", "params": {"threadId": "kid-thread", "requestId": 9010}})
+                    run_hook("PostToolUse", {"tool_name": "Bash", "tool_input": {"command": "touch kid-file"}, "agent_id": "kid-thread", "agent_type": "default"})
+                    run_hook("Stop", {"last_assistant_message": "done: kid-ask"})
+                elif cmd == "overlap-asks":
+                    overlap_resolved.clear()
+                    run_hook("UserPromptSubmit", {"prompt": "overlap-asks"})
+                    run_hook("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": "echo root"}})
+                    run_hook("PermissionRequest", {"tool_name": "Bash", "tool_input": {"command": "echo root"}})
+                    ws_send(conn, {"id": 9020, "method": "item/commandExecution/requestApproval", "params": {"threadId": thread_id, "turnId": "turn-o1", "itemId": "item-o1", "command": "echo root"}})
+                    run_hook("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": "echo kid"}, "agent_id": "kid-thread", "agent_type": "default"})
+                    run_hook("PermissionRequest", {"tool_name": "Bash", "tool_input": {"command": "echo kid"}, "agent_id": "kid-thread", "agent_type": "default"})
+                    ws_send(conn, {"id": 9021, "method": "item/commandExecution/requestApproval", "params": {"threadId": "kid-thread", "turnId": "turn-o2", "itemId": "item-o2", "command": "echo kid"}})
                 elif cmd == "resolve":
                     ws_send(conn, {"method": "serverRequest/resolved", "params": {"threadId": thread_id, "requestId": 9001}})
                     run_hook("PostToolUse", {"tool_name": "Bash", "tool_input": {"command": "rm -rf build"}})
@@ -1878,6 +1909,25 @@ async fn codex_remote_auto_review_asks() {
         json!({ "review": review_states, "handover": handover_states, "resolved": resolved_states }),
     );
 
+    j.step("remote codex: sub-agent ask raises awaiting_permission and clears on resolve");
+    type_line(&c, &rterm, "kid-ask").await;
+    let seen = changes_until(&mut rx, &rterm, |c| {
+        c.state == PtyAgentState::AwaitingPermission
+    })
+    .await;
+    let kid_states = states(&seen);
+    type_line(&c, &rterm, "resolve-kid").await;
+    let resolved = changes_until(&mut rx, &rterm, |c| c.state == PtyAgentState::Idle).await;
+    let kid_resolved = states(&resolved);
+    let kid_reply = resolved.last().and_then(|c| c.last_reply.clone());
+    j.guard(
+        "sub-agent requestApproval under auto_review raises awaiting_permission and clears on serverRequest/resolved",
+        kid_states == ["working", "awaiting_permission"]
+            && kid_resolved == ["working", "idle"]
+            && kid_reply.as_deref() == Some("done: kid-ask"),
+        json!({ "asked": kid_states, "resolved": kid_resolved, "lastReply": kid_reply }),
+    );
+
     j.step("remote codex: thread/settings/updated toggles user and guardian_subagent");
     type_line(&c, &rterm, "switch-user").await;
     let seen = changes_until(&mut rx, &rterm, |c| {
@@ -2020,10 +2070,6 @@ async fn codex_remote_auto_review_asks() {
     }
     let after_answer = changes_until(&mut rx, &child, |c| c.state == PtyAgentState::Idle).await;
     let after_reply = after_answer.last().and_then(|c| c.last_reply.clone());
-    drop(mcp);
-    type_line(&c, &child, "exit").await;
-    type_line(&c, &spawner_term, "exit").await;
-    wait_for_exit(&mut spawner_events, IO).await;
     j.guard(
         "auto-settle sends neither UiRequest::Notify nor a spawner ask notice; late handover sends both and answer_prompt settles it",
         auto_states == ["working", "idle"]
@@ -2041,6 +2087,82 @@ async fn codex_remote_auto_review_asks() {
             "spawnerHeardAsk": spawner_heard_ask,
             "hasPromptId": prompt_id.is_some(),
             "afterReply": after_reply,
+        }),
+    );
+
+    j.step(
+        "spawned remote codex: overlapping main and sub-agent asks stay awaiting until both settle",
+    );
+    while rx.try_recv().is_ok() {}
+    type_line(&c, &child, "overlap-asks").await;
+    changes_until(&mut rx, &child, |c| {
+        c.state == PtyAgentState::AwaitingPermission
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let first_raw = tool_text(
+        &mcp.call("read_prompt", json!({ "terminal_id": child }))
+            .await,
+    );
+    let first: Value = serde_json::from_str(&first_raw).unwrap_or(Value::Null);
+    let first_id = text(&first, "/promptId");
+    let first_is_root = first["text"]
+        .as_str()
+        .is_some_and(|t| t.contains("echo root"));
+    if !first_id.is_empty() {
+        let _ = mcp
+            .call(
+                "answer_prompt",
+                json!({ "terminal_id": child, "prompt_id": first_id, "option": 1 }),
+            )
+            .await;
+    }
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let still_asking_after_first = c
+        .list_pty_agents(Some(ws.clone()))
+        .await
+        .expect("list_pty_agents")
+        .into_iter()
+        .find(|a| a.terminal_id == child)
+        .is_some_and(|a| a.state == PtyAgentState::AwaitingPermission);
+    let second_raw = tool_text(
+        &mcp.call("read_prompt", json!({ "terminal_id": child }))
+            .await,
+    );
+    let second: Value = serde_json::from_str(&second_raw).unwrap_or(Value::Null);
+    let second_id = text(&second, "/promptId");
+    let second_is_kid = second["text"]
+        .as_str()
+        .is_some_and(|t| t.contains("echo kid"));
+    if !second_id.is_empty() {
+        let _ = mcp
+            .call(
+                "answer_prompt",
+                json!({ "terminal_id": child, "prompt_id": second_id, "option": 1 }),
+            )
+            .await;
+    }
+    let overlap_done = changes_until(&mut rx, &child, |c| c.state == PtyAgentState::Idle).await;
+    let overlap_reply = overlap_done.last().and_then(|c| c.last_reply.clone());
+    drop(mcp);
+    type_line(&c, &child, "exit").await;
+    type_line(&c, &spawner_term, "exit").await;
+    wait_for_exit(&mut spawner_events, IO).await;
+    j.guard(
+        "answering the main ask keeps awaiting_permission for the sub-agent ask, read_prompt then shows the sub-agent ask, and answering it finishes the turn",
+        first_is_root
+            && still_asking_after_first
+            && second_is_kid
+            && !first_id.is_empty()
+            && !second_id.is_empty()
+            && first_id != second_id
+            && overlap_reply.as_deref() == Some("done: overlap"),
+        json!({
+            "firstIsRoot": first_is_root,
+            "stillAskingAfterFirst": still_asking_after_first,
+            "secondIsKid": second_is_kid,
+            "distinctPrompts": !first_id.is_empty() && !second_id.is_empty() && first_id != second_id,
+            "overlapReply": overlap_reply,
         }),
     );
 

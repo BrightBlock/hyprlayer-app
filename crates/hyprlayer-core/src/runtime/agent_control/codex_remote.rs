@@ -94,6 +94,7 @@ mod unix {
         id: Value,
         ask: Option<u64>,
         hold: Option<String>,
+        tool: Option<AskTool>,
     }
 
     #[derive(Default)]
@@ -524,28 +525,29 @@ mod unix {
                 }
                 return;
             }
+            if method == "serverRequest/resolved" {
+                let approval = params.get("requestId").and_then(|id| {
+                    let mut state = self.lock();
+                    let at = state.approvals.iter().position(|a| a.id == *id)?;
+                    Some(state.approvals.remove(at))
+                });
+                let agents = self.agents.upgrade();
+                if let (Some(hold), Some(agents)) =
+                    (approval.as_ref().and_then(|a| a.hold.as_deref()), &agents)
+                {
+                    agents.release_hold(&self.terminal_id, hold);
+                }
+                if let (Some(approval), Some(agents)) = (approval, agents)
+                    && let Some(ask) = approval.ask
+                {
+                    agents.approval_resolved(&self.terminal_id, ask, approval.tool.as_ref());
+                }
+                return;
+            }
             if !self.ours(params) {
                 return;
             }
             match method {
-                // No hook says an approval was answered, and the call it allowed may run for
-                // minutes before its `PostToolUse`.
-                "serverRequest/resolved" => {
-                    let approval = params.get("requestId").and_then(|id| {
-                        let mut state = self.lock();
-                        let at = state.approvals.iter().position(|a| a.id == *id)?;
-                        Some(state.approvals.remove(at))
-                    });
-                    let agents = self.agents.upgrade();
-                    if let (Some(hold), Some(agents)) =
-                        (approval.as_ref().and_then(|a| a.hold.as_deref()), &agents)
-                    {
-                        agents.release_hold(&self.terminal_id, hold);
-                    }
-                    if let (Some(ask), Some(agents)) = (approval.and_then(|a| a.ask), agents) {
-                        agents.approval_resolved(&self.terminal_id, ask);
-                    }
-                }
                 "thread/status/changed" => {
                     match params.pointer("/status/type").and_then(Value::as_str) {
                         Some("active") => {
@@ -610,9 +612,6 @@ mod unix {
             let Some((tool, is_question)) = request_ask(method, params) else {
                 return;
             };
-            if !self.ours(params) {
-                return;
-            }
             let auto_reviews = self.auto_reviews_approvals();
             let (ask, newly_asked) = self
                 .agents
@@ -626,6 +625,7 @@ mod unix {
                 id: id.clone(),
                 ask,
                 hold,
+                tool: tool.clone(),
             });
             if newly_asked && let Some(agents) = self.agents.upgrade() {
                 agents.notify_spawner_asking(&self.terminal_id, tool);
@@ -1079,7 +1079,7 @@ mod unix {
                 );
                 Some((Some((tool, None)), false))
             }
-            "item/tool/requestUserInput" => Some((None, true)),
+            "item/tool/requestUserInput" => Some((Some(("AskUserQuestion".into(), None)), true)),
             _ => None,
         }
     }

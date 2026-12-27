@@ -983,7 +983,9 @@ impl PtyAgents {
             self.publish(entry, terminal_id, &before);
             return Some((entry.ask, true));
         }
-        if auto_reviews && let Some(key) = tool {
+        if (auto_reviews || is_question)
+            && let Some(key) = tool
+        {
             entry.asks.push(key);
         }
         Some((entry.ask, false))
@@ -992,7 +994,12 @@ impl PtyAgents {
     /// A codex app-server's approval, requested in ask `ask`, was answered. Of several open asks
     /// the oldest goes, as codex shows its approvals one at a time; a later ask is left alone.
     #[cfg(unix)]
-    pub(crate) fn approval_resolved(self: &Arc<Self>, terminal_id: &str, ask: u64) {
+    pub(crate) fn approval_resolved(
+        self: &Arc<Self>,
+        terminal_id: &str,
+        ask: u64,
+        tool: Option<&ToolKey>,
+    ) {
         let mut entries = lock(&self.entries);
         let Some(entry) = entries.get_mut(terminal_id) else {
             return;
@@ -1001,10 +1008,20 @@ impl PtyAgents {
             return;
         }
         let before = entry.agent.clone();
-        if entry.asks.len() > 1 {
-            entry.asks.remove(0);
-        } else {
-            close_ask(entry);
+        match tool {
+            Some(key) if !entry.asks.is_empty() => {
+                let Some(at) = entry.asks.iter().position(|a| a == key) else {
+                    return;
+                };
+                entry.asks.remove(at);
+                if entry.asks.is_empty() {
+                    close_ask(entry);
+                }
+            }
+            _ if entry.asks.len() > 1 => {
+                entry.asks.remove(0);
+            }
+            _ => close_ask(entry),
         }
         self.publish(entry, terminal_id, &before);
     }

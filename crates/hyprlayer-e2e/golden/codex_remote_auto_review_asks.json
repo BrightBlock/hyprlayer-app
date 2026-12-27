@@ -43,6 +43,26 @@
       "guards": [
         {
           "evidence": {
+            "asked": [
+              "working",
+              "awaiting_permission"
+            ],
+            "lastReply": "done: kid-ask",
+            "resolved": [
+              "working",
+              "idle"
+            ]
+          },
+          "guard": "sub-agent requestApproval under auto_review raises awaiting_permission and clears on serverRequest/resolved",
+          "ok": true
+        }
+      ],
+      "step": "remote codex: sub-agent ask raises awaiting_permission and clears on resolve"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "guardianAlias": [
               "working",
               "idle"
@@ -78,6 +98,22 @@
         }
       ],
       "step": "spawned remote codex: auto-settle never notifies or wakes the spawner, late handover does"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "distinctPrompts": true,
+            "firstIsRoot": true,
+            "overlapReply": "done: overlap",
+            "secondIsKid": true,
+            "stillAskingAfterFirst": true
+          },
+          "guard": "answering the main ask keeps awaiting_permission for the sub-agent ask, read_prompt then shows the sub-agent ask, and answering it finishes the turn",
+          "ok": true
+        }
+      ],
+      "step": "spawned remote codex: overlapping main and sub-agent asks stay awaiting until both settle"
     },
     {
       "guards": [
