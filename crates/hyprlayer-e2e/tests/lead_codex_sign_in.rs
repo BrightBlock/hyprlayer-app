@@ -632,6 +632,7 @@ async fn lead_codex_sign_in() {
     );
 
     j.step("the shared home is a link to the user's codex home");
+    stop(&mut j, &c, &next).await;
     std::fs::remove_dir_all(&own_home).expect("remove the shared home");
     symlinks::folder_link(sandbox.home.join(".codex"), &own_home).expect("link the shared home");
     let logins_before = codex_lead_stub::logins(&sandbox).len();

@@ -49,7 +49,7 @@ use super::SessionAttachment;
 use super::followup::{self, Followup, FollowupTurn};
 use super::forwarder::{Answers, Halt, Ingress};
 use super::goal_loop::is_idle;
-use super::lead_codex_home::{CodexLeadAuth, LeadCodexHome, auth_mtime};
+use super::lead_codex_home::{CodexLeadAuth, LeadCodexHome, auth_mtime, record_last_launch};
 use super::recap;
 use super::registry::LeadLaunch;
 use super::wake::{open_background_tasks, stop_stands};
@@ -1597,12 +1597,20 @@ impl SessionService<'_> {
         let own_auth = if own_sign_in {
             self.sync_lead_codex_config(&home).await?;
             self.require_lead_codex_sign_in(&home).await?;
+            let started_at = SystemTime::now();
+            let launch_seq = self.runtime.lead_codex_sign_in.next_seq();
             let auth_home = home.clone();
-            let auth_mtime = blocking(move || Ok(auth_mtime(&auth_home))).await?;
+            let lead_dir = lead_dirs::codex_home(&self.runtime.paths.app_data_dir, &session.id);
+            let auth_mtime = blocking(move || {
+                record_last_launch(&lead_dir, started_at);
+                Ok(auth_mtime(&auth_home))
+            })
+            .await?;
             Some(CodexLeadAuth {
                 home: home.clone(),
-                started_at: SystemTime::now(),
+                started_at,
                 auth_mtime,
+                launch_seq,
             })
         } else {
             let user_config = self.runtime.paths.codex_home.join("config.toml");
@@ -3388,7 +3396,9 @@ fn spawn_relay(
                         SessionEvent::TurnDone {
                             turn_status: Some(status),
                             ..
-                        } if status == "completed" => rt.lead_codex_sign_in.mark_working(),
+                        } if status == "completed" => {
+                            rt.lead_codex_sign_in.mark_working(&auth.home)
+                        }
                         _ => {}
                     }
                 }

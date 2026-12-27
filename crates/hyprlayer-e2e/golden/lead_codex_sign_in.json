@@ -280,6 +280,54 @@
       "guards": [
         {
           "evidence": {
+            "loginsAfterPress1": 0,
+            "loginsAfterPress2": 1,
+            "loginsAfterPress3": 1,
+            "press1Exit": 0,
+            "press2Exit": 0,
+            "press3Exit": 0,
+            "statusAfterPress2": {
+              "own": true,
+              "signedIn": true
+            },
+            "statusBeforePress2": {
+              "own": true,
+              "signedIn": false
+            }
+          },
+          "guard": "a refusal after a token refresh runs codex login on the second press and clears after",
+          "ok": true
+        }
+      ],
+      "step": "a token refresh before refusal still gets a sign-in by the second press"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "loginsAfterPress1": 0,
+            "loginsAfterPress2": 1,
+            "loginsAfterRestartPress1": 1,
+            "loginsAfterRestartPress2": 2,
+            "press1Exit": 0,
+            "press2Exit": 0,
+            "restartPress1Exit": 0,
+            "restartPress2Exit": 0,
+            "statusBeforePress2": {
+              "own": true,
+              "signedIn": false
+            }
+          },
+          "guard": "a refusal with auth.json dated ahead runs codex login by the second press, before and after restart",
+          "ok": true
+        }
+      ],
+      "step": "a clock set back behind auth.json still gets a sign-in by the second press"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "loginCode": "lead_codex_sign_in",
             "msgCode": "lead_codex_sign_in",
             "newLogins": 0,

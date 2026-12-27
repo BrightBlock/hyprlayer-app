@@ -483,10 +483,18 @@ impl TerminalService<'_> {
             .own_lead_login_rejected(&codex_home)
             .await?;
         if signed_in && !needs_reauth {
+            self.runtime
+                .lead_codex_sign_in
+                .note_settled_press(&codex_home);
             return Ok(None);
         }
         let homes = LeadCodexHomes::of(self.runtime);
-        let codex_home = blocking(move || homes.own_home()).await?;
+        let (codex_home, auth_mtime_before) = blocking(move || {
+            let home = homes.own_home()?;
+            let mtime = crate::runtime::sessions::lead_codex_home::auth_mtime(&home);
+            Ok((home, mtime))
+        })
+        .await?;
         let args = ["login", "-c", codex::FILE_SIGN_IN].map(str::to_string);
         let (shell, args) = match cfg!(windows) {
             true => {
@@ -513,10 +521,12 @@ impl TerminalService<'_> {
         })
         .map_err(|e| io_context("open pty", e))?;
         let terminal_id = uuid::Uuid::new_v4().to_string();
-        let lease = self
-            .runtime
-            .lead_codex_sign_in
-            .record_attempt(terminal_id.clone(), session.clone());
+        let lease = self.runtime.lead_codex_sign_in.record_attempt(
+            terminal_id.clone(),
+            codex_home,
+            auth_mtime_before,
+            session.clone(),
+        );
         let mut attachment = self.register_with_id(terminal_id, session).await;
         attachment.live = attachment.live.with_lease(lease);
         Ok(Some(attachment))

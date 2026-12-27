@@ -1,10 +1,10 @@
+use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex, PoisonError, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::service::{SessionService, blocking};
-use crate::claude::SessionEvent;
 use crate::codex;
 use crate::error::{CoreError, Result};
 use crate::process::binaries::BinaryKind;
@@ -18,6 +18,7 @@ const REFUSE_LINK_ENV: &str = "HYPRLAYER_REFUSE_LEAD_CODEX_LINK";
 
 // WHY: a thread is stored in the home it began in, so a Lead stays there when links work later.
 const OWN_SIGN_IN: &str = "own-sign-in";
+const LAST_LAUNCH: &str = "last-launch";
 
 // WHY: Linux coarse file timestamps can lag wall time by a tick, and whole-second filesystems round mtime.
 const FINE_MTIME_MARGIN: Duration = Duration::from_millis(15);
@@ -28,12 +29,29 @@ pub(super) struct CodexLeadAuth {
     pub home: PathBuf,
     pub started_at: SystemTime,
     pub auth_mtime: Option<SystemTime>,
+    pub launch_seq: u64,
 }
 
 #[derive(Clone, Copy)]
-struct LoginRejection {
-    auth_mtime: SystemTime,
-    rejected_at: SystemTime,
+enum HomeRejection {
+    ForAuthMtime {
+        auth_mtime: SystemTime,
+        rejected_at: SystemTime,
+    },
+    AfterSettledPress,
+}
+
+#[derive(Default)]
+struct HomeGateState {
+    rejection: Option<HomeRejection>,
+    settled_press_seq: Option<u64>,
+}
+
+#[derive(Clone)]
+struct CachedLogTail {
+    rev: u64,
+    latest_working: Option<SystemTime>,
+    rejections: Vec<(SystemTime, SystemTime)>,
 }
 
 #[derive(Default)]
@@ -44,12 +62,16 @@ pub(crate) struct LeadCodexSignInGate {
 
 #[derive(Default)]
 struct SignInGateState {
+    seq: u64,
     attempt: Option<SignInAttempt>,
-    rejection: Option<LoginRejection>,
+    homes: HashMap<PathBuf, HomeGateState>,
+    log_cache: Option<CachedLogTail>,
 }
 
 struct SignInAttempt {
     terminal_id: String,
+    home: PathBuf,
+    auth_mtime_before: Option<SystemTime>,
     session: Arc<PtySession>,
     lease: Weak<SignInLease>,
 }
@@ -82,15 +104,29 @@ pub(crate) enum ActiveSignIn {
 }
 
 impl SignInGateState {
+    fn next_seq(&mut self) -> u64 {
+        self.seq += 1;
+        self.seq
+    }
+
+    fn clear_home(&mut self, home: &Path) {
+        let entry = self.homes.entry(home_key(home)).or_default();
+        entry.rejection = None;
+        entry.settled_press_seq = None;
+    }
+
     fn settle(&mut self) -> ActiveSignIn {
         let Some(attempt) = self.attempt.as_ref() else {
             return ActiveSignIn::None;
         };
+        let saved_new_auth =
+            auth_mtime(&attempt.home).is_some_and(|after| Some(after) != attempt.auth_mtime_before);
         if let Some(code) = attempt.session.exited() {
-            if code == Some(0) {
-                self.rejection = None;
-            }
+            let home = attempt.home.clone();
             self.attempt = None;
+            if code == Some(0) || saved_new_auth {
+                self.clear_home(&home);
+            }
             return ActiveSignIn::None;
         }
         if let Some(lease) = attempt.lease.upgrade() {
@@ -100,8 +136,12 @@ impl SignInGateState {
                 lease,
             };
         }
+        let home = attempt.home.clone();
         let session = attempt.session.clone();
         self.attempt = None;
+        if saved_new_auth {
+            self.clear_home(&home);
+        }
         ActiveSignIn::Stopping(session)
     }
 }
@@ -109,6 +149,13 @@ impl SignInGateState {
 impl LeadCodexSignInGate {
     pub(crate) async fn lock_op(&self) -> tokio::sync::MutexGuard<'_, ()> {
         self.op.lock().await
+    }
+
+    pub(super) fn next_seq(&self) -> u64 {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .next_seq()
     }
 
     pub(crate) fn settle(&self) -> ActiveSignIn {
@@ -124,14 +171,19 @@ impl LeadCodexSignInGate {
             .attempt
             .as_ref()
             .is_some_and(|a| a.terminal_id == terminal_id)
+            && let Some(attempt) = state.attempt.take()
+            && auth_mtime(&attempt.home)
+                .is_some_and(|after| Some(after) != attempt.auth_mtime_before)
         {
-            state.attempt = None;
+            state.clear_home(&attempt.home);
         }
     }
 
     pub(crate) fn record_attempt(
         &self,
         terminal_id: String,
+        home: PathBuf,
+        auth_mtime_before: Option<SystemTime>,
         session: Arc<PtySession>,
     ) -> Arc<SignInLease> {
         let lease = Arc::new(SignInLease {
@@ -140,13 +192,42 @@ impl LeadCodexSignInGate {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.attempt = Some(SignInAttempt {
             terminal_id,
+            home,
+            auth_mtime_before,
             session,
             lease: Arc::downgrade(&lease),
         });
         lease
     }
 
+    pub(crate) fn note_settled_press(&self, home: &Path) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let _ = state.settle();
+        let key = home_key(home);
+        if state
+            .homes
+            .get(&key)
+            .is_some_and(|entry| entry.settled_press_seq.is_some())
+        {
+            return;
+        }
+        let seq = state.next_seq();
+        state.homes.entry(key).or_default().settled_press_seq = Some(seq);
+    }
+
     pub(super) fn mark_rejected(&self, auth: &CodexLeadAuth) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let _ = state.settle();
+        let key = home_key(&auth.home);
+        if state
+            .homes
+            .get(&key)
+            .and_then(|entry| entry.settled_press_seq)
+            .is_some_and(|press_seq| auth.launch_seq > press_seq)
+        {
+            state.homes.entry(key).or_default().rejection = Some(HomeRejection::AfterSettledPress);
+            return;
+        }
         let Some(current_mtime) = auth_mtime(&auth.home) else {
             return;
         };
@@ -160,36 +241,58 @@ impl LeadCodexSignInGate {
         {
             return;
         }
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let _ = state.settle();
-        state.rejection = Some(LoginRejection {
+        state.homes.entry(key).or_default().rejection = Some(HomeRejection::ForAuthMtime {
             auth_mtime: current_mtime,
             rejected_at: now,
         });
     }
 
-    pub(crate) fn mark_working(&self) {
+    pub(crate) fn mark_working(&self, home: &Path) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let _ = state.settle();
-        state.rejection = None;
+        state.clear_home(home);
     }
 
-    pub(crate) fn is_rejected_for(
+    fn is_rejected_for(
         &self,
+        home: &Path,
         current_mtime: SystemTime,
         now: SystemTime,
         margin: Duration,
     ) -> bool {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let _ = state.settle();
-        let Some(rejection) = state.rejection else {
+        let Some(entry) = state.homes.get_mut(&home_key(home)) else {
             return false;
         };
-        if rejection.auth_mtime != current_mtime {
-            state.rejection = None;
-            return false;
+        match entry.rejection {
+            None => false,
+            Some(HomeRejection::AfterSettledPress) => true,
+            Some(HomeRejection::ForAuthMtime {
+                auth_mtime,
+                rejected_at,
+            }) => {
+                if auth_mtime != current_mtime {
+                    entry.rejection = None;
+                    return false;
+                }
+                is_after(rejected_at, current_mtime, now, margin)
+            }
         }
-        is_after(rejection.rejected_at, current_mtime, now, margin)
+    }
+
+    fn cached_log_tail(&self, rev: u64) -> Option<CachedLogTail> {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state
+            .log_cache
+            .as_ref()
+            .filter(|cached| cached.rev == rev)
+            .cloned()
+    }
+
+    fn store_log_tail(&self, tail: CachedLogTail) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.log_cache = Some(tail);
     }
 }
 
@@ -425,23 +528,26 @@ fn resolve_path(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
-fn same_resolved_path(a: &Path, b: &Path) -> bool {
-    let (a, b) = (resolve_path(a), resolve_path(b));
+fn home_key(path: &Path) -> PathBuf {
+    let resolved = resolve_path(path);
     #[cfg(windows)]
     {
-        let norm = |p: &Path| {
-            dunce::simplified(p)
+        PathBuf::from(
+            dunce::simplified(&resolved)
                 .to_string_lossy()
                 .replace('/', "\\")
                 .trim_end_matches('\\')
-                .to_lowercase()
-        };
-        norm(&a) == norm(&b)
+                .to_lowercase(),
+        )
     }
     #[cfg(not(windows))]
     {
-        a == b
+        resolved
     }
+}
+
+fn same_resolved_path(a: &Path, b: &Path) -> bool {
+    home_key(a) == home_key(b)
 }
 
 // WHY: one Windows path has several spellings, and remaking a good link needs Developer Mode again.
@@ -452,11 +558,27 @@ fn leads_to(link: &Path, auth: &Path) -> bool {
             .unwrap_or(false)
 }
 
-pub(super) fn auth_mtime(home: &Path) -> Option<SystemTime> {
+pub(crate) fn auth_mtime(home: &Path) -> Option<SystemTime> {
     std::fs::symlink_metadata(home.join("auth.json"))
         .ok()
         .filter(|meta| !is_link(meta) && meta.is_file())
         .and_then(|meta| meta.modified().ok())
+}
+
+pub(super) fn record_last_launch(lead_dir: &Path, started_at: SystemTime) {
+    let Ok(since) = started_at.duration_since(UNIX_EPOCH) else {
+        return;
+    };
+    let _ = std::fs::write(lead_dir.join(LAST_LAUNCH), since.as_millis().to_string());
+}
+
+fn read_last_launch(lead_dir: &Path) -> Option<SystemTime> {
+    let ms = std::fs::read_to_string(lead_dir.join(LAST_LAUNCH))
+        .ok()?
+        .trim()
+        .parse::<u64>()
+        .ok()?;
+    UNIX_EPOCH.checked_add(Duration::from_millis(ms))
 }
 
 fn whole_second(time: SystemTime) -> bool {
@@ -488,43 +610,18 @@ fn ms_to_system_time(ms: f64) -> Option<SystemTime> {
         .flatten()
 }
 
-fn log_open_rejection(
-    entries: &[crate::store::SessionLogEntry],
-) -> Option<(SystemTime, SystemTime)> {
-    let mut rejected_at = None;
-    for entry in entries.iter().rev() {
-        match &entry.event {
-            SessionEvent::UserMessage { .. } if rejected_at.is_none() => return None,
-            SessionEvent::TurnDone {
-                turn_status: Some(status),
-                ..
-            } if status == "completed" && rejected_at.is_none() => return None,
-            SessionEvent::AssistantText {
-                auth_required: true,
-                ..
-            } if rejected_at.is_none() => {
-                rejected_at = Some(ms_to_system_time(entry.created_at)?);
-            }
-            SessionEvent::Exited { .. } if rejected_at.is_some() => return None,
-            SessionEvent::Init { .. } => {
-                if let Some(rejected_at) = rejected_at {
-                    return ms_to_system_time(entry.created_at)
-                        .map(|started_at| (started_at, rejected_at));
-                }
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
-fn log_latest_working(entries: &[crate::store::SessionLogEntry]) -> Option<SystemTime> {
-    entries.iter().rev().find_map(|entry| match &entry.event {
-        SessionEvent::TurnDone {
-            turn_status: Some(status),
-            ..
-        } if status == "completed" => ms_to_system_time(entry.created_at),
-        _ => None,
+fn tail_has_rejection(
+    tail: &CachedLogTail,
+    current_mtime: SystemTime,
+    now: SystemTime,
+    margin: Duration,
+) -> bool {
+    tail.rejections.iter().any(|&(started_at, rejected_at)| {
+        is_after(started_at, current_mtime, now, margin)
+            && is_after(rejected_at, current_mtime, now, margin)
+            && tail
+                .latest_working
+                .is_none_or(|worked| rejected_at > worked)
     })
 }
 
@@ -614,39 +711,40 @@ impl SessionService<'_> {
             };
             let now = SystemTime::now();
             let margin = mtime_margin(&home, current_mtime);
-            if gate.is_rejected_for(current_mtime, now, margin) {
+            if gate.is_rejected_for(&home, current_mtime, now, margin) {
                 return Ok(true);
             }
-            let Ok(entries) = std::fs::read_dir(&dir) else {
-                return Ok(false);
-            };
-            let mut latest_working: Option<SystemTime> = None;
-            let mut rejections = Vec::new();
-            for entry in entries.flatten() {
-                if !entry.path().join(OWN_SIGN_IN).is_file() {
-                    continue;
-                }
-                let Some(id) = entry.file_name().to_str().map(str::to_string) else {
-                    continue;
-                };
-                if !db.get_session(&id)?.is_some_and(|s| {
-                    s.lead && s.harness == Harness::Codex && s.archived_at.is_none()
-                }) {
-                    continue;
-                }
-                let log = db.session_log(&id)?;
-                if let Some(worked) = log_latest_working(&log) {
-                    latest_working = Some(latest_working.map_or(worked, |prev| prev.max(worked)));
-                }
-                if let Some(rejection) = log_open_rejection(&log) {
-                    rejections.push(rejection);
-                }
+            let rev = db.session_events_rev();
+            if let Some(cached) = gate.cached_log_tail(rev) {
+                return Ok(tail_has_rejection(&cached, current_mtime, now, margin));
             }
-            Ok(rejections.into_iter().any(|(started_at, rejected_at)| {
-                is_after(started_at, current_mtime, now, margin)
-                    && is_after(rejected_at, current_mtime, now, margin)
-                    && latest_working.is_none_or(|worked| rejected_at > worked)
-            }))
+            let rows = db.codex_lead_auth_tails(|id| dir.join(id).join(OWN_SIGN_IN).is_file())?;
+            let (latest_working, rejections) = rows.into_iter().fold(
+                (None::<SystemTime>, Vec::new()),
+                |(mut latest_working, mut rejections), (id, tail)| {
+                    if let Some(worked) = tail.latest_working_ms.and_then(ms_to_system_time) {
+                        latest_working =
+                            Some(latest_working.map_or(worked, |prev| prev.max(worked)));
+                    }
+                    if let Some((init_at, rejected_at)) = tail
+                        .open_rejection
+                        .and_then(|(init, rej)| ms_to_system_time(init).zip(ms_to_system_time(rej)))
+                    {
+                        let started_at = read_last_launch(&dir.join(&id))
+                            .map_or(init_at, |pre| pre.min(init_at));
+                        rejections.push((started_at, rejected_at));
+                    }
+                    (latest_working, rejections)
+                },
+            );
+            let cached = CachedLogTail {
+                rev,
+                latest_working,
+                rejections,
+            };
+            let rejected = tail_has_rejection(&cached, current_mtime, now, margin);
+            gate.store_log_tail(cached);
+            Ok(rejected)
         })
         .await
     }
