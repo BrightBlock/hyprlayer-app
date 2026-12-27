@@ -13,7 +13,9 @@ CONSTANTS Composer,   \* messages the desktop's composer sends
           MaxInterrupts,
           MaxNows,    \* messages sent now, or waiting ones asked for now
           MaxRestarts, \* desktop reloads
-          SelfOpens    \* claude may open the first turn itself
+          SelfOpens,   \* claude may open the first turn itself
+          MaxMarks,    \* changes to claude's context: calls, growth between them, compactions
+          MaxTimeouts  \* get_context_usage requests that time out
 
 Msgs == Composer \cup Agent
 
@@ -41,7 +43,11 @@ VARIABLES
   checking, checkProc,
   restarts,
   \* sends now, and whether one cut the turn that was already answering its own message
-  nows, cutOwn
+  nows, cutOwn,
+  \* claude's context, as a count of its changes; the actor's ContextMeter: the request in flight
+  \* (0 for none), its reply once the driver routed it, outdated, again, whether this process has
+  \* made a call, the answer held (0 for none); and the last compaction and call the actor heard
+  mark, ctxAsk, ctxReply, ctxOutdated, ctxAgain, ctxCalled, ctxHeld, ctxFloor, ctxHeard, ctxTimeouts
 
 vars == <<alive, busy, turn, pipe, queue, cOpen, cRun, asked, out,
           dBusy, lifecycle, waiting, pending, stdinOpen, bus, eofSeen, gone, armed,
@@ -49,12 +55,14 @@ vars == <<alive, busy, turn, pipe, queue, cOpen, cRun, asked, out,
           vLive, streaming, vOpen, clicked, chip, sends,
           held, resent, toldSet,
           accepted, failed, delivered, interrupts, droppedStop,
-          dropped, resendDue, stopped, resolves, checking, checkProc, restarts, nows, cutOwn>>
+          dropped, resendDue, stopped, resolves, checking, checkProc, restarts, nows, cutOwn,
+          mark, ctxAsk, ctxReply, ctxOutdated, ctxAgain, ctxCalled, ctxHeld, ctxFloor, ctxHeard, ctxTimeouts>>
 
 claudeVars == <<alive, busy, turn, pipe, queue, cOpen, cRun, asked, out>>
 driverVars == <<dBusy, lifecycle, waiting, pending, stdinOpen, bus, eofSeen, gone>>
 viewVars == <<vLive, streaming, vOpen, clicked, chip, sends>>
 heldVars == <<held, resent, toldSet>>
+meterVars == <<ctxAsk, ctxReply, ctxOutdated, ctxAgain, ctxCalled, ctxHeld, ctxFloor, ctxHeard, ctxTimeouts>>
 
 InSeq(x, s) == \E i \in 1..Len(s) : s[i] = x
 
@@ -74,6 +82,8 @@ Init ==
   /\ interrupts = 0 /\ droppedStop = FALSE
   /\ dropped = {} /\ resendDue = {} /\ stopped = FALSE /\ resolves = [r \in Asks |-> 0]
   /\ checking = {} /\ checkProc = 0 /\ restarts = 0
+  /\ mark = 1 /\ ctxAsk = 0 /\ ctxReply = 0 /\ ctxOutdated = FALSE /\ ctxAgain = FALSE
+  /\ ctxCalled = FALSE /\ ctxHeld = 0 /\ ctxFloor = 0 /\ ctxHeard = 0 /\ ctxTimeouts = 0
 
 (* ---- ClaudeDriver::send_user_turn plus write_line, under the op lock ---- *)
 
@@ -111,6 +121,18 @@ SendServer(m, result) ==
          ELSE dBusy' = dBusy /\ bus' = bus
     /\ waiting' = waiting /\ pending' = pending /\ stdinOpen' = stdinOpen /\ pipe' = pipe
     /\ lifecycle' = lifecycle /\ eofSeen' = eofSeen /\ gone' = gone
+
+\* ContextMeter::measure, given what the step made of `called`, `asking`, `again` and `held`. The
+\* request's line goes behind whatever stdin already holds; a closed stdin asks nothing, and the
+\* answer held is let go.
+AskContext(called, asking, again, held0) ==
+  IF ~called \/ asking /= 0 \/ ~stdinOpen
+    THEN /\ UNCHANGED <<pipe, stdinOpen>>
+         /\ ctxAsk' = asking /\ ctxAgain' = (again \/ (called /\ asking /= 0))
+         /\ ctxHeld' = IF called /\ asking = 0 THEN 0 ELSE held0
+    ELSE /\ ctxHeld' = held0
+         /\ WriteOk(<<"context", ctxTimeouts' + 1>>)
+         /\ ctxAsk' = ctxTimeouts' + 1 /\ ctxAgain' = FALSE
 
 Outcome(m, result, kept) ==
   /\ accepted' = IF result = "ok" THEN accepted \cup {m} ELSE accepted
@@ -265,7 +287,7 @@ Results(S) ==
   ELSE LET r == CHOOSE x \in S : TRUE IN <<<<"toolResult", r>>>> \o Results(S \ {r})
 
 ClaudeRead ==
-  /\ alive /\ pipe /= <<>>
+  /\ alive /\ pipe /= <<>> /\ Head(pipe)[1] /= "context"
   /\ LET line == Head(pipe)
          stops == line[1] = "interrupt" \/ (line[1] = "now" /\ InSeq(line[2], queue))
      IN
@@ -296,6 +318,26 @@ ClaudeRead ==
                UNCHANGED <<busy, turn, queue, cOpen, cRun, out, delivered>>
   /\ UNCHANGED <<heldVars, alive, asked, driverVars, live, procs, exits, inTurn, stored,
                  viewVars, accepted, failed, interrupts>>
+
+\* claude answers get_context_usage as it reads it: idle, mid-turn, or while an ask is open.
+ClaudeReadContext ==
+  /\ alive /\ pipe /= <<>> /\ Head(pipe)[1] = "context"
+  /\ pipe' = Tail(pipe) /\ out' = Append(out, <<"context", Head(pipe)[2], mark>>)
+  /\ UNCHANGED <<heldVars, alive, busy, turn, queue, cOpen, cRun, asked, driverVars, live, procs,
+                 exits, inTurn, stored, viewVars, accepted, failed, delivered,
+                 interrupts, droppedStop, mark, meterVars>>
+
+\* claude's context changes mid-turn: a call it reports the usage of, a tool's result or a
+\* message it says nothing about, or a compaction.
+ClaudeContext(kind) ==
+  /\ alive /\ busy /\ mark <= MaxMarks
+  /\ mark' = mark + 1
+  /\ out' = CASE kind = "usage" -> Append(out, <<"usage", mark + 1>>)
+              [] kind = "compact" -> Append(out, <<"compact", mark + 1>>)
+              [] OTHER -> out
+  /\ UNCHANGED <<heldVars, alive, busy, turn, pipe, queue, cOpen, cRun, asked, driverVars, live,
+                 procs, exits, inTurn, stored, viewVars, accepted, failed, delivered,
+                 interrupts, droppedStop, meterVars>>
 
 ClaudeAsk(r) ==
   /\ alive /\ busy /\ r \notin asked
@@ -370,7 +412,7 @@ ClaudeExit ==
 (* ---- read_and_wait ---- *)
 
 DriverRead ==
-  /\ out /= <<>>
+  /\ out /= <<>> /\ Head(out)[1] /= "context"
   /\ LET line == Head(out) IN
      /\ out' = Tail(out)
      /\ CASE line[1] = "init" ->
@@ -391,6 +433,8 @@ DriverRead ==
           [] line[1] = "result" ->
                dBusy' = FALSE /\ bus' = Append(bus, <<"turnDone">>) /\ gone' = {}
                /\ UNCHANGED <<waiting, pending>>
+          [] line[1] \in {"usage", "compact"} ->
+               bus' = Append(bus, line) /\ UNCHANGED <<dBusy, waiting, pending>>
           [] line[1] = "ask" ->
                pending' = pending \cup {line[2]} /\ bus' = Append(bus, <<"ask", line[2]>>)
                /\ UNCHANGED <<dBusy, waiting>>
@@ -428,6 +472,40 @@ DriverRead ==
   /\ UNCHANGED <<heldVars, alive, busy, turn, queue, cOpen, cRun, asked, stdinOpen, live,
                  procs, exits, inTurn, stored, viewVars, accepted, failed,
                  delivered, interrupts, droppedStop>>
+
+\* ParsedLine::ControlResponse: the reply goes to its waiter in pending_controls, past the bus;
+\* one whose waiter gave up goes nowhere.
+DriverReadContext ==
+  /\ out /= <<>> /\ Head(out)[1] = "context"
+  /\ out' = Tail(out)
+  /\ ctxReply' = IF Head(out)[2] = ctxAsk THEN Head(out)[3] ELSE ctxReply
+  /\ UNCHANGED <<heldVars, alive, busy, turn, pipe, queue, cOpen, cRun, asked, driverVars, live,
+                 procs, exits, inTurn, stored, viewVars, accepted, failed, delivered,
+                 interrupts, droppedStop, mark, ctxAsk, ctxOutdated, ctxAgain, ctxCalled, ctxHeld,
+                 ctxFloor, ctxHeard, ctxTimeouts>>
+
+(* ---- ContextMeter::settle, in the actor's loop beside its events ---- *)
+
+Settle(held0) ==
+  /\ ctxReply' = 0 /\ ctxOutdated' = FALSE
+  /\ IF ctxAgain \/ ctxOutdated
+       THEN AskContext(ctxCalled, 0, FALSE, held0)
+       ELSE ctxHeld' = held0 /\ ctxAsk' = 0 /\ ctxAgain' = FALSE /\ UNCHANGED <<pipe, stdinOpen>>
+  /\ UNCHANGED <<heldVars, alive, busy, turn, queue, cOpen, cRun, asked, out, dBusy, lifecycle,
+                 waiting, pending, bus, eofSeen, gone, live, procs, exits, inTurn, stored, viewVars,
+                 accepted, failed, delivered, interrupts, droppedStop, mark, ctxCalled, ctxFloor,
+                 ctxHeard>>
+
+ContextAnswered ==
+  /\ ctxReply /= 0
+  /\ ctxTimeouts' = ctxTimeouts
+  /\ Settle(IF ctxOutdated THEN 0 ELSE ctxReply)
+
+\* An unreadable answer ends the same way.
+ContextTimesOut ==
+  /\ ctxAsk /= 0 /\ ctxReply = 0 /\ ctxTimeouts < MaxTimeouts
+  /\ ctxTimeouts' = ctxTimeouts + 1
+  /\ Settle(0)
 
 (* ---- spawn_relay + ActorState::handle_event, and the desktop's applyEvent ----
    One step: the actor's fan-out reaches the desktop in order, and no rule needs the
@@ -475,7 +553,27 @@ Relay ==
                     [] OTHER -> dropped
      /\ resendDue' = IF ev[1] = "turnDone" THEN dropped \cap held ELSE {}
      /\ resolves' = IF ev[1] = "resolved" THEN [resolves EXCEPT ![ev[2]] = @ + 1] ELSE resolves
-  /\ UNCHANGED <<claudeVars, dBusy, lifecycle, waiting, pending, stdinOpen, eofSeen, gone, procs, exits,
+     \* ContextMeter: a call and a turn's end ask, a compaction forgets, an exit lets go, of the
+     \* answer held too when it owes the next one
+     /\ ctxTimeouts' = ctxTimeouts
+     /\ ctxCalled' = CASE ev[1] = "usage" -> TRUE
+                      [] ev[1] \in {"compact", "exited"} -> FALSE
+                      [] OTHER -> ctxCalled
+     /\ ctxHeard' = IF ev[1] \in {"usage", "compact"} THEN ev[2] ELSE ctxHeard
+     /\ ctxFloor' = IF ev[1] = "compact" THEN ev[2] ELSE ctxFloor
+     /\ ctxOutdated' = CASE ev[1] = "compact" -> ctxAsk /= 0
+                        [] ev[1] = "exited" -> FALSE
+                        [] OTHER -> ctxOutdated
+     /\ ctxReply' = IF ev[1] = "exited" THEN 0 ELSE ctxReply
+     /\ CASE ev[1] \in {"usage", "turnDone"} -> AskContext(ctxCalled', ctxAsk, ctxAgain, ctxHeld)
+          [] ev[1] = "exited" ->
+               /\ ctxAsk' = 0 /\ ctxAgain' = FALSE /\ UNCHANGED <<pipe, stdinOpen>>
+               /\ ctxHeld' = IF ctxAsk /= 0 THEN 0 ELSE ctxHeld
+          [] OTHER ->
+               /\ UNCHANGED <<ctxAsk, ctxAgain, pipe, stdinOpen>>
+               /\ ctxHeld' = IF ev[1] = "compact" THEN 0 ELSE ctxHeld
+  /\ UNCHANGED <<alive, busy, turn, queue, cOpen, cRun, asked, out, mark,
+                 dBusy, lifecycle, waiting, pending, eofSeen, gone, procs, exits,
                  clicked, sends, resent, toldSet, accepted, delivered, interrupts, droppedStop,
                  stopped, checking, checkProc, restarts>>
 
@@ -538,6 +636,9 @@ ClientResume ==
   /\ live' = TRUE /\ procs' = procs + 1 /\ vLive' = TRUE
   /\ held' = again /\ resent' = resent \cup again
   /\ failed' = failed \cup (lost \cap toldSet)
+  \* ContextMeter::launched: the answer held stays until the new process's first call
+  /\ ctxAsk' = 0 /\ ctxReply' = 0 /\ ctxOutdated' = FALSE /\ ctxAgain' = FALSE /\ ctxCalled' = FALSE
+  /\ UNCHANGED <<mark, ctxHeld, ctxFloor, ctxHeard, ctxTimeouts>>
   /\ UNCHANGED <<turn, asked, exits, inTurn, stored, streaming, vOpen, clicked, chip,
                  sends, toldSet, accepted, delivered, interrupts, droppedStop>>
 
@@ -557,16 +658,21 @@ Calm(A) == Same(A /\ UNCHANGED armed)
 \* The steps that leave the relay's resends and the desktop's Stop as they are.
 Frame(A) == A /\ UNCHANGED <<dropped, resendDue, stopped, resolves, checking, checkProc, restarts>>
 
+\* The steps that leave claude's context and the meter as they are.
+Still(A) == A /\ UNCHANGED <<mark, meterVars>>
+
 Next ==
-  \/ \E m \in Composer : Calm(ClientSend(m)) \/ ClientNow(m) \/ Same(Frame(ClientWithdraw(m)))
-  \/ ClientNowWaiting \/ Same(Frame(DriverNow))
-  \/ \E m \in Agent : Calm(AgentCheck(m) \/ AgentHold(m))
-  \/ \E r \in Asks : Calm(Frame(ClientAnswer(r) \/ AgentAnswer(r) \/ ClaudeAsk(r) \/ ClaudeRemoteAnswer(r) \/ ClaudeToolDone(r)))
-  \/ Calm(Interrupt)
-  \/ Frame(ClaudeRead) /\ UNCHANGED <<armed, nows>>
-  \/ Calm(Frame(ClaudeTakeQueued \/ ClaudeFinish \/ ClaudeStartQueued \/ ClaudeOpensOwn \/ ClaudeExit))
-  \/ Same(Frame(DriverRead \/ ClientResume)) \/ Calm(Frame(ClientReload))
-  \/ Calm(Relay \/ RelayResend \/ ClientRestart) \/ Done
+  \/ \E m \in Composer : Still(Calm(ClientSend(m)) \/ ClientNow(m) \/ Same(Frame(ClientWithdraw(m))))
+  \/ Still(ClientNowWaiting \/ Same(Frame(DriverNow)))
+  \/ \E m \in Agent : Still(Calm(AgentCheck(m) \/ AgentHold(m)))
+  \/ \E r \in Asks : Still(Calm(Frame(ClientAnswer(r) \/ AgentAnswer(r) \/ ClaudeAsk(r) \/ ClaudeRemoteAnswer(r) \/ ClaudeToolDone(r))))
+  \/ Still(Calm(Interrupt))
+  \/ Still(Frame(ClaudeRead) /\ UNCHANGED <<armed, nows>>)
+  \/ Still(Calm(Frame(ClaudeTakeQueued \/ ClaudeFinish \/ ClaudeStartQueued \/ ClaudeOpensOwn \/ ClaudeExit)))
+  \/ Still(Same(Frame(DriverRead)) \/ Calm(Frame(ClientReload))) \/ Same(Frame(ClientResume))
+  \/ \E kind \in {"usage", "grow", "compact"} : Calm(Frame(ClaudeContext(kind)))
+  \/ Calm(Frame(ClaudeReadContext \/ DriverReadContext \/ ContextAnswered \/ ContextTimesOut))
+  \/ Calm(Relay) \/ Still(Calm(RelayResend \/ ClientRestart)) \/ Done
 
 Spec == Init /\ [][Next]_vars
 
@@ -628,6 +734,25 @@ NowAnswered == ~cutOwn
 OneUnread ==
   lifecycle = "boot" => Cardinality({m \in Msgs : InSeq(<<"msg", m>>, pipe) /\ (m \in stored \/ InSeq(<<"echo", m>>, bus))}) <= 1
 
+\* At most one get_context_usage is on its way, but for one that timed out.
+OneContextRead ==
+  Cardinality({i \in 1..Len(pipe) : pipe[i][1] = "context"})
+    + Cardinality({i \in 1..Len(out) : out[i][1] = "context"}) <= 1 + ctxTimeouts
+
+\* No answer from before a compaction is held after it.
+NoStaleContext == ctxHeld = 0 \/ ctxHeld >= ctxFloor
+
+\* An answer older than the last call heard is held only while its replacement is on its way: once
+\* that request times out, dies with claude or can't be sent, nothing is.
+FailedAskLetsGo == ctxAsk = 0 /\ ctxHeld /= 0 => ctxHeld >= ctxHeard
+
+\* Once nothing is in flight, the meter waits on no answer, and a process that has made a call
+\* since it came up or compacted shows its context as it now is, however its last turn ended.
+ContextFollows ==
+  (Quiet /\ ctxReply = 0) =>
+    /\ ctxAsk = 0
+    /\ (alive /\ ctxCalled /\ ctxTimeouts = 0) => ctxHeld = mark
+
 TypeOK ==
   /\ armed \subseteq Composer /\ nows \in Nat /\ cutOwn \in BOOLEAN
   /\ alive \in BOOLEAN /\ busy \in BOOLEAN /\ turn \in Nat
@@ -636,4 +761,6 @@ TypeOK ==
   /\ chip \in [Composer -> {"none", "delivered", "unechoed", "queued", "returned"}]
   /\ accepted \subseteq Msgs /\ failed \subseteq Msgs
   /\ held \subseteq Agent /\ resent \subseteq Agent /\ toldSet \subseteq Agent /\ checking \subseteq Agent
+  /\ mark \in 1..MaxMarks + 1 /\ {ctxHeld, ctxReply, ctxFloor, ctxHeard} \subseteq 0..mark
+  /\ ctxAsk \in 0..MaxTimeouts + 1 /\ {ctxOutdated, ctxAgain, ctxCalled} \subseteq BOOLEAN
 =============================================================================

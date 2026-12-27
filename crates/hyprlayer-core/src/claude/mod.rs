@@ -1,3 +1,4 @@
+mod context;
 pub mod driver;
 pub mod events;
 pub mod memory;

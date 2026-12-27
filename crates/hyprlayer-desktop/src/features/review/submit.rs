@@ -3,8 +3,8 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, WeakEntity, Window, div,
+    IntoElement, MouseButton, ParentElement as _, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, WeakEntity, Window, div,
 };
 use gpui_component::button::Button;
 use gpui_component::{Disableable as _, Sizable as _};
@@ -19,13 +19,16 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{Value, json};
 
 use super::ReviewTab;
+use super::keyboard::Did;
 use super::model;
 use super::slots::act;
 use crate::error::UiError;
+use crate::format::harness_label;
 
 pub struct Submit {
     verdict: ReviewVerdict,
-    summary: Entity<TextareaState>,
+    chosen: bool,
+    pub(super) summary: Entity<TextareaState>,
     sending: bool,
     error: Option<UiError>,
     _events: Subscription,
@@ -40,67 +43,107 @@ fn verdict_name(v: ReviewVerdict) -> &'static str {
 }
 
 impl ReviewTab {
-    pub(super) fn open_submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_submit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Did {
         if self.submit.is_some() {
-            self.close_submit(cx);
-            return;
+            self.close_submit(window, cx);
+            return Did::Acted;
         }
         let Some(review) = self.data(cx) else {
-            return;
+            return Did::Refused("The review is still loading");
         };
         if model::undelivered(review) {
-            return;
+            return Did::Refused("Your last round isn't delivered yet");
         }
-        let verdict = model::default_verdict(model::unsent(review), self.agent_working(cx));
+        let verdict = model::default_verdict(
+            model::unsent(review) + self.unposted(cx),
+            self.agent_working(cx),
+        );
+        if let Some(mut kept) = self.kept.take() {
+            if !kept.chosen {
+                kept.verdict = verdict;
+            }
+            kept.summary.update(cx, |s, cx| s.focus(window, cx));
+            self.submit = Some(kept);
+            cx.notify();
+            return Did::Acted;
+        }
         let summary = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(2, 8)
                 .placeholder("Summary (optional)")
         });
-        let events = cx.subscribe(&summary, |this, _, event: &InputEvent, cx| match event {
-            InputEvent::PressEnter {
-                secondary: true, ..
-            } => this.send_submit(cx),
-            InputEvent::Change => cx.notify(),
-            _ => {}
+        let events = cx.subscribe(&summary, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
         });
         summary.update(cx, |s, cx| s.focus(window, cx));
         self.submit = Some(Submit {
             verdict,
+            chosen: false,
             summary,
             sending: false,
             error: None,
             _events: events,
         });
         cx.notify();
+        Did::Acted
     }
 
-    /// A round in flight keeps the popover, so its error has somewhere to show.
-    fn close_submit(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn close_submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.keys.focus.focus(window, cx);
         if self.submit.as_ref().is_some_and(|s| !s.sending) {
-            self.submit = None;
+            self.kept = self
+                .submit
+                .take()
+                .filter(|s| !s.summary.read(cx).value().trim().is_empty());
             cx.notify();
         }
+    }
+
+    pub(super) fn step_verdict(&mut self, forward: bool, cx: &mut Context<Self>) -> Did {
+        let Some(at) = self.submit.as_ref().map(|s| s.verdict) else {
+            return Did::Passed;
+        };
+        let busy = self.agent_working(cx);
+        let open: Vec<ReviewVerdict> = [
+            ReviewVerdict::Comment,
+            ReviewVerdict::RequestChanges,
+            ReviewVerdict::Approve,
+        ]
+        .into_iter()
+        .filter(|v| *v != ReviewVerdict::RequestChanges || !busy)
+        .collect();
+        let n = open.len();
+        let to = match (open.iter().position(|v| *v == at), forward) {
+            (Some(ix), true) => (ix + 1) % n,
+            (Some(ix), false) => (ix + n - 1) % n,
+            (None, _) => 0,
+        };
+        self.choose_verdict(open[to], cx);
+        Did::Acted
     }
 
     fn choose_verdict(&mut self, verdict: ReviewVerdict, cx: &mut Context<Self>) {
         let blocked = verdict == ReviewVerdict::RequestChanges && self.agent_working(cx);
         if let Some(s) = self.submit.as_mut().filter(|_| !blocked) {
             s.verdict = verdict;
+            s.chosen = true;
         }
         cx.notify();
     }
 
     /// The popover closes only once the server took the round.
-    fn send_submit(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn send_submit(&mut self, cx: &mut Context<Self>) {
         let unsent = self.data(cx).map_or(0, model::unsent);
         let busy = self.agent_working(cx);
+        let waiting = self.unposted(cx) > 0;
         let Some(s) = self.submit.as_mut() else {
             return;
         };
         let summary = s.summary.read(cx).value().trim().to_string();
         let blocked = s.verdict == ReviewVerdict::RequestChanges && busy;
-        if s.sending || blocked || model::needs_summary(unsent, s.verdict, &summary) {
+        if s.sending || waiting || blocked || model::needs_summary(unsent, s.verdict, &summary) {
             return;
         }
         s.sending = true;
@@ -144,6 +187,10 @@ impl ReviewTab {
 }
 
 impl Submit {
+    pub fn summary(&self, cx: &App) -> String {
+        self.summary.read(cx).value().to_string()
+    }
+
     pub fn dump(&self, tab: &ReviewTab, cx: &App) -> Value {
         let unsent = tab.data(cx).map_or(0, model::unsent);
         let summary = self.summary.read(cx).value().to_string();
@@ -152,6 +199,7 @@ impl Submit {
             "summary": summary,
             "needsSummary": model::needs_summary(unsent, self.verdict, &summary),
             "sending": self.sending,
+            "waiting": tab.waiting(cx),
             "error": self.error.as_ref().map(|e| e.code.clone()),
         })
     }
@@ -161,24 +209,26 @@ impl Submit {
         let review = tab.data(cx);
         let unsent = review.map_or(0, model::unsent);
         let agent = tab.agent_label(cx);
+        let the_agent = harness_label(tab.implement(cx).map(|s| s.harness));
         let busy = tab.agent_working(cx);
         let total = review.map_or(0, |r| r.files.files.len());
         let viewed = tab.viewed(cx).len();
         let summary = self.summary.read(cx).value().to_string();
         let needs = model::needs_summary(unsent, self.verdict, &summary);
         let blocked = self.verdict == ReviewVerdict::RequestChanges && busy;
+        let waiting = tab.waiting(cx);
         let options = [
             (
                 ReviewVerdict::Comment,
                 "Comment",
-                format!("Keep your notes on the review. {agent} won't act on them."),
+                format!("Keep your notes on the review. {the_agent} won't act on them."),
                 false,
             ),
             (
                 ReviewVerdict::RequestChanges,
                 "Request changes",
                 if busy {
-                    format!("{agent} is still working")
+                    format!("{the_agent} is still working")
                 } else {
                     format!(
                         "Send your comments to {agent} as a fix task in this session. Files it touches go back to unviewed."
@@ -272,16 +322,44 @@ impl Submit {
                 .flex()
                 .flex_col()
                 .gap(zpx(12.))
-                .on_action(move |_: &Escape, _, cx| {
-                    let _ = close.update(cx, |tab, cx| tab.close_submit(cx));
+                .on_action(move |_: &Escape, window, cx| {
+                    let _ = close.update(cx, |tab, cx| {
+                        hyprlayer_ui::keys::spend(cx);
+                        tab.close_submit(window, cx)
+                    });
                 })
-                .when(unsent > 0, |d| {
-                    d.child(div().typed(Type::Ui).text_color(t.ink_2).child(format!(
-                        "{} {} waiting for a verdict.",
-                        crate::format::plural(unsent, "comment"),
-                        if unsent == 1 { "is" } else { "are" }
-                    )))
+                .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
                 })
+                .child(
+                    div()
+                        .flex()
+                        .items_baseline()
+                        .gap(zpx(8.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .typed(Type::Ui)
+                                .text_color(t.ink_2)
+                                .when(unsent > 0, |d| {
+                                    d.child(format!(
+                                        "{} {} waiting for a verdict.",
+                                        crate::format::plural(unsent, "comment"),
+                                        if unsent == 1 { "is" } else { "are" }
+                                    ))
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .typed(Type::Meta)
+                                .tabular()
+                                .text_color(t.ink_dim)
+                                .child(format!("{viewed} / {total} viewed")),
+                        ),
+                )
                 .child(tracked(
                     "review-summary",
                     div()
@@ -300,6 +378,16 @@ impl Submit {
                         ),
                 ))
                 .child(div().flex().flex_col().gap(zpx(4.)).children(radios))
+                .children(waiting.clone().map(|why| {
+                    tracked(
+                        "review-submit-waiting",
+                        div()
+                            .relative()
+                            .typed(Type::Body)
+                            .text_color(t.ink_2)
+                            .child(why),
+                    )
+                }))
                 .children(self.error.as_ref().map(|e| {
                     div()
                         .typed(Type::Body)
@@ -310,15 +398,8 @@ impl Submit {
                     div()
                         .flex()
                         .items_center()
+                        .justify_end()
                         .gap(zpx(8.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .typed(Type::Meta)
-                                .tabular()
-                                .text_color(t.ink_dim)
-                                .child(format!("{viewed} / {total} viewed")),
-                        )
                         .child(tracked(
                             "review-submit-cancel",
                             Button::new("review-submit-cancel")
@@ -327,7 +408,9 @@ impl Submit {
                                 .outline()
                                 .label("Cancel")
                                 .disabled(self.sending)
-                                .on_click(act(weak, |tab, _, cx| tab.close_submit(cx))),
+                                .on_click(act(weak, |tab, window, cx| {
+                                    tab.close_submit(window, cx)
+                                })),
                         ))
                         .child(tracked(
                             "review-submit-send",
@@ -338,7 +421,7 @@ impl Submit {
                                     .label(primary)
                                     .loading(self.sending)
                                     .on_click(act(weak, |tab, _, cx| tab.send_submit(cx))),
-                                needs || blocked || self.sending,
+                                needs || blocked || waiting.is_some() || self.sending,
                                 cx,
                             ),
                         )),

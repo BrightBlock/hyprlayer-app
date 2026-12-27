@@ -10,6 +10,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity, div,
 };
 use hyprlayer_core::review::diff::ReviewFile;
+use hyprlayer_ui::cursor;
 use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{Tokens, tokens};
@@ -203,7 +204,7 @@ pub fn dump(cards: &[PhaseCard]) -> Value {
 }
 
 /// `FileChips`: a chip selects its file in Files.
-fn chips(files: &Files, weak: &WeakEntity<ReviewTab>, t: &Tokens) -> AnyElement {
+fn chips(files: &Files, paint: &Paint, t: &Tokens) -> AnyElement {
     if files.chips.is_empty() {
         return tracked_with(
             || format!("review-plan-empty:{}", files.group),
@@ -223,6 +224,11 @@ fn chips(files: &Files, weak: &WeakEntity<ReviewTab>, t: &Tokens) -> AnyElement 
         .children(files.chips.iter().map(|c| {
             let id = format!("review-plan-chip:{}:{}", files.group, c.path);
             let path = c.path.clone();
+            let here = paint
+                .cursor
+                .at
+                .as_ref()
+                .is_some_and(|(group, path)| *group == files.group && *path == c.path);
             let mark = c.viewed.then(|| {
                 tracked_with(
                     || format!("{id}:viewed"),
@@ -247,6 +253,16 @@ fn chips(files: &Files, weak: &WeakEntity<ReviewTab>, t: &Tokens) -> AnyElement 
                     .rounded(zpx(4.))
                     .border_1()
                     .border_color(edge)
+                    .when(here, |d| {
+                        d.bg(t.cursor.wash)
+                            .child(
+                                cursor::bar(paint.cursor.bright, t)
+                                    .top(zpx(4.))
+                                    .bottom(zpx(4.))
+                                    .rounded(zpx(2.)),
+                            )
+                            .child(paint.tab.chaser(paint.weak))
+                    })
                     .typed(Type::Meta)
                     .text_color(if c.viewed { t.ink_4 } else { t.ink_2 })
                     .cursor_pointer()
@@ -258,7 +274,9 @@ fn chips(files: &Files, weak: &WeakEntity<ReviewTab>, t: &Tokens) -> AnyElement 
                             .truncate()
                             .child(basename(&c.path).to_string()),
                     )
-                    .on_click(act(weak, move |tab, _, cx| tab.select_from_plan(&path, cx))),
+                    .on_click(act(paint.weak, move |tab, _, cx| {
+                        tab.select_from_plan(&path, cx)
+                    })),
             )
         }))
         .into_any_element()
@@ -285,7 +303,7 @@ fn checkbox(checked: bool, t: &Tokens) -> impl IntoElement {
         })
 }
 
-fn phase_card(p: &PhaseCard, weak: &WeakEntity<ReviewTab>, t: &Tokens) -> AnyElement {
+fn phase_card(p: &PhaseCard, paint: &Paint, t: &Tokens) -> AnyElement {
     let tasks = (!p.tasks.is_empty()).then(|| {
         let count = p.tasks.len();
         div()
@@ -311,7 +329,7 @@ fn phase_card(p: &PhaseCard, weak: &WeakEntity<ReviewTab>, t: &Tokens) -> AnyEle
                         .text_color(t.ink)
                         .child(task.title.clone()),
                     )
-                    .child(chips(&task.files, weak, t))
+                    .child(chips(&task.files, paint, t))
             }))
     });
     let criteria = (!p.criteria.is_empty()).then(|| {
@@ -392,14 +410,32 @@ fn phase_card(p: &PhaseCard, weak: &WeakEntity<ReviewTab>, t: &Tokens) -> AnyEle
                 )
             }),
     )
-    .children(p.files.as_ref().map(|f| chips(f, weak, t)))
+    .children(p.files.as_ref().map(|f| chips(f, paint, t)))
     .children(tasks)
     .children(criteria)
     .into_any_element()
 }
 
-pub fn render(cards: &[PhaseCard], weak: &WeakEntity<ReviewTab>, cx: &App) -> AnyElement {
+pub struct ChipCursor {
+    pub at: Option<(String, String)>,
+    pub bright: bool,
+}
+
+struct Paint<'a> {
+    cursor: &'a ChipCursor,
+    tab: &'a ReviewTab,
+    weak: &'a WeakEntity<ReviewTab>,
+}
+
+pub fn render(
+    cards: &[PhaseCard],
+    cursor: &ChipCursor,
+    tab: &ReviewTab,
+    weak: &WeakEntity<ReviewTab>,
+    cx: &App,
+) -> AnyElement {
     let t = tokens(cx);
+    let paint = Paint { cursor, tab, weak };
     tracked(
         "review-plan",
         div()
@@ -407,7 +443,8 @@ pub fn render(cards: &[PhaseCard], weak: &WeakEntity<ReviewTab>, cx: &App) -> An
             .relative()
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll(),
+            .overflow_y_scroll()
+            .track_scroll(&tab.keys.plan_scroll),
     )
     .child(
         div()
@@ -425,7 +462,7 @@ pub fn render(cards: &[PhaseCard], weak: &WeakEntity<ReviewTab>, cx: &App) -> An
                     .text_color(t.ink)
                     .child("Plan coverage"),
             )
-            .children(cards.iter().map(|p| phase_card(p, weak, &t))),
+            .children(cards.iter().map(|p| phase_card(p, &paint, &t))),
     )
     .into_any_element()
 }

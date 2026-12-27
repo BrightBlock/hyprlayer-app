@@ -57,8 +57,7 @@ pub fn banner(entry: &SessionEntry, doc: Option<String>, dismissed: bool) -> Opt
     if let Some(path) = doc {
         return Some(Banner::Ready(path));
     }
-    let window = view.context_window.filter(|w| *w > 0)?;
-    let used = f64::from(view.context_tokens?) / f64::from(window);
+    let used = entry.context_use()?.fraction()?;
     if dismissed || used < THRESHOLD {
         return None;
     }

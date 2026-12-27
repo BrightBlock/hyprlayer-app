@@ -430,7 +430,7 @@ fn card(item: &FleetItem, project: &dyn Fn(&str) -> String, now: f64) -> Card {
         meter: item
             .meter
             .filter(|_| running)
-            .map(|m| ((m.fraction * 100.0).round() as u32).max(2)),
+            .map(|fraction| ((fraction * 100.0).round() as u32).max(2)),
     }
 }
 

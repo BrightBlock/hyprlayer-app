@@ -32,6 +32,7 @@ async fn drives_a_real_no_tool_turn_to_completion() {
         fresh_system_prompt: false,
         env: std::env::vars().collect(),
         claude_config_dir: std::env::home_dir().map(|h| h.join(".claude")),
+        home_dir: std::env::home_dir(),
         mcp_config: None,
         plugin_dir: None,
         launch_dir: std::env::temp_dir().join(format!("hyprlayer-smoke-{}", uuid::Uuid::new_v4())),

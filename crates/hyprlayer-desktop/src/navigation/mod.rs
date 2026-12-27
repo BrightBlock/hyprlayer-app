@@ -27,6 +27,7 @@ use hyprlayer_core::settings::AppSettings;
 use hyprlayer_models::{LeadQueueItem, LeadView, PtyAgent, SessionOrigin, SessionState};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::rpc::{ArchivedWorkstreamView, WorkstreamView};
+use hyprlayer_ui::keys;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::{Anchors, Carry, tracked};
@@ -1835,6 +1836,9 @@ impl Navigation {
     }
 
     pub fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if crate::features::review::shown(self) {
+            keys::spend(cx);
+        }
         self.set_overlay(None);
         self.board.update(cx, |b, cx| b.close_picker(cx));
         self.status_open = false;
@@ -1917,6 +1921,9 @@ impl Navigation {
     }
 
     fn on_archive_tab(&mut self, _: &TabArchive, window: &mut Window, cx: &mut Context<Self>) {
+        if crate::features::review::shown(self) {
+            return crate::features::review::close(self, cx);
+        }
         self.archive_active_tab(window, cx);
     }
 
@@ -1964,6 +1971,9 @@ impl Navigation {
     }
 
     fn on_close_tab(&mut self, _: &TabClose, _: &mut Window, cx: &mut Context<Self>) {
+        if crate::features::review::shown(self) {
+            return;
+        }
         self.with_tabs(cx, |t, closed| {
             let Some(id) = t.active_tab().map(|tab| tab.id) else {
                 return false;
@@ -1995,11 +2005,20 @@ impl Navigation {
         self.tab_command(cx, |t| t.focus_side(side));
     }
 
+    fn on_cycle_tab(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if !crate::features::review::shown(self) {
+            self.tab_command(cx, |t| t.cycle(forward));
+        }
+    }
+
     fn on_select(&mut self, index: usize, cx: &mut Context<Self>) {
         self.tab_command(cx, |t| t.select(index));
     }
 
     fn on_cycle_stage(&mut self, _: &WsCycleStage, window: &mut Window, cx: &mut Context<Self>) {
+        if crate::features::review::shown(self) {
+            return cx.propagate();
+        }
         // Only an agent tab with no session yet picks its stage.
         let fresh = self
             .current_tabs()
@@ -2135,9 +2154,17 @@ impl Navigation {
         self.popover = open;
     }
 
+    pub(crate) fn layered(&mut self, cx: &App) -> bool {
+        self.follow_popovers(cx);
+        self.newest_layer().is_some()
+    }
+
     /// `useEscape`: the layer opened last closes first, so an overlay raised over a drawer takes
     /// Escape and the drawer stays.
     fn on_dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
+        if crate::features::review::shown(self) && !keys::once(cx) {
+            return;
+        }
         // A popover closed from inside its own render notifies nothing, so re-read before judging.
         self.follow_popovers(cx);
         match self.newest_layer() {
@@ -2341,9 +2368,17 @@ impl Render for Navigation {
             // The shown tab takes focus back as it paints, after the shell's (defers run in order).
             self.shown = None;
         }
-        if refocus || window.focused(cx).is_none() {
-            let focus = self.focus.clone();
-            window.defer(cx, move |window, cx| focus.focus(window, cx));
+        let reviewing = crate::features::review::shown(self);
+        let stray = reviewing && self.overlay.is_none() && self.focus.is_focused(window);
+        if refocus || stray || window.focused(cx).is_none() {
+            let nav = cx.entity();
+            window.defer(cx, move |window, cx| {
+                let focus = crate::features::review::focus(nav.read(cx), cx)
+                    .unwrap_or_else(|| nav.read(cx).focus.clone());
+                if !focus.is_focused(window) {
+                    focus.focus(window, cx);
+                }
+            });
         }
         let t = tokens(cx);
         let page = self.render_page(window, cx).into_any_element();
@@ -2356,7 +2391,10 @@ impl Render for Navigation {
             .id("shell")
             .key_context(self.scopes().as_str())
             .track_focus(&self.focus)
-            .capture_key_down(cx.listener(|this, e: &KeyDownEvent, _, _| this.key_held = e.is_held))
+            .capture_key_down(cx.listener(|this, e: &KeyDownEvent, _, _| {
+                this.key_held = e.is_held;
+            }))
+            .capture_key_up(|e, _, cx| keys::released(e, cx))
             .size_full()
             .relative()
             .flex()
@@ -2408,6 +2446,9 @@ impl Render for Navigation {
             // newer layer keeps it, so the field's Escape runs and `Dismiss` reaches that layer.
             .capture_action(
                 cx.listener(|this, _: &gpui_component::input::Escape, _, cx| {
+                    if crate::features::review::shown(this) && keys::repeating(cx) {
+                        return cx.stop_propagation();
+                    }
                     this.follow_popovers(cx);
                     if this.newest_layer() == Some(Layer::Drawer) {
                         this.set_drawer(None);
@@ -2471,14 +2512,8 @@ impl Render for Navigation {
                         this.on_focus_side(Side::Down, cx)
                     }),
                 )
-                .on_action(
-                    cx.listener(|this, _: &TabNext, _, cx| this.tab_command(cx, |t| t.cycle(true))),
-                )
-                .on_action(
-                    cx.listener(|this, _: &TabPrev, _, cx| {
-                        this.tab_command(cx, |t| t.cycle(false))
-                    }),
-                )
+                .on_action(cx.listener(|this, _: &TabNext, _, cx| this.on_cycle_tab(true, cx)))
+                .on_action(cx.listener(|this, _: &TabPrev, _, cx| this.on_cycle_tab(false, cx)))
                 .on_action(cx.listener(|this, _: &TabSelect1, _, cx| this.on_select(0, cx)))
                 .on_action(cx.listener(|this, _: &TabSelect2, _, cx| this.on_select(1, cx)))
                 .on_action(cx.listener(|this, _: &TabSelect3, _, cx| this.on_select(2, cx)))
@@ -2511,7 +2546,9 @@ impl Render for Navigation {
                     }),
                 )
                 .on_action(cx.listener(|this, _: &WsReview, _, cx| {
-                    crate::features::review::toggle(this, cx)
+                    if keys::once(cx) {
+                        crate::features::review::toggle(this, cx)
+                    }
                 }))
                 .on_action(cx.listener(|this, _: &SessionStop, _, cx| {
                     if let Some(tab) = this.active_session_tab() {
@@ -2519,13 +2556,15 @@ impl Render for Navigation {
                     }
                 }))
                 .on_action(cx.listener(|this, _: &SessionClear, window, cx| {
-                    if let Some(tab) = this.active_session_tab() {
+                    let reviewing = crate::features::review::shown(this);
+                    if let Some(tab) = this.active_session_tab().filter(|_| !reviewing) {
                         tab.update(cx, |t, cx| t.clear_active(window, cx));
                     }
                 }))
                 // `historyNext` registers only while a walk runs, and then works wherever focus is.
                 .on_action(cx.listener(|this, _: &SessionHistoryNext, window, cx| {
-                    let walking = (this.active_session_tab())
+                    let reviewing = crate::features::review::shown(this);
+                    let walking = (this.active_session_tab().filter(|_| !reviewing))
                         .and_then(|tab| tab.read(cx).composer(cx))
                         .filter(|c| c.read(cx).walking());
                     match walking {

@@ -6,9 +6,10 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Anchor, AnyElement, App, Context, Div, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, WeakEntity, Window, anchored, div, list, relative,
+    Action, Anchor, AnyElement, App, Context, Div, Entity, FontWeight, Hsla,
+    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Render,
+    SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, anchored, div,
+    list, relative,
 };
 use gpui_component::Sizable as _;
 use gpui_component::tooltip::Tooltip;
@@ -19,8 +20,9 @@ use hyprlayer_server::rpc::WorkstreamView;
 use hyprlayer_ui::badge::{Tone, soft as badge, tag};
 use hyprlayer_ui::button::{Look, Scale, Variant, button, sm, web_button};
 use hyprlayer_ui::checkbox::checkbox;
+use hyprlayer_ui::cursor;
 use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
-use hyprlayer_ui::input::Input;
+use hyprlayer_ui::input::{Enter, Escape, Input, InputState, MoveDown};
 use hyprlayer_ui::rows::{Tier, row};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::segmented::{Pick, segmented, segmented_with};
@@ -28,6 +30,7 @@ use hyprlayer_ui::theme::{Ground, Tokens, tokens};
 use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
+use super::keyboard::Area;
 use super::model::{self, Chip, GroupBy, GroupKind, basename, dirname};
 use super::slots::{act, item};
 use super::{ReviewTab, Showing, coverage};
@@ -104,7 +107,13 @@ impl Render for ReviewTab {
             cx.defer_in(window, |tab, window, cx| tab.arrive(window, cx));
         }
         self.hold_implement(cx);
+        self.follow_focus(window, cx);
+        let on_line = self.mark_line(window, cx);
+        if let Some(diff) = self.shown_diff(cx) {
+            diff.update(cx, |d, _| d.paint_cursor(on_line));
+        }
         let weak = cx.weak_entity();
+        let root = self.bind_keys(div(), cx);
         let cx: &App = cx;
         let t = tokens(cx);
         let query = self.review.read(cx);
@@ -116,7 +125,7 @@ impl Render for ReviewTab {
                 None => loading(&t),
             },
             Some(_) if plan_tab.is_some() => match plan_tab.and_then(|p| self.coverage(p, cx)) {
-                Some(cards) => coverage::render(&cards, &weak, cx),
+                Some(cards) => self.plan_view(&cards, &weak, window, cx),
                 None => match plan_tab.and_then(|p| p.error.as_ref()) {
                     Some(e) => error_text(&e.message, &t),
                     None => loading(&t),
@@ -127,12 +136,11 @@ impl Render for ReviewTab {
                 .flex_1()
                 .min_h_0()
                 .flex()
-                .child(self.tree(review, &weak, cx))
+                .child(self.tree(review, &weak, window, cx))
                 .child(self.pane_view(review, &weak, window, cx))
                 .into_any_element(),
         };
-        div()
-            .size_full()
+        root.size_full()
             .relative()
             .flex()
             .flex_col()
@@ -216,7 +224,9 @@ impl ReviewTab {
                         ))
                         .when(busy, |b| b.opacity(0.5).cursor_default())
                         .when(!busy, |b| {
-                            b.on_click(act(weak, |tab, _, cx| tab.mark_all_viewed(cx)))
+                            b.on_click(act(weak, |tab, _, cx| {
+                                tab.mark_all_viewed(cx);
+                            }))
                         }),
                     ))
                 })
@@ -250,7 +260,9 @@ impl ReviewTab {
             })
             .when(blocked, |b| b.opacity(0.5).cursor_default())
             .when(!blocked, |b| {
-                b.on_click(act(weak, |tab, window, cx| tab.open_submit(window, cx)))
+                b.on_click(act(weak, |tab, window, cx| {
+                    tab.open_submit(window, cx);
+                }))
             }),
         );
         let ws = self.workstream(cx);
@@ -358,20 +370,38 @@ impl ReviewTab {
             .into_any_element()
     }
 
-    fn workstream(&self, cx: &App) -> Option<WorkstreamView> {
+    pub(super) fn workstream(&self, cx: &App) -> Option<WorkstreamView> {
         cx.try_global::<crate::services::Services>()
             .and_then(|s| s.workstream(&self.ws, cx))
     }
 
-    /// `Open`: the file in the default editor; a deleted file has nothing to open.
-    fn open_button(&self, file: &ReviewFile, cx: &App) -> Option<AnyElement> {
+    fn plan_view(
+        &self,
+        cards: &[coverage::PhaseCard],
+        weak: &WeakEntity<ReviewTab>,
+        window: &Window,
+        cx: &App,
+    ) -> AnyElement {
+        let at = self.chip_here(cx);
+        let cursor = coverage::ChipCursor {
+            at,
+            bright: self.keys.focus.is_focused(window),
+        };
+        coverage::render(cards, &cursor, self, weak, cx)
+    }
+
+    pub(super) fn open_effect(&self, file: &ReviewFile, cx: &App) -> Option<Effect> {
         let editor = (file.change != FileChangeKind::Deleted)
             .then(|| self.open_in.read(cx).default_editor())
             .flatten()?;
-        let effect = Effect::OpenPath {
+        Some(Effect::OpenPath {
             path: Path::new(&self.workstream(cx)?.item.worktree_path).join(&file.path),
             app: editor.open_with.clone(),
-        };
+        })
+    }
+
+    fn open_button(&self, file: &ReviewFile, cx: &App) -> Option<AnyElement> {
+        let effect = self.open_effect(file, cx)?;
         Some(
             tracked(
                 "review-open-file",
@@ -388,14 +418,21 @@ impl ReviewTab {
         )
     }
 
-    fn tree(&self, review: &ReviewView, weak: &WeakEntity<ReviewTab>, cx: &App) -> AnyElement {
+    fn tree(
+        &self,
+        review: &ReviewView,
+        weak: &WeakEntity<ReviewTab>,
+        window: &Window,
+        cx: &App,
+    ) -> AnyElement {
         let t = tokens(cx);
         let viewed: Rc<HashSet<String>> =
             Rc::new(self.viewed(cx).into_iter().map(str::to_string).collect());
         let threads = self.threads(review, cx);
         let open = Rc::new(model::open_counts(&threads, &review.notes));
         let selected = self.current(cx).map(|(_, f)| f.path.clone());
-        let needle = self.filter.read(cx).value().trim().to_lowercase();
+        let needle = self.needle(cx);
+        let bright = self.bright(Area::Files, window, cx);
         let matches =
             |f: &&ReviewFile| needle.is_empty() || f.path.to_lowercase().contains(&needle);
         let file_index: HashMap<&str, usize> = review
@@ -474,6 +511,7 @@ impl ReviewTab {
                 *prev = keys;
             }
         }
+        self.reveal_file(cx);
         let rows = Rc::new(rows);
         let list_weak = weak.clone();
         let tree_view = list(self.tree_list.clone(), move |ix, _window, cx| {
@@ -552,6 +590,7 @@ impl ReviewTab {
                         viewed: &viewed,
                         open: &open,
                         selected: selected.as_deref(),
+                        cursor: matches!(item, TreeRow::File(_)).then_some(bright),
                         weak: &list_weak,
                     };
                     file_row(file, prefix, &ctx, cx)
@@ -633,6 +672,17 @@ impl ReviewTab {
                             .border_1()
                             .border_color(t.edge)
                             .bg(t.panel_2)
+                            .on_action({
+                                let weak = weak.clone();
+                                move |_: &Escape, window, cx| {
+                                    let _ = weak.update(cx, |t, cx| {
+                                        hyprlayer_ui::keys::spend(cx);
+                                        t.leave_filter(false, window, cx)
+                                    });
+                                }
+                            })
+                            .capture_action(to_list::<MoveDown>(weak, &self.filter))
+                            .capture_action(to_list::<Enter>(weak, &self.filter))
                             .child(
                                 Input::new(&self.filter)
                                     .small()
@@ -643,6 +693,7 @@ impl ReviewTab {
                     .children(toggle),
             )
             .child(tree_view)
+            .on_mouse_down(MouseButton::Left, area_click(weak, Area::Files))
             .into_any_element()
     }
 
@@ -662,10 +713,8 @@ impl ReviewTab {
         let total = ordered.len();
         let is_viewed = viewed.contains(file.path.as_str());
         let all_viewed = total > 0 && ordered.iter().all(|f| viewed.contains(f.path.as_str()));
-        let next = model::next_unviewed(&ordered, index, &viewed)
-            .or_else(|| (total > 1).then(|| ordered[(index + 1) % total]));
-        let sides = pane.sides.as_ref().and_then(|s| s.as_ref().ok());
-        let one_sided = sides.is_some_and(|s| !s.original_exists || !s.modified_exists);
+        let next = self.next_file(cx);
+        let one_sided = self.one_sided();
         let mode = if one_sided {
             DiffMode::Unified
         } else {
@@ -814,6 +863,7 @@ impl ReviewTab {
                 .flex_none()
                 .max_h(relative(0.4))
                 .overflow_y_scroll()
+                .track_scroll(&self.keys.above_scroll)
                 .border_b_1()
                 .border_color(t.edge)
                 .bg(t.surface_2.opacity(0.4))
@@ -876,7 +926,9 @@ impl ReviewTab {
                     .tab_index(0)
                     .focus_visible(move |s| s.bg(hover))
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                    .on_click(act(weak, |tab, _, cx| tab.viewed_next(cx))),
+                    .on_click(act(weak, |tab, _, cx| {
+                        tab.viewed_next(cx);
+                    })),
                 ))
             });
         div()
@@ -889,7 +941,34 @@ impl ReviewTab {
             .children(above)
             .child(div().flex_1().min_h_0().flex().flex_col().child(content))
             .child(footer)
+            .on_mouse_down(MouseButton::Left, area_click(weak, Area::Diff))
             .into_any_element()
+    }
+}
+
+fn to_list<A: Action>(
+    weak: &WeakEntity<ReviewTab>,
+    filter: &Entity<InputState>,
+) -> impl Fn(&A, &mut Window, &mut App) + 'static {
+    let (weak, filter) = (weak.clone(), filter.clone());
+    move |_, window, cx| {
+        if !filter.read(cx).is_composing() {
+            cx.stop_propagation();
+            let _ = weak.update(cx, |t, cx| t.leave_filter(true, window, cx));
+        }
+    }
+}
+
+fn area_click(
+    weak: &WeakEntity<ReviewTab>,
+    area: Area,
+) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
+    let weak = weak.clone();
+    move |_, _, cx| {
+        let _ = weak.update(cx, |t, cx| {
+            t.keys.area = area;
+            cx.notify();
+        });
     }
 }
 
@@ -911,6 +990,7 @@ struct RowCtx<'a> {
     viewed: &'a HashSet<String>,
     open: &'a HashMap<String, usize>,
     selected: Option<&'a str>,
+    cursor: Option<bool>,
     weak: &'a WeakEntity<ReviewTab>,
 }
 
@@ -959,10 +1039,17 @@ fn file_row(file: &ReviewFile, prefix: &str, ctx: &RowCtx, cx: &App) -> AnyEleme
     tracked(
         id.clone(),
         row(SharedString::from(id), Tier::Compact, cx)
+            .w_full()
             .gap(zpx(8.))
             .pl(zpx(8.))
             .pr(zpx(6.))
-            .when(selected, |r| r.bg(t.accent_soft))
+            .when(selected, |r| r.bg(t.cursor.wash))
+            .children(ctx.cursor.filter(|_| selected).map(|bright| {
+                cursor::bar(bright, &t)
+                    .top(zpx(5.))
+                    .bottom(zpx(5.))
+                    .rounded(zpx(2.))
+            }))
             .child(
                 div()
                     .flex_1()

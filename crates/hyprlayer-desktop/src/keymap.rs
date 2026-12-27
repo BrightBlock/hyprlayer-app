@@ -18,6 +18,7 @@ pub enum Category {
     Terminal,
     Session,
     Library,
+    Review,
     Help,
 }
 
@@ -27,6 +28,7 @@ pub enum When {
     Project,
     Workstream,
     Session,
+    Review,
 }
 
 impl When {
@@ -37,6 +39,7 @@ impl When {
             Self::Project => "Project",
             Self::Workstream => "Workstream",
             Self::Session => "Session",
+            Self::Review => "Review",
         }
     }
 }
@@ -132,6 +135,43 @@ commands! {
     SessionScrollTop "session.scrollTop" "Scroll Transcript to Top" Session Session Some("mod+up"), Some("ctrl+home"), ["ctrl+home"], [];
     SessionScrollBottom "session.scrollBottom" "Scroll Transcript to Bottom" Session Session Some("mod+down"), Some("ctrl+end"), ["ctrl+end"], [];
     DocNew "doc.new" "New Document" Library Always Some("mod+n"), Some("mod+n");
+    ReviewDown "review.down" "Move Down" Review Review Some("down"), Some("down"), ["j"], ["j"];
+    ReviewUp "review.up" "Move Up" Review Review Some("up"), Some("up"), ["k"], ["k"];
+    ReviewLeft "review.left" "Move Left: New Side, Old Side, Files" Review Review Some("left"), Some("left"), ["h"], ["h"];
+    ReviewRight "review.right" "Move Right: Files, Diff, New Side" Review Review Some("right"), Some("right"), ["l"], ["l"];
+    ReviewPageDown "review.pageDown" "Page Down" Review Review Some("pagedown"), Some("pagedown");
+    ReviewPageUp "review.pageUp" "Page Up" Review Review Some("pageup"), Some("pageup");
+    ReviewFirst "review.first" "Go to Top" Review Review Some("home"), Some("home"), ["mod+up"], ["ctrl+home"];
+    ReviewLast "review.last" "Go to Bottom" Review Review Some("end"), Some("end"), ["mod+down"], ["ctrl+end"];
+    ReviewNextFile "review.nextFile" "Next File" Review Review Some("bracketright"), Some("bracketright"), ["ctrl+tab"], ["mod+pagedown"];
+    ReviewPrevFile "review.prevFile" "Previous File" Review Review Some("bracketleft"), Some("bracketleft"), ["ctrl+shift+tab"], ["mod+pageup"];
+    ReviewNextChange "review.nextChange" "Next Change" Review Review Some("n"), Some("n"), ["f7"], ["f7"];
+    ReviewPrevChange "review.prevChange" "Previous Change" Review Review Some("p"), Some("p"), ["shift+f7"], ["shift+f7"];
+    ReviewNextComment "review.nextComment" "Next Comment" Review Review Some("shift+n"), Some("shift+n"), ["f8"], ["f8"];
+    ReviewPrevComment "review.prevComment" "Previous Comment" Review Review Some("shift+p"), Some("shift+p"), ["shift+f8"], ["shift+f8"];
+    ReviewOpen "review.open" "Open File, Show Lines or Show Comment" Review Review Some("enter"), Some("enter");
+    ReviewFilter "review.filter" "Filter Files" Review Review Some("slash"), Some("slash"), ["mod+f"], ["mod+f"];
+    ReviewComment "review.comment" "Comment on Line" Review Review Some("c"), Some("c");
+    ReviewReply "review.reply" "Reply" Review Review Some("r"), Some("r");
+    ReviewEdit "review.edit" "Edit Comment" Review Review Some("e"), Some("e");
+    ReviewDelete "review.delete" "Delete Comment or Draft" Review Review Some("d"), Some("d");
+    ReviewResolve "review.resolve" "Resolve / Reopen" Review Review Some("x"), Some("x");
+    ReviewViewedNext "review.viewedNext" "Mark Viewed, Next File" Review Review Some("v"), Some("v");
+    ReviewViewed "review.viewed" "Mark / Unmark Viewed" Review Review Some("shift+v"), Some("shift+v");
+    ReviewViewedAll "review.viewedAll" "Mark All Viewed" Review Review Some("shift+a"), Some("shift+a");
+    ReviewSubmit "review.submit" "Submit Review" Review Review Some("s"), Some("s");
+    ReviewSend "review.send" "Send Comment or Review" Review Review Some("mod+enter"), Some("mod+enter");
+    ReviewVerdictNext "review.verdictNext" "Next Verdict" Review Review Some("alt+down"), Some("alt+down");
+    ReviewVerdictPrev "review.verdictPrev" "Previous Verdict" Review Review Some("alt+up"), Some("alt+up");
+    ReviewResend "review.resend" "Resend Undelivered Review" Review Review Some("shift+s"), Some("shift+s");
+    ReviewLayout "review.layout" "Toggle Unified / Side by Side" Review Review Some("m"), Some("m");
+    ReviewGroupBy "review.groupBy" "Toggle Group by Plan Task / Folder" Review Review Some("g"), Some("g");
+    ReviewPlanTab "review.planTab" "Switch Files / Plan" Review Review Some("t"), Some("t");
+    ReviewOpenFile "review.openFile" "Open File in Editor" Review Review Some("o"), Some("o");
+    ReviewOpenPlan "review.openPlan" "Open Plan Document" Review Review Some("shift+o"), Some("shift+o");
+    ReviewBack "review.back" "Back One Step" Review Review Some("escape"), Some("escape");
+    ReviewClose "review.close" "Close Review" Review Review Some("mod+w"), Some("mod+w");
+    ReviewKeys "review.keys" "Show Review Shortcuts" Review Review Some("shift+slash"), Some("shift+slash");
     HelpTour "help.tour" "Take the Tour" Help Always None, None;
     HelpWhatsNew "help.whatsNew" "What's New" Help Always None, None;
     HelpResumeTour "help.resumeTour" "Resume the Tour" Help Always None, None;
@@ -213,13 +253,64 @@ fn is_nav_key(chord: &str) -> bool {
         .is_some_and(|k| matches!(k, "pageup" | "pagedown" | "home" | "end"))
 }
 
+const REVIEW_TYPING_CONTEXT: &str = "(Review && !Input) || (Review > Input)";
+
+const REVIEW_TYPING_COMMANDS: &[&str] =
+    &["review.send", "review.verdictNext", "review.verdictPrev"];
+
+const IDLE_IN_REVIEW: &[&str] = &[
+    "tab.archive",
+    "tab.close",
+    "tab.next",
+    "tab.prev",
+    "ws.cycleStage",
+    "session.clear",
+    "session.historyPrev",
+    "session.historyNext",
+    "session.scrollPageUp",
+    "session.scrollPageDown",
+    "session.scrollTop",
+    "session.scrollBottom",
+];
+
+fn has_primary_modifier(chord: &str) -> bool {
+    chord
+        .split('+')
+        .any(|p| matches!(p, "mod" | "meta" | "ctrl" | "alt"))
+}
+
+fn is_function_key(chord: &str) -> bool {
+    chord
+        .rsplit('+')
+        .next()
+        .and_then(|k| k.strip_prefix('f'))
+        .is_some_and(|n| n.parse::<u8>().is_ok())
+}
+
+pub fn accepts(cmd: &Command, chord: &str) -> bool {
+    !REVIEW_TYPING_COMMANDS.contains(&cmd.id)
+        || has_primary_modifier(chord)
+        || is_function_key(chord)
+}
+
+fn overlap(a: &Command, b: &Command) -> bool {
+    match (a.when, b.when) {
+        (When::Review, When::Review) => true,
+        (When::Review, _) => !IDLE_IN_REVIEW.contains(&b.id),
+        (_, When::Review) => !IDLE_IN_REVIEW.contains(&a.id),
+        _ => true,
+    }
+}
+
 /// `hasPrimaryModifier`: a chord of shift alone is left to a focused text field.
 /// Transcript scroll commands also match `Composer > Input` so they outrank gpui-component's
 /// `Input` bindings while staying out of other inputs (dialogs, search, questions).
 fn context(cmd: &Command, chord: &str) -> String {
-    let primary = chord
-        .split('+')
-        .any(|p| matches!(p, "mod" | "meta" | "ctrl" | "alt"));
+    let primary =
+        has_primary_modifier(chord) || (cmd.when == When::Review && is_function_key(chord));
+    if primary && REVIEW_TYPING_COMMANDS.contains(&cmd.id) {
+        return REVIEW_TYPING_CONTEXT.to_string();
+    }
     if COMPOSER_SCROLL_COMMANDS.contains(&cmd.id) && (primary || is_nav_key(chord)) {
         return COMPOSER_SCROLL_CONTEXT.to_string();
     }
@@ -348,6 +439,9 @@ pub fn chord_from(keystroke: &Keystroke, mac: bool) -> Option<String> {
 
 /// `formatChord`: glyphs on macOS, `Ctrl+Shift+K` elsewhere.
 pub fn format_chord(chord: &str, mac: bool) -> String {
+    if chord == "shift+slash" {
+        return "?".to_string();
+    }
     let parts: Vec<&str> = chord.split('+').collect();
     let (key, mods) = parts.split_last().unwrap_or((&"", &[]));
     let named = |mac_glyph: &'static str, other: &'static str| if mac { mac_glyph } else { other };
@@ -424,10 +518,12 @@ pub fn conflicts(
     if chord.is_empty() {
         return Vec::new();
     }
+    let this = command(self_id);
     COMMANDS
         .iter()
         .filter(|cmd| {
             cmd.id != self_id
+                && this.is_none_or(|this| overlap(this, cmd))
                 && (effective_chord(cmd, overrides, mac).as_deref() == Some(chord.as_str())
                     || effective_alternates(cmd, overrides, mac).contains(&chord))
         })
@@ -541,6 +637,17 @@ pub fn shown_chord(id: &str, cx: &App) -> Option<String> {
     command(id)
         .and_then(|cmd| effective_chord(cmd, &overrides, mac))
         .map(|chord| format_chord(&chord, mac))
+}
+
+pub fn shown_chords(cmd: &Command, cx: &App) -> Vec<String> {
+    let none = Overrides::new();
+    let overrides = cx.try_global::<Applied>().map_or(&none, |a| &a.0);
+    let mac = cfg!(target_os = "macos");
+    effective_chord(cmd, overrides, mac)
+        .into_iter()
+        .chain(effective_alternates(cmd, overrides, mac))
+        .map(|chord| format_chord(&chord, mac))
+        .collect()
 }
 
 /// Rebuilds the command bindings from `overrides` in their place, keeping every other binding.

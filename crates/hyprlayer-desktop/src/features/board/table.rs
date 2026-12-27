@@ -99,12 +99,14 @@ fn grouped(n: u32) -> String {
 fn context_exact(context: ContextUse) -> String {
     match context {
         ContextUse::Percent(percent) => format!("{percent}%"),
-        ContextUse::Share { tokens, window } => format!(
-            "{} of {} tokens ({}%)",
-            grouped(tokens),
-            grouped(window.get()),
-            context.percent().unwrap_or(0),
-        ),
+        ContextUse::Share { tokens, window } | ContextUse::Measured { tokens, window, .. } => {
+            format!(
+                "{} of {} tokens ({}%)",
+                grouped(tokens),
+                grouped(window.get()),
+                context.percent().unwrap_or(0),
+            )
+        }
         ContextUse::Tokens(tokens) => format!("{} tokens", grouped(tokens)),
     }
 }
@@ -112,7 +114,7 @@ fn context_exact(context: ContextUse) -> String {
 fn context_tip(context: ContextUse) -> String {
     match context {
         ContextUse::Percent(percent) => format!("Context {percent}%"),
-        ContextUse::Share { .. } => format!(
+        ContextUse::Share { .. } | ContextUse::Measured { .. } => format!(
             "{}% of the context window used",
             context.percent().unwrap_or(0)
         ),
@@ -341,29 +343,26 @@ fn context_cell(key: &str, context: Option<ContextUse>, p: Palette, t: &Tokens) 
     let Some(context) = context else {
         return cell(width::CONTEXT).child(blank(t));
     };
-    match context.percent() {
-        Some(percent) => cell(width::CONTEXT).child(
+    let (shown, ink) = match context.percent() {
+        Some(percent) => (
             div()
-                .id(SharedString::from(format!("table-context:{key}")))
-                .flex_none()
                 .w(zpx(CONTEXT_METER_W))
-                .tooltip(tip(context_tip(context)))
                 .child(meter(percent as f32, None, Fill::Gradient, p).w_full()),
+            t.ink,
         ),
-        None => {
-            let ContextUse::Tokens(tokens) = context else {
-                return cell(width::CONTEXT).child(blank(t));
-            };
-            cell(width::CONTEXT).child(
-                mono(div())
-                    .id(SharedString::from(format!("table-context:{key}")))
-                    .flex_none()
-                    .text_color(t.ink_2)
-                    .tooltip(tip(context_tip(context)))
-                    .child(crate::format::format_tokens(tokens)),
-            )
-        }
-    }
+        None => (mono(div()).children(context.figures()), t.ink_2),
+    };
+    let id = SharedString::from(format!("table-context:{key}"));
+    cell(width::CONTEXT).child(tracked(
+        id.clone(),
+        div()
+            .id(id)
+            .relative()
+            .flex_none()
+            .text_color(ink)
+            .tooltip(tip(context_tip(context)))
+            .child(shown),
+    ))
 }
 
 /// The vendor's mark, named in full by its tooltip; the harness's name when it has no mark.

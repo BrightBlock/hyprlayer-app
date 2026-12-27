@@ -33,6 +33,7 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{Value, json};
 
 use super::Drops;
+use super::breakdown::{Breakdown, Sheet};
 use super::controls::{
     self, Choice, Confirm, ContextUse, Controls, Facts, Item, Op, Permission, Pick, Picks, Plan,
     Resolved, Sources, permission_items, permission_short,
@@ -67,12 +68,14 @@ pub struct ControlsState {
     opencode: Option<Entity<Query<(), OpencodeCatalog>>>,
     /// The chat tab or terminal agent the open menu belongs to.
     owner: Option<String>,
+    breakdown: Option<Breakdown>,
 }
 
 impl ControlsState {
     pub fn close(&mut self) {
         self.open = None;
         self.cursor = None;
+        self.breakdown = None;
     }
 }
 
@@ -223,7 +226,7 @@ pub(super) fn shrinks() -> gpui::StyleRefinement {
 }
 
 /// `MenuSeparator`; held at 1px, since a scrolling column would shrink an empty row to nothing.
-fn separator(t: Tokens) -> Div {
+pub(super) fn separator(t: Tokens) -> Div {
     div().flex_none().my(zpx(4.)).h(zpx(1.)).bg(t.edge)
 }
 
@@ -852,6 +855,9 @@ impl SessionControls {
         };
         let mut dump = c.dump();
         dump["open"] = json!(self.controls.open.map(|m| format!("{m:?}").to_lowercase()));
+        if let Some(sheet) = (self.controls.breakdown.as_ref()).and_then(|b| b.sheet(cx)) {
+            dump["breakdown"] = sheet.dump();
+        }
         dump["cursor"] = json!(self.controls.open.and_then(|m| {
             let rows = rows(m, &c, &self.controls.expanded);
             let at = cursor_at(&rows, self.controls.cursor.as_deref())?;
@@ -936,6 +942,7 @@ impl SessionControls {
             }
             self.controls.fresh = false;
         }
+        self.want_breakdown(&target, c.context, cx);
         let t = tokens(cx);
         let context = (c.context)
             .filter(|_| self.props.show_context)
@@ -965,6 +972,34 @@ impl SessionControls {
                 .chain(restart.into_iter().flat_map(ruled))
                 .collect(),
         )
+    }
+
+    fn want_breakdown(
+        &mut self,
+        target: &Target,
+        usage: Option<ContextUse>,
+        cx: &mut Context<Self>,
+    ) {
+        let session = match (target, usage) {
+            (Target::Chat(tab), Some(ContextUse::Measured { .. }))
+                if self.controls.open == Some(Menu::Context) =>
+            {
+                tab.read(cx).session_id().map(str::to_string)
+            }
+            _ => None,
+        };
+        let held = self.controls.breakdown.take();
+        self.controls.breakdown = session.map(|session| {
+            held.filter(|b| b.is_for(&session))
+                .unwrap_or_else(|| Breakdown::open(session, &self.services, cx))
+        });
+    }
+
+    pub(super) fn toggle_context_row(&mut self, path: String, cx: &mut Context<Self>) {
+        if let Some(breakdown) = &mut self.controls.breakdown {
+            breakdown.toggle(path);
+            cx.notify();
+        }
     }
 
     /// `useClaudeProbe(reports && claude)`, `useCodexProbe(reports && codex)`.
@@ -1154,39 +1189,33 @@ impl SessionControls {
 
     fn context_meter(&self, usage: ContextUse, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
-        if let ContextUse::Tokens(tokens) = usage {
-            let amount = crate::format::format_tokens(tokens);
+        let plain = || {
+            div()
+                .id("status:ctx")
+                .relative()
+                .h(zpx(24.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .px(zpx(4.))
+        };
+        let Some(percent) = usage.percent() else {
+            let amount = usage.figures().unwrap_or_default();
             return tracked(
                 "status:ctx",
-                div()
-                    .id("status:ctx")
-                    .relative()
-                    .h(zpx(24.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
+                plain()
                     .gap(zpx(6.))
-                    .px(zpx(4.))
+                    .typed(Type::UiSm)
                     .tooltip(tracked_tip(format!("Context {amount} tokens")))
-                    .child(div().typed(Type::UiSm).text_color(t.ink_4).child("ctx"))
-                    .child(div().typed(Type::UiSm).text_color(t.ink_dim).child(amount)),
+                    .child(div().text_color(t.ink_4).child("ctx"))
+                    .child(div().text_color(t.ink_dim).child(amount)),
             )
             .into_any_element();
-        }
-        let Some(percent) = usage.percent() else {
-            return div().into_any_element();
         };
-        let (fill, ..) = meter_colors(percent, t);
-        let Some(detail) = usage.detail() else {
+        let Some(figures) = usage.figures() else {
             return tracked(
                 "status:ctx",
-                div()
-                    .id("status:ctx")
-                    .h(zpx(24.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .px(zpx(4.))
+                plain()
                     .tooltip(tracked_tip(format!("Context {percent}%")))
                     .child(usage_meter("ctx", percent, t)),
             )
@@ -1197,7 +1226,7 @@ impl SessionControls {
             bar_button("status:ctx", true, t.panel_2)
                 .px(zpx(4.))
                 .when(self.controls.open != Some(Menu::Context), |el| {
-                    el.tooltip(tracked_tip(format!("Context {}", detail.tokens)))
+                    el.tooltip(tracked_tip(format!("Context {figures}")))
                 })
                 .child(usage_meter("ctx", percent, t)),
         );
@@ -1205,6 +1234,22 @@ impl SessionControls {
         if self.controls.open != Some(Menu::Context) {
             return pop.into_any_element();
         }
+        let sheet = (self.controls.breakdown.as_ref())
+            .and_then(|b| b.sheet(cx))
+            .or_else(|| Sheet::unread(usage));
+        if let Some(sheet) = sheet {
+            let controls = cx.weak_entity();
+            return pop
+                .content(move |_, window, cx| {
+                    let below = zpx(54.).to_pixels(window.rem_size());
+                    sheet.render(window.viewport_size().height - below, &controls, cx)
+                })
+                .into_any_element();
+        }
+        let Some(detail) = usage.detail() else {
+            return pop.into_any_element();
+        };
+        let (fill, ..) = meter_colors(percent, t);
         let line = move |label: &'static str, value: String| {
             div()
                 .flex()

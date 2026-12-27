@@ -101,11 +101,11 @@ use hyprlayer_core::{
 };
 use hyprlayer_models::{
     AgentControlLevel, AgentSignal, AgentStatusReport, AgentWhoami, ArchiveReport, ChildWorkstream,
-    ClaudeWorktreeAnswer, ClaudeWorktreeEvent, ClientRef, HostStats, LeadMemoryRequest,
-    LeadQueueItem, LeadView, LeadWriteScope, MessageDelivery, PendingPrompt, PermissionDecision,
-    PromptAnswer, PtyAgent, PtyControlOutcome, RevealTarget, ScreenPrompt, ScriptRuntime,
-    SessionRev, SessionTurns, SpawnPtyAgentRequest, SpawnSessionRequest, SpawnedAgent,
-    TerminalTheme, WaitOutcome, WaitUntil, Wake, WakeCondition,
+    ClaudeWorktreeAnswer, ClaudeWorktreeEvent, ClientRef, ContextBreakdown, HostStats,
+    LeadMemoryRequest, LeadQueueItem, LeadView, LeadWriteScope, MessageDelivery, PendingPrompt,
+    PermissionDecision, PromptAnswer, PtyAgent, PtyControlOutcome, RevealTarget, ScreenPrompt,
+    ScriptRuntime, SessionContext, SessionRev, SessionTurns, SpawnPtyAgentRequest,
+    SpawnSessionRequest, SpawnedAgent, TerminalTheme, WaitOutcome, WaitUntil, Wake, WakeCondition,
 };
 use hyprlayer_proto::{StaleTranscript, WireError};
 
@@ -2126,6 +2126,29 @@ impl Dispatch for Server {
         let decoder = self.decoder();
         turns.entries.retain(|e| !decoder.withholds(&e.kind));
         Ok(turns)
+    }
+
+    async fn get_session_context(
+        &self,
+        session_id: String,
+    ) -> Result<Option<SessionContext>, WireError> {
+        self.runtime.sessions().context(&session_id).await.wire()
+    }
+
+    async fn get_session_context_breakdown(
+        &self,
+        session_id: String,
+    ) -> Result<Option<ContextBreakdown>, WireError> {
+        self.runtime
+            .sessions()
+            .context_breakdown(&session_id)
+            .await
+            .wire()
+    }
+
+    async fn refresh_session_context(&self, session_id: String) -> Result<(), WireError> {
+        self.runtime.sessions().refresh_context(&session_id).await;
+        Ok(())
     }
 
     async fn announce_client(

@@ -588,7 +588,8 @@ impl Navigation {
         if settings.prompts.custom.iter().all(|p| p.chord.is_none()) {
             return;
         }
-        if chord::bound(&settings.keybindings.overrides, mac).contains(&pressed) {
+        let reviewing = crate::features::review::shown(self);
+        if chord::bound(&settings.keybindings.overrides, reviewing, mac).contains(&pressed) {
             return;
         }
         let typing = event.context_stack.iter().any(|c| c.contains("Input"));

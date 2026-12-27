@@ -18,24 +18,26 @@ use super::{Ctx, Section, Tab};
 use crate::keymap::{self, COMMANDS, Category, Command, Overrides, When};
 use crate::navigation::Route;
 
-const CATEGORIES: [(Category, &str); 7] = [
+const CATEGORIES: [(Category, &str); 8] = [
     (Category::Navigation, "Navigation"),
     (Category::View, "View"),
     (Category::Workspace, "Workspace"),
     (Category::Terminal, "Terminal"),
     (Category::Session, "Session"),
     (Category::Library, "Library"),
+    (Category::Review, "Code Review"),
     (Category::Help, "Help"),
 ];
 
 const MAC: bool = cfg!(target_os = "macos");
 
-fn hint(when: When) -> &'static str {
+fn hint(when: When) -> Option<&'static str> {
     match when {
-        When::Always => "Everywhere",
-        When::Project => "In a project",
-        When::Workstream => "In a workstream",
-        When::Session => "In a session",
+        When::Always => Some("Everywhere"),
+        When::Project => Some("In a project"),
+        When::Workstream => Some("In a workstream"),
+        When::Session => Some("In a session"),
+        When::Review => None,
     }
 }
 
@@ -115,7 +117,7 @@ impl Keyboard {
         let bare = !keystroke.modifiers.modified();
         match keystroke.key.as_str() {
             "escape" => self.stop(cx),
-            "enter" if bare && self.candidate.is_some() => self.commit(cx),
+            "enter" if bare && self.savable() => self.commit(cx),
             _ => {
                 if let Some(chord) = keymap::chord_from(keystroke, MAC) {
                     self.candidate = Some(chord);
@@ -123,6 +125,13 @@ impl Keyboard {
                 }
             }
         }
+    }
+
+    fn savable(&self) -> bool {
+        self.recording
+            .and_then(keymap::command)
+            .zip(self.candidate.as_deref())
+            .is_some_and(|(cmd, chord)| keymap::accepts(cmd, chord))
     }
 
     fn save(&self, patch: impl Fn(&mut Overrides) + 'static, cx: &mut App) {
@@ -135,6 +144,9 @@ impl Keyboard {
         let (Some(id), Some(chord)) = (self.recording, self.candidate.clone()) else {
             return;
         };
+        if !self.savable() {
+            return;
+        }
         let chord = keymap::normalize_chord(&chord);
         if self.overrides(cx).get(id) != Some(&Some(chord.clone())) {
             self.save(
@@ -184,6 +196,7 @@ impl Keyboard {
         let key = |what: &str| format!("settings:keyboard:{id}:{what}");
         let controls = if self.recording == Some(id) {
             let candidate = self.candidate.clone();
+            let savable = self.savable();
             let conflicts = candidate
                 .as_deref()
                 .map(|c| keymap::conflicts(c, id, overrides, MAC))
@@ -216,8 +229,8 @@ impl Keyboard {
                                 .h(zpx(32.0))
                                 .typed(Type::Body)
                                 .font_weight(gpui::FontWeight::MEDIUM)
-                                .when(candidate.is_none(), |b| b.opacity(0.5).cursor_default())
-                                .when(candidate.is_some(), |b| {
+                                .when(!savable, |b| b.opacity(0.5).cursor_default())
+                                .when(savable, |b| {
                                     b.on_click(move |_, _, cx| {
                                         let _ = this.update(cx, |this, cx| this.commit(cx));
                                     })
@@ -231,6 +244,14 @@ impl Keyboard {
                             cx,
                         )),
                 )
+                .when(candidate.is_some() && !savable, |el| {
+                    el.child(
+                        div()
+                            .typed(Type::Ui)
+                            .text_color(t.warn_ink)
+                            .child("Needs a modifier, since it also works while typing"),
+                    )
+                })
                 .when(!conflicts.is_empty(), |el| {
                     let names: Vec<&str> = conflicts.iter().map(|c| c.label).collect();
                     el.child(
@@ -313,7 +334,7 @@ impl Keyboard {
                     .flex_col()
                     .gap(zpx(2.0))
                     .child(div().typed(Type::Body).text_color(t.ink).child(cmd.label))
-                    .child(ui::copy(hint(cmd.when), cx)),
+                    .children(hint(cmd.when).map(|hint| ui::copy(hint, cx))),
             )
             .child(div().flex_none().child(controls))
     }
@@ -403,6 +424,7 @@ impl Tab for Keyboard {
             "bound": COMMANDS.iter().filter(|c| overrides.contains_key(c.id)).map(|c| (c.id.to_string(), json!(bound(c, cx)))).collect::<serde_json::Map<_, _>>(),
             "recording": self.recording,
             "candidate": self.candidate,
+            "refused": self.candidate.is_some() && !self.savable(),
             "conflicts": conflicts,
             "reserved": self.candidate.as_deref().is_some_and(|c| keymap::is_reserved(c, MAC)),
             "saving": store.pending() > 0,

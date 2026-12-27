@@ -32,6 +32,12 @@ fn activity(name: &str, input: Option<&Map<String, Value>>) -> String {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ContextFate {
+    Kept,
+    Forgotten,
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct GlanceFold {
     harness: Option<Harness>,
@@ -57,7 +63,7 @@ impl GlanceFold {
             ..Self::default()
         };
         events.into_iter().fold(empty, |mut fold, event| {
-            fold.apply(event);
+            let _ = fold.apply(event);
             fold
         })
     }
@@ -147,9 +153,33 @@ impl GlanceFold {
         }
     }
 
+    fn fate(&self, event: &SessionEvent) -> ContextFate {
+        let forgotten = match event {
+            SessionEvent::Init {
+                provider_session_id,
+                model,
+                ..
+            } => {
+                let new_model = model.as_deref().is_some_and(|m| !m.is_empty());
+                let held = self.provider_session_id.as_deref();
+                new_model && *model != self.model
+                    || !provider_session_id.is_empty()
+                        && held.is_some_and(|held| !held.is_empty() && held != provider_session_id)
+            }
+            SessionEvent::CompactBoundary { .. } => true,
+            _ => false,
+        };
+        match forgotten {
+            true => ContextFate::Forgotten,
+            false => ContextFate::Kept,
+        }
+    }
+
     /// The transcript's own rules: a new model forgets the window, a new harness session and a
     /// compaction forget the fill until the next usage report. A turn's end clears its activity.
-    pub(super) fn apply(&mut self, event: &SessionEvent) {
+    #[must_use]
+    pub(super) fn apply(&mut self, event: &SessionEvent) -> ContextFate {
+        let fate = self.fate(event);
         match event {
             SessionEvent::Init {
                 provider_session_id,
@@ -196,17 +226,25 @@ impl GlanceFold {
         }
         self.end_run(event);
         self.tasks.apply(event);
+        fate
     }
 
-    pub(crate) fn glance(&self, turn_started_at: Option<f64>) -> SessionGlance {
+    pub(crate) fn glance(
+        &self,
+        turn_started_at: Option<f64>,
+        measured: Option<SessionContext>,
+    ) -> SessionGlance {
         SessionGlance {
             turn_started_at,
             activity: self.activity.clone().filter(|_| turn_started_at.is_some()),
             actions: (self.activity.is_some() && turn_started_at.is_some())
                 .then(|| self.run.counts()),
-            context: self.tokens.map(|tokens| SessionContext {
-                tokens,
-                window: self.window,
+            context: measured.or_else(|| {
+                self.tokens.map(|tokens| SessionContext {
+                    tokens,
+                    window: self.window,
+                    percent: None,
+                })
             }),
             tasks: self.tasks.tasks().progress(),
         }

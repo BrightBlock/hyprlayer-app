@@ -281,6 +281,9 @@ impl HyprlayerRuntime {
             Ok(n) => tracing::info!("{n} session(s) a previous run left mid-turn are now idle"),
             Err(e) => tracing::warn!("could not settle sessions a previous run left mid-turn: {e}"),
         }
+        if let Err(e) = db.drop_outdated_contexts() {
+            tracing::warn!("could not drop the contexts their chats have moved past: {e}");
+        }
 
         let settings_snapshot = settings.get().await;
         let worktree_root = crate::storage_path::worktree_root(

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -267,6 +267,7 @@ pub(crate) fn open_background_tasks(log: &[SessionLogEntry]) -> Vec<String> {
         .map_or(0, |boundary| boundary + 1);
     let mut open: Vec<(&str, String)> = Vec::new();
     let mut calls: HashMap<&str, (&str, &str)> = HashMap::new();
+    let mut moved: HashSet<&str> = HashSet::new();
     for entry in &log[since..] {
         match &entry.event {
             SessionEvent::ToolUse {
@@ -284,7 +285,7 @@ pub(crate) fn open_background_tasks(log: &[SessionLogEntry]) -> Vec<String> {
                 tool_use_id,
                 is_error: true,
                 ..
-            } => open.retain(|(id, _)| id != tool_use_id),
+            } if !moved.contains(tool_use_id.as_str()) => open.retain(|(id, _)| id != tool_use_id),
             SessionEvent::BackgroundTaskUpdate {
                 tool_use_id: Some(tool_use_id),
                 status,
@@ -294,6 +295,8 @@ pub(crate) fn open_background_tasks(log: &[SessionLogEntry]) -> Vec<String> {
                 if status == "running"
                     && let Some((name, input)) = calls.get(tool_use_id.as_str())
                 {
+                    // WHY: claude sends an error result for a call it moved, whose command runs on.
+                    moved.insert(tool_use_id);
                     open.push((tool_use_id, label(name, input)));
                 }
             }

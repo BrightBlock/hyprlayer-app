@@ -230,6 +230,7 @@ fn answer(
                     let handled = window
                         .update(cx, |_, window, cx| window.dispatch_keystroke(key, cx))
                         .unwrap_or(false);
+                    hyprlayer_ui::keys::forget(cx);
                     json!({ "ok": true, "keystroke": keystroke, "handled": handled })
                 }
                 Err(e) => failed(&format!("{keystroke}: {e}")),
