@@ -11,7 +11,6 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, relative,
 };
 use gpui_component::FocusTrapElement as _;
-use gpui_component::tooltip::Tooltip;
 use hyprlayer_client::account::{SignInFlight, browser_leg_on};
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::error::AppError;
@@ -23,7 +22,7 @@ use hyprlayer_ui::icon::Size;
 use hyprlayer_ui::popover::{bar_panel, end_aligned};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
-use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::track::{tip, tracked};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{Value, json};
 use tokio::sync::{oneshot, watch};
@@ -648,7 +647,7 @@ impl AccountButton {
                     }
                 })
                 .child(content)
-                .tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx))
+                .when(!shown, |el| el.tooltip(tip(title)))
                 // The title bar would turn a press that moves into a window drag.
                 .on_mouse_down(MouseButton::Left, |_, window, cx| {
                     window.prevent_default();
