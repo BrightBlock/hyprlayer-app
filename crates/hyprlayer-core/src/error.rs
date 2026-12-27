@@ -66,6 +66,9 @@ pub enum CoreError {
     #[error("GitHub Copilot models are no longer supported")]
     OpencodeProviderUnsupported,
 
+    #[error("Antigravity couldn't be checked: {detail}")]
+    AntigravityUnchecked { detail: String },
+
     #[error("OpenCode provider `{provider}` is no longer supported")]
     OpencodeProviderKeyUnsupported { provider: String },
 
@@ -554,6 +557,12 @@ pub enum CoreError {
     Io(#[from] std::io::Error),
 }
 
+fn missing_git_identity(stderr: &str) -> Option<&'static str> {
+    ["user.name", "user.email"]
+        .into_iter()
+        .find(|key| stderr.contains(&format!("config value '{key}' was not found")))
+}
+
 fn thoughts_sync_remedy(stderr: &str) -> Option<String> {
     let behind = ["[rejected]", "non-fast-forward", "fetch first"]
         .iter()
@@ -571,6 +580,11 @@ fn thoughts_sync_remedy(stderr: &str) -> Option<String> {
                 .map(|(lock, _)| format!(" at {lock}"))
                 .unwrap_or_default()
         )),
+        _ if missing_git_identity(stderr).is_some() => Some(
+            "In a terminal, run `git config --global user.name \"Your Name\"` and \
+             `git config --global user.email you@example.com`, then sync again."
+                .into(),
+        ),
         _ if stderr.contains("git pull --rebase") => Some(
             "Pull in the thoughts repo and resolve the conflict there, then sync again.".into(),
         ),
@@ -655,6 +669,13 @@ impl CoreError {
             } if program.contains("gh") && crate::repos::is_github_auth_failure(stderr_tail) => {
                 "GitHub CLI isn't signed in.".into()
             }
+            CoreError::Exec {
+                program,
+                stderr_tail,
+                ..
+            } if program == "hyprlayer" => missing_git_identity(stderr_tail)
+                .map(|key| format!("Git's `{key}` isn't set, so the thoughts can't be committed."))
+                .unwrap_or_else(|| self.to_string()),
             other => other.to_string(),
         }
     }
@@ -733,6 +754,10 @@ impl CoreError {
                 Some("Add the repository as a project first.".into())
             }
             CoreError::ThoughtsUnsettled { remedy, .. } => Some(remedy.clone()),
+            CoreError::AntigravityUnchecked { .. } => Some(
+                "If the network is down, refresh once it is back. `agy models` in a terminal shows the same check."
+                    .into(),
+            ),
             CoreError::OpencodeProviderUnsupported => {
                 Some("Choose a model from a supported OpenCode provider.".into())
             }
@@ -1027,6 +1052,7 @@ impl CoreError {
             CoreError::SessionEpochAdvanced { .. } => "session_epoch_advanced",
             CoreError::ThoughtsNotConfigured => "config_missing",
             CoreError::ThoughtsUnsettled { .. } => "thoughts_unsettled",
+            CoreError::AntigravityUnchecked { .. } => "antigravity_unchecked",
             CoreError::OpencodeProviderUnsupported => "opencode_provider_unsupported",
             CoreError::OpencodeProviderKeyUnsupported { .. } => "opencode_provider_unsupported",
             CoreError::OpencodeModelUnavailable { .. } => "opencode_model_unavailable",

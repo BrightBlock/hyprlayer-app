@@ -38,7 +38,7 @@
         },
         {
           "evidence": {
-            "errorCode": "output_parse",
+            "errorCode": "antigravity_unchecked",
             "errorMentionsNetwork": true,
             "signedOut": false,
             "signedOutModels": 0

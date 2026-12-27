@@ -1219,6 +1219,32 @@ fn gpui_storage_paths() {
         }),
     );
 
+    j.step("a path the server can't save goes back with its reason");
+    let blocked = sandbox.app_config.join("settings.json.tmp");
+    std::fs::create_dir(&blocked).expect("block the settings write");
+    let typed = replace_text(&mut shell, "settings:storage:repos-root", "~/repos-unsaved");
+    shell.key("enter");
+    let (told, d) = shell.wait(SETTLE, |d| idle(d) && painted(d, "settings:storage:error"));
+    std::fs::remove_dir(&blocked).expect("unblock the settings write");
+    let read = io.handle().block_on(server_settings(&mut j, &client));
+    j.guard(
+        "the page says why, and the stored path stays",
+        typed && told && read.repos_root.as_deref() == Some("~/repos-moved"),
+        json!({ "shown": painted(&d, "settings:storage:error"), "stored": read.repos_root }),
+    );
+
+    if cfg!(windows) {
+        let typed = replace_text(&mut shell, "settings:storage:repos-root", r"\\server");
+        shell.key("enter");
+        let (refused, _) = shell.wait(SETTLE, |d| {
+            idle(d) && settings_page(d)["invalid"]["reposRoot"] == json!(true)
+        });
+        assert!(
+            typed && refused,
+            "a server with no share is refused in the field"
+        );
+    }
+
     let open_storage = |shell: &mut Shell| {
         shell.resize(1280.0, 1200.0);
         let (connected, _) = shell.wait(SETTLE, |d| d["connection"]["state"] == json!("connected"));

@@ -215,6 +215,32 @@ fn gpui_thoughts_sync() {
     );
     std::fs::remove_file(&lock).expect("unlock the index");
 
+    j.step("with no git identity the failure says what to set");
+    let gitconfig = sandbox.home.join(".gitconfig");
+    let identity = std::fs::read_to_string(&gitconfig).expect("read .gitconfig");
+    let nameless = identity
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("name ="))
+        .fold(String::new(), |text, line| text + line + "\n");
+    std::fs::write(&gitconfig, nameless).expect("drop the git name");
+    shell.nav(|n, _, cx| {
+        let page = n.library.page.clone().expect("the page");
+        let sync = page.read(cx).sync.clone();
+        sync.update(cx, |s, cx| s.sync_now(cx));
+    });
+    let (told, d) = shell.wait(SETTLE, |d| {
+        let error = &sync(d)["error"];
+        error["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("`user.name`"))
+    });
+    std::fs::write(&gitconfig, identity).expect("put the git name back");
+    j.guard(
+        "the reason names the missing setting and the commands that set it",
+        told,
+        json!({ "error": sync(&d)["error"] }),
+    );
+
     j.step("leaving the Library stops its own sync");
     shell.click(&project_row);
     shell.wait(SETTLE, |d| d["shell"]["route"]["page"] == json!("board"));
