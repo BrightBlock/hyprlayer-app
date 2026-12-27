@@ -350,7 +350,8 @@ ClaudeStartQueued ==
                  stored, viewVars, accepted, failed, interrupts, droppedStop>>
 
 \* claude opens a turn itself, before it reads anything of ours: background work that ended while no
-\* claude ran, or a CLI that greets when it starts.
+\* claude ran, or a CLI that greets when it starts. Only as the first turn of all, so a relaunch
+\* after an earlier turn that opens with one is not covered.
 ClaudeOpensOwn ==
   /\ SelfOpens /\ alive /\ ~busy /\ turn = 0
   /\ busy' = TRUE /\ turn' = 1 /\ out' = Append(out, <<"init">>)
