@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -24,12 +25,14 @@ impl StandInCli {
         let own = |name: &str| dir.join(name).display().to_string();
         let script = format!(
             "#!/bin/sh\n[ \"$1\" = --version ] && {{ echo 'hyprlayer {version}'; exit 0; }}\n\
-             for arg in \"$@\"; do echo \"$arg\" >> '{log}'; done\ncase \"$1 $2\" in\n\
+             for arg in \"$@\"; do echo \"$arg\" >> '{log}'; done\n\
+             echo \"$1 $2: ${{HYPRLAYER_SKIP_AGENT_CHECK:-unset}}\" >> '{checks}'\ncase \"$1 $2\" in\n\
              \"ai status\") cat '{status}' ;;\n\
              \"ai resolve\") [ -f '{resolve}' ] && cat '{resolve}' || {{ echo 'not a conflict' >&2; exit 1; }} ;;\n\
              \"ai reinstall\") [ -f '{reinstall}' ] && {{ echo 'Saved 2 edited agent files' >&2; exit 0; }}\n\
-             echo 'files are in the way' >&2; exit 1 ;;\nesac\n",
+             echo 'files are in the way' >&2; exit 1 ;;\n*) echo 'not in this stand-in' >&2; exit 1 ;;\nesac\n",
             log = own("ran"),
+            checks = own("checks"),
             status = own("status.json"),
             resolve = own("resolve.json"),
             reinstall = own("reinstall.json"),
@@ -660,6 +663,30 @@ async fn edited_agents() {
             && args[read_only.len()..] == ["ai", "reinstall", "--force"]
             && text(&replaced, "/stderr").contains("Saved 2"),
         json!({ "ok": replaced["ok"], "args": args, "stderr": replaced["stderr"] }),
+    );
+
+    j.step("the server's other calls leave agent files to the calls that are about them");
+    let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
+    let import = Request::ImportProject {
+        path: repo.display().to_string(),
+        branch: None,
+        directory_name: None,
+        thoughts_dir: None,
+        profile: None,
+        bootstrap_user: None,
+    };
+    let _ = j.call(&client, import).await;
+    let log = sandbox.read(&cli.dir.join("checks")).unwrap_or_default();
+    let checks: BTreeSet<&str> = log.lines().collect();
+    let expected = [
+        "ai reinstall: unset",
+        "ai status: unset",
+        "thoughts init: 1",
+    ];
+    j.guard(
+        "only they let the CLI check them",
+        checks.iter().eq(expected.iter()),
+        json!({ "skips_the_check": checks }),
     );
 
     j.step("a CLI that doesn't report edits");

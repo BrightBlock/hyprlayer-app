@@ -191,11 +191,17 @@ impl<'a> HyprCli<'a> {
     async fn command(&self, cwd: &Path, args: &[&str], timeout: Duration) -> Result<Exec> {
         let bin = self.resolver.require(BinaryKind::Hyprlayer).await?;
         let path = self.resolver.augmented_path().await;
-        Ok(Exec::new(bin)
+        let exec = Exec::new(bin)
             .args(args.iter().copied())
             .cwd(cwd)
             .env("PATH", path)
-            .timeout(timeout))
+            .timeout(timeout);
+        // WHY: any CLI command first checks the agent files and can replace ones the person edited, saying so
+        // only on stderr. A CLI that doesn't know this variable ignores it.
+        Ok(match args.first() {
+            Some(&"ai") => exec,
+            _ => exec.env("HYPRLAYER_SKIP_AGENT_CHECK", "1"),
+        })
     }
 
     async fn exec(&self, cwd: &Path, args: &[&str], timeout: Duration) -> Result<String> {

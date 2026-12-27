@@ -162,6 +162,22 @@
       "guards": [
         {
           "evidence": {
+            "skips_the_check": [
+              "ai reinstall: unset",
+              "ai status: unset",
+              "thoughts init: 1"
+            ]
+          },
+          "guard": "only they let the CLI check them",
+          "ok": true
+        }
+      ],
+      "step": "the server's other calls leave agent files to the calls that are about them"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "edited": [
               null,
               null,
