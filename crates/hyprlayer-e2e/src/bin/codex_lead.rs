@@ -137,12 +137,19 @@ fn app_server(args: &[String]) {
     let tmpdir_excluded = std::env::var("TMPDIR").map_or(true, |dir| !roots.contains(&dir));
     let mut trusted = false;
     let mut turns = 0;
-    let mut held = None;
+    let mut held: Option<(Turn, Held)> = None;
     for line in std::io::stdin().lock().lines().map_while(Result::ok) {
         append(&dir.join("requests.log"), &line);
         let Ok(request) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
+        if request.get("method").is_none()
+            && request.get("id").and_then(Value::as_u64) == Some(APPROVAL)
+            && let Some((turn, Held::AutoHandover)) = held.take()
+        {
+            turn.approved();
+            continue;
+        }
         let (Some(id), Some(method)) = (request.get("id"), request["method"].as_str()) else {
             continue;
         };
@@ -179,10 +186,15 @@ fn app_server(args: &[String]) {
                 let thread = thread_file();
                 let _ = fs::create_dir_all(thread.parent().expect("the threads dir"));
                 let _ = fs::write(thread, "");
+                let reviewer = std::env::var("CODEX_STUB_REVIEWER")
+                    .ok()
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or_else(|| "user".into());
                 json!({
                     "thread": { "id": THREAD },
                     "model": "stub-model",
                     "approvalPolicy": request["params"]["approvalPolicy"],
+                    "approvalsReviewer": reviewer,
                     "activePermissionProfile": { "id": "hyprlayer-lead" },
                     "sandbox": {
                         "type": "workspaceWrite",
@@ -228,6 +240,7 @@ fn app_server(args: &[String]) {
 enum Held {
     Command,
     Approval,
+    AutoHandover,
     Text,
     Slow,
 }
@@ -240,7 +253,19 @@ impl Turn {
         self.notify("turn/started", json!({ "turn": { "id": self.id() } }));
         self.read(params);
         let input = params["input"].to_string();
+        if input.contains("E2E_AUTO_REVIEW") {
+            self.notify(
+                "item/started",
+                json!({ "item": self.command("inProgress") }),
+            );
+            self.auto_review("approved");
+            self.item(self.command("completed"));
+            self.reply("codex auto-reviewed");
+            self.complete("completed");
+            return None;
+        }
         let held = [
+            ("E2E_AUTO_HANDOVER", Held::AutoHandover),
             ("E2E_SLOW", Held::Slow),
             ("E2E_LONG", Held::Command),
             ("E2E_ASKS", Held::Approval),
@@ -259,6 +284,20 @@ impl Turn {
                 "item/started",
                 json!({ "item": self.command("inProgress") }),
             ),
+        }
+        if let Some(Held::AutoHandover) = held {
+            self.auto_review("aborted");
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            emit(&json!({
+                "id": APPROVAL,
+                "method": "item/commandExecution/requestApproval",
+                "params": {
+                    "threadId": THREAD,
+                    "turnId": self.id(),
+                    "itemId": self.command_id(),
+                    "command": "sleep 8",
+                },
+            }));
         }
         if let Some(Held::Approval) = held {
             emit(&json!({
@@ -290,6 +329,53 @@ impl Turn {
         );
     }
 
+    fn auto_review(self, outcome: &str) {
+        let action = json!({
+            "type": "command",
+            "source": "shell",
+            "command": "sleep 8",
+            "cwd": ".",
+        });
+        self.notify(
+            "item/autoApprovalReview/started",
+            json!({
+                "startedAtMs": 1,
+                "reviewId": format!("rev-{}", self.0),
+                "targetItemId": self.command_id(),
+                "review": {
+                    "status": "inProgress",
+                    "riskLevel": null,
+                    "userAuthorization": null,
+                    "rationale": null,
+                },
+                "action": action,
+            }),
+        );
+        self.notify(
+            "item/autoApprovalReview/completed",
+            json!({
+                "startedAtMs": 1,
+                "completedAtMs": 2,
+                "reviewId": format!("rev-{}", self.0),
+                "targetItemId": self.command_id(),
+                "decisionSource": "agent",
+                "review": {
+                    "status": outcome,
+                    "riskLevel": "low",
+                    "userAuthorization": "high",
+                    "rationale": outcome,
+                },
+                "action": action,
+            }),
+        );
+    }
+
+    fn approved(self) {
+        self.notify("serverRequest/resolved", json!({ "requestId": APPROVAL }));
+        self.item(self.command("completed"));
+        self.reply("codex handed over and approved");
+        self.complete("completed");
+    }
     fn steered(self, params: &Value, held: Held) {
         self.read(params);
         match held {
@@ -301,7 +387,7 @@ impl Turn {
     }
 
     fn interrupted(self, held: Held) {
-        if let Held::Approval = held {
+        if matches!(held, Held::Approval | Held::AutoHandover) {
             self.notify("serverRequest/resolved", json!({ "requestId": APPROVAL }));
             self.item(self.command("declined"));
         }

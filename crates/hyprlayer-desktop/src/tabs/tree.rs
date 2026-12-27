@@ -62,6 +62,12 @@ pub struct TabSpec {
     /// resumes once the agent has stopped, after this client restarts too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
+    #[serde(skip, default = "from_saved_file")]
+    pub restored: bool,
+}
+
+fn from_saved_file() -> bool {
+    true
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,6 +92,8 @@ pub struct Picks {
     pub opencode_model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "known")]
     pub permission: Option<PermissionMode>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "known")]
+    pub chat_permission: Option<PermissionMode>,
 }
 
 /// A value a newer build wrote reads as no pick, so `persist::load` keeps the rest of the file.

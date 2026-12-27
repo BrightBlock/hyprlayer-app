@@ -2791,7 +2791,10 @@ impl Dispatch for Server {
         token: String,
         signal: AgentSignal,
     ) -> Result<(), WireError> {
-        self.runtime.agent_control().report_signal(&token, &signal);
+        self.runtime
+            .agent_control()
+            .report_signal(&token, &signal)
+            .await;
         Ok(())
     }
 

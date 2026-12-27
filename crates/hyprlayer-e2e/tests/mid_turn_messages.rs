@@ -926,3 +926,154 @@ async fn quiet(events: &mut EventStream<SessionEvent>) -> Vec<SessionEvent> {
     }
     seen
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn codex_auto_review_chat() {
+    let sandbox = Sandbox::new();
+    codex_lead_stub::stage(&sandbox, env!("CARGO_BIN_EXE_codex_lead"));
+    let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
+    let mut j = Journey::new("codex_auto_review_chat", &sandbox);
+    let server = Server::start(&sandbox).await;
+    let client = server.client();
+    let mut runtime_events = client.take_events().expect("runtime events");
+    j.call(
+        &client,
+        Request::AnnounceClient {
+            client_id: "desktop-a".into(),
+            device: "device-a".into(),
+            capabilities: TARGETED_EVENTS.iter().map(|k| k.to_string()).collect(),
+        },
+    )
+    .await
+    .expect("announce_client");
+
+    let project = onboard_and_import(&mut j, &client, &sandbox, &repo).await;
+    let view = create_workstream(&mut j, &client, &project, "Codex chat auto review").await;
+    let ws = text(&view, "/item/id");
+
+    j.step("codex chat: auto-reviewed approval settled by codex never asks");
+    let (session, _prompt, _stream_id, mut events) = client
+        .start_stage_session_stream(
+            ws.clone(),
+            Stage::General,
+            "E2E_AUTO_REVIEW".into(),
+            vec![],
+            StreamStartOpts {
+                harness: Some(Harness::Codex),
+                client_message_id: Some("auto-review-turn".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("start_stage_session");
+    j.alias(&session.id, "$CODEX_CHAT");
+    j.call(
+        &client,
+        Request::LaunchAndConverse {
+            session_id: session.id.clone(),
+        },
+    )
+    .await
+    .expect("launch_and_converse");
+    let turn = recv_until(&mut events, is_turn_done).await;
+    let saw_ask = turn
+        .iter()
+        .any(|e| matches!(e, SessionEvent::PermissionAsk { .. }));
+    let saw_lifecycle_ask = std::iter::from_fn(|| runtime_events.try_recv().ok()).any(|e| {
+        matches!(
+            e,
+            hyprlayer_e2e::RuntimeEvent::SessionLifecycle {
+                session_id,
+                state: hyprlayer_core::models::SessionState::AwaitingPermission,
+                ..
+            } if session_id == session.id
+        )
+    });
+    j.guard(
+        "auto-reviewed turn completes with no PermissionAsk and no AwaitingPermission lifecycle",
+        !saw_ask && !saw_lifecycle_ask && turn.iter().any(is_turn_done),
+        json!({
+            "sawAsk": saw_ask,
+            "sawLifecycleAsk": saw_lifecycle_ask,
+            "events": shape(&turn),
+        }),
+    );
+
+    j.step("codex chat: late handover raises PermissionAsk and completes once answered");
+    send(
+        &mut j,
+        &client,
+        &session.id,
+        "E2E_AUTO_HANDOVER",
+        "auto-handover-turn",
+    )
+    .await;
+    let asked = recv_until(&mut events, |e| {
+        matches!(e, SessionEvent::PermissionAsk { .. })
+    })
+    .await;
+    let request_id = asked.iter().find_map(|e| match e {
+        SessionEvent::PermissionAsk { request_id, .. } => Some(request_id.clone()),
+        _ => None,
+    });
+    let lifecycle_asked = hyprlayer_e2e::events_until(&mut runtime_events, IO, |e| {
+        matches!(
+            e,
+            hyprlayer_e2e::RuntimeEvent::SessionLifecycle {
+                session_id,
+                state: hyprlayer_core::models::SessionState::AwaitingPermission,
+                ..
+            } if session_id == &session.id
+        )
+    })
+    .await
+    .iter()
+    .any(|e| {
+        matches!(
+            e,
+            hyprlayer_e2e::RuntimeEvent::SessionLifecycle {
+                session_id,
+                state: hyprlayer_core::models::SessionState::AwaitingPermission,
+                ..
+            } if session_id == &session.id
+        )
+    });
+    if let Some(req) = &request_id {
+        j.call(
+            &client,
+            Request::RespondPermission {
+                session_id: session.id.clone(),
+                request_id: req.clone(),
+                allow: true,
+                message: None,
+            },
+        )
+        .await
+        .expect("respond_permission");
+    }
+    let finished = recv_until(&mut events, is_turn_done).await;
+    j.guard(
+        "late handover raises PermissionAsk and AwaitingPermission, then finishes after approval",
+        request_id.is_some()
+            && lifecycle_asked
+            && finished
+                .iter()
+                .any(|e| matches!(e, SessionEvent::PermissionResolved { allow: true, .. }))
+            && finished.iter().any(is_turn_done),
+        json!({
+            "asked": request_id.is_some(),
+            "lifecycleAsked": lifecycle_asked,
+            "finished": shape(&finished),
+        }),
+    );
+
+    j.step("shutdown");
+    drop(events);
+    let stopped = server.shutdown(&client).await;
+    j.guard(
+        "shutdown stops the server cleanly",
+        stopped.status.success() && !stopped.still_listening,
+        json!({ "exit": stopped.status.code(), "listening": stopped.still_listening }),
+    );
+    j.finish();
+}

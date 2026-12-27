@@ -441,6 +441,45 @@
         }
       ],
       "step": "at 1180 wide and the largest text, the board's header still names the project and the Lead"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "after": {
+              "effort": "low",
+              "harness": "codex",
+              "model": "stub-model",
+              "permission": "acceptEdits"
+            },
+            "unboundKept": true
+          },
+          "guard": "/clear on an adopted Codex chat keeps harness, model, effort and permission mode",
+          "ok": true
+        }
+      ],
+      "step": "Clear keeps model, effort and permission mode for an adopted Codex session opened from the sessions list"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "activityAfter": "review",
+            "failedBefore": true
+          },
+          "guard": "the sidebar Lead row shows error on the refused codex Lead, then follows the answering Claude Lead",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "activity": "needs-you",
+            "awaiting": true
+          },
+          "guard": "a non-Lead session asking in the Lead's workstream still shows on the Lead row after replacement",
+          "ok": true
+        }
+      ],
+      "step": "after a refused codex Lead is replaced by a Claude Lead that answers, the sidebar Lead row follows the Claude Lead"
     }
   ]
 }
