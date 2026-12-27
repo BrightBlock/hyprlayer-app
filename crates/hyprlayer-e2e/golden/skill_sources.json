@@ -533,9 +533,32 @@
           },
           "guard": "a pristine copy is installed; an edited copy is not",
           "ok": true
+        },
+        {
+          "evidence": [
+            {
+              "installed": true,
+              "targets": [
+                "claude",
+                "agents"
+              ]
+            }
+          ],
+          "guard": "a skill copied for both targets is listed once",
+          "ok": true
         }
       ],
       "step": "a copied install still counts"
+    },
+    {
+      "guards": [
+        {
+          "evidence": true,
+          "guard": "the error names where the install couldn't write",
+          "ok": true
+        }
+      ],
+      "step": "an install that can't write names the path"
     },
     {
       "guards": [
