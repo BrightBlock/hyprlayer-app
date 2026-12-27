@@ -77,7 +77,8 @@ build holds the dir or a recorded step (its build or its test run) holds `hl-pru
   files go. In a throwaway copy (under a temp folder, `lead-scratch` or `.claude/worktrees`) its build output goes too.
 - *Then, and after `cargo xtask lint`, it sweeps this host:* the build output of any copy or worktree of this repo that
   sat idle, whoever built it: 1 hour in a throwaway copy, 12 hours in a worktree; and Docker target volumes labelled
-  `hyprlayer.per-checkout` older than a day. A worktree you come back to pays one cold build.
+  `hyprlayer.per-checkout` older than a day (every container build runs `scripts/sweep-target-volumes.sh` for these too).
+  A worktree you come back to pays one cold build.
 - *Always kept:* reports, logs, screenshots, hand-written files in `target/`, a build a process or container uses or cargo
   has locked, a build nothing proves is this repo's, and every build in a main checkout (one with its own `.git` folder).
 - `HYPRLAYER_SWEEP=list` makes a run only print what it would sweep, `off` skips it; the Linux test host gets it too.

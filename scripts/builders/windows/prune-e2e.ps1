@@ -37,7 +37,11 @@ $held = if ($List -and (Test-Path -LiteralPath $lockPath)) {
     if ($text -match ', in (.+?)\s*$') { Split-Path -Leaf $Matches[1] }
   }
 }
-$processes = @(Get-CimInstance Win32_Process | ForEach-Object { "$($_.ExecutablePath) $($_.CommandLine)".ToLowerInvariant() })
+function UsedByProcess($path) {
+  $lower = $path.ToLowerInvariant()
+  [bool](Get-CimInstance Win32_Process |
+    Where-Object { "$($_.ExecutablePath) $($_.CommandLine)".ToLowerInvariant().Contains($lower) })
+}
 $now = Get-Date
 
 function Size($dir) {
@@ -54,13 +58,18 @@ function BuildOutput($dir) {
     ForEach-Object { $_.FullName }
 }
 
-# WHY: Windows refuses to rename a folder while anything inside is open, so one in use is left whole, not half removed.
+# WHY: Windows refuses to rename a folder while a file in it is open or a process works in it, so one in use is left
+# whole, not half removed. A running exe does not stop the rename, so the processes are read again after it.
 # WHY: rmdir takes the \\?\ form, so it removes paths past 260 characters that Remove-Item gives up on.
 function RemoveUnused($path) {
   $gone = if ($path -like '*.gone') { $path } else { "$path.gone" }
   if ($gone -ne $path) {
     if (Test-Path -LiteralPath $gone) { cmd /c rmdir /s /q "\\?\$gone" 2>&1 | Out-Null }
     try { [IO.Directory]::Move($path, $gone) } catch { return $false }
+  }
+  if (UsedByProcess $path) {
+    if ($gone -ne $path) { [IO.Directory]::Move($gone, $path) }
+    return $false
   }
   cmd /c rmdir /s /q "\\?\$gone" 2>&1 | Out-Null
   -not (Test-Path -LiteralPath $gone)
@@ -73,8 +82,7 @@ $plan = $dirs | ForEach-Object {
       ForEach-Object { Get-ChildItem -LiteralPath $_ -Force -ErrorAction SilentlyContinue }) |
     ForEach-Object { $_.LastWriteTime } | Sort-Object -Descending | Select-Object -First 1
   $days = ($now - $written).TotalDays
-  $lower = $path.ToLowerInvariant()
-  $busy = [bool]($processes | Where-Object { $_.Contains($lower) })
+  $busy = UsedByProcess $path
   $why = if ($_.Name -eq $Current) { $null }
     elseif ($_.Name -eq $held) { $null }
     elseif ($busy) { $null }
