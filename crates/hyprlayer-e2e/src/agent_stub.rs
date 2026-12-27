@@ -1114,6 +1114,18 @@ pub fn agent_env(sandbox: &Sandbox, id: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+pub async fn wait_agent_env(
+    sandbox: &Sandbox,
+    id: &str,
+    within: Duration,
+) -> Vec<(String, String)> {
+    crate::eventually(within, || {
+        !env_var(&agent_env(sandbox, id), "HYPRLAYER_AGENT_TOKEN").is_empty()
+    })
+    .await;
+    agent_env(sandbox, id)
+}
+
 /// One variable from an agent env, or `""`.
 pub fn env_var<'a>(env: &'a [(String, String)], key: &str) -> &'a str {
     env.iter()
