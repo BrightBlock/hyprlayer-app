@@ -736,6 +736,17 @@ fn gpui_review_keyboard() {
     shell.wait(SETTLE, |d| shows(d, CALC));
     presses(&mut shell, &["enter", "home", "n", "n", "c"]);
     shell.type_text("half a thought");
+    press(&mut shell, "shift+f7");
+    let up = review(&presses(&mut shell, &["bracketleft"]))["selected"].clone();
+    press(&mut shell, "bracketright");
+    let (home, d) = shell.wait(SETTLE, |d| shows(d, CALC));
+    let draft = text_of(&d, "line:o:40");
+    j.guard(
+        "the previous-change key leaves the box for the change it moves to",
+        up == README && home && draft == "half a thought",
+        json!({ "draft": draft, "previous": up }),
+    );
+    presses(&mut shell, &["enter", "end", "shift+p", "enter"]);
     press(&mut shell, "ctrl+tab");
     let (moved, d) = shell.wait(SETTLE, |d| review(d)["selected"] == "a/logo.bin");
     let draft = text_of(&d, "line:o:40");
@@ -886,13 +897,19 @@ fn gpui_review_keyboard() {
         ready && asked && !left && shipped == 0,
         json!({ "ready": ready, "asked": asked, "closed": left, "sessions": shipped }),
     );
-    press(&mut shell, "escape");
-    shell.wait(SETTLE, |d| !painted(d, "ship-check-ship"));
     write(
         &worktree,
         &[(README.to_string(), "# demo again\n".to_string())],
     );
-    shell.wait(SETTLE, |d| review(d)["files"][0]["viewed"] == false);
+    let (revoked, _) = shell.wait(SETTLE, |d| painted(d, "ship-check-action-0"));
+    press(&mut shell, "enter");
+    let (closed, _) = shell.wait(SETTLE, |d| !painted(d, "ship-check-ship"));
+    let shipped = ships(&io, &client, &ws);
+    j.guard(
+        "a file changed under the open check takes Enter away from Ship",
+        revoked && closed && shipped == 0,
+        json!({ "revoked": revoked, "closed": closed, "sessions": shipped }),
+    );
     press(&mut shell, "mod+shift+p");
     let (unviewed, _) = shell.wait(SETTLE, |d| painted(d, "ship-check-action-0"));
     press(&mut shell, "enter");

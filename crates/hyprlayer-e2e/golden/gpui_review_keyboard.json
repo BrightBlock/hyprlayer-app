@@ -253,6 +253,14 @@
       "guards": [
         {
           "evidence": {
+            "draft": "half a thought",
+            "previous": "README.md"
+          },
+          "guard": "the previous-change key leaves the box for the change it moves to",
+          "ok": true
+        },
+        {
+          "evidence": {
             "back": "a/calc.rs",
             "draft": "half a thought",
             "next": "big/lines.txt"
@@ -331,6 +339,15 @@
             "sessions": 0
           },
           "guard": "Enter held from the palette opens the check and stops there",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "closed": true,
+            "revoked": true,
+            "sessions": 0
+          },
+          "guard": "a file changed under the open check takes Enter away from Ship",
           "ok": true
         },
         {
