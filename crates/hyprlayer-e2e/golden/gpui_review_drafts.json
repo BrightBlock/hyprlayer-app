@@ -1,0 +1,184 @@
+{
+  "scenario": "gpui_review_drafts",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "drafted": [
+              true,
+              true,
+              true,
+              true,
+              true,
+              true,
+              true,
+              true,
+              true,
+              true
+            ],
+            "texts": [
+              "In reply",
+              "On a file that goes",
+              "On a line",
+              "On a line that goes",
+              "On a line that moves",
+              "On a second file that goes",
+              "Posted two edited"
+            ]
+          },
+          "guard": "seven boxes hold text, and the server holds only the posted comments",
+          "ok": true
+        }
+      ],
+      "step": "two comments are posted, then seven drafts are left open: on lines, a reply and an edit"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "texts": [
+              "In reply",
+              "On a file that goes",
+              "On a line",
+              "On a line that goes",
+              "On a line that moves",
+              "On a second file that goes",
+              "Posted two edited"
+            ]
+          },
+          "guard": "the line, reply and edit drafts are back in their boxes, unsent",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "above": [
+              {
+                "composer": "line:m:1"
+              },
+              {
+                "composer": "line:m:1"
+              }
+            ],
+            "gone": [
+              "gone.txt",
+              "gone_too.txt"
+            ]
+          },
+          "guard": "the drafts on the files that left the review show above the diff",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "lost": {
+              "error": null,
+              "gone": null,
+              "key": "line:m:6",
+              "outdated": true,
+              "sending": false,
+              "text": "On a line that goes"
+            },
+            "moved": {
+              "error": null,
+              "gone": null,
+              "key": "line:m:8",
+              "outdated": false,
+              "sending": false,
+              "text": "On a line that moves"
+            }
+          },
+          "guard": "a draft follows its line, and one whose line is gone stays near it and says so",
+          "ok": true
+        }
+      ],
+      "step": "the app quits, one file's lines move and two files go, and the app starts again"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "elsewhere": 0,
+            "texts": [
+              "In reply",
+              "On a file that goes",
+              "On a line",
+              "On a line that goes",
+              "On a line that moves",
+              "On a second file that goes",
+              "Posted two edited"
+            ]
+          },
+          "guard": "the other review has no boxes, and this one still has all seven",
+          "ok": true
+        }
+      ],
+      "step": "another workstream's review has none of them, and going there and back keeps them"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "rounds": 1,
+            "texts": [
+              "In reply",
+              "On a file that goes",
+              "On a line",
+              "On a line that goes",
+              "On a line that moves",
+              "On a second file that goes",
+              "Posted two edited"
+            ]
+          },
+          "guard": "round 1 is in with two comments, and the seven drafts stay",
+          "ok": true
+        }
+      ],
+      "step": "submitting a round sends the posted comments and no draft"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "discarded": [
+              true,
+              true
+            ],
+            "sent": true,
+            "server": [
+              "On a line",
+              "Posted one",
+              "Posted two"
+            ],
+            "texts": [
+              "On a file that goes",
+              "On a line that goes",
+              "On a line that moves",
+              "Posted two edited"
+            ]
+          },
+          "guard": "the sent one is one comment, the discarded ones are nowhere, and the rest are still drafts",
+          "ok": true
+        }
+      ],
+      "step": "one draft is sent and two discarded; after a relaunch only the other four come back"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "landed": true,
+            "texts": [
+              "On a file that goes",
+              "On a line that goes",
+              "On a line that moves",
+              "Posted two edited"
+            ]
+          },
+          "guard": "it comes back as the posted comment, not as a draft beside it",
+          "ok": true
+        }
+      ],
+      "step": "the app quits after the server took a comment but before it said so"
+    }
+  ]
+}
