@@ -742,9 +742,10 @@ Leads of different projects write to each other in threads
 (`runtime/agent_control/lead_threads.rs`, `store/lead_threads.rs`). A sitting Lead calls
 `list_peer_leads`, `read_lead_thread`, `send_lead_message` (a `title` makes it a handover) and
 `update_lead_handover`. `gate` decides in the storing transaction whether a message goes or
-waits for the user: a marked risk, a replacement for a sent-back handover and the
-`LEAD_UNATTENDED_MAX`th message in a row always wait, and otherwise it goes when both Leads run
-in bypass mode or the user allowed the thread. `lead_reviews`, `decide_lead_review` and
+waits for the user. A marked risk, a replacement for a sent-back handover and anything after
+`LEAD_UNATTENDED_MAX` messages with no word from the user and no work moving always wait.
+Otherwise it goes when both Leads run in bypass mode, or, for a message, when the user allowed
+the rest of its thread. `lead_reviews`, `decide_lead_review` and
 `allow_lead_thread` are the user's and closed to agents. `lead_post.rs` hands a project's Lead one
 cleared message at a time, starting it if needed, and calls it delivered once that Lead's stored
 log holds it. An accepted handover joins the project's queue with `handover_id` and `asked_by`.
