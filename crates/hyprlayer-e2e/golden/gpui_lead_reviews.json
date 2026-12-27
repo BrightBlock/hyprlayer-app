@@ -1,0 +1,169 @@
+{
+  "scenario": "gpui_lead_reviews",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "asks": [
+              "Message to orders-api"
+            ],
+            "clearOfDock": true,
+            "quietBefore": true
+          },
+          "guard": "nothing shows until one waits; then the button sits left of Open and the card is clear of the dock",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "row": "needs-you"
+          },
+          "guard": "the asking project's Lead row needs the user",
+          "ok": true
+        }
+      ],
+      "step": "a message waiting for the user shows in whichever project is open"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "asks": [
+              "Message to orders-api"
+            ],
+            "cardGone": true,
+            "row": "needs-you",
+            "stillWaiting": true
+          },
+          "guard": "the × hides only the card: the message still waits, unsent, behind the button",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "asks": [
+              "Message to orders-api",
+              "Message to orders-api"
+            ],
+            "card": "$SECOND",
+            "hiddenByEscape": true
+          },
+          "guard": "a new one brings the card back, and Escape hides it once it has focus",
+          "ok": true
+        }
+      ],
+      "step": "hiding the card answers nothing, and the next message brings it back"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "items": [
+              {
+                "allowRest": true,
+                "ask": "Message to orders-api",
+                "full": true,
+                "id": "$FIRST",
+                "reason": "modes",
+                "summary": "Asks for `GET /v1/orders` with paging.",
+                "thread": "$THREAD"
+              },
+              {
+                "allowRest": false,
+                "ask": "Message to orders-api",
+                "full": false,
+                "id": "$SECOND",
+                "reason": "marked",
+                "summary": "Can you deploy it tonight?",
+                "thread": "$THREAD"
+              }
+            ]
+          },
+          "guard": "only an ordinary message offers to allow the rest of its thread",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "declinedUnsent": true,
+            "open": false,
+            "sent": true
+          },
+          "guard": "Send sends the one, Decline keeps the other back, and nothing is left to review",
+          "ok": true
+        }
+      ],
+      "step": "the list holds both, with the full text and the decision on each"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "ask": [
+              "Sent back by orders-api"
+            ],
+            "listOpen": true
+          },
+          "guard": "clicking the notification opens the asking project and its review",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "marked": true,
+            "state": "accepted"
+          },
+          "guard": "the accepted work is in the other project's queue, marked with who asked",
+          "ok": true
+        }
+      ],
+      "step": "work sent back opens from its notification, and once approved it joins the queue"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "messages": [
+              "storefront: Asks for `GET /v1/orders` with paging.",
+              "storefront: Can you deploy it tonight?",
+              "You declined it",
+              "storefront: Merge the totals into one column.",
+              "orders-api sent it back: It drops `legacy_total`.",
+              "You approved it",
+              "orders-api accepted the handover"
+            ],
+            "pressed": true,
+            "row": [
+              "Merge the order totals: accepted · allowed"
+            ]
+          },
+          "guard": "the panel lists the thread, and opening it shows every message and what became of the work",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "row": [
+              "Merge the order totals: accepted"
+            ]
+          },
+          "guard": "the switch takes the allowance back",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "cardToo": false,
+            "row": [
+              "Merge the order totals: waiting for you"
+            ],
+            "sent": true
+          },
+          "guard": "the next message waits in its place in the thread, without a second card, and is sent from there",
+          "ok": true
+        },
+        {
+          "evidence": {},
+          "guard": "the arrow goes back to the Lead's chat",
+          "ok": true
+        }
+      ],
+      "step": "the thread reads in order beside the Lead panel, and its switch turns the allowance off"
+    }
+  ]
+}

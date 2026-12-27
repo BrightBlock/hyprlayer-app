@@ -6,6 +6,8 @@ pub(crate) mod harness;
 mod meters;
 mod panel;
 pub(crate) mod phase;
+pub(crate) mod reviews;
+pub(crate) mod threads;
 pub use crate::state::lead as state;
 
 use gpui::prelude::FluentBuilder as _;
@@ -288,6 +290,7 @@ impl LeadDockView {
             "remoteControl": lead.remote_control,
             "remoteUrl": lead.remote_control_url,
             "harness": lead.harness.as_str(),
+            "withOthers": self.threads.read(cx).dump(project, cx),
         })
     }
 }

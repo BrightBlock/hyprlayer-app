@@ -46,6 +46,7 @@ use crate::features::board::BoardView;
 use crate::features::dashboard::{self, Dashboard};
 use crate::features::hosts::{Hosts, HostsEvent};
 use crate::features::lead::phase::{DockEvent, DockPhase};
+use crate::features::lead::reviews::LeadReviews;
 use crate::features::lead::{LeadDockOverlay, LeadDockProps, LeadDockView, LeadPanelView};
 use crate::features::library::{Leave, Library};
 use crate::features::open_in::OpenIn;
@@ -414,6 +415,7 @@ pub struct Navigation {
     pub quick_settings: Entity<QuickSettings>,
     pub account: Entity<AccountButton>,
     pub open_in: Entity<OpenIn>,
+    pub lead_reviews: Entity<LeadReviews>,
     /// Quitting, Full Disk Access, diagnostics; it draws the quit dialog.
     pub system: Entity<System>,
     /// Open tabs' views by (workstream, tab id); dropped when the tab closes.
@@ -596,9 +598,14 @@ impl Navigation {
             let sidebar = sidebar.clone();
             cx.new(|_| SidebarDrawer::new(sidebar, crate::navigation::drawer::SIDEBAR_NARROW))
         };
+        let lead_reviews = {
+            let (services, leads) = (services.clone(), leads.clone());
+            cx.new(|cx| LeadReviews::new(services, leads, cx))
+        };
         let lead_dock = {
             let (nav, services, leads) = (cx.weak_entity(), services.clone(), leads.clone());
-            cx.new(|cx| LeadDockView::new(nav, services, leads, scripts.clone(), window, cx))
+            let (scripts, reviews) = (scripts.clone(), lead_reviews.clone());
+            cx.new(|cx| LeadDockView::new(nav, services, leads, scripts, reviews, window, cx))
         };
         let lead_overlay = {
             let dock = lead_dock.clone();
@@ -641,6 +648,11 @@ impl Navigation {
             cx.observe(&quick_settings, |this, _, cx| this.follow_popovers(cx)),
             cx.observe(&account, |this, _, cx| this.follow_popovers(cx)),
             cx.observe(&open_in, |this, _, cx| this.follow_popovers(cx)),
+            cx.observe(&lead_reviews, |this, _, cx| {
+                this.follow_popovers(cx);
+                this.sidebar.update(cx, |_, cx| cx.notify());
+                cx.notify();
+            }),
             cx.observe(&session_controls, |_, _, cx| cx.notify()),
             Self::watch_prompt_chords(cx),
             cx.observe(&scripts, |this, scripts, cx| {
@@ -756,6 +768,7 @@ impl Navigation {
                 };
                 let opened = this.update(cx, |this, cx| {
                     this.open_workstream(&workstream_id, cx);
+                    (this.lead_reviews).update(cx, |r, cx| r.open_for(&workstream_id, cx));
                     cx.activate(true);
                     if let Some(win) = cx.active_window() {
                         let _ = win.update(cx, |_, window, _| window.activate_window());
@@ -818,6 +831,7 @@ impl Navigation {
             quick_settings,
             account,
             open_in,
+            lead_reviews,
             system,
             views: HashMap::new(),
             overlay: None,
@@ -1858,6 +1872,7 @@ impl Navigation {
             .update(cx, |q, cx| q.dismiss(window, cx));
         self.account.update(cx, |a, cx| a.dismiss(window, cx));
         self.open_in.update(cx, |o, cx| o.dismiss(window, cx));
+        (self.lead_reviews).update(cx, |r, cx| r.dismiss(window, cx));
     }
 
     pub(crate) fn active_session_tab(&self) -> Option<Entity<SessionTab>> {
@@ -2146,7 +2161,8 @@ impl Navigation {
     fn follow_popovers(&mut self, cx: &App) {
         let open = self.quick_settings.read(cx).shown(cx)
             || self.account.read(cx).shown(cx)
-            || self.open_in.read(cx).shown();
+            || self.open_in.read(cx).shown()
+            || self.lead_reviews.read(cx).shown();
         if open && !self.popover {
             self.layer_seq += 1;
             self.popover_at = self.layer_seq;
@@ -2177,6 +2193,7 @@ impl Navigation {
                     .update(cx, |q, cx| q.dismiss(window, cx));
                 self.account.update(cx, |a, cx| a.dismiss(window, cx));
                 self.open_in.update(cx, |o, cx| o.dismiss(window, cx));
+                (self.lead_reviews).update(cx, |r, cx| r.dismiss(window, cx));
                 self.follow_popovers(cx);
                 return cx.notify();
             }
@@ -2299,6 +2316,7 @@ impl Navigation {
             "openIn": self.open_in.read(cx).dump(cx),
             "system": self.system.read(cx).dump(),
             "lead": self.lead_dump(cx),
+            "leadReviews": self.lead_reviews.read(cx).dump(self.lead_reading(cx).as_deref(), cx),
             "changes": self.changes.as_ref().map(|c| c.read(cx).dump(cx)),
             "aside": crate::features::changes::dump(self, cx),
             "liveSessions": crate::features::session::live::ids(cx),
@@ -2612,6 +2630,7 @@ impl Render for Navigation {
                     .children(self.render_drawers(window, cx)),
             )
             // Above every layer, as `<Toast />` is last in Root.tsx.
+            .children(self.render_review_card(window, cx))
             .children(
                 self.render_toast(cx)
                     .map(|toast| deferred(toast).with_priority(TOAST_LAYER)),

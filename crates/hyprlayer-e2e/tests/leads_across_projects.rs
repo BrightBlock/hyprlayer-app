@@ -3,17 +3,17 @@ use std::time::Duration;
 use hyprlayer_core::models::{AgentControlLevel, LeadReviewDecision, PermissionMode};
 use hyprlayer_core::settings::LeadPermissionMode;
 use hyprlayer_core::{Harness, SessionEvent};
-use hyprlayer_e2e::agent_stub::{
-    McpDriver, agent_env, env_var, set_level, tool_failed, tool_text, update_settings,
-};
+use hyprlayer_e2e::agent_stub::{McpDriver, set_level, tool_failed, tool_text, update_settings};
 use hyprlayer_e2e::flows::onboard_and_import;
+use hyprlayer_e2e::leads::{
+    IO, arrives, count, import, lead_mcp, message_lead, message_with, parsed, positions, token,
+};
 use hyprlayer_e2e::symlinks::symlink;
 use hyprlayer_e2e::{
-    Journey, Request, Sandbox, Server, Value, codex_lead_stub, eventually, goal_stub, json, text,
+    Journey, Request, Sandbox, Server, Value, codex_lead_stub, goal_stub, json, text,
 };
 use hyprlayer_server::client::RpcClient;
 
-const IO: Duration = Duration::from_secs(60);
 const QUIET: Duration = Duration::from_secs(3);
 const CAP: u32 = 20;
 
@@ -241,6 +241,7 @@ async fn leads_across_projects() {
         )
         .await,
     );
+    let working = briefs(&c, &shop).await;
     let done = parsed(&update(&mut b, &early_id, "done", Some("It is on main")).await);
     let again = parsed(&update(&mut b, &early_id, "done", Some("It is on main")).await);
     let finished = "orders-api finished \"Order list endpoint\": It is on main.";
@@ -261,11 +262,13 @@ async fn leads_across_projects() {
         started == "ok"
             && done["handover"]["state"] == json!("done")
             && again["handover"]["state"] == json!("done")
+            && working == ["accepted working true"]
+            && briefs(&c, &shop).await == ["done working false"]
             && emptied
             && hears
             && count(&c, &asker, finished).await == 1
             && followed,
-        json!({ "started": started, "state": done["handover"]["state"], "askerHeard": hears, "followUpRead": followed }),
+        json!({ "started": started, "whileRunning": working, "state": done["handover"]["state"], "askerHeard": hears, "followUpRead": followed }),
     );
     // WHY: a codex Lead relaunches for the worktree it gained, under a new identity.
     let mut b = lead_mcp(&mut j, &sandbox, &maker, "$ORDERS_TOKEN_2", &before).await;
@@ -281,7 +284,7 @@ async fn leads_across_projects() {
             format!(
                 "{} {}: {}",
                 text(m, "/from"),
-                text(m, "/kind"),
+                m["event"].as_str().unwrap_or(&text(m, "/kind")),
                 text(m, "/state")
             )
         })
@@ -514,39 +517,6 @@ async fn leads_across_projects() {
     j.finish();
 }
 
-async fn import(j: &mut Journey, c: &RpcClient, sandbox: &Sandbox, name: &str) -> String {
-    let repo = sandbox.fixture_repo(name, &[("README.md", "# demo\n")]);
-    let project = j
-        .call(
-            c,
-            Request::ImportProject {
-                path: sandbox.as_given(&repo).display().to_string(),
-                branch: None,
-                directory_name: None,
-                thoughts_dir: None,
-                profile: None,
-                bootstrap_user: None,
-            },
-        )
-        .await
-        .expect("import_project");
-    text(&project, "/path")
-}
-
-async fn message_lead(j: &mut Journey, c: &RpcClient, project: &str) -> String {
-    let lead = j
-        .call(
-            c,
-            Request::MessageLead {
-                project_path: project.to_string(),
-                text: "E2E_LEAD".into(),
-            },
-        )
-        .await
-        .expect("message_lead");
-    text(&lead, "")
-}
-
 async fn set_mode(j: &mut Journey, c: &RpcClient, session: &str, mode: PermissionMode) {
     j.call(
         c,
@@ -557,29 +527,6 @@ async fn set_mode(j: &mut Journey, c: &RpcClient, session: &str, mode: Permissio
     )
     .await
     .expect("set_session_permission_mode");
-}
-
-fn token(sandbox: &Sandbox, id: &str) -> String {
-    env_var(&agent_env(sandbox, id), "HYPRLAYER_AGENT_TOKEN").to_string()
-}
-
-async fn lead_mcp(
-    j: &mut Journey,
-    sandbox: &Sandbox,
-    id: &str,
-    alias: &str,
-    not: &str,
-) -> McpDriver {
-    eventually(IO, || {
-        let now = token(sandbox, id);
-        !now.is_empty() && now != not
-    })
-    .await;
-    let env = agent_env(sandbox, id);
-    j.alias(env_var(&env, "HYPRLAYER_AGENT_TOKEN"), alias);
-    let mut mcp = McpDriver::start(&env, false);
-    mcp.initialize("2025-06-18").await;
-    mcp
 }
 
 async fn as_agent(server: &Server, sandbox: &Sandbox, lead: &str, message: &str) -> Vec<String> {
@@ -666,6 +613,17 @@ async fn queue(j: &mut Journey, c: &RpcClient, project: &str) -> Vec<String> {
         .collect()
 }
 
+async fn briefs(c: &RpcClient, project: &str) -> Vec<String> {
+    (c.list_lead_threads(project.to_string()).await)
+        .expect("list_lead_threads")
+        .iter()
+        .map(|t| {
+            let state = t.handover.map_or("none", |h| h.as_str());
+            format!("{state} working {}", t.working)
+        })
+        .collect()
+}
+
 async fn queue_id(c: &RpcClient, project: &str) -> String {
     c.list_lead_queue(project.to_string())
         .await
@@ -673,22 +631,6 @@ async fn queue_id(c: &RpcClient, project: &str) -> String {
         .first()
         .map(|item| item.id.clone())
         .unwrap_or_default()
-}
-
-async fn user_messages(c: &RpcClient, session: &str) -> Vec<String> {
-    c.get_session_log(session.to_string())
-        .await
-        .expect("get_session_log")
-        .into_iter()
-        .filter_map(|e| match e.event {
-            SessionEvent::UserMessage {
-                text,
-                client_message_id,
-                ..
-            } => Some(format!("{text}\n{}", client_message_id.unwrap_or_default())),
-            _ => None,
-        })
-        .collect()
 }
 
 async fn live(c: &RpcClient, session: &str) -> bool {
@@ -718,44 +660,6 @@ async fn asks(c: &RpcClient, session: &str, open: usize) -> bool {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     false
-}
-
-async fn count(c: &RpcClient, session: &str, part: &str) -> usize {
-    user_messages(c, session)
-        .await
-        .iter()
-        .filter(|m| m.lines().last() == Some(part) || (part.len() != 36 && m.contains(part)))
-        .count()
-}
-
-async fn message_with(c: &RpcClient, session: &str, id: &str) -> String {
-    user_messages(c, session)
-        .await
-        .into_iter()
-        .find(|m| m.lines().last() == Some(id))
-        .unwrap_or_default()
-}
-
-async fn positions(c: &RpcClient, session: &str, ids: &[&str]) -> Vec<usize> {
-    let messages = user_messages(c, session).await;
-    ids.iter()
-        .filter_map(|id| messages.iter().position(|m| m.lines().last() == Some(*id)))
-        .collect()
-}
-
-async fn arrives(c: &RpcClient, session: &str, part: &str, within: Duration) -> bool {
-    let deadline = tokio::time::Instant::now() + within;
-    while tokio::time::Instant::now() < deadline {
-        if count(c, session, part).await > 0 {
-            return true;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    false
-}
-
-fn parsed(result: &Value) -> Value {
-    serde_json::from_str(&tool_text(result)).unwrap_or(Value::Null)
 }
 
 fn refusal(result: &Value) -> String {

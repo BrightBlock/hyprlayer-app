@@ -24,8 +24,8 @@ use super::Navigation;
 /// `DURATION_MS`, counted in the whole seconds the dismiss pill shows.
 const SECONDS: u32 = 5;
 /// `STATUS_BAR_HEIGHT + 24` and `right-6`.
-const BOTTOM: f32 = 58.0;
-const RIGHT: f32 = 24.0;
+pub(crate) const BOTTOM: f32 = 58.0;
+pub(crate) const RIGHT: f32 = 24.0;
 /// Between a raised toast and the composer under it.
 const CLEARANCE: f32 = 8.0;
 
@@ -77,7 +77,7 @@ fn rise(toast: Bounds<Pixels>, mut kept: Vec<Bounds<Pixels>>, clearance: Pixels)
 
 /// Places its child at prepaint: the toast is deferred, so every composer has recorded by then,
 /// in this same frame.
-struct Raised(AnyElement);
+pub(crate) struct Raised(pub(crate) AnyElement);
 
 impl Element for Raised {
     type RequestLayoutState = ();

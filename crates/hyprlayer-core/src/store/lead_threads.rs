@@ -191,7 +191,10 @@ fn get(conn: &Connection, id: &str) -> rusqlite::Result<Option<StoredMessage>> {
     .optional()
 }
 
-const THREAD: &str = "SELECT t.id, t.project_a, t.project_b, t.subject, t.allowed,
+const THREAD: &str = "SELECT t.id, t.project_a, t.project_b,
+    COALESCE((SELECT m.title FROM lead_messages m WHERE m.thread_id = t.id
+        AND m.title IS NOT NULL ORDER BY m.seq LIMIT 1), t.subject),
+    t.allowed,
     (SELECT COUNT(*) FROM lead_messages m WHERE m.thread_id = t.id
         AND (m.state = 'waiting' OR m.handover = 'sent_back')),
     (SELECT m.handover FROM lead_messages m WHERE m.thread_id = t.id
