@@ -405,6 +405,13 @@
           },
           "guard": "the socket stops accepting",
           "ok": true
+        },
+        {
+          "evidence": {
+            "left": false
+          },
+          "guard": "a stopped server leaves no runtime folder",
+          "ok": true
         }
       ],
       "step": "shutdown"

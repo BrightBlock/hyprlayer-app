@@ -55,7 +55,7 @@ pub fn serve(
     cx: &mut App,
 ) {
     let data = &config.paths.data;
-    let path = endpoint::path(data, "drive");
+    let path = endpoint::path(data, endpoint::DRIVE);
     let bound = {
         let _runtime = io.handle().enter();
         endpoint::Listener::bind(&path)

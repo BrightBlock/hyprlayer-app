@@ -640,6 +640,12 @@ async fn workstream_lifecycle() {
         !stopped.still_listening,
         json!({ "listening": stopped.still_listening }),
     );
+    let runtime_dir = sandbox.runtime_dir();
+    j.guard(
+        "a stopped server leaves no runtime folder",
+        !runtime_dir.exists(),
+        json!({ "left": runtime_dir.exists() }),
+    );
 
     j.finish();
 }
