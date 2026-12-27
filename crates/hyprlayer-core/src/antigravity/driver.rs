@@ -13,6 +13,7 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 
 use super::guard::{AgyGuardPolicy, AgyPosture};
 use super::protocol::{Incoming, RpcError, Translator, TranslatorConfig, decode_line};
+use super::stop_note::Debt;
 use crate::agent::{AskReply, AskTaken, KillFlag, UsageSoFar};
 use crate::error::{CoreError, Result};
 
@@ -32,6 +33,7 @@ pub struct SpawnConfig {
     pub posture: AgyPosture,
     pub policy: AgyGuardPolicy,
     pub prior_thread_tokens: u64,
+    pub owed: Debt,
     pub add_dirs: Vec<PathBuf>,
     pub mcp_servers: Vec<Value>,
     pub resume: Option<String>,
@@ -117,6 +119,7 @@ impl AgyDriver {
             model: config.model.clone(),
             effort: config.effort.clone(),
             prior_thread_tokens: config.prior_thread_tokens,
+            owed: config.owed,
         })));
 
         tokio::spawn(write_loop(stdin, stdin_rx));
@@ -321,6 +324,7 @@ impl AgyDriver {
         stage: Option<&str>,
         prompt_name: Option<&str>,
         client_message_id: Option<&str>,
+        from_person: bool,
     ) -> Result<()> {
         let echo = SessionEvent::UserMessage {
             text: text.to_string(),
@@ -333,7 +337,7 @@ impl AgyDriver {
         let mut state = lock(&self.state);
         let stdin_open = !self.stdin_tx.is_closed();
         let out = state
-            .enqueue_user_turn(text.to_string(), echo, stdin_open)
+            .enqueue_user_turn(text.to_string(), echo, from_person, stdin_open)
             .map_err(|reason| match reason {
                 "ended" => CoreError::SessionNotFound {
                     session_id: self.session_id.clone(),
@@ -342,7 +346,7 @@ impl AgyDriver {
             })?;
         for reply in out.replies {
             if let Err(e) = self.write(reply) {
-                state.active_prompts.pop_back();
+                state.take_back_last_prompt();
                 return Err(e);
             }
         }
@@ -778,8 +782,7 @@ fn route_incoming(
                     let out = if kill_flag.outcome().is_some() {
                         s.on_prompt_response_killed(id, result.clone())
                     } else {
-                        let stdin_open = stdin_tx.upgrade().is_some_and(|tx| !tx.is_closed());
-                        s.on_prompt_response(id, result.clone(), stdin_open)
+                        s.on_prompt_response(id, result.clone(), stdin_open(stdin_tx))
                     };
                     write_lines(stdin_tx, out.replies);
                     send_events(events, out.events);
@@ -812,7 +815,7 @@ fn route_incoming(
         Incoming::Notification { method, params } => {
             let title = {
                 let mut s = lock(state);
-                let out = s.on_notification(&method, &params);
+                let out = s.on_notification(&method, &params, stdin_open(stdin_tx));
                 write_lines(stdin_tx, out.replies);
                 send_events(events, out.events);
                 out.title
@@ -823,11 +826,15 @@ fn route_incoming(
         }
         Incoming::ServerRequest { id, method, params } => {
             let mut s = lock(state);
-            let out = s.on_server_request(&id, &method, &params);
+            let out = s.on_server_request(&id, &method, &params, stdin_open(stdin_tx));
             write_lines(stdin_tx, out.replies);
             send_events(events, out.events);
         }
     }
+}
+
+fn stdin_open(stdin_tx: &mpsc::WeakUnboundedSender<String>) -> bool {
+    stdin_tx.upgrade().is_some_and(|tx| !tx.is_closed())
 }
 
 fn write_lines(stdin_tx: &mpsc::WeakUnboundedSender<String>, lines: Vec<Value>) {

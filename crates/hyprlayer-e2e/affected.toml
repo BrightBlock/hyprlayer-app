@@ -162,6 +162,7 @@
 "crates/hyprlayer-e2e/src/bin/agy_stub.rs" = ["antigravity_acp", "gpui_antigravity"]
 "crates/hyprlayer-e2e/tests/antigravity_acp.rs" = ["antigravity_acp"]
 "crates/hyprlayer-e2e/golden/antigravity_acp.json" = ["antigravity_acp"]
+"crates/hyprlayer-e2e/golden/antigravity_stopped_request.json" = ["antigravity_acp"]
 "crates/hyprlayer-e2e/tests/gpui_antigravity.rs" = ["gpui_antigravity"]
 "crates/hyprlayer-e2e/golden/gpui_antigravity.json" = ["gpui_antigravity"]
 "crates/hyprlayer-e2e/src/link.rs" = ["shared_terminal_screen"]

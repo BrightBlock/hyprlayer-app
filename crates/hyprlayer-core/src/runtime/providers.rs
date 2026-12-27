@@ -6,7 +6,8 @@ use tokio::sync::broadcast;
 
 use crate::agent::AgentDriver;
 use crate::antigravity::{
-    self, AgyDriver, AgyGuardPolicy, AgyPosture, SpawnConfig as AgySpawnConfig, guard as agy_guard,
+    self, AgyDriver, AgyGuardPolicy, AgyPosture, Debt, SpawnConfig as AgySpawnConfig,
+    guard as agy_guard,
 };
 use crate::claude::{self, SessionEvent};
 use crate::codex::{self, CodexDriver, CodexPosture, SpawnConfig as CodexSpawnConfig};
@@ -820,6 +821,7 @@ impl ProviderService<'_> {
             posture,
             policy,
             prior_thread_tokens: 0,
+            owed: Debt::None,
             add_dirs,
             mcp_servers: Vec::new(),
             resume: None,
@@ -843,7 +845,7 @@ impl ProviderService<'_> {
         };
 
         let provider_sid = driver.provider_session_id().to_string();
-        let collected = match driver.send_user_turn(prompt, None, None, None) {
+        let collected = match driver.send_user_turn(prompt, None, None, None, false) {
             Ok(()) => Ok(drain_title(&mut rx, timeout).await),
             Err(e) => Err(e),
         };

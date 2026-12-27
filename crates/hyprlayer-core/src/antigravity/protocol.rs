@@ -8,6 +8,7 @@ use hyprlayer_models::session::{
 use serde_json::{Map, Value, json};
 
 use super::guard::{self, AgyGuardPolicy, AgyPosture, AskAction};
+use super::stop_note::{Debt, STOP_NOTE, is_own_command};
 use crate::agent::{AskReply, AskTaken, declined_message};
 
 const EFFORT_SUFFIXES: &[&str] = &["-none", "-low", "-medium", "-high", "-xhigh", "-max"];
@@ -93,7 +94,11 @@ pub struct PromptSlot {
     pub echo: Option<SessionEvent>,
     pub echoed: bool,
     pub ask_resends: u8,
+    pub from_person: bool,
     pub stopped: bool,
+    stop_covered: bool,
+    carries: Debt,
+    note_unread: bool,
 }
 
 #[derive(Debug)]
@@ -106,6 +111,7 @@ struct OwedEchoes {
 pub struct QueuedPrompt {
     pub text: String,
     pub echo: Option<SessionEvent>,
+    pub from_person: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -154,6 +160,7 @@ pub struct TranslatorConfig {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub prior_thread_tokens: u64,
+    pub owed: Debt,
 }
 
 pub struct Translator {
@@ -163,7 +170,7 @@ pub struct Translator {
     pub init_rpc_id: Option<u64>,
     pub initialized: bool,
     pub active_prompts: VecDeque<PromptSlot>,
-    pub queued_behind_ask: VecDeque<QueuedPrompt>,
+    pub held_back: VecDeque<QueuedPrompt>,
     pub pending_permissions: HashMap<String, PendingPermission>,
     pub pending_questions: HashMap<String, PendingQuestion>,
     pub pending_mode_changes: HashMap<u64, (AgyPosture, PermissionMode)>,
@@ -192,6 +199,8 @@ pub struct Translator {
     pub cwd: PathBuf,
     pub model: Option<String>,
     pub effort: Option<String>,
+    owed: Debt,
+    stop_unanswered: bool,
 }
 
 impl Translator {
@@ -203,7 +212,7 @@ impl Translator {
             init_rpc_id: None,
             initialized: false,
             active_prompts: VecDeque::new(),
-            queued_behind_ask: VecDeque::new(),
+            held_back: VecDeque::new(),
             pending_permissions: HashMap::new(),
             pending_questions: HashMap::new(),
             pending_mode_changes: HashMap::new(),
@@ -232,6 +241,8 @@ impl Translator {
             cwd: config.cwd,
             model: config.model,
             effort: config.effort,
+            owed: config.owed,
+            stop_unanswered: false,
         }
     }
 
@@ -324,16 +335,18 @@ impl Translator {
         &mut self,
         text: String,
         echo: SessionEvent,
+        from_person: bool,
         stdin_open: bool,
     ) -> std::result::Result<TranslatorOut, &'static str> {
         let mut out = TranslatorOut::default();
         if self.ended {
             return Err("ended");
         }
-        if self.has_pending_asks() {
-            self.queued_behind_ask.push_back(QueuedPrompt {
+        if self.has_pending_asks() || self.has_unread_note() {
+            self.held_back.push_back(QueuedPrompt {
                 text,
                 echo: Some(echo),
+                from_person,
             });
             return Ok(out);
         }
@@ -344,25 +357,103 @@ impl Translator {
             Some(reason) => prepend_deny_reason(&reason, &text),
             None => text,
         };
-        let rpc_id = self.alloc_rpc_id();
         let idle = self.active_prompts.is_empty();
         if idle {
             out.events.push(echo.clone());
         }
-        out.replies
-            .push(prompt_request(&self.session_id, rpc_id, &text));
-        self.active_prompts.push_back(PromptSlot {
-            rpc_id,
+        let prompt = QueuedPrompt {
             text,
             echo: Some(echo),
-            echoed: idle,
-            ask_resends: 0,
-            stopped: false,
-        });
+            from_person,
+        };
+        self.send_prompt(prompt, idle, 0, &mut out);
         Ok(out)
     }
 
-    pub fn on_notification(&mut self, method: &str, params: &Value) -> TranslatorOut {
+    pub fn take_back_last_prompt(&mut self) {
+        if let Some(slot) = self.active_prompts.pop_back() {
+            self.settle_debt(&slot, "failed");
+        }
+    }
+
+    fn send_prompt(
+        &mut self,
+        prompt: QueuedPrompt,
+        echoed: bool,
+        ask_resends: u8,
+        out: &mut TranslatorOut,
+    ) {
+        let QueuedPrompt {
+            text,
+            echo,
+            from_person,
+        } = prompt;
+        let carries = if is_own_command(&text) {
+            Debt::None
+        } else {
+            self.take_debt()
+        };
+        let note = carries.notes(from_person).then_some(STOP_NOTE);
+        let rpc_id = self.alloc_rpc_id();
+        out.replies
+            .push(prompt_request(&self.session_id, rpc_id, note, &text));
+        self.active_prompts.push_back(PromptSlot {
+            rpc_id,
+            text,
+            echo,
+            echoed,
+            ask_resends,
+            from_person,
+            stopped: false,
+            stop_covered: false,
+            carries,
+            note_unread: note.is_some(),
+        });
+    }
+
+    fn take_debt(&mut self) -> Debt {
+        let owed = std::mem::take(&mut self.owed);
+        let mut stopping = self
+            .active_prompts
+            .iter_mut()
+            .filter(|slot| slot.stopped && !slot.stop_covered)
+            .peekable();
+        if stopping.peek().is_none() {
+            return owed;
+        }
+        stopping.for_each(|slot| slot.stop_covered = true);
+        Debt::Stopped
+    }
+
+    fn settle_debt(&mut self, slot: &PromptSlot, turn_status: &str) {
+        let owed = match turn_status {
+            "completed" => Debt::None,
+            "cancelled" if slot.stop_covered => Debt::None,
+            "cancelled" => Debt::Stopped,
+            _ => slot.carries,
+        };
+        self.owed = self.owed.max(owed);
+    }
+
+    fn has_unread_note(&self) -> bool {
+        self.active_prompts.iter().any(|slot| slot.note_unread)
+    }
+
+    // WHY: agy can still refuse the prompt that carries the note, so the next one waits until agy
+    // answers for it, or it would run ahead of the note.
+    fn note_was_read(&mut self, stdin_open: bool, out: &mut TranslatorOut) {
+        if let Some(head) = self.active_prompts.front_mut().filter(|h| h.note_unread) {
+            head.note_unread = false;
+            self.flush_when_clear(stdin_open, out);
+        }
+    }
+
+    pub fn on_notification(
+        &mut self,
+        method: &str,
+        params: &Value,
+        stdin_open: bool,
+    ) -> TranslatorOut {
         let mut out = TranslatorOut::default();
         if method != "session/update" {
             return out;
@@ -445,10 +536,23 @@ impl Translator {
             }
             _ => {}
         }
+        let answers = matches!(
+            kind,
+            "agent_thought_chunk" | "agent_message_chunk" | "tool_call"
+        );
+        if answers && !self.replaying {
+            self.note_was_read(stdin_open, &mut out);
+        }
         out
     }
 
-    pub fn on_server_request(&mut self, id: &Value, method: &str, params: &Value) -> TranslatorOut {
+    pub fn on_server_request(
+        &mut self,
+        id: &Value,
+        method: &str,
+        params: &Value,
+        stdin_open: bool,
+    ) -> TranslatorOut {
         let mut out = TranslatorOut::default();
         match method {
             "session/request_permission" => {
@@ -468,6 +572,7 @@ impl Translator {
                 }));
             }
         }
+        self.note_was_read(stdin_open, &mut out);
         out
     }
 
@@ -488,7 +593,9 @@ impl Translator {
                         .front()
                         .is_some_and(|slot| slot.rpc_id == rpc_id);
                 if superseded {
-                    self.remove_prompt_slot(rpc_id);
+                    if let Some(slot) = self.remove_prompt_slot(rpc_id) {
+                        self.settle_debt(&slot, "completed");
+                    }
                     let turn_tokens =
                         extract_response_usage(&res).unwrap_or(self.current_turn_tokens);
                     self.completed_thread_tokens =
@@ -498,9 +605,7 @@ impl Translator {
                     return out;
                 }
                 self.flush_buffers(&mut out.events);
-                let slot_stopped = self
-                    .remove_prompt_slot(rpc_id)
-                    .is_some_and(|slot| slot.stopped);
+                let slot = self.remove_prompt_slot(rpc_id);
                 let turn_tokens = extract_response_usage(&res).unwrap_or(self.current_turn_tokens);
                 self.completed_thread_tokens =
                     self.completed_thread_tokens.saturating_add(turn_tokens);
@@ -510,6 +615,10 @@ impl Translator {
                     Some("refusal") => "failed",
                     _ => "completed",
                 };
+                if let Some(slot) = &slot {
+                    self.settle_debt(slot, turn_status);
+                }
+                let slot_stopped = slot.is_some_and(|slot| slot.stopped);
                 self.finish_prompt_turn(turn_status, slot_stopped, stdin_open, &mut out);
             }
             Err(err) => {
@@ -521,36 +630,36 @@ impl Translator {
                     && !slot.echoed
                     && !self.active_prompts.is_empty()
                 {
+                    self.settle_debt(&slot, "failed");
                     if is_stopped {
                         if let Some(declined) = slot.echo.as_ref().and_then(declined_message) {
                             out.events.push(declined);
                         }
                     } else if self.has_pending_asks() {
-                        self.queued_behind_ask.push_back(QueuedPrompt {
+                        self.held_back.push_back(QueuedPrompt {
                             text: slot.text,
                             echo: slot.echo,
+                            from_person: slot.from_person,
                         });
                     } else if stdin_open && slot.ask_resends < MAX_ASK_RESENDS {
-                        let new_id = self.alloc_rpc_id();
-                        out.replies
-                            .push(prompt_request(&self.session_id, new_id, &slot.text));
-                        self.active_prompts.push_back(PromptSlot {
-                            rpc_id: new_id,
+                        let prompt = QueuedPrompt {
                             text: slot.text,
                             echo: slot.echo,
-                            echoed: false,
-                            ask_resends: slot.ask_resends + 1,
-                            stopped: false,
-                        });
+                            from_person: slot.from_person,
+                        };
+                        self.send_prompt(prompt, false, slot.ask_resends + 1, &mut out);
                     } else if let Some(declined) = slot.echo.as_ref().and_then(declined_message) {
                         out.events.push(declined);
                     }
+                    self.flush_when_clear(stdin_open, &mut out);
                     return out;
                 }
                 if !slot.echoed && !self.active_prompts.is_empty() {
+                    self.settle_debt(&slot, "failed");
                     if let Some(declined) = slot.echo.as_ref().and_then(declined_message) {
                         out.events.push(declined);
                     }
+                    self.flush_when_clear(stdin_open, &mut out);
                     return out;
                 }
                 self.flush_buffers(&mut out.events);
@@ -566,6 +675,7 @@ impl Translator {
                     auth_required: is_auth_error(&err.message),
                 });
                 let turn_status = if is_stopped { "cancelled" } else { "failed" };
+                self.settle_debt(&slot, turn_status);
                 self.finish_prompt_turn(turn_status, slot.stopped, stdin_open, &mut out);
             }
         }
@@ -581,6 +691,7 @@ impl Translator {
         let Some(slot) = self.remove_prompt_slot(rpc_id) else {
             return out;
         };
+        self.stop_unanswered |= slot.stopped;
         self.flush_buffers(&mut out.events);
         let turn_tokens = match &result {
             Ok(res) => extract_response_usage(res).unwrap_or(self.current_turn_tokens),
@@ -613,7 +724,7 @@ impl Translator {
             by,
         });
         if !allow && let Some(reason) = message.map(str::trim).filter(|m| !m.is_empty()) {
-            if let Some(first) = self.queued_behind_ask.front_mut() {
+            if let Some(first) = self.held_back.front_mut() {
                 first.text = prepend_deny_reason(reason, &first.text);
             } else {
                 self.pending_deny_reasons.clear();
@@ -627,7 +738,7 @@ impl Translator {
         };
         out.replies
             .push(permission_selected_reply(&perm.rpc_id, &option_id));
-        self.flush_queued_after_ask(stdin_open, &mut out);
+        self.flush_when_clear(stdin_open, &mut out);
         Some(out)
     }
 
@@ -647,7 +758,7 @@ impl Translator {
         });
         out.replies
             .push(elicitation_reply(&pending.rpc_id, &pending.fields, answers));
-        self.flush_queued_after_ask(stdin_open, &mut out);
+        self.flush_when_clear(stdin_open, &mut out);
         Some(out)
     }
 
@@ -693,7 +804,7 @@ impl Translator {
             return out;
         }
         self.pending_deny_reasons.clear();
-        for queued in self.queued_behind_ask.drain(..) {
+        for queued in self.held_back.drain(..) {
             if let Some(declined) = queued.echo.as_ref().and_then(declined_message) {
                 out.events.push(declined);
             }
@@ -719,17 +830,31 @@ impl Translator {
         self.pending_deny_reasons.clear();
         let mut events = Vec::new();
         self.flush_buffers(&mut events);
+        let stopped = self.stop_unanswered || self.has_stopped_prompt();
         let active_declines = self
             .active_prompts
             .drain(..)
             .filter(|slot| !slot.echoed)
             .filter_map(|slot| slot.echo.as_ref().and_then(declined_message));
         let behind_declines = self
-            .queued_behind_ask
+            .held_back
             .drain(..)
             .filter_map(|queued| queued.echo.as_ref().and_then(declined_message));
         events.extend(active_declines.chain(behind_declines));
+        // WHY: without its end in the log, a turn stopped just before agy went looks cut by the server.
+        events.extend(stopped.then(|| self.turn_done("cancelled")));
         events
+    }
+
+    fn turn_done(&self, turn_status: &str) -> SessionEvent {
+        SessionEvent::TurnDone {
+            cost_usd: None,
+            num_turns: None,
+            context_tokens: self.last_context_used,
+            turn_status: Some(turn_status.to_string()),
+            thread_tokens: self.total_thread_tokens(),
+            cut_by: None,
+        }
     }
 
     fn finish_prompt_turn(
@@ -740,26 +865,18 @@ impl Translator {
         out: &mut TranslatorOut,
     ) {
         let stopped = slot_stopped || self.has_stopped_prompt();
-        let thread_tokens = self.total_thread_tokens();
-        let turn_done = SessionEvent::TurnDone {
-            cost_usd: None,
-            num_turns: None,
-            context_tokens: self.last_context_used,
-            turn_status: Some(turn_status.to_string()),
-            thread_tokens,
-            cut_by: None,
-        };
+        let turn_done = self.turn_done(turn_status);
         if self.active_prompts.is_empty() {
             self.withdraw_open_asks(stdin_open, out);
             if stopped {
-                for queued in self.queued_behind_ask.drain(..) {
+                for queued in self.held_back.drain(..) {
                     if let Some(declined) = queued.echo.as_ref().and_then(declined_message) {
                         out.events.push(declined);
                     }
                 }
                 self.pending_deny_reasons.clear();
                 out.events.push(turn_done);
-            } else if self.queued_behind_ask.is_empty()
+            } else if self.held_back.is_empty()
                 && stdin_open
                 && let Some(reason) = self.pending_deny_reasons.pop_front()
             {
@@ -767,21 +884,16 @@ impl Translator {
                 // so the feedback continues the same turn as a follow-up prompt without a premature TurnDone.
                 let follow_up =
                     format!("The user denied the previous tool call with this feedback: {reason}");
-                let rpc_id = self.alloc_rpc_id();
-                out.replies
-                    .push(prompt_request(&self.session_id, rpc_id, &follow_up));
-                self.active_prompts.push_back(PromptSlot {
-                    rpc_id,
+                let prompt = QueuedPrompt {
                     text: follow_up,
                     echo: None,
-                    echoed: true,
-                    ask_resends: 0,
-                    stopped: false,
-                });
+                    from_person: false,
+                };
+                self.send_prompt(prompt, true, 0, out);
             } else {
                 self.pending_deny_reasons.clear();
                 out.events.push(turn_done);
-                if !self.queued_behind_ask.is_empty() {
+                if !self.held_back.is_empty() {
                     self.flush_queued_prompts(stdin_open, out);
                 }
             }
@@ -820,17 +932,16 @@ impl Translator {
         }
     }
 
-    fn flush_queued_after_ask(&mut self, stdin_open: bool, out: &mut TranslatorOut) {
-        if !self.has_pending_asks()
-            && !self.queued_behind_ask.is_empty()
-            && !self.has_stopped_prompt()
-        {
+    fn flush_when_clear(&mut self, stdin_open: bool, out: &mut TranslatorOut) {
+        if !self.has_pending_asks() && !self.held_back.is_empty() && !self.has_stopped_prompt() {
             self.flush_queued_prompts(stdin_open, out);
         }
     }
 
     fn flush_queued_prompts(&mut self, stdin_open: bool, out: &mut TranslatorOut) {
-        while let Some(queued) = self.queued_behind_ask.pop_front() {
+        while !self.has_unread_note()
+            && let Some(queued) = self.held_back.pop_front()
+        {
             if !stdin_open {
                 if let Some(declined) = queued.echo.as_ref().and_then(declined_message) {
                     out.events.push(declined);
@@ -838,20 +949,10 @@ impl Translator {
                 continue;
             }
             let echoed = self.active_prompts.is_empty();
-            let rpc_id = self.alloc_rpc_id();
             if echoed && let Some(echo) = &queued.echo {
                 out.events.push(echo.clone());
             }
-            out.replies
-                .push(prompt_request(&self.session_id, rpc_id, &queued.text));
-            self.active_prompts.push_back(PromptSlot {
-                rpc_id,
-                text: queued.text,
-                echo: queued.echo,
-                echoed,
-                ask_resends: 0,
-                stopped: false,
-            });
+            self.send_prompt(queued, echoed, 0, out);
         }
     }
 
@@ -1196,14 +1297,19 @@ impl Translator {
     }
 }
 
-pub fn prompt_request(session_id: &str, rpc_id: u64, text: &str) -> Value {
+pub fn prompt_request(session_id: &str, rpc_id: u64, note: Option<&str>, text: &str) -> Value {
+    let blocks: Vec<Value> = note
+        .into_iter()
+        .chain([text])
+        .map(|text| json!({ "type": "text", "text": text }))
+        .collect();
     json!({
         "jsonrpc": "2.0",
         "id": rpc_id,
         "method": "session/prompt",
         "params": {
             "sessionId": session_id,
-            "prompt": [{ "type": "text", "text": text }],
+            "prompt": blocks,
         },
     })
 }

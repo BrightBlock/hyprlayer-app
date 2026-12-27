@@ -4,6 +4,8 @@ use serde_json::Value;
 
 use crate::Sandbox;
 
+pub const STOP_NOTE: &str = "The user stopped the previous request before it finished. Do not resume it on your own: do not finish it or run any command it asked for, unless the user's message in the next block asks you to continue or redo it. Act only on the next block.";
+
 pub fn stage(sandbox: &Sandbox, exe: &str) -> PathBuf {
     sandbox.stage_binary("antigravity", Path::new(exe))
 }
@@ -26,16 +28,29 @@ pub fn requests(sandbox: &Sandbox) -> Vec<Value> {
     read_jsonl(&control_dir(sandbox).join("requests.jsonl"))
 }
 
-pub fn prompts(sandbox: &Sandbox) -> Vec<String> {
+pub fn prompt_blocks(sandbox: &Sandbox) -> Vec<Vec<String>> {
     requests(sandbox)
         .iter()
         .filter(|req| req["method"] == "session/prompt")
-        .filter_map(|req| {
-            req.pointer("/params/prompt/0/text")
-                .and_then(Value::as_str)
-                .map(str::to_string)
+        .filter_map(|req| req.pointer("/params/prompt").and_then(Value::as_array))
+        .map(|blocks| {
+            blocks
+                .iter()
+                .filter_map(|block| block["text"].as_str().map(str::to_string))
+                .collect()
         })
         .collect()
+}
+
+pub fn prompts(sandbox: &Sandbox) -> Vec<String> {
+    prompt_blocks(sandbox)
+        .into_iter()
+        .filter_map(|mut blocks| blocks.pop())
+        .collect()
+}
+
+pub fn carried_out(sandbox: &Sandbox) -> Vec<Value> {
+    read_jsonl(&control_dir(sandbox).join("carried-out.jsonl"))
 }
 
 pub fn release_command(sandbox: &Sandbox) {

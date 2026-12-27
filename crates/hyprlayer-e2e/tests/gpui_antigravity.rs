@@ -9,6 +9,7 @@ use hyprlayer_e2e::{Journey, Sandbox, Server, Value, agy_stub, json, text};
 
 const SETTLE: Duration = Duration::from_secs(30);
 const PAINT: Duration = Duration::from_secs(10);
+const NOTE_OPENS: &str = "The user stopped the previous request";
 
 fn settings_page(d: &Value) -> &Value {
     &d["shell"]["settings"]["page"]
@@ -442,13 +443,9 @@ fn gpui_antigravity() {
             text.contains("queued behind ask")
         }
         _ => false,
-    }) || agy_stub::requests(&sandbox).iter().any(|req| {
-        req["method"] == "session/prompt"
-            && req
-                .pointer("/params/prompt/0/text")
-                .and_then(Value::as_str)
-                .is_some_and(|t| t.contains("queued behind ask"))
-    });
+    }) || agy_stub::prompts(&sandbox)
+        .iter()
+        .any(|t| t.contains("queued behind ask"));
     j.guard(
         "Desktop Stop withdraws the open ask, cancels the turn, and returns the waiting message without sending it",
         ask_open_for_stop
@@ -633,6 +630,18 @@ fn gpui_antigravity() {
             "nextAnswered": next_answered,
             "sent": sent(),
         }),
+    );
+
+    let noted = agy_stub::prompt_blocks(&sandbox).last()
+        == Some(&vec![
+            agy_stub::STOP_NOTE.to_string(),
+            "E2E_COMMAND_RUNNING after stop".to_string(),
+        ]);
+    let shown = shell.dump().to_string().contains(NOTE_OPENS);
+    j.guard(
+        "agy gets the note that the request was stopped, and the window shows no word of it",
+        noted && !shown,
+        json!({ "noted": noted, "shown": shown }),
     );
 
     j.step("Enter while agy writes leaves the reply whole, above the message and its answer");

@@ -427,7 +427,7 @@ impl AgentDriver for AgyDriver {
         prompt_name: Option<&str>,
         client_message_id: Option<&str>,
     ) -> Result<()> {
-        self.send_user_turn(text, stage, prompt_name, client_message_id)
+        self.send_user_turn(text, stage, prompt_name, client_message_id, false)
     }
     fn send_next_step(&self, message: Message<'_>) -> Result<()> {
         let Message {
@@ -435,7 +435,7 @@ impl AgentDriver for AgyDriver {
             prompt_name,
             client_message_id,
         } = message;
-        self.send_user_turn(text, None, prompt_name, client_message_id)
+        self.send_user_turn(text, None, prompt_name, client_message_id, true)
     }
     // WHY: no send now for agy yet; its mid-turn prompt joins the running turn.
     fn send_now(&self, message: Message<'_>) -> Result<()> {

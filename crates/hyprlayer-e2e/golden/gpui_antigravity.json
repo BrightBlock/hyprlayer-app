@@ -171,6 +171,14 @@
           },
           "guard": "A message sent mid-turn stays in the chat as sent after Stop, and the next message runs past Stop's check",
           "ok": true
+        },
+        {
+          "evidence": {
+            "noted": true,
+            "shown": false
+          },
+          "guard": "agy gets the note that the request was stopped, and the window shows no word of it",
+          "ok": true
         }
       ],
       "step": "Stop after Enter leaves the message sent, and the next one runs"

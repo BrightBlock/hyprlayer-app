@@ -100,6 +100,10 @@ pub(crate) enum Control {
         reply: oneshot::Sender<LaunchId>,
     },
     RefreshContext,
+    // WHY: controls overtake events, so a reader of the stored log first has the queued ones stored.
+    SettleArrivals {
+        reply: oneshot::Sender<()>,
+    },
     KeepStreamsAcrossExit {
         reply: oneshot::Sender<()>,
     },
@@ -335,6 +339,14 @@ impl ActorHandle {
         reply_rx.await.map_err(|_| actor_gone())
     }
 
+    pub(crate) async fn settle_arrivals(&self) -> Result<()> {
+        let (reply, reply_rx) = oneshot::channel();
+        self.control
+            .send(Control::SettleArrivals { reply })
+            .map_err(|_| actor_gone())?;
+        reply_rx.await.map_err(|_| actor_gone())
+    }
+
     pub(crate) async fn settle_on_detach(&self) -> Result<()> {
         let (reply, reply_rx) = oneshot::channel();
         self.control
@@ -524,6 +536,12 @@ async fn run(
                     Some(Control::RefreshContext) => {
                         state.meter(|meter, seq| meter.measure_anew(seq - 1)).await;
                         state.publish_glance();
+                    }
+                    Some(Control::SettleArrivals { reply }) => {
+                        while let Ok(Arrival { event, from }) = ingress_rx.try_recv() {
+                            state.handle_event(event, from).await;
+                        }
+                        let _ = reply.send(());
                     }
                     Some(Control::KeepStreamsAcrossExit { reply }) => {
                         state.keep_streams = true;
