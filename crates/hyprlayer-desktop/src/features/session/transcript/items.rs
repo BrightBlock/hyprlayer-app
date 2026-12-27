@@ -108,7 +108,7 @@ impl Transcript {
                 auth_prompt,
             } => {
                 let text = self.assistant(id, text, *streaming, cx);
-                if !auth_prompt || !self.model.read(cx).asks_sign_in(cx) {
+                if !auth_prompt || !self.model.read(cx).draws_sign_in_card(cx) {
                     return text;
                 }
                 div()
@@ -205,12 +205,13 @@ impl Transcript {
                 auth_prompt,
                 cut_off,
             } => {
-                let auth = (*auth_prompt && self.model.read(cx).asks_sign_in(cx)).then(|| {
-                    div().flex().justify_center().child(tracked_with(
-                        || format!("auth:{id}"),
-                        self.auth_actions(id, *cut_off, cx),
-                    ))
-                });
+                let auth =
+                    (*auth_prompt && self.model.read(cx).draws_sign_in_card(cx)).then(|| {
+                        div().flex().justify_center().child(tracked_with(
+                            || format!("auth:{id}"),
+                            self.auth_actions(id, *cut_off, cx),
+                        ))
+                    });
                 self.exit(
                     id,
                     label,

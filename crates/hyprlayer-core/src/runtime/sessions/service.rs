@@ -1567,7 +1567,6 @@ impl SessionService<'_> {
         Ok(())
     }
 
-    /// Everything a codex Lead launches with, refused unless its guarantees can hold.
     async fn codex_lead(
         &self,
         session: &Session,

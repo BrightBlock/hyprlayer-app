@@ -345,8 +345,7 @@ impl SessionModel {
         }
     }
 
-    /// Whether the transcript draws its sign-in card: not while its composer shows the same one.
-    pub fn asks_sign_in(&self, cx: &App) -> bool {
+    pub fn draws_sign_in_card(&self, cx: &App) -> bool {
         self.sign_in_at(cx) != SignInAt::Unknown && !self.lead_signed_out()
     }
 
