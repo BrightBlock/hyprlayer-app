@@ -16,7 +16,6 @@ pub(crate) fn codex_home(app_data_dir: &Path, session_id: &str) -> PathBuf {
     app_data_dir.join(CODEX_HOME).join(session_id)
 }
 
-// WHY: outside `CODEX_HOME`, so no Lead's end takes the sign-in every Lead shares.
 pub(crate) fn codex_sign_in_home(app_data_dir: &Path) -> PathBuf {
     app_data_dir.join(CODEX_SIGN_IN_HOME)
 }

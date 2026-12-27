@@ -3220,8 +3220,6 @@ fn copy_codex_safe_config(source: &Path, destination: &Path) -> std::io::Result<
     }
 }
 
-// WHY: other Leads run on this home, so it never shows them a half-written config, and it outlives
-// a setting the user removed.
 fn sync_codex_safe_config(source: &Path, home: &Path) -> std::io::Result<()> {
     let wanted = safe_config_text(source)?.unwrap_or_default();
     let config = home.join("config.toml");

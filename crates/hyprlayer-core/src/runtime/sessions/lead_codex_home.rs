@@ -197,8 +197,6 @@ impl SessionService<'_> {
         codex::probe::signed_in_at(&bin, &path, home).await
     }
 
-    // WHY: asked before the seat changes hands, so a refusal leaves no Lead behind and the message
-    // stays with its sender.
     pub(crate) async fn check_new_lead_sign_in(&self, harness: Harness) -> Result<()> {
         if harness != Harness::Codex
             || self

@@ -1,6 +1,3 @@
-// WHY: the server refuses a message before it has a Lead to show it, so the composer and the ask
-// field draw the transcript's sign-in card too.
-
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, BorrowAppContext as _, Entity, IntoElement as _, ParentElement as _,
