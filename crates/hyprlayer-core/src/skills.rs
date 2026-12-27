@@ -475,7 +475,7 @@ pub fn list_skill_files(
         installed_in: global_store.zip(global_lock.as_ref()),
     };
 
-    let mut found: Vec<SkillFile> = Vec::new();
+    let mut found: Vec<Found> = Vec::new();
     if let Some(wt) = worktree {
         found.extend(scan_skill_files(
             &project(wt.join(".claude/skills"), SkillTarget::Claude),
@@ -514,11 +514,10 @@ pub fn list_skill_files(
             installed_in: None,
         };
         let rows = scan_skill_files(&scan, bundle_store);
-        found.extend(rows.into_iter().filter(|s| seen.insert(s.path.clone())));
+        found.extend(rows.into_iter().filter(|s| seen.insert(s.row.path.clone())));
     }
 
-    let stores = skill_stores(project_store.as_deref(), global_store);
-    let mut out = collapse_links(found, &stores);
+    let mut out = collapse_links(found);
     out.sort_by_cached_key(|s| (s.name.to_lowercase(), s.rank, s.path.clone()));
     out
 }
@@ -528,17 +527,20 @@ fn read_lock(path: &Path) -> SkillLock {
     lock::read(path).unwrap_or_default()
 }
 
+struct Found {
+    row: SkillFile,
+    real: PathBuf,
+}
+
 /// One row per real folder: the lowest rank wins, a `.claude` link beating `.agents` on a tie.
-fn collapse_links(found: Vec<SkillFile>, stores: &[&Path]) -> Vec<SkillFile> {
+fn collapse_links(found: Vec<Found>) -> Vec<SkillFile> {
     let mut index: std::collections::HashMap<PathBuf, usize> = std::collections::HashMap::new();
     let mut out: Vec<SkillFile> = Vec::new();
     let mut scanned_as: Vec<SkillTarget> = Vec::new();
-    for row in found {
+    for Found { row, real } in found {
         let own = row.targets[0];
-        let dir = PathBuf::from(&row.dir);
-        let key = std::fs::canonicalize(readable_dir(&dir, stores)).unwrap_or(dir);
-        let Some(&at) = index.get(&key) else {
-            index.insert(key, out.len());
+        let Some(&at) = index.get(&real) else {
+            index.insert(real, out.len());
             scanned_as.push(own);
             out.push(row);
             continue;
@@ -615,7 +617,7 @@ struct Scan<'a> {
     installed_in: Option<(&'a Path, &'a SkillLock)>,
 }
 
-fn scan_skill_files(scan: &Scan, store_root: Option<&Path>) -> Vec<SkillFile> {
+fn scan_skill_files(scan: &Scan, store_root: Option<&Path>) -> Vec<Found> {
     let mut out = Vec::new();
     let Ok(entries) = std::fs::read_dir(&scan.root) else {
         return out;
@@ -658,6 +660,11 @@ fn scan_skill_files(scan: &Scan, store_root: Option<&Path>) -> Vec<SkillFile> {
         let installed = scan
             .installed_in
             .is_some_and(|(store, lock)| layout::owned(&dir, store, &dir_name, lock));
+        let copied = installed && std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir());
+        let real = scan
+            .installed_in
+            .filter(|_| copied)
+            .map_or(files.clone(), |(store, _)| store.join(&dir_name));
         let origin = scan
             .installed_in
             .filter(|_| installed)
@@ -677,7 +684,7 @@ fn scan_skill_files(scan: &Scan, store_root: Option<&Path>) -> Vec<SkillFile> {
             None => name.clone(),
         };
         let body = &text[parsed.body_offset..];
-        out.push(SkillFile {
+        let row = SkillFile {
             path: dir.join("SKILL.md").to_string_lossy().into_owned(),
             dir: dir.to_string_lossy().into_owned(),
             source: scan.source.to_string(),
@@ -698,6 +705,10 @@ fn scan_skill_files(scan: &Scan, store_root: Option<&Path>) -> Vec<SkillFile> {
             targets: vec![scan.target],
             installed,
             origin,
+        };
+        out.push(Found {
+            row,
+            real: std::fs::canonicalize(&real).unwrap_or(real),
         });
     }
     out

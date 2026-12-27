@@ -346,6 +346,9 @@ async fn serve() -> i32 {
         }
     };
     let _ = std::fs::remove_file(&fatal_path);
+    // WHY: a server stopping on this profile can remove the dir until this one holds the lock.
+    #[cfg(unix)]
+    let _ = socket::runtime_dir(&app_data_dir);
     agent_plugin::prune(&app_data_dir);
     if let Err(e) = runtime.start().await {
         tracing::error!("runtime failed to start: {e}");
@@ -378,6 +381,8 @@ async fn serve() -> i32 {
     let unbound = server.run().await;
     restart_watch.abort();
     let report = runtime.shutdown().await;
+    #[cfg(unix)]
+    socket::remove_runtime_dir(&app_data_dir);
     runtime.release_profile();
     match unbound.elapsed() {
         took if took > RESTART_WINDOW => tracing::warn!(

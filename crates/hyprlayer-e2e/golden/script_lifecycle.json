@@ -125,6 +125,18 @@
       "guards": [
         {
           "evidence": {
+            "archived": true
+          },
+          "guard": "archiving ends when the script does, not when the process it left behind does",
+          "ok": true
+        }
+      ],
+      "step": "an Archive script that leaves a process running"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "exit": 0,
             "listening": false
           },
