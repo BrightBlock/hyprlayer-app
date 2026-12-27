@@ -459,15 +459,7 @@ pub enum Escalation {
     Killed,
 }
 
-/// Interrupts at once and kills if no `TurnDone` arrives within `grace`; returns without waiting for the exit.
-pub async fn interrupt_then_kill(
-    driver: &dyn AgentDriver,
-    watch: &mut Watch,
-    grace: Duration,
-) -> Escalation {
-    if let Err(e) = driver.interrupt() {
-        tracing::warn!("the interrupt was not delivered: {e}");
-    }
+async fn wait_or_kill(driver: &dyn AgentDriver, watch: &mut Watch, grace: Duration) -> Escalation {
     let deadline = Instant::now() + grace;
     loop {
         tokio::select! {
@@ -1176,9 +1168,20 @@ impl Run {
                 Err(over) => return over,
             };
             if let Some(driver) = driver {
-                self.actors.note_cut(&self.session.id, CutBy::Goal).await;
+                if let Err(e) = self
+                    .actors
+                    .cut(
+                        &self.session.id,
+                        driver.clone(),
+                        super::forwarder::Halt::Interrupt(CutBy::Goal),
+                        None,
+                    )
+                    .await
+                {
+                    tracing::warn!("the interrupt was not delivered: {e}");
+                }
                 let escalation = tokio::select! {
-                    escalation = interrupt_then_kill(&*driver, &mut self.watch, KILL_GRACE) => escalation,
+                    escalation = wait_or_kill(&*driver, &mut self.watch, KILL_GRACE) => escalation,
                     () = self.stop.notified() => return Over,
                 };
                 if let Escalation::Ended {

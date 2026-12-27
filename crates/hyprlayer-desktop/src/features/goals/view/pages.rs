@@ -369,7 +369,6 @@ impl GoalView {
         track::tracked(
             id.clone(),
             row(SharedString::from(id), Tier::Compact, cx)
-                .flex_none()
                 .gap(zpx(8.0))
                 .px(zpx(8.0))
                 .typed(Type::Ui)

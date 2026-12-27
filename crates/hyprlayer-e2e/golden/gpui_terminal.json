@@ -308,6 +308,21 @@
       "guards": [
         {
           "evidence": {
+            "back": true,
+            "failed": true,
+            "kept": true,
+            "still": true
+          },
+          "guard": "no line of its history goes, and the same rows show",
+          "ok": true
+        }
+      ],
+      "step": "a reattach that fails keeps the shell's scrollback, and where it is scrolled to"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "kind": "agent",
             "match": {
               "agrees": true,

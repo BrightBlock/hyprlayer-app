@@ -18,6 +18,7 @@ use hyprlayer_core::runtime::projects::{
     BootstrapResult, ConfigSummary, ThoughtsProbe, ThoughtsSource,
 };
 use hyprlayer_core::runtime::settings_service::{CliInstallMethod, CliInstallMethodId};
+use hyprlayer_core::storage_path::PathStyle;
 use serde_json::{Value, json};
 
 use crate::error::UiError;
@@ -153,11 +154,22 @@ impl Onboarding {
         cx: &mut Context<Self>,
     ) -> Self {
         let name = input(window, cx, "e.g. alice");
+        let windows_server = services
+            .connection
+            .read(cx)
+            .client()
+            .and_then(|c| c.server_os().and_then(PathStyle::for_os))
+            == Some(PathStyle::Windows);
+        let repo_placeholder = if windows_server {
+            r"C:\path\to\your\repo"
+        } else {
+            "/path/to/your/repo"
+        };
         let thoughts = Thoughts {
             probe: None,
             mode: None,
             create: input(window, cx, "~/thoughts"),
-            disk: input(window, cx, "/path/to/your/repo"),
+            disk: input(window, cx, repo_placeholder),
             url: input(window, cx, "https://github.com/user/thoughts.git"),
             location: input(window, cx, "~/thoughts"),
             busy: false,

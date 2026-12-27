@@ -417,6 +417,51 @@ async fn agent_child_notices() {
             "told": told,
         }),
     );
+
+    j.step(
+        "ending the Lead yourself emits no relaunch-failed notice when its children finish turns",
+    );
+    let mut rx = c.take_events().expect("take_events");
+    let ended_child = start_session(&mut j, &c, &ws, "EndedChild", "$ENDED_CHILD").await;
+    let mut seat_mcp = driver(&mut j, &sandbox, &seat, "$SEAT_TOKEN_4").await;
+    let spawned = parsed(
+        &seat_mcp
+            .call(
+                "spawn_agent",
+                json!({ "prompt": "E2E_KID", "title": "QuietKid", "harness": "claude", "workstream_id": ws }),
+            )
+            .await,
+    );
+    let quiet_kid = text(&spawned, "/sessionId");
+    turns_done(&c, &quiet_kid, 1).await;
+    eventually_async(|| async { !in_turn(&c, &seat).await }).await;
+    j.call(
+        &c,
+        Request::KillSession {
+            session_id: seat.clone(),
+        },
+    )
+    .await
+    .expect("kill_session");
+    let _ = hyprlayer_e2e::events_until(&mut rx, Duration::from_millis(500), |_| false).await;
+    send(&c, &quiet_kid, "E2E_AFTER_LEAD_ENDED").await;
+    turns_done(&c, &quiet_kid, 2).await;
+    let spurious: Vec<String> = hyprlayer_e2e::events_until(&mut rx, QUIET, |_| false)
+        .await
+        .into_iter()
+        .filter_map(|e| match e {
+            hyprlayer_core::models::RuntimeEvent::UiRequested {
+                request: hyprlayer_core::models::UiRequest::Notify { title, .. },
+            } => Some(title),
+            _ => None,
+        })
+        .collect();
+    let _ = ended_child;
+    j.guard(
+        "no Lead couldn't relaunch notice is emitted after the user ends the Lead",
+        spurious.is_empty(),
+        json!({ "spuriousNotifies": spurious }),
+    );
     j.finish();
 }
 

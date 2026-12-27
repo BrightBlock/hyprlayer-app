@@ -647,9 +647,12 @@ impl ProjectSettings {
                             div()
                                 .min_w_0()
                                 .flex()
+                                .flex_wrap()
+                                .gap_x(zpx(8.0))
                                 .items_baseline()
                                 .child(
                                     div()
+                                        .flex_none()
                                         .typed(Type::Body)
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(t.ink)
@@ -657,7 +660,7 @@ impl ProjectSettings {
                                 )
                                 .child(
                                     div()
-                                        .ml(zpx(8.0))
+                                        .min_w_0()
                                         .typed(Type::Ui)
                                         .text_color(t.ink_dim.opacity(0.7))
                                         .child(row.trigger),

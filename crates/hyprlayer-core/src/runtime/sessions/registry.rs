@@ -182,6 +182,13 @@ impl SessionRegistry {
             .collect()
     }
 
+    pub(crate) async fn session_of(&self, pid: u32) -> Option<String> {
+        let live = self.live.lock().await;
+        live.iter()
+            .find(|(_, session)| session.driver.pid() == Some(pid))
+            .map(|(id, _)| id.clone())
+    }
+
     /// How many were killed, or `None` when the registry was busy and none were.
     pub fn kill_all_blocking(&self) -> Option<usize> {
         let Ok(live) = self.live.try_lock() else {

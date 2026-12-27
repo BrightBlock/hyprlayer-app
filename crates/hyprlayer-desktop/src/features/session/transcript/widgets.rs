@@ -29,6 +29,7 @@ pub(super) fn gap(prev: Option<&Row>, row: &Row) -> f32 {
         matches!(
             r.body,
             Body::Tool(_)
+                | Body::Sent(_)
                 | Body::Thinking { .. }
                 | Body::Group { .. }
                 | Body::Subagent { .. }

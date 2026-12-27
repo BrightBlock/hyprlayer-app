@@ -2,7 +2,7 @@
 
 use gpui::{App, BoxShadow, hsla, point};
 
-use crate::theme::{Mode, mode};
+use crate::theme::{Mode, Tokens, mode};
 
 fn shadow_for(mode: Mode, y: f32, blur: f32, dark: f32, light: f32) -> Vec<BoxShadow> {
     let alpha = match mode {
@@ -36,6 +36,14 @@ pub fn card(cx: &App) -> Vec<BoxShadow> {
 /// `shadow-pop`: 0 8px 20px.
 pub fn pop(cx: &App) -> Vec<BoxShadow> {
     pop_for_mode(mode(cx))
+}
+
+pub fn float(y: f32, blur: f32, zoom: f32, t: &Tokens) -> Vec<BoxShadow> {
+    let mode = match t.is_light() {
+        true => Mode::Light,
+        false => Mode::Dark,
+    };
+    shadow_for(mode, y * zoom, blur * zoom, 0.35, 0.07)
 }
 
 /// `shadow-pop` for an explicit theme mode.

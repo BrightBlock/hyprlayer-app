@@ -223,6 +223,42 @@ fn gpui_library() {
         json!({ "route": d["shell"]["route"], "blank": library(&d)["blank"] }),
     );
 
+    j.step("at 1180 wide and the largest text the empty shelf still shows all it says");
+    let shelf = [
+        "library-blank-title",
+        "library-blank-new",
+        "library-blank:/research_codebase",
+        "library-blank:/create_plan",
+    ];
+    let sizes = |shell: &mut Shell| shelf.map(|id| shell.bounds_of(id).map(|b| b.size));
+    let normal = sizes(&mut shell);
+    shell.resize(1180.0, 1200.0);
+    for _ in 0..4 {
+        shell.chord("view.zoomIn");
+    }
+    let largest = sizes(&mut shell);
+    shell.chord("view.zoomReset");
+    shell.resize(1400.0, 1200.0);
+    let zoomed = (normal[1].zip(largest[1])).map_or(f32::MAX, |(n, l)| l.width / n.width);
+    let cut: Vec<&str> = shelf
+        .iter()
+        .zip(normal.iter().zip(&largest))
+        .skip(1)
+        .filter(|(_, sizes)| match sizes {
+            (Some(normal), Some(largest)) => {
+                let whole = zoomed * 0.98;
+                largest.width < normal.width * whole || largest.height < normal.height * whole
+            }
+            _ => true,
+        })
+        .map(|(id, _)| *id)
+        .collect();
+    j.guard(
+        "its title is there and none of its buttons is cut off",
+        largest[0].is_some() && cut.is_empty(),
+        json!({ "cut": cut }),
+    );
+
     j.step("seeded docs replace the blank state with the boxes");
     let ids = io.handle().block_on(async {
         let demo_seed = create_seed(&mut j, &client, &project, "Demo seed").await;

@@ -658,10 +658,12 @@ fn gpui_dashboard() {
     // The registry knows no ask, so the card shows the branch until a tab opens the session.
     let branch_line = card["detail"].clone();
     j.guard(
-        "the status, its card and its pin pulse in the attention tone",
+        "the status, its card and its pin pulse in the attention tone, and the Live now badge counts workstreams",
         waiting
             && h["status"]["tone"] == json!("attention")
             && h["status"]["pulse"] == json!(true)
+            && d["shell"]["dashboard"]["liveBadge"] == json!("1 workstream")
+            && d["shell"]["dashboard"]["runningPill"].is_null()
             && card["id"] == json!(beta)
             && card["sessionId"] == json!(session)
             && card["pulse"] == json!(true)
@@ -669,6 +671,8 @@ fn gpui_dashboard() {
             && painted(&d, &format!("dashboard:pin:{beta}")),
         json!({
             "status": h["status"],
+            "liveBadge": d["shell"]["dashboard"]["liveBadge"],
+            "runningPill": d["shell"]["dashboard"]["runningPill"],
             "card": { "activity": card["activity"], "badge": card["badge"], "tone": card["tone"] },
             "pin": { "label": h["pins"][0]["label"], "border": h["pins"][0]["border"] },
         }),
@@ -749,6 +753,105 @@ fn gpui_dashboard() {
         "with no pulse left, every frame drawn is a tick's",
         drawn == ticked && pulsed == 0,
         json!({ "untickedFrames": drawn.saturating_sub(ticked) }),
+    );
+
+    j.step("a request of several lines keeps its card one line tall");
+    let one_line = shell.bounds_of(&card_id).map(|b| b.size.height);
+    shell.click(&card_id);
+    shell.wait(SETTLE, |d| {
+        page(d) == "workstream" && session_tab(d, &session)
+    });
+    shell.click("composer:input");
+    shell.type_text("LONG_ASK");
+    shell.key("enter");
+    let (asked, _) = shell.wait(SETTLE, |d| {
+        sidebar_line(d, &beta).is_some_and(|line| line.contains("second line"))
+    });
+    shell.chord("nav.back");
+    let (named, d) = shell.wait(SETTLE, |d| {
+        page(d) == "home"
+            && painted(d, &card_id)
+            && home(d)["panels"]["live"][0]["detail"]["text"]
+                .as_str()
+                .is_some_and(|text| text.contains("second line"))
+    });
+    let detail = home(&d)["panels"]["live"][0]["detail"].clone();
+    let wrapped = shell.bounds_of(&card_id).map(|b| b.size.height);
+    allow(&mut j, "req-l");
+    let (done, _) = shell.wait(SETTLE, |d| {
+        home(d)["status"]["text"] == json!("1 in review")
+    });
+    j.guard(
+        "the card is as tall as it was with a one-line detail",
+        asked && named && done && one_line.is_some() && wrapped == one_line,
+        json!({ "asked": asked, "named": named, "detail": detail, "sameHeight": wrapped == one_line }),
+    );
+
+    j.step(
+        "with more workstreams and agents than fit, the palette keeps its rows' height and scrolls",
+    );
+    for n in 1..=6 {
+        io.handle().block_on(create_workstream(
+            &mut j,
+            &client,
+            &project,
+            &format!("Crowd {n}"),
+        ));
+    }
+    shell.chord("search.open");
+    let hits = |d: &Value| -> Vec<String> {
+        (d["shell"]["overlay"]["hits"]
+            .as_array()
+            .into_iter()
+            .flatten())
+        .filter_map(|h| h.as_str().map(str::to_string))
+        .collect()
+    };
+    let (crowded, d) = shell.wait(SETTLE, |d| hits(d).len() > 8 && painted(d, "search"));
+    let hits = hits(&d);
+    let whole = |shell: &mut Shell, id: Option<&String>| {
+        id.and_then(|id| shell.bounds_of(id))
+            .is_some_and(|b| b.size.height == gpui::px(36.0))
+    };
+    let first = whole(&mut shell, hits.first());
+    shell.key("up");
+    shell.next_frames(1);
+    let last = whole(&mut shell, hits.last());
+    j.guard(
+        "the first row is a full row tall, and so is the last once Up wraps to it",
+        crowded && first && last,
+        json!({ "crowded": crowded, "first": first, "last": last }),
+    );
+
+    j.step(
+        "at 1180 wide and the largest text the palette fits the window and the greeting is whole",
+    );
+    let window = shell.bounds().size;
+    shell.resize(1180.0, 800.0);
+    for _ in 0..4 {
+        shell.chord("view.zoomIn");
+    }
+    shell.key("down");
+    shell.key("up");
+    shell.next_frames(1);
+    let last = hits.last().and_then(|id| shell.bounds_of(id)).is_some();
+    let fits = shell
+        .bounds_of("search")
+        .is_some_and(|b| b.bottom() < shell.bounds().size.height);
+    shell.key("escape");
+    let widths = |shell: &mut Shell| {
+        ["dashboard:greeting", "dashboard:discover"]
+            .map(|id| shell.bounds_of(id).map_or(0.0, |b| f32::from(b.size.width)))
+    };
+    let largest = widths(&mut shell);
+    shell.chord("view.zoomReset");
+    let normal = widths(&mut shell);
+    shell.resize(f32::from(window.width), f32::from(window.height));
+    let whole = normal[0] > 0.0 && largest[0] / normal[0] > 0.98 * largest[1] / normal[1];
+    j.guard(
+        "the palette ends above the window's edge with its last row in reach, and the greeting grows as much as the button beside it",
+        fits && last && whole,
+        json!({ "fits": fits, "lastRow": last, "greetingWhole": whole }),
     );
 
     j.step("on a fresh launch whose workstreams and docs reads fail, Home reads them as empty");
