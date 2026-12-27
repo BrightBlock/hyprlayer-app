@@ -223,6 +223,93 @@
         }
       ],
       "step": "Use this machine switches back behind a confirm"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "hosts": [
+              "e2e-one=One local",
+              "e2e-two=Two by peer",
+              "e2e-peer=Peer"
+            ],
+            "shownMerged": true
+          },
+          "guard": "disk keeps peer add, edit and remove alongside this edit, and the window shows the merged list",
+          "ok": true
+        }
+      ],
+      "step": "saving merges with another client's add, edit and remove and updates the window"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "hosts": [
+              "e2e-one=One local",
+              "e2e-peer=Peer"
+            ],
+            "toast": "Two by peer is no longer in the server list. Not saved: Two unsaved (e2e-two)."
+          },
+          "guard": "editing a removed server refuses without overwriting and toasts reason and unsaved text",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "hosts": [
+              "e2e-one=One local",
+              "e2e-peer=Peer",
+              "e2e-taken=Peer box"
+            ],
+            "toast": "e2e-taken is already in the server list. Not saved: My box (e2e-taken)."
+          },
+          "guard": "adding a taken address refuses without overwriting and toasts reason and unsaved text",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "stillDamaged": true,
+            "toast": "hosts.json is damaged and was not overwritten. Not saved: After (e2e-after-damage)."
+          },
+          "guard": "a damaged hosts.json is never overwritten and shows a toast with the unsaved text",
+          "ok": true
+        }
+      ],
+      "step": "a refused save keeps the file and shows a toast with the reason and unsaved text"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "active": null,
+            "hosts": [
+              "e2e-stay"
+            ],
+            "relaunched": false,
+            "toast": "Vanish is no longer in the server list."
+          },
+          "guard": "refused switch keeps the window, leaves active unchanged, and toasts why",
+          "ok": true
+        }
+      ],
+      "step": "a switch to a server another client removed does not relaunch and shows a toast"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "active": "e2e-two",
+            "hosts": [
+              "e2e-one=One edited",
+              "e2e-two=Two",
+              "e2e-peer=Peer"
+            ]
+          },
+          "guard": "dialog switch saves the edited label, switches active, and keeps the peer server",
+          "ok": true
+        }
+      ],
+      "step": "switching from the dialog writes its edit and new active server while keeping peer servers"
     }
   ]
 }

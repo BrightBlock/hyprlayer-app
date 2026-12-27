@@ -151,7 +151,11 @@ impl HostList {
             let _ = this.update(cx, |this, cx| {
                 this.pending_saves.pop_front();
                 if ok {
-                    this.sent = file;
+                    this.sent = if this.pending_saves.is_empty() {
+                        this.hosts.read(cx).file.clone()
+                    } else {
+                        file
+                    };
                     cx.notify();
                 }
             });

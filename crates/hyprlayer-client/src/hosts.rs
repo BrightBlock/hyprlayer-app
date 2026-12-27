@@ -48,6 +48,95 @@ pub enum Refused {
     Taken(String),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateOutcome {
+    Saved(HostsFile),
+    Refused { file: HostsFile, refused: Refused },
+    Damaged,
+}
+
+pub fn diff(base: &HostsFile, next: &HostsFile) -> Vec<HostsChange> {
+    let in_base = |d: &str| base.hosts.iter().any(|h| h.destination == d);
+    let in_next = |d: &str| next.hosts.iter().any(|h| h.destination == d);
+    let renames: Vec<(String, Host)> = base
+        .hosts
+        .iter()
+        .zip(next.hosts.iter())
+        .filter(|(b, n)| !in_next(&b.destination) && !in_base(&n.destination))
+        .map(|(b, n)| (b.destination.clone(), n.clone()))
+        .collect();
+    let renamed_from = |d: &str| renames.iter().any(|(from, _)| from == d);
+    let renamed_to = |d: &str| renames.iter().any(|(_, to)| to.destination == d);
+
+    let removes = base
+        .hosts
+        .iter()
+        .filter(|b| !in_next(&b.destination) && !renamed_from(&b.destination))
+        .map(|b| HostsChange::Remove(b.destination.clone()));
+
+    let label_edits = next.hosts.iter().filter_map(|n| {
+        base.hosts
+            .iter()
+            .find(|b| b.destination == n.destination && *b != n)
+            .map(|_| HostsChange::Edit {
+                destination: n.destination.clone(),
+                host: n.clone(),
+            })
+    });
+
+    let rename_edits = renames.iter().map(|(from, to)| HostsChange::Edit {
+        destination: from.clone(),
+        host: to.clone(),
+    });
+
+    let adds = next
+        .hosts
+        .iter()
+        .filter(|n| !in_base(&n.destination) && !renamed_to(&n.destination))
+        .cloned()
+        .map(HostsChange::Add);
+
+    let base_order: Vec<&str> = base
+        .hosts
+        .iter()
+        .filter_map(|b| {
+            renames
+                .iter()
+                .find(|(from, _)| *from == b.destination)
+                .map(|(_, to)| to.destination.as_str())
+                .or_else(|| in_next(&b.destination).then_some(b.destination.as_str()))
+        })
+        .collect();
+    let next_order: Vec<&str> = next
+        .hosts
+        .iter()
+        .filter(|n| base_order.contains(&n.destination.as_str()))
+        .map(|n| n.destination.as_str())
+        .collect();
+    let reorder = (base_order != next_order)
+        .then(|| HostsChange::Reorder(next.hosts.iter().map(|h| h.destination.clone()).collect()));
+
+    let active_dropped = base.active.as_deref().is_some_and(|a| !in_next(a));
+    let switch = (base.active != next.active || base.local_profile != next.local_profile)
+        .then(|| {
+            let cleared_by_edit_or_remove =
+                next.active.is_none() && next.local_profile == base.local_profile && active_dropped;
+            (!cleared_by_edit_or_remove).then(|| HostsChange::Switch {
+                active: next.active.clone(),
+                local_profile: next.local_profile.clone(),
+            })
+        })
+        .flatten();
+
+    removes
+        .chain(label_edits)
+        .chain(rename_edits)
+        .chain(adds)
+        .chain(reorder)
+        .chain(switch)
+        .collect()
+}
+
 pub fn apply(file: &mut HostsFile, change: &HostsChange) -> Result<(), Refused> {
     let at = |destination: &str| file.hosts.iter().position(|h| h.destination == destination);
     match change {
@@ -153,7 +242,19 @@ fn hosts_path(app_config_dir: &Path) -> PathBuf {
 /// there is nothing a fresh profile or a rolled-back binary should fail on.
 /// Logged, though: an empty list means the local server, whatever was active.
 pub fn load(app_config_dir: &Path) -> HostsFile {
-    read(app_config_dir).unwrap_or_default()
+    let path = hosts_path(app_config_dir);
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return HostsFile::default(),
+        Err(e) => {
+            log::warn!("cannot read {}; using this machine: {e}", path.display());
+            return HostsFile::default();
+        }
+    };
+    serde_json::from_slice(&bytes).unwrap_or_else(|e| {
+        log::warn!("{} is not valid; using this machine: {e}", path.display());
+        HostsFile::default()
+    })
 }
 
 /// Read, merge, write under an advisory lock: two clients may share this file, so keys this
@@ -161,7 +262,30 @@ pub fn load(app_config_dir: &Path) -> HostsFile {
 pub fn save(app_config_dir: &Path, file: &HostsFile) -> std::io::Result<()> {
     let _lock = acquire_exclusive_lock(app_config_dir)?;
     let path = hosts_path(app_config_dir);
-    write_merged(app_config_dir, &path, read_disk(&path)?, file).map(|_| ())
+    let keys = match std::fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice::<serde_json::Map<_, _>>(&bytes).unwrap_or_default(),
+        Err(_) => serde_json::Map::new(),
+    };
+    write_merged(app_config_dir, &path, keys, file)
+}
+
+pub fn update(app_config_dir: &Path, changes: &[HostsChange]) -> std::io::Result<UpdateOutcome> {
+    let _lock = acquire_exclusive_lock(app_config_dir)?;
+    let path = hosts_path(app_config_dir);
+    let Some((keys, disk_file)) = read_disk_strict(&path)? else {
+        return Ok(UpdateOutcome::Damaged);
+    };
+    let mut file = disk_file.clone();
+    for change in changes {
+        if let Err(refused) = apply(&mut file, change) {
+            return Ok(UpdateOutcome::Refused {
+                file: disk_file,
+                refused,
+            });
+        }
+    }
+    write_merged(app_config_dir, &path, keys, &file)?;
+    Ok(UpdateOutcome::Saved(file))
 }
 
 fn lock_path(app_config_dir: &Path) -> PathBuf {
@@ -180,42 +304,26 @@ fn acquire_exclusive_lock(app_config_dir: &Path) -> std::io::Result<std::fs::Fil
     Ok(lock_file)
 }
 
-#[derive(Default)]
-struct OnDisk {
-    keys: serde_json::Map<String, serde_json::Value>,
-    file: Option<HostsFile>,
-    damaged: Option<Vec<u8>>,
-}
+type DiskState = (serde_json::Map<String, serde_json::Value>, HostsFile);
 
-fn read_disk(path: &Path) -> std::io::Result<OnDisk> {
+fn read_disk_strict(path: &Path) -> std::io::Result<Option<DiskState>> {
     let bytes = match std::fs::read(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(OnDisk::default()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Some((serde_json::Map::new(), HostsFile::default())));
+        }
         read => read?,
     };
-    let keys = serde_json::from_slice::<serde_json::Map<_, _>>(&bytes);
-    let file = match &keys {
-        Ok(keys) => serde_json::from_value(serde_json::Value::Object(keys.clone())),
-        Err(e) => Err(serde::de::Error::custom(e)),
-    }
-    .inspect_err(|e| log::warn!("{} is not valid: {e}", path.display()))
-    .ok();
-    Ok(OnDisk {
-        keys: keys.unwrap_or_default(),
-        damaged: file.is_none().then_some(bytes),
-        file,
-    })
-}
-
-fn keep_damaged(app_config_dir: &Path, bytes: &[u8]) -> std::io::Result<PathBuf> {
-    use sha2::{Digest as _, Sha256};
-    let digest: String = Sha256::digest(bytes)
-        .iter()
-        .take(6)
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    let copy = app_config_dir.join(format!("hosts.json.damaged-{digest}"));
-    std::fs::write(&copy, bytes)?;
-    Ok(copy)
+    let Ok(keys) = serde_json::from_slice::<serde_json::Map<_, _>>(&bytes)
+        .inspect_err(|e| log::warn!("{} is not valid: {e}", path.display()))
+    else {
+        return Ok(None);
+    };
+    let Ok(file) = serde_json::from_value(serde_json::Value::Object(keys.clone()))
+        .inspect_err(|e| log::warn!("{} is not valid: {e}", path.display()))
+    else {
+        return Ok(None);
+    };
+    Ok(Some((keys, file)))
 }
 
 fn write_atomic(app_config_dir: &Path, path: &Path, json: &str) -> std::io::Result<()> {
@@ -272,62 +380,16 @@ fn replace_file(tmp: &Path, path: &Path) -> std::io::Result<()> {
 fn write_merged(
     app_config_dir: &Path,
     path: &Path,
-    disk: OnDisk,
+    mut merged: serde_json::Map<String, serde_json::Value>,
     file: &HostsFile,
-) -> std::io::Result<Option<PathBuf>> {
-    let mut merged = disk.keys;
+) -> std::io::Result<()> {
     if let serde_json::Value::Object(owned) =
         serde_json::to_value(file).map_err(std::io::Error::other)?
     {
         merged.extend(owned);
     }
     let json = serde_json::to_string_pretty(&merged).map_err(std::io::Error::other)?;
-    let kept = disk
-        .damaged
-        .map(|bytes| keep_damaged(app_config_dir, &bytes))
-        .transpose()?;
-    write_atomic(app_config_dir, path, &json)?;
-    Ok(kept)
-}
-
-pub fn read(app_config_dir: &Path) -> Option<HostsFile> {
-    let path = hosts_path(app_config_dir);
-    read_disk(&path)
-        .inspect_err(|e| log::warn!("cannot read {}: {e}", path.display()))
-        .ok()?
-        .file
-}
-
-#[derive(Debug)]
-pub struct Updated {
-    pub file: HostsFile,
-    pub refused: Option<Refused>,
-    pub damaged_copy: Option<PathBuf>,
-    pub restored: bool,
-}
-
-pub fn update(
-    app_config_dir: &Path,
-    change: &HostsChange,
-    last_good: &HostsFile,
-) -> std::io::Result<Updated> {
-    let _lock = acquire_exclusive_lock(app_config_dir)?;
-    let path = hosts_path(app_config_dir);
-    let disk = read_disk(&path)?;
-    let found = disk.file.clone();
-    let restored = found.is_none() && *last_good != HostsFile::default();
-    let mut file = found.unwrap_or_else(|| last_good.clone());
-    let refused = apply(&mut file, change).err();
-    let damaged_copy = match refused {
-        Some(_) => None,
-        None => write_merged(app_config_dir, &path, disk, &file)?,
-    };
-    Ok(Updated {
-        restored: restored && refused.is_none(),
-        file,
-        refused,
-        damaged_copy,
-    })
+    write_atomic(app_config_dir, path, &json)
 }
 
 /// An active destination that names no listed host counts as no host.
