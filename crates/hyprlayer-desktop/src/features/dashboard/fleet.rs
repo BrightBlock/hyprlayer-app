@@ -149,8 +149,13 @@ use crate::format::truthy;
 /// `pendingLine`: what the session waits on the user for.
 pub fn pending_line(entry: &SessionEntry, naming: Naming) -> String {
     let view = &entry.view;
-    if view.pending_question.is_some() {
-        return "waiting on an answer".into();
+    if let Some(pending) = &view.pending_question {
+        return pending
+            .questions
+            .iter()
+            .map(|q| q.question.split_whitespace().collect::<Vec<_>>().join(" "))
+            .find(|q| !q.is_empty())
+            .unwrap_or_else(|| "waiting on an answer".into());
     }
     let Some((tool, input)) = pending_tool(view) else {
         return "waiting on a permission".into();

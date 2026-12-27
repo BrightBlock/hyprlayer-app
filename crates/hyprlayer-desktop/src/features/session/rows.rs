@@ -467,6 +467,16 @@ pub fn build(items: &[TranscriptItem], first: Option<&str>, last: Option<&str>, 
                 _ => None,
             })
             .collect(),
+        unmatched_ask: items.iter().any(|it| {
+            matches!(
+                it.kind,
+                ItemKind::Permission {
+                    tool_use_id: None,
+                    decision: None,
+                    ..
+                }
+            )
+        }),
         ctx,
     };
     let pending = (fold.ctx.compacting && end == top.len()).then(|| Row {
@@ -525,6 +535,7 @@ struct Fold<'a> {
     /// `OpenBackgroundIds`: a spawn's launch ack says nothing about whether its work still runs.
     background: HashSet<String>,
     asking: HashSet<String>,
+    unmatched_ask: bool,
     ctx: Ctx<'a>,
 }
 
@@ -702,13 +713,15 @@ impl<'a> Fold<'a> {
                     || calls.iter().any(|(r, id)| {
                         (self.ctx.busy && r.is_none()) || self.background.contains(*id)
                     });
-                let asking = calls.iter().any(|(_, id)| self.asking.contains(*id));
+                let asking = calls.iter().any(|(r, id)| {
+                    self.asking.contains(*id) || (self.unmatched_ask && r.is_none())
+                });
                 let failed = calls
                     .iter()
                     .filter(|(r, _)| r.as_ref().is_some_and(|r| r.is_error))
                     .count();
                 let label = match &explored {
-                    Some(kinds) => tools::explore_label(kinds, live),
+                    Some(kinds) => tools::explore_label(kinds, running || asking),
                     None if !calls.is_empty() => format!(
                         "{} tool call{}",
                         calls.len(),

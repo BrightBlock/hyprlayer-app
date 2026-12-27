@@ -480,6 +480,7 @@ pub struct Navigation {
     pub(crate) key_held: bool,
     browsers: Result<Vec<EditorTarget>, UiError>,
     browsers_gen: u64,
+    detecting_browsers: bool,
     _detect_browsers: Option<Task<()>>,
     _tick: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -862,6 +863,7 @@ impl Navigation {
             key_held: false,
             browsers: Ok(Vec::new()),
             browsers_gen: 0,
+            detecting_browsers: false,
             _detect_browsers: None,
             _tick: None,
             _subscriptions: subscriptions,
@@ -1015,17 +1017,23 @@ impl Navigation {
         self.browsers.as_deref()
     }
 
+    pub fn detecting_browsers(&self) -> bool {
+        self.detecting_browsers
+    }
+
     pub fn refresh_browsers(&mut self, cx: &mut Context<Self>) {
         self.browsers_gen = self.browsers_gen.wrapping_add(1);
         let generation = self.browsers_gen;
         match &self.connection.read(cx).config().browsers {
             Editors::Fixed(list) => {
                 self.browsers = Ok(list.clone());
+                self.detecting_browsers = false;
                 self._detect_browsers = None;
                 self.sync_link_browser(cx);
                 cx.notify();
             }
             Editors::Detect(registry) => {
+                self.detecting_browsers = true;
                 let registry = registry.clone();
                 let found = self.io.spawn(async move {
                     tokio::task::spawn_blocking(move || editors::detect_browsers(&registry)).await
@@ -1042,6 +1050,7 @@ impl Navigation {
                             return;
                         }
                         this.browsers = found;
+                        this.detecting_browsers = false;
                         this.sync_link_browser(cx);
                         cx.notify();
                     });
@@ -1634,6 +1643,21 @@ impl Navigation {
             };
             let closed = match change {
                 Change::Update(update) => {
+                    let dup = update.key.as_ref().and_then(|new_key| {
+                        let kind = tabs
+                            .tabs
+                            .iter()
+                            .find(|t| t.id == place.tab)
+                            .map(|t| t.spec.kind.clone())?;
+                        tabs.tabs
+                            .iter()
+                            .find(|t| {
+                                t.id != place.tab
+                                    && t.spec.kind == kind
+                                    && t.spec.key.as_deref() == Some(new_key.as_str())
+                            })
+                            .map(|t| (t.id, kind))
+                    });
                     if let Some(tab) = tabs.tabs.iter_mut().find(|t| t.id == place.tab) {
                         tab.spec.key = update.key.or(tab.spec.key.take());
                         tab.spec.origin = update.origin.or(tab.spec.origin);
@@ -1649,7 +1673,21 @@ impl Navigation {
                             tab.spec.handoff_nudge_dismissed = dismissed;
                         }
                     }
-                    None
+                    dup.and_then(|(id, kind)| {
+                        let dirty = self
+                            .views
+                            .get(&(place.workstream.clone(), id))
+                            .zip(kinds::get(&kind, cx))
+                            .is_some_and(|(view, k)| k.dirty(view, cx));
+                        if dirty {
+                            if let Some(tab) = tabs.tabs.iter_mut().find(|t| t.id == id) {
+                                tab.spec.key = None;
+                            }
+                            None
+                        } else {
+                            tabs.close(id)
+                        }
+                    })
                 }
                 Change::Open(spec) => {
                     tabs.open(spec);

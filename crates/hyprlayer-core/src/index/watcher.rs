@@ -452,29 +452,54 @@ fn handle_batch(
     let mut spellings = index.spellings();
     let mut walked: HashSet<PathBuf> = HashSet::new();
     let mut unmatched: HashSet<PathBuf> = HashSet::new();
-    for path in paths {
-        let Some((root, local)) = rebase_onto_roots(watched, &path) else {
-            continue;
-        };
-        let on_disk = spellings.on_disk(&root.root, &local).and_then(|spelled| {
-            std::fs::metadata(spelling::lookup_form(&spelled))
-                .ok()
-                .map(|meta| (spelled, meta))
-        });
-        if on_disk
-            .as_ref()
-            .is_none_or(|(spelled, _)| *spelled != local)
-        {
-            let gone: Vec<String> = match index.remove_path(&local) {
+    let entries: Vec<_> = paths
+        .into_iter()
+        .filter_map(|path| {
+            let (root, local) = rebase_onto_roots(watched, &path)?;
+            let on_disk = spellings.on_disk(&root.root, &local).and_then(|spelled| {
+                std::fs::metadata(spelling::lookup_form(&spelled))
+                    .ok()
+                    .map(|meta| (spelled, meta))
+            });
+            Some((path, root, local, on_disk))
+        })
+        .collect();
+
+    for (_, root, local, on_disk) in &entries {
+        if on_disk.as_ref().is_none_or(|(spelled, _)| spelled != local) {
+            let gone: Vec<String> = match index.remove_path(local) {
                 Some(id) => vec![id],
-                None => index.remove_subtree(&local),
+                None => index.remove_subtree(local),
             };
             // WHY: an event can name another case of a doc's spelling, as a delete through it does.
-            if gone.is_empty() && NAMES_IGNORE_CASE && may_hold_docs(&root.root, &local) {
+            if gone.is_empty() && NAMES_IGNORE_CASE && may_hold_docs(&root.root, local) {
                 unmatched.insert(local.clone());
             }
             removed.extend(gone);
+        } else if NAMES_IGNORE_CASE
+            && on_disk
+                .as_ref()
+                .is_some_and(|(spelled, _)| index.get(&spelled.to_string_lossy()).is_none())
+            && may_hold_docs(&root.root, local)
+        {
+            unmatched.insert(local.clone());
         }
+    }
+
+    if sweep_missing || !unmatched.is_empty() {
+        let roots: Vec<&Path> = watched.iter().map(|w| w.root.root.as_path()).collect();
+        let stale = match sweep_missing {
+            true => index.remove_missing(&roots),
+            false => index.remove_respelled(&roots, &unmatched),
+        };
+        for id in stale {
+            if !removed.contains(&id) {
+                removed.push(id);
+            }
+        }
+    }
+
+    for (path, root, local, on_disk) in entries {
         match on_disk {
             Some((spelled, meta)) if meta.is_file() => {
                 updated.extend(index.upsert_spelled(root, &spelled));
@@ -489,19 +514,6 @@ fn handle_batch(
                 updated.extend(index.upsert_subtree(root, &spelled));
             }
             _ => {}
-        }
-    }
-
-    if sweep_missing || !unmatched.is_empty() {
-        let roots: Vec<&Path> = watched.iter().map(|w| w.root.root.as_path()).collect();
-        let stale = match sweep_missing {
-            true => index.remove_missing(&roots),
-            false => index.remove_respelled(&roots, &unmatched),
-        };
-        for id in stale {
-            if !removed.contains(&id) {
-                removed.push(id);
-            }
         }
     }
 

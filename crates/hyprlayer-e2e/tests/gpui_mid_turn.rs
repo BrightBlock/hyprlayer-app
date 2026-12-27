@@ -290,6 +290,44 @@ fn gpui_mid_turn() {
         json!({ "chat": brief(&d) }),
     );
     second.quit();
+
+    j.step("clicking Send keeps the caret in the chat box");
+    shell.click("composer:input");
+    shell.type_text("E2E_HELLO sent by mouse");
+    let clicked = shell.click("composer:send");
+    let (replied, _) = shell.wait(SETTLE, |d| idle(d) && last_kind(d) == Some("assistant"));
+    shell.type_text("still focused");
+    let typed = text(&shell.dump(), "/session/composer/text");
+    j.guard(
+        "typing right after clicking Send stays in the composer",
+        clicked && replied && typed == "still focused",
+        json!({ "clicked": clicked, "typed": typed }),
+    );
+    shell.clear_field();
+
+    j.step("send now withdraws a Codex approval without marking it denied");
+    shell.type_text("E2E_ASKS approval");
+    shell.key("enter");
+    let (asked_now, _) = shell.wait(SETTLE, |d| !d["session"]["pendingPermission"].is_null());
+    shell.type_text("E2E_HELLO skip approval");
+    shell.key("cmd-enter");
+    let (settled_now, d_now) = shell.wait(SETTLE, |d| {
+        idle(d)
+            && queued(d).is_empty()
+            && d["session"]["pendingPermission"].is_null()
+            && d["session"]["rows"]
+                .as_array()
+                .is_some_and(|rows| rows.iter().any(|r| r["text"] == "E2E_HELLO skip approval"))
+    });
+    let now_perms = d_now["session"]["rows"].as_array().map_or(0, |rows| {
+        rows.iter().filter(|r| r["kind"] == "permission").count()
+    });
+    j.guard(
+        "send now leaves no denied permission row",
+        asked_now && settled_now && now_perms == 0,
+        json!({ "nowPermissions": now_perms }),
+    );
+
     shell.quit();
     j.finish();
 }

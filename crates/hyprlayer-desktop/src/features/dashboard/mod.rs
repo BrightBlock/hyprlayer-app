@@ -309,10 +309,24 @@ impl Dashboard {
         let discover = (self.discover.as_ref())
             .and_then(WeakEntity::upgrade)
             .map(|d| d.read(cx).dump());
+        let live_badge = self
+            .shown
+            .as_ref()
+            .and_then(|h| h.panels.as_ref())
+            .filter(|p| !p.live.is_empty())
+            .map(|p| live_panel_badge(p.live.len()));
+        let running_pill = self
+            .shown
+            .as_ref()
+            .and_then(|h| h.pills.as_ref())
+            .filter(|p| p.agents_live > 0)
+            .map(|p| running_pill_text(p.agents_live));
         json!({
             "ticks": self.ticks,
             "wide": self.wide,
             "home": self.shown,
+            "liveBadge": live_badge,
+            "runningPill": running_pill,
             "firstRun": self.first_run,
             "graph": self.knowledge.read(cx).dump(),
             "discover": discover,
@@ -791,7 +805,7 @@ impl Dashboard {
                         .typed(Type::UiSm)
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(t.accent)
-                        .child(format!("{} live", panels.live.len())),
+                        .child(live_panel_badge(panels.live.len())),
                 )
             });
         let body = if panels.live.is_empty() {
@@ -1203,6 +1217,24 @@ fn scrim(t: Tokens) -> Div {
         .children(bands)
 }
 
+fn live_panel_badge(count: usize) -> String {
+    format!(
+        "{count} {}",
+        if count == 1 {
+            "workstream"
+        } else {
+            "workstreams"
+        }
+    )
+}
+
+fn running_pill_text(count: usize) -> String {
+    format!(
+        "{count} {} running",
+        if count == 1 { "agent" } else { "agents" }
+    )
+}
+
 fn stat_pills(p: &Pills, nav: &WeakEntity<Navigation>, t: Tokens) -> Stateful<Div> {
     let pill = |n: usize, word: &str| {
         let count = n.to_string();
@@ -1222,7 +1254,7 @@ fn stat_pills(p: &Pills, nav: &WeakEntity<Navigation>, t: Tokens) -> Stateful<Di
     let docs = p.documents as usize;
     let tail = if p.agents_live > 0 {
         let count = p.agents_live.to_string();
-        let text = format!("{count} {} live", plural(p.agents_live, "agent", "agents"));
+        let text = running_pill_text(p.agents_live);
         Some(
             div()
                 .rounded_full()

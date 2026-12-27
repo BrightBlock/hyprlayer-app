@@ -1492,7 +1492,7 @@ pub fn cancel_pending_prompts(view: &mut SessionView) {
                 decision: d @ None, ..
             } = &mut it.kind
             {
-                *d = Some(PermissionDecision::Deny);
+                *d = Some(PermissionDecision::Withdrawn);
             }
         }
         view.open_permissions = 0;
