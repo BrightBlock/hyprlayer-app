@@ -1,0 +1,121 @@
+{
+  "scenario": "agent_unread_messages",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "readsAfter": 1,
+            "readsBefore": 0,
+            "sent": "sent",
+            "shown": true,
+            "stopped": true
+          },
+          "guard": "the chat shows it though the stopped harness never read it, and the relaunched one reads it",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "nextReads": 1,
+            "reads": 1,
+            "sent": "sent",
+            "shown": 1
+          },
+          "guard": "relaunched again once it had started on the message, the child is not given it twice",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "laterReads": 1,
+            "reads": 0,
+            "sent": "sent",
+            "shown": true
+          },
+          "guard": "a message whose turn a stop cut is not given again",
+          "ok": true
+        }
+      ],
+      "step": "a message a stopped child had not read when it is relaunched is read by the new harness"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "reads": 1,
+            "sent": "sent",
+            "stopped": true
+          },
+          "guard": "a message sent while its harness is on the way out resumes it and is read",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "reads": 1,
+            "sent": "interrupted: the agent's running turn was stopped, and this message is its next turn"
+          },
+          "guard": "so is a message whose own stop it exits on",
+          "ok": true
+        }
+      ],
+      "step": "a child that exits on its spawner's stop takes the next message"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "reads": 1,
+            "readsBefore": 0,
+            "sent": "sent",
+            "shown": 1
+          },
+          "guard": "the idle child reads the message it had only been shown",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "exited": true,
+            "reads": 1,
+            "shown": 1
+          },
+          "guard": "the exited spawner is resumed for the report and reads it",
+          "ok": true
+        }
+      ],
+      "step": "what the server's stop overtakes is read once after the restart: a message to an idle child, and a report to an exited spawner"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "reads": 1,
+            "shown": 1
+          },
+          "guard": "the restart resumes it for the report, which it is given once",
+          "ok": true
+        }
+      ],
+      "step": "a report the server's stop overtakes is read once by a spawner that was idle"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "reads": 0,
+            "revived": false,
+            "stopped": true
+          },
+          "guard": "it stays down and is given nothing",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "reads": 1
+          },
+          "guard": "it reads the report once the person resumes it",
+          "ok": true
+        }
+      ],
+      "step": "a report the server's stop overtakes leaves a spawner a person stopped alone"
+    }
+  ]
+}

@@ -146,11 +146,11 @@
       "guards": [
         {
           "evidence": {
-            "carryOn": false,
-            "keepsTheStop": true,
-            "reported": true
+            "prompt": "reminded [from hyprlayer]",
+            "reported": true,
+            "wakes": 0
           },
-          "guard": "the idle lead has the report, and its wake keeps the stop",
+          "guard": "the idle lead is resumed for the report, which keeps the stop",
           "ok": true
         },
         {
