@@ -85,15 +85,20 @@ was walked against the code; none was replayed on a real filesystem.
    `Foreign`: remove left it, restore skipped it, install refused the name, and the
    harness still loaded it. Every copy now carries `COPY_MARKER` (`.hyprlayer-copy`),
    holding the content hash of the rest of the copy, written into the tmp copy before
-   it is renamed into place (`link_skill`'s copy fallback and `refresh_copy`). A copy
-   whose marker matches its content but not the lock's hash is `LinkState::Stale`:
-   owned, so remove takes it and install refuses the name, `lock_state` calls it
-   `Broken`, restore replaces it, and update refreshes it. A folder without the marker
-   is still claimed only by the lock's hash, as before, so a person's own folder stays
-   `Foreign`; an edited copy no longer matches its marker and turns `Foreign` too.
-   Install now also runs `sweep_leftovers` for its folder, since the copy fallback's
-   tmp sits beside the link. `AppEntriesOwned` and `FinishedOpsConsistent` pass on
-   both platforms.
+   it is renamed into place (`copy_dir`, `link_skill`'s last resort after a symlink and,
+   in the global scope, a junction; and `refresh_copy`). A copy whose marker matches its
+   content but whose content isn't the lock's is `LinkState::Stale`: owned, so remove
+   takes it and install refuses the name, `lock_state` calls it `Broken`, restore
+   replaces it, and update refreshes it. Line endings alone don't make it stale: a marked
+   copy of a store checked out with CRLF is `Healthy` while it equals the store and the
+   store matches the lock (`copies_store`). A folder without the marker is claimed only if
+   its content, as it is or as git would commit it, has the lock's hash, so a person's own
+   folder stays `Foreign`; an edited copy no longer matches its marker and turns `Foreign`
+   too, unless the edit gives it the lock's content. The copy's tmp sits beside the link
+   under a recorded swap (finding 4), and install, like update, remove and restore, runs
+   `sweep_swaps` before it starts. Where the journal can't be written the copy goes ahead
+   unrecorded, and a crash then leaves its tmp. `AppEntriesOwned` and
+   `FinishedOpsConsistent` pass on both platforms.
 
 4. **Fixed: the link-side sweep took the person's files, and a held file lost a stub.**
    `Layout::sweep_leftovers` removed every `.<folder>.tmp-*` and `.<folder>.old-*` beside the

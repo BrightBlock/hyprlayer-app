@@ -57,7 +57,7 @@ On macOS, use `capture` with `render:true` (the bundle in SKILL.md) for 2x, and 
 Each feature's **Reach** line says where it runs:
 
 - **here.** This Linux machine, with a container server and the stubs.
-- **shared.** It needs a real claude, codex or opencode login, or a real update feed. Use the shared test accounts only, never the user's.
+- **shared.** It needs a real claude, codex or opencode login, or a real update feed. claude and codex run on the test logins ([Real logins](../../SKILL.md#real-logins)), OpenCode and agy on stand-ins, never on the user's.
 - **gh.** It needs `gh` and a GitHub repo: the private live-test repo (ADR-0012), never a real project.
 - **remote-host.** It needs a real ssh host, for install, update and sign-in prompts.
 - **macos / windows.** It needs that OS.
