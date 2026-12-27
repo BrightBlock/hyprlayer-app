@@ -16,9 +16,65 @@ fn main() {
     match args.first().map(String::as_str) {
         Some("--version") => println!("codex-cli 0.174.0"),
         Some("app-server") => app_server(&args),
+        Some("login") => login(&args),
         Some("exec") => println!(r#"{{"type":"thread.started","thread_id":"minted-thread-e2e"}}"#),
         _ => {}
     }
+}
+
+fn control(name: &str) -> PathBuf {
+    root().join("codex-control").join(name)
+}
+
+fn home() -> PathBuf {
+    std::env::var_os("CODEX_HOME").map_or_else(
+        || {
+            let user = std::env::var_os("HOME").expect("the sandbox's home");
+            PathBuf::from(user).join(".codex")
+        },
+        PathBuf::from,
+    )
+}
+
+// WHY: like codex, a login ends whatever sign-in its home already reaches before it makes a new one.
+fn login(args: &[String]) {
+    let auth = home().join("auth.json");
+    let held = fs::symlink_metadata(&auth).ok();
+    let _ = fs::create_dir_all(root().join("codex-control"));
+    append(
+        &control("logins.jsonl"),
+        &json!({
+            "home": home(),
+            "argv": args,
+            "ended": held.as_ref().map(|meta| match meta.file_type().is_symlink() {
+                true => "through a link",
+                false => "its own",
+            }),
+        })
+        .to_string(),
+    );
+    println!("Starting local login server on http://localhost:1455.");
+    if control("login-fails").exists() {
+        println!("Error logging in: Login was not completed");
+        std::process::exit(1);
+    }
+    let _ = fs::remove_file(&auth);
+    let _ = fs::remove_file(control("expired"));
+    fs::write(&auth, r#"{"stand-in":"the Lead's"}"#).expect("save the login");
+    println!("Successfully logged in");
+}
+
+fn account() -> Value {
+    let account = home()
+        .join("auth.json")
+        .is_file()
+        .then(|| json!({ "type": "chatgpt", "email": "e2e@example.com", "planType": "pro" }));
+    json!({ "account": account, "requiresOpenaiAuth": true })
+}
+
+fn thread_file() -> PathBuf {
+    let name = home().file_name().map(PathBuf::from).unwrap_or_default();
+    root().join("codex-control").join("threads").join(name)
 }
 
 fn root() -> PathBuf {
@@ -80,7 +136,15 @@ fn app_server(args: &[String]) {
         let (Some(id), Some(method)) = (request.get("id"), request["method"].as_str()) else {
             continue;
         };
+        if method == "thread/resume" && !thread_file().exists() {
+            emit(&json!({ "id": id, "error": {
+                "code": -32600,
+                "message": format!("no rollout found for thread id {THREAD}"),
+            } }));
+            continue;
+        }
         let result = match method {
+            "account/read" => account(),
             "hooks/list" => json!({ "data": [{ "hooks": guard.iter().map(|command| json!({
                 "source": "sessionFlags",
                 "eventName": "preToolUse",
@@ -94,7 +158,10 @@ fn app_server(args: &[String]) {
             })).collect::<Vec<_>>() }] }),
             "thread/start" | "thread/resume" => {
                 let given = &request["params"]["config"]["hooks.state"][KEY]["trusted_hash"];
-                trusted = given == HASH && !root().join("codex-control").join("distrust").exists();
+                trusted = given == HASH && !control("distrust").exists();
+                let thread = thread_file();
+                let _ = fs::create_dir_all(thread.parent().expect("the threads dir"));
+                let _ = fs::write(thread, "");
                 json!({
                     "thread": { "id": THREAD },
                     "model": "stub-model",
@@ -165,6 +232,7 @@ impl Turn {
         .into_iter()
         .find_map(|(mark, held)| input.contains(mark).then_some(held));
         match held {
+            None if control("expired").exists() => self.unauthorized(),
             None => {
                 self.reply(&format!("codex lead heard turn {}", self.0));
                 self.complete("completed");
@@ -188,6 +256,17 @@ impl Turn {
             }));
         }
         held.map(|held| (self, held))
+    }
+
+    fn unauthorized(self) {
+        let error = json!({
+            "message": "Your access token could not be refreshed. Please sign in again.",
+            "codexErrorInfo": "unauthorized",
+        });
+        self.notify(
+            "turn/completed",
+            json!({ "turn": { "id": self.id(), "status": "failed", "error": error } }),
+        );
     }
 
     fn steered(self, params: &Value, held: Held) {
@@ -271,7 +350,7 @@ impl Turn {
 }
 
 fn record_launch(dir: &Path, args: &[String]) {
-    let home = std::env::var("CODEX_HOME").unwrap_or_default();
+    let home = home();
     let mut entries: Vec<Value> = fs::read_dir(&home)
         .into_iter()
         .flatten()

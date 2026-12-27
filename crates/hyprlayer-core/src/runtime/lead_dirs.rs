@@ -6,6 +6,7 @@ use crate::store::Db;
 
 const SCRATCH: &str = "lead-scratch";
 const CODEX_HOME: &str = "codex-lead";
+const CODEX_SIGN_IN_HOME: &str = "codex-lead-sign-in";
 
 pub(crate) fn scratch(app_data_dir: &Path, session_id: &str) -> PathBuf {
     app_data_dir.join(SCRATCH).join(session_id)
@@ -13,6 +14,11 @@ pub(crate) fn scratch(app_data_dir: &Path, session_id: &str) -> PathBuf {
 
 pub(crate) fn codex_home(app_data_dir: &Path, session_id: &str) -> PathBuf {
     app_data_dir.join(CODEX_HOME).join(session_id)
+}
+
+// WHY: outside `CODEX_HOME`, so no Lead's end takes the sign-in every Lead shares.
+pub(crate) fn codex_sign_in_home(app_data_dir: &Path) -> PathBuf {
+    app_data_dir.join(CODEX_SIGN_IN_HOME)
 }
 
 pub(crate) fn remove(app_data_dir: &Path, session_id: &str) {

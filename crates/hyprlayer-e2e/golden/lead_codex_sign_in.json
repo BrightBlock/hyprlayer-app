@@ -1,0 +1,164 @@
+{
+  "scenario": "lead_codex_sign_in",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "claudeLive": true,
+            "claudeSits": true,
+            "code": "lead_codex_signed_out",
+            "logins": 0,
+            "usersKept": true
+          },
+          "guard": "the message is refused for want of the Lead's own sign-in, and the claude Lead stays",
+          "ok": true
+        }
+      ],
+      "step": "a claude Lead moves to codex, whose own sign-in is not made yet"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "exit": 0,
+            "home": true,
+            "login": [
+              {
+                "ended": null,
+                "file": true,
+                "own": true
+              }
+            ],
+            "status": {
+              "own": true,
+              "signedIn": true
+            },
+            "turns": 1,
+            "usersKept": true
+          },
+          "guard": "codex signs in to the Lead's own home and nowhere else, and the Lead runs there",
+          "ok": true
+        }
+      ],
+      "step": "the person signs in once and sends again"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "logins": 1,
+            "sameLead": [
+              true,
+              true
+            ],
+            "turns": 3
+          },
+          "guard": "it resumes its conversation each time with no new sign-in",
+          "ok": true
+        }
+      ],
+      "step": "the Lead is stopped, then the server restarts, and it is messaged after each"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "home": true,
+            "logins": 1
+          },
+          "guard": "it uses the same sign-in",
+          "ok": true
+        }
+      ],
+      "step": "a second project starts its codex Lead"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "home": true,
+            "logins": 1,
+            "newLead": true
+          },
+          "guard": "the new Lead uses the sign-in the deleted one used",
+          "ok": true
+        }
+      ],
+      "step": "the first project replaces its codex Lead, and the old one is deleted"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "asked": true,
+            "askedAfter": false,
+            "exit": 0,
+            "logins": [
+              {
+                "ended": null,
+                "file": true,
+                "own": true
+              },
+              {
+                "ended": "its own",
+                "file": true,
+                "own": true
+              }
+            ],
+            "reached": [
+              true,
+              true
+            ],
+            "usersKept": true
+          },
+          "guard": "its turn asks for a sign-in, and signing in again ends only the Lead's old one",
+          "ok": true
+        }
+      ],
+      "step": "the Lead's sign-in expires mid-conversation"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "code": "lead_codex_signed_out",
+            "exit": 0,
+            "leadSits": true,
+            "resent": true,
+            "status": {
+              "own": true,
+              "signedIn": false
+            },
+            "turns": 4
+          },
+          "guard": "the message is refused, the Lead stays, and it resumes once signed in",
+          "ok": true
+        }
+      ],
+      "step": "the Lead's sign-in is gone when a stopped Lead is messaged"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "keptHome": true,
+            "keptOn": true,
+            "keptTurns": 5,
+            "newFollowsUser": true,
+            "newLogins": 0,
+            "newStatus": {
+              "own": false,
+              "signedIn": false
+            },
+            "ownKept": true,
+            "usersKept": true
+          },
+          "guard": "a Lead with a conversation keeps its own sign-in, a new one uses the user's, and both stay signed in",
+          "ok": true
+        }
+      ],
+      "step": "links work from now on, as after turning on Developer Mode"
+    }
+  ]
+}

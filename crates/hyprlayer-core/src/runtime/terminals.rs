@@ -11,6 +11,7 @@ use hyprlayer_models::{
 };
 
 use crate::claude::driver::permission_mode_flag;
+use crate::codex;
 use crate::error::{CoreError, Result};
 use crate::pipeline::{self, Stage};
 use crate::process::Exec;
@@ -33,6 +34,7 @@ use super::agent_control::pty_agents::{
 use super::agent_control::{
     AgentControlEndpoint, AgentIdentity, antigravity, inject, resume, spawn,
 };
+use super::sessions::lead_codex_home::LeadCodexHomes;
 
 type CodexGateCell = tokio::sync::OnceCell<CodexGate>;
 
@@ -114,6 +116,11 @@ pub struct OpenCliTerminalRequest {
 
 pub struct OpenShellTerminalRequest {
     pub command: String,
+    pub cols: u16,
+    pub rows: u16,
+}
+
+pub struct OpenLeadCodexSignInRequest {
     pub cols: u16,
     pub rows: u16,
 }
@@ -428,6 +435,44 @@ impl TerminalService<'_> {
         let env = self.runtime.child_env().await;
         let session = PtySession::spawn(SpawnTerminal {
             shell: program,
+            args,
+            cwd: self.home(),
+            cols: req.cols,
+            rows: req.rows,
+            env,
+            workstream_id: "harness".into(),
+        })
+        .map_err(|e| io_context("open pty", e))?;
+        Ok(self.register(session).await)
+    }
+
+    // WHY: no login shell on Unix, since a profile that exports `CODEX_HOME` would send the login, and
+    // the revocation it starts with, to the user's own home.
+    pub async fn open_lead_codex_sign_in(
+        &self,
+        req: OpenLeadCodexSignInRequest,
+    ) -> Result<TerminalAttachment> {
+        ensure_running(self.runtime)?;
+        let bin = self.runtime.binaries.require(BinaryKind::Codex).await?;
+        let homes = LeadCodexHomes::of(self.runtime);
+        let codex_home = blocking(move || homes.own_home()).await?;
+        let args = ["login", "-c", codex::FILE_SIGN_IN].map(str::to_string);
+        let (shell, args) = match cfg!(windows) {
+            true => {
+                let line = agent_command_line(&bin.to_string_lossy(), &args);
+                let LoginCommand { program, args } = login_command(&line);
+                (program, args)
+            }
+            false => (bin, args.to_vec()),
+        };
+        let mut env = self.runtime.child_env().await;
+        env.retain(|(key, _)| !key.eq_ignore_ascii_case("CODEX_HOME"));
+        env.push((
+            "CODEX_HOME".into(),
+            codex_home.to_string_lossy().into_owned(),
+        ));
+        let session = PtySession::spawn(SpawnTerminal {
+            shell,
             args,
             cwd: self.home(),
             cols: req.cols,
