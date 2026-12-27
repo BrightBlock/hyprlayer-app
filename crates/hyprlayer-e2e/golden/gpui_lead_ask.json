@@ -4,6 +4,41 @@
     {
       "guards": [
         {
+          "evidence": {
+            "aAfterB": "E2E_DRAFT_A",
+            "aClean": true,
+            "afterSettings": "E2E_DRAFT_A",
+            "bAfterA": "E2E_DRAFT_B",
+            "bAfterRefusal": "E2E_DRAFT_B",
+            "bInitial": "",
+            "bKeptRefusal": true
+          },
+          "guard": "each project keeps its ask draft before start and after a refusal, isolated from other projects",
+          "ok": true
+        }
+      ],
+      "step": "each project keeps its own Lead ask draft across switching projects, Settings, and a refusal"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "code": "lead_needs_branch",
+            "fromOtherBoard": true,
+            "fromSettings": true,
+            "keptInBox": true,
+            "leadOff": true,
+            "onScreenToast": null
+          },
+          "guard": "a refusal toasts its reason and remedy on another project's board, in Settings and once the project's Lead is off, and its ask bar keeps both",
+          "ok": true
+        }
+      ],
+      "step": "a Lead refusal shows as a toast when its ask bar is no longer on screen"
+    },
+    {
+      "guards": [
+        {
           "evidence": {},
           "guard": "the board shows the Lead's dock",
           "ok": true

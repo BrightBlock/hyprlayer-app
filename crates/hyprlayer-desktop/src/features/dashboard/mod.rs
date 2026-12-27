@@ -353,13 +353,14 @@ pub(crate) fn ptys<'a>(nav: &Navigation, cx: &'a App) -> &'a [PtyAgent] {
 pub(crate) fn picks(nav: &Navigation, cx: &App) -> HashMap<String, Picked> {
     let registry = nav.sessions.read(cx).last().map_or(&[][..], Vec::as_slice);
     let models = open_models(nav, cx);
-    fleet::pick(models.iter().filter_map(|m| m.read(cx).entry()).map(|e| {
+    let entries = models.iter().filter_map(|m| m.read(cx).entry()).map(|e| {
         let goal = registry
             .iter()
             .find(|a| a.session.id == e.id)
             .and_then(|a| a.session.goal.as_ref());
         (e, goal)
-    }))
+    });
+    fleet::pick(entries, &|id| crate::services::agent_title(id, cx))
 }
 
 fn stage_color(stage: Stage, t: &Tokens) -> Hsla {

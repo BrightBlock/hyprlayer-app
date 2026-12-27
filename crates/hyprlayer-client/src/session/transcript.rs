@@ -4,8 +4,8 @@
 use std::collections::{HashMap, HashSet};
 
 use hyprlayer_core::models::session::{
-    ClientRef, CutBy, ExitOutcome, Question, QuestionOption, QuestionSubject, RelaunchReason,
-    TurnStatus,
+    ClientRef, CommandCause, CutBy, ExitOutcome, Question, QuestionOption, QuestionSubject,
+    RelaunchReason, TurnStatus,
 };
 use hyprlayer_core::pipeline;
 use hyprlayer_core::{SessionEvent, SessionState};
@@ -176,15 +176,25 @@ pub enum ItemKind {
         #[serde(skip_serializing_if = "Option::is_none")]
         summary: Option<String>,
     },
-    QueuedCommand {
-        command_uuid: String,
-        label: String,
-        detail: Option<String>,
+    Received {
+        from: String,
+        text: String,
+        agent_id: Option<String>,
+        address: Option<String>,
+        created_at: Option<f64>,
+    },
+    MessageHeld {
+        to: String,
+    },
+    Wakeup {
+        reason: Option<String>,
     },
     TaskUpdate {
         task_id: String,
         tool_use_id: Option<String>,
         status: String,
+        #[serde(skip_serializing_if = "is_false")]
+        opened_turn: bool,
     },
     NativeContinuation {
         reason: String,
@@ -335,6 +345,16 @@ impl SessionView {
                 status,
                 ..
             } if status != "running" => self.close_call(id, at),
+            SessionEvent::CommandLifecycle {
+                cause: Some(CommandCause::Message { .. }),
+                ..
+            } => {
+                if let Some(ItemKind::Received { created_at, .. }) =
+                    self.items.last_mut().map(|it| &mut it.kind)
+                {
+                    created_at.get_or_insert(at);
+                }
+            }
             _ => {}
         }
     }
@@ -554,41 +574,74 @@ fn first_skill_tool_awaiting_body(items: &[TranscriptItem], parent: Option<&str>
     })
 }
 
-struct Seam {
-    label: &'static str,
-    detail: Option<String>,
-}
-
-fn queued_command_seam(items: &[TranscriptItem]) -> Seam {
-    let generic = Seam {
-        label: "Queued command",
-        detail: None,
-    };
-    let Some((name, input)) = items.iter().rev().find_map(|it| match &it.kind {
-        ItemKind::Tool { name, input, .. } => Some((name, input)),
-        _ => None,
-    }) else {
-        return generic;
-    };
-    if name != "ScheduleWakeup" {
-        return generic;
-    }
+fn scheduled(items: &[TranscriptItem]) -> Option<ItemKind> {
+    let input = items
+        .iter()
+        .rev()
+        .find_map(|it| match &it.kind {
+            ItemKind::Tool { name, input, .. } => Some((name, input)),
+            _ => None,
+        })
+        .filter(|(name, _)| *name == "ScheduleWakeup")
+        .map(|(_, input)| input)?;
     let parsed = serde_json::from_str::<serde_json::Value>(input).ok();
     let obj = parsed.as_ref().and_then(|v| v.as_object());
-    let reason = obj.and_then(|o| {
-        o.get("reason")
-            .filter(|v| !v.is_null())
-            .or_else(|| o.get("prompt"))
-    });
-    let detail = reason
+    let reason = obj
+        .and_then(|o| {
+            o.get("reason")
+                .filter(|v| !v.is_null())
+                .or_else(|| o.get("prompt"))
+        })
         .and_then(|v| v.as_str())
         .map(js_trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
-    Seam {
-        label: "Scheduled wakeup",
-        detail,
+    Some(ItemKind::Wakeup { reason })
+}
+
+// WHY: a server from before the causes stores only that something started a turn.
+fn caused_item(
+    items: &[TranscriptItem],
+    state: &str,
+    cause: Option<&CommandCause>,
+) -> Option<ItemKind> {
+    match cause {
+        Some(CommandCause::Message {
+            from,
+            text,
+            agent_id,
+            address,
+            ..
+        }) => Some(ItemKind::Received {
+            from: from.clone(),
+            text: text.clone(),
+            agent_id: agent_id.clone(),
+            address: address.clone(),
+            created_at: None,
+        }),
+        Some(CommandCause::MessageHeld { to }) => Some(ItemKind::MessageHeld { to: to.clone() }),
+        Some(CommandCause::Wakeup) => {
+            Some(scheduled(items).unwrap_or(ItemKind::Wakeup { reason: None }))
+        }
+        Some(CommandCause::Unknown) => None,
+        None => (state == "started").then(|| scheduled(items)).flatten(),
     }
+}
+
+fn mark_opening_tasks(items: &mut [TranscriptItem]) {
+    items
+        .iter_mut()
+        .rev()
+        .map_while(|it| match &mut it.kind {
+            ItemKind::TaskUpdate {
+                status,
+                opened_turn,
+                ..
+            } => Some((status, opened_turn)),
+            _ => None,
+        })
+        .filter(|(status, _)| *status != "running")
+        .for_each(|(_, opened_turn)| *opened_turn = true);
 }
 
 pub fn close_open_assistant(view: &mut SessionView) {
@@ -731,6 +784,9 @@ fn reduce_inner(view: &mut SessionView, event: &SessionEvent, seq: Option<i64>) 
                 .is_some_and(|v| !v.is_empty())
                 && !provider_session_id.is_empty()
                 && view.provider_session_id.as_deref() != Some(provider_session_id.as_str());
+            if !view.streaming {
+                mark_opening_tasks(&mut view.items);
+            }
             view.state = SessionState::Running;
             if !provider_session_id.is_empty() {
                 view.provider_session_id = Some(provider_session_id.clone());
@@ -1062,24 +1118,16 @@ fn reduce_inner(view: &mut SessionView, event: &SessionEvent, seq: Option<i64>) 
         SessionEvent::CommandLifecycle {
             command_uuid,
             state,
+            cause,
         } => {
             if state == "cancelled" {
                 view.declined.insert(command_uuid.clone());
             }
-            if state != "started" {
+            let Some(kind) = caused_item(&view.items, state, cause.as_ref()) else {
                 return false;
-            }
-            let Seam { label, detail } = queued_command_seam(&view.items);
-            append(
-                view,
-                ItemKind::QueuedCommand {
-                    command_uuid: command_uuid.clone(),
-                    label: label.into(),
-                    detail,
-                },
-                true,
-                seq,
-            );
+            };
+            let drawn = !matches!(kind, ItemKind::MessageHeld { .. });
+            append(view, kind, drawn, seq);
             true
         }
 
@@ -1141,6 +1189,7 @@ fn reduce_inner(view: &mut SessionView, event: &SessionEvent, seq: Option<i64>) 
                     task_id: task_id.clone(),
                     tool_use_id: tool_use_id.clone(),
                     status: status.clone(),
+                    opened_turn: false,
                 },
                 false,
                 seq,

@@ -146,7 +146,7 @@ pub struct LeadDockView {
     scripts: Entity<Scripts>,
     pub(crate) dock: LeadDock,
     pub(super) lead_queue: Option<(String, LeadQueue, Subscription)>,
-    pub(super) lead_ask: Option<(String, Entity<super::LeadAsk>)>,
+    pub(super) lead_asks: HashMap<(String, String), Entity<super::LeadAsk>>,
     pub(super) props: LeadDockProps,
     aside_project: Option<String>,
     sync_signal: Entity<()>,
@@ -336,7 +336,7 @@ impl LeadDockView {
             scripts,
             dock: LeadDock::default(),
             lead_queue: None,
-            lead_ask: None,
+            lead_asks: HashMap::new(),
             props: LeadDockProps::default(),
             aside_project: None,
             sync_signal,
@@ -349,20 +349,37 @@ impl LeadDockView {
         self.sync_signal.update(cx, |_, cx| cx.notify());
     }
 
+    fn ask_key(&self, project: &str, cx: &App) -> (String, String) {
+        (
+            self.services.connection.read(cx).target().name(),
+            project.to_string(),
+        )
+    }
+
+    pub(super) fn ask_for(&self, project: &str, cx: &App) -> Option<Entity<super::LeadAsk>> {
+        self.lead_asks.get(&self.ask_key(project, cx)).cloned()
+    }
+
+    pub(super) fn shown_ask(&self, cx: &App) -> Option<Entity<super::LeadAsk>> {
+        let project = self.props.project.as_deref()?;
+        self.lead_for(project, cx)?;
+        self.ask_for(project, cx)
+            .filter(|_| self.dock.phase.rest() == DockPhase::Closed)
+    }
+
     pub(super) fn ensure_lead_ask(
         &mut self,
         project: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<super::LeadAsk> {
-        if let Some((p, ask)) = &self.lead_ask
-            && p == project
-        {
+        let key = self.ask_key(project, cx);
+        if let Some(ask) = self.lead_asks.get(&key) {
             return ask.clone();
         }
         let (dock, path) = (cx.weak_entity(), project.to_string());
-        let ask = cx.new(|cx| super::LeadAsk::new(dock, path.clone(), window, cx));
-        self.lead_ask = Some((path, ask.clone()));
+        let ask = cx.new(|cx| super::LeadAsk::new(dock, path, window, cx));
+        self.lead_asks.insert(key, ask.clone());
         ask
     }
 
@@ -1181,11 +1198,7 @@ impl LeadDockView {
         let project = self.props.project.as_deref()?;
         let lead = self.lead_for(project, cx)?;
         let t = tokens(cx);
-        let ask = self
-            .lead_ask
-            .as_ref()
-            .filter(|(p, _)| p == project)
-            .map(|(_, a)| a.clone())?;
+        let ask = self.ask_for(project, cx)?;
         let focused =
             gpui::Focusable::focus_handle(ask.read(cx).input.read(cx), cx).is_focused(window);
         let header = self.header(&lead, false, cx);
@@ -1660,11 +1673,8 @@ impl Navigation {
 
     /// The docked Lead ask field, when the dock renders one.
     pub fn lead_ask(&self, cx: &App) -> Option<Entity<super::LeadAsk>> {
-        self.lead_dock
-            .read(cx)
-            .lead_ask
-            .as_ref()
-            .map(|(_, a)| a.clone())
+        let project = self.route.project_path()?;
+        self.lead_dock.read(cx).ask_for(project, cx)
     }
 
     pub fn lead_go(&mut self, event: DockEvent, window: &mut Window, cx: &mut Context<Self>) {
