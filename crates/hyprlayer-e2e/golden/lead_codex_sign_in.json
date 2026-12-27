@@ -159,6 +159,25 @@
         }
       ],
       "step": "links work from now on, as after turning on Developer Mode"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "followsUser": true,
+            "logins": 0,
+            "sameLead": true,
+            "status": {
+              "own": false,
+              "signedIn": false
+            },
+            "turns": 2
+          },
+          "guard": "a Lead whose link is already made keeps the user's sign-in and is asked for nothing",
+          "ok": true
+        }
+      ],
+      "step": "links are refused again, as after turning Developer Mode off"
     }
   ]
 }

@@ -112,6 +112,32 @@
         }
       ],
       "step": "the sign-in is gone when a stopped Lead is messaged from its chat"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "after": {
+              "draft": "",
+              "logins": 6,
+              "moved": true,
+              "sent": [
+                0,
+                1
+              ]
+            },
+            "before": {
+              "card": true,
+              "claudeSits": true,
+              "draft": "E2E_SWITCHED",
+              "seated": true
+            }
+          },
+          "guard": "the claude Lead stays until the sign-in lands, then the codex Lead gets the message once",
+          "ok": true
+        }
+      ],
+      "step": "a claude Lead's chat sends after the project moves to codex, which is signed out"
     }
   ]
 }

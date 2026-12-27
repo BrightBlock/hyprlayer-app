@@ -51,7 +51,7 @@ fn sent(io: &Io, client: &RpcClient, session: &str, message: &str) -> usize {
 
 fn heard(d: &Value, replies: usize) -> bool {
     let count = (rows(d).iter())
-        .filter(|r| text(r, "/text").contains("codex lead heard turn"))
+        .filter(|r| r["kind"] == "assistant" && text(r, "/text").contains("codex lead heard turn"))
         .count();
     count == replies && lead(d)["busy"] == json!(false)
 }
@@ -252,6 +252,55 @@ fn gpui_lead_codex_sign_in() {
             && back
                 == json!({ "heard": true, "sent": 1, "draft": "", "logins": 5, "sameLead": true, "usersKept": true }),
         json!({ "out": out, "back": back }),
+    );
+
+    j.step("a claude Lead's chat sends after the project moves to codex, which is signed out");
+    let set_harness = |harness| {
+        io.handle()
+            .block_on(client.set_lead_harness(project.clone(), Some(harness)))
+            .expect("set_lead_harness")
+    };
+    set_harness(Harness::Claude);
+    let claude = io
+        .handle()
+        .block_on(client.message_lead(project.clone(), "E2E_CLAUDE".into()))
+        .expect("a claude Lead");
+    j.alias(&claude, "$CLAUDE_LEAD");
+    let (seated, _) = shell.wait(LEAD_START, |d| {
+        lead(d)["session"] == json!(claude)
+            && lead(d)["busy"] == json!(false)
+            && rows(d)
+                .iter()
+                .any(|r| text(r, "/text").starts_with("counter is"))
+    });
+    sign_out(&own_home);
+    set_harness(Harness::Codex);
+    type_in_chat(&mut shell, "E2E_SWITCHED");
+    let (refused, d) = shell.wait(LEAD_START, |d| painted(d, COMPOSER_CARD));
+    let before = json!({
+        "seated": seated,
+        "card": refused,
+        "draft": lead(&d)["composer"],
+        "claudeSits": lead(&d)["session"] == json!(claude),
+    });
+    shell.click("composer:lead-sign-in:sign-in");
+    let (moved, d) = shell.wait(LEAD_START, |d| {
+        lead(d)["session"] != json!(claude) && !painted(d, COMPOSER_CARD) && heard(d, 1)
+    });
+    let successor = text(lead(&d), "/session");
+    j.alias(&successor, "$SUCCESSOR");
+    let after = json!({
+        "moved": moved,
+        "sent": [sent(&io, &client, &claude, "E2E_SWITCHED"), sent(&io, &client, &successor, "E2E_SWITCHED")],
+        "draft": chat_draft(&mut shell),
+        "logins": logins(&sandbox),
+    });
+    j.guard(
+        "the claude Lead stays until the sign-in lands, then the codex Lead gets the message once",
+        before
+            == json!({ "seated": true, "card": true, "draft": "E2E_SWITCHED", "claudeSits": true })
+            && after == json!({ "moved": true, "sent": [0, 1], "draft": "", "logins": 6 }),
+        json!({ "before": before, "after": after }),
     );
 
     shell.quit();

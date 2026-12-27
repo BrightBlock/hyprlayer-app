@@ -65,7 +65,7 @@ async fn lead_codex_sign_in() {
     let started = json!({
         "exit": exit,
         "login": login_shapes(&sandbox, &own_home),
-        "home": launch_home(&sandbox, &codex) == own_home,
+        "home": same_place(&launch_home(&sandbox, &codex), &own_home),
         "turns": turn_count(&c, &codex).await,
         "status": status(&mut j, &c, &codex).await,
         "usersKept": kept(&users),
@@ -105,7 +105,7 @@ async fn lead_codex_sign_in() {
     j.alias(&other, "$SECOND_LEAD");
     turns_done(&c, &other, 1).await;
     let shared = json!({
-        "home": launch_home(&sandbox, &other) == own_home,
+        "home": same_place(&launch_home(&sandbox, &other), &own_home),
         "logins": codex_lead_stub::logins(&sandbox).len(),
     });
     j.guard(
@@ -136,7 +136,7 @@ async fn lead_codex_sign_in() {
     turns_done(&c, &next, 1).await;
     let replaced = json!({
         "newLead": next != codex,
-        "home": launch_home(&sandbox, &next) == own_home,
+        "home": same_place(&launch_home(&sandbox, &next), &own_home),
         "logins": codex_lead_stub::logins(&sandbox).len(),
     });
     j.guard(
@@ -215,7 +215,7 @@ async fn lead_codex_sign_in() {
     let both = json!({
         "keptOn": kept_on.as_ref() == Ok(&next),
         "keptTurns": turn_count(&c, &next).await,
-        "keptHome": launch_home(&sandbox, &next) == own_home,
+        "keptHome": same_place(&launch_home(&sandbox, &next), &own_home),
         "newFollowsUser": std::fs::read_link(&link).is_ok_and(|to| to == users),
         "newStatus": status(&mut j, &c, &linked).await,
         "newLogins": codex_lead_stub::logins(&sandbox).len() - logins,
@@ -228,6 +228,27 @@ async fn lead_codex_sign_in() {
         both.clone(),
     );
 
+    j.step("links are refused again, as after turning Developer Mode off");
+    server.shutdown(&c).await;
+    sandbox.set_env(REFUSE_LINK, "1");
+    let server = Server::start(&sandbox).await;
+    let c = server.client();
+    let still = message_lead(&mut j, &c, &third, "E2E_LINK_KEPT").await;
+    turns_done(&c, &linked, 2).await;
+    let good_link = json!({
+        "sameLead": still.as_ref() == Ok(&linked),
+        "turns": turn_count(&c, &linked).await,
+        "followsUser": std::fs::read_link(&link).is_ok_and(|to| to == users),
+        "status": status(&mut j, &c, &linked).await,
+        "logins": codex_lead_stub::logins(&sandbox).len() - logins,
+    });
+    j.guard(
+        "a Lead whose link is already made keeps the user's sign-in and is asked for nothing",
+        good_link
+            == json!({ "sameLead": true, "turns": 2, "followsUser": true, "status": { "own": false, "signedIn": false }, "logins": 0 }),
+        good_link.clone(),
+    );
+
     server.shutdown(&c).await;
     j.finish();
 }
@@ -237,12 +258,18 @@ fn kept(users: &Path) -> bool {
         && std::fs::read_to_string(users).is_ok_and(|login| login == USERS_LOGIN)
 }
 
+fn same_place(a: &Path, b: &Path) -> bool {
+    std::fs::canonicalize(a)
+        .and_then(|a| Ok(a == std::fs::canonicalize(b)?))
+        .unwrap_or(false)
+}
+
 fn login_shapes(sandbox: &Sandbox, own_home: &Path) -> Vec<Value> {
     codex_lead_stub::logins(sandbox)
         .iter()
         .map(|login| {
             json!({
-                "own": Path::new(&text(login, "/home")) == own_home,
+                "own": same_place(Path::new(&text(login, "/home")), own_home),
                 "file": login["argv"].to_string().contains("cli_auth_credentials_store='file'"),
                 "ended": login["ended"],
             })
