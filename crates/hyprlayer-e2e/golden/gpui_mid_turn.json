@@ -44,9 +44,10 @@
               "queued": [],
               "state": "running",
               "streaming": false
-            }
+            },
+            "typed": "first note\n\nsecond note please"
           },
-          "guard": "sent again, they are answered",
+          "guard": "with no click on the box, typing goes on at their end and Enter sends them",
           "ok": true
         }
       ],
@@ -67,6 +68,60 @@
                 "user",
                 "assistant",
                 "user",
+                "tool",
+                "interrupted",
+                "user",
+                "assistant"
+              ],
+              "link": "attached",
+              "queued": [],
+              "state": "running",
+              "streaming": false
+            },
+            "typed": "a note more"
+          },
+          "guard": "typing goes on at its end and Enter sends it",
+          "ok": true
+        }
+      ],
+      "step": "the Stop key pressed from the transcript puts the message and the caret in the box"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "composer": "late note",
+            "searchOpen": true
+          },
+          "guard": "what is typed next goes to the search",
+          "ok": true
+        }
+      ],
+      "step": "a message Stop gives back leaves the search box its focus"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "chat": {
+              "composer": "",
+              "kinds": [
+                "user",
+                "assistant",
+                "user",
+                "tool",
+                "interrupted",
+                "user",
+                "assistant",
+                "user",
+                "tool",
+                "interrupted",
+                "user",
+                "assistant",
+                "user",
+                "tool",
+                "interrupted",
+                "user",
                 "interrupted",
                 "user",
                 "assistant"
@@ -79,7 +134,10 @@
             "turnsOpened": [
               "E2E_HELLO",
               "E2E_SLOW run it",
-              "first note\n\nsecond note",
+              "first note\n\nsecond note please",
+              "E2E_SLOW run it",
+              "a note more",
+              "E2E_SLOW run it",
               "E2E_WRITES a long answer",
               "E2E_HELLO my follow-up"
             ]
@@ -104,6 +162,14 @@
                 "interrupted",
                 "user",
                 "assistant",
+                "user",
+                "tool",
+                "interrupted",
+                "user",
+                "assistant",
+                "user",
+                "tool",
+                "interrupted",
                 "user",
                 "interrupted",
                 "user",
@@ -141,6 +207,14 @@
                 "interrupted",
                 "user",
                 "assistant",
+                "user",
+                "tool",
+                "interrupted",
+                "user",
+                "assistant",
+                "user",
+                "tool",
+                "interrupted",
                 "user",
                 "interrupted",
                 "user",

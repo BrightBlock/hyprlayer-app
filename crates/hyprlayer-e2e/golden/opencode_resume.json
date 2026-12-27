@@ -321,6 +321,66 @@
       "guards": [
         {
           "evidence": {
+            "logged": [
+              "thinking: STUB_THOUGHT",
+              "reply: Reading the README. It says demo."
+            ],
+            "turnStatus": "completed"
+          },
+          "guard": "when the turn finishes, the log has the thinking, then the reply, once each",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "logged": [
+              "thinking: STUB_THOUGHT",
+              "reply: Reading the README."
+            ],
+            "turnStatus": "interrupted"
+          },
+          "guard": "when the turn is stopped, the log has the thinking, then the reply, once each",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "logged": [
+              "thinking: STUB_THOUGHT",
+              "reply: Reading the README."
+            ],
+            "turnStatus": "interrupted"
+          },
+          "guard": "when the turn is cut by a send now, the log has the thinking, then the reply, once each",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "logged": [
+              "thinking: STUB_THOUGHT",
+              "reply: Reading the README."
+            ],
+            "turnStatus": "interrupted"
+          },
+          "guard": "when the turn is stopped after a gap as it writes, the log has the thinking, then the reply, once each",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "logged": [
+              "thinking: STUB_THOUGHT",
+              "reply: Reading the README."
+            ],
+            "turnStatus": "interrupted"
+          },
+          "guard": "when the turn is stopped, and the end of its thinking is lost, the log has the thinking, then the reply, once each",
+          "ok": true
+        }
+      ],
+      "step": "a turn cut while it writes keeps its thinking above the reply it led to"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "askShown": true,
             "askTurnStatus": "completed",
             "replied": true,

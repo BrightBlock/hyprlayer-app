@@ -309,6 +309,76 @@
       "guards": [
         {
           "evidence": {
+            "logged": [
+              "reply: One, two, three, four.",
+              "sent: lemons",
+              "thinking: Now the message.",
+              "reply: steered: lemons",
+              "turn: completed"
+            ],
+            "reachedAgyMidReply": true
+          },
+          "guard": "one message: it reaches agy at once, and the log has no part of a reply cut off",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "logged": [
+              "reply: One, two, three, four.",
+              "sent: limes",
+              "sent: plums",
+              "thinking: Now the message.",
+              "reply: steered: limes; plums",
+              "turn: completed"
+            ],
+            "reachedAgyMidReply": true
+          },
+          "guard": "two messages, as a background command ends: it reaches agy at once, and the log has no part of a reply cut off",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "logged": [
+              "handed back",
+              "reply: One, two, three, four.",
+              "turn: completed"
+            ],
+            "reachedAgyMidReply": true
+          },
+          "guard": "no message, as a background command ends beside a refused one: it reaches agy at once, and the log has no part of a reply cut off",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "logged": [
+              "reply: One, two, thr",
+              "sent: pears",
+              "turn: cancelled"
+            ],
+            "reachedAgyMidReply": true
+          },
+          "guard": "a message, then Stop: it reaches agy at once, and the log has no part of a reply cut off",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "logged": [
+              "reply: One, two, thr",
+              "sent: figs",
+              "exited"
+            ],
+            "reachedAgyMidReply": true
+          },
+          "guard": "a message, then a kill: it reaches agy at once, and the log has no part of a reply cut off",
+          "ok": true
+        }
+      ],
+      "step": "a message sent while agy writes lands below the whole reply, ahead of its answer"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "cleanedCount": 1,
             "generatedTitle": "Fix Login Redirect",
             "onlyOneShotCleaned": true,
@@ -337,7 +407,7 @@
               "bootstrapHasAgy": true,
               "bootstrapHasAgyPath": true,
               "bootstrapOverrideHasAgy": false,
-              "sessionsAgy": 4
+              "sessionsAgy": 5
             }
           },
           "guard": "pre-0.11 wire client sees zero Antigravity entries while modern client sees all of them",

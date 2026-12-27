@@ -423,7 +423,7 @@ async fn antigravity_acp() {
         })
         .count();
     let counting_pos = steer_done.iter().position(
-        |e| matches!(e, SessionEvent::AssistantText { text, .. } if text == "counting..."),
+        |e| matches!(e, SessionEvent::AssistantText { text, .. } if text == "counting... done."),
     );
     let steer_echo_pos = steer_done.iter().position(|e| {
         matches!(
@@ -1131,6 +1131,118 @@ async fn antigravity_acp() {
         }),
     );
 
+    j.step("a message sent while agy writes lands below the whole reply, ahead of its answer");
+    let (writer, _prompt, _stream_id, mut writing) = client
+        .start_stage_session_stream(
+            ws.clone(),
+            Stage::General,
+            "hello".into(),
+            vec![],
+            StreamStartOpts {
+                harness: Some(Harness::Antigravity),
+                client_message_id: Some("writer-hello".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("start_stage_session");
+    let wid = writer.id.clone();
+    j.alias(&wid, "$S_WRITER");
+    j.call(
+        &client,
+        Request::LaunchAndConverse {
+            session_id: wid.clone(),
+        },
+    )
+    .await
+    .expect("launch_and_converse");
+    recv_until(&mut writing, is_turn_done).await;
+    let whole = "reply: One, two, three, four.";
+    let cases = [
+        (
+            "one message",
+            "E2E_WRITING one",
+            vec!["lemons"],
+            End::Release,
+            vec![
+                whole,
+                "sent: lemons",
+                "thinking: Now the message.",
+                "reply: steered: lemons",
+                "turn: completed",
+            ],
+        ),
+        (
+            "two messages, as a background command ends",
+            "E2E_WRITING E2E_BACKGROUND two",
+            vec!["limes", "plums"],
+            End::Release,
+            vec![
+                whole,
+                "sent: limes",
+                "sent: plums",
+                "thinking: Now the message.",
+                "reply: steered: limes; plums",
+                "turn: completed",
+            ],
+        ),
+        (
+            "no message, as a background command ends beside a refused one",
+            "E2E_WRITING E2E_BACKGROUND three",
+            vec!["E2E_INTERNAL_ERROR"],
+            End::Release,
+            vec!["handed back", whole, "turn: completed"],
+        ),
+        (
+            "a message, then Stop",
+            "E2E_WRITING four",
+            vec!["pears"],
+            End::Stop,
+            vec!["reply: One, two, thr", "sent: pears", "turn: cancelled"],
+        ),
+        (
+            "a message, then a kill",
+            "E2E_WRITING five",
+            vec!["figs"],
+            End::Kill,
+            vec!["reply: One, two, thr", "sent: figs", "exited"],
+        ),
+    ];
+    for (what, asked, messages, end, expected) in cases {
+        send(&mut j, &client, &wid, asked, asked).await;
+        recv_until(&mut writing, is_partial("One, tw")).await;
+        for (message, more) in messages.iter().zip(["o, thr", "ee, fo"]) {
+            send(&mut j, &client, &wid, message, message).await;
+            recv_until(&mut writing, is_partial(more)).await;
+        }
+        let reached = agy_stub::prompts(&sandbox)
+            .ends_with(&messages.iter().map(|m| m.to_string()).collect::<Vec<_>>());
+        match end {
+            End::Release => agy_stub::release_writing(&sandbox),
+            End::Stop => client
+                .interrupt_session(wid.clone())
+                .await
+                .expect("interrupt_session"),
+            End::Kill => client
+                .kill_session(wid.clone())
+                .await
+                .expect("kill_session"),
+        }
+        recv_until(&mut writing, |e| {
+            matches!(
+                e,
+                SessionEvent::TurnDone { .. } | SessionEvent::Exited { .. }
+            )
+        })
+        .await;
+        let logged = logged_after(&client, &wid, asked).await;
+        j.guard(
+            &format!("{what}: it reaches agy at once, and the log has no part of a reply cut off"),
+            reached && logged == expected,
+            json!({ "reachedAgyMidReply": reached, "logged": logged }),
+        );
+    }
+
     j.step("one-shot title generation succeeds via AgyDriver and cleans up its conversation");
     let mut settings = client.get_app_settings().await.expect("get_app_settings");
     settings.tab_titles.enabled = true;
@@ -1322,7 +1434,7 @@ async fn antigravity_acp() {
         modern_counts["bootstrapHasAgy"] == json!(true)
             && modern_counts["bootstrapHasAgyPath"] == json!(true)
             && modern_counts["bootstrapOverrideHasAgy"] == json!(false)
-            && modern_counts["sessionsAgy"] == json!(4)
+            && modern_counts["sessionsAgy"] == json!(5)
             && modern_counts["activeAgy"].as_u64().is_some_and(|n| n >= 1)
             && modern_counts["binariesHasAgy"] == json!(true)
             && !old_bootstrap_has_agy
@@ -1452,6 +1564,39 @@ async fn antigravity_acp() {
     );
 
     j.finish();
+}
+
+enum End {
+    Release,
+    Stop,
+    Kill,
+}
+
+fn is_partial(part: &str) -> impl Fn(&SessionEvent) -> bool + '_ {
+    move |e| matches!(e, SessionEvent::PartialText { text, .. } if text == part)
+}
+
+async fn logged_after(client: &RpcClient, id: &str, asked: &str) -> Vec<String> {
+    client
+        .get_session_log(id.to_string())
+        .await
+        .expect("get_session_log")
+        .into_iter()
+        .map(|row| row.event)
+        .skip_while(|e| !matches!(e, SessionEvent::UserMessage { text, .. } if text == asked))
+        .skip(1)
+        .filter_map(|e| match e {
+            SessionEvent::UserMessage { text, .. } => Some(format!("sent: {text}")),
+            SessionEvent::Thinking { text, .. } => Some(format!("thinking: {text}")),
+            SessionEvent::AssistantText { text, .. } => Some(format!("reply: {text}")),
+            SessionEvent::CommandLifecycle { .. } => Some("handed back".into()),
+            SessionEvent::TurnDone { turn_status, .. } => {
+                Some(format!("turn: {}", turn_status.unwrap_or_default()))
+            }
+            SessionEvent::Exited { .. } => Some("exited".into()),
+            _ => None,
+        })
+        .collect()
 }
 
 async fn announce_targeted(client: &RpcClient) {

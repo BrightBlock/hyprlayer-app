@@ -43,6 +43,7 @@ const labels: Record<string, string> = {
   AgyPromptErr: "agy fails the running prompt with an internal error",
   AgyExit: "agy exits",
   DriverRead: "the server reads agy's output",
+  DriverStepEnds: "agy ends the reply it was writing",
   Relay: "the server stores the event",
   RelayResend: "the server sends a dropped message again",
   ClientReload: "the app reloads the transcript",

@@ -80,8 +80,10 @@ names, so each rule is checked per provider.
   (declines `queued_behind_ask`, marks every active `PromptSlot` stopped and
   writes `session/cancel`), and `Translator`'s `on_prompt_response` (a head
   `end_turn` while another prompt is active, with or without `usage`, pops
-  the prior slot, accumulates its tokens and promotes the steer's echo
-  without emitting `TurnDone`, guarded by `NoEarlyTurnEnd`; ask-open `-32603`
+  the prior slot, accumulates its tokens and promotes the steer's echo,
+  which waits (`dOwed`) while agy finishes the message it is writing,
+  without emitting `TurnDone`, guarded by `NoEarlyTurnEnd` and
+  `OwedSettles`; ask-open `-32603`
   on an unechoed slot with another prompt active requeues behind pending asks
   or retries up to `MAX_ASK_RESENDS`; generic internal prompt errors fail the
   turn cleanly and withdraw open asks; EOF marks `ended` and declines every
@@ -198,6 +200,7 @@ harness" is claude, codex, OpenCode or agy.
 | `CodexTurns.RestartWanted` | A cut turn is followed by a new one only for a send now nobody took back. | You press Enter, send another message now, then Stop: the first message starts a new turn anyway. |
 | `OpenCodeTurns.NowSettles` | Once nothing is in flight, no waiting message asked for now still waits on its withdrawal. | A message you asked for now is never answered. |
 | `AgyTurns.NoEarlyTurnEnd` | An `end_turn` reply never emits `TurnDone` while another prompt is still active on `agy`. | Steering mid-turn ends the turn early while `agy` keeps running under the steered prompt. |
+| `AgyTurns.OwedSettles` | Once no prompt is active or the driver has ended, no echo still waits for the end of a reply. | A message agy took in mid-reply stays "Queued", or comes back to be sent again. |
 | `OpenCodeTurns.StopSettles` | Once nothing is in flight, no stop is still asked. | An old stop ends or interrupts a later run. |
 | `OpenCodeTurns.EndIsItsRuns` | A turn no stop asked to end ends as the run that read its messages did. | A failed turn reads as done or stopped, or without its error. |
 | `OpenCodeTurns.EndClosesSomething` | With no stop pressed, an end follows something shown since the last one: a message, a reply, an ask or a hand-back. | "Turn interrupted" appears with no turn before it. |
@@ -283,8 +286,9 @@ commands, background ones too (agy 1.6.4). Its Cmd+Enter does what Enter does
 (`can_cut_to_send` in store/delivery.rs), and `send_waiting_now` does nothing. Its
 differences:
 
-- agy takes a prompt in as it arrives, so the echo comes at once, and the message
-  stays in the chat when Esc follows. Don't send it again: agy keeps it. In the run
+- agy takes a prompt in as it arrives but first finishes the message it is writing,
+  so the echo comes at once, or at that message's end when agy is writing, and the
+  message stays in the chat when Esc follows. Don't send it again: agy keeps it. In the run
   measured it answered once the command passed the 10 s wait the model gave it, and
   the command's result still reached the model.
 - The desktop holds a message that starts with `/` for the turn's end, and every
@@ -352,9 +356,9 @@ With finding 37's log position, the nine models take 80 min there, at 916a71046.
 The send now configs, at the commit that added them: `SessionTurns-now` 3.18 M,
 `-nowagent` 2.48 M, `CodexTurns-now` 591.7 k, `-nowagent` 628.0 k,
 `OpenCodeTurns-now` 41.8 M, `-nowgap` 5.33 M.
-`AgyTurns` checks 19.32 M distinct states (89.4 M
-generated) in 30 s on the Linux host (previously 10.97 M before `NoEarlyTurnEnd`,
-out-of-order refusals and per-slot stop marks).
+`AgyTurns` checks 20.21 M distinct states (95.3 M
+generated) in 32 s on the Linux host (19.32 M before the echo waited for a reply's end;
+10.97 M before `NoEarlyTurnEnd`, out-of-order refusals and per-slot stop marks).
 `SessionTurns-context` checks 54.1 M distinct states in 2 min 51 s and `-contextexit` 21.9 M in 68 s,
 with 10 workers and a 7g heap (`SessionTurns` itself took 41 min that way).
 With the send now and context steps in one `Next`, all six `SessionTurns` configs take 40 min that way:
@@ -1058,12 +1062,13 @@ open asks or settles `queued_behind_ask`, or when `stop_requested` ends a turn.
 
 | Model action | Code |
 |---|---|
-| `SendServer`, `WriteOk` | `AgyDriver::send_user_turn`, antigravity/driver.rs:318 -> `Translator::enqueue_user_turn`, protocol.rs:315 (refuses once `ended`, queues in `queued_behind_ask` while `has_pending_asks()`, echoes immediately when `active_prompts` is empty, otherwise appends an unechoed `PromptSlot` with `stopped = false` and writes `session/prompt` over stdin) |
-| `ClientAnswer` | `AgyDriver::respond_permission` / `answer_question`, driver.rs:458/479 -> `Translator::respond_permission` / `answer_question`, protocol.rs:602/637 (`flush_queued_after_ask`, 822, flushes `queued_behind_ask` into `active_prompts` once the last ask closes and `has_stopped_prompt()` is false) |
-| `AgentAnswer` | `AgyDriver::reply_as`, driver.rs:494 -> `Translator::reply_as`, protocol.rs:657 (takes the ask only while pending and flushes `queued_behind_ask` the same way) |
-| `Interrupt` | `AgyDriver::interrupt`, driver.rs:511 -> `Translator::on_interrupt`, protocol.rs:693 (declines every message in `queued_behind_ask`, marks `slot.stopped = true` on every active slot, and writes `session/cancel` when `active_prompts` is non-empty) |
+| `SendServer`, `WriteOk` | `AgyDriver::send_user_turn`, antigravity/driver.rs:318 -> `Translator::enqueue_user_turn`, protocol.rs:323 (refuses once `ended`, queues in `queued_behind_ask` while `has_pending_asks()`, echoes immediately when `active_prompts` is empty, otherwise appends an unechoed `PromptSlot` with `stopped = false` and writes `session/prompt` over stdin) |
+| `ClientAnswer` | `AgyDriver::respond_permission` / `answer_question`, driver.rs:458/479 -> `Translator::respond_permission` / `answer_question`, protocol.rs:599/634 (`flush_queued_after_ask`, 823, flushes `queued_behind_ask` into `active_prompts` once the last ask closes and `has_stopped_prompt()` is false) |
+| `AgentAnswer` | `AgyDriver::reply_as`, driver.rs:494 -> `Translator::reply_as`, protocol.rs:654 (takes the ask only while pending and flushes `queued_behind_ask` the same way) |
+| `Interrupt` | `AgyDriver::interrupt`, driver.rs:511 -> `Translator::on_interrupt`, protocol.rs:690 (declines every message in `queued_behind_ask`, marks `slot.stopped = true` on every active slot, and writes `session/cancel` when `active_prompts` is non-empty) |
 | `AgyRead`, `AgyRefuseAfterAnswer`, `AgyRefuseCancelling`, `AgyAsk`, `AgyOtherTool`, `AgyFinish`, `AgyPromptErr`, `AgyExit` | `agy acp` 1.6.4 behaviour on ACP v1 stdio JSON-RPC (see the assumptions below) |
-| `DriverRead` | `route_incoming`, driver.rs:764 -> `Translator::on_prompt_response`, protocol.rs:476 (a head `end_turn` while `active_prompts.len() > 1`, with or without `usage`, accumulates its tokens, removes the prior slot and runs `promote_head`, 865, without `TurnDone`; ask-open `-32603` on an unechoed slot with another prompt active declines when the slot or a remaining slot is stopped, requeues behind pending asks, or resends up to `MAX_ASK_RESENDS`; generic prompt errors decline an unechoed steer when a head remains and otherwise run `finish_prompt_turn`, 735, which calls `withdraw_open_asks`, 794, and declines `queued_behind_ask` when stopped or flushes it after `TurnDone`), `on_server_request`, 453 (`handle_permission_request`, 1013), `on_notification`, 357 (`handle_tool_update`, 908), and `on_eof`, 717 (marks `ended`, declines unechoed `active_prompts` and `queued_behind_ask`, then emits `Exited`) |
+| `DriverRead` | `route_incoming`, driver.rs:764 -> `Translator::on_prompt_response`, protocol.rs:474 (a head `end_turn` while `active_prompts.len() > 1`, with or without `usage`, accumulates its tokens, removes the prior slot and runs `take_in_head`, 873, without `TurnDone`: the echo goes out at once, or into `owed_echoes` while a message is being written; ask-open `-32603` on an unechoed slot with another prompt active declines when the slot or a remaining slot is stopped, requeues behind pending asks, or resends up to `MAX_ASK_RESENDS`; generic prompt errors decline an unechoed steer when a head remains and otherwise run `finish_prompt_turn`, 735, which calls `withdraw_open_asks`, 795, and declines `queued_behind_ask` when stopped or flushes it after `TurnDone`), `on_server_request`, 451 (`handle_permission_request`, 1041), `on_notification`, 365 (`handle_tool_update`, 936), and `on_eof`, 714 (marks `ended`, sends the owed echoes, declines unechoed `active_prompts` and `queued_behind_ask`, then emits `Exited`) |
+| `DriverStepEnds` | `begin_chunk`, protocol.rs:891 (a chunk under another `messageId`) and a new call in `handle_tool_update`, 936, through `flush_buffers` |
 | `ClientResume` | `session/load` in a fresh `agy acp` process and driver (reapplying model, effort and mode), then `held::resend` |
 
 `RestartWake.tla`:
@@ -1278,7 +1283,8 @@ attachment together).
   running turn and replies plain `stopReason: "end_turn"` (without `usage`
   before the first LLM step finishes, or with step-1 `usage` while a tool call
   runs) to the prior prompt immediately while the turn continues under the new
-  prompt id; a `session/prompt` sent while an ask is open is refused with
+  prompt id, the rest of a message being written (or still being thought about)
+  comes under its old `messageId` and the answer under a new one; a `session/prompt` sent while an ask is open is refused with
   `-32603` without taking the message; denying an ask (`reject_once`) fails the
   tool call and ends the turn immediately; `session/cancel` fails open tool
   calls and ends the running prompt with `cancelled`; and stdio requests are
@@ -1505,6 +1511,10 @@ wrong: fix the action, re-run, and say what you changed.
      steer arrives while a prompt runs, `agy` answers the first prompt
      `end_turn`, and the driver emits `TurnDone` while the second prompt is
      still active.
+   - `AgyTurns.OwedSettles`: `DriverRead`'s `eof` arm leaves `dOwed` as it was
+     and sends no owed echoes: 8 steps (depth 9; also `NoDoubleSend` in 12). `eof`
+     declining them instead fails `NoDoubleSend` in 13: agy exits as it writes, and
+     the message it had taken in is sent again.
 3. Run `check.sh`. Update `expected.txt` only for a rule whose verdict the
    change was meant to move, and say so in the PR.
 4. Move the sync commit (the hash in the `git diff` command above and below)

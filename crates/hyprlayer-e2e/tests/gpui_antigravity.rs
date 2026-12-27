@@ -58,6 +58,19 @@ fn has_row(d: &Value, kind: &str, wanted: &str) -> bool {
         .any(|r| r["kind"] == kind && r["text"] == json!(wanted))
 }
 
+fn tail(d: &Value, n: usize) -> Vec<(&str, &str)> {
+    let rows = d["session"]["rows"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    rows[rows.len().saturating_sub(n)..]
+        .iter()
+        .map(|r| {
+            let field = |key: &str| r[key].as_str().unwrap_or_default();
+            (field("kind"), field("text"))
+        })
+        .collect()
+}
+
 fn settings_idle(d: &Value) -> bool {
     d["shell"]["settings"]["store"]["pending"] == json!(0)
         && d["shell"]["settings"]["store"]["sending"] == json!(false)
@@ -620,6 +633,67 @@ fn gpui_antigravity() {
             "nextAnswered": next_answered,
             "sent": sent(),
         }),
+    );
+
+    j.step("Enter while agy writes leaves the reply whole, above the message and its answer");
+    let whole = ("assistant", "One, two, three, four.");
+    shell.fill("composer:input", "E2E_WRITING a story");
+    shell.key("enter");
+    let (writing, _) = shell.wait(SETTLE, |d| tail(d, 1) == [("assistant", "One, tw")]);
+    shell.fill("composer:input", "mention figs");
+    shell.key("enter");
+    let (goes_on, d_writing) =
+        shell.wait(SETTLE, |d| tail(d, 1) == [("assistant", "One, two, thr")]);
+    let waits = queued(&d_writing) == [("mention figs".to_string(), true)];
+    agy_stub::release_writing(&sandbox);
+    let (answered, d_answered) = shell.wait(SETTLE, |d| {
+        d["session"]["streaming"] == json!(false) && queued(d).is_empty()
+    });
+    let rows = tail(&d_answered, 4);
+    j.guard(
+        "The message waits below the reply agy is writing, then its answer follows it",
+        writing
+            && goes_on
+            && waits
+            && answered
+            && rows
+                == [
+                    whole,
+                    ("user", "mention figs"),
+                    ("thinking", "Now the message."),
+                    ("assistant", "steered: mention figs"),
+                ],
+        json!({ "waits": waits, "rows": rows }),
+    );
+
+    j.step("Stop with a message agy has taken in keeps it in the chat, once");
+    let before = agy_stub::prompts(&sandbox).len();
+    shell.fill("composer:input", "E2E_WRITING another");
+    shell.key("enter");
+    shell.wait(SETTLE, |d| tail(d, 1) == [("assistant", "One, tw")]);
+    shell.fill("composer:input", "mention dates");
+    shell.key("enter");
+    let (goes_on, _) = shell.wait(SETTLE, |d| tail(d, 1) == [("assistant", "One, two, thr")]);
+    shell.click("composer:stop");
+    let (stopped, _) = shell.wait(SETTLE, |d| {
+        d["session"]["streaming"] == json!(false) && queued(d).is_empty()
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    shell.next_frames(2);
+    let d_stopped = shell.dump();
+    let texts: Vec<(&str, &str)> = tail(&d_stopped, 3)
+        .into_iter()
+        .filter(|(kind, _)| matches!(*kind, "assistant" | "user"))
+        .collect();
+    let sent = agy_stub::prompts(&sandbox).split_off(before);
+    j.guard(
+        "It is neither handed back to the box nor sent again",
+        goes_on
+            && stopped
+            && texts.ends_with(&[("assistant", "One, two, thr"), ("user", "mention dates")])
+            && d_stopped["session"]["composer"]["text"] == json!("")
+            && sent == ["E2E_WRITING another", "mention dates"],
+        json!({ "rows": texts, "composer": d_stopped["session"]["composer"]["text"], "sent": sent }),
     );
 
     j.step("Antigravity transcript hides rewind and slash autocomplete omits /rewind");

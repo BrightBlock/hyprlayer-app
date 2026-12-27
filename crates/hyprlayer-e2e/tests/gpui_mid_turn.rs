@@ -111,7 +111,7 @@ fn gpui_mid_turn() {
     let (waiting, _) = shell.wait(SETTLE, |d| queued(d) == ["first note"]);
     shell.type_text("second note");
     shell.key("cmd-enter");
-    let (_, stop) = shell.chord("session.stop");
+    let stop = shell.click("composer:stop");
     let (returned, _) = shell.wait(SETTLE, |d| {
         idle(d)
             && queued(d).is_empty()
@@ -129,14 +129,65 @@ fn gpui_mid_turn() {
             && opened == ["E2E_HELLO", "E2E_SLOW run it"],
         json!({ "chat": brief(&d), "turnsOpened": opened }),
     );
-    shell.click("composer:input");
+    shell.type_text(" please");
+    let typed = text(&shell.dump(), "/session/composer/text");
     shell.key("enter");
     let (answered, d) = shell.wait(SETTLE, |d| idle(d) && last_kind(d) == Some("assistant"));
     j.guard(
-        "sent again, they are answered",
-        answered,
-        json!({ "chat": brief(&d) }),
+        "with no click on the box, typing goes on at their end and Enter sends them",
+        typed == "first note\n\nsecond note please" && answered,
+        json!({ "typed": typed, "chat": brief(&d) }),
     );
+
+    j.step("the Stop key pressed from the transcript puts the message and the caret in the box");
+    shell.fill("composer:input", "E2E_SLOW run it");
+    shell.key("enter");
+    let (working, _) = shell.wait(SETTLE, |d| last_kind(d) == Some("tool"));
+    shell.type_text("a note");
+    shell.key("enter");
+    let (waiting, _) = shell.wait(SETTLE, |d| queued(d) == ["a note"]);
+    let away = shell.click("transcript");
+    let (_, stop) = shell.chord("session.stop");
+    let (returned, _) = shell.wait(SETTLE, |d| {
+        idle(d) && queued(d).is_empty() && d["session"]["composer"]["text"] == "a note"
+    });
+    shell.type_text(" more");
+    let typed = text(&shell.dump(), "/session/composer/text");
+    shell.key("enter");
+    let (answered, d) = shell.wait(SETTLE, |d| idle(d) && last_kind(d) == Some("assistant"));
+    j.guard(
+        "typing goes on at its end and Enter sends it",
+        working && waiting && away && stop && returned && typed == "a note more" && answered,
+        json!({ "typed": typed, "chat": brief(&d) }),
+    );
+
+    j.step("a message Stop gives back leaves the search box its focus");
+    shell.fill("composer:input", "E2E_SLOW run it");
+    shell.key("enter");
+    let (working, _) = shell.wait(SETTLE, |d| last_kind(d) == Some("tool"));
+    shell.type_text("late note");
+    shell.key("enter");
+    let (waiting, _) = shell.wait(SETTLE, |d| queued(d) == ["late note"]);
+    shell.link().stalled.store(true, Ordering::Relaxed);
+    let stop = shell.click("composer:stop");
+    let (_, searching) = shell.chord("search.open");
+    let held = queued(&shell.dump()) == ["late note"];
+    shell.link().stalled.store(false, Ordering::Relaxed);
+    let (returned, _) = shell.wait(SETTLE, |d| {
+        idle(d) && queued(d).is_empty() && d["session"]["composer"]["text"] == "late note"
+    });
+    shell.type_text("zebra");
+    let d = shell.dump();
+    let typed = text(&d, "/session/composer/text");
+    let open = d["shell"]["overlay"]["kind"] == "search";
+    j.guard(
+        "what is typed next goes to the search",
+        working && waiting && stop && searching && held && returned && open && typed == "late note",
+        json!({ "composer": typed, "searchOpen": open }),
+    );
+    shell.key("escape");
+    shell.click("composer:input");
+    shell.clear_field();
 
     j.step("a message handed back while the desktop was away is sent when it returns");
     shell.type_text("E2E_WRITES a long answer");

@@ -539,6 +539,12 @@ impl Stub {
                 }
                 continue;
             }
+            if control.thinks {
+                if !self.think_then_write(id, &assistant, control, stop) {
+                    return self.stopped(id, stop, Some(&assistant));
+                }
+                continue;
+            }
             if control.shell {
                 if !self.shell(id, &assistant, stop, moved) {
                     return self.stopped(id, stop, Some(&assistant));
@@ -755,6 +761,20 @@ impl Stub {
         self.write_on(id, &step);
         self.written(id, &step, &INTERLEAVED.concat());
         self.step_ended(id, &step, "stop");
+        true
+    }
+
+    fn think_then_write(&self, id: &str, step: &str, control: &Control, stop: &AtomicBool) -> bool {
+        self.think_aloud(id, step);
+        if !pause(control.mid_text, stop) {
+            self.written(id, step, INTERLEAVED[0]);
+            self.thought(id, step, "STUB_THOUGHT");
+            return false;
+        }
+        self.thought(id, step, "STUB_THOUGHT");
+        self.write_on(id, step);
+        self.written(id, step, &INTERLEAVED.concat());
+        self.step_ended(id, step, "stop");
         true
     }
 
@@ -1205,6 +1225,7 @@ impl Stub {
             interleaved: on("interleaved"),
             unclosed: on("unclosed"),
             call_mid_text: on("callMidText"),
+            thinks: on("thinks"),
             fail: control["fail"].as_str().map(str::to_string),
             cut: control["cut"].as_str().map(str::to_string),
             mid_text: ms("midText"),
@@ -1280,6 +1301,7 @@ struct Control {
     interleaved: bool,
     unclosed: bool,
     call_mid_text: bool,
+    thinks: bool,
     fail: Option<String>,
     cut: Option<String>,
     mid_text: Duration,
