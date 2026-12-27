@@ -37,6 +37,10 @@ const RESYNC_PAUSE: Duration = Duration::from_millis(10);
 const LOG_END: u64 = (1 << 53) - 1;
 /// Under the desktop's three seconds before a stop escalates to a kill.
 const STOP_WAIT: Duration = Duration::from_secs(2);
+const STOPPED: &str = "<system-reminder>\nThe user stopped you before you had finished. Until they \
+    write again, do not start or go on with the stopped work: a background command that ends is not \
+    the user writing. Say what it did, and offer to go on with the stopped work, once.\n\
+    </system-reminder>";
 
 enum AskKind {
     Permission,
@@ -1084,13 +1088,10 @@ impl OpenCodeDriver {
     /// Stops the run and withdraws the messages it has not read before a relaunch reuses the
     /// session; the next driver on it waits for this.
     fn end(&self, outcome: ExitOutcome) {
-        let held: Vec<String> = {
-            let core = lock(&self.core);
-            core.turn
-                .undelivered
-                .iter()
-                .map(|sent| sent.id.clone())
-                .collect()
+        let (held, stopping): (Vec<String>, bool) = {
+            let turn = &lock(&self.core).turn;
+            let held = turn.undelivered.iter().map(|sent| sent.id.clone());
+            (held.collect(), turn.stopping)
         };
         let session = self.session_id.clone();
         let server = self.server.clone();
@@ -1111,8 +1112,13 @@ impl OpenCodeDriver {
                     &format!("/session/{session}/interrupt"),
                 )
                 .query(&[("resume", "false")]);
-            if let Err(e) = interrupt.timeout(STOP_WAIT).send().await {
-                tracing::warn!("opencode interrupt of {session} failed: {e}");
+            match interrupt.timeout(STOP_WAIT).send().await {
+                Ok(resp) => {
+                    if cut_a_run(resp).await == Some(true) && stopping {
+                        note_stop(&server, &session).await;
+                    }
+                }
+                Err(e) => tracing::warn!("opencode interrupt of {session} failed: {e}"),
             }
             let _ = done.send(true);
         });
@@ -1299,16 +1305,11 @@ async fn send_post(
                 )
                 .query(&[("resume", "false")]);
             match sent(request).await {
-                Ok(resp) => {
-                    let body: Value = resp.json().await.unwrap_or(Value::Null);
-                    let interrupted = body
-                        .get("interrupted")
-                        .or_else(|| body.pointer("/data/interrupted"))
-                        .and_then(Value::as_bool);
-                    if target == session && interrupted == Some(false) {
-                        stop_missed.notify_one();
-                    }
-                }
+                Ok(resp) => match cut_a_run(resp).await {
+                    Some(false) if target == session => stop_missed.notify_one(),
+                    Some(true) if target == session => note_stop(server, session).await,
+                    _ => {}
+                },
                 Err(e) => tracing::warn!("opencode interrupt of {target} failed: {e}"),
             }
         }
@@ -1365,6 +1366,35 @@ async fn send_post(
                 tracing::warn!("opencode form cancel {id} failed: {e}");
             }
         }
+    }
+}
+
+async fn cut_a_run(interrupted: reqwest::Response) -> Option<bool> {
+    let body: Value = interrupted.json().await.unwrap_or(Value::Null);
+    body.get("interrupted")
+        .or_else(|| body.pointer("/data/interrupted"))
+        .and_then(Value::as_bool)
+}
+
+// WHY: OpenCode runs the model when a background command ends, and it then goes on with the stopped
+// work. Posted without a resume, the note waits for that run, or for the next message.
+async fn note_stop(server: &OpenCodeServer, session: &str) {
+    let jobs = list(server, &format!("/experimental/job?sessionID={session}")).await;
+    if jobs.is_ok_and(|jobs| jobs.is_empty()) {
+        return;
+    }
+    let noted = server
+        .request(
+            reqwest::Method::POST,
+            &format!("/session/{session}/synthetic"),
+        )
+        .json(&json!({ "text": STOPPED, "description": "stopped", "resume": false }))
+        .timeout(RESYNC_WAIT)
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status);
+    if let Err(e) = noted {
+        tracing::warn!("opencode session {session} was not told it was stopped: {e}");
     }
 }
 

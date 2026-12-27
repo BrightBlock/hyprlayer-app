@@ -25,6 +25,7 @@ struct Wake {
     session: Session,
     project_path: String,
     tasks: Vec<String>,
+    was_stopped: bool,
 }
 
 pub(crate) fn spawn_after_restart(
@@ -192,6 +193,7 @@ async fn check(rt: &HyprlayerRuntime, id: &str, mid_turn: bool) -> Result<Option
         session,
         project_path: workstream.project_path,
         tasks,
+        was_stopped: was_stopped(&log),
     }))
 }
 
@@ -209,16 +211,18 @@ async fn wake_one(rt: &HyprlayerRuntime, wake: &Wake, text: &str) -> Result<bool
         tracing::info!("session {id}: not woken: a person stopped it");
         return Ok(false);
     }
-    if sessions
+    let Some(driver) = sessions
         .resume_if_exited_held(session, wake.project_path.clone(), &guard)
         .await?
-        .is_none()
-    {
+    else {
         return Ok(false);
-    }
+    };
     // Before the send: a server that stops before the actor stores the wake's echo must still count it.
     let (db, sid) = (rt.db.clone(), id.clone());
     blocking(move || db.record_restart_wake(&sid)).await?;
+    if wake.was_stopped {
+        driver.stay_stopped()?;
+    }
     let turn = AppTurn {
         text,
         prompt_name: Some(RESTART_PROMPT_NAME),
@@ -240,10 +244,16 @@ fn wake_text(wake: &Wake, children: &[String], restarted_at: &str) -> String {
             wake.tasks.join(", ")
         )
     };
-    let mut text = format!(
-        "[from hyprlayer]\n\nhyprlayer restarted at {restarted_at}. {stopped} \
-         Re-check what you were waiting on and carry on."
-    );
+    let next = match wake.was_stopped {
+        true => {
+            "Before that, you had been stopped before you had finished, and the user has not written \
+             since. Say what ended, but do not start or go on with the stopped work until they write; \
+             offer to, once."
+        }
+        false => "Re-check what you were waiting on and carry on.",
+    };
+    let mut text =
+        format!("[from hyprlayer]\n\nhyprlayer restarted at {restarted_at}. {stopped} {next}");
     if !children.is_empty() {
         text.push_str(&format!(
             "\n\nThe agents you spawned were stopped too and are being woken the same way: {}.",
@@ -251,6 +261,26 @@ fn wake_text(wake: &Wake, children: &[String], restarted_at: &str) -> String {
         ));
     }
     text
+}
+
+fn was_stopped(log: &[SessionLogEntry]) -> bool {
+    log.iter()
+        .rev()
+        .take_while(|entry| match &entry.event {
+            SessionEvent::UserMessage { prompt_name, .. } => {
+                prompt_name.as_deref() == Some(RESTART_PROMPT_NAME)
+            }
+            _ => true,
+        })
+        .any(|entry| {
+            matches!(
+                entry.event,
+                SessionEvent::TurnDone {
+                    cut_by: Some(by),
+                    ..
+                } if by.is_stop()
+            )
+        })
 }
 
 pub(crate) fn open_background_tasks(log: &[SessionLogEntry]) -> Vec<String> {

@@ -345,3 +345,7 @@ FAIL FailedStart-main.FailureShown  # the same row, settled to idle
 PASS FailedStart-main.PromptOnce
 PASS FailedStart-main.TakenOnce
 PASS FailedStart-main.NeverAlone
+PASS StopMark.TypeOK
+PASS StopMark.StopRemembered
+PASS StopMark.NoFalseReminder
+PASS StopMark.HookAnswered

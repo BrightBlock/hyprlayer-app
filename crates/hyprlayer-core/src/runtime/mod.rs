@@ -814,10 +814,13 @@ impl HyprlayerRuntime {
                     + shutdown::stop_tasks(self.goal_runners.take_all(), deadline).await;
 
                 self.pty_agents.server_stopping();
-                self.pty_agents.stop_app_servers(Some(
-                    deadline.max(std::time::Instant::now() + shutdown::APP_SERVER_FLOOR),
-                ));
+                let last = deadline.max(std::time::Instant::now() + shutdown::APP_SERVER_FLOOR);
+                self.pty_agents.stop_app_servers(Some(last));
                 let terminals = self.terminals.kill_all_blocking();
+                let stops_by = last.min(std::time::Instant::now() + shutdown::STOP_LANDS);
+                let _ =
+                    tokio::time::timeout_at(stops_by.into(), self.session_actors.stops_landed())
+                        .await;
                 self.session_actors.server_stopping();
                 let sessions = self.session_registry.kill_all_blocking();
                 let left = deadline.saturating_duration_since(std::time::Instant::now());

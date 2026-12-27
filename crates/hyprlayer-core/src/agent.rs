@@ -182,6 +182,10 @@ pub trait AgentDriver: Send + Sync {
 
     fn interrupt(&self) -> Result<()>;
 
+    fn stay_stopped(&self) -> Result<()> {
+        Ok(())
+    }
+
     fn reports_context(&self) -> bool {
         false
     }
@@ -284,6 +288,9 @@ impl AgentDriver for ClaudeDriver {
     }
     fn interrupt(&self) -> Result<()> {
         self.interrupt()
+    }
+    fn stay_stopped(&self) -> Result<()> {
+        self.stay_stopped()
     }
     fn reports_context(&self) -> bool {
         self.reports_context()

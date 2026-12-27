@@ -5,7 +5,7 @@ description: Model-check the native chat (composer) session protocol in TLA+ per
 
 # Verify the native chat
 
-Ten TLA+ models, each checked by TLC over every order of its steps, up to the
+Eleven TLA+ models, each checked by TLC over every order of its steps, up to the
 bounds in its `.cfg`. The session turn protocol has one model per provider:
 claude's stream-json over stdin with lifecycle frames, codex's JSON-RPC with
 turn ids, OpenCode 2's HTTP requests plus SSE events from one shared server,
@@ -171,6 +171,13 @@ names, so each rule is checked per provider.
   conversation. `FailedStart-main.cfg`
   (`Recovers = FALSE`) is the startup that skipped any row with an event, and
   breaks `RetrySendsPrompt` and `FailureShown`.
+- `StopMark.tla` covers how `ClaudeDriver` remembers a stop (`Stop` in `Inbox`), so
+  the turn claude starts when a background command ends is told not to go on with
+  the stopped work: `interrupt` registering the prompt hook, claude asking it before
+  each turn and waiting for `read_and_wait`'s answer, a cut turn's result setting the
+  mark, a message claude begins clearing it, and a restart's `stay_stopped` and wake.
+  `SessionTurns` leaves the hook out: it changes no message, ask or turn there.
+  920.4 k distinct states, 2 s with 4 workers.
 
 ## The rules
 
@@ -214,6 +221,9 @@ harness" is claude, codex, OpenCode or agy.
 | `FailedStart.PromptOnce` | Wherever the server stopped, the log holds the prompt once, and an exit never without it. | The transcript shows your prompt twice, or a failure with no prompt. |
 | `FailedStart.TakenOnce` | No harness conversation is given the prompt twice. | The agent reads your prompt twice in one conversation and does the work again. |
 | `FailedStart.NeverAlone` | The server never relaunches by itself a start that never came up. | A restart starts an agent you never retried, in a new conversation. |
+| `StopMark.StopRemembered` | After a stop cuts a turn, each turn a background command's end starts carries the reminder, until a message is on its way. | You stop a request and it starts again by itself when an earlier command finishes. |
+| `StopMark.NoFalseReminder` | No other turn carries it. | The agent holds back work you asked for. |
+| `StopMark.HookAnswered` | A turn that waits for the hook has its question or its answer on the way. | Claude blocks the turn after 30 s and drops your message. |
 | `RestartWake.WakeBounded` | A session cut off mid-turn is woken at most `MAX_RESTART_RESUMES` (3) times before it finishes a turn. | A crash loop: every restart wakes the session again. |
 | `RestartWake.NoWakeWhenArchived` | No restart wake starts a harness in an archived workstream. | An archived workstream's agent comes back and works in a worktree the user put away. |
 | `RestartWake.NoWakeWhenPersonStopped` | No restart wake starts a harness a person stopped (`sessions.person_stopped_at`). | An agent you stopped comes back after a server restart and carries on. |
@@ -376,7 +386,7 @@ a pass of a large model it only reruns TLC on one worker and draws nothing. Give
 `.cfg`, and the view module beside it (`SessionTurns-view.ts`,
 `CodexTurns-view.ts`, `OpenCodeTurns-view.ts`, `AgyTurns-view.ts`,
 `RestartWake-view.ts`, `PtyResume-view.ts`, `SessionSync-view.ts`,
-`StartCrashes-view.ts`, `FailedStart-view.ts`), which labels the states and
+`StartCrashes-view.ts`, `FailedStart-view.ts`, `StopMark-view.ts`), which labels the states and
 steps in the user's words. Add a label there for any new action. It prints each broken
 rule as its shortest path in plain words. Use it for the report, not as the
 verdict: past the first break it bounds each run at 100,000 states and lists
@@ -1310,6 +1320,10 @@ attachment together).
   between check and wake stands in for them), goals (the goal resumer's
   sessions), the session's own `archived_at` (open to the same race), and
   claude crashing during a wake.
+- Left out of `StopMark` and `RestartWake`: a clean shutdown waiting up to `STOP_LANDS`
+  (1 s) for a stop's turn end to be stored. A crash, or a stop the harness answers later
+  than that, still wakes the session as one the server cut off. `stale_session_rows`
+  checks the wait.
 - `SessionSync`'s actor lifetime: one end and resume, one close and reopen.
   The per-author revision state the snapshot keeps (`rev_by_author`,
   `foreign_floor`) is not in any model, and no automated test checks it.

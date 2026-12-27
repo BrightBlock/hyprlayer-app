@@ -235,6 +235,9 @@ impl Session {
             append(&self.dir.join("stdin.log"), &line);
             line.pop();
             let line = String::from_utf8_lossy(&line).into_owned();
+            if line.contains(r#""subtype":"initialize""#) {
+                continue;
+            }
             if !line.contains(r#""subtype":"get_context_usage""#) {
                 return Some(line);
             }

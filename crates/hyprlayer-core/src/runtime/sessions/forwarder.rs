@@ -91,6 +91,9 @@ pub(crate) enum Control {
         by: CutBy,
         reply: oneshot::Sender<()>,
     },
+    StopIsLanding {
+        reply: oneshot::Sender<bool>,
+    },
     LastCut {
         reply: oneshot::Sender<Option<CutBy>>,
     },
@@ -283,6 +286,12 @@ impl ActorHandle {
         if noted.is_ok() {
             let _ = reply_rx.await;
         }
+    }
+
+    pub(crate) async fn stop_is_landing(&self) -> bool {
+        let (reply, reply_rx) = oneshot::channel();
+        let asked = self.control.send(Control::StopIsLanding { reply });
+        asked.is_ok() && reply_rx.await.unwrap_or(false)
     }
 
     pub(crate) async fn last_cut(&self) -> Option<CutBy> {
@@ -511,6 +520,9 @@ async fn run(
                     Some(Control::NoteCut { by, reply }) => {
                         state.note_cut(by);
                         let _ = reply.send(());
+                    }
+                    Some(Control::StopIsLanding { reply }) => {
+                        let _ = reply.send(state.in_turn && state.cut_by.is_some_and(CutBy::is_stop));
                     }
                     Some(Control::LastCut { reply }) => {
                         let _ = reply.send(state.last_cut);

@@ -182,6 +182,87 @@ async fn opencode_resume() {
                 "turnStatus": back.status, "cutBy": back.cut_by }),
     );
 
+    j.step("stopped work stays stopped when a background command ends");
+    let stub_file = |name: &str| sandbox.app_data.join("opencode/opencode-stub").join(name);
+    let notes = || {
+        std::fs::read_to_string(stub_file(&format!("sessions/{opened}.json")))
+            .unwrap_or_default()
+            .matches("do not start or go on with the stopped work")
+            .count()
+    };
+    let without_job = notes();
+    stub_delays(&sandbox, json!({ "reply": 2000, "job": true }));
+    let cut_short = "A turn stopped with a command in the background.";
+    send(&mut j, &client, &id, cut_short).await;
+    sent(&mut events, cut_short).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    client
+        .interrupt_session(id.clone())
+        .await
+        .expect("interrupt_session");
+    let stopped = turn_status(&mut events).await;
+    let noted = eventually(IO, || notes() == 1).await;
+    let restarted = turn_ends(&mut events, Duration::from_millis(500)).await;
+    j.guard(
+        "the stop leaves one note, which starts nothing, and a stop with nothing in the background leaves none",
+        stopped.as_deref() == Some("interrupted") && without_job == 0 && noted && restarted == 0,
+        json!({ "turnStatus": stopped, "notesWithoutJob": without_job, "noted": noted, "turnsAfter": restarted }),
+    );
+    std::fs::write(stub_file("job-release"), "").expect("end the background command");
+    let reported = turn_replies(&mut events).await;
+    stub_delays(&sandbox, json!({}));
+    j.guard(
+        "the command that ends is reported, and the stopped work only offered",
+        reported == ["STUB_OFFERS to go on"],
+        json!({ "replies": reported }),
+    );
+    let (_, went_on) = {
+        send(&mut j, &client, &id, "Go on.").await;
+        turn(&mut events, "Go on.").await
+    };
+    let log = client
+        .get_session_log(id.clone())
+        .await
+        .map(|log| serde_json::to_string(&log).unwrap_or_default())
+        .expect("get_session_log");
+    let shown = ["stopped work", "system-reminder"]
+        .iter()
+        .any(|hidden| log.contains(hidden));
+    j.guard(
+        "the next message is answered as usual, and the log never shows the note",
+        went_on.is_some_and(|reply| reply.starts_with("model=")) && !shown,
+        json!({ "shown": shown }),
+    );
+
+    j.step("a relaunch that ends the stopped turn before the stop does still leaves the note");
+    std::fs::remove_file(stub_file("job-release")).expect("a new background command");
+    stub_delays(
+        &sandbox,
+        json!({ "reply": 2000, "job": true, "abortDelay": 800 }),
+    );
+    let raced = "A turn stopped as another client relaunches.";
+    send(&mut j, &client, &id, raced).await;
+    sent(&mut events, raced).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    client
+        .interrupt_session(id.clone())
+        .await
+        .expect("interrupt_session");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    stub_delays(&sandbox, json!({ "reply": 2000, "job": true }));
+    drop(events);
+    let mut events = restart(&client, &id).await;
+    let noted = eventually(IO, || notes() == 2).await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    std::fs::write(stub_file("job-release"), "").expect("end the background command");
+    let reported = turn_replies(&mut events).await;
+    stub_delays(&sandbox, json!({}));
+    j.guard(
+        "the relaunched session reports the command that ends, and only offers the stopped work",
+        noted && notes() == 2 && reported == ["STUB_OFFERS to go on"],
+        json!({ "noted": noted, "replies": reported }),
+    );
+
     j.step("a turn whose permission the user denies ends, as OpenCode 2 ends it: interrupted");
     stub_delays(&sandbox, json!({ "ask": true }));
     send(&mut j, &client, &id, "Run a command.").await;
@@ -1319,6 +1400,21 @@ async fn turn_ends(events: &mut EventStream<SessionEvent>, window: Duration) -> 
     })
     .await;
     ends
+}
+
+async fn turn_replies(events: &mut EventStream<SessionEvent>) -> Vec<String> {
+    let mut replies = Vec::new();
+    let _ = tokio::time::timeout(IO, async {
+        while let Some(event) = events.recv().await {
+            match event {
+                SessionEvent::AssistantText { text, .. } => replies.push(text),
+                SessionEvent::TurnDone { .. } => return,
+                _ => {}
+            }
+        }
+    })
+    .await;
+    replies
 }
 
 async fn permission_ask(events: &mut EventStream<SessionEvent>) -> Option<String> {

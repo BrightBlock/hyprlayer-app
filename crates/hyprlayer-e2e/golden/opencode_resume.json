@@ -100,6 +100,52 @@
       "guards": [
         {
           "evidence": {
+            "noted": true,
+            "notesWithoutJob": 0,
+            "turnStatus": "interrupted",
+            "turnsAfter": 0
+          },
+          "guard": "the stop leaves one note, which starts nothing, and a stop with nothing in the background leaves none",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "replies": [
+              "STUB_OFFERS to go on"
+            ]
+          },
+          "guard": "the command that ends is reported, and the stopped work only offered",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "shown": false
+          },
+          "guard": "the next message is answered as usual, and the log never shows the note",
+          "ok": true
+        }
+      ],
+      "step": "stopped work stays stopped when a background command ends"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "noted": true,
+            "replies": [
+              "STUB_OFFERS to go on"
+            ]
+          },
+          "guard": "the relaunched session reports the command that ends, and only offers the stopped work",
+          "ok": true
+        }
+      ],
+      "step": "a relaunch that ends the stopped turn before the stop does still leaves the note"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "asked": true,
             "turnStatus": "interrupted"
           },
