@@ -138,7 +138,7 @@ check commands, prompts, spend arithmetic or `decide_boundary`'s order beyond
 | `Pause*` | `GoalService::pause` (704) → `try_pause` (1061; writes `control_request` on `Delivered`), `wait_exit` (449) |
 | `Stop*` | `stop` (753) → `end` (1047) → `try_end` (1096; writes `control_request` on `Delivered`) |
 | `Resume*` | `GoalService::resume` (719), `running_again` (299) |
-| `Restart` | server exit + `stop_all`; `spawn_after_restart` (wake.rs:29, from runtime/mod.rs:530) runs the `Srv*` steps, then the waker's (`held::sweep_after_restart` after them, and the PTY agents' `resume_after_restart` beside them, are not modeled) |
+| `Restart` | server exit + `stop_all`; `spawn_after_restart` (wake.rs:29, from runtime/mod.rs:530) runs the `Srv*` steps, then the waker's (`held::sweep_after_restart` after them, which resumes a session no runner or wake did when an agent's message or a report waits for it, as a new message would, and the PTY agents' `resume_after_restart` beside them, are not modeled) |
 | `Srv*` | `resume_running` (470) → `resume_one` (511) |
 | `WakerCheck`, `WakerWake` | `wake::check`, wake.rs:159–167 (skips a running goal's session); `wake_one` (197; skips a session a person stopped, wake.rs:207, and records the wake before sending it, 220) |
 

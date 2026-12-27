@@ -377,3 +377,67 @@ PASS StopMark-notice.TypeOK
 FAIL StopMark-notice.StopRemembered  # hyprlayer's own notice ends the stop
 PASS StopMark-notice.NoFalseReminder
 PASS StopMark-notice.HookAnswered
+PASS HeldReads.TypeOK
+PASS HeldReads.ReadOrTold
+PASS HeldReads.ReadOnce
+PASS HeldReads.ShownOnce
+PASS HeldReads.NotRefused
+PASS HeldReads.CutStaysCut
+PASS HeldReads.StoppedStaysDown
+PASS HeldReads.StoppingWritesNothing
+PASS HeldReads-cut.TypeOK
+PASS HeldReads-cut.ReadOrTold
+PASS HeldReads-cut.ReadOnce
+PASS HeldReads-cut.ShownOnce
+PASS HeldReads-cut.NotRefused
+FAIL HeldReads-cut.CutStaysCut  # a Stop leaves the message on show held, and the next relaunch gives it again
+PASS HeldReads-cut.StoppedStaysDown
+PASS HeldReads-cut.StoppingWritesNothing
+PASS HeldReads-echo.TypeOK
+FAIL HeldReads-echo.ReadOrTold  # the code before the fix: the echo of a message claude has not read releases it
+PASS HeldReads-echo.ReadOnce
+PASS HeldReads-echo.ShownOnce
+PASS HeldReads-echo.NotRefused
+PASS HeldReads-echo.CutStaysCut
+PASS HeldReads-echo.StoppedStaysDown
+PASS HeldReads-echo.StoppingWritesNothing
+PASS HeldReads-lasttry.TypeOK
+PASS HeldReads-lasttry.ReadOrTold
+PASS HeldReads-lasttry.ReadOnce
+PASS HeldReads-lasttry.ShownOnce
+PASS HeldReads-lasttry.NotRefused
+PASS HeldReads-lasttry.CutStaysCut
+PASS HeldReads-lasttry.StoppedStaysDown
+FAIL HeldReads-lasttry.StoppingWritesNothing  # the code before the fix: a report raised as the server stops is written, or relaunches its spawner
+PASS HeldReads-latestop.TypeOK
+PASS HeldReads-latestop.ReadOrTold
+FAIL HeldReads-latestop.ReadOnce  # a server killed before it stored that claude read the message gives it again
+PASS HeldReads-latestop.ShownOnce
+PASS HeldReads-latestop.NotRefused
+FAIL HeldReads-latestop.CutStaysCut  # the same, for one a Stop had cut
+PASS HeldReads-latestop.StoppedStaysDown
+PASS HeldReads-latestop.StoppingWritesNothing
+PASS HeldReads-refuse.TypeOK
+PASS HeldReads-refuse.ReadOrTold
+PASS HeldReads-refuse.ReadOnce
+PASS HeldReads-refuse.ShownOnce
+FAIL HeldReads-refuse.NotRefused  # the code before the fix: a harness on its way out refuses a send
+PASS HeldReads-refuse.CutStaysCut
+PASS HeldReads-refuse.StoppedStaysDown
+PASS HeldReads-refuse.StoppingWritesNothing
+PASS HeldReads-store.TypeOK
+PASS HeldReads-store.ReadOrTold
+PASS HeldReads-store.ReadOnce
+FAIL HeldReads-store.ShownOnce  # a resent message's echo is stored again
+PASS HeldReads-store.NotRefused
+PASS HeldReads-store.CutStaysCut
+PASS HeldReads-store.StoppedStaysDown
+PASS HeldReads-store.StoppingWritesNothing
+PASS HeldReads-sweep.TypeOK
+FAIL HeldReads-sweep.ReadOrTold  # the code before the fix: the next server drops what an idle or exited session holds
+PASS HeldReads-sweep.ReadOnce
+PASS HeldReads-sweep.ShownOnce
+PASS HeldReads-sweep.NotRefused
+PASS HeldReads-sweep.CutStaysCut
+PASS HeldReads-sweep.StoppedStaysDown
+PASS HeldReads-sweep.StoppingWritesNothing

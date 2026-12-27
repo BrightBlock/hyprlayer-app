@@ -4,9 +4,9 @@
 (* sent to the live harness (`recover_late_hold`), resent by a relaunch           *)
 (* (`resend`), tried again after a refusal (`retry_notices`), moved to a          *)
 (* successor on a Lead switch (`hand_over_lead`) and back if it fails to launch,  *)
-(* across harness deaths and server restarts. A harness that takes a notice in    *)
-(* echoes it, and the relay releases the row; that is one step here, since        *)
-(* `SessionTurns` covers the echo's way to the log.                               *)
+(* across harness deaths and server restarts. A harness that reads a notice says  *)
+(* so, and the relay releases the row; that is one step here, since `HeldReads`   *)
+(* covers what can come between.                                                  *)
 EXTENDS Integers, FiniteSets
 
 CONSTANTS Notices, MaxDeaths, MaxRestarts, MaxRefusals, Tries, MaxReloads
@@ -113,7 +113,7 @@ Deliver(l) ==
      THEN /\ tries' = [tries EXCEPT ![l] = 0]
           /\ UNCHANGED <<alive, due, handed, pipe, given, refusals, resent>>
      ELSE IF l \notin alive
-     THEN \* revive_spawner relaunches it
+     THEN \* revive relaunches it
           /\ alive' = alive \cup {l} /\ due' = due \cup {l}
           /\ UNCHANGED <<tries, handed, pipe, given, refusals, resent>>
      ELSE LET open == {n \in Notices : row[n] = l /\ n \notin handed[l]} IN
@@ -132,7 +132,7 @@ Deliver(l) ==
                        /\ UNCHANGED <<handed, pipe, given, resent>>
   /\ UNCHANGED <<cur, arrived, row, recover, switch, taken, gaveUp, deaths, restarts>>
 
-\* The harness takes a notice in and echoes it; the relay releases the row.
+\* The harness reads a notice; the relay releases the row.
 TakeIn(l, n) ==
   /\ n \in pipe[l]
   /\ pipe' = [pipe EXCEPT ![l] = @ \ {n}]
@@ -153,7 +153,7 @@ Die(l) ==
   /\ UNCHANGED <<cur, arrived, row, resent, recover, tries, switch, taken, given, gaveUp,
                  restarts, refusals>>
 
-\* Everything in memory goes; sweep_after_restart keeps a Lead's rows.
+\* Everything in memory goes; sweep_after_restart resumes the Lead, or keeps its rows.
 Restart ==
   /\ restarts < MaxRestarts
   /\ restarts' = restarts + 1 /\ Gone(Leads)

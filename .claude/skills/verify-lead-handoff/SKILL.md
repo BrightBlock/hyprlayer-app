@@ -128,7 +128,7 @@ Paths are under `crates/hyprlayer-core/src/` unless they name another crate.
 | `LaunchFailed` | `leads.rs:423` → `retire` (`:562`); a failure with no handoff undoes nothing (`:432`); send_session_message still stops the replaced row (`:319`) |
 | `PersonResumes` | the client's ResumeSession, `hyprlayer-server/src/streams.rs:961` |
 | `PersonSends`, `Redirect` | `send_session_message`, `leads.rs:243`–`:336`: the seat (`:258`), the replaced row marked person-stopped before delivery (`:286`), delivery (`:290`), its stop on either outcome unless it sits again (`:315`). A plain send unarchives the row (`sessions/service.rs:434`). |
-| `Crash`, `RestartWake` | `settle_stale_sessions`, `store/sessions.rs:828`; `check` and `wake_one`, `runtime/sessions/wake.rs:159`, `:197` |
+| `Crash`, `RestartWake` | `settle_stale_sessions`, `store/sessions.rs:828`; `check` and `wake_one`, `runtime/sessions/wake.rs:159`, `:197`; `sweep_after_restart`, `runtime/sessions/held.rs`, whose `revive_for_held` resumes a row that an agent's message or a report waits for through `revive_session` |
 | `ChangeSetting` | `set_lead_harness`, `leads.rs:137`, or the global harness it falls back to |
 | `RestartLead`; (no action) the reload | `restart_lead`, `leads.rs:471`, under `lock_lead` (`:472`) and the row's op lock, for the Lead that sits only (`:484`). An exited row resumes on its own engine whatever the setting says (`resume_exited_lead` `:438`; the launch clears person_stopped and resends its held reports), which `RestartLead` models, under `Resumes`. A running row relaunches in place (`SessionService::restart_lead`, `sessions/service.rs:395`), as does a send that finds the rules changed (`live_on_current_settings`, `:297`), under its op lock and the Lead lock every send to a Lead holds (`send_session_message`, `message_lead`, the notice `Waiter`'s `wait_out_lead_switch`): a stutter step when it comes back, `LeadExits` when its launch fails. |
 | `PersonStops`, `LeadExits` | `stop_by_person`, `sessions/service.rs:718`; `kill_session`, `hyprlayer-server/src/dispatch.rs:1893` |
@@ -151,8 +151,8 @@ Paths are under `crates/hyprlayer-core/src/` unless they name another crate.
   modeled.
 - Opencode Leads (`set_lead_harness` refuses them), remote control, held reports'
   contents and order (`verify-native-chat`'s `LeadNotices.tla` checks those), `lead_summaries` and `predecessor_context`, the goal runner, and
-  permission modes are left out. Wakes after a crash are queued for every running
-  row, an over-approximation of mid-turn rows.
+  permission modes are left out. A crash queues a resume for every row, an
+  over-approximation of the mid-turn rows and those the sweep finds something held for.
 - A child's notice picks who hears it twice: once without the Lead lock when it is
   raised (`hearer`, `runtime/agent_control/notices.rs:914`), and again in its `Waiter`
   under the lock. The model takes only the second. While holdings follow the seat, the
@@ -176,6 +176,7 @@ git diff --stat 49f66af266b42c1e08985eb88a2994e3e8208c75 -- \
   crates/hyprlayer-core/src/runtime/agent_control/notices.rs \
   crates/hyprlayer-core/src/runtime/sessions/service.rs \
   crates/hyprlayer-core/src/runtime/sessions/wake.rs \
+  crates/hyprlayer-core/src/runtime/sessions/held.rs \
   crates/hyprlayer-core/src/store/lead_handoffs.rs \
   crates/hyprlayer-core/src/store/sessions.rs \
   crates/hyprlayer-server/src/streams.rs \
