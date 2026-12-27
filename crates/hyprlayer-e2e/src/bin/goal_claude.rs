@@ -533,8 +533,7 @@ impl Session {
         ));
     }
 
-    /// Emits each line of `script` as is, with `{sid}` as the session id and `{cwd}` as its dir;
-    /// `@sleep <ms>` waits.
+    /// Emits each line of `script` as is, with `{sid}` as the session id and `{cwd}` as its dir.
     fn script(&self) {
         // WHY: `{cwd}` lands inside a JSON string, where a Windows dir's `\` must be escaped.
         let cwd = std::env::current_dir()

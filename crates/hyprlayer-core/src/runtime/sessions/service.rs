@@ -2403,15 +2403,12 @@ impl SessionService<'_> {
             .session_actors
             .launched(&session_id, &driver, workflow.clone())
             .await;
-        let launch = match launched {
-            Ok(launch) => launch,
-            Err(e) => {
-                // No relay runs yet, so nothing else would take the harness out of the registry.
-                self.runtime.session_registry.remove(&session_id).await;
-                driver.kill();
-                return Err(e);
-            }
-        };
+        if launched.is_err() {
+            // No relay runs yet, so nothing else would take the harness out of the registry.
+            self.runtime.session_registry.remove(&session_id).await;
+            driver.kill();
+        }
+        let launch = launched?;
 
         if has_history {
             if params.boundary_on_relaunch {
