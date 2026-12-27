@@ -68,7 +68,7 @@ fn url_scheme(s: &str) -> bool {
 }
 
 /// The first rule a non-blank destination breaks, in `validateDestination`'s order.
-fn validate_destination(destination: &str) -> Option<String> {
+pub fn validate_destination(destination: &str) -> Option<String> {
     let trimmed = destination.trim();
     let rules = [
         (
@@ -94,42 +94,37 @@ fn validate_destination(destination: &str) -> Option<String> {
         .find_map(|(broken, why)| broken.then_some(why))
 }
 
-pub fn destination_problem<'a>(
-    destination: &str,
-    mut others: impl Iterator<Item = &'a Host>,
-) -> Option<String> {
+/// Per row, the destination's problem.
+/// A later row repeating an earlier valid destination is the duplicate.
+pub fn validate_host_list(rows: &[(String, String)]) -> HashMap<usize, String> {
+    rows.iter()
+        .enumerate()
+        .filter_map(|(i, (_, destination))| {
+            let destination = destination.trim();
+            let problem = match (destination.is_empty(), validate_destination(destination)) {
+                (true, _) => Some("SSH destination required.".to_string()),
+                (false, Some(why)) => Some(format!("Destination {why}.")),
+                (false, None) => rows[..i]
+                    .iter()
+                    .any(|(_, earlier)| earlier.trim() == destination)
+                    .then(|| "Already used by another host.".to_string()),
+            };
+            problem.map(|p| (i, p))
+        })
+        .collect()
+}
+
+/// The Servers page's check: `None` for a blank destination.
+pub fn destination_problem(destination: &str, hosts: &[Host], own: Option<&str>) -> Option<String> {
     let trimmed = destination.trim();
     match (trimmed.is_empty(), validate_destination(trimmed)) {
         (true, _) => None,
         (false, Some(why)) => Some(format!("Destination {why}.")),
-        (false, None) => others
-            .any(|h| h.destination == trimmed)
+        (false, None) => hosts
+            .iter()
+            .any(|h| h.destination == trimmed && Some(h.destination.as_str()) != own)
             .then(|| "Another server already uses this destination.".to_string()),
     }
-}
-
-pub fn not_saved(host: &Host) -> String {
-    match (host.label.as_str(), host.destination.as_str()) {
-        ("", "") => String::new(),
-        (label, "") => format!("Not saved: {label}."),
-        (label, destination) if label == destination => format!("Not saved: {destination}."),
-        (label, destination) => format!("Not saved: {label} ({destination})."),
-    }
-}
-
-pub fn rebuilt(damaged_copy: Option<&Path>, restored: bool) -> Option<(String, String)> {
-    let title = match (damaged_copy, restored) {
-        (Some(_), _) => "hosts.json was damaged.",
-        (None, true) => "hosts.json was missing.",
-        (None, false) => return None,
-    };
-    let list = restored.then(|| {
-        "The list was put back as this window last read it, without what other windows changed since."
-            .to_string()
-    });
-    let copy = damaged_copy.map(|at| format!("The damaged file is at {}.", at.display()));
-    let body: Vec<String> = list.into_iter().chain(copy).collect();
-    Some((title.to_string(), body.join(" ")))
 }
 
 /// A blank label becomes the destination: the backend names a host by its label in every error.

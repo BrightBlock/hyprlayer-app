@@ -9,7 +9,7 @@ use gpui::{
     Styled as _, Subscription, Window, deferred, div,
 };
 use gpui_component::input::{InputEvent, InputState};
-use hyprlayer_client::hosts::HostsChange;
+use hyprlayer_client::hosts::HostsFile;
 use hyprlayer_client::provision::HostServerState;
 use hyprlayer_client::ssh::{SshPrompt, SshPromptKind};
 use hyprlayer_ui::badge::{Tone, badge};
@@ -198,6 +198,7 @@ impl HostsLayer {
             blocking && remote.is_none() && link.as_ref().is_some_and(|l| l.local_name.is_none());
         let local_profile = file.local_profile.clone().filter(|_| file.active.is_none());
         let using_local = file.active.is_none() && local_profile.is_none();
+        let save_error = hosts.save_error.clone();
 
         let header = div()
             .flex()
@@ -262,10 +263,16 @@ impl HostsLayer {
             .children(install)
             .children(update)
             .children(local_servers(&self.hosts, cx))
-            .child(self.list.clone());
+            .child(self.list.clone())
+            .children(save_error.map(|e| error_note("hosts-save-error", &e, cx)));
 
         let footer = {
             let hosts = self.hosts.clone();
+            let use_local = HostsFile {
+                active: None,
+                local_profile: None,
+                ..file.clone()
+            };
             div()
                 .flex()
                 .items_center()
@@ -276,7 +283,8 @@ impl HostsLayer {
                         .enabled(!local_failed && !using_local)
                         .render(
                             Some(Box::new(move |_, _, cx| {
-                                hosts.update(cx, |h, cx| h.request_switch(None, None, cx))
+                                let file = use_local.clone();
+                                hosts.update(cx, |h, cx| h.request_switch(file, cx))
                             })),
                             cx,
                         ),
@@ -461,19 +469,15 @@ impl HostsLayer {
             bool,
             Vec<AnyElement>,
         ) = match &confirm {
-            Confirm::Switch {
-                active,
-                local_profile,
-            } => {
-                let joining = match active {
-                    Some(active) => hosts
-                        .file
+            Confirm::Switch(file) => {
+                let joining = match &file.active {
+                    Some(active) => file
                         .hosts
                         .iter()
                         .find(|h| &h.destination == active)
                         .map(|h| host_name(h).to_string())
                         .unwrap_or_else(|| active.clone()),
-                    None => match local_profile {
+                    None => match &file.local_profile {
                         Some(dir) => domain::local_profile_label(std::path::Path::new(dir)),
                         None => "this machine".into(),
                     },
@@ -571,10 +575,20 @@ impl HostsLayer {
                     Some(Box::new(move |_, _, cx| {
                         let confirm = go_confirm.clone();
                         go_h.update(cx, |h, cx| match confirm {
-                            Confirm::Switch { .. } => h.confirm_switch(cx),
+                            Confirm::Switch(_) => h.confirm_switch(cx),
                             Confirm::Remove(destination) => {
                                 h.confirm = None;
-                                h.save(HostsChange::Remove(destination), cx).detach();
+                                let file = HostsFile {
+                                    hosts: h
+                                        .file
+                                        .hosts
+                                        .iter()
+                                        .filter(|x| x.destination != destination)
+                                        .cloned()
+                                        .collect(),
+                                    ..h.file.clone()
+                                };
+                                h.save(file, cx).detach();
                             }
                             Confirm::Update => {
                                 h.confirm = None;

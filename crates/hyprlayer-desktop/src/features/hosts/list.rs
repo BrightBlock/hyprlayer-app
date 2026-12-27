@@ -1,17 +1,19 @@
 //! `HostList.tsx`: the server dialog's hosts, edited in place, reordered by dragging, tested and
 //! provisioned per row; and `LocalServerList`, other profiles' servers on this machine.
 
+use gpui::Focusable as _;
 use gpui_component::Sizable as _;
 use hyprlayer_ui::scale::zpx;
+use std::collections::{HashMap, VecDeque};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Anchor, AnyElement, App, AppContext as _, Context, Entity, EntityId, InteractiveElement as _,
+    Anchor, AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, anchored, div,
+    Styled as _, Subscription, Window, anchored, div,
 };
-use gpui_component::input::InputEvent;
-use hyprlayer_client::hosts::{Host, HostsChange};
+use gpui_component::input::{InputEvent, InputState};
+use hyprlayer_client::hosts::{Host, HostsFile};
 use hyprlayer_ui::dot::dot;
 use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
 use hyprlayer_ui::theme::tokens;
@@ -20,28 +22,22 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{Value, json};
 
 use super::Hosts;
-use super::domain::{self, NO_SERVER, host_name, to_host};
-use super::form::Form;
+use super::domain::{self, NO_SERVER, to_host, validate_destination, validate_host_list};
 use super::widgets::{field, icon_button, label, spinner, work_status};
-use crate::error::UiError;
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Ask {
-    Save,
-    Close,
-    Cancel,
-}
+type Row = (String, String);
 
 struct Editor {
-    form: Form,
-    before: Host,
-    was_active: bool,
-    asked: Option<Ask>,
+    /// The row as it was saved when editing began, for Cancel.
+    before: Row,
+    label: Entity<InputState>,
+    destination: Entity<InputState>,
+    _subs: Vec<Subscription>,
 }
 
 /// A row being dragged to a new place.
 #[derive(Clone)]
-struct Dragged(String);
+struct Dragged(usize);
 
 struct DragGhost(SharedString);
 
@@ -63,273 +59,249 @@ impl Render for DragGhost {
 
 pub struct HostList {
     hosts: Entity<Hosts>,
-    editing: Vec<Editor>,
-    adding: Option<Form>,
-    menu_for: Option<String>,
+    /// `(label, destination)` as edited; the file it was read from, to notice outside writes.
+    draft: Vec<Row>,
+    sent: HostsFile,
+    /// Writes this list has sent whose `Hosts::save` has not settled yet, so their notify does not
+    /// look like an outside edit and wipe an open editor.
+    pending_saves: VecDeque<HostsFile>,
+    editing: HashMap<usize, Editor>,
+    adding: Option<Editor>,
+    menu_for: Option<usize>,
+}
+
+fn rows(file: &HostsFile) -> Vec<Row> {
+    file.hosts
+        .iter()
+        .map(|h| (h.label.clone(), h.destination.clone()))
+        .collect()
 }
 
 impl HostList {
     pub fn new(hosts: Entity<Hosts>, cx: &mut Context<Self>) -> Self {
+        let sent = hosts.read(cx).file.clone();
         cx.observe(&hosts, |this, hosts, cx| {
-            if !hosts.read(cx).dialog_visible(cx) {
-                this.end_edits(cx);
+            let file = hosts.read(cx).file.clone();
+            if file != this.sent && !this.pending_saves.contains(&file) {
+                this.draft = rows(&file);
+                this.sent = file;
+                this.editing.clear();
             }
             cx.notify();
         })
         .detach();
         Self {
+            draft: rows(&sent),
+            sent,
+            pending_saves: VecDeque::new(),
             hosts,
-            editing: Vec::new(),
+            editing: HashMap::new(),
             adding: None,
             menu_for: None,
         }
     }
 
-    fn rows(&self, cx: &App) -> Vec<(Host, Option<&Editor>)> {
-        let hosts = &self.hosts.read(cx).file.hosts;
-        let open = || self.editing.iter().filter(|e| e.asked != Some(Ask::Cancel));
-        let no_longer_listed =
-            open().filter(|e| !hosts.iter().any(|h| e.form.is_for(&h.destination)));
-        hosts
-            .iter()
-            .map(|h| (h, open().find(|e| e.form.is_for(&h.destination))))
-            .map(|(h, editor)| match editor {
-                Some(e) => (e.form.typed(cx), editor),
-                None => (h.clone(), None),
-            })
-            .chain(no_longer_listed.map(|e| (e.form.typed(cx), Some(e))))
-            .collect()
-    }
-
-    fn start_edit(&mut self, destination: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let file = &self.hosts.read(cx).file;
-        let was_active = file.active.as_deref() == Some(destination);
-        let Some(host) = file
-            .hosts
-            .iter()
-            .find(|h| h.destination == destination)
-            .cloned()
-        else {
+    fn start_edit(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((label, destination)) = self.draft.get(i).cloned() else {
             return;
         };
-        let form = Form::new(Some(host.clone()), "Devbox", Self::on_input, window, cx);
-        form.focus_label(window, cx);
-        self.editing.push(Editor {
-            form,
-            before: host,
-            was_active,
-            asked: None,
-        });
+        let editor = self.editor(&label, &destination, Some(i), window, cx);
+        self.editing.insert(i, editor);
         cx.notify();
-    }
-
-    fn breaks_a_rule(&self, cx: &App) -> bool {
-        let hosts = &self.hosts.read(cx).file.hosts;
-        self.editing
-            .iter()
-            .filter(|e| e.asked != Some(Ask::Cancel))
-            .any(|e| e.form.problem(hosts, cx).is_some())
-    }
-
-    fn end_edits(&mut self, cx: &mut Context<Self>) {
-        let (cancelled, ended): (Vec<_>, Vec<_>) = std::mem::take(&mut self.editing)
-            .into_iter()
-            .partition(|e| e.asked == Some(Ask::Cancel));
-        self.editing = cancelled;
-        ended
-            .into_iter()
-            .for_each(|e| e.form.finish(&self.hosts, cx));
     }
 
     fn start_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let form = Form::new(None, "Devbox", Self::on_input, window, cx);
-        form.focus_label(window, cx);
-        self.adding = Some(form);
+        self.adding = Some(self.editor("", "", None, window, cx));
         cx.notify();
     }
 
-    fn on_input(
-        &mut self,
-        id: EntityId,
-        event: &InputEvent,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let adding = self.adding.as_ref().is_some_and(|f| f.id() == id);
-        match event {
-            InputEvent::PressEnter { .. } if adding => self.confirm_add(cx),
-            InputEvent::PressEnter { .. } => self.ask(id, Ask::Close, cx),
-            InputEvent::Blur if !adding => self.ask(id, Ask::Save, cx),
-            _ => cx.notify(),
-        }
+    fn active(&self) -> Option<String> {
+        self.sent.active.clone()
     }
 
-    fn ask(&mut self, id: EntityId, ask: Ask, cx: &mut Context<Self>) {
-        if let Some(editor) = self.editing.iter_mut().find(|e| e.form.id() == id) {
-            editor.asked = editor.asked.max(Some(ask));
-            self.answer(id, cx);
-        }
-    }
-
-    fn answer(&mut self, id: EntityId, cx: &mut Context<Self>) {
-        cx.notify();
-        let Some(i) = self.editing.iter().position(|e| e.form.id() == id) else {
-            return;
-        };
-        let editor = &mut self.editing[i];
-        if editor.form.saving() {
-            return;
-        }
-        match editor.asked.take() {
-            None => {}
-            Some(Ask::Cancel) => {
-                let editor = self.editing.remove(i);
-                self.put_back(editor, cx);
-            }
-            Some(Ask::Close) if editor.form.is_saved(cx) => {
-                self.editing.remove(i);
-            }
-            Some(ask) => {
-                let hosts = &self.hosts.read(cx).file.hosts;
-                if editor.form.is_saved(cx) || !editor.form.can_save(hosts, cx) {
-                    return;
-                }
-                editor.asked = Some(ask).filter(|a| *a == Ask::Close);
-                let save = editor.form.save(&self.hosts, cx);
-                cx.spawn(async move |this, cx| {
-                    let result = save.await;
-                    let _ = this.update(cx, |this, cx| this.settled(id, result, cx));
-                })
-                .detach();
-            }
-        }
-    }
-
-    fn settled(&mut self, id: EntityId, result: Result<(), UiError>, cx: &mut Context<Self>) {
-        if let Some(editor) = self.editing.iter_mut().find(|e| e.form.id() == id) {
-            let landed = result.is_ok();
-            editor.form.settle(result);
-            editor.asked = editor.asked.filter(|asked| landed || *asked == Ask::Cancel);
-            self.answer(id, cx);
-        }
-    }
-
-    fn put_back(&mut self, editor: Editor, cx: &mut Context<Self>) {
-        let Editor {
-            form,
-            before,
-            was_active,
-            ..
-        } = editor;
-        let Some(saved) = form.saved.filter(|saved| *saved != before) else {
-            return;
-        };
-        let active = Some(before.destination.clone())
-            .filter(|destination| was_active && *destination != saved.destination);
-        let edit = HostsChange::Edit {
-            destination: saved.destination,
-            host: before,
-        };
-        let put_back = self.hosts.update(cx, |h, cx| h.save(edit, cx));
-        let hosts = self.hosts.clone();
-        cx.spawn(async move |_, cx| {
-            if put_back.await.is_ok() && active.is_some() {
-                let switch = HostsChange::Switch {
-                    active,
-                    local_profile: None,
-                };
-                hosts.update(cx, |h, cx| h.save(switch, cx).detach());
+    fn build(&self, rows: &[Row], active: Option<&str>) -> Option<HostsFile> {
+        validate_host_list(rows).is_empty().then(|| {
+            let hosts: Vec<Host> = rows.iter().map(|(l, d)| to_host(d, l)).collect();
+            let active = active
+                .filter(|a| hosts.iter().any(|h| h.destination == *a))
+                .map(str::to_string);
+            HostsFile {
+                local_profile: self.sent.local_profile.clone().filter(|_| active.is_none()),
+                hosts,
+                active,
             }
         })
-        .detach();
     }
 
-    fn remove(&mut self, destination: &str, cx: &mut Context<Self>) {
-        let change = HostsChange::Remove(destination.to_string());
-        self.hosts.update(cx, |h, cx| h.save(change, cx).detach());
-    }
-
-    fn reorder(&mut self, from: &str, to: &str, cx: &mut Context<Self>) {
-        let hosts = &self.hosts.read(cx).file.hosts;
-        let mut order: Vec<String> = hosts.iter().map(|h| h.destination.clone()).collect();
-        let at = |destination: &str| order.iter().position(|d| d == destination);
-        let Some((from, to)) = at(from).zip(at(to)).filter(|(from, to)| from != to) else {
+    fn commit(&mut self, cx: &mut Context<Self>) {
+        if !self.hosts.read(cx).is_loaded() {
+            return;
+        }
+        let Some(file) = self.build(&self.draft, self.active().as_deref()) else {
             return;
         };
-        let moved = order.remove(from);
-        order.insert(to, moved);
-        self.hosts
-            .update(cx, |h, cx| h.save(HostsChange::Reorder(order), cx).detach());
-    }
-
-    fn add_error(&self, cx: &App) -> Option<String> {
-        self.adding
-            .as_ref()?
-            .error(&self.hosts.read(cx).file.hosts, cx)
-    }
-
-    fn can_add(&self, cx: &App) -> bool {
-        self.adding
-            .as_ref()
-            .is_some_and(|f| f.can_save(&self.hosts.read(cx).file.hosts, cx))
-    }
-
-    fn confirm_add(&mut self, cx: &mut Context<Self>) {
-        let can_add = self.can_add(cx);
-        let Some(form) = self.adding.as_mut().filter(|_| can_add) else {
+        if self.pending_saves.back().unwrap_or(&self.sent) == &file {
             return;
-        };
-        let (id, save) = (form.id(), form.save(&self.hosts, cx));
+        }
+        // Only a write that landed is what the list now shows; a failed one keeps the draft.
+        self.pending_saves.push_back(file.clone());
+        let save = self.hosts.update(cx, |h, cx| h.save(file.clone(), cx));
         cx.spawn(async move |this, cx| {
-            let result = save.await;
+            let ok = save.await;
             let _ = this.update(cx, |this, cx| {
-                let Some(form) = this.adding.as_mut().filter(|f| f.id() == id) else {
-                    return;
-                };
-                form.settle(result);
-                if form.is_saved(cx) {
-                    this.adding = None;
-                } else {
-                    form.saved = None;
+                this.pending_saves.pop_front();
+                if ok {
+                    this.sent = file;
+                    cx.notify();
                 }
-                cx.notify();
             });
         })
         .detach();
+    }
+
+    fn editor(
+        &self,
+        label: &str,
+        destination: &str,
+        row: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Editor {
+        let label_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Devbox")
+                .default_value(label.to_string())
+        });
+        let dest_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("you@devbox.local")
+                .default_value(destination.to_string())
+        });
+        let subs = [&label_input, &dest_input]
+            .into_iter()
+            .map(|input| {
+                cx.subscribe_in(
+                    input,
+                    window,
+                    move |this, _, event: &InputEvent, window, cx| match (event, row) {
+                        (InputEvent::Change, Some(i)) => this.sync(i, cx),
+                        (InputEvent::PressEnter { .. }, Some(i)) => this.done(i, cx),
+                        (InputEvent::PressEnter { .. }, None) => this.confirm_add(window, cx),
+                        (InputEvent::Blur, Some(_)) => this.commit(cx),
+                        _ => cx.notify(),
+                    },
+                )
+            })
+            .collect();
+        label_input.read(cx).focus_handle(cx).focus(window, cx);
+        Editor {
+            before: (label.to_string(), destination.to_string()),
+            label: label_input,
+            destination: dest_input,
+            _subs: subs,
+        }
+    }
+
+    fn sync(&mut self, i: usize, cx: &mut Context<Self>) {
+        if let (Some(editor), Some(row)) = (self.editing.get(&i), self.draft.get_mut(i)) {
+            row.0 = editor.label.read(cx).value().to_string();
+            row.1 = editor.destination.read(cx).value().to_string();
+        }
+        cx.notify();
+    }
+
+    fn done(&mut self, i: usize, cx: &mut Context<Self>) {
+        self.commit(cx);
+        if !validate_host_list(&self.draft).contains_key(&i) {
+            self.editing.remove(&i);
+        }
+        cx.notify();
+    }
+
+    /// Puts back the row as editing found it, so a blanked field cannot trap the list. A click
+    /// on Cancel blurs the field first, which commits, so this writes the old row back.
+    fn cancel_edit(&mut self, i: usize, cx: &mut Context<Self>) {
+        if let (Some(editor), Some(row)) = (self.editing.remove(&i), self.draft.get_mut(i)) {
+            *row = editor.before;
+        }
+        self.commit(cx);
+        cx.notify();
+    }
+
+    fn remove(&mut self, i: usize, cx: &mut Context<Self>) {
+        if i < self.draft.len() {
+            self.draft.remove(i);
+        }
+        self.editing.clear();
+        self.commit(cx);
+        cx.notify();
+    }
+
+    fn reorder(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        if from == to || to >= self.draft.len() || from >= self.draft.len() {
+            return;
+        }
+        let row = self.draft.remove(from);
+        self.draft.insert(to, row);
+        self.editing.clear();
+        self.commit(cx);
+        cx.notify();
+    }
+
+    fn add_problem(&self, cx: &App) -> Option<String> {
+        let editor = self.adding.as_ref()?;
+        let destination = editor.destination.read(cx).value().trim().to_string();
+        match validate_destination(&destination) {
+            Some(why) => Some(format!("Destination {why}.")),
+            None => (!destination.is_empty()
+                && self.draft.iter().any(|(_, d)| d.trim() == destination))
+            .then(|| "Another host already uses this destination.".to_string()),
+        }
+    }
+
+    fn confirm_add(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = &self.adding else {
+            return;
+        };
+        let destination = editor.destination.read(cx).value().trim().to_string();
+        if destination.is_empty() || self.add_problem(cx).is_some() {
+            return;
+        }
+        let label = editor.label.read(cx).value().to_string();
+        let host = to_host(&destination, &label);
+        self.draft.push((host.label, host.destination));
+        self.adding = None;
+        self.commit(cx);
         cx.notify();
     }
 
     pub fn dump(&self, cx: &App) -> Value {
-        let hosts = &self.hosts.read(cx).file.hosts;
-        let rows = self.rows(cx);
-        let editing = || {
-            rows.iter()
-                .enumerate()
-                .filter_map(|(i, (_, editor))| editor.map(|e| (i, e)))
-        };
         json!({
-            "draft": rows.iter().map(|(h, _)| json!({ "label": h.label, "destination": h.destination })).collect::<Vec<_>>(),
-            "editing": editing().map(|(i, _)| i).collect::<Vec<_>>(),
+            "draft": self.draft.iter().map(|(l, d)| json!({ "label": l, "destination": d })).collect::<Vec<_>>(),
+            "editing": self.editing.keys().collect::<Vec<_>>(),
             "adding": self.adding.is_some(),
-            "addError": self.add_error(cx),
-            "rowErrors": editing().filter_map(|(i, e)| e.form.error(hosts, cx).map(|p| json!({ "row": i, "error": p }))).collect::<Vec<_>>(),
-            "menu": rows.iter().position(|(h, _)| self.menu_for.as_ref() == Some(&h.destination)),
+            "addError": self.add_problem(cx),
+            "rowErrors": validate_host_list(&self.draft).into_iter().filter(|(i, _)| self.editing.contains_key(i)).map(|(i, e)| json!({ "row": i, "error": e })).collect::<Vec<_>>(),
+            "menu": self.menu_for,
         })
     }
 
     fn render_row(
         &self,
         i: usize,
-        host: &Host,
-        editing: Option<&Editor>,
+        row: &Row,
+        errors: &HashMap<usize, String>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = tokens(cx);
         let hosts = self.hosts.read(cx);
-        let (label, destination) = (host.label.clone(), host.destination.clone());
-        let is_active = !destination.is_empty() && Some(&destination) == hosts.file.active.as_ref();
-        let error = editing.and_then(|e| e.form.error(&hosts.file.hosts, cx));
-        let invalid = editing.is_some_and(|e| e.form.problem(&hosts.file.hosts, cx).is_some());
+        let (label, destination) = (row.0.clone(), row.1.trim().to_string());
+        let name = Some(row.0.trim())
+            .filter(|l| !l.is_empty())
+            .unwrap_or("host")
+            .to_string();
+        let is_active =
+            !destination.is_empty() && Some(destination.as_str()) == self.sent.active.as_deref();
         let check = hosts.checks.get(&destination).cloned();
         let install_step = hosts
             .installing
@@ -351,6 +323,7 @@ impl HostList {
         // `Hosts::test` runs one probe at a time, so no other row offers a dead Test.
         let testing_any = hosts.testing.is_some();
         let id = |part: &str| SharedString::from(format!("host-{part}:{destination}"));
+        let editing = self.editing.get(&i);
         let base = div()
             .id(SharedString::from(format!("host-row:{i}")))
             .relative()
@@ -375,11 +348,8 @@ impl HostList {
             None => {
                 let select = {
                     let hosts = self.hosts.clone();
-                    let switch_dest = destination.clone();
-                    let can = !destination.is_empty()
-                        && !is_active
-                        && !installing_any
-                        && !self.breaks_a_rule(cx);
+                    let file = self.build(&self.draft, Some(&destination));
+                    let can = !destination.is_empty() && !is_active && !installing_any;
                     div()
                         .id(id("select"))
                         .relative()
@@ -390,8 +360,9 @@ impl HostList {
                         .gap(zpx(8.0))
                         .when(can, |el| {
                             el.cursor_pointer().on_click(move |_, _, cx| {
-                                let dest = switch_dest.clone();
-                                hosts.update(cx, |h, cx| h.request_switch(Some(dest), None, cx));
+                                if let Some(file) = file.clone() {
+                                    hosts.update(cx, |h, cx| h.request_switch(file, cx));
+                                }
                             })
                         })
                         .child(
@@ -409,7 +380,7 @@ impl HostList {
                                 .truncate()
                                 .typed(Type::Meta)
                                 .text_color(t.ink_dim)
-                                .child(host.destination.clone()),
+                                .child(row.1.clone()),
                         )
                         .map(|el| match (&work, &check) {
                             (Some(w), _) => el.child(work_status(w, cx)),
@@ -445,8 +416,7 @@ impl HostList {
                         })
                 };
                 let install = (can_install && install_step.is_none()).then(|| {
-                    let (hosts, host) =
-                        (self.hosts.clone(), to_host(&host.destination, &host.label));
+                    let (hosts, host) = (self.hosts.clone(), to_host(&row.1, &row.0));
                     tracked(
                         id("install"),
                         div()
@@ -470,8 +440,7 @@ impl HostList {
                     )
                 });
                 let test = {
-                    let (hosts, host) =
-                        (self.hosts.clone(), to_host(&host.destination, &host.label));
+                    let (hosts, host) = (self.hosts.clone(), to_host(&row.1, &row.0));
                     let enabled = !destination.is_empty() && !testing_any && !installing_any;
                     if testing {
                         div()
@@ -501,11 +470,10 @@ impl HostList {
                     false,
                     install_step.is_none(),
                     Box::new({
-                        let (this, destination) = (cx.entity(), destination.clone());
+                        let this = cx.entity();
                         move |_, _, cx| {
                             this.update(cx, |this, cx| {
-                                this.menu_for = Some(destination.clone())
-                                    .filter(|d| this.menu_for.as_ref() != Some(d));
+                                this.menu_for = (this.menu_for != Some(i)).then_some(i);
                                 cx.notify();
                             })
                         }
@@ -513,52 +481,49 @@ impl HostList {
                     cx,
                 );
                 // A portal, as `Popover` is: the dialog's scroll area would clip it.
-                let menu = (self.menu_for.as_ref() == Some(&destination)).then(|| {
+                let menu = (self.menu_for == Some(i)).then(|| {
                     hyprlayer_ui::popover::layer(
                         hyprlayer_ui::popover::Layer::Menu,
                         anchored()
                             .anchor(Anchor::TopRight)
                             .snap_to_window()
-                            .child(self.render_menu(&destination, cx)),
+                            .child(self.render_menu(i, cx)),
                     )
                 });
-                let ghost = SharedString::from(host_name(host).to_string());
-                let onto = destination.clone();
+                let dragged = name.clone();
                 base.child(tracked(id("select"), select))
                     .children(install)
                     .child(test)
                     .child(more)
                     .children(menu)
-                    .on_drag(Dragged(destination.clone()), move |_, _, _, cx| {
-                        cx.new(|_| DragGhost(ghost.clone()))
+                    .on_drag(Dragged(i), move |_, _, _, cx| {
+                        cx.new(|_| DragGhost(dragged.clone().into()))
                     })
                     .drag_over::<Dragged>(move |s, _, _, _| s.border_color(t.accent.opacity(0.4)))
-                    .on_drop(
-                        cx.listener(move |this, d: &Dragged, _, cx| this.reorder(&d.0, &onto, cx)),
-                    )
+                    .on_drop(cx.listener(move |this, d: &Dragged, _, cx| this.reorder(d.0, i, cx)))
             }
-            Some(Editor { form, .. }) => {
-                let id_of = form.id();
+            Some(editor) => {
+                let error = errors.get(&i);
                 base.child(
                     div()
                         .w(zpx(144.0))
                         .flex_none()
-                        .child(field(&form.label, false, false, cx).small()),
+                        .child(field(&editor.label, false, false, cx).small()),
                 )
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .child(field(&form.destination, true, invalid, cx).small()),
+                        .child(field(&editor.destination, true, error.is_some(), cx).small()),
                 )
                 .child(icon_button(
                     id("done"),
                     Key::Check,
                     false,
-                    !invalid,
+                    error.is_none(),
                     Box::new({
                         let this = cx.entity();
-                        move |_, _, cx| this.update(cx, |this, cx| this.ask(id_of, Ask::Close, cx))
+                        move |_, _, cx| this.update(cx, |this, cx| this.done(i, cx))
                     }),
                     cx,
                 ))
@@ -569,12 +534,13 @@ impl HostList {
                     true,
                     Box::new({
                         let this = cx.entity();
-                        move |_, _, cx| this.update(cx, |this, cx| this.ask(id_of, Ask::Cancel, cx))
+                        move |_, _, cx| this.update(cx, |this, cx| this.cancel_edit(i, cx))
                     }),
                     cx,
                 ))
             }
         };
+        let error = editing.and(errors.get(&i)).cloned();
         tracked(
             SharedString::from(format!("host-row:{destination}")),
             div().relative().child(el).children(error.map(|e| {
@@ -593,14 +559,13 @@ impl HostList {
         .into_any_element()
     }
 
-    fn render_menu(&self, destination: &str, cx: &mut Context<Self>) -> AnyElement {
+    fn render_menu(&self, i: usize, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
         let item = |id: &'static str,
                     text: &'static str,
                     danger: bool,
                     cx: &mut Context<Self>,
-                    f: fn(&mut Self, &str, &mut Window, &mut Context<Self>)| {
-            let destination = destination.to_string();
+                    f: fn(&mut Self, usize, &mut Window, &mut Context<Self>)| {
             tracked(
                 id,
                 div()
@@ -615,7 +580,7 @@ impl HostList {
                     .hover(move |s| s.bg(t.edge.opacity(0.5)))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.menu_for = None;
-                        f(this, &destination, window, cx);
+                        f(this, i, window, cx);
                         cx.notify();
                     }))
                     .child(text),
@@ -636,14 +601,14 @@ impl HostList {
                 "Edit",
                 false,
                 cx,
-                |this, destination, window, cx| this.start_edit(destination, window, cx),
+                |this, i, window, cx| this.start_edit(i, window, cx),
             ))
             .child(item(
                 "host-menu-remove",
                 "Remove",
                 true,
                 cx,
-                |this, destination, _, cx| this.remove(destination, cx),
+                |this, i, _, cx| this.remove(i, cx),
             ))
             .into_any_element()
     }
@@ -655,13 +620,19 @@ impl Render for HostList {
             hyprlayer_ui::popover::close_under_modal(&cx.entity(), |l, _| l.menu_for = None, cx);
         }
         let t = tokens(cx);
-        let rows: Vec<AnyElement> = self
-            .rows(cx)
+        let errors = validate_host_list(&self.draft);
+        let draft = self.draft.clone();
+        let rows: Vec<AnyElement> = draft
             .iter()
             .enumerate()
-            .map(|(i, (host, editing))| self.render_row(i, host, *editing, cx))
+            .map(|(i, row)| self.render_row(i, row, &errors, cx))
             .collect();
-        let (add_error, can_add) = (self.add_error(cx), self.can_add(cx));
+        let add_error = self.add_problem(cx);
+        let can_add = self
+            .adding
+            .as_ref()
+            .is_some_and(|e| !e.destination.read(cx).value().trim().is_empty())
+            && add_error.is_none();
         let header = div()
             .flex()
             .items_center()
@@ -682,83 +653,82 @@ impl Render for HostList {
                 }),
                 cx,
             ));
-        let adding = self.adding.as_ref().map(|editor| {
-            let invalid = editor
-                .problem(&self.hosts.read(cx).file.hosts, cx)
-                .is_some();
-            tracked(
-                "hosts-adding",
-                div()
-                    .relative()
-                    .p(zpx(6.0))
-                    .rounded(zpx(6.0))
-                    .border_1()
-                    .border_dashed()
-                    .border_color(t.edge)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(zpx(8.0))
-                            .child(tracked(
-                                "hosts-add-label",
-                                div()
-                                    .relative()
-                                    .w(zpx(144.0))
-                                    .flex_none()
-                                    .child(field(&editor.label, false, false, cx).small()),
-                            ))
-                            .child(tracked(
-                                "hosts-add-destination",
-                                div()
-                                    .relative()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(field(&editor.destination, true, invalid, cx).small()),
-                            ))
-                            .child(icon_button(
-                                "hosts-add-cancel",
-                                Key::Close,
-                                false,
-                                true,
-                                Box::new({
-                                    let this = cx.entity();
-                                    move |_, _, cx| {
-                                        this.update(cx, |this, cx| {
-                                            this.adding = None;
-                                            cx.notify();
-                                        })
-                                    }
-                                }),
-                                cx,
-                            ))
-                            .child(icon_button(
-                                "hosts-add-confirm",
-                                Key::Add,
-                                false,
-                                can_add,
-                                Box::new({
-                                    let this = cx.entity();
-                                    move |_, _, cx| this.update(cx, |this, cx| this.confirm_add(cx))
-                                }),
-                                cx,
-                            )),
-                    )
-                    .children(add_error.map(|e| {
-                        tracked(
-                            "hosts-add-error",
+        let adding =
+            self.adding.as_ref().map(|editor| {
+                let invalid = add_error.is_some();
+                tracked(
+                    "hosts-adding",
+                    div()
+                        .relative()
+                        .p(zpx(6.0))
+                        .rounded(zpx(6.0))
+                        .border_1()
+                        .border_dashed()
+                        .border_color(t.edge)
+                        .child(
                             div()
-                                .relative()
-                                .mt(zpx(4.0))
-                                .pl(zpx(4.0))
-                                .typed(Type::Ui)
-                                .text_color(t.bad)
-                                .child(e),
+                                .flex()
+                                .items_center()
+                                .gap(zpx(8.0))
+                                .child(tracked(
+                                    "hosts-add-label",
+                                    div()
+                                        .relative()
+                                        .w(zpx(144.0))
+                                        .flex_none()
+                                        .child(field(&editor.label, false, false, cx).small()),
+                                ))
+                                .child(tracked(
+                                    "hosts-add-destination",
+                                    div().relative().flex_1().min_w_0().child(
+                                        field(&editor.destination, true, invalid, cx).small(),
+                                    ),
+                                ))
+                                .child(icon_button(
+                                    "hosts-add-cancel",
+                                    Key::Close,
+                                    false,
+                                    true,
+                                    Box::new({
+                                        let this = cx.entity();
+                                        move |_, _, cx| {
+                                            this.update(cx, |this, cx| {
+                                                this.adding = None;
+                                                cx.notify();
+                                            })
+                                        }
+                                    }),
+                                    cx,
+                                ))
+                                .child(icon_button(
+                                    "hosts-add-confirm",
+                                    Key::Add,
+                                    false,
+                                    can_add,
+                                    Box::new({
+                                        let this = cx.entity();
+                                        move |_, window, cx| {
+                                            this.update(cx, |this, cx| this.confirm_add(window, cx))
+                                        }
+                                    }),
+                                    cx,
+                                )),
                         )
-                    })),
-            )
-        });
-        let empty = rows.is_empty() && self.adding.is_none();
+                        .children(add_error.map(|e| {
+                            tracked(
+                                "hosts-add-error",
+                                div()
+                                    .relative()
+                                    .mt(zpx(4.0))
+                                    .pl(zpx(4.0))
+                                    .typed(Type::Ui)
+                                    .text_color(t.bad)
+                                    .child(e),
+                            )
+                        })),
+                )
+            });
+        let empty = draft.is_empty() && self.adding.is_none();
         div()
             .flex()
             .flex_col()
@@ -828,8 +798,14 @@ pub fn local_servers(hosts: &Entity<Hosts>, cx: &App) -> Option<AnyElement> {
                 })
                 .when(can, |el| {
                     el.cursor_pointer().on_click(move |_, _, cx| {
-                        let dir = dir.clone();
-                        hosts.update(cx, |h, cx| h.request_switch(None, Some(dir), cx))
+                        hosts.update(cx, |h, cx| {
+                            let file = HostsFile {
+                                active: None,
+                                local_profile: Some(dir.clone()),
+                                ..h.file.clone()
+                            };
+                            h.request_switch(file, cx)
+                        })
                     })
                 })
                 .child(
