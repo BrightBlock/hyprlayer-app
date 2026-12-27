@@ -161,6 +161,7 @@ impl Run {
                 harness: Some(harness),
                 mcp_servers: &folded.mcp_servers,
                 cwd,
+                titles: None,
             },
             harness_label: harness_label(Some(harness)),
             auth_open: store::open_auth_prompt(folded),

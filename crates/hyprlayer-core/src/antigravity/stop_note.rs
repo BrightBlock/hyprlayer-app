@@ -163,6 +163,7 @@ impl Ledger {
             SessionEvent::CommandLifecycle {
                 command_uuid,
                 state,
+                ..
             } if state == "cancelled" => self.declined(command_uuid),
             SessionEvent::Init {
                 provider_session_id,

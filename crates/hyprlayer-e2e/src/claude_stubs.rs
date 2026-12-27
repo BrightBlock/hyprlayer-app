@@ -188,7 +188,8 @@ answer() { printf '{"type":"control_response","response":{"subtype":"success","r
 take() { IFS= read -r got || exit 0; printf '%s\n' "$got" >> "$log"; }
 hold_next() { take; next=$(field "$got" uuid); lifecycle "$next" queued; }
 aborted() { printf '{"type":"result","subtype":"error_during_execution","is_error":true,"session_id":"%s","num_turns":1,"total_cost_usd":0.01,"terminal_reason":"%s","usage":{"input_tokens":1,"output_tokens":1}}\n' "$sid" "$1"; lifecycle "$uuid" cancelled; }
-own_turn() { lifecycle "$next" started; init; reply "$1"; result; lifecycle "$next" completed; }
+echoed() { printf '{"type":"user","message":{"role":"user","content":"E2E_ECHOED"},"uuid":"%s","isReplay":true,"origin":{"kind":"human"},"session_id":"%s"}\n' "$1" "$sid"; }
+own_turn() { lifecycle "$next" started; init; echoed "$next"; reply "$1"; result; lifecycle "$next" completed; }
 while IFS= read -r line; do
   printf '%s\n' "$line" >> "$log"
   [ -z "$moved" ] || moved_ends
@@ -196,6 +197,7 @@ while IFS= read -r line; do
   lifecycle "$uuid" queued
   lifecycle "$uuid" started
   init
+  echoed "$uuid"
   case "$line" in
     *E2E_STEER*)
       tool_use toolu_steer
@@ -204,6 +206,7 @@ while IFS= read -r line; do
       next=$(field "$steer" uuid)
       lifecycle "$next" queued
       tool_result toolu_steer
+      echoed "$next"
       lifecycle "$next" started
       reply "E2E_HEARD_STEER"
       result
@@ -250,6 +253,7 @@ while IFS= read -r line; do
           continue
           ;;
       esac
+      echoed "$next"
       lifecycle "$next" started
       reply "E2E_HEARD_ENTER"
       result

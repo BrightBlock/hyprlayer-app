@@ -2,6 +2,7 @@
 //! the rows the list mounts (visibility, read/search folding, subagents, plan and review cards).
 //! GPUI-free, so the E2E builds the same rows from an independent fold and compares.
 
+use std::cell::LazyCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
@@ -18,7 +19,7 @@ use serde::Serialize;
 use super::background;
 use super::subagents::Left;
 use super::subagents::Lines;
-use super::tools::{self, Naming, ResultLine};
+use super::tools::{self, Naming, ResultLine, SentMessage};
 
 /// `TAIL_ITEMS` in `TranscriptView.tsx`: the newest top-level items a session opens on.
 pub const TAIL_ITEMS: usize = 120;
@@ -117,7 +118,9 @@ pub enum Body {
     Divider {
         label: String,
     },
-    QueuedCommand {
+    Sent(Sent),
+    Started {
+        by: StartedBy,
         label: String,
         detail: Option<String>,
     },
@@ -136,6 +139,94 @@ pub enum Body {
     Interrupted,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StartedBy {
+    Wakeup,
+    Task,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Sent {
+    pub label: String,
+    pub text: String,
+    pub delivery: Delivery,
+    pub result: Option<ToolResult>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "state", rename_all = "camelCase")]
+pub enum Delivery {
+    Asking,
+    Sending,
+    WaitingForReply,
+    Queued,
+    Held,
+    Sent,
+    NotSent { why: String },
+    Failed { why: String },
+    Unknown,
+}
+
+impl Delivery {
+    fn of(message: &SentMessage, result: Option<&ToolResult>, busy: bool) -> Self {
+        let Some(result) = result else {
+            return match (busy, message.waits) {
+                (false, _) => Self::Unknown,
+                (true, true) => Self::WaitingForReply,
+                (true, false) => Self::Sending,
+            };
+        };
+        let answer = answer_text(&result.content);
+        let refused = serde_json::from_str::<serde_json::Value>(&answer)
+            .ok()
+            .filter(|v| v.get("success") == Some(&false.into()))
+            .map(|v| v["message"].as_str().unwrap_or_default().to_string())
+            .or_else(|| result.is_error.then(|| answer.clone()));
+        let refused = refused.map(|why| tools::result_line("", "", &why, true).text);
+        match refused {
+            Some(why) if message.waits => Self::Failed { why },
+            Some(why) => Self::NotSent { why },
+            None if !message.waits && answer.trim_matches('"') == "queued" => Self::Queued,
+            None => Self::Sent,
+        }
+    }
+
+    pub fn running(&self) -> bool {
+        matches!(self, Self::Sending | Self::WaitingForReply)
+    }
+
+    pub fn words(&self) -> Option<&'static str> {
+        Some(match self {
+            Self::Asking => "waiting for approval",
+            Self::Sending => "sending",
+            Self::WaitingForReply => "waiting for its reply",
+            Self::Queued => "queued until it is idle",
+            Self::Held => "held by the receiver",
+            Self::Sent => "sent",
+            Self::NotSent { .. } => "not sent",
+            Self::Failed { .. } => "failed",
+            Self::Unknown => return None,
+        })
+    }
+
+    pub fn why(&self) -> Option<&str> {
+        match self {
+            Self::NotSent { why } | Self::Failed { why } => Some(why),
+            _ => None,
+        }
+    }
+}
+
+// WHY: codex hands on an MCP call's whole result object, where the others give its text.
+fn answer_text(content: &str) -> String {
+    serde_json::from_str::<serde_json::Value>(content)
+        .ok()
+        .and_then(|v| v["content"][0]["text"].as_str().map(str::to_string))
+        .unwrap_or_else(|| content.to_string())
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct User {
@@ -148,6 +239,7 @@ pub struct User {
     pub from: Option<String>,
     pub review: Option<Review>,
     pub incoming: Option<Incoming>,
+    pub can_rewind: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -298,7 +390,8 @@ impl Row {
             Body::Error { .. } => "error",
             Body::Compact { .. } => "compact",
             Body::Divider { .. } => "divider",
-            Body::QueuedCommand { .. } => "queuedCommand",
+            Body::Sent(_) => "sent",
+            Body::Started { .. } => "started",
             Body::NativeContinuation { .. } => "nativeContinuation",
             Body::Exit { .. } => "exit",
             Body::Interrupted => "interrupted",
@@ -309,6 +402,7 @@ impl Row {
     pub fn running(&self) -> Option<bool> {
         match &self.body {
             Body::Tool(t) => Some(t.status == Status::Running),
+            Body::Sent(sent) => Some(sent.delivery.running()),
             Body::Group { running, .. } | Body::Subagent { running, .. } => Some(*running),
             _ => None,
         }
@@ -352,9 +446,19 @@ impl Row {
             Body::Permission(p) => format!("{} {} · {:?}", p.label, p.summary, p.ask),
             Body::Error { detail, .. } => detail.clone(),
             Body::Compact { label, .. } | Body::Divider { label } => label.clone(),
-            Body::QueuedCommand { label, detail } => {
-                format!("{label} {}", detail.as_deref().unwrap_or_default())
-            }
+            Body::Sent(sent) => [
+                Some(sent.label.as_str()),
+                sent.delivery.words(),
+                sent.delivery.why(),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · "),
+            Body::Started { label, detail, .. } => std::iter::once(label.as_str())
+                .chain(detail.as_deref())
+                .collect::<Vec<_>>()
+                .join(" · "),
             Body::NativeContinuation { lead, reason } => format!("{lead} {reason}"),
             Body::Exit { label, .. } => label.clone(),
             Body::Interrupted => "Turn interrupted".into(),
@@ -449,7 +553,18 @@ pub fn build(items: &[TranscriptItem], first: Option<&str>, last: Option<&str>, 
     let end = last
         .and_then(|id| top.iter().position(|it| it.id == id))
         .map_or(top.len(), |at| (at + 1).max(start));
+    let introduced = LazyCell::new(|| introductions(items));
+    let titles = |id: &str| {
+        (ctx.naming.titles)
+            .and_then(|title| title(id))
+            .or_else(|| introduced.get(id).map(|name| name.to_string()))
+    };
+    let naming = Naming {
+        titles: Some(&titles),
+        ..ctx.naming
+    };
     let fold = Fold {
+        items,
         children: &children,
         plans: plan_revisions(items),
         background: background::tasks(items)
@@ -467,7 +582,8 @@ pub fn build(items: &[TranscriptItem], first: Option<&str>, last: Option<&str>, 
                 _ => None,
             })
             .collect(),
-        ctx,
+        held: held_sends(items),
+        ctx: Ctx { naming, ..ctx },
     };
     let pending = (fold.ctx.compacting && end == top.len()).then(|| Row {
         id: "compacting".into(),
@@ -520,12 +636,62 @@ enum Unit<'a> {
 }
 
 struct Fold<'a> {
+    items: &'a [TranscriptItem],
     children: &'a HashMap<&'a str, Vec<&'a TranscriptItem>>,
     plans: HashMap<String, Plan>,
     /// `OpenBackgroundIds`: a spawn's launch ack says nothing about whether its work still runs.
     background: HashSet<String>,
     asking: HashSet<String>,
+    held: HashSet<String>,
     ctx: Ctx<'a>,
+}
+
+fn introductions(items: &[TranscriptItem]) -> HashMap<&str, &str> {
+    items
+        .iter()
+        .filter_map(|it| match &it.kind {
+            ItemKind::Received {
+                from,
+                agent_id: Some(id),
+                ..
+            } => Some((id.as_str(), from.as_str())),
+            ItemKind::User {
+                text,
+                prompt_name: None,
+                ..
+            } => [text.lines().next(), text.lines().next_back()]
+                .into_iter()
+                .flatten()
+                .filter(|line| line.starts_with("[from agent "))
+                .find_map(|line| AGENT.captures(line))
+                .and_then(|header| Some((header.get(2)?.as_str(), header.get(1)?.as_str()))),
+            _ => None,
+        })
+        .collect()
+}
+
+fn held_sends(items: &[TranscriptItem]) -> HashSet<String> {
+    items
+        .iter()
+        .enumerate()
+        .filter_map(|(at, it)| match &it.kind {
+            ItemKind::MessageHeld { to } => Some((at, to)),
+            _ => None,
+        })
+        .filter_map(|(at, to)| {
+            items[..at].iter().rev().find_map(|it| match &it.kind {
+                ItemKind::Tool {
+                    tool_use_id,
+                    name,
+                    input,
+                    ..
+                } => tools::sent_message(name, input)
+                    .filter(|sent| sent.to.trim_start_matches('@') == to)
+                    .map(|_| tool_use_id.clone()),
+                _ => None,
+            })
+        })
+        .collect()
 }
 
 fn tool_use_id(item: &TranscriptItem) -> Option<&str> {
@@ -559,19 +725,20 @@ fn visible(item: &TranscriptItem) -> bool {
             !tools::is_hidden(name, result.as_ref().is_some_and(|r| r.is_error))
         }
         ItemKind::Relaunched { quiet, .. } => !quiet,
-        ItemKind::TaskUpdate { .. } => false,
+        ItemKind::TaskUpdate { opened_turn, .. } => *opened_turn,
+        ItemKind::MessageHeld { .. } => false,
         _ => true,
     }
 }
 
 impl<'a> Fold<'a> {
-    /// Subagents and plan cards never fold into a group.
     fn keep_out(&self, item: &TranscriptItem) -> bool {
-        tool_use_id(item).is_some_and(|id| {
-            self.children.contains_key(id)
-                || self.plans.contains_key(id)
-                || self.agent(id).is_some()
-        })
+        matches!(&item.kind, ItemKind::Tool { name, .. } if tools::sent_message(name, "").is_some())
+            || tool_use_id(item).is_some_and(|id| {
+                self.children.contains_key(id)
+                    || self.plans.contains_key(id)
+                    || self.agent(id).is_some()
+            })
     }
 
     fn agent(&self, tool: &str) -> Option<&Option<Left>> {
@@ -708,7 +875,7 @@ impl<'a> Fold<'a> {
                     .filter(|(r, _)| r.as_ref().is_some_and(|r| r.is_error))
                     .count();
                 let label = match &explored {
-                    Some(kinds) => tools::explore_label(kinds, live),
+                    Some(kinds) => tools::explore_label(kinds, live, self.ctx.naming),
                     None if !calls.is_empty() => format!(
                         "{} tool call{}",
                         calls.len(),
@@ -808,6 +975,33 @@ impl<'a> Fold<'a> {
         })
     }
 
+    fn sent(&self, item: &TranscriptItem) -> Option<Sent> {
+        let ItemKind::Tool {
+            tool_use_id,
+            name,
+            input,
+            result,
+            ..
+        } = &item.kind
+        else {
+            return None;
+        };
+        let message = tools::sent_message(name, input)?;
+        let delivery = match Delivery::of(&message, result.as_ref(), self.ctx.busy) {
+            _ if self.asking.contains(tool_use_id) => Delivery::Asking,
+            Delivery::Sent if self.held.contains(tool_use_id) => Delivery::Held,
+            delivery => delivery,
+        };
+        Some(Sent {
+            label: tools::message_to(&message.to, self.ctx.naming),
+            result: result
+                .clone()
+                .filter(|_| message.waits || delivery.why().is_some()),
+            text: message.text,
+            delivery,
+        })
+    }
+
     /// `renderSingle`: one row per item kind, and none for the kinds TS draws nothing for.
     fn single(&self, item: &TranscriptItem) -> Option<Row> {
         let body = match &item.kind {
@@ -847,9 +1041,29 @@ impl<'a> Fold<'a> {
                             .then(|| parse_review(text))
                             .flatten(),
                         incoming,
+                        can_rewind: true,
                     })
                 }
             }
+            ItemKind::Received {
+                from,
+                text,
+                agent_id,
+                ..
+            } => Body::User(User {
+                text: text.clone(),
+                stage: None,
+                attachments: Vec::new(),
+                prompt: None,
+                from: None,
+                review: None,
+                incoming: Some(from_agent(
+                    from,
+                    text.trim().to_string(),
+                    agent_id.as_deref(),
+                )),
+                can_rewind: false,
+            }),
             ItemKind::Assistant {
                 text, streaming, ..
             } => Body::Assistant {
@@ -914,6 +1128,8 @@ impl<'a> Fold<'a> {
                         body: skill_body.clone(),
                         tool: true,
                     }
+                } else if let Some(sent) = self.sent(item) {
+                    Body::Sent(sent)
                 } else {
                     Body::Tool(self.tool(item)?)
                 }
@@ -927,7 +1143,7 @@ impl<'a> Fold<'a> {
             } => Body::Permission(Permission {
                 request_id: request_id.clone(),
                 tool_name: tool_name.clone(),
-                label: tools::display_name(tool_name, self.ctx.naming),
+                label: tools::call_label(tool_name, input, self.ctx.naming),
                 summary: tools::summary(tool_name, input, self.ctx.naming),
                 file: tools::file_path(tool_name, input),
                 ask: match decision {
@@ -957,11 +1173,26 @@ impl<'a> Fold<'a> {
                     summary: summary.clone(),
                 }
             }
-            ItemKind::QueuedCommand { label, detail, .. } => Body::QueuedCommand {
-                label: label.clone(),
-                detail: detail.clone(),
+            ItemKind::Wakeup { reason } => Body::Started {
+                by: StartedBy::Wakeup,
+                label: "Scheduled wakeup".into(),
+                detail: reason.clone(),
             },
-            ItemKind::TaskUpdate { .. } => return None,
+            ItemKind::TaskUpdate {
+                tool_use_id,
+                status,
+                ..
+            } => Body::Started {
+                by: StartedBy::Task,
+                label: match status.as_str() {
+                    "completed" => "Background task finished".into(),
+                    "failed" => "Background task failed".into(),
+                    "stopped" | "killed" => "Background task stopped".into(),
+                    _ => return None,
+                },
+                detail: (tool_use_id.as_deref()).and_then(|id| background::label(self.items, id)),
+            },
+            ItemKind::MessageHeld { .. } => return None,
             ItemKind::NativeContinuation { reason, native } => Body::NativeContinuation {
                 lead: match native {
                     hyprlayer_client::session::NativeKind::Goal => "Native /goal not met:".into(),
@@ -1311,6 +1542,22 @@ fn without_spawner_note(body: &str) -> String {
         .to_string()
 }
 
+fn from_agent(name: &str, body: String, id: Option<&str>) -> Incoming {
+    Incoming {
+        kind: IncomingKind::Agent,
+        title: format!("Message from {name}"),
+        body,
+        ids: id.map(str::to_string).into_iter().collect(),
+        links: id
+            .map(|id| IncomingLink::Agent {
+                label: "Open agent".into(),
+                id: id.to_string(),
+            })
+            .into_iter()
+            .collect(),
+    }
+}
+
 /// `parseIncomingMessage`.
 fn parse_incoming(text: &str) -> Option<Incoming> {
     if !text.contains("[from ") {
@@ -1343,16 +1590,11 @@ fn parse_incoming(text: &str) -> Option<Incoming> {
         }
     }
     let agent = AGENT.captures(header)?;
-    Some(Incoming {
-        kind: IncomingKind::Agent,
-        title: agent[1].to_string(),
-        body: without_spawner_note(&body),
-        ids: vec![agent[2].to_string()],
-        links: vec![IncomingLink::Agent {
-            label: "Open agent".into(),
-            id: agent[2].to_string(),
-        }],
-    })
+    Some(from_agent(
+        &agent[1],
+        without_spawner_note(&body),
+        Some(&agent[2]),
+    ))
 }
 
 /// The item ids a list of rows mounts, nested rows included: what the markdown store keeps.

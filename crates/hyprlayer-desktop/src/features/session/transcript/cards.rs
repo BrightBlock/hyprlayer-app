@@ -13,7 +13,7 @@ use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use hyprlayer_ui::{fonts, markdown};
 
-use super::super::rows::{Ask, Body, Permission, Plan, Row, Status, Tool};
+use super::super::rows::{Ask, Body, Permission, Plan, Row, Sent, Status, Tool};
 use super::super::store::QueuedMessage;
 use super::super::subagents::Left;
 use super::image_cache::Picture;
@@ -160,6 +160,63 @@ impl Transcript {
         block
             .child(body)
             .children(self.tool_images(id, tool, cx))
+            .into_any_element()
+    }
+
+    pub(super) fn sent(&mut self, id: &str, sent: &Sent, cx: &mut Context<Self>) -> AnyElement {
+        let t = tokens(cx);
+        let open = self.open.contains(id);
+        let why = sent.delivery.why();
+        let header = step(&format!("{id}#toggle"), cx)
+            .on_click(self.toggler(id.to_string(), cx))
+            .text_color(t.ink_dim)
+            .child(if sent.delivery.running() {
+                spinner(Size::Xs, t.ink_dim).into_any_element()
+            } else {
+                icon(Key::Agents, Size::Xs).into_any_element()
+            })
+            .child(
+                div()
+                    .max_w(relative(0.6))
+                    .flex_shrink_0()
+                    .truncate()
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(t.ink)
+                    .child(sent.label.clone()),
+            )
+            .when_some(sent.delivery.words(), |el, words| {
+                el.child(
+                    div()
+                        .flex_shrink_0()
+                        .when(why.is_some(), |el| el.text_color(t.bad_ink))
+                        .child(format!("· {words}")),
+                )
+            })
+            .when_some(why.map(str::to_string), |el, why| {
+                el.child(div().min_w_0().truncate().child(format!("· {why}")))
+            })
+            .child(chevron(open, None, cx));
+        let body = open.then(|| {
+            div()
+                .mt(zpx(4.))
+                .flex()
+                .flex_col()
+                .gap(zpx(8.))
+                .border_l_1()
+                .border_color(t.edge)
+                .pl(zpx(12.))
+                .child(self.report(&format!("{id}#text"), &sent.text, cx))
+                .children(
+                    (sent.result.as_ref())
+                        .map(|result| self.output(&format!("{id}#result"), result, cx)),
+                )
+        });
+        div()
+            .flex()
+            .flex_col()
+            .typed(Type::Ui)
+            .child(header)
+            .children(body)
             .into_any_element()
     }
 

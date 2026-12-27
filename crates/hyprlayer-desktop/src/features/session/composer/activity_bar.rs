@@ -29,6 +29,7 @@ use super::super::transcript::harness_label;
 use super::menus::Popup;
 use super::{Composer, ComposerEvent};
 use crate::format;
+use crate::services::agent_title;
 
 /// `syncNotice` without the no-sync fallback.
 #[derive(Debug, Clone, PartialEq)]
@@ -191,12 +192,14 @@ impl Composer {
     pub(super) fn activity(&self, cx: &App) -> Option<Activity> {
         let entry = self.entry(cx);
         let harness = entry.and_then(|e| e.harness).or(self.harness);
+        let titles = |id: &str| agent_title(id, cx);
         let ctx = activity::Ctx {
             harness: harness.map_or("the agent", |h| harness_label(Some(h))),
             naming: Naming {
                 harness,
                 mcp_servers: entry.map_or(&[][..], |e| e.view.mcp_servers.as_slice()),
                 cwd: Some(self.workstream.worktree_path.as_str()),
+                titles: Some(&titles),
             },
             started: self.session.is_some() || self.starting,
         };

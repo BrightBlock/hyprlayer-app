@@ -2348,6 +2348,7 @@ async fn handed_back(client: &RpcClient, id: &str, after: &str) -> Vec<String> {
             SessionEvent::CommandLifecycle {
                 command_uuid,
                 state,
+                ..
             } if state == "cancelled" => Some(command_uuid),
             _ => None,
         })

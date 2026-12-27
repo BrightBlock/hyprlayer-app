@@ -1215,6 +1215,7 @@ async fn hand_back(events: &mut EventStream<SessionEvent>, cmid: &str) -> HandBa
                 SessionEvent::CommandLifecycle {
                     command_uuid,
                     state,
+                    ..
                 } if command_uuid == cmid && state == "cancelled" => {
                     cancelled = true;
                 }

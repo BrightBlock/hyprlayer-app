@@ -12,13 +12,13 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 
 use super::context::{self, Places};
 use super::events::{ExitOutcome, SessionEvent};
-use super::protocol::{self, Block, ParsedLine};
+use super::protocol::{self, Block, Origin, ParsedLine};
 use crate::agent::{
     AskReply, AskTaken, ContextReply, KillFlag, Message, Pace, UsageSoFar, declined_message,
 };
 use crate::error::{CoreError, Result};
 use crate::store::session_event_codec::questions_from_value;
-use hyprlayer_models::session::{ClientRef, QuestionAnswers, QuestionSubject};
+use hyprlayer_models::session::{ClientRef, CommandCause, QuestionAnswers, QuestionSubject};
 
 pub use hyprlayer_models::agent::PermissionMode;
 
@@ -391,6 +391,8 @@ impl ClaudeDriver {
             .args(["--input-format", "stream-json"])
             .arg("--verbose")
             .arg("--include-partial-messages")
+            // WHY: a message from another session or device shows up nowhere else in the stream.
+            .arg("--replay-user-messages")
             .args(["--permission-prompt-tool", "stdio"])
             // Without it, a live switch to bypass is refused with `bypass_not_launched`.
             .arg("--allow-dangerously-skip-permissions")
@@ -1183,6 +1185,7 @@ async fn read_and_wait(
                     ParsedLine::CommandLifecycle {
                         command_uuid,
                         state,
+                        ..
                     } => {
                         let ours = lock(&inbox).frame(command_uuid, state);
                         if let Some(emit) = ours {
@@ -1280,8 +1283,15 @@ async fn read_and_wait(
                         continue;
                     }
                     ParsedLine::User {
-                        is_replay: true, ..
-                    } => continue,
+                        is_replay: true,
+                        uuid,
+                        ..
+                    } if uuid
+                        .as_ref()
+                        .is_none_or(|uuid| lock(&inbox).own.contains(uuid)) =>
+                    {
+                        continue;
+                    }
                     ParsedLine::ControlResponse {
                         request_id,
                         payload,
@@ -1420,6 +1430,16 @@ pub(crate) fn parsed_to_events(parsed: ParsedLine) -> Vec<SessionEvent> {
                 .collect()
         }
         ParsedLine::User {
+            is_replay: true,
+            uuid,
+            origin,
+            blocks,
+            ..
+        } => (origin.zip(uuid))
+            .and_then(|(origin, uuid)| taken_in(origin, uuid, blocks))
+            .into_iter()
+            .collect(),
+        ParsedLine::User {
             blocks,
             parent_id,
             is_synthetic,
@@ -1503,10 +1523,16 @@ pub(crate) fn parsed_to_events(parsed: ParsedLine) -> Vec<SessionEvent> {
         ParsedLine::CommandLifecycle {
             command_uuid,
             state,
-        } => vec![SessionEvent::CommandLifecycle {
-            command_uuid,
-            state,
-        }],
+            wakeup,
+        } => (wakeup && state == "started")
+            .then(|| caused(command_uuid, &state, CommandCause::Wakeup))
+            .into_iter()
+            .collect(),
+        ParsedLine::MessageHeld { to } => vec![caused(
+            String::new(),
+            "held",
+            CommandCause::MessageHeld { to },
+        )],
         ParsedLine::Unknown { raw } => vec![SessionEvent::ProtocolError {
             detail: "unrecognized stream-json line".into(),
             raw,
@@ -1518,6 +1544,45 @@ pub(crate) fn parsed_to_events(parsed: ParsedLine) -> Vec<SessionEvent> {
         ParsedLine::System { .. }
         | ParsedLine::TaskStarted { .. }
         | ParsedLine::TaskMoved { .. } => Vec::new(),
+    }
+}
+
+fn caused(command_uuid: String, state: &str, cause: CommandCause) -> SessionEvent {
+    SessionEvent::CommandLifecycle {
+        command_uuid,
+        state: state.into(),
+        cause: Some(cause),
+    }
+}
+
+fn taken_in(origin: Origin, uuid: String, blocks: Vec<Block>) -> Option<SessionEvent> {
+    let text = blocks
+        .into_iter()
+        .filter_map(|block| match block {
+            Block::Text { text } => Some(text),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    match origin {
+        Origin::Human => (!text.trim().is_empty()).then(|| SessionEvent::UserMessage {
+            text,
+            stage: None,
+            prompt_name: None,
+            client_message_id: None,
+            author: None,
+            attachments: Vec::new(),
+        }),
+        Origin::Peer { name, pid, body } => Some(caused(
+            uuid,
+            "started",
+            CommandCause::Message {
+                from: name.unwrap_or_else(|| "another Claude session".into()),
+                text: body.unwrap_or(text),
+                agent_id: None,
+                pid,
+            },
+        )),
     }
 }
 

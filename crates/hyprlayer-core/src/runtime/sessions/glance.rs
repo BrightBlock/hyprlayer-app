@@ -80,7 +80,7 @@ impl GlanceFold {
         let naming = Naming {
             harness: self.harness,
             mcp_servers: &self.mcp_servers,
-            cwd: None,
+            ..Naming::default()
         };
         match classify(name, input.as_ref(), naming) {
             Call::Hidden => {}
