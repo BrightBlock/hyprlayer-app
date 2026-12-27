@@ -76,7 +76,7 @@ pub struct Run {
 
 const STEPS: usize = 5;
 
-fn title(input: &str) -> String {
+pub fn title(input: &str) -> String {
     let obj = tools::parse_input(input);
     ["description", "subagent_type", "title", "prompt"]
         .iter()

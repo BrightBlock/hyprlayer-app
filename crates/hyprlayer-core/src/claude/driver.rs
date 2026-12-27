@@ -1573,13 +1573,19 @@ fn taken_in(origin: Origin, uuid: String, blocks: Vec<Block>) -> Option<SessionE
             author: None,
             attachments: Vec::new(),
         }),
-        Origin::Peer { name, pid, body } => Some(caused(
+        Origin::Peer {
+            name,
+            address,
+            pid,
+            body,
+        } => Some(caused(
             uuid,
             "started",
             CommandCause::Message {
                 from: name.unwrap_or_else(|| "another Claude session".into()),
                 text: body.unwrap_or(text),
                 agent_id: None,
+                address,
                 pid,
             },
         )),

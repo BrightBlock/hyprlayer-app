@@ -180,6 +180,7 @@ pub enum ItemKind {
         from: String,
         text: String,
         agent_id: Option<String>,
+        address: Option<String>,
         created_at: Option<f64>,
     },
     MessageHeld {
@@ -609,11 +610,13 @@ fn caused_item(
             from,
             text,
             agent_id,
+            address,
             ..
         }) => Some(ItemKind::Received {
             from: from.clone(),
             text: text.clone(),
             agent_id: agent_id.clone(),
+            address: address.clone(),
             created_at: None,
         }),
         Some(CommandCause::MessageHeld { to }) => Some(ItemKind::MessageHeld { to: to.clone() }),

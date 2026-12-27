@@ -3428,7 +3428,13 @@ async fn name_sender(rt: &HyprlayerRuntime, event: SessionEvent) -> SessionEvent
         SessionEvent::CommandLifecycle {
             command_uuid,
             state,
-            cause: Some(CommandCause::Message { from, text, .. }),
+            cause:
+                Some(CommandCause::Message {
+                    from,
+                    text,
+                    address,
+                    ..
+                }),
         } => SessionEvent::CommandLifecycle {
             command_uuid,
             state,
@@ -3436,6 +3442,7 @@ async fn name_sender(rt: &HyprlayerRuntime, event: SessionEvent) -> SessionEvent
                 from: label.unwrap_or(from),
                 text,
                 agent_id: Some(id),
+                address,
                 pid: None,
             }),
         },

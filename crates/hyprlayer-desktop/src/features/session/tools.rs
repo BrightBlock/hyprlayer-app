@@ -111,6 +111,11 @@ pub fn sent_message(name: &str, input: &str) -> Option<SentMessage> {
     hyprlayer_core::tool_actions::sent_message(name, parse_input(input).as_ref())
 }
 
+pub fn is_subagent(id: &str) -> bool {
+    id.strip_prefix('a')
+        .is_some_and(|hex| hex.len() == 16 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 pub fn recipient(to: &str, naming: Naming) -> String {
     if let Some(title) = naming.titles.and_then(|title| title(to)) {
         return title;
@@ -118,6 +123,8 @@ pub fn recipient(to: &str, naming: Naming) -> String {
     let name = to.trim_start_matches('@');
     match name.get(..8) {
         _ if name.is_empty() => "another agent".into(),
+        _ if name == "main" => "the main agent".into(),
+        _ if is_subagent(name) => "a subagent".into(),
         _ if name.starts_with("uds:") || name.starts_with("bridge:") => {
             "another Claude session".into()
         }

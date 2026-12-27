@@ -477,6 +477,24 @@
                 []
               ],
               [
+                "sent",
+                "Message to Scout · held by the receiver"
+              ],
+              [
+                "agent",
+                "Agent · Look at the parser · done"
+              ],
+              [
+                "sent",
+                "Message to Look at the parser · sent"
+              ],
+              [
+                "agent",
+                "Message from Look at the parser",
+                "E2E_SUBAGENT_NOTE",
+                []
+              ],
+              [
                 "assistant",
                 "E2E_FIRST_REPLY"
               ],
@@ -491,6 +509,16 @@
               [
                 "assistant",
                 "E2E_IDLE_REPLY"
+              ],
+              [
+                "agent",
+                "Message from hyprlayer",
+                "E2E_NAMED_MESSAGE",
+                []
+              ],
+              [
+                "assistant",
+                "E2E_NAMED_REPLY"
               ],
               [
                 "started",

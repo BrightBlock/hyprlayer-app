@@ -17,8 +17,7 @@ use regex::Regex;
 use serde::Serialize;
 
 use super::background;
-use super::subagents::Left;
-use super::subagents::Lines;
+use super::subagents::{self, Left, Lines};
 use super::tools::{self, Naming, ResultLine, SentMessage};
 
 /// `TAIL_ITEMS` in `TranscriptView.tsx`: the newest top-level items a session opens on.
@@ -557,7 +556,7 @@ pub fn build(items: &[TranscriptItem], first: Option<&str>, last: Option<&str>, 
     let titles = |id: &str| {
         (ctx.naming.titles)
             .and_then(|title| title(id))
-            .or_else(|| introduced.get(id).map(|name| name.to_string()))
+            .or_else(|| introduced.get(id).cloned())
     };
     let naming = Naming {
         titles: Some(&titles),
@@ -646,15 +645,16 @@ struct Fold<'a> {
     ctx: Ctx<'a>,
 }
 
-fn introductions(items: &[TranscriptItem]) -> HashMap<&str, &str> {
-    items
+fn introductions(items: &[TranscriptItem]) -> HashMap<&str, String> {
+    let senders = items
         .iter()
         .filter_map(|it| match &it.kind {
             ItemKind::Received {
                 from,
-                agent_id: Some(id),
+                agent_id,
+                address,
                 ..
-            } => Some((id.as_str(), from.as_str())),
+            } => Some((agent_id.as_deref(), address.as_deref(), from.as_str())),
             ItemKind::User {
                 text,
                 prompt_name: None,
@@ -664,10 +664,31 @@ fn introductions(items: &[TranscriptItem]) -> HashMap<&str, &str> {
                 .flatten()
                 .filter(|line| line.starts_with("[from agent "))
                 .find_map(|line| AGENT.captures(line))
-                .and_then(|header| Some((header.get(2)?.as_str(), header.get(1)?.as_str()))),
+                .and_then(|header| {
+                    let id = header.get(2)?.as_str();
+                    Some((Some(id), None, header.get(1)?.as_str()))
+                }),
             _ => None,
         })
-        .collect()
+        .flat_map(|(id, address, name)| {
+            [id, address]
+                .into_iter()
+                .flatten()
+                .map(|key| (key, name.to_string()))
+        });
+    let subagents = items.iter().filter_map(|it| match &it.kind {
+        ItemKind::Tool {
+            name,
+            input,
+            result: Some(result),
+            ..
+        } if matches!(name.as_str(), "Agent" | "Task") => {
+            let (_, id) = result.content.rsplit_once("agentId: ")?;
+            Some((id.split_whitespace().next()?, subagents::title(input)))
+        }
+        _ => None,
+    });
+    senders.chain(subagents).collect()
 }
 
 fn held_sends(items: &[TranscriptItem]) -> HashSet<String> {
@@ -1049,6 +1070,7 @@ impl<'a> Fold<'a> {
                 from,
                 text,
                 agent_id,
+                address,
                 ..
             } => Body::User(User {
                 text: text.clone(),
@@ -1058,7 +1080,11 @@ impl<'a> Fold<'a> {
                 from: None,
                 review: None,
                 incoming: Some(from_agent(
-                    from,
+                    &(address.as_deref())
+                        .filter(|address| tools::is_subagent(address))
+                        .zip(self.ctx.naming.titles)
+                        .and_then(|(address, title)| title(address))
+                        .unwrap_or_else(|| from.clone()),
                     text.trim().to_string(),
                     agent_id.as_deref(),
                 )),

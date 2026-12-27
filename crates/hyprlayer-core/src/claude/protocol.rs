@@ -102,6 +102,7 @@ pub enum Origin {
     Human,
     Peer {
         name: Option<String>,
+        address: Option<String>,
         pid: Option<u32>,
         body: Option<String>,
     },
@@ -295,8 +296,11 @@ pub fn parse_line(line: &str) -> ParsedLine {
 fn parse_origin(origin: &Value) -> Option<Origin> {
     match origin.get("kind")?.as_str()? {
         "human" => Some(Origin::Human),
+        // WHY: a subagent's final report, which its finished task already shows.
+        "peer" if origin.get("handback").is_some() => None,
         "peer" => Some(Origin::Peer {
             name: str_field(origin, "name").filter(|name| !name.trim().is_empty()),
+            address: str_field(origin, "from"),
             pid: origin
                 .get("verifiedPeerPid")
                 .and_then(Value::as_u64)

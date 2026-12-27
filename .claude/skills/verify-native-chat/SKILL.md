@@ -1195,8 +1195,8 @@ attachment together).
   `client_message_id` and no author, which releases no reservation and settles no
   held message, and another Claude session's becomes a `CommandLifecycle` with
   its cause, which the relay and the view's delivery state ignore. An echo with
-  no `origin`, or one we do not know, is dropped. `gpui_session_followups` covers
-  all three.
+  no `origin`, one we do not know, or a subagent's `handback` (its finished task
+  shows it) is dropped. `gpui_session_followups` covers all four.
 - Left out of every model: a desktop that is away while the harness hands a message
   back. The relay and the view take each event in one step, and `ClientRestart` folds
   only what the view had. `gpui_mid_turn` covers it, a send whose reply is lost with

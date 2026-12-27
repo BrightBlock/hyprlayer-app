@@ -57,6 +57,8 @@ pub enum CommandCause {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         agent_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        address: Option<String>,
         #[serde(skip)]
         pid: Option<u32>,
     },
