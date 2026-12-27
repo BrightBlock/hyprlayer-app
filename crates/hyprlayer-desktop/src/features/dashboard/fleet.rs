@@ -21,6 +21,7 @@ use crate::features::goals::display::{pause_label, step_label};
 use crate::features::session::store::{self, SessionEntry};
 use crate::features::session::subagents::{Ask, state_ask};
 use crate::features::session::tools::{self, Naming};
+use crate::status_controls::ContextUse;
 
 /// `WorkstreamActivity` less idle, which is `None`. The order is `RANK`, so `max` is the most urgent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -59,20 +60,13 @@ impl Activity {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Meter {
-    pub tokens: u32,
-    pub fraction: f32,
-}
-
 /// The open session that speaks for a workstream (`selectFleetKeys`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Picked {
     pub activity: Activity,
     pub session_id: String,
     pub line: String,
-    pub tokens: Option<u32>,
-    pub window: Option<u32>,
+    pub context: Option<ContextUse>,
     pub since: Option<f64>,
     pub queued: usize,
 }
@@ -84,7 +78,7 @@ pub struct FleetItem<'a> {
     /// The PTY agent that speaks for it, when one does.
     pub terminal_id: Option<String>,
     pub line: Option<String>,
-    pub meter: Option<Meter>,
+    pub meter: Option<f32>,
     pub since: Option<f64>,
     pub queued: usize,
 }
@@ -240,10 +234,7 @@ pub fn pick<'a>(
                 activity,
                 session_id: entry.id.clone(),
                 line,
-                tokens: entry.view.context_tokens.filter(|_| live),
-                window: entry.view.context_window.filter(|_| {
-                    live && entry.harness != Some(hyprlayer_core::Harness::Antigravity)
-                }),
+                context: entry.context_use().filter(|_| live),
                 since: entry
                     .working_since
                     .filter(|_| activity == Activity::Working),
@@ -340,14 +331,9 @@ fn pty_fold(agents: &[PtyAgent]) -> HashMap<&str, (Activity, &str)> {
         })
 }
 
-fn meter(picked: &Picked) -> Option<Meter> {
-    let tokens = picked.tokens?;
-    // Only a window the harness reported: a guess shows a share that jumps once it reports one.
-    let window = picked.window.filter(|w| *w > 0)?;
-    Some(Meter {
-        tokens,
-        fraction: (tokens as f32 / window as f32).min(1.0),
-    })
+fn meter(picked: &Picked) -> Option<f32> {
+    let used = picked.context?.fraction()?;
+    Some(used.min(1.0) as f32)
 }
 
 /// `foldFleetItem`: the store's pick unless the PTY or the registry is strictly more urgent.

@@ -27,7 +27,7 @@ while [ $# -gt 0 ]; do
 done
 while IFS= read -r line; do
   case "$line" in
-    *control_response*) continue ;;
+    *control_response*|*control_request*) continue ;;
   esac
   [ -n "$inited" ] || { inited=1; printf '{"type":"system","subtype":"init","session_id":"%s","model":"claude-e2e","tools":[]}\n' "$sid"; }
   case "$line" in

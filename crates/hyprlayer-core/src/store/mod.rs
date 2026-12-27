@@ -6,6 +6,7 @@ mod migrations;
 mod projects;
 mod pty_agents;
 mod reviews;
+mod session_context;
 pub mod session_event_codec;
 mod sessions;
 mod workstreams;
@@ -16,6 +17,7 @@ pub use library::*;
 pub use projects::*;
 pub use pty_agents::*;
 pub use reviews::*;
+pub(crate) use session_context::MeasuredContext;
 pub use sessions::*;
 pub use workstreams::*;
 

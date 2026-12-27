@@ -25,6 +25,7 @@ pub struct Proxy {
     pub stalled: Arc<AtomicBool>,
     cut: watch::Sender<bool>,
     hidden: Arc<Mutex<Vec<String>>>,
+    unnamed: Arc<Mutex<Option<String>>>,
     hello_os: Arc<Mutex<HelloOs>>,
 }
 
@@ -40,6 +41,8 @@ impl Proxy {
         let pipes = stalled.clone();
         let hidden = Arc::new(Mutex::new(Vec::new()));
         let hides = hidden.clone();
+        let unnamed = Arc::new(Mutex::new(None));
+        let unnames = unnamed.clone();
         let hello_os = Arc::new(Mutex::new(HelloOs::PassThrough));
         let os_rewrites = hello_os.clone();
         rt.spawn(async move {
@@ -51,7 +54,9 @@ impl Proxy {
                 if let Ok(up) = socket::connect(&upstream).await {
                     let hide = hides.lock().expect("the hidden features").clone();
                     let os = os_rewrites.lock().expect("the hello os").clone();
-                    tokio::spawn(pipe(down, up, pipes.clone(), cuts.clone(), hide, os));
+                    let key = unnames.lock().expect("the unnamed key").clone();
+                    let edits = Edits { hide, os, key };
+                    tokio::spawn(pipe(down, up, pipes.clone(), cuts.clone(), edits));
                 }
             }
         });
@@ -59,6 +64,7 @@ impl Proxy {
             stalled,
             cut,
             hidden,
+            unnamed,
             hello_os,
         }
     }
@@ -66,6 +72,10 @@ impl Proxy {
     pub fn hide_features(&self, features: &[&str]) {
         *self.hidden.lock().expect("the hidden features") =
             features.iter().map(|f| f.to_string()).collect();
+    }
+
+    pub fn hide_key(&self, key: &str) {
+        *self.unnamed.lock().expect("the unnamed key") = Some(key.to_string());
     }
 
     pub fn hide_os(&self) {
@@ -86,14 +96,53 @@ impl Proxy {
     }
 }
 
+struct Edits {
+    hide: Vec<String>,
+    os: HelloOs,
+    key: Option<String>,
+}
+
+struct Blank {
+    key: Vec<u8>,
+    held: Vec<u8>,
+}
+
+impl Blank {
+    fn new(key: &str) -> Self {
+        Self {
+            key: format!("\"{key}\":").into_bytes(),
+            held: Vec::new(),
+        }
+    }
+
+    fn pass(&mut self, bytes: &[u8]) -> Vec<u8> {
+        let mut out = std::mem::take(&mut self.held);
+        out.extend_from_slice(bytes);
+        while let Some(at) = out.windows(self.key.len()).position(|w| w == self.key) {
+            out[at + 1] = b'_';
+        }
+        let split = (1..self.key.len().min(out.len() + 1))
+            .rev()
+            .find(|&n| out.ends_with(&self.key[..n]))
+            .unwrap_or(0);
+        self.held = out.split_off(out.len() - split);
+        out
+    }
+}
+
 async fn pipe(
     down: impl AsyncRead + AsyncWrite,
     up: impl AsyncRead + AsyncWrite,
     stalled: Arc<AtomicBool>,
     mut cut: watch::Receiver<bool>,
-    hidden: Vec<String>,
-    hello_os: HelloOs,
+    edits: Edits,
 ) {
+    let Edits {
+        hide: hidden,
+        os: hello_os,
+        key,
+    } = edits;
+    let mut blank = key.as_deref().map(Blank::new);
     let (mut down_rd, mut down_wr) = tokio::io::split(down);
     let (mut up_rd, mut up_wr) = tokio::io::split(up);
     let to_server = async {
@@ -121,7 +170,11 @@ async fn pipe(
             };
             // A read already parked when the stall began holds its bytes too.
             unstalled(&stalled).await;
-            if down_wr.write_all(&buf[..n]).await.is_err() {
+            let passed = match &mut blank {
+                Some(blank) => blank.pass(&buf[..n]),
+                None => buf[..n].to_vec(),
+            };
+            if down_wr.write_all(&passed).await.is_err() {
                 break;
             }
         }

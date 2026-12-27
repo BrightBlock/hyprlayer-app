@@ -8,6 +8,8 @@ use crate::claude::SessionEvent;
 use crate::claude::workflow::{self, SessionWorkflows, WorkflowLaunch};
 use crate::store::Db;
 
+use super::forwarder::Ingress;
+
 #[derive(Clone)]
 pub(crate) struct WorkflowChannel {
     pub tx: mpsc::UnboundedSender<SessionEvent>,
@@ -28,7 +30,7 @@ impl WorkflowChannel {
 
 pub(crate) fn spawn_workflow_ingress_pump(
     workflow: &WorkflowChannel,
-    ingress: mpsc::Sender<SessionEvent>,
+    ingress: Ingress,
 ) -> JoinHandle<()> {
     let rx = workflow.rx.clone();
     tokio::spawn(async move {

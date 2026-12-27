@@ -76,6 +76,7 @@ pub const TOOL_IMAGES: &str = "tool_images";
 pub const PROJECT_ICONS: &str = "project_icons";
 
 pub const ANTIGRAVITY_HARNESS: &str = "antigravity_harness";
+pub const SESSION_CONTEXT: &str = "session_context";
 
 /// The hello features a peer announced.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -101,6 +102,7 @@ pub struct Features {
     pub tool_images: bool,
     pub project_icons: bool,
     pub antigravity_harness: bool,
+    pub session_context: bool,
 }
 
 impl Features {
@@ -126,6 +128,7 @@ impl Features {
         tool_images: true,
         project_icons: true,
         antigravity_harness: true,
+        session_context: true,
     };
 
     /// Unknown names are a newer peer's, so they are ignored.
@@ -153,6 +156,7 @@ impl Features {
             tool_images: has(TOOL_IMAGES),
             project_icons: has(PROJECT_ICONS),
             antigravity_harness: has(ANTIGRAVITY_HARNESS),
+            session_context: has(SESSION_CONTEXT),
         }
     }
 
@@ -179,6 +183,7 @@ impl Features {
             (self.tool_images, TOOL_IMAGES),
             (self.project_icons, PROJECT_ICONS),
             (self.antigravity_harness, ANTIGRAVITY_HARNESS),
+            (self.session_context, SESSION_CONTEXT),
         ]
         .into_iter()
         .filter(|&(on, _)| on)

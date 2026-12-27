@@ -1,0 +1,167 @@
+{
+  "scenario": "gpui_context_unanswered",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "context": {
+              "figures": "53.9k / 400.0k",
+              "percent": 13
+            }
+          },
+          "guard": "the meter shows claude's answer",
+          "ok": true
+        }
+      ],
+      "step": "a measured chat"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "percent": null
+          },
+          "guard": "the figure goes as its replacement times out, mid-turn",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "asked": 4,
+            "context": {
+              "figures": "100.0k / 400.0k",
+              "percent": 25
+            }
+          },
+          "guard": "after three misses the turn's end asks once more, and its answer shows",
+          "ok": true
+        }
+      ],
+      "step": "three calls 11 s apart, none answered in time"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "contexts": [
+              {
+                "tokens": 120000
+              },
+              {
+                "tokens": 200000
+              },
+              {
+                "tokens": 300000
+              },
+              {
+                "tokens": 350000
+              }
+            ],
+            "opened": false
+          },
+          "guard": "each turn shows its tokens alone, and a click opens nothing",
+          "ok": true
+        }
+      ],
+      "step": "answers that can't be read"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "context": {
+              "figures": "452.0k / 400.0k",
+              "percent": 113
+            },
+            "rows": [
+              "System prompt | 3.2k | 0.8% | used",
+              "v Skills | 2.5k | 0.6% | used",
+              "  plan-release | 1.5k | 0.4% | used",
+              "  tidy-changelog | 1.0k | 0.3% | used",
+              "Messages | 446.3k | 111.6% | used",
+              "Free space | 0 | 0% | free",
+              "Autocompact buffer | 33.0k | 8.3% | buffer"
+            ]
+          },
+          "guard": "its own 113% shows, each row that names no kind falls where it belongs, and skills of fractional sizes open",
+          "ok": true
+        }
+      ],
+      "step": "claude answers again, past its window"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "context": {
+              "tokens": 380000
+            },
+            "opened": false
+          },
+          "guard": "the figure goes with it",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "context": {
+              "figures": "380.0k / 400.0k",
+              "percent": 95
+            }
+          },
+          "guard": "the next claude is asked, and answers",
+          "ok": true
+        }
+      ],
+      "step": "claude exits owing an answer"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "context": {
+              "tokens": 390000
+            },
+            "opened": false
+          },
+          "guard": "the chat has moved past its stored answer, so its tokens show alone",
+          "ok": true
+        }
+      ],
+      "step": "a server too old to measure takes the chat on, and this one comes back"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "context": null
+          },
+          "guard": "the old conversation's figure does not come back",
+          "ok": true
+        }
+      ],
+      "step": "measured again, then cleared under that older server"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "after": {
+              "tokens": 700000
+            },
+            "before": {
+              "figures": "380.0k / 400.0k",
+              "percent": 95
+            },
+            "opened": false,
+            "tips": [
+              "700,000 tokens used"
+            ]
+          },
+          "guard": "the answer holds until the chat resumes, then only its tokens show",
+          "ok": true
+        }
+      ],
+      "step": "measured again, then resumed on a claude too old to be asked"
+    }
+  ]
+}

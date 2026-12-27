@@ -22,6 +22,7 @@ use crate::error::UiError;
 use crate::navigation::Navigation;
 use hyprlayer_client::hosts::Target;
 
+mod breakdown;
 mod cluster;
 mod controls;
 mod goal_chip;

@@ -3,7 +3,7 @@ use std::time::Instant;
 use gpui::Context;
 use hyprlayer_client::session::transcript::is_terminal;
 use hyprlayer_core::{RuntimeEvent, SessionEvent, SessionState};
-use hyprlayer_models::ThoughtsIndexUpdateKind;
+use hyprlayer_models::{SessionContext, ThoughtsIndexUpdateKind};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::streams::SessionFrame;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -30,6 +30,7 @@ impl SessionModel {
             // A dropped connection ends every stream without an `Exited`.
             Notice::Connected => {
                 self.tail_reads = true;
+                self.read_context(cx);
                 if self.entry.is_some() {
                     self.liveness(Msg::Reattach, cx);
                 } else if self.meta.is_some() {
@@ -38,7 +39,8 @@ impl SessionModel {
                 }
             }
             Notice::Runtime(event) => self.runtime(event, cx),
-            Notice::Lost | Notice::EventsMissed => {}
+            Notice::EventsMissed => self.read_context(cx),
+            Notice::Lost => {}
         }
     }
 
@@ -94,6 +96,12 @@ impl SessionModel {
                     self.step(cx, |e, ctx| store::lifecycle(e, *state, ctx));
                 }
             }
+            RuntimeEvent::SessionGlance {
+                session_id, glance, ..
+            } if *session_id == self.id => {
+                self.contexts_heard += 1;
+                self.measured(glance.context, cx);
+            }
             RuntimeEvent::ThoughtsIndexUpdated { update, ids } => match update {
                 ThoughtsIndexUpdateKind::Updated => {
                     if let Some(ws) = self.credited() {
@@ -105,6 +113,33 @@ impl SessionModel {
             },
             _ => {}
         }
+    }
+
+    fn measured(&mut self, context: Option<SessionContext>, cx: &mut Context<Self>) {
+        let measured = context.filter(|c| c.percent.is_some());
+        if let Some(entry) = self.entry.as_mut().filter(|e| e.measured != measured) {
+            entry.measured = measured;
+            self.structural_rev += 1;
+            cx.notify();
+        }
+    }
+
+    fn read_context(&self, cx: &Context<Self>) {
+        if self.entry.is_none() {
+            return;
+        }
+        let (id, heard) = (self.id.clone(), self.contexts_heard);
+        self.rpc(
+            cx,
+            move |client| async move {
+                if !client.server_features().session_context {
+                    return Ok(None);
+                }
+                // server-compat: gated on session_context
+                client.get_session_context(id).await
+            },
+            move |read| Msg::ContextRead(heard, read),
+        );
     }
 
     /// Lifecycle edge observers (`Composer`'s turn clock, `Ready`) transition on: a frame burst
@@ -360,6 +395,14 @@ impl SessionModel {
                     error.message
                 )
             }
+            Msg::ContextRead(heard, Ok(context)) => {
+                if heard == self.contexts_heard {
+                    self.measured(context, cx);
+                }
+            }
+            Msg::ContextRead(_, Err(error)) => {
+                log::warn!("reading {}'s context failed: {}", self.id, error.message)
+            }
             Msg::RetryDue(retry) if retry == self.retry => self.step(cx, store::retry_due),
             Msg::RetryDue(_) => {}
             Msg::Unflash(device) => self.step(cx, |e, _| {
@@ -407,6 +450,7 @@ impl SessionModel {
         self.entry = Some(entry);
         self.watch.update(cx, |w, _| w.schedule());
         self.run(effects, cx);
+        self.read_context(cx);
         self.keep_unsent(cx);
         self.structural_rev += 1;
         cx.notify();

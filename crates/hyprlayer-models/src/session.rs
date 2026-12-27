@@ -470,6 +470,55 @@ pub struct SessionContext {
     pub tokens: u32,
     /// `None` until the harness names its window; the model then implies one.
     pub window: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub percent: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextBreakdown {
+    pub tokens: u32,
+    pub window: u32,
+    pub percent: u32,
+    pub rows: Vec<ContextRow>,
+}
+
+impl ContextBreakdown {
+    pub fn context(&self) -> SessionContext {
+        SessionContext {
+            tokens: self.tokens,
+            window: Some(self.window),
+            percent: Some(self.percent),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextRow {
+    pub name: String,
+    pub tokens: u32,
+    pub kind: ContextKind,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<ContextItem>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ContextKind {
+    Used,
+    Free,
+    Buffer,
+    Deferred,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextItem {
+    pub name: String,
+    pub tokens: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<ContextItem>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

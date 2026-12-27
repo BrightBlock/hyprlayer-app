@@ -184,11 +184,7 @@ impl Session {
 
     /// `usage` holds "<context tokens> <window>": the turn reports that fill and window.
     fn usage(&self) -> String {
-        let setting = self.setting("usage");
-        let mut numbers = setting
-            .split_whitespace()
-            .filter_map(|w| w.parse::<u64>().ok());
-        let (Some(tokens), Some(window)) = (numbers.next(), numbers.next()) else {
+        let Some((tokens, window)) = self.fill() else {
             return String::new();
         };
         emit(&format!(
@@ -230,14 +226,50 @@ impl Session {
 
     /// The next stdin line, logged as read; `None` at the end of stdin.
     fn read(&self, stdin: &mut impl BufRead) -> Option<String> {
-        let mut line = Vec::new();
-        match stdin.read_until(b'\n', &mut line) {
-            Ok(_) if line.last() == Some(&b'\n') => {}
-            _ => return None,
+        loop {
+            let mut line = Vec::new();
+            match stdin.read_until(b'\n', &mut line) {
+                Ok(_) if line.last() == Some(&b'\n') => {}
+                _ => return None,
+            }
+            append(&self.dir.join("stdin.log"), &line);
+            line.pop();
+            let line = String::from_utf8_lossy(&line).into_owned();
+            if !line.contains(r#""subtype":"get_context_usage""#) {
+                return Some(line);
+            }
+            self.context(&line);
         }
-        append(&self.dir.join("stdin.log"), &line);
-        line.pop();
-        Some(String::from_utf8_lossy(&line).into_owned())
+    }
+
+    fn context(&self, line: &str) {
+        if self.ctl("hold-context") {
+            await_release(&self.base);
+        }
+        let context = self.setting("context").replace('\n', "");
+        let answer = match (context.trim(), self.fill()) {
+            ("", None) => r#""subtype":"error","error":"no context""#.to_string(),
+            ("", Some((tokens, window))) => {
+                let percent = (tokens * 100 + window / 2) / window;
+                let free = window.saturating_sub(tokens);
+                format!(
+                    r#""subtype":"success","response":{{"categories":[{{"id":"messages","name":"Messages","tokens":{tokens},"kind":"used"}},{{"id":"free_space","name":"Free space","tokens":{free},"kind":"free"}}],"totalTokens":{tokens},"maxTokens":{window},"percentage":{percent}}}"#
+                )
+            }
+            (context, _) => format!(r#""subtype":"success","response":{context}"#),
+        };
+        emit(&format!(
+            r#"{{"type":"control_response","response":{{"request_id":"{}",{answer}}}}}"#,
+            request_id(line)
+        ));
+    }
+
+    fn fill(&self) -> Option<(u64, u64)> {
+        let setting = self.setting("usage");
+        let mut numbers = setting
+            .split_whitespace()
+            .filter_map(|w| w.parse::<u64>().ok());
+        numbers.next().zip(numbers.next())
     }
 
     fn run(mut self, stdin: &mut impl BufRead) {
@@ -510,7 +542,12 @@ impl Session {
         self.setting("script")
             .lines()
             .filter(|l| !l.trim().is_empty())
-            .for_each(|l| emit(&l.replace("{sid}", &self.sid).replace("{cwd}", &cwd)));
+            .for_each(|l| match l.strip_prefix("@sleep ") {
+                Some(ms) => {
+                    std::thread::sleep(Duration::from_millis(ms.trim().parse().unwrap_or(0)))
+                }
+                None => emit(&l.replace("{sid}", &self.sid).replace("{cwd}", &cwd)),
+            });
     }
 
     /// Ticks every unchecked box in the plan `tick-plan` names, on the turn its second line names.
@@ -632,11 +669,7 @@ fn read_number(path: &Path) -> i64 {
 
 /// Remote Control's reply between turns: `REMOTE_URL` while it is on.
 fn remote_control(line: &str) {
-    let id = line
-        .split(r#""request_id":""#)
-        .nth(1)
-        .and_then(|rest| rest.split('"').next())
-        .unwrap_or_default();
+    let id = request_id(line);
     let response = if line.contains(r#""enabled":true"#) {
         format!(r#"{{"session_url":"{REMOTE_URL}"}}"#)
     } else {
@@ -645,6 +678,13 @@ fn remote_control(line: &str) {
     emit(&format!(
         r#"{{"type":"control_response","response":{{"subtype":"success","request_id":"{id}","response":{response}}}}}"#
     ));
+}
+
+fn request_id(line: &str) -> &str {
+    line.split(r#""request_id":""#)
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .unwrap_or_default()
 }
 
 fn emit(line: &str) {
