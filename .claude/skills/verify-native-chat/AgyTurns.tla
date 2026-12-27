@@ -307,7 +307,7 @@ AgyOwesTurn ==
 \* ActorState::cut stores the Stop first, with every prompt agy still holds.
 Marked(log) ==
   IF dActive = <<>> THEN log
-  ELSE [log EXCEPT !.stopped = log.open /= "none",
+  ELSE [log EXCEPT !.stopped = @ \/ (log.open /= "none" /\ \E i \in 1..Len(dActive) : dActive[i][2] \in stored),
                    !.marks = @ \cup {m \in {dActive[i][2] : i \in 1..Len(dActive)} :
                                       log.open = "none" \/ m \notin stored}]
 
@@ -626,7 +626,7 @@ Logged(log, ev) ==
   CASE ev[1] = "echo" ->
          [log EXCEPT !.open = IF @ \in {"sent", "read"} THEN @
                               ELSE IF ev[2] \in OwnCmds THEN "own" ELSE "sent",
-                     !.stopped = @ \/ ev[2] \in log.marks, !.marks = @ \ {ev[2]}]
+                     !.stopped = ev[2] \in log.marks, !.marks = @ \ {ev[2]}]
     [] ev[1] = "ask" \/ ev = <<"toolResult", "none">> ->
          [log EXCEPT !.open = IF @ = "sent" THEN "read" ELSE @]
     [] ev[1] = "declined" /\ ev[2] \in log.marks ->

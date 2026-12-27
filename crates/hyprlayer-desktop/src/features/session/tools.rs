@@ -12,7 +12,7 @@ use hyprlayer_core::models::{ActionCount, ActionKind};
 use hyprlayer_core::tool_actions::{
     Call, TOKEN, classify, command_name, is_bookkeeping, mcp_parts, shell_command,
 };
-pub use hyprlayer_core::tool_actions::{Naming, base_name, parse_input};
+pub use hyprlayer_core::tool_actions::{Naming, SentMessage, Titles, base_name, parse_input};
 use regex::Regex;
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -106,6 +106,44 @@ pub fn display_name(name: &str, naming: Naming) -> String {
     }
 }
 
+pub fn sent_message(name: &str, input: &str) -> Option<SentMessage> {
+    hyprlayer_core::tool_actions::sent_message(name, None)?;
+    hyprlayer_core::tool_actions::sent_message(name, parse_input(input).as_ref())
+}
+
+pub fn is_subagent(id: &str) -> bool {
+    id.strip_prefix('a')
+        .is_some_and(|hex| hex.len() == 16 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+pub fn recipient(to: &str, naming: Naming) -> String {
+    if let Some(title) = naming.titles.and_then(|title| title(to)) {
+        return title;
+    }
+    let name = to.trim_start_matches('@');
+    match name.get(..8) {
+        _ if name.is_empty() => "another agent".into(),
+        _ if name == "main" => "the main agent".into(),
+        _ if is_subagent(name) => "a subagent".into(),
+        _ if name.starts_with("uds:") || name.starts_with("bridge:") => {
+            "another Claude session".into()
+        }
+        Some(short) if uuid::Uuid::parse_str(name).is_ok() => format!("agent {short}"),
+        _ => name.into(),
+    }
+}
+
+pub fn message_to(to: &str, naming: Naming) -> String {
+    format!("Message to {}", recipient(to, naming))
+}
+
+pub fn call_label(name: &str, input: &str, naming: Naming) -> String {
+    sent_message(name, input).map_or_else(
+        || display_name(name, naming),
+        |message| message_to(&message.to, naming),
+    )
+}
+
 /// Calls Claude Code leaves out of its transcript unless they fail.
 pub fn is_hidden(name: &str, failed: bool) -> bool {
     is_bookkeeping(name) && !failed
@@ -146,6 +184,7 @@ pub fn run_kind(name: &str, input: &str, naming: Naming) -> ActionCount {
         _ => ActionCount {
             kind: ActionKind::Other,
             server: None,
+            to: None,
             count: 1,
         },
     }
@@ -155,7 +194,7 @@ fn count(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-pub fn explore_label(actions: &[ActionCount], active: bool) -> String {
+pub fn explore_label(actions: &[ActionCount], active: bool, naming: Naming) -> String {
     let alone = actions.len() == 1;
     let verb = |now: &'static str, done: &'static str| if active { now } else { done };
     let parts: Vec<String> = actions
@@ -207,6 +246,11 @@ pub fn explore_label(actions: &[ActionCount], active: bool) -> String {
                     verb("running", "ran"),
                     count(n, "subagent", "subagents")
                 ),
+                (ActionKind::Message, _) => format!(
+                    "{} {}",
+                    verb("messaging", "messaged"),
+                    recipient(action.to.as_deref().unwrap_or_default(), naming)
+                ),
                 (ActionKind::Mcp | ActionKind::Other, _) => format!(
                     "{} {}",
                     verb("using", "used"),
@@ -228,6 +272,9 @@ pub fn explore_label(actions: &[ActionCount], active: bool) -> String {
 }
 
 pub fn summary(name: &str, input: &str, naming: Naming) -> String {
+    if let Some(message) = sent_message(name, input) {
+        return command_summary(&message.text);
+    }
     let Some(obj) = parse_input(input) else {
         return String::new();
     };
@@ -871,7 +918,7 @@ pub fn tool_line(name: &str, input: &str, naming: Naming) -> String {
             }
         }
         _ => {
-            let label = display_name(name, naming);
+            let label = call_label(name, input, naming);
             if summary.is_empty() {
                 label
             } else {
@@ -902,7 +949,7 @@ pub fn working_line(
             {
                 Some(Some(tool_line(name, input, naming)))
             }
-            ItemKind::User { .. } => Some(None),
+            ItemKind::User { .. } | ItemKind::Received { .. } => Some(None),
             _ => None,
         })
         .flatten()
@@ -910,10 +957,11 @@ pub fn working_line(
 }
 
 /// How `entry`'s tools are named in its lines.
-pub fn naming(entry: &super::store::SessionEntry) -> Naming<'_> {
+pub fn naming<'a>(entry: &'a super::store::SessionEntry, titles: Titles<'a>) -> Naming<'a> {
     Naming {
         harness: entry.harness,
         mcp_servers: &entry.view.mcp_servers,
         cwd: None,
+        titles: Some(titles),
     }
 }

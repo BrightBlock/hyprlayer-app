@@ -427,6 +427,7 @@ fn stamp_parent(parsed: ParsedLine, parent_id: &str) -> ParsedLine {
             uuid,
             is_replay,
             is_synthetic,
+            origin,
             ..
         } => ParsedLine::User {
             blocks,
@@ -434,6 +435,7 @@ fn stamp_parent(parsed: ParsedLine, parent_id: &str) -> ParsedLine {
             uuid,
             is_replay,
             is_synthetic,
+            origin,
         },
         other => other,
     }

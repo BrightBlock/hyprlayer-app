@@ -108,7 +108,7 @@ impl DocDetail {
         cx: &mut Context<Self>,
     ) -> Self {
         let services = cx.global::<ShellServices>().clone();
-        let source = Rc::new(Doc { id: id.clone() });
+        let source = Rc::new(Doc::new(id.clone()));
         let editor = cx
             .new(|cx| TextEditor::new(source, services.clone(), None, window, cx).without_stash());
         let preview = cx.new(|cx| TextViewState::markdown("", cx));
@@ -235,10 +235,12 @@ impl DocDetail {
     ) {
         match event {
             Edited::Opened => {
+                self.follow_id(cx);
                 self.show_body(cx);
                 self.decide_read(cx);
             }
             Edited::Replaced => {
+                self.follow_id(cx);
                 self.fm = FmEdit::default();
                 self.sync_inputs(window, cx);
                 self.show_body(cx);
@@ -258,6 +260,27 @@ impl DocDetail {
             Edited::SaveFailed => cx.emit(DetailEvent::SaveFailed),
         }
         cx.notify();
+    }
+
+    fn follow_id(&mut self, cx: &mut Context<Self>) {
+        let Some(new_id) = self.head(cx).map(|h| h.meta.id.clone()) else {
+            return;
+        };
+        if new_id == self.id {
+            return;
+        }
+        let old_id = std::mem::replace(&mut self.id, new_id.clone());
+        self.related.clear();
+        let (connection, io) = (self.services.connection.clone(), self.services.io.clone());
+        let read = fetch(|c: Arc<RpcClient>, id: String| async move { c.doc_web_url(id).await });
+        let scope_id = new_id.clone();
+        self.web_url = cx.new(|cx| {
+            Query::new(new_id.clone(), &[Topic::Docs], read, connection, io, cx)
+                .with_scope(crate::events::for_doc(scope_id))
+        });
+        if let Some(page) = self.page.upgrade() {
+            page.update(cx, |p, cx| p.follow_renamed_doc(&old_id, &new_id, cx));
+        }
     }
 
     /// Decided once per open, on the read data, so a later "Mark as unread" on the open doc sticks.

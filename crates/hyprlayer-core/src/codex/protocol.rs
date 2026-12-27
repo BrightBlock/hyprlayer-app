@@ -614,7 +614,7 @@ impl Translator {
             return vec![SessionEvent::PermissionResolved {
                 request_id,
                 allow: false,
-                withdrawn: false,
+                withdrawn: true,
                 by: None,
             }];
         }
@@ -628,7 +628,7 @@ impl Translator {
                 self.pending_questions.remove(&request_id);
                 SessionEvent::QuestionAnswered {
                     request_id,
-                    withdrawn: false,
+                    withdrawn: true,
                     by: None,
                 }
             })

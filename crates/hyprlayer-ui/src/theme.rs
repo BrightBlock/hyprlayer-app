@@ -206,6 +206,14 @@ fn contrast(a: Hsla, b: Hsla) -> f32 {
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
+const READABLE: f32 = 4.5;
+
+fn readable(ink: [u8; 3], p: &Palette) -> Hsla {
+    let (ink, panel) = (rgb3(ink), rgb3(p.panel));
+    let end = if panel.l > ink.l { 0.0 } else { 1.0 };
+    toward(ink, end, |c| contrast(c, panel) >= READABLE).unwrap_or(ink)
+}
+
 /// The status tints and diff inks `index.css` derives with `color-mix()`.
 #[derive(Clone, Copy, Debug)]
 pub struct Tints {
@@ -475,7 +483,7 @@ impl Named {
             Self::Cobalt => palette(
                 [
                     0x193549, 0x1f4662, 0x234a6a, 0x4a7ba8, 0xe1efff, 0xaacdee, 0x66c4ff, 0x0c0c0c,
-                    0xa5ff90, 0xff628c, 0xef5350, 0xffc600, 0x9effff,
+                    0xa5ff90, 0xff9d00, 0xef5350, 0xffc600, 0x9effff,
                 ],
                 [
                     0x1c3a55, 0x102538, 0x9effff, 0x66c4ff, 0x5b8aff, 0x7d6bff, 0xa06bff,
@@ -492,8 +500,8 @@ impl Named {
             ),
             Self::Solarized => palette(
                 [
-                    0x002b36, 0x073642, 0x0a4756, 0x1c5566, 0x93a1a1, 0x839496, 0xcb4b16, 0xffffff,
-                    0x2aa198, 0xd33682, 0xdc322f, 0x268bd2, 0x6c71c4,
+                    0x002b36, 0x073642, 0x0a4756, 0x1c5566, 0xc3cdcd, 0xa3b1b1, 0xcb4b16, 0xffffff,
+                    0x2aa198, 0xd33682, 0xef5350, 0x268bd2, 0x6c71c4,
                 ],
                 [
                     0x04313e, 0x002028, 0x2aa198, 0x268bd2, 0x6c71c4, 0xa05cbf, 0xd33682,
@@ -526,7 +534,7 @@ impl Tints {
             diff_del: rgb3(p.bad),
             q_card_bg: rgb3(mix(p.warn, p.panel, 0.06)),
             q_card_border: rgb3(mix(p.warn, p.panel, 0.28)),
-            q_label: rgb3(p.warn),
+            q_label: readable(p.warn, p),
             fail_card_bg: rgb3(mix(p.bad, p.panel, 0.06)),
             fail_card_border: rgb3(mix(p.bad, p.panel, 0.28)),
             radio_border: rgb3(p.ink_dim).opacity(0.5),
@@ -584,9 +592,9 @@ impl Tokens {
             info: rgb3(info),
             ok: rgb3(p.ok),
             warn: rgb3(p.warn),
-            warn_ink: rgb3(warn_ink),
+            warn_ink: readable(warn_ink, p),
             bad: rgb3(bad),
-            bad_ink: rgb3(bad_ink),
+            bad_ink: readable(bad_ink, p),
             diff_add: rgb3(p.ok),
             diff_del: rgb3(bad),
             brand: rgb3(p.brand),

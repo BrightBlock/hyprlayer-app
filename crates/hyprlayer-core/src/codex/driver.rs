@@ -629,12 +629,52 @@ impl CodexDriver {
     }
 
     pub fn interrupt(&self) -> Result<()> {
-        let stop = {
-            let mut state = self.link.state();
+        let (stop, cancels) = {
+            let mut guard = self.link.state();
+            let state = &mut *guard;
             state.mark_waiting(false);
-            self.link.cut(&mut state)
+            let stop = self.link.cut(state);
+            let approvals = state
+                .pending_approvals
+                .drain()
+                .map(|(request_id, (rpc_id, kind))| {
+                    (
+                        SessionEvent::PermissionResolved {
+                            request_id,
+                            allow: false,
+                            withdrawn: true,
+                            by: None,
+                        },
+                        rpc_id,
+                        approval_reply(&kind, false, None),
+                    )
+                });
+            let questions = state
+                .pending_questions
+                .drain()
+                .map(|(request_id, pending)| {
+                    let body = question_reply(&pending, &json!({}));
+                    (
+                        SessionEvent::QuestionAnswered {
+                            request_id,
+                            withdrawn: true,
+                            by: None,
+                        },
+                        pending.rpc_id,
+                        body,
+                    )
+                });
+            let cancels: Vec<_> = approvals.chain(questions).collect();
+            (stop, cancels)
         };
-        stop.map_or(Ok(()), |stop| self.write(stop))
+        if let Some(stop) = stop {
+            self.write(stop)?;
+        }
+        for (event, rpc_id, body) in cancels {
+            let _ = self.link.events.send(event);
+            let _ = self.reply(rpc_id, body);
+        }
+        Ok(())
     }
 
     pub async fn rewind_to_ordinal(&self, ordinal: usize) -> Result<()> {

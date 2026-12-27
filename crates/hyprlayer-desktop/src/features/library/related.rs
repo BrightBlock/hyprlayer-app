@@ -46,6 +46,12 @@ pub(super) struct Related {
     picker: Option<Picker>,
 }
 
+impl Related {
+    pub(super) fn clear(&mut self) {
+        self.resolved = None;
+    }
+}
+
 struct Picker {
     input: Entity<InputState>,
     docs: Entity<Query<ThoughtQuery, QueryResult>>,

@@ -320,13 +320,7 @@ impl ProviderPicker {
                             Some(Key::External),
                             false,
                             ui::click(move |_, cx| {
-                                crate::effects::run(
-                                    crate::effects::Effect::OpenUrl {
-                                        url: url.clone(),
-                                        browser: None,
-                                    },
-                                    cx,
-                                )
+                                crate::effects::open_link(url.clone(), cx);
                             }),
                             cx,
                         ))

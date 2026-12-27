@@ -501,6 +501,14 @@ impl LibraryPage {
         cx.notify();
     }
 
+    pub(super) fn follow_renamed_doc(&mut self, old: &str, new: &str, cx: &mut Context<Self>) {
+        if self.selected.as_deref() == Some(old) {
+            self.selected = Some(new.to_string());
+            self.remember_doc(cx);
+            cx.notify();
+        }
+    }
+
     /// `useLibraryScope`'s doc: with the last search, and with its project's.
     fn remember_doc(&mut self, cx: &mut Context<Self>) {
         self.memory.last_doc = self.selected.clone();

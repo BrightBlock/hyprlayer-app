@@ -44,10 +44,10 @@ pub use review::{
 pub use runtime::{DocStateChange, RuntimeEvent, ThoughtsIndexUpdateKind};
 pub use script::{RunPhase, ScriptKind, ScriptRuntime, ScriptStatus};
 pub use session::{
-    ClientRef, ContextBreakdown, ContextItem, ContextKind, ContextRow, CutBy, ExitOutcome,
-    LogCursor, Question, QuestionAnswers, QuestionOption, RelaunchReason, RevisedTurn, Session,
-    SessionContext, SessionEvent, SessionGlance, SessionLogEntry, SessionOrigin, SessionRev,
-    SessionState, SessionStreamItem, SessionTurns, TaskProgress, TurnKind, TurnStatus,
+    ClientRef, CommandCause, ContextBreakdown, ContextItem, ContextKind, ContextRow, CutBy,
+    ExitOutcome, LogCursor, Question, QuestionAnswers, QuestionOption, RelaunchReason, RevisedTurn,
+    Session, SessionContext, SessionEvent, SessionGlance, SessionLogEntry, SessionOrigin,
+    SessionRev, SessionState, SessionStreamItem, SessionTurns, TaskProgress, TurnKind, TurnStatus,
 };
 pub use skill::{SkillScope, SkillSourceKind, SkillTarget};
 pub use swap::idle_for_swap;

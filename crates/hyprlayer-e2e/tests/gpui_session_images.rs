@@ -330,10 +330,26 @@ fn gpui_session_images() {
         d["session"]["imageLightbox"]["index"] == index
             && d["session"]["imageLightbox"]["count"] == 2
     };
+    let hovered = !shell.hover_tips(&thumbs[1]).is_empty();
+    shell.move_to(gpui::point(gpui::px(600.0), gpui::px(300.0)));
+    shell.advance_clock(Duration::from_secs(1));
+    shell.hover(&thumbs[1]);
+    shell.advance_clock(Duration::from_millis(150));
     let opened_at = shell.click(&thumbs[1])
         && shell
             .wait(SETTLE, |d| painted(d, "image-lightbox") && at(d, 1))
             .0;
+    shell.next_frames(3);
+    shell.advance_clock(Duration::from_secs(1));
+    let over: Vec<Value> = (shell.dump()["painted"].as_array().into_iter().flatten())
+        .filter(|id| id.as_str().is_some_and(|id| id.starts_with("tooltip:")))
+        .cloned()
+        .collect();
+    j.guard(
+        "a hover shows the thumbnail's name, and a click before it shows leaves the picture clear",
+        hovered && over.is_empty(),
+        json!({ "hovered": hovered, "over": over }),
+    );
     let arrows = painted(&shell.dump(), "image-lightbox-prev")
         && painted(&shell.dump(), "image-lightbox-next");
     let prev = shell.click("image-lightbox-prev") && shell.wait(SETTLE, |d| at(d, 0)).0;
