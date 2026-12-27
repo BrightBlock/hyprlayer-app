@@ -46,6 +46,19 @@
       "guards": [
         {
           "evidence": {
+            "shown": true,
+            "stored": "~/repos-moved"
+          },
+          "guard": "the page says why, and the stored path stays",
+          "ok": true
+        }
+      ],
+      "step": "a path the server can't save goes back with its reason"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "foreignRefused": true,
             "foreignWritten": false,
             "validSaved": true
