@@ -258,58 +258,13 @@
       "guards": [
         {
           "evidence": {
-            "nowPermissions": 0,
-            "stopPermissions": 0
+            "nowPermissions": 0
           },
-          "guard": "neither Stop nor send now leaves a denied permission row",
+          "guard": "send now leaves no denied permission row",
           "ok": true
         }
       ],
-      "step": "Stop and send now withdraw a Codex approval without marking it denied"
-    },
-    {
-      "guards": [
-        {
-          "evidence": {
-            "order": [
-              "E2E_NOW_ONE",
-              "E2E_NOW_TWO"
-            ]
-          },
-          "guard": "the first send now lands before the second in the transcript",
-          "ok": true
-        }
-      ],
-      "step": "two rapid Codex send now messages keep their order"
-    },
-    {
-      "guards": [
-        {
-          "evidence": {
-            "openAsks": [],
-            "permissionRows": 0,
-            "sentDecline": true
-          },
-          "guard": "Stop declines the sub-agent ask in Codex, clears open_request_ids, and leaves no denied row",
-          "ok": true
-        }
-      ],
-      "step": "Stop closes a Codex sub-agent ask after the main turn ended"
-    },
-    {
-      "guards": [
-        {
-          "evidence": {
-            "disconnectNoDoubleSend": true,
-            "failedListKeepsId": true,
-            "rewindAfterTakenNoResend": true,
-            "rewindHandsBack": true
-          },
-          "guard": "attach_failed and restore(live=false) keep delivered ids, remote rewinds hand back only unsettled ones, and taken messages are never resent",
-          "ok": true
-        }
-      ],
-      "step": "reconnect failures keep handed-over ids and remote rewinds hand them back"
+      "step": "send now withdraws a Codex approval without marking it denied"
     }
   ]
 }

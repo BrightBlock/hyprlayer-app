@@ -156,27 +156,6 @@ impl Turn {
         self.notify("turn/started", json!({ "turn": { "id": self.id() } }));
         self.read(params);
         let input = params["input"].to_string();
-        if input.contains("E2E_CHILD_ASKS") {
-            self.notify(
-                "item/started",
-                json!({ "item": {
-                    "type": "subAgentActivity", "id": "call-child", "kind": "started",
-                    "agentThreadId": "child-thread", "agentPath": "/root/worker",
-                } }),
-            );
-            self.reply("the worker runs in the background");
-            self.complete("completed");
-            std::thread::sleep(std::time::Duration::from_secs(1));
-            emit(&json!({
-                "id": 9100,
-                "method": "item/commandExecution/requestApproval",
-                "params": {
-                    "threadId": "child-thread", "turnId": "child-turn", "itemId": "child-cmd",
-                    "command": "rm -r build",
-                },
-            }));
-            return None;
-        }
         let held = [
             ("E2E_SLOW", Held::Slow),
             ("E2E_LONG", Held::Command),

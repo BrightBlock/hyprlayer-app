@@ -5,7 +5,7 @@ use hyprlayer_client::session::transcript::{
     parked_state, reduce_event, resolve_permission, resolve_question,
 };
 use hyprlayer_core::models::{ExitOutcome, QuestionAnswers};
-use hyprlayer_core::{PermissionMode, SessionEvent, SessionState};
+use hyprlayer_core::{Harness, PermissionMode, SessionEvent, SessionState};
 use hyprlayer_server::streams::SessionFrame;
 
 use super::super::rows::{GOAL_PROMPT, is_auth_exit};
@@ -13,8 +13,8 @@ use super::delivery::{hand_back, resolve};
 use super::dispatch::dispatch;
 use super::restore::{Attached, attached, resume};
 use super::{
-    Ctx, Effect, Fold, HandBack, Hold, Link, Owed, QueuedMessage, Relaunch, SessionEntry, Undo,
-    Until, is_busy, is_working, stamp,
+    Ctx, Decline, Effect, Fold, HandBack, Hold, Link, Owed, QueuedMessage, Relaunch, SessionEntry,
+    Undo, Until, is_busy, is_working, stamp,
 };
 
 pub fn respond_permission(
@@ -132,7 +132,10 @@ fn open_permission_request_ids(entry: &SessionEntry, tool: Option<&str>) -> Vec<
 }
 
 pub fn interrupt_session(_entry: &mut SessionEntry) -> Vec<Effect> {
-    vec![Effect::Interrupt { check: false }]
+    vec![Effect::Interrupt {
+        declines: Vec::new(),
+        check: false,
+    }]
 }
 
 /// Stop: queued messages go back to the composer, withdrawn first, or claude starts them as the
@@ -185,13 +188,33 @@ pub fn withdrawn(entry: &mut SessionEntry, taken: &[String], ctx: &Ctx) -> Vec<E
 
 fn stop_interrupt(entry: &mut SessionEntry, ctx: &Ctx) -> Vec<Effect> {
     entry.stop_unsettled = true;
+    let mut declines = Vec::new();
     if is_busy(&entry.view) && !is_working(&entry.view) {
+        let question = entry
+            .view
+            .pending_question
+            .as_ref()
+            .map(|q| q.request_id.clone());
+        let permissions = open_permission_request_ids(entry, None);
         cancel_pending_prompts(&mut entry.view);
         entry.view.streaming = false;
         entry.view.state = parked_state(&entry.view);
         stamp(entry, ctx.now);
+        // WHY: OpenCode's abort and Antigravity's session/cancel cancel their asks themselves; declining first would end the turn or release queued prompts.
+        if !matches!(
+            entry.harness,
+            Some(Harness::Opencode | Harness::Antigravity)
+        ) {
+            declines = match question {
+                Some(id) => vec![Decline::Question(id)],
+                None => permissions.into_iter().map(Decline::Permission).collect(),
+            };
+        }
     }
-    vec![Effect::Interrupt { check: true }]
+    vec![Effect::Interrupt {
+        declines,
+        check: true,
+    }]
 }
 
 // WHY: the stopped turn can end behind another device's send, whose items wait for a pull.

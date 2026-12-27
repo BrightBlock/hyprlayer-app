@@ -4,7 +4,7 @@ use std::task::Poll;
 use gpui::Context;
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::SessionEvent;
-use hyprlayer_core::models::SessionRev;
+use hyprlayer_core::models::{QuestionAnswers, SessionRev};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::rpc::WatchedSession;
 use hyprlayer_server::streams::{SessionEvents, SessionFrame, StreamRequest, StreamResponse};
@@ -212,9 +212,25 @@ impl SessionModel {
                 move |client| async move { client.answer_question(id, request_id, answers).await },
                 move |result| Msg::Answered(undo, "Your answer didn't reach the agent", result),
             ),
-            Effect::Interrupt { check } => {
+            Effect::Interrupt { declines, check } => {
                 let tx = self.tx.clone();
                 self.fire(cx, move |client| async move {
+                    for decline in declines {
+                        let declined = match decline {
+                            store::Decline::Question(request_id) => {
+                                let none = QuestionAnswers::default();
+                                client.answer_question(id.clone(), request_id, none).await
+                            }
+                            store::Decline::Permission(request_id) => {
+                                client
+                                    .respond_permission(id.clone(), request_id, false, None)
+                                    .await
+                            }
+                        };
+                        if let Err(e) = declined {
+                            log::warn!("declining {id}'s open prompt failed: {}", e.message);
+                        }
+                    }
                     if let Err(e) = client.interrupt_session(id.clone()).await {
                         log::warn!("interrupting {id} failed: {}", e.message);
                     }

@@ -245,7 +245,6 @@ pub struct SessionEntry {
     pub pull: Pull,
     /// TS's `reloads`: a whole re-read after a rewind is running.
     pub reloading: bool,
-    pub rewound_reload: bool,
     /// TS's `flushing`: one queued message is on its way.
     pub flushing: bool,
     pub deferred: Vec<Deferred>,
@@ -393,6 +392,12 @@ pub struct Undo {
     pub answered: Box<SessionView>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Decline {
+    Question(String),
+    Permission(String),
+}
+
 /// What a relaunch runs on; `None` keeps the session's own.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Relaunch {
@@ -456,7 +461,9 @@ pub enum Effect {
         answers: QuestionAnswers,
         undo: Undo,
     },
+    /// The declines go out first, in order; `check` re-checks the turn after `STOP_ESCALATION`.
     Interrupt {
+        declines: Vec<Decline>,
         check: bool,
     },
     /// `for_stop`: Stop's escalation, which leaves the session revivable by its agents.

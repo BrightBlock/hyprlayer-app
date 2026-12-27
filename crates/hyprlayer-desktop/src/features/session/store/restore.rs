@@ -15,14 +15,13 @@ use hyprlayer_server::streams::SessionFrame;
 use super::super::sync::{SyncInput, TurnAuthor, turn_openers};
 use super::controls::settle_owed;
 use super::delivery::{
-    abandon_resumed, flush_queued_message, hand_back, hand_over, resolve, settle_folded,
-    settle_unconfirmed,
+    abandon_resumed, flush_queued_message, hand_over, resolve, settle_folded, settle_unconfirmed,
 };
 use super::dispatch::receive;
 use super::sync::{finish_reload, sync_input};
 use super::{
-    Ctx, Effect, Fetched, Fold, HandBack, Hold, Link, Meta, Pull, Read, ReadFor, Revs,
-    SessionEntry, Until, epoch_advanced, stamp, truthy,
+    Ctx, Effect, Fetched, Fold, Hold, Link, Meta, Pull, Read, ReadFor, Revs, SessionEntry, Until,
+    epoch_advanced, stamp, truthy,
 };
 
 /// Who opened a fold's turns, and where it ended.
@@ -169,7 +168,6 @@ pub fn restore(meta: Meta, read: &Read, live: bool, ctx: &Ctx) -> (SessionEntry,
         stop_unsettled: false,
         pull: Pull::Idle,
         reloading: false,
-        rewound_reload: false,
         flushing: false,
         deferred: Vec::new(),
         divider: None,
@@ -214,7 +212,6 @@ pub fn read_landed(
         Fetched::Onto(read) => match fold_onto(entry, &read, ctx.self_id) {
             Some(folded) => (folded, read),
             None => {
-                entry.rewound_reload = true;
                 return vec![Effect::ReadLog {
                     fold: Fold::Whole,
                     purpose,
@@ -237,9 +234,6 @@ pub fn read_landed(
             entry.live = false;
             let mut effects = fold_loaded(entry, &read, ctx);
             effects.extend(settle_folded(entry, ctx));
-            if entry.reloading || std::mem::take(&mut entry.rewound_reload) {
-                effects.extend(hand_back(entry, &HandBack::All, true).1);
-            }
             effects.extend(finish_reload(entry, ctx));
             effects
         }
@@ -257,7 +251,6 @@ pub fn read_failed(
     let mut effects = Vec::new();
     if let ReadFor::Resume { .. } = purpose {
         entry.link = Link::Detached;
-        entry.rewound_reload = false;
         effects.extend(abandon_resumed(entry, false));
         effects.extend(settle_owed(entry));
     }
@@ -298,9 +291,6 @@ pub fn attached(
     }
     entry.harness = Some(attach.harness);
     effects.extend(settle_folded(entry, ctx));
-    if entry.reloading || std::mem::take(&mut entry.rewound_reload) {
-        effects.extend(hand_back(entry, &HandBack::All, true).1);
-    }
     effects.extend(settle_owed(entry));
     // Relaunching for that pick: the sends wait for the harness that replaces this one.
     if entry.link == Link::Resuming {
@@ -347,7 +337,6 @@ pub fn attach_failed(
     ctx: &Ctx,
 ) -> Vec<Effect> {
     if attempt == 1 && epoch_advanced(&error) {
-        entry.rewound_reload = true;
         return vec![Effect::ReadLog {
             fold: Fold::Whole,
             purpose: ReadFor::Resume { attempt: 2 },
@@ -355,7 +344,6 @@ pub fn attach_failed(
     }
     entry.link = Link::Detached;
     entry.live = false;
-    entry.rewound_reload = false;
     entry.view.state = failed_state(&entry.view);
     stamp(entry, ctx.now);
     let keep = error.code == "harness_crashed_at_start";
