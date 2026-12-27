@@ -45,6 +45,7 @@ one goes in the spec and in this table, with how archive confirms it is gone.
 | `watch` | `WatchHandle::release`, index/watcher.rs:33 | `configure` after the unwatches; notify's Windows thread answers it only after closing their handles (watcher.rs:43) |
 | `terminal` | `TerminalRegistry::remove_for_workstream` (runtime/terminal_registry.rs:103) → `PtySession::kill` (terminal/mod.rs:811) ends the terminal's job | `PtySession::released` (terminal/mod.rs:832): the job has no processes; awaited in `stop_for_archive` (workstreams.rs:2198) |
 | `script` | `ScriptRegistry::clear_workstream` (runtime/script_registry.rs:153), a `PtySession` | as `terminal` |
+| `archive_script` | what the Archive script left running: `Run::drive` ends its job once the script exits (`ends_with_child`, runtime/scripts.rs) | `end_tree` (process/mod.rs): the job has no processes, before the run returns and the archive goes on |
 | `harness` | `end_quietly_and_await_exit` (workstreams.rs:2184) | `SupervisedChild::wait` (process/mod.rs:539) returns only once the harness's job is empty, before the session leaves the registry |
 
 | Model action | Code |

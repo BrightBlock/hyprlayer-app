@@ -30,6 +30,13 @@ const FAILS_MIDWAY: &str = if cfg!(windows) {
     "printf 'STEP_%s\\n' ONE\nsh -c 'exit 3'\nprintf 'STEP_%s\\n' TWO"
 };
 
+const LEAVES_A_CHILD: &str = if cfg!(windows) {
+    "Start-Process -NoNewWindow powershell '-Command Start-Sleep -Seconds 60'\n'LEFT_' + 'ONE'"
+} else {
+    "sleep 60 &\nprintf 'LEFT_%s\\n' ONE"
+};
+const LEFTOVER_BOUND: Duration = Duration::from_secs(30);
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn script_lifecycle() {
     let sandbox = Sandbox::new();
@@ -263,6 +270,38 @@ async fn script_lifecycle() {
         "sh stops at the failing command with its code; PowerShell runs on and exits with its last command's status",
         first && as_its_shell,
         json!({ "first": first, "asItsShellDoes": as_its_shell }),
+    );
+
+    j.step("an Archive script that leaves a process running");
+    j.call(
+        &client,
+        Request::SetScripts {
+            project_path: project.clone(),
+            scripts: ScriptSettings {
+                setup: String::new(),
+                run: RUN_SCRIPT.into(),
+                archive: LEAVES_A_CHILD.into(),
+            },
+        },
+    )
+    .await
+    .expect("set_scripts");
+    let archived = tokio::time::timeout(
+        LEFTOVER_BOUND,
+        j.call(
+            &client,
+            Request::ArchiveWorkstream {
+                id: ws.clone(),
+                skip_scripts: false,
+            },
+        ),
+    )
+    .await
+    .is_ok_and(|archived| archived.is_ok());
+    j.guard(
+        "archiving ends when the script does, not when the process it left behind does",
+        archived,
+        json!({ "archived": archived }),
     );
 
     j.step("shutdown");
