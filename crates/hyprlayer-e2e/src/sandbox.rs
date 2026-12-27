@@ -455,6 +455,14 @@ impl Sandbox {
 
     fn pin_tool(&self, name: &str, path: &Path) {
         assert!(ABSENT.contains(&name), "{name} has no sandbox override");
+        self.write_pin(name, path);
+    }
+
+    pub fn pin_cli(&self, path: &Path) {
+        self.write_pin("hyprlayer", path);
+    }
+
+    fn write_pin(&self, name: &str, path: &Path) {
         let settings_path = self.app_config.join("settings.json");
         let mut settings = self.read_json(&settings_path);
         if name == "antigravity" {

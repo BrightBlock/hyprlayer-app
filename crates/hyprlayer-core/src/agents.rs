@@ -1,5 +1,7 @@
+use std::fs::File;
 use std::path::{Path, PathBuf};
 
+use same_file::Handle;
 use serde::{Deserialize, Serialize};
 
 use crate::docs::frontmatter::{
@@ -488,9 +490,49 @@ pub(crate) fn link_targets_store(path: &Path, store_root: &Path) -> bool {
     // pair switch), leaving each file a plain entry read_link cannot classify;
     // canonicalizing the file catches that layout. The read_link check above
     // still covers dangling per-file links, which canonicalize refuses.
-    std::fs::canonicalize(path)
-        .map(|canonical| path_is_within(&canonical, store_root))
-        .unwrap_or(false)
+    std::fs::canonicalize(path).is_ok_and(|canonical| path_is_within(&canonical, store_root))
+        || is_store_file(path, store_root)
+}
+
+// WHY: where Windows refuses a symlink the CLI makes a hard link, which reads as an ordinary file: only being
+// the same file as one in the store tells it from the person's own, even one with the same content.
+pub(crate) fn is_store_file(path: &Path, store_root: &Path) -> bool {
+    let Some(file) = path
+        .is_file()
+        .then(|| File::open(path).ok())
+        .flatten()
+        .filter(may_have_other_names)
+        .and_then(|file| Handle::from_file(file).ok())
+    else {
+        return false;
+    };
+    let (namesakes, others): (Vec<_>, Vec<_>) = walkdir::WalkDir::new(store_root)
+        .into_iter()
+        .flatten()
+        .filter(|entry| entry.file_type().is_file())
+        .partition(|entry| Some(entry.file_name()) == path.file_name());
+    namesakes
+        .iter()
+        .chain(&others)
+        .any(|entry| Handle::from_path(entry.path()).is_ok_and(|stored| stored == file))
+}
+
+#[cfg(unix)]
+fn may_have_other_names(file: &File) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    file.metadata().map_or(true, |m| m.nlink() > 1)
+}
+
+#[cfg(windows)]
+fn may_have_other_names(file: &File) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: `file` keeps the handle open for the call, and `info` outlives it.
+    let read = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } != 0;
+    !read || info.nNumberOfLinks > 1
 }
 
 pub(crate) fn path_is_within(path: &Path, root: &Path) -> bool {

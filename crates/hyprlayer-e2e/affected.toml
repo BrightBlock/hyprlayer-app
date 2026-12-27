@@ -279,6 +279,10 @@
 "crates/hyprlayer-core/src/storage_path.rs" = ["gpui_settings", "settings_persistence", "onboarding_input", "gpui_add_project"]
 "crates/hyprlayer-core/src/store/library.rs" = ["doc_ids_respelled", "doc_status_lifecycle", "library_mail", "gpui_library", "gpui_doc_detail", "gpui_dashboard"]
 "crates/hyprlayer-core/src/store/migrations.rs" = ["settings_persistence", "doc_ids_respelled", "stale_session_rows", "library_mail", "gpui_dashboard", "gpui_context_breakdown"]
+# the bundle calls behind Settings, the Workshop's footer and setup's agents step
+"crates/hyprlayer-core/src/agent_bundle.rs" = ["agent_files", "agent_hard_links", "gpui_dashboard", "gpui_discover", "gpui_onboarding", "gpui_settings", "gpui_setup_offline", "gpui_system_agents", "gpui_workshop"]
+"crates/hyprlayer-e2e/tests/agent_hard_links.rs" = ["agent_hard_links"]
+"crates/hyprlayer-e2e/golden/agent_hard_links.json" = ["agent_hard_links"]
 "crates/hyprlayer-core/src/error.rs" = ["onboarding_input", "doc_round_trip", "project_management", "skill_sources", "worktree_files", "transcript_revisions", "failed_start", "agent_files", "review_lifecycle", "workstream_branch_rename", "gpui_settings"]
 "crates/hyprlayer-core/src/claude/context.rs" = ["gpui_context_breakdown"]
 "crates/hyprlayer-core/src/runtime/sessions/context.rs" = ["gpui_context_breakdown", "context_resets"]

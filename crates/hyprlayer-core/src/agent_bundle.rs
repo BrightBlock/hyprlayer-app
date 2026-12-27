@@ -3,6 +3,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::agents::is_store_file;
 use crate::hyprcli::AiStatus;
 use crate::repos::expand_user_path;
 
@@ -131,14 +132,14 @@ pub fn clear_link_collisions(
         let Ok(target) = expand_user_path(target, home) else {
             continue;
         };
+        let Ok(store) = expand_user_path(root, home) else {
+            continue;
+        };
         // codex is linked its skills out of the claude bundle, and its own manifest never
         // mentions them, so every bundle has to be checked against every target
         for source in &status.platforms {
-            let Ok(bundle) = expand_user_path(root, home) else {
-                continue;
-            };
-            let bundle = bundle.join(version).join(&source.id);
-            let one = resolve_collisions(&bundle, &target, stamp);
+            let bundle = store.join(version).join(&source.id);
+            let one = resolve_collisions(&store, &bundle, &target, stamp);
             report.replaced.extend(one.replaced);
             report.backed_up.extend(one.backed_up);
         }
@@ -235,7 +236,12 @@ fn unit_matches_bundle(unit_dir: &Path, bundle_unit: &Path, expected: &[&Manifes
 
 /// Clear the target paths that block the CLI from linking its bundle: delete the ones that
 /// already match it byte for byte, rename the rest aside as `<name>.bak-<stamp>`.
-pub fn resolve_collisions(bundle_dir: &Path, target: &Path, stamp: &str) -> CollisionReport {
+pub fn resolve_collisions(
+    store_root: &Path,
+    bundle_dir: &Path,
+    target: &Path,
+    stamp: &str,
+) -> CollisionReport {
     let bundle_files = read_manifest(&bundle_dir.join("manifest.json"));
     let copied: Vec<String> = read_manifest(&target.join(TARGET_MANIFEST))
         .into_iter()
@@ -259,7 +265,7 @@ pub fn resolve_collisions(bundle_dir: &Path, target: &Path, stamp: &str) -> Coll
         let Ok(meta) = std::fs::symlink_metadata(&path) else {
             continue;
         };
-        if meta.file_type().is_symlink() {
+        if meta.file_type().is_symlink() || is_store_file(&path, store_root) {
             continue;
         }
         let expected: Vec<&ManifestFile> = bundle_files

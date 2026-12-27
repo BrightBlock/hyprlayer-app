@@ -3,6 +3,7 @@ mod agent_breadth;
 mod agent_child_notices;
 mod agent_control_read;
 mod agent_files;
+mod agent_hard_links;
 mod agent_person_stop;
 mod agent_spawn_and_message;
 mod agent_spawn_in_cli;
