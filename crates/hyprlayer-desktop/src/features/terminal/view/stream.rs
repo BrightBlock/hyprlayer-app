@@ -640,14 +640,10 @@ impl TerminalView {
             return;
         }
         self.fit = Some(fit);
-        let unfed = matches!(self.kind, Kind::Output { .. })
-            || self.exited.is_some()
-            || self.error.is_some();
+        let unfed = matches!(self.kind, Kind::Output { .. }) || self.exited.is_some();
         if !self.started {
             self.start(cx);
         } else if unfed {
-            // WHY: a local reflow moves rows in and out of history that the server never counts.
-            self.link.history = None;
             self.invalidate_hover();
             let _ = self.screen.resize(fit.0, fit.1);
         } else {

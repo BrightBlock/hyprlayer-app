@@ -552,9 +552,9 @@ impl Render for TerminalView {
         let drops = self.kind.takes_drops();
         let status = self.error.clone().map(|error| {
             div()
-                .flex_none()
-                .px(zpx(12.0))
-                .pb(zpx(8.0))
+                .absolute()
+                .bottom(zpx(8.0))
+                .left(zpx(12.0))
                 .typed(Type::Meta)
                 .text_color(t.bad)
                 .child(error)
