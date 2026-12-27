@@ -51,6 +51,14 @@ pub fn stdin(sandbox: &Sandbox, session_id: &str) -> Vec<Value> {
         .collect()
 }
 
+pub fn launches(sandbox: &Sandbox, session_id: &str) -> Vec<String> {
+    std::fs::read_to_string(control_dir(sandbox).join(session_id).join("argv.log"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
 pub fn turns(sandbox: &Sandbox, session_id: &str) -> usize {
     std::fs::read_to_string(control_dir(sandbox).join(session_id).join("turns"))
         .ok()

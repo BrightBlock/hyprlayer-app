@@ -316,7 +316,11 @@ impl Session {
     }
 
     fn fill(&self) -> Option<(u64, u64)> {
-        let setting = self.setting("usage");
+        self.pair("usage")
+    }
+
+    fn pair(&self, name: &str) -> Option<(u64, u64)> {
+        let setting = self.setting(name);
         let mut numbers = setting
             .split_whitespace()
             .filter_map(|w| w.parse::<u64>().ok());
@@ -430,6 +434,11 @@ impl Session {
         if self.ctl("crash-after") {
             std::process::exit(1);
         }
+        if let Some((turn, lingers)) = self.pair("leaves")
+            && i64::try_from(turn) == Ok(self.turn)
+        {
+            leave(lingers);
+        }
         if self.ctl("bg-result") {
             std::thread::sleep(Duration::from_millis(500));
             self.result("success", false, 0, "");
@@ -468,9 +477,7 @@ impl Session {
             }
         }
         if let Ok(lingers) = self.setting("exits-on-stop").trim().parse() {
-            close_stdout();
-            std::thread::sleep(Duration::from_millis(lingers));
-            std::process::exit(0);
+            leave(lingers);
         }
         let lands = self.setting("slow-stop").trim().parse().unwrap_or(0);
         std::thread::sleep(Duration::from_millis(lands));
@@ -803,6 +810,12 @@ fn emit(line: &str) {
     if writeln!(out, "{line}").and_then(|()| out.flush()).is_err() {
         std::process::exit(1);
     }
+}
+
+fn leave(lingers: u64) -> ! {
+    close_stdout();
+    std::thread::sleep(Duration::from_millis(lingers));
+    std::process::exit(0);
 }
 
 fn close_stdout() {
