@@ -556,21 +556,79 @@ fn merge_and_refusals(j: &mut Journey, io: &Io, sandbox: &Sandbox) {
     dlg.wait(SETTLE, |d| {
         d["hosts"]["layer"]["list"]["editing"] == json!([0])
     });
+    dlg.key("tab");
     dlg.clear_field();
-    dlg.type_text("One edited");
+    dlg.type_text("e2e-new");
     peer_write(&dlg_dir, |f| f.hosts.push(host("e2e-peer", "Peer")));
     dlg.click("host-select:e2e-two");
     dlg.wait(SETTLE, |d| painted(d, "hosts-switch-title"));
     dlg.click("hosts-switch");
-    let (relaunched, _) = dlg.wait(SETTLE, |d| hosts_model(d)["relaunched"] == json!(true));
+    let (_, d_dlg) = dlg.wait(SETTLE, |d| {
+        hosts_model(d)["relaunched"] == json!(true) || painted(d, "toast:card")
+    });
+    let relaunched = hosts_model(&d_dlg)["relaunched"] == json!(true);
     let dlg_file = saved(&dlg_dir);
     let dlg_hosts = listed(&dlg_dir);
     j.guard(
-        "dialog switch saves the edited label, switches active, and keeps the peer server",
+        "dialog switch saves the renamed destination, switches active, and keeps the peer server",
         relaunched
             && dlg_file.active.as_deref() == Some("e2e-two")
-            && dlg_hosts == ["e2e-one=One edited", "e2e-two=Two", "e2e-peer=Peer"],
-        json!({ "active": dlg_file.active, "hosts": dlg_hosts }),
+            && dlg_hosts == ["e2e-new=One", "e2e-two=Two", "e2e-peer=Peer"],
+        json!({ "active": dlg_file.active, "hosts": dlg_hosts, "relaunched": relaunched }),
     );
     dlg.quit();
+
+    j.step("merging a peer server keeps an open row editor alive for further typing");
+    let keep_dir = sandbox.root.join("dialog-keep-edit").join("config");
+    std::fs::create_dir_all(&keep_dir).expect("create dialog-keep-edit config");
+    hosts::save(
+        &keep_dir,
+        &HostsFile {
+            hosts: vec![host("e2e-one", "One"), host("e2e-two", "Two")],
+            active: Some("e2e-one".into()),
+            local_profile: None,
+        },
+    )
+    .expect("seed dialog-keep-edit hosts.json");
+    let mut keep = Shell::open_as(io, sandbox, "dialog-keep-edit", |config| Config {
+        ssh: Ssh::new(unreachable_ssh(sandbox, env!("CARGO_BIN_EXE_fake-ssh"))),
+        target: hosts::target(&config.paths.config),
+        ..config
+    });
+    keep.wait(SETTLE, |d| painted(d, "host-more:e2e-one"));
+    keep.set_active(true);
+    peer_write(&keep_dir, |f| f.hosts.push(host("e2e-peer", "Peer")));
+    keep.click("host-more:e2e-one");
+    keep.click("host-menu-edit");
+    keep.wait(SETTLE, |d| {
+        d["hosts"]["layer"]["list"]["editing"] == json!([0])
+    });
+    keep.clear_field();
+    keep.type_text("One edited");
+    keep.key("tab");
+    let (merged_in, d_merged) = keep.wait(SETTLE, |d| {
+        listed(&keep_dir) == ["e2e-one=One edited", "e2e-two=Two", "e2e-peer=Peer"]
+            && d["hosts"]["layer"]["list"]["draft"]
+                .as_array()
+                .is_some_and(|rows| rows.len() == 3)
+    });
+    let stayed_open = d_merged["hosts"]["layer"]["list"]["editing"] == json!([0]);
+    if stayed_open {
+        keep.clear_field();
+        keep.type_text("e2e-renamed");
+        keep.key("enter");
+        keep.wait(SETTLE, |d| {
+            d["hosts"]["layer"]["list"]["editing"] == json!([])
+                && listed(&keep_dir) == ["e2e-renamed=One edited", "e2e-two=Two", "e2e-peer=Peer"]
+        });
+    }
+    let keep_hosts = listed(&keep_dir);
+    j.guard(
+        "after a merged save lands, typing in the destination still saves and keeps the peer server",
+        merged_in
+            && stayed_open
+            && keep_hosts == ["e2e-renamed=One edited", "e2e-two=Two", "e2e-peer=Peer"],
+        json!({ "stayedOpen": stayed_open, "hosts": keep_hosts }),
+    );
+    keep.quit();
 }
