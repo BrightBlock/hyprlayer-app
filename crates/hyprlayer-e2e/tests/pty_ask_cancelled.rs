@@ -111,6 +111,27 @@ async fn pty_ask_cancelled() {
         );
     }
 
+    j.step("ask: cancelled while the agent is slow to repaint");
+    type_line(&c, &term, "ask").await;
+    let opened = reaches(&c, &ws, &term, "awaiting_permission").await;
+    let stall = log.join("stall");
+    std::fs::write(&stall, "").expect("stall the TUI");
+    let stopped = mcp.call("stop_agent", json!({ "terminal_id": term })).await;
+    tokio::time::sleep(PAST_SETTLE).await;
+    let unpainted = pty_state(&c, &ws, &term).await;
+    std::fs::remove_file(&stall).expect("let the TUI go on");
+    let idled = reaches(&c, &ws, &term, "idle").await;
+    let released = eventually(IO, all_released).await;
+    j.guard(
+        "it reads asking while the prompt is still painted, and idle once the input box is, with the ask's hook let go",
+        opened
+            && !tool_failed(&stopped)
+            && unpainted.as_deref() == Some("awaiting_permission")
+            && idled
+            && released,
+        json!({ "opened": opened, "stopped": tool_text(&stopped), "unpainted": unpainted, "state": pty_state(&c, &ws, &term).await, "released": released }),
+    );
+
     j.step("a message waits out a repaint");
     let paints = log.join("paint.log");
     type_line(&c, &term, "repaint").await;

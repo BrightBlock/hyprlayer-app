@@ -134,6 +134,7 @@ pub struct Hosts {
     file_rev: u64,
     save_queue: VecDeque<PendingSave>,
     saving: bool,
+    reload_after_save: bool,
     pub save_error: Option<UiError>,
     pub checks: HashMap<String, Check>,
     pub testing: Option<String>,
@@ -251,6 +252,7 @@ impl Hosts {
             file_rev: 0,
             save_queue: VecDeque::new(),
             saving: false,
+            reload_after_save: false,
             config_dir,
             data_dir,
             save_error: None,
@@ -481,8 +483,10 @@ impl Hosts {
 
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         if self.saving || !self.save_queue.is_empty() {
+            self.reload_after_save = true;
             return;
         }
+        self.reload_after_save = false;
         self.file_rev += 1;
         let rev = self.file_rev;
         let dir = self.config_dir.clone();
@@ -502,6 +506,8 @@ impl Hosts {
                     if this.file_rev == rev {
                         this.file = file;
                     }
+                } else {
+                    this.reload_after_save = true;
                 }
                 cx.notify();
             });
@@ -584,6 +590,9 @@ impl Hosts {
                     }
                 }
                 this.pump_saves(cx);
+                if this.reload_after_save {
+                    this.reload(cx);
+                }
                 cx.notify();
             });
         })

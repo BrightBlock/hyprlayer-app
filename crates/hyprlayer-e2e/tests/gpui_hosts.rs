@@ -252,7 +252,12 @@ fn gpui_hosts() {
         menu && confirm
             && switched.active.as_deref() == Some("e2e-later")
             && hosts_model(&d)["relaunched"] == json!(true),
-        json!({ "active": switched.active, "relaunched": hosts_model(&d)["relaunched"] }),
+        json!({
+            "menu": menu,
+            "confirm": confirm,
+            "active": switched.active,
+            "relaunched": hosts_model(&d)["relaunched"],
+        }),
     );
 
     j.step("a failed write keeps what was typed");

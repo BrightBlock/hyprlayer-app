@@ -1095,7 +1095,7 @@ fn gpui_agent_tab() {
             && told
             && closed
             && posted == [("Hooked CLI needs you".to_string(), paused.1.clone())],
-        json!({ "posted": posted }),
+        json!({ "posted": posted, "blocked": hooked_block, "told": told, "closed": closed }),
     );
     // `reconcilePtyAgents`: a block reported while the link was down still posts on reconnect.
     // Esc fires no hook, so a turn settles the last block first.
@@ -1165,7 +1165,7 @@ fn gpui_agent_tab() {
             && told
             && closed
             && posted == [("Hooked CLI needs you".to_string(), paused.1.clone())],
-        json!({ "prior": prior, "lost": lost, "reported": reported, "posted": posted, "state": d["connection"]["state"] }),
+        json!({ "worked": worked, "prior": prior, "lost": lost, "asked": asked, "reported": reported, "told": told, "posted": posted, "closed": closed, "state": d["connection"]["state"] }),
     );
     io.handle().block_on(async {
         update_settings(&mut j, &client, |s| {

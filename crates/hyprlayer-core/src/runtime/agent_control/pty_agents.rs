@@ -1497,6 +1497,8 @@ impl PtyAgents {
                     entry.asks.clear();
                     self.emit(entry);
                 }
+                // WHY: a loaded agent can repaint later than SETTLE_QUIET after an Esc, and no hook follows.
+                Err(_) if !stale && arm.at.elapsed() < SETTLE_GIVE_UP => continue,
                 _ => {}
             }
             entry.settle = None;
