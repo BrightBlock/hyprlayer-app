@@ -175,6 +175,13 @@ impl SessionRegistry {
         self.live.lock().await.keys().cloned().collect()
     }
 
+    pub async fn live_drivers(&self) -> Vec<(String, Arc<dyn AgentDriver>)> {
+        let live = self.live.lock().await;
+        live.iter()
+            .map(|(id, session)| (id.clone(), session.driver.clone()))
+            .collect()
+    }
+
     /// How many were killed, or `None` when the registry was busy and none were.
     pub fn kill_all_blocking(&self) -> Option<usize> {
         let Ok(live) = self.live.try_lock() else {

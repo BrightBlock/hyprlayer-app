@@ -171,6 +171,14 @@
           },
           "guard": "A message sent mid-turn stays in the chat as sent after Stop, and the next message runs past Stop's check",
           "ok": true
+        },
+        {
+          "evidence": {
+            "noted": true,
+            "shown": false
+          },
+          "guard": "agy gets the note that the request was stopped, and the window shows no word of it",
+          "ok": true
         }
       ],
       "step": "Stop after Enter leaves the message sent, and the next one runs"
@@ -234,6 +242,63 @@
         }
       ],
       "step": "Stop with a message agy has taken in keeps it in the chat, once"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "rows": [
+              1,
+              1
+            ],
+            "stoppedRequestsRun": []
+          },
+          "guard": "The message runs once, and the stopped request does not",
+          "ok": true
+        }
+      ],
+      "step": "Stop and type, and another device restarts the chat before agy answers"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "live": 0,
+            "newLaunches": 0,
+            "queued": [
+              [
+                "typed before the end",
+                false
+              ]
+            ]
+          },
+          "guard": "No new agy starts for it, and the message waits in the chat unsent",
+          "ok": true
+        }
+      ],
+      "step": "Stop and type, and another device ends the chat before agy answers"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "rows": [
+              [
+                1,
+                1
+              ],
+              [
+                1,
+                1
+              ]
+            ],
+            "stoppedRequestsRun": []
+          },
+          "guard": "The new agy answers both messages once, and does not run the stopped request",
+          "ok": true
+        }
+      ],
+      "step": "The person sends again in the ended chat"
     },
     {
       "guards": [

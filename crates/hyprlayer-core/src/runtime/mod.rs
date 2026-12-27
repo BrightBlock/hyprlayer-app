@@ -819,6 +819,13 @@ impl HyprlayerRuntime {
                 ));
                 let terminals = self.terminals.kill_all_blocking();
                 self.session_actors.server_stopping();
+                let decline_by = deadline.max(std::time::Instant::now() + shutdown::DECLINE_FLOOR);
+                if tokio::time::timeout_at(decline_by.into(), self.decline_unread())
+                    .await
+                    .is_err()
+                {
+                    tracing::warn!("some unread messages were not handed back before the stop");
+                }
                 let sessions = self.session_registry.kill_all_blocking();
                 let left = deadline.saturating_duration_since(std::time::Instant::now());
                 if tokio::time::timeout(left, self.opencode.shutdown())
@@ -849,6 +856,20 @@ impl HyprlayerRuntime {
                 }
             })
             .await
+    }
+
+    async fn decline_unread(&self) {
+        for (id, driver) in self.session_registry.live_drivers().await {
+            let declined = driver.decline_unread();
+            if declined.is_empty() {
+                continue;
+            }
+            let ingress = self.session_actors.ingress(&id).await;
+            for event in declined {
+                let _ = ingress.send(event).await;
+            }
+            let _ = self.session_actors.settle_arrivals(&id).await;
+        }
     }
 
     // WHY: after `shutdown` nothing here writes the profile, so the next server may take it while this

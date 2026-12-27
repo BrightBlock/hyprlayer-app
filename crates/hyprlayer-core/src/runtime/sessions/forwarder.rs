@@ -10,14 +10,14 @@ use hyprlayer_models::{
     SessionTurns, UiRequest,
 };
 
-use crate::agent::AgentDriver;
+use crate::agent::{AgentDriver, OpenPrompt};
 use crate::claude::{ExitOutcome, SessionEvent, SessionState, TurnStatus};
 use crate::error::{CoreError, Result};
 use crate::runtime::attribution::{self, DocAttribution};
 use crate::store::session_event_codec::encode_raw_event;
 use crate::store::{
     ApplySessionEventOutcome, Db, FieldOp, LogCursor, MeasuredContext, PageFrom, SessionLogEntry,
-    SessionRowMutation, StoredEvent,
+    SessionRowMutation, SessionStop, StoredEvent,
 };
 
 use super::context::{ContextMeter, LaunchId};
@@ -100,6 +100,10 @@ pub(crate) enum Control {
         reply: oneshot::Sender<LaunchId>,
     },
     RefreshContext,
+    // WHY: controls overtake events, so a reader of the stored log first has the queued ones stored.
+    SettleArrivals {
+        reply: oneshot::Sender<()>,
+    },
     KeepStreamsAcrossExit {
         reply: oneshot::Sender<()>,
     },
@@ -335,6 +339,14 @@ impl ActorHandle {
         reply_rx.await.map_err(|_| actor_gone())
     }
 
+    pub(crate) async fn settle_arrivals(&self) -> Result<()> {
+        let (reply, reply_rx) = oneshot::channel();
+        self.control
+            .send(Control::SettleArrivals { reply })
+            .map_err(|_| actor_gone())?;
+        reply_rx.await.map_err(|_| actor_gone())
+    }
+
     pub(crate) async fn settle_on_detach(&self) -> Result<()> {
         let (reply, reply_rx) = oneshot::channel();
         self.control
@@ -506,7 +518,7 @@ async fn run(
                         let _ = reply.send(state.restore_after_failed_relaunch(cutoff, removed).await);
                     }
                     Some(Control::Cut { driver, how, on_cut, reply }) => {
-                        let _ = reply.send(state.cut(driver.as_ref(), how, on_cut));
+                        let _ = reply.send(state.cut(driver.as_ref(), how, on_cut).await);
                     }
                     Some(Control::NoteCut { by, reply }) => {
                         state.note_cut(by);
@@ -524,6 +536,12 @@ async fn run(
                     Some(Control::RefreshContext) => {
                         state.meter(|meter, seq| meter.measure_anew(seq - 1)).await;
                         state.publish_glance();
+                    }
+                    Some(Control::SettleArrivals { reply }) => {
+                        while let Ok(Arrival { event, from }) = ingress_rx.try_recv() {
+                            state.handle_event(event, from).await;
+                        }
+                        let _ = reply.send(());
                     }
                     Some(Control::KeepStreamsAcrossExit { reply }) => {
                         state.keep_streams = true;
@@ -1569,7 +1587,7 @@ impl ActorState {
         }
     }
 
-    fn cut(
+    async fn cut(
         &mut self,
         driver: &dyn AgentDriver,
         how: Halt,
@@ -1584,6 +1602,7 @@ impl ActorState {
                 (None, None, None) => {}
             }
         }
+        self.record_stop(driver.open_prompts()).await;
         match how {
             Halt::Kill => {
                 driver.kill();
@@ -1593,6 +1612,26 @@ impl ActorState {
                 self.note_cut(by);
                 driver.interrupt().map(|()| turn)
             }
+        }
+    }
+
+    async fn record_stop(&self, open: Vec<OpenPrompt>) {
+        if open.is_empty() {
+            return;
+        }
+        let (db, sid, seq) = (self.db.clone(), self.session_id.clone(), self.seq);
+        let stops: Vec<SessionStop> = open
+            .into_iter()
+            .map(|prompt| SessionStop {
+                seq,
+                client_message_id: prompt.client_message_id,
+            })
+            .collect();
+        if let Err(e) = blocking(move || db.record_session_stops(&sid, &stops)).await {
+            tracing::warn!(
+                "session {}: its Stop was not recorded: {e}",
+                self.session_id
+            );
         }
     }
 

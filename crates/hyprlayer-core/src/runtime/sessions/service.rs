@@ -13,7 +13,8 @@ use crate::AgentControlEndpoint;
 use crate::agent::{AgentDriver, Harness, Message};
 use crate::agents;
 use crate::antigravity::{
-    AgyDriver, AgyGuardPolicy, SpawnConfig as AgySpawnConfig, guard as agy_guard,
+    AgyDriver, AgyGuardPolicy, Debt, SpawnConfig as AgySpawnConfig, guard as agy_guard,
+    stop_note::debt_after,
 };
 use crate::capability::{LaunchPolicy, launch_policy};
 use crate::claude::{
@@ -2946,6 +2947,11 @@ impl SessionService<'_> {
                     0
                 };
 
+                let owed = match &resume_session {
+                    Some(_) => self.owed_stop_note(&session.id).await,
+                    None => Debt::None,
+                };
+
                 let on_title: Arc<dyn Fn(String) + Send + Sync> = {
                     let db = self.runtime.db.clone();
                     let events = self.runtime.events.clone();
@@ -2983,6 +2989,7 @@ impl SessionService<'_> {
                     posture,
                     policy: guard_policy,
                     prior_thread_tokens,
+                    owed,
                     add_dirs,
                     mcp_servers,
                     resume: resume_session,
@@ -3000,6 +3007,24 @@ impl SessionService<'_> {
                 Ok((driver, rx, Some(permission_mode)))
             }
         }
+    }
+
+    async fn owed_stop_note(&self, session_id: &str) -> Debt {
+        let settled = (self.runtime.session_actors)
+            .settle_arrivals(session_id)
+            .await;
+        let (db, id) = (self.runtime.db.clone(), session_id.to_string());
+        let read = blocking(move || {
+            Ok(debt_after(
+                db.session_turn_log(&id)?,
+                db.session_stops(&id)?,
+            ))
+        })
+        .await;
+        settled.and(read).unwrap_or_else(|e| {
+            tracing::warn!("session {session_id}: could not tell if a stopped turn is owed: {e}");
+            Debt::Stopped
+        })
     }
 
     /// A resumed codex thread keeps the developer instructions it started with, so ones that
