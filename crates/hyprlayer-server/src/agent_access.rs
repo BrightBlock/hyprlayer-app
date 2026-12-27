@@ -43,6 +43,7 @@ pub(crate) enum Scope {
     Filtered,
     /// Acts only on the caller itself; read verbs only.
     Caller,
+    SittingLead,
     /// A session the caller spawned, at any depth; `or_self` admits the caller too.
     Descendant {
         session_id: String,
@@ -77,6 +78,18 @@ pub(crate) fn access(request: &Request) -> Access {
         | Request::ReorderLeadQueue { project_path, .. } => {
             Access::Full(Scope::Project(project_path.clone()))
         }
+        Request::ListPeerLeads {} | Request::ReadLeadThread { .. } => {
+            Access::Read(Scope::SittingLead)
+        }
+        Request::SendLeadMessage { .. } | Request::UpdateLeadHandover { .. } => {
+            Access::Full(Scope::SittingLead)
+        }
+        Request::DecideLeadReview { .. } | Request::AllowLeadThread { .. } => {
+            Access::Excluded("only the user approves what one Lead asks of another")
+        }
+        Request::ListLeadReviews {}
+        | Request::ListLeadThreads { .. }
+        | Request::GetLeadThread { .. } => Access::Excluded("the review list is the user's"),
         Request::HostStats {} => Access::Excluded("host load is the user's view"),
         Request::LeadWriteScope {} | Request::LeadMemory { .. } => Access::Read(Scope::Caller),
         Request::CommitWorkstream { workstream_id, .. } => {
@@ -526,6 +539,7 @@ pub(crate) async fn authorize(
             return Ok(Some(Filter { scope, page }));
         }
         Scope::Caller => {}
+        Scope::SittingLead => control.check_sitting_lead(identity).await?,
         Scope::Descendant {
             session_id,
             or_self,

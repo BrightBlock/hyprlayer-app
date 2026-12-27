@@ -82,11 +82,13 @@ use hyprlayer_core::{
 };
 use hyprlayer_models::{
     AgentSignal, AgentStatusReport, AgentWhoami, ArchiveReport, ChildWorkstream,
-    ClaudeWorktreeAnswer, ClaudeWorktreeEvent, ContextBreakdown, HostStats, LeadMemoryRequest,
-    LeadQueueItem, LeadView, LeadWriteScope, MessageDelivery, PendingPrompt, PermissionDecision,
-    PromptAnswer, PtyAgent, PtyControlOutcome, RevealTarget, ScreenPrompt, ScriptRuntime,
-    SessionContext, SessionRev, SessionTurns, SpawnPtyAgentRequest, SpawnSessionRequest,
-    SpawnedAgent, TerminalTheme, WaitOutcome, WaitUntil, Wake, WakeCondition,
+    ClaudeWorktreeAnswer, ClaudeWorktreeEvent, ContextBreakdown, HostStats, LeadHandoverUpdate,
+    LeadMemoryRequest, LeadMessage, LeadMessageDraft, LeadMessageReceipt, LeadPeer, LeadQueueItem,
+    LeadReview, LeadReviewDecision, LeadThread, LeadThreadBrief, LeadView, LeadWriteScope,
+    MessageDelivery, PendingPrompt, PermissionDecision, PromptAnswer, PtyAgent, PtyControlOutcome,
+    RevealTarget, ScreenPrompt, ScriptRuntime, SessionContext, SessionRev, SessionTurns,
+    SpawnPtyAgentRequest, SpawnSessionRequest, SpawnedAgent, TerminalTheme, WaitOutcome, WaitUntil,
+    Wake, WakeCondition,
 };
 use hyprlayer_proto::WireError;
 use serde::{Deserialize, Serialize};
@@ -349,6 +351,15 @@ hyprlayer_proto::commands! {
     FinishLeadQueueItem: finish_lead_queue_item(project_path: String, id: String) -> LeadQueueItem;
     RemoveLeadQueueItem: remove_lead_queue_item(project_path: String, id: String) -> ();
     ReorderLeadQueue: reorder_lead_queue(project_path: String, ids: Vec<String>) -> ();
+    ListPeerLeads: list_peer_leads() -> Vec<LeadPeer>;
+    ReadLeadThread: read_lead_thread(thread_id: String) -> LeadThread;
+    SendLeadMessage: send_lead_message(draft: LeadMessageDraft) -> LeadMessageReceipt;
+    UpdateLeadHandover: update_lead_handover(id: String, update: LeadHandoverUpdate, reason: Option<String>) -> LeadMessage;
+    ListLeadReviews: list_lead_reviews() -> Vec<LeadReview>;
+    DecideLeadReview: decide_lead_review(message_id: String, decision: LeadReviewDecision, note: Option<String>) -> LeadMessage;
+    ListLeadThreads: list_lead_threads(project_path: String) -> Vec<LeadThreadBrief>;
+    GetLeadThread: get_lead_thread(thread_id: String) -> LeadThread;
+    AllowLeadThread: allow_lead_thread(thread_id: String, allowed: bool) -> LeadThreadBrief;
     HostStats: host_stats() -> HostStats;
 
     ImportAttachment: import_attachment(workstream_id: String, src_path: String) -> String;
