@@ -6,11 +6,11 @@ use gpui::{
     IntoElement, MouseButton, ParentElement as _, SharedString, StatefulInteractiveElement as _,
     Styled as _, Subscription, WeakEntity, Window, div,
 };
+use gpui_component::Disableable as _;
 use gpui_component::button::Button;
-use gpui_component::{Disableable as _, Sizable as _};
 use hyprlayer_core::runtime::reviews::SubmitReviewRequest;
 use hyprlayer_models::review::ReviewVerdict;
-use hyprlayer_ui::button::primary as primary_button;
+use hyprlayer_ui::button::{primary as primary_button, small as small_button};
 use hyprlayer_ui::input::{Escape, InputEvent, Textarea, TextareaState};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
@@ -402,11 +402,9 @@ impl Submit {
                         .gap(zpx(8.))
                         .child(tracked(
                             "review-submit-cancel",
-                            Button::new("review-submit-cancel")
+                            small_button(Button::new("review-submit-cancel"), "Cancel")
                                 .relative()
-                                .small()
                                 .outline()
-                                .label("Cancel")
                                 .disabled(self.sending)
                                 .on_click(act(weak, |tab, window, cx| {
                                     tab.close_submit(window, cx)
@@ -415,10 +413,8 @@ impl Submit {
                         .child(tracked(
                             "review-submit-send",
                             primary_button(
-                                Button::new("review-submit-send")
+                                small_button(Button::new("review-submit-send"), primary)
                                     .relative()
-                                    .small()
-                                    .label(primary)
                                     .loading(self.sending)
                                     .on_click(act(weak, |tab, _, cx| tab.send_submit(cx))),
                                 needs || blocked || waiting.is_some() || self.sending,

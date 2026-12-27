@@ -4,6 +4,8 @@
 //! `--features gpui`.
 #![cfg(unix)] // windows: PowerShell rejects its stub's POSIX-quoted command line (`Unexpected token`), its shell steps type POSIX sh (`cat -v`, Ctrl+D), it checks its shells exited with `ps`, and its key, paste and drop probes are typed as `sh '<script>'` into a tab whose PATH lacks Git's `usr/bin`, where sh, stty, dd and od live (a Dec 22 Windows probe running Git's sh.exe there: `stty: command not found`)
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui::Focusable as _;
@@ -44,6 +46,7 @@ const FIXTURE: &str = concat!(
 struct Proxy {
     cut: tokio::sync::watch::Sender<u64>,
     hold: tokio::sync::watch::Sender<bool>,
+    fail_attach: Arc<AtomicBool>,
 }
 
 impl Proxy {
@@ -55,12 +58,15 @@ impl Proxy {
             .expect("bind the proxy socket");
         let (cut, cuts) = tokio::sync::watch::channel(0);
         let (hold, holds) = tokio::sync::watch::channel(false);
+        let fail_attach = Arc::new(AtomicBool::new(false));
+        let (holder, fails) = (hold.clone(), fail_attach.clone());
         io.handle().spawn(async move {
             while let Ok((down, _)) = listener.accept().await {
                 let Ok(up) = tokio::net::UnixStream::connect(&upstream).await else {
                     continue;
                 };
                 let (mut cuts, mut holds) = (cuts.clone(), holds.clone());
+                let (holder, fails) = (holder.clone(), fails.clone());
                 cuts.mark_unchanged();
                 tokio::spawn(async move {
                     let ((mut down_r, mut down_w), (mut up_r, mut up_w)) =
@@ -69,6 +75,12 @@ impl Proxy {
                         let mut buf = vec![0u8; 64 * 1024];
                         while let Ok(n @ 1..) = up_r.read(&mut buf).await {
                             let _ = holds.wait_for(|held| !*held).await;
+                            if buf[..n].windows(9).any(|w| w == b"\"resumed\"")
+                                && fails.swap(false, Ordering::Relaxed)
+                            {
+                                holder.send_replace(true);
+                                return;
+                            }
                             if down_w.write_all(&buf[..n]).await.is_err() {
                                 return;
                             }
@@ -82,7 +94,11 @@ impl Proxy {
                 });
             }
         });
-        Self { cut, hold }
+        Self {
+            cut,
+            hold,
+            fail_attach,
+        }
     }
 
     fn hold(&self, held: bool) {
@@ -1122,6 +1138,41 @@ printf '\033[?2004l'; stty sane
         "both tabs resume without a reset, and the shell takes input on the new connection",
         lost && back && resumed && typed,
         json!({ "lost": lost, "back": back, "resumed": resumed, "typed": typed, "match": difference(tab(&dump, 1)) }),
+    );
+
+    j.step("a reattach that fails keeps the shell's scrollback, and where it is scrolled to");
+    for k in ["s", "e", "q", "space", "3", "0", "0", "0", "enter"] {
+        key(&mut cx, any, k);
+    }
+    let (printed, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        let t = tab(d, 1);
+        shows(t, "3000") && t["history"].as_u64().unwrap_or(0) > 2000
+    });
+    key(&mut cx, any, "shift-pageup");
+    let (scrolled, before) = wait(&mut cx, &desktop, SETTLE, |d| {
+        agrees(tab(d, 1)) && !shows(tab(d, 1), "3000")
+    });
+    let before = tab(&before, 1);
+    proxy.fail_attach.store(true, Ordering::Relaxed);
+    proxy.cut();
+    let (failed, down) = wait(&mut cx, &desktop, SETTLE, |d| !tab(d, 1)["error"].is_null());
+    for _ in 0..3 {
+        draw_requested_frames(&mut cx);
+    }
+    proxy.hold(false);
+    let (back, dump) = wait(&mut cx, &desktop, SETTLE, |d| {
+        let t = tab(d, 1);
+        t["attaches"].as_u64() > before["attaches"].as_u64()
+            && t["frames"].as_u64() > tab(&down, 1)["frames"].as_u64()
+            && agrees(t)
+    });
+    let after = tab(&dump, 1);
+    let kept = after["history"].as_u64() >= before["history"].as_u64();
+    let still = after["painted"] == before["painted"];
+    j.guard(
+        "no line of its history goes, and the same rows show",
+        printed && scrolled && failed && back && kept && still,
+        json!({ "failed": failed, "back": back, "kept": kept, "still": still }),
     );
 
     j.step("an agent tab launches the engine's CLI in a PTY");

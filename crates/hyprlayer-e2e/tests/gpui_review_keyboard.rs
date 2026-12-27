@@ -1017,6 +1017,31 @@ fn gpui_review_keyboard() {
         waits && early == "Left earlysd" && quiet && landed && !ran(&d),
         json!({ "early": early, "quiet": quiet, "landed": landed }),
     );
+    let window = shell.bounds().size;
+    presses(&mut shell, &["home", "shift+n", "enter"]);
+    for _ in 0..14 {
+        press(&mut shell, "enter");
+        shell.type_text("more");
+    }
+    press(&mut shell, "escape");
+    let waits = jump(&mut shell);
+    press(&mut shell, "enter");
+    let [tall, short] = [2400.0, 800.0].map(|height| {
+        shell.resize(1180.0, height);
+        shell
+            .bounds_of("review-compose:line:o:2")
+            .map(|b| b.size.height)
+    });
+    let whole = tall.is_some() && short == tall;
+    press(&mut shell, "escape");
+    shell.link().stalled.store(false, Relaxed);
+    let (landed, _) = shell.wait(SETTLE, |d| shows(d, BIG));
+    shell.resize(f32::from(window.width), f32::from(window.height));
+    j.guard(
+        "a long draft shows down to its buttons while its file loads",
+        waits && whole && landed,
+        json!({ "waits": waits, "whole": whole, "landed": landed }),
+    );
     presses(&mut shell, &["home", "shift+n", "d"]);
     shell.wait(SETTLE, |d| painted(d, "review-discard-confirm"));
     press(&mut shell, "enter");

@@ -8,8 +8,8 @@ use std::rc::Rc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, ClickEvent, Div, ElementId, FocusHandle, FontWeight, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ParentElement, Rems, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled, Window, div,
+    IntoElement, KeyDownEvent, MouseMoveEvent, ParentElement, PlatformInput, Rems, SharedString,
+    Stateful, StatefulInteractiveElement as _, Styled, Window, div,
 };
 use gpui_component::WindowExt as _;
 use gpui_component::dialog::{Dialog, DialogEntrance, DialogId};
@@ -59,7 +59,23 @@ pub fn open(
 ) -> DialogId {
     crate::popover::note_dialog_opened(cx);
     crate::popover::focus_under_popup(window, cx);
-    window.open_dialog(cx, build)
+    let id = window.open_dialog(cx, build);
+    window.on_next_frame(|window, _| window.on_next_frame(cancel_waiting_tooltip));
+    id
+}
+
+// WHY: gpui keeps a tooltip waiting through a click and shows it over whatever opened, until a move
+// finds its element covered.
+fn cancel_waiting_tooltip(window: &mut Window, cx: &mut App) {
+    if window.last_input_was_keyboard() {
+        return;
+    }
+    let still = MouseMoveEvent {
+        position: window.mouse_position(),
+        pressed_button: None,
+        modifiers: window.modifiers(),
+    };
+    window.dispatch_event(PlatformInput::MouseMove(still), cx);
 }
 
 /// `Dialog::w` takes `Pixels`, so the zoom is resolved here; Root's layer sits outside `text-body`.

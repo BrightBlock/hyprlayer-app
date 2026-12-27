@@ -419,6 +419,19 @@
       "guards": [
         {
           "evidence": {
+            "inside": true,
+            "whole": true
+          },
+          "guard": "both grow as much as New worktree does, not cut short, and it stays in the window",
+          "ok": true
+        }
+      ],
+      "step": "at 1180 wide and the largest text, the board's header still names the project and the Lead"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "after": {
               "effort": "low",
               "harness": "codex",

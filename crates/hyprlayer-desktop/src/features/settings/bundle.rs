@@ -280,26 +280,30 @@ fn card_row(
         })
 }
 
-fn pill(ok: bool, label: String, cx: &App) -> Div {
+fn pill(ok: bool, label: String, cx: &App) -> gpui::Stateful<Div> {
     let t = tokens(cx);
-    div()
-        .flex()
-        .items_center()
-        .gap(zpx(6.0))
-        .pl(zpx(8.0))
-        .pr(zpx(10.0))
-        .py(zpx(2.0))
-        .rounded_full()
-        .border_1()
-        .border_color(t.edge)
-        .typed(Type::Meta)
-        .child(
-            div()
-                .size(zpx(6.0))
-                .rounded_full()
-                .bg(if ok { t.ok } else { t.bad }),
-        )
-        .child(label)
+    let pill =
+        div()
+            .id(SharedString::from(format!("bundle-target:{label}")))
+            .max_w_full()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(zpx(6.0))
+            .pl(zpx(8.0))
+            .pr(zpx(10.0))
+            .py(zpx(2.0))
+            .rounded_full()
+            .border_1()
+            .border_color(t.edge)
+            .typed(Type::Meta)
+            .child(div().flex_none().size(zpx(6.0)).rounded_full().bg(if ok {
+                t.ok
+            } else {
+                t.bad
+            }))
+            .child(div().min_w_0().truncate().child(label.clone()));
+    titled(pill, label)
 }
 
 fn query<T, Fut>(
