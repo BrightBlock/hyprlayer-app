@@ -22,6 +22,22 @@
     {
       "guards": [
         {
+          "evidence": {
+            "code": "lead_needs_branch",
+            "fromOtherBoard": true,
+            "fromSettings": true,
+            "keptInBox": true,
+            "onScreenToast": null
+          },
+          "guard": "a refusal toasts its reason and remedy on another project's board and in Settings, and its ask bar keeps both",
+          "ok": true
+        }
+      ],
+      "step": "a Lead refusal shows as a toast when its ask bar is no longer on screen"
+    },
+    {
+      "guards": [
+        {
           "evidence": {},
           "guard": "the board shows the Lead's dock",
           "ok": true

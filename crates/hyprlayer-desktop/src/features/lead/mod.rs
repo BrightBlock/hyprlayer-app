@@ -200,7 +200,7 @@ impl LeadDockView {
                         cx.emit(crate::navigation::NavEvent::LeadMessaged(path.clone()))
                     });
                 }
-                let shown = ask.update(cx, |a, cx| {
+                let _ = ask.update(cx, |a, cx| {
                     a.sending = false;
                     match &result {
                         Ok(_) => a.input.update(cx, |i, cx| i.set_value("", window, cx)),
@@ -208,7 +208,10 @@ impl LeadDockView {
                     }
                     cx.notify();
                 });
-                if let (Err(e), Err(_)) = (&result, shown) {
+                let shown = this.shown_ask(cx).map(|a| a.entity_id());
+                if let Err(e) = &result
+                    && shown != Some(ask.entity_id())
+                {
                     let _ = this.nav.update(cx, |n, cx| n.fail(e, cx));
                 }
                 if sent {

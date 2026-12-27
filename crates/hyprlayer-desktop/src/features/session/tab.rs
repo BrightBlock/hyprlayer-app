@@ -606,7 +606,8 @@ impl SessionTab {
 
     pub fn clear_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.view.is_some() {
-            self.clear(window, cx);
+            // WHY: the shell calls this while it updates `Navigation`, which a clear reads.
+            cx.defer_in(window, Self::clear);
         }
     }
 

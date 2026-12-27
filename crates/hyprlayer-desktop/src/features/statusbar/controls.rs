@@ -194,14 +194,17 @@ pub fn resolve(picks: &Picks, facts: Facts, sources: Sources) -> Resolved {
         .iter()
         .any(|p| p.available.is_some())
         .then(|| names.keys().collect());
-    let usable = |id: Option<String>| {
-        id.filter(|id| id.starts_with("ollama/") || known.as_ref().is_none_or(|k| k.contains(id)))
-    };
     let oc_models: Vec<String> = oc_selected
         .iter()
         .filter(|id| known.as_ref().is_none_or(|k| k.contains(id)))
         .cloned()
         .collect();
+    let usable = |id: Option<String>| {
+        id.filter(|id| match id.starts_with("ollama/") {
+            true => started || providers.is_none() || ollama.contains(id) || oc_models.contains(id),
+            false => known.as_ref().is_none_or(|k| k.contains(id)),
+        })
+    };
     let oc_row_model = picks
         .opencode_model
         .is_none()
@@ -541,12 +544,10 @@ pub fn carried_picks(picks: &Picks, facts: Facts, sources: Sources) -> Picks {
     let resolved = resolve(picks, facts, sources);
     let harness = resolved.controls.harness.unwrap_or_default();
     let row = facts.row.filter(|r| r.harness == harness);
-    let permission = match harness {
-        Harness::Opencode => picks.permission,
-        _ => resolved
-            .requested
-            .or_else(|| facts.row.and_then(|r| r.permission_mode))
-            .or(picks.permission),
+    let permission = match resolved.controls.permission {
+        None => picks.permission,
+        Some(shown) if shown.planning => Some(PermissionMode::Plan),
+        Some(_) => resolved.requested,
     };
     let mut next = Picks {
         harness: Some(harness),

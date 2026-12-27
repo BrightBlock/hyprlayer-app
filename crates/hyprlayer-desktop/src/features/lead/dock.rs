@@ -360,6 +360,12 @@ impl LeadDockView {
         self.lead_asks.get(&self.ask_key(project, cx)).cloned()
     }
 
+    pub(super) fn shown_ask(&self, cx: &App) -> Option<Entity<super::LeadAsk>> {
+        let project = self.props.project.as_deref()?;
+        self.ask_for(project, cx)
+            .filter(|_| self.dock.phase.rest() == DockPhase::Closed)
+    }
+
     pub(super) fn ensure_lead_ask(
         &mut self,
         project: &str,

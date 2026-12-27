@@ -1279,7 +1279,7 @@ done
     j.step("Clear Context's shortcut clears an ended and a live chat while focus is outside it");
     let leave_chat = |shell: &mut Shell| {
         shell.chord("search.open");
-        let (opened, _) = shell.wait(PAINT, |d| d["shell"]["overlay"].is_string());
+        let (opened, _) = shell.wait(PAINT, |d| d["shell"]["overlay"]["kind"] == json!("search"));
         shell.key("escape");
         let (closed, _) = shell.wait(PAINT, |d| d["shell"]["overlay"].is_null());
         opened && closed
@@ -1307,7 +1307,9 @@ done
     let live_kept = d_live_asked["session"]["id"] == live_id;
     let live_confirmed = shell.click("clear-context-confirm");
     let (live_cleared, _) = shell.wait(SETTLE, |d| {
-        d["session"].is_null() && painted(d, "composer:input")
+        d["session"].is_null()
+            && painted(d, "composer:input")
+            && !painted(d, "clear-context-confirm")
     });
     j.guard(
         "from outside the chat the shortcut clears an ended chat at once, and a live one once confirmed",
@@ -1323,6 +1325,7 @@ done
             && live_confirmed
             && live_cleared,
         json!({
+            "leftChat": left_ended && left_live,
             "endedCleared": ended_cleared,
             "endedAsked": ended_asked,
             "endedModel": ended_model,
