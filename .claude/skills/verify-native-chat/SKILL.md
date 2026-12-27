@@ -27,6 +27,12 @@ names, so each rule is checked per provider.
   agent's) add send now: the message is written, then an interrupt that names it.
   In both, claude may also open the first turn itself (`SelfOpens`); the main config
   leaves that out, which would more than double its 400 M states.
+  `SessionTurns-context.cfg` and `-contextexit.cfg` add the actor's
+  `ContextMeter`: a `get_context_usage` in flight across a call, a compaction,
+  an ask, an interrupt and a turn's end, and across an exit, a relaunch and a
+  timeout.
+  `SessionTurns-nowcontext.cfg` runs both at once: two composer messages, a send now,
+  a relaunch, a turn claude opens itself, and context reads.
 - `CodexTurns.tla` covers one codex app-server session: `CodexDriver`'s
   `send_user_turn` (held for the turn it knows of and steered in when a step of it
   ends or a tool runs, else an echo and `turn/start`), `interrupt` (sends only for the turn `turn/started` named;
@@ -181,6 +187,10 @@ harness" is claude, codex, OpenCode or agy.
 | `SessionTurns.AskClosesOnAnswer` | Once the driver and relay have caught up, the desktop shows no ask claude stopped waiting on, even while the tool it allowed still runs. | An ask answered on claude.ai keeps its Allow/Deny card and "Waiting for approval" until the tool finishes, and the composer queues your next message (`isBusy`). |
 | `SenderTold` | Once an exited session is quiet, no agent message whose sender can be told is still held untold. (`SessionTurns`, `CodexTurns`, `AgyTurns`.) | `message_agent` returns sent, the harness had already exited, and the sender hears nothing until the next relaunch or restart sweep. |
 | `SessionTurns.ResolvedOnce` | An ask's resolution reaches the log once, whoever answered it. | A card answered here and elsewhere at once records two answers. |
+| `SessionTurns-context.OneContextRead` | At most one `get_context_usage` is on its way to claude or back, but for one that timed out. | A long turn piles requests onto claude's stdin, ahead of your message or your stop. |
+| `SessionTurns-context.NoStaleContext` | No answer claude gave before a compaction is held once the actor has heard of it. | The meter says 90% after a compaction emptied the chat. |
+| `SessionTurns-contextexit.FailedAskLetsGo` | With no request in flight, the answer held is no older than the last call the actor heard of. | Claude's answer times out, or it exits owing one, and the meter keeps 13% while the chat grows to 700k. |
+| `SessionTurns-context.ContextFollows` | Once nothing is in flight the meter waits on no answer, and shows the context of a process that has made a call as it now is, however its last turn ended. | The meter stays on an old percent after a stop or a turn's end, until the next turn. |
 | `InterruptSafe` | After an interrupt, a live session settles idle: no turn, no held echo, no open ask. | Stop leaves the session looking busy, so the next message does not go out. |
 | `InterruptHonored` | An interrupt is never dropped while a message sent before it is still to run (codex: while codex runs or is about to run a turn the driver has no id for). | You press stop and the turn runs to the end anyway. |
 | `NowAnswered` | A send now never cuts the turn that is already answering its message. (Only the `-now*` configs send one.) | You press send now just as the harness reads the message: its answer is cut off and nothing runs it again. |
@@ -337,6 +347,8 @@ The send now configs, at the commit that added them: `SessionTurns-now` 3.18 M,
 `AgyTurns` checks 19.32 M distinct states (89.4 M
 generated) in 30 s on the Linux host (previously 10.97 M before `NoEarlyTurnEnd`,
 out-of-order refusals and per-slot stop marks).
+`SessionTurns-context` checks 54.1 M distinct states in 2 min 51 s and `-contextexit` 21.9 M in 68 s,
+with 10 workers and a 7g heap (`SessionTurns` itself took 41 min that way).
 TLC's `-metadir` sits under `$OUT`; the big models write over 16 GB there, so
 point `OUT` at a disk with room (not a quota'd temp dir). `OUT=dir` keeps the logs:
 `$OUT/<Model>.<Rule>/tlc.out` for each FAIL, `$OUT/<Model>.pass/tlc.out` for the
@@ -983,6 +995,11 @@ open asks or settles `queued_behind_ask`, or when `stop_requested` ends a turn.
 | `ClaudeRead`, `ClaudeAsk`, `ClaudeTakeQueued`, `ClaudeRemoteAnswer`, `ClaudeToolDone`, `ClaudeFinish`, `ClaudeStartQueued`, `ClaudeOpensOwn`, `ClaudeExit` | claude's own behaviour on stream-json (see the assumptions below); `ClaudeRemoteAnswer` is an answer on claude.ai or from a PermissionRequest hook: a deny writes the cancel and the error result together, an allow writes the cancel and `ClaudeToolDone` writes the result once the tool has run |
 | `DriverRead` | `read_and_wait`, driver.rs:824 (`Init` 849, `CommandLifecycle` → `Inbox::frame` 114, `Result` 866, `CanUseTool` 889, `ControlCancel` 914, `Exited` 1010); `control_cancel_request` → `ParsedLine::ControlCancel`, protocol.rs:218, which takes the id out of `pending_permissions` and, when it was there, emits the event the answer path emits with `withdrawn: true` (`QuestionAnswered` for an `AskUserQuestion`, else `PermissionResolved`), and the ask's tool use id joins `withdrawn_tools`; a tool result passes through as `ToolResult`, followed by the outcome when it is a withdrawn ask's and `withdrawn_outcome` reads one (`withdrawn_settle`: `PermissionResolved` with it, or `QuestionAnswered` when the question's tool ran, answered over Remote Control) (the model's `outcome`, which `ResolvedOnce` does not count; `gone` is `withdrawn_tools`, cleared by `Result` and the end of stdout); at the end of stdout it sets `Inbox.ended`, 985, and declines every echo still in `Inbox.waiting` before `Exited` |
 | `Relay` | `spawn_relay`, service.rs (its reader stops at `Exited`; its forwarder releases a held message on its `UserMessage`, keeps the ids of `cancelled` lifecycles, sends each event on, after a `TurnDone` sends the held ones among those ids again (`RelayResend`) before reading on, and after a reportable `Exited` calls `registry.remove` then `held::report_undelivered` for the messages whose sender can be told); `ActorState::handle_event`, forwarder.rs:993 (`author_for` 1251, `close_turn` 1347); desktop `apply_event`, store/dispatch.rs:148 (`handed_back_by`, store/delivery.rs:16, `hand_back`, 29, which returns them as `Effect::Returned` while `SessionEntry.stopped`, store/mod.rs:212, is set by `stop_session` and cleared by `send_message`); `reduce_event`'s arms in hyprlayer-client's `transcript.rs`: `PermissionAsk` 917, `PermissionResolved` 969 (`close_ask` 1386), `ToolResult` 872 (`settle_answered_prompt` 480), `TurnDone` 998 (`parked_state` 354), `Exited` 1018; an open card is counted (`SessionView.open_permissions`, kept by every path that opens or closes one and recounted by `retain_items`/`truncate_items`) instead of scanned, #335 |
+| `ClaudeContext`, `ClaudeReadContext` | claude's own behaviour: a call (`usage` on its assistant message), a tool result or a message it reports no usage for, a compaction; and its answer to `get_context_usage` as it reads it, mid-turn, idle or with an ask open (measured on 2.1.358: 6 to 29 ms, 230 to 265 ms for the first at an open ask) |
+| `DriverReadContext` | `read_and_wait`'s `ControlResponse` arm: the reply goes to its waiter in `pending_controls`, never to the bus; a waiter that gave up took its id out (`ControlReply`'s `Drop`) |
+| `AskContext` (in `Relay` and `Settle`) | `ContextMeter::measure`, runtime/sessions/context.rs, from `heard` on a new call's `Usage` and on `TurnDone`: nothing before this process's first call, one request at a time, `again` for one owed after it; `ClaudeDriver::context_usage` writes the line and returns at once, so the actor never waits on it; a request that can't be sent lets go of the answer held |
+| `Relay`'s meter steps | `ActorState::handle_event`: `ContextFate::Forgotten` (a compaction, a new model, a new harness session) → `ContextMeter::forget`, which outdates the request in flight; `Exited` → `release`, which lets go of the answer held when the next one is owed |
+| `ContextAnswered`, `ContextTimesOut` | the actor loop's `state.context.reply()` arm → `context_answered` → `ContextMeter::settle`; `CONTEXT_TIMEOUT` (10 s) answers `None`, as an unreadable answer does, and that lets go of the answer held |
 | `RelayResend` | `held::send_dropped`, held.rs:197 (unclaims each nonce first) → `send_again`, 222: the driver's claim, `reserve_user_turn` and `send_user_turn` with the held nonce; an Err reports a sender who can be told and drops its row, and keeps one no one would hear about |
 | `ClientReload` | `SessionService::list_turns`, service.rs:1150 (re-sends the stored asks `pending_requests` names; `open_request_ids`); the attach's `turn_started_at` (`Forwarder::turn_started_at`, `StreamResponse::Session`); desktop `restore`, store/restore.rs:129 (`settle_unwaited_asks`, `transcript.rs`:1429, on the open read's `open_request_ids`; `restored_view`, `transcript.rs`:366), then `attached`, store/restore.rs:267 → `show_open_turn`, 334 (shows the forwarder's open turn working unless an ask parks the view) |
 | `ClientRestart` | an app relaunch, or a tab's close and reopen: `SessionModel::keep_unsent` saves the entry's queued, deferred and unechoed sends (`unsent`, store/mod.rs:252) to `native-unsent.json` (kept.rs) whenever they change, and the quit handler flushes a pending write; the session's next tab (`SessionTab::open`) hands them to `restore`, store/restore.rs:129, in `Meta.unsent`, which folds the log (`settle_unwaited_asks` when live, prompts expired when not) and whose `settle_folded` hands back those an exit or relaunch newer than the send dropped (see "The GPUI client's desktop side"). Bounded at one (`MaxRestarts`); `CodexTurns` has it too |
@@ -1109,7 +1126,10 @@ attachment together).
 - `SessionTurns`: one composer message (sent at most twice: once, and once
   more after a hand-back), one agent message, two ask ids, two claude
   processes (one exit and one resume), one interrupt. `RestartWake`:
-  `MAX_RESTART_RESUMES = 3`, five restarts. `SessionSync`: five events, an
+  `MAX_RESTART_RESUMES = 3`, five restarts. `SessionTurns-context.cfg`: one composer and one agent
+  message, one ask, one interrupt, two changes to claude's context, no exit; `-contextexit.cfg`: one
+  composer message, one ask, one interrupt, one exit and resume, three changes and one timeout. Both at
+  once passed 1,000 M distinct states with the queue still growing. `SessionSync`: five events, an
   attachment queue of one plus the `Lagged` slot, pages of two rows, two lags,
   one reopen; `SessionSync-restart.cfg` trades the reopen for one server
   restart (between turns: the model's harness only ends outside one, so a
@@ -1132,6 +1152,10 @@ attachment together).
   only what the view had. `gpui_mid_turn` covers it, a send whose reply is lost with
   the link (`SessionService::send` ignores a message it already took in), and one
   desktop's Stop while another's message opens the next turn.
+- Left out of the context configs: a rewind (`ContextMeter::rewound`, `restore`), a relaunch whose driver
+  reaches the actor before the old process's last events (each carries its `LaunchId`, and only the current
+  launch's ask or release), a launch of a claude too old to ask, the stop after three misses, which the next
+  turn's end or a click resets, and the pop-up's own ask (`RefreshContext`, the same `measure`).
 - Left out of `SessionTurns`: turns claude starts itself when a background task lands
   (`ChildTurnEnds.tla` in verify-child-notices has them), relay lag (since #521 `spawn_relay` drains the
   broadcast into an unbounded buffer, so it lags only if that reader falls
@@ -1372,6 +1396,13 @@ wrong: fix the action, re-run, and say what you changed.
      fix).
    - `SessionTurns.AskVisible`: `Relay` closes every open card on any tool
      result (closing by name instead of by `tool_use_id`).
+   - `SessionTurns-context.ContextFollows`: `AskContext` never sets `ctxAgain` (a call heard while a request
+     is out is forgotten), or `Relay` asks on `usage` only, not on `turnDone`.
+   - `SessionTurns-context.NoStaleContext`: `Relay` leaves `ctxOutdated` alone on a compaction.
+   - `SessionTurns-context.OneContextRead`: `AskContext` asks whatever is in flight
+     (this breaks `ContextFollows` too).
+   - `SessionTurns-contextexit.FailedAskLetsGo`: `ContextTimesOut` settles with the answer held, `Relay`
+     keeps it across an exit that owes one, or `AskContext` keeps it when stdin is shut.
    - `SessionTurns.InterruptHonored`: `Interrupt` writes its line ahead of
      the messages already in the pipe.
    - `CodexTurns.AskResolution`: `DriverRead` ignores `srvResolved` (the

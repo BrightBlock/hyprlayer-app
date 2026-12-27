@@ -5,4 +5,4 @@ mod model;
 mod view;
 
 pub use model::{Diff, Kind, Line, Pair, Row, Side, SplitRow, diff};
-pub use view::{DiffView, Mode, OnAdd, PreparedDiff, prepare, row_json, split_json};
+pub use view::{DiffView, Mode, OnAdd, OnPick, PreparedDiff, Spot, prepare, row_json, split_json};

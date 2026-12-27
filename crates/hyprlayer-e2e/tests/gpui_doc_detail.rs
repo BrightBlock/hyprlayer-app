@@ -783,7 +783,7 @@ fn gpui_doc_detail() {
         json!({ "page": page(&d), "prompt": library(&d)["prompt"] }),
     );
     shell.click("doc-unsaved-discard");
-    let (back, d) = shell.wait(SETTLE, |d| page(d) == "board");
+    let (back, d) = shell.wait(SETTLE, |d| page(d) == "board" && !painted(d, "doc-unsaved"));
     let on_disk = read(&path);
     j.guard(
         "Discard goes back, and the file keeps the saved edit",

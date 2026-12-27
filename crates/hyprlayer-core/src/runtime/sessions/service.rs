@@ -4,7 +4,9 @@ use std::time::Duration;
 
 use hyprlayer_models::goal::GoalEndReason;
 use hyprlayer_models::session::QuestionAnswers;
-use hyprlayer_models::{AgentCaller, RelaunchReason, SessionGlance, SessionOrigin};
+use hyprlayer_models::{
+    AgentCaller, ContextBreakdown, RelaunchReason, SessionContext, SessionGlance, SessionOrigin,
+};
 use tokio::sync::{broadcast, mpsc};
 
 use crate::AgentControlEndpoint;
@@ -43,7 +45,7 @@ use sha2::{Digest, Sha256};
 
 use super::SessionAttachment;
 use super::followup::{self, Followup, FollowupTurn};
-use super::forwarder::{Answers, Halt};
+use super::forwarder::{Answers, Halt, Ingress};
 use super::goal_loop::is_idle;
 use super::recap;
 use super::registry::LeadLaunch;
@@ -1237,6 +1239,23 @@ impl SessionService<'_> {
         Ok(turns)
     }
 
+    pub async fn context(&self, session_id: &str) -> Result<Option<SessionContext>> {
+        let (db, id) = (self.runtime.db.clone(), session_id.to_string());
+        blocking(move || db.session_context(&id)).await
+    }
+
+    pub async fn context_breakdown(&self, session_id: &str) -> Result<Option<ContextBreakdown>> {
+        let (db, id) = (self.runtime.db.clone(), session_id.to_string());
+        blocking(move || db.context_breakdown(&id)).await
+    }
+
+    pub async fn refresh_context(&self, session_id: &str) {
+        self.runtime
+            .session_actors
+            .refresh_context(session_id)
+            .await;
+    }
+
     /// Each watched session's revision state for `caller`; ids with no row are omitted.
     pub async fn revs(&self, ids: &[String], caller: Option<&str>) -> Result<Vec<SessionRev>> {
         let mut out = Vec::with_capacity(ids.len());
@@ -2423,17 +2442,17 @@ impl SessionService<'_> {
         };
 
         let workflow = WorkflowChannel::new();
-        if let Err(e) = self
+        let launched = self
             .runtime
             .session_actors
-            .set_workflow(&session_id, workflow.clone())
-            .await
-        {
+            .launched(&session_id, &driver, workflow.clone())
+            .await;
+        if launched.is_err() {
             // No relay runs yet, so nothing else would take the harness out of the registry.
             self.runtime.session_registry.remove(&session_id).await;
             driver.kill();
-            return Err(e);
         }
+        let launch = launched?;
 
         if has_history {
             if params.boundary_on_relaunch {
@@ -2453,7 +2472,7 @@ impl SessionService<'_> {
 
         spawn_relay(
             rx,
-            ingress,
+            ingress.of_launch(launch),
             self.runtime.handle.clone(),
             session_id.clone(),
             session.harness,
@@ -2815,6 +2834,7 @@ impl SessionService<'_> {
                     fresh_system_prompt: session.lead,
                     env,
                     claude_config_dir: Some(self.runtime.paths.claude_config_dir.clone()),
+                    home_dir: Some(self.runtime.environment.home_dir.clone()),
                     mcp_config,
                     plugin_dir: endpoint.and_then(|endpoint| endpoint.plugin_dir.clone()),
                     launch_dir: self.runtime.pty_agents.chat_launch_dir(),
@@ -3241,7 +3261,7 @@ fn without_url_credentials(url: &str) -> String {
 
 fn spawn_relay(
     mut rx: broadcast::Receiver<SessionEvent>,
-    ingress: mpsc::Sender<SessionEvent>,
+    ingress: Ingress,
     runtime: Weak<HyprlayerRuntime>,
     session_id: String,
     harness: Harness,

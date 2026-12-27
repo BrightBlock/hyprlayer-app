@@ -25,6 +25,7 @@ pub enum Topic {
     Account,
     /// App settings, which bootstrap reads carry too.
     Settings,
+    SessionContext,
 }
 
 pub fn topics_for(event: &RuntimeEvent) -> &'static [Topic] {
@@ -55,6 +56,7 @@ pub fn topics_for(event: &RuntimeEvent) -> &'static [Topic] {
         E::ScriptRunChanged { .. } => &[Topic::Scripts],
         E::AccountChanged => &[Topic::Account],
         E::SettingsChanged => &[Topic::Settings],
+        E::SessionGlance { .. } => &[Topic::SessionContext],
         _ => &[],
     }
 }
@@ -108,6 +110,14 @@ pub fn for_goal(goal: impl Into<String>) -> impl Fn(&RuntimeEvent) -> bool {
     let goal = goal.into();
     move |event| match event {
         RuntimeEvent::GoalChanged { goal_id, .. } => goal_id == &goal,
+        _ => true,
+    }
+}
+
+pub fn for_session_context(session: impl Into<String>) -> impl Fn(&RuntimeEvent) -> bool {
+    let session = session.into();
+    move |event| match event {
+        RuntimeEvent::SessionGlance { session_id, .. } => session_id == &session,
         _ => true,
     }
 }

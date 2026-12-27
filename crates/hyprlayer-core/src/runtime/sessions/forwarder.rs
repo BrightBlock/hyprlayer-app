@@ -1,12 +1,13 @@
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use tokio::sync::{broadcast, mpsc, oneshot};
 
 use hyprlayer_models::{
-    ClientRef, CutBy, GoalStatus, RevisedTurn, RuntimeEvent, SessionOrigin, SessionTurns, UiRequest,
+    ClientRef, ContextBreakdown, CutBy, GoalStatus, RevisedTurn, RuntimeEvent, SessionOrigin,
+    SessionTurns, UiRequest,
 };
 
 use crate::agent::AgentDriver;
@@ -15,12 +16,13 @@ use crate::error::{CoreError, Result};
 use crate::runtime::attribution::{self, DocAttribution};
 use crate::store::session_event_codec::encode_raw_event;
 use crate::store::{
-    ApplySessionEventOutcome, Db, FieldOp, LogCursor, PageFrom, SessionLogEntry,
+    ApplySessionEventOutcome, Db, FieldOp, LogCursor, MeasuredContext, PageFrom, SessionLogEntry,
     SessionRowMutation, StoredEvent,
 };
 
+use super::context::{ContextMeter, LaunchId};
 use super::delivery::{INGRESS_CAPACITY, LiveAttachment, SessionAttachment, SessionDelivery};
-use super::glance::{GlanceFold, Glances};
+use super::glance::{ContextFate, GlanceFold, Glances};
 use super::sent_docs::SentDocs;
 use super::service::blocking;
 use super::workflow_bridge::{self, WorkflowChannel};
@@ -92,10 +94,12 @@ pub(crate) enum Control {
     LastCut {
         reply: oneshot::Sender<Option<CutBy>>,
     },
-    SetWorkflow {
+    Launched {
+        driver: Weak<dyn AgentDriver>,
         workflow: WorkflowChannel,
-        reply: oneshot::Sender<()>,
+        reply: oneshot::Sender<LaunchId>,
     },
+    RefreshContext,
     KeepStreamsAcrossExit {
         reply: oneshot::Sender<()>,
     },
@@ -144,8 +148,34 @@ pub struct ActorRevState {
     pub in_flight: u32,
 }
 
+pub(crate) struct Arrival {
+    event: SessionEvent,
+    from: Option<LaunchId>,
+}
+
+#[derive(Clone)]
+pub(crate) struct Ingress {
+    tx: mpsc::Sender<Arrival>,
+    from: Option<LaunchId>,
+}
+
+impl Ingress {
+    pub(crate) fn of_launch(self, launch: LaunchId) -> Self {
+        Self {
+            from: Some(launch),
+            ..self
+        }
+    }
+
+    pub(crate) async fn send(&self, event: SessionEvent) -> Result<()> {
+        let from = self.from;
+        let sent = self.tx.send(Arrival { event, from }).await;
+        sent.map_err(|_| actor_gone())
+    }
+}
+
 pub(crate) struct ActorHandle {
-    pub ingress: mpsc::Sender<SessionEvent>,
+    pub ingress: Ingress,
     control: mpsc::UnboundedSender<Control>,
 }
 
@@ -277,12 +307,24 @@ impl ActorHandle {
         reply_rx.await.map_err(|_| actor_gone())?
     }
 
-    pub(crate) async fn set_workflow(&self, workflow: WorkflowChannel) -> Result<()> {
+    pub(crate) async fn launched(
+        &self,
+        driver: Weak<dyn AgentDriver>,
+        workflow: WorkflowChannel,
+    ) -> Result<LaunchId> {
         let (reply, reply_rx) = oneshot::channel();
         self.control
-            .send(Control::SetWorkflow { workflow, reply })
+            .send(Control::Launched {
+                driver,
+                workflow,
+                reply,
+            })
             .map_err(|_| actor_gone())?;
         reply_rx.await.map_err(|_| actor_gone())
+    }
+
+    pub(crate) fn refresh_context(&self) {
+        let _ = self.control.send(Control::RefreshContext);
     }
 
     pub(crate) async fn keep_streams_across_exit(&self) -> Result<()> {
@@ -402,9 +444,10 @@ pub(crate) fn spawn(
     glances: Glances,
     sent_docs: SentDocs,
 ) -> ActorHandle {
-    let (ingress_tx, ingress_rx) = mpsc::channel(INGRESS_CAPACITY);
+    let (tx, ingress_rx) = mpsc::channel(INGRESS_CAPACITY);
+    let ingress = Ingress { tx, from: None };
     let (control_tx, control_rx) = mpsc::unbounded_channel();
-    let ingress_sender = ingress_tx.clone();
+    let ingress_sender = ingress.clone();
     tokio::spawn(async move {
         let state = ActorState::new(
             session_id,
@@ -422,18 +465,20 @@ pub(crate) fn spawn(
         run(state, ingress_rx, control_rx).await;
     });
     ActorHandle {
-        ingress: ingress_tx,
+        ingress,
         control: control_tx,
     }
 }
 
 async fn run(
     mut state: ActorState,
-    mut ingress_rx: mpsc::Receiver<SessionEvent>,
+    mut ingress_rx: mpsc::Receiver<Arrival>,
     mut control_rx: mpsc::UnboundedReceiver<Control>,
 ) {
     let mut last_use = tokio::time::Instant::now();
     loop {
+        let expiry = state.next_expiry();
+        let expiring = !state.reservations.is_empty() || state.cut_short.is_some();
         tokio::select! {
             biased;
             ctrl = control_rx.recv() => {
@@ -470,9 +515,15 @@ async fn run(
                     Some(Control::LastCut { reply }) => {
                         let _ = reply.send(state.last_cut);
                     }
-                    Some(Control::SetWorkflow { workflow, reply }) => {
+                    Some(Control::Launched { driver, workflow, reply }) => {
+                        let launch = state.meter(|meter, _| meter.launched(driver)).await;
+                        state.publish_glance();
                         state.set_workflow(workflow);
-                        let _ = reply.send(());
+                        let _ = reply.send(launch);
+                    }
+                    Some(Control::RefreshContext) => {
+                        state.meter(|meter, seq| meter.measure_anew(seq - 1)).await;
+                        state.publish_glance();
                     }
                     Some(Control::KeepStreamsAcrossExit { reply }) => {
                         state.keep_streams = true;
@@ -511,14 +562,17 @@ async fn run(
                     None => break,
                 }
             }
-            event = ingress_rx.recv() => {
+            answer = state.context.reply(), if state.context.asking() => {
+                state.context_answered(answer).await;
+            }
+            arrival = ingress_rx.recv() => {
                 last_use = tokio::time::Instant::now();
-                match event {
-                    Some(event) => state.handle_event(event).await,
+                match arrival {
+                    Some(Arrival { event, from }) => state.handle_event(event, from).await,
                     None => break,
                 }
             }
-            _ = tokio::time::sleep_until(state.next_expiry()), if !state.reservations.is_empty() || state.cut_short.is_some() => {
+            _ = tokio::time::sleep_until(expiry), if expiring => {
                 state.expire_reservations();
                 state.expire_cut_short();
             }
@@ -539,7 +593,7 @@ struct ActorState {
     agent_spawned: bool,
     db: Arc<Db>,
     events: broadcast::Sender<RuntimeEvent>,
-    ingress_sender: mpsc::Sender<SessionEvent>,
+    ingress_sender: Ingress,
     seq: i64,
     epoch: u64,
     ordinal: u64,
@@ -583,6 +637,7 @@ struct ActorState {
     server_stopping: Arc<AtomicBool>,
     reaper: mpsc::UnboundedSender<String>,
     glance: GlanceFold,
+    context: ContextMeter,
     glances: Glances,
     sent_docs: SentDocs,
 }
@@ -626,7 +681,7 @@ impl ActorState {
         events: broadcast::Sender<RuntimeEvent>,
         attribution: Option<Arc<DocAttribution>>,
         server_stopping: Arc<AtomicBool>,
-        ingress_sender: mpsc::Sender<SessionEvent>,
+        ingress_sender: Ingress,
         reaper: mpsc::UnboundedSender<String>,
         glances: Glances,
         sent_docs: SentDocs,
@@ -634,7 +689,7 @@ impl ActorState {
         let glance = read_glance(&db, &session_id).await;
         let sid = session_id.clone();
         let handle = db.clone();
-        let (seq, workstream_id, agent_spawned, rev, reset_rev, snapshot) = blocking(move || {
+        let read = blocking(move || {
             let seq = handle.next_session_seq(&sid)?;
             let (workstream_id, agent_spawned) = handle
                 .get_session(&sid)?
@@ -642,10 +697,20 @@ impl ActorState {
                 .unwrap_or_default();
             let (rev, reset_rev) = handle.session_rev(&sid)?;
             let snapshot = handle.session_actor_state(&sid)?;
-            Ok((seq, workstream_id, agent_spawned, rev, reset_rev, snapshot))
+            let context = handle.session_context(&sid)?;
+            Ok((
+                seq,
+                workstream_id,
+                agent_spawned,
+                rev,
+                reset_rev,
+                snapshot,
+                context,
+            ))
         })
-        .await
-        .unwrap_or((0, String::new(), false, 0, 0, None));
+        .await;
+        let (seq, workstream_id, agent_spawned, rev, reset_rev, snapshot, context) =
+            read.unwrap_or((0, String::new(), false, 0, 0, None, None));
         let snapshot = snapshot
             .and_then(|json| serde_json::from_str::<RevSnapshot>(&json).ok())
             .filter(|snapshot| snapshot.rev == rev)
@@ -695,12 +760,13 @@ impl ActorState {
             server_stopping,
             reaper,
             glance,
+            context: ContextMeter::holding(context),
             glances,
             sent_docs,
         }
     }
 
-    fn idle(&mut self, ingress: &mpsc::Receiver<SessionEvent>) -> bool {
+    fn idle(&mut self, ingress: &mpsc::Receiver<Arrival>) -> bool {
         self.attachments
             .retain(|_, attachment| !attachment.detached());
         let workflow_done = self.workflow.as_ref().is_none_or(|workflow| {
@@ -939,6 +1005,8 @@ impl ActorState {
             }
         }
 
+        let before = self.take_breakdown().await;
+        self.context.rewound(before, live_rewound, self.seq - 1);
         self.reseed_glance().await;
         Ok(RewindOutcome {
             live_rewound,
@@ -964,6 +1032,9 @@ impl ActorState {
         .await?;
         self.seq = cutoff + removed.len() as i64;
         self.bump_and_reset().await;
+        if let Some(measured) = self.context.restore() {
+            self.store_breakdown(measured).await;
+        }
         self.reseed_glance().await;
         Ok(())
     }
@@ -1057,23 +1128,72 @@ impl ActorState {
         if std::mem::take(&mut self.keep_streams) || !std::mem::take(&mut self.streams_kept) {
             return;
         }
-        self.handle_event(SessionEvent::Exited {
+        let exited = SessionEvent::Exited {
             outcome: ExitOutcome::Detached,
             code: None,
             stderr_tail: String::new(),
-        })
-        .await;
+        };
+        self.handle_event(exited, None).await;
     }
 
-    async fn handle_event(&mut self, event: SessionEvent) {
-        self.glance.apply(&event);
+    async fn handle_event(&mut self, event: SessionEvent, from: Option<LaunchId>) {
+        let forgotten = self.glance.apply(&event) == ContextFate::Forgotten;
+        self.meter(|meter, seq| {
+            if forgotten {
+                meter.forget();
+            }
+            meter.heard(&event, from, seq);
+        })
+        .await;
         self.handle_event_inner(event).await;
         self.publish_glance();
     }
 
+    async fn meter<T>(&mut self, step: impl FnOnce(&mut ContextMeter, i64) -> T) -> T {
+        let held = self.context.held().is_some();
+        let out = step(&mut self.context, self.seq);
+        if held && self.context.held().is_none() {
+            self.take_breakdown().await;
+        }
+        out
+    }
+
+    async fn context_answered(&mut self, answer: Option<ContextBreakdown>) {
+        let measured = (self.meter(|meter, seq| meter.settle(answer, seq - 1))).await;
+        let answered = measured.is_some();
+        if let Some(measured) = measured {
+            self.store_breakdown(measured).await;
+        }
+        self.announce_glance(answered);
+    }
+
+    async fn store_breakdown(&self, measured: MeasuredContext) {
+        let (db, sid) = (self.db.clone(), self.session_id.clone());
+        if let Err(e) = blocking(move || db.set_measured_context(&sid, &measured)).await {
+            tracing::warn!("session {}: its context was not kept: {e}", self.session_id);
+        }
+    }
+
+    async fn take_breakdown(&self) -> Option<MeasuredContext> {
+        let (db, sid) = (self.db.clone(), self.session_id.clone());
+        blocking(move || db.take_measured_context(&sid))
+            .await
+            .inspect_err(|e| {
+                tracing::warn!("session {}: its old context stays: {e}", self.session_id)
+            })
+            .ok()
+            .flatten()
+    }
+
     /// Stores the glance and announces it when it changed.
     fn publish_glance(&self) {
-        let glance = self.glance.glance(self.turn_started_at());
+        self.announce_glance(false);
+    }
+
+    fn announce_glance(&self, unchanged_too: bool) {
+        let glance = self
+            .glance
+            .glance(self.turn_started_at(), self.context.held());
         let changed = {
             let mut glances = self
                 .glances
@@ -1088,7 +1208,7 @@ impl ActorState {
                 } != glance
             })
         };
-        if changed {
+        if changed || unchanged_too {
             let _ = self.events.send(RuntimeEvent::SessionGlance {
                 session_id: self.session_id.clone(),
                 workstream_id: self.workstream_id.clone(),

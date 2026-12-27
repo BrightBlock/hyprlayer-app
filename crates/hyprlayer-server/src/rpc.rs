@@ -82,11 +82,11 @@ use hyprlayer_core::{
 };
 use hyprlayer_models::{
     AgentSignal, AgentStatusReport, AgentWhoami, ArchiveReport, ChildWorkstream,
-    ClaudeWorktreeAnswer, ClaudeWorktreeEvent, HostStats, LeadMemoryRequest, LeadQueueItem,
-    LeadView, LeadWriteScope, MessageDelivery, PendingPrompt, PermissionDecision, PromptAnswer,
-    PtyAgent, PtyControlOutcome, RevealTarget, ScreenPrompt, ScriptRuntime, SessionRev,
-    SessionTurns, SpawnPtyAgentRequest, SpawnSessionRequest, SpawnedAgent, TerminalTheme,
-    WaitOutcome, WaitUntil, Wake, WakeCondition,
+    ClaudeWorktreeAnswer, ClaudeWorktreeEvent, ContextBreakdown, HostStats, LeadMemoryRequest,
+    LeadQueueItem, LeadView, LeadWriteScope, MessageDelivery, PendingPrompt, PermissionDecision,
+    PromptAnswer, PtyAgent, PtyControlOutcome, RevealTarget, ScreenPrompt, ScriptRuntime,
+    SessionContext, SessionRev, SessionTurns, SpawnPtyAgentRequest, SpawnSessionRequest,
+    SpawnedAgent, TerminalTheme, WaitOutcome, WaitUntil, Wake, WakeCondition,
 };
 use hyprlayer_proto::WireError;
 use serde::{Deserialize, Serialize};
@@ -324,6 +324,9 @@ hyprlayer_proto::commands! {
     ListSessions: list_sessions(workstream_id: String) -> Vec<Session>;
     GetSessionLog: get_session_log(session_id: String) -> Vec<SessionLogEntry>;
     ListSessionTurns: list_session_turns(session_id: String, cursor: LogCursor, limit: u32) -> SessionTurns;
+    GetSessionContext: get_session_context(session_id: String) -> Option<SessionContext>;
+    GetSessionContextBreakdown: get_session_context_breakdown(session_id: String) -> Option<ContextBreakdown>;
+    RefreshSessionContext: refresh_session_context(session_id: String) -> ();
     AnnounceClient: announce_client(client_id: String, device: String, capabilities: Vec<String>) -> AnnouncedClient;
     WatchSessions: watch_sessions(sessions: Vec<WatchedSession>) -> Vec<SessionRev>;
     ListActiveSessions: list_active_sessions() -> Vec<ActiveSession>;

@@ -1,3 +1,4 @@
+mod context;
 pub mod delivery;
 mod followup;
 mod forwarder;
@@ -22,7 +23,6 @@ use tokio::sync::{Mutex as AsyncMutex, broadcast, mpsc};
 use hyprlayer_models::{ClientRef, CutBy, RuntimeEvent, SessionGlance, SessionTurns};
 
 use crate::agent::AgentDriver;
-use crate::claude::SessionEvent;
 use crate::error::{CoreError, Result};
 use crate::runtime::attribution::DocAttribution;
 use crate::store::{Db, LogCursor, SessionLogEntry};
@@ -128,7 +128,7 @@ impl SessionActors {
         Ok(handles.get(session_id).expect("just inserted above"))
     }
 
-    pub(crate) async fn ingress(&self, session_id: &str) -> mpsc::Sender<SessionEvent> {
+    pub(crate) async fn ingress(&self, session_id: &str) -> forwarder::Ingress {
         let mut handles = self.handles.lock().await;
         if let Some(handle) = handles.get(session_id) {
             return handle.ingress.clone();
@@ -233,17 +233,24 @@ impl SessionActors {
         }
     }
 
-    pub(crate) async fn set_workflow(
+    pub(crate) async fn launched(
         &self,
         session_id: &str,
+        driver: &Arc<dyn AgentDriver>,
         workflow: workflow_bridge::WorkflowChannel,
-    ) -> Result<()> {
+    ) -> Result<context::LaunchId> {
         let mut handles = self.handles.lock().await;
         if !handles.contains_key(session_id) {
             handles.insert(session_id.to_string(), self.spawn_actor(session_id));
         }
         let handle = handles.get(session_id).expect("just inserted above");
-        handle.set_workflow(workflow).await
+        handle.launched(Arc::downgrade(driver), workflow).await
+    }
+
+    pub(crate) async fn refresh_context(&self, session_id: &str) {
+        if let Some(handle) = self.handles.lock().await.get(session_id) {
+            handle.refresh_context();
+        }
     }
 
     pub(crate) async fn reserve_user_turn(
