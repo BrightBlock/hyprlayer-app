@@ -341,6 +341,49 @@
       "guards": [
         {
           "evidence": {
+            "at": "draft:line:m:6000",
+            "early": "Look againsd\nsd",
+            "landed": true,
+            "late": "Look againsd\nsdsd",
+            "quiet": true
+          },
+          "guard": "s, d and Enter land in the box before the diff arrives, and it moves to its far line with the keys",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "away": "m/file_000.rs",
+            "back": "big/lines.txt",
+            "edited": "Look againsd\nsdsdsdsd"
+          },
+          "guard": "e opens it too, c goes back to it, and leaving the file before it loads keeps the text and the keys",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "at": "draft:line:o:2",
+            "first": "Old side",
+            "quiet": true
+          },
+          "guard": "with drafts on both sides Enter opens neither until the diff says which is first, and no letter runs",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "early": "Left earlysd",
+            "landed": true,
+            "quiet": true
+          },
+          "guard": "Enter goes back to a comment that was left before its file ever loaded",
+          "ok": true
+        }
+      ],
+      "step": "Enter or e on a draft opens its box while its big file still loads"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "rounds": [
               1,
               2

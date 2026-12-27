@@ -28,6 +28,7 @@ const COAST: Duration = Duration::from_millis(90);
 const QUICK: Duration = Duration::from_millis(150);
 const GAP: Pixels = px(12.);
 const ROW: Pixels = px(28.);
+const LOADING: &str = "This file is still loading";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Area {
@@ -699,8 +700,11 @@ impl ReviewTab {
     pub(super) fn settle(&mut self, cx: &mut Context<Self>) {
         let diff = self.shown_diff(cx);
         if diff.is_none() && !self.no_diff(cx) {
+            let here = self.stops_here(cx);
+            self.keys.at.take_if(|(stop, _)| !here.contains(stop));
             return;
         }
+        let arrived = (diff.as_ref()).is_some_and(|d| d.read(cx).cursor_row().is_none());
         if let Some(diff) = &diff {
             let entered = self.keys.area == Area::Diff;
             diff.update(cx, |d, cx| {
@@ -732,7 +736,10 @@ impl ReviewTab {
         let Some((stop, ord)) = self.keys.at.take() else {
             return;
         };
-        self.settle_on(stop.clone(), cx);
+        match arrived && self.slot_of(&stop, cx).is_some() {
+            true => self.land(stop.clone(), cx),
+            false => self.settle_on(stop.clone(), cx),
+        }
         if self.keys.at.is_none() {
             let ord = match stop {
                 Stop::Draft(_) => ord.checked_sub(1),
@@ -1050,6 +1057,65 @@ impl ReviewTab {
         }
     }
 
+    pub(super) fn opened_early(&self, cx: &App) -> Vec<Item> {
+        let Some((stop, _)) = &self.keys.at else {
+            return Vec::new();
+        };
+        let draft = match stop {
+            Stop::Draft(c @ Compose::Line { .. }) if self.composers.contains_key(c) => {
+                Some(Item::Composer(c.clone()))
+            }
+            _ => None,
+        };
+        (self.placement(None, cx).above.into_iter())
+            .filter(|i| self.item_stops(i, cx).contains(stop))
+            .chain(draft)
+            .collect()
+    }
+
+    fn awaited(&self, forward: bool, cx: &App) -> Option<Stop> {
+        let slots = self.placement(Some([u32::MAX; 2]), cx).slots;
+        let ((first, _), (last, _)) = (slots.keys().next()?, slots.keys().next_back()?);
+        let same_side = first == last;
+        let mut items = slots.values().flatten().filter(|_| same_side);
+        let item = match forward {
+            true => items.next(),
+            false => items.next_back(),
+        };
+        self.item_stops(item?, cx).into_iter().next()
+    }
+
+    fn open_early(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Did> {
+        let Some(Arrive::Comment(forward)) = self.keys.arriving else {
+            return None;
+        };
+        if self.keys.at.is_some() || !self.loading(cx) {
+            return None;
+        }
+        if let Some(pending) = self.pending(cx) {
+            self.keys.arriving = None;
+            self.focus_draft(&pending, window, cx);
+            return Some(Did::Acted);
+        }
+        let stop = self.awaited(forward, cx);
+        let draft = stop.clone().and_then(|stop| match stop {
+            Stop::Draft(compose) => Some(compose),
+            Stop::Comment(id) => Some(Compose::Edit(id)),
+            Stop::Note(_) => None,
+        });
+        if let Some(compose) = draft.filter(|c| self.composers.contains_key(c)) {
+            self.keys.arriving = None;
+            self.keys.at = stop.map(|stop| (stop, 0));
+            self.place(cx);
+            self.focus_draft(&compose, window, cx);
+            return Some(Did::Acted);
+        }
+        let shown = self.pane.as_ref().map(|p| p.path.clone());
+        (self.composers.keys())
+            .any(|c| self.path_of(c, cx) == shown)
+            .then_some(Did::Refused(LOADING))
+    }
+
     fn open_here(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Did {
         if !self.keys.focus.is_focused(window) {
             return Did::Passed;
@@ -1060,6 +1126,9 @@ impl ReviewTab {
                 self.select_from_plan(&path, cx);
             }
             return Did::Acted;
+        }
+        if let Some(did) = self.open_early(window, cx) {
+            return did;
         }
         if self.keys.area == Area::Files {
             if self.on_files(cx) {
@@ -1143,6 +1212,16 @@ impl ReviewTab {
             return Did::Refused("Open a file to comment on it");
         };
         let pending = Compose::Pending(file.path.clone());
+        let early = (self.keys.at.as_ref().map(|(stop, _)| stop.clone()))
+            .filter(|stop| self.loading(cx) && *stop != Stop::Draft(pending.clone()));
+        match early {
+            Some(Stop::Draft(compose)) => {
+                self.focus_draft(&compose, window, cx);
+                return Did::Acted;
+            }
+            Some(_) => return Did::Refused(LOADING),
+            None => {}
+        }
         if self.loading(cx) || self.composers.contains_key(&pending) {
             self.stop_here(cx);
             self.open_composer(pending, String::new(), "", window, cx);
@@ -1305,6 +1384,9 @@ impl ReviewTab {
         const NONE: Did = Did::Refused("There's no comment here you can edit");
         if !self.on_files(cx) {
             return NONE;
+        }
+        if let Some(did) = self.open_early(window, cx) {
+            return did;
         }
         if let Some((Stop::Draft(compose), _)) = self.keys.at.clone() {
             self.focus_draft(&compose, window, cx);
