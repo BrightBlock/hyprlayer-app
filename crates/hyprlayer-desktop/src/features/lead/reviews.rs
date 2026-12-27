@@ -45,6 +45,7 @@ const PANEL: &str = "lead-reviews:panel";
 const CARD: &str = "lead-review-card";
 const BUTTON_W: f32 = 48.0;
 const PANEL_W: f32 = 500.0;
+const PANEL_FITS: f32 = 780.0;
 const CARD_W: f32 = 460.0;
 const CARD_SHARE: f32 = 0.6;
 const SO_FAR: usize = 6;
@@ -859,9 +860,10 @@ impl Render for LeadReviews {
                 let _ = this.update(cx, |r, cx| r.close(window, cx));
             };
             let panel = self.render_panel(cx);
+            let width = f32::from(window.viewport_size().width) / LeadDockView::css_px(window);
             end_aligned(
                 ID,
-                Some(zpx(BUTTON_W)),
+                (width >= PANEL_FITS).then(|| zpx(BUTTON_W)),
                 zpx(10.0),
                 panel,
                 dismiss,
