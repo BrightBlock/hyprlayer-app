@@ -1,10 +1,11 @@
 # Runs on the Windows test host: removes the per-checkout E2E dirs under $Root (xtask/src/windows.rs e2e_dir) whose
-# checkout is gone (its key is not in $KeepFile) or that no run has written to for $MaxAgeDays days (0: never), and lists
+# checkout is gone (its key is not in $KeepFile) or that no run has written to for $MaxAgeDays days (0: never), and the
+# build output of the others once no run has written to it for $BuildIdleHours hours (their target\e2e stays). It lists
 # (never removes) what else sits beside $Root that xtask does not use.
 # e2e.ps1 runs it while it holds the gate lock; `cargo xtask e2e prune-windows` runs it with -TakeLock, or -List.
 # Exits 0, 75 when another heavy job holds the host, 1 when a dir could not be removed in full.
 param([Parameter(Mandatory)][string]$Root, [Parameter(Mandatory)][string]$KeepFile,
-  [Parameter(Mandatory)][int]$MaxAgeDays, [string]$Current = '', [switch]$List, [switch]$TakeLock)
+  [Parameter(Mandatory)][int]$MaxAgeDays, [string]$Current = '', [int]$BuildIdleHours = 12, [switch]$List, [switch]$TakeLock)
 $ProgressPreference = 'SilentlyContinue'
 $ErrorActionPreference = 'Stop'
 
@@ -45,22 +46,48 @@ function Size($dir) {
   if ($line -and $line -match '^\s*Bytes\s*:\s*(\d+)') { [int64]$Matches[1] }
 }
 
-$dirs = @(Get-ChildItem -LiteralPath $Root -Directory -Force | Where-Object { $_.Name -match '^[0-9a-f]{8}$' })
+# Everything a run can make again: all of target but the evidence in e2e, and the homes and copies of a killed run.
+function BuildOutput($dir) {
+  @(Get-ChildItem -LiteralPath (Join-Path $dir 'target') -Directory -Force -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -ne 'e2e' }) +
+  @(Get-ChildItem -LiteralPath $dir -Directory -Force | Where-Object { $_.Name -match '^(home|tmp|server)(\.gone)?$' }) |
+    ForEach-Object { $_.FullName }
+}
+
+# WHY: Windows refuses to rename a folder while anything inside is open, so one in use is left whole, not half removed.
+# WHY: rmdir takes the \\?\ form, so it removes paths past 260 characters that Remove-Item gives up on.
+function RemoveUnused($path) {
+  $gone = if ($path -like '*.gone') { $path } else { "$path.gone" }
+  if ($gone -ne $path) {
+    if (Test-Path -LiteralPath $gone) { cmd /c rmdir /s /q "\\?\$gone" 2>&1 | Out-Null }
+    try { [IO.Directory]::Move($path, $gone) } catch { return $false }
+  }
+  cmd /c rmdir /s /q "\\?\$gone" 2>&1 | Out-Null
+  -not (Test-Path -LiteralPath $gone)
+}
+
+$dirs = @(Get-ChildItem -LiteralPath $Root -Directory -Force | Where-Object { $_.Name -match '^[0-9a-f]{8}(\.gone)?$' })
 $plan = $dirs | ForEach-Object {
-  $written = @($_) + @(Get-ChildItem -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue) |
+  $path = $_.FullName
+  $written = @($_) + @($path, "$path\target", "$path\target\debug" |
+      ForEach-Object { Get-ChildItem -LiteralPath $_ -Force -ErrorAction SilentlyContinue }) |
     ForEach-Object { $_.LastWriteTime } | Sort-Object -Descending | Select-Object -First 1
   $days = ($now - $written).TotalDays
-  $path = $_.FullName
   $lower = $path.ToLowerInvariant()
+  $busy = [bool]($processes | Where-Object { $_.Contains($lower) })
   $why = if ($_.Name -eq $Current) { $null }
     elseif ($_.Name -eq $held) { $null }
-    elseif ($processes | Where-Object { $_.Contains($lower) }) { $null }
+    elseif ($busy) { $null }
     elseif ($keep -notcontains $_.Name) { 'its checkout is gone' }
     elseif ($MaxAgeDays -gt 0 -and $days -ge $MaxAgeDays) { "no run wrote to it for $([int]$days) days" }
   $kept = if ($_.Name -eq $Current) { 'this run' }
     elseif ($_.Name -eq $held) { 'the lock holder' }
-    elseif (-not $why) { if ($keep -contains $_.Name) { 'live checkout' } else { 'in use by a process' } }
-  [pscustomobject]@{ Name = $_.Name; Path = $path; Why = $why; Kept = $kept; Days = $days }
+    elseif ($busy) { 'in use by a process' }
+    elseif (-not $why) { 'live checkout' }
+  $output = if ($kept -eq 'live checkout' -and $days * 24 -ge $BuildIdleHours) { @(BuildOutput $path) }
+  $parts = if ($why) { @($path) } else { @($output | Where-Object { $_ }) }
+  if ($parts -and -not $why) { $why = "its build output, which no run wrote to for $([int]($days * 24)) hours" }
+  [pscustomobject]@{ Name = $_.Name; Parts = $parts; Why = $why; Kept = $kept; Days = $days }
 }
 
 $plan | Where-Object { -not $_.Why } | ForEach-Object {
@@ -78,7 +105,7 @@ if (-not $stale) { Write-Host "prune: nothing to remove, $(Gb (FreeBytes)) free 
 
 if ($List) {
   $stale | ForEach-Object {
-    $size = Size $_.Path
+    $size = ($_.Parts | ForEach-Object { Size $_ } | Measure-Object -Sum).Sum
     Write-Host ("prune: would remove {0}, {1}: {2}" -f $_.Name, $(if ($null -ne $size) { Gb $size } else { 'size unknown' }), $_.Why)
   }
   Write-Host "prune: $(Gb (FreeBytes)) free on ${drive}:"
@@ -89,12 +116,11 @@ $start = FreeBytes
 $failed = 0
 foreach ($dir in $stale) {
   $before = FreeBytes
-  # WHY: rmdir takes the \\?\ form, so it removes paths past 260 characters that Remove-Item gives up on.
-  cmd /c rmdir /s /q "\\?\$($dir.Path)" 2>&1 | Out-Null
+  $left = @($dir.Parts | Where-Object { -not (RemoveUnused $_) })
   $freed = (FreeBytes) - $before
-  if (Test-Path -LiteralPath $dir.Path) {
+  if ($left) {
     $failed = 1
-    Write-Host ("prune: could not remove all of {0} ({1}), freed {2}: a file there is in use" -f $dir.Name, $dir.Why, (Gb $freed))
+    Write-Host ("prune: left {0} ({1}), freed {2}: a file there is in use" -f ($left -join ', '), $dir.Why, (Gb $freed))
   } else {
     Write-Host ("prune: removed {0}, freed {1}: {2}" -f $dir.Name, (Gb $freed), $dir.Why)
   }

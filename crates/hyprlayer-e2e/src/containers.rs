@@ -200,6 +200,7 @@ impl RemoteHost {
         if let Some(script) = &with_password {
             run_args.extend(["sh", "-c", script]);
         }
+        sandbox.container_ends_with_test(&name);
         docker(&run_args);
         let mut started = Started(Some(name.clone()));
         let port = docker(&["port", &name, "22/tcp"])

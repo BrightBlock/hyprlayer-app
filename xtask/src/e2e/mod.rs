@@ -8,6 +8,7 @@ use anyhow::Result;
 use select::{
     MAP, Map, Selection, UserArgs, base, gpui_mods, legs, quoted, say, select, to_stderr, to_stdout,
 };
+pub use server::cache;
 use std::path::Path;
 
 const USAGE: &str = "\
@@ -23,7 +24,7 @@ usage: cargo xtask e2e <command>
       passed; skipping all three is refused. Every leg takes --no-fail-fast unless the args set it or --max-fail.
       E2E_HOST=local runs only this host's suite and gpui tier. Before its run the Windows leg removes the dirs
       it keeps per checkout there whose worktree is gone, or that no run wrote to for 3 days
-      (HYPRLAYER_E2E_WINDOWS_MAX_AGE_DAYS, 0 never), lists what else sits beside them unused, and refuses to start (exit 76) with under 40 GB free
+      (HYPRLAYER_E2E_WINDOWS_MAX_AGE_DAYS, 0 never), and the others' build output after 12 idle hours, lists what else sits beside them unused, and refuses to start (exit 76) with under 40 GB free
       (HYPRLAYER_E2E_WINDOWS_MIN_FREE_GB).
   prune-windows [--list]       that prune by hand, under the Windows test host's gate lock; --list only lists
   containers [nextest args…]   the --run-ignored container tier, on the Linux test host (its Docker)
@@ -165,7 +166,7 @@ fn run_legs(
             })
         },
     )?;
-    crate::prune::after(root);
+    crate::sweep::after(root);
     match matched {
         true => Ok((status, true)),
         false => {

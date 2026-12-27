@@ -254,7 +254,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<i32> {
             .filter_map(|(k, v)| v.map(|v| format!(" {k}={}", quoted(&[v]))))
             .collect();
             format!(
-                "{SHIMS}{exports} && {{ cargo xtask prune-target --run -- {}; s=$?; cargo xtask prune-target; exit $s; }}",
+                "{SHIMS}{exports} && {{ cargo xtask prune-target --run -- {}; s=$?; cargo xtask sweep; exit $s; }}",
                 quoted(&command)
             )
         }

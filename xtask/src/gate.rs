@@ -412,7 +412,7 @@ pub fn here(root: &Path) -> Result<()> {
         false => Some(GateLock::take()?),
     };
     let gated = steps(root);
-    crate::prune::after(root);
+    crate::sweep::after(root);
     gated
 }
 
@@ -829,8 +829,16 @@ impl TestHost {
     /// the synced scripts/zig.sh's hl_toolchain, which finds them when the session's PATH has no mise, and
     /// fails naming what it could not find. Under bash whatever the login shell: base64 passes any shell intact.
     pub fn script_in(&self, tree: &str, command: &str) -> Cmd {
+        let sweep = crate::config::env("HYPRLAYER_SWEEP")
+            .map(|mode| {
+                format!(
+                    "export HYPRLAYER_SWEEP={}\n",
+                    crate::e2e::select::quoted(&[mode])
+                )
+            })
+            .unwrap_or_default();
         let script = format!(
-            "cd '{tree}' || exit 1\n. scripts/zig.sh && hl_toolchain \"$PWD\" || exit 1\n{command}\n"
+            "{sweep}cd '{tree}' || exit 1\n. scripts/zig.sh && hl_toolchain \"$PWD\" || exit 1\n{command}\n"
         );
         self.ssh(false).arg(format!(
             "bash -c \"$(echo {} | base64 -d)\"",

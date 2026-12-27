@@ -118,6 +118,13 @@ foreach ($leg in $spec.legs) {
   else { $failed = 1; $matched = $true }
 }
 
+Step "Removing the run's homes, temp files and server copy"
+foreach ($made in $home_, "$Work\tmp", "$Work\server") {
+  # WHY: rmdir takes the \\?\ form, so it removes paths past 260 characters that Remove-Item gives up on.
+  cmd /c rmdir /s /q "\\?\$made" 2>&1 | Out-Null
+  if (Test-Path -LiteralPath $made) { Step "$made is still in use, the next prune takes it" }
+}
+
 $reports = @(Get-ChildItem $e2e -Directory -ErrorAction SilentlyContinue |
   Where-Object { Test-Path (Join-Path $_.FullName 'report.json') } | ForEach-Object { "$($_.Name)/report.json" })
 # Written even when empty: xtask takes a missing archive for lost reports.

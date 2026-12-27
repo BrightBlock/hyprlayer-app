@@ -46,7 +46,7 @@ suite with the GPUI tier here. Each leg logs to `target/e2e-<platform>.log`, its
 `target/e2e/platforms/<platform>/`, and the summary gives each platform's pass, fail or skip and its golden comparison
 (one golden set: the harness scrubs Windows paths to match). `--skip-platform <p>` leaves a leg out and reports it
 skipped, never passed; an unreachable host, or reports that did not all come back, fails its leg. Every leg takes
-`--no-fail-fast` unless the args set it or `--max-fail`. `E2E_HOST=local` runs only this host's legs. The Windows leg first prunes its per-checkout dirs there whose worktree is gone or that sat idle for 3 days, lists any unknown entry beside them, and refuses to start under 40 GB free; `cargo xtask e2e prune-windows [--list]` runs or lists that prune by hand. `cargo xtask e2e list` prints the choice without running it. Both reuse a server built once per main
+`--no-fail-fast` unless the args set it or `--max-fail`. `E2E_HOST=local` runs only this host's legs. The Windows leg first prunes its per-checkout dirs there whose worktree is gone or that sat idle for 3 days, and the build output of the others after 12 idle hours, lists any unknown entry beside them, and refuses to start under 40 GB free; `cargo xtask e2e prune-windows [--list]` runs or lists that prune by hand. `cargo xtask e2e list` prints the choice without running it. Both reuse a server built once per main
 commit in `${XDG_CACHE_HOME:-~/.cache}/hyprlayer-e2e/server/` unless the branch changes the server's crates.
 After merging main into a branch, rerun only the compile gate and the scenarios the conflicts touched. Live checks
 (verify-hyprlayer) drive only what the builder didn't capture; validators reuse the builder's parity captures.
@@ -68,6 +68,19 @@ of their unit names, which `split-debuginfo=unpacked` leaves behind on each rebu
 build holds the dir or a recorded step (its build or its test run) holds `hl-prune.active`, and an unreadable
 `hl-prune.json` stops it until that file is removed. A cargo or nextest typed by hand, outside xtask, holds no
 `hl-prune.active`, so a prune can remove what it is running.
+
+**What cleans up when.** Nothing here needs a person; `cargo xtask sweep --list` shows what would go now and why.
+- *A test ends, passes, fails or is killed:* its sandbox, its server and its container go. A small `sandbox_keeper`
+  process per sandbox does it for a killed test, and ends only what that test registered with it. `HYPRLAYER_E2E_KEEP=1`
+  keeps the sandbox.
+- *A run ends* (`cargo xtask e2e`, the gate, on every host): its copied servers and, on Windows, its homes and temp
+  files go. In a throwaway copy (under a temp folder, `lead-scratch` or `.claude/worktrees`) its build output goes too.
+- *Then, and after `cargo xtask lint`, it sweeps this host:* the build output of any copy or worktree of this repo that
+  sat idle, whoever built it: 1 hour in a throwaway copy, 12 hours in a worktree; and Docker target volumes labelled
+  `hyprlayer.per-checkout` older than a day. A worktree you come back to pays one cold build.
+- *Always kept:* reports, logs, screenshots, hand-written files in `target/`, a build a process or container uses or cargo
+  has locked, a build nothing proves is this repo's, and every build in a main checkout (one with its own `.git` folder).
+- `HYPRLAYER_SWEEP=list` makes a run only print what it would sweep, `off` skips it; the Linux test host gets it too.
 
 **The test hosts.** Remote work goes to the Linux and Windows test hosts named in the untracked
 `~/.config/hyprlayer-dev/hosts.env` (copy `scripts/hosts.env.example`; `scripts/hosts.sh` loads it, and the environment wins).

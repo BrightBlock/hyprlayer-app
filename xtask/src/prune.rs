@@ -16,7 +16,7 @@ const RECENT: Duration = Duration::from_secs(3600);
 const KEEP_INCREMENTAL: usize = 4;
 const LEDGER: &str = "hl-prune.json";
 const LOCK: &str = "hl-prune.lock";
-const ACTIVE: &str = "hl-prune.active";
+pub const ACTIVE: &str = "hl-prune.active";
 const CHUNK: usize = 1 << 20;
 const OVERLAP: usize = 4096;
 const SLACK: Duration = Duration::from_secs(2);
@@ -582,7 +582,7 @@ fn profiles(build: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-fn hold_cargo_locks(profiles: &[PathBuf]) -> Option<Vec<File>> {
+pub fn hold_cargo_locks(profiles: &[PathBuf]) -> Option<Vec<File>> {
     profiles
         .iter()
         .flat_map(|p| CARGO_LOCKS.iter().map(move |l| p.join(l)))
@@ -856,7 +856,7 @@ fn surplus_incremental(
         .collect()
 }
 
-fn freed_bytes(paths: &[&PathBuf]) -> u64 {
+pub fn freed_bytes(paths: &[&PathBuf]) -> u64 {
     let mut seen: HashMap<(u64, u64), (u64, u64, u64)> = HashMap::new();
     paths.iter().for_each(|p| walk(p, &mut seen));
     seen.values()

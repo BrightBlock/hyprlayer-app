@@ -5,7 +5,7 @@ use crate::platforms::{self, Platform, split_skips};
 use anyhow::Result;
 use std::path::Path;
 
-const END: &str = "cargo xtask prune-target 9>&- || true\n[ $m = 1 ] || { echo \"e2e: the -E filter matches no test on the test host\" >&2; s=4; }\nexit $s";
+const END: &str = "cargo xtask sweep 9>&- || true\n[ $m = 1 ] || { echo \"e2e: the -E filter matches no test on the test host\" >&2; s=4; }\nexit $s";
 const BEGIN: &str = r#"f="${XDG_CACHE_HOME:-$HOME/.cache}/hyprlayer-release-gate.lock"; mkdir -p "${f%/*}"
 exec 9>>"$f"
 flock -n 9 || { echo "e2e: another release gate or full E2E run holds $f: $(cat "$f")" >&2; exit 75; }

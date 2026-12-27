@@ -24,6 +24,7 @@ mod names;
 mod notes;
 mod platforms;
 mod preflight;
+mod processes;
 mod prune;
 mod publish;
 mod release;
@@ -31,6 +32,7 @@ mod retract;
 mod setup;
 mod site;
 mod smoke;
+mod sweep;
 mod ui;
 mod unit_tests;
 mod version;
@@ -99,6 +101,11 @@ cargo xtask [--dry-run] <command>
   prune-target --run -- cargo <args…>
       Runs one cargo step with its JSON messages on and records the units they name, pass or fail, in
       <build-dir>/hl-prune.json; exits with the step's code.
+  sweep [--list] [--under <dir> | --now <dir>]
+      What the gate and every `cargo xtask e2e` run end with: this run's copied servers, a throwaway copy's own
+      build output, then any build of this repo on this host that sat idle (1 h in a temp folder or a subagent's
+      worktree, 12 h in a worktree) and that nothing runs from. --list only prints what would go and what stays,
+      and why; --under looks only below <dir>, --now does not wait for it to be idle. HYPRLAYER_SWEEP=off|list.
   check-server-compat [--root <repo>]
       Fails when the app calls an RPC that MIN_SERVER_VERSION's server lacks or has with another signature.
   changelog-entry <version> --since <tag> [--promote] [--headless] [--root <repo>]
@@ -138,6 +145,10 @@ fn main() -> ExitCode {
         Some("prune-target") => repo_root().and_then(|root| {
             cmd::set_dry_run(dry);
             prune::cli(&root, &rest[1..])
+        }),
+        Some("sweep") => repo_root().and_then(|root| {
+            cmd::set_dry_run(dry);
+            sweep::cli(&root, &rest[1..])
         }),
         _ => run(raw).map(|()| 0),
     };
@@ -273,7 +284,14 @@ fn run(raw: Vec<String>) -> Result<()> {
     if command == "lint" {
         args.only(&["--root"])?;
         args.at_most(1)?;
-        return lint::run(&args.value("--root").map(PathBuf::from).unwrap_or(root));
+        let linted = lint::run(
+            &args
+                .value("--root")
+                .map(PathBuf::from)
+                .unwrap_or(root.clone()),
+        );
+        sweep::idle(&root);
+        return linted;
     }
     if command == "check-comments" {
         args.only(&["--root", "--base"])?;

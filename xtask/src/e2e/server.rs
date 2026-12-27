@@ -21,7 +21,7 @@ const INPUTS: [&str; 11] = [
 const KEEP: usize = 3;
 const BIN: &str = "hyprlayer-server";
 
-fn cache() -> PathBuf {
+pub fn cache() -> PathBuf {
     env("XDG_CACHE_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| home().join(".cache"))

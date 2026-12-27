@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use crate::{cli_assets, windows_cli};
+use crate::{cli_assets, keeper::Keeper, windows_cli};
 
 /// The resolver searches well-known install dirs whatever `PATH` says, so these are pinned
 /// to a missing file to keep them off the network (`cli_assets` covers the CLI).
@@ -62,6 +62,7 @@ pub struct Sandbox {
     tmp: PathBuf,
     run: PathBuf,
     extra_env: Vec<(&'static str, OsString)>,
+    keeper: Keeper,
 }
 
 impl Sandbox {
@@ -73,6 +74,7 @@ impl Sandbox {
             .tempdir()
             .expect("create the sandbox dir");
         let given = dir.path().to_path_buf();
+        let keeper = Keeper::start(&given);
         // `dunce`, as the server canonicalizes: no `\\?\` prefix on Windows.
         let root = dunce::canonicalize(&given).expect("canonicalize the sandbox");
         let sandbox = Self {
@@ -90,6 +92,7 @@ impl Sandbox {
             root,
             git,
             hyprlayer,
+            keeper,
         };
         for dir in [
             &sandbox.home,
@@ -482,6 +485,14 @@ impl Sandbox {
     /// credential a live test needs (`GH_TOKEN`) that no sandbox path supplies.
     pub fn set_env(&mut self, key: &'static str, value: impl Into<OsString>) {
         self.extra_env.push((key, value.into()));
+    }
+
+    pub fn ends_with_test(&self, server: u32) {
+        self.keeper.server(server);
+    }
+
+    pub(crate) fn container_ends_with_test(&self, name: &str) {
+        self.keeper.container(name);
     }
 
     /// A committed repository at `~/code/<name>` on `main`.
