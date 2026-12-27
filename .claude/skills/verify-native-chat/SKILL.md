@@ -177,7 +177,7 @@ check the first eight; "the harness" is claude, codex, OpenCode or agy.
 | `SessionTurns.ResolvedOnce` | An ask's resolution reaches the log once, whoever answered it. | A card answered here and elsewhere at once records two answers. |
 | `SessionTurns-context.OneContextRead` | At most one `get_context_usage` is on its way to claude or back, but for one that timed out. | A long turn piles requests onto claude's stdin, ahead of your message or your stop. |
 | `SessionTurns-context.NoStaleContext` | No answer claude gave before a compaction is held once the actor has heard of it. | The meter says 90% after a compaction emptied the chat. |
-| `SessionTurns-context.FailedAskLetsGo` | With no request in flight, the answer held is no older than the last call the actor heard of. | Claude's answer times out, or it exits owing one, and the meter keeps 13% while the chat grows to 700k. |
+| `SessionTurns-contextexit.FailedAskLetsGo` | With no request in flight, the answer held is no older than the last call the actor heard of. | Claude's answer times out, or it exits owing one, and the meter keeps 13% while the chat grows to 700k. |
 | `SessionTurns-context.ContextFollows` | Once nothing is in flight the meter waits on no answer, and shows the context of a process that has made a call as it now is, however its last turn ended. | The meter stays on an old percent after a stop or a turn's end, until the next turn. |
 | `InterruptSafe` | After an interrupt, a live session settles idle: no turn, no held echo, no open ask. | Stop leaves the session looking busy, so the next message does not go out. |
 | `InterruptHonored` | An interrupt is never dropped while a message sent before it is still to run (codex: while codex runs or is about to run a turn the driver has no id for). | You press stop and the turn runs to the end anyway. |
@@ -281,8 +281,8 @@ With finding 37's log position, the nine models take 80 min there, at 916a71046.
 `-gap` 7 s and 2.5 M. `AgyTurns` checks 19.32 M distinct states (89.4 M
 generated) in 30 s on the Linux host (previously 10.97 M before `NoEarlyTurnEnd`,
 out-of-order refusals and per-slot stop marks).
-`SessionTurns-context` checks 51.0 M distinct states in 93 s and `-contextexit` 20.4 M in 34 s,
-on the 32-core Linux host with 16 workers.
+`SessionTurns-context` checks 54.1 M distinct states in 2 min 51 s and `-contextexit` 21.9 M in 68 s,
+with 10 workers and a 7g heap (`SessionTurns` itself took 41 min that way).
 TLC's `-metadir` sits under `$OUT`; the big models write over 16 GB there, so
 point `OUT` at a disk with room (not a quota'd temp dir). `OUT=dir` keeps the logs:
 `$OUT/<Model>.<Rule>/tlc.out` for each FAIL, `$OUT/<Model>.pass/tlc.out` for the
