@@ -12,7 +12,8 @@ CONSTANTS Composer,   \* messages the desktop's composer sends
           MaxExits,
           MaxInterrupts,
           MaxNows,    \* messages sent now, or waiting ones asked for now
-          MaxRestarts  \* desktop reloads
+          MaxRestarts, \* desktop reloads
+          SelfOpens    \* claude may open the first turn itself
 
 Msgs == Composer \cup Agent
 
@@ -351,7 +352,7 @@ ClaudeStartQueued ==
 \* claude opens a turn itself, before it reads anything of ours: background work that ended while no
 \* claude ran, or a CLI that greets when it starts.
 ClaudeOpensOwn ==
-  /\ alive /\ ~busy /\ turn = 0
+  /\ SelfOpens /\ alive /\ ~busy /\ turn = 0
   /\ busy' = TRUE /\ turn' = 1 /\ out' = Append(out, <<"init">>)
   /\ UNCHANGED <<heldVars, alive, pipe, queue, cOpen, cRun, asked, driverVars, live, procs, exits, inTurn,
                  stored, viewVars, accepted, failed, delivered, interrupts, droppedStop>>

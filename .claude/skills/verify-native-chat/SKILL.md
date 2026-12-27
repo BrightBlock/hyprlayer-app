@@ -25,6 +25,8 @@ names, so each rule is checked per provider.
   exit, asks closed by an answer or by their tool's result, reloads, resume).
   `SessionTurns-now.cfg` (two composer messages) and `-nowagent.cfg` (one and an
   agent's) add send now: the message is written, then an interrupt that names it.
+  In both, claude may also open the first turn itself (`SelfOpens`); the main config
+  leaves that out, which would more than double its 400 M states.
 - `CodexTurns.tla` covers one codex app-server session: `CodexDriver`'s
   `send_user_turn` (held for the turn it knows of and steered in when a step of it
   ends or a tool runs, else an echo and `turn/start`), `interrupt` (sends only for the turn `turn/started` named;
@@ -1352,9 +1354,9 @@ wrong: fix the action, re-run, and say what you changed.
      `ClientSend`: the 4-step exit window.
    - `SessionTurns-now.NowAnswered`: `DriverNow` writes a plain interrupt: claude
      takes the message in, and the interrupt cuts its answer.
-   - `SessionTurns.OneUnread`: `EchoOrHold` echoes at once while `lifecycle` is
+   - `SessionTurns-now.OneUnread`: `EchoOrHold` echoes at once while `lifecycle` is
      "boot", and `SendServer` writes: two messages, both echoed, neither read.
-   - `SessionTurns.TurnProgress`: `DriverRead` leaves `lifecycle` at "boot" on an
+   - `SessionTurns-now.TurnProgress`: `DriverRead` leaves `lifecycle` at "boot" on an
      `init`: claude opens a turn of its own, and a message sent then is never written.
    - `CodexTurns-now.RestartWanted`: `Interrupt` and `ClientWithdraw` leave
      `dRestart` alone (the code before this change): Enter, a send now, Stop.
