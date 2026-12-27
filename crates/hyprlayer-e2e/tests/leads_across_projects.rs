@@ -1,8 +1,6 @@
 use std::time::Duration;
 
-use hyprlayer_core::models::{
-    AgentControlLevel, LEAD_UNATTENDED_MAX, LeadReviewDecision, PermissionMode,
-};
+use hyprlayer_core::models::{AgentControlLevel, LeadReviewDecision, PermissionMode};
 use hyprlayer_core::settings::LeadPermissionMode;
 use hyprlayer_core::{Harness, SessionEvent};
 use hyprlayer_e2e::agent_stub::{
@@ -17,6 +15,7 @@ use hyprlayer_server::client::RpcClient;
 
 const IO: Duration = Duration::from_secs(60);
 const QUIET: Duration = Duration::from_secs(3);
+const CAP: u32 = 20;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn leads_across_projects() {
@@ -471,7 +470,7 @@ async fn leads_across_projects() {
     let mut sent = 0;
     let capped = loop {
         let receipt = send(&mut a, &thread, &format!("Note {sent}"), None).await;
-        if receipt["state"] != json!("sending") || sent > LEAD_UNATTENDED_MAX {
+        if receipt["state"] != json!("sending") || sent > CAP {
             break receipt;
         }
         sent += 1;
@@ -484,7 +483,7 @@ async fn leads_across_projects() {
     let read = arrives(&c, &maker, &capped_id, IO).await;
     j.guard(
         "the message after the cap waits even in bypass, and one decision lets them go on",
-        sent == LEAD_UNATTENDED_MAX
+        sent == CAP
             && capped["review"] == json!("unattended")
             && held
             && read
