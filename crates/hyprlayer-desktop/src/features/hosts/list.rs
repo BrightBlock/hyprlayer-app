@@ -4,7 +4,7 @@
 use gpui::Focusable as _;
 use gpui_component::Sizable as _;
 use hyprlayer_ui::scale::zpx;
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -13,7 +13,7 @@ use gpui::{
     Styled as _, Subscription, Window, anchored, div,
 };
 use gpui_component::input::{InputEvent, InputState};
-use hyprlayer_client::hosts::{Host, HostsFile};
+use hyprlayer_client::hosts::{HostsChange, HostsFile};
 use hyprlayer_ui::dot::dot;
 use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
 use hyprlayer_ui::theme::tokens;
@@ -30,6 +30,7 @@ type Row = (String, String);
 struct Editor {
     /// The row as it was saved when editing began, for Cancel.
     before: Row,
+    committed: Row,
     label: Entity<InputState>,
     destination: Entity<InputState>,
     _subs: Vec<Subscription>,
@@ -62,9 +63,7 @@ pub struct HostList {
     /// `(label, destination)` as edited; the file it was read from, to notice outside writes.
     draft: Vec<Row>,
     sent: HostsFile,
-    /// Writes this list has sent whose `Hosts::save` has not settled yet, so their notify does not
-    /// look like an outside edit and wipe an open editor.
-    pending_saves: VecDeque<HostsFile>,
+    in_flight: usize,
     editing: HashMap<usize, Editor>,
     adding: Option<Editor>,
     menu_for: Option<usize>,
@@ -82,7 +81,7 @@ impl HostList {
         let sent = hosts.read(cx).file.clone();
         cx.observe(&hosts, |this, hosts, cx| {
             let file = hosts.read(cx).file.clone();
-            if file != this.sent && !this.pending_saves.contains(&file) {
+            if file != this.sent && this.in_flight == 0 {
                 this.draft = rows(&file);
                 this.sent = file;
                 this.editing.clear();
@@ -93,7 +92,7 @@ impl HostList {
         Self {
             draft: rows(&sent),
             sent,
-            pending_saves: VecDeque::new(),
+            in_flight: 0,
             hosts,
             editing: HashMap::new(),
             adding: None,
@@ -115,48 +114,53 @@ impl HostList {
         cx.notify();
     }
 
-    fn active(&self) -> Option<String> {
-        self.sent.active.clone()
-    }
-
-    fn build(&self, rows: &[Row], active: Option<&str>) -> Option<HostsFile> {
-        validate_host_list(rows).is_empty().then(|| {
-            let hosts: Vec<Host> = rows.iter().map(|(l, d)| to_host(d, l)).collect();
-            let active = active
-                .filter(|a| hosts.iter().any(|h| h.destination == *a))
-                .map(str::to_string);
-            HostsFile {
-                local_profile: self.sent.local_profile.clone().filter(|_| active.is_none()),
-                hosts,
-                active,
-            }
-        })
-    }
-
-    fn commit(&mut self, cx: &mut Context<Self>) {
+    fn send_change(&mut self, change: HostsChange, cx: &mut Context<Self>) {
         if !self.hosts.read(cx).is_loaded() {
             return;
         }
-        let Some(file) = self.build(&self.draft, self.active().as_deref()) else {
-            return;
-        };
-        if self.pending_saves.back().unwrap_or(&self.sent) == &file {
-            return;
-        }
-        // Only a write that landed is what the list now shows; a failed one keeps the draft.
-        self.pending_saves.push_back(file.clone());
-        let save = self.hosts.update(cx, |h, cx| h.save(file.clone(), cx));
+        self.in_flight += 1;
+        let save = self.hosts.update(cx, |h, cx| h.save(change, cx));
         cx.spawn(async move |this, cx| {
             let ok = save.await;
             let _ = this.update(cx, |this, cx| {
-                this.pending_saves.pop_front();
-                if ok {
-                    this.sent = file;
+                this.in_flight = this.in_flight.saturating_sub(1);
+                if ok && this.in_flight == 0 {
+                    let file = this.hosts.read(cx).file.clone();
+                    this.sent = file.clone();
+                    if this.editing.is_empty() {
+                        this.draft = rows(&file);
+                    }
                     cx.notify();
                 }
             });
         })
         .detach();
+    }
+
+    fn commit_edits(&mut self, cx: &mut Context<Self>) {
+        if !self.hosts.read(cx).is_loaded() || !validate_host_list(&self.draft).is_empty() {
+            return;
+        }
+        let edits: Vec<_> = self
+            .editing
+            .iter_mut()
+            .filter_map(|(&i, editor)| {
+                let (label, destination) = self.draft.get(i)?;
+                let next = to_host(destination, label);
+                let prev = to_host(&editor.committed.1, &editor.committed.0);
+                if next == prev {
+                    return None;
+                }
+                editor.committed = (next.label.clone(), next.destination.clone());
+                Some(HostsChange::Edit {
+                    destination: prev.destination,
+                    host: next,
+                })
+            })
+            .collect();
+        for change in edits {
+            self.send_change(change, cx);
+        }
     }
 
     fn editor(
@@ -187,15 +191,17 @@ impl HostList {
                         (InputEvent::Change, Some(i)) => this.sync(i, cx),
                         (InputEvent::PressEnter { .. }, Some(i)) => this.done(i, cx),
                         (InputEvent::PressEnter { .. }, None) => this.confirm_add(window, cx),
-                        (InputEvent::Blur, Some(_)) => this.commit(cx),
+                        (InputEvent::Blur, Some(_)) => this.commit_edits(cx),
                         _ => cx.notify(),
                     },
                 )
             })
             .collect();
         label_input.read(cx).focus_handle(cx).focus(window, cx);
+        let initial = (label.to_string(), destination.to_string());
         Editor {
-            before: (label.to_string(), destination.to_string()),
+            committed: initial.clone(),
+            before: initial,
             label: label_input,
             destination: dest_input,
             _subs: subs,
@@ -211,9 +217,14 @@ impl HostList {
     }
 
     fn done(&mut self, i: usize, cx: &mut Context<Self>) {
-        self.commit(cx);
+        self.commit_edits(cx);
         if !validate_host_list(&self.draft).contains_key(&i) {
             self.editing.remove(&i);
+            if self.editing.is_empty() && self.in_flight == 0 {
+                let file = self.hosts.read(cx).file.clone();
+                self.draft = rows(&file);
+                self.sent = file;
+            }
         }
         cx.notify();
     }
@@ -222,18 +233,33 @@ impl HostList {
     /// on Cancel blurs the field first, which commits, so this writes the old row back.
     fn cancel_edit(&mut self, i: usize, cx: &mut Context<Self>) {
         if let (Some(editor), Some(row)) = (self.editing.remove(&i), self.draft.get_mut(i)) {
-            *row = editor.before;
+            *row = editor.before.clone();
+            let before = to_host(&editor.before.1, &editor.before.0);
+            let committed = to_host(&editor.committed.1, &editor.committed.0);
+            if before != committed {
+                self.send_change(
+                    HostsChange::Edit {
+                        destination: committed.destination,
+                        host: before,
+                    },
+                    cx,
+                );
+            } else if self.editing.is_empty() && self.in_flight == 0 {
+                let file = self.hosts.read(cx).file.clone();
+                self.draft = rows(&file);
+                self.sent = file;
+            }
         }
-        self.commit(cx);
         cx.notify();
     }
 
     fn remove(&mut self, i: usize, cx: &mut Context<Self>) {
-        if i < self.draft.len() {
-            self.draft.remove(i);
+        if i >= self.draft.len() {
+            return;
         }
+        let (_, destination) = self.draft.remove(i);
         self.editing.clear();
-        self.commit(cx);
+        self.send_change(HostsChange::Remove(destination.trim().to_string()), cx);
         cx.notify();
     }
 
@@ -244,7 +270,12 @@ impl HostList {
         let row = self.draft.remove(from);
         self.draft.insert(to, row);
         self.editing.clear();
-        self.commit(cx);
+        let order = self
+            .draft
+            .iter()
+            .map(|(_, d)| d.trim().to_string())
+            .collect();
+        self.send_change(HostsChange::Reorder(order), cx);
         cx.notify();
     }
 
@@ -269,9 +300,10 @@ impl HostList {
         }
         let label = editor.label.read(cx).value().to_string();
         let host = to_host(&destination, &label);
-        self.draft.push((host.label, host.destination));
+        self.draft
+            .push((host.label.clone(), host.destination.clone()));
         self.adding = None;
-        self.commit(cx);
+        self.send_change(HostsChange::Add(host), cx);
         cx.notify();
     }
 
@@ -348,7 +380,7 @@ impl HostList {
             None => {
                 let select = {
                     let hosts = self.hosts.clone();
-                    let file = self.build(&self.draft, Some(&destination));
+                    let switch_dest = destination.clone();
                     let can = !destination.is_empty() && !is_active && !installing_any;
                     div()
                         .id(id("select"))
@@ -360,9 +392,8 @@ impl HostList {
                         .gap(zpx(8.0))
                         .when(can, |el| {
                             el.cursor_pointer().on_click(move |_, _, cx| {
-                                if let Some(file) = file.clone() {
-                                    hosts.update(cx, |h, cx| h.request_switch(file, cx));
-                                }
+                                let dest = switch_dest.clone();
+                                hosts.update(cx, |h, cx| h.request_switch(Some(dest), None, cx));
                             })
                         })
                         .child(
@@ -798,14 +829,8 @@ pub fn local_servers(hosts: &Entity<Hosts>, cx: &App) -> Option<AnyElement> {
                 })
                 .when(can, |el| {
                     el.cursor_pointer().on_click(move |_, _, cx| {
-                        hosts.update(cx, |h, cx| {
-                            let file = HostsFile {
-                                active: None,
-                                local_profile: Some(dir.clone()),
-                                ..h.file.clone()
-                            };
-                            h.request_switch(file, cx)
-                        })
+                        let dir = dir.clone();
+                        hosts.update(cx, |h, cx| h.request_switch(None, Some(dir), cx))
                     })
                 })
                 .child(

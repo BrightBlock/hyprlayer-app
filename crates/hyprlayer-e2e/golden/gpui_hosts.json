@@ -223,6 +223,108 @@
         }
       ],
       "step": "Use this machine switches back behind a confirm"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "hosts": [
+              "e2e-keep",
+              "e2e-drop",
+              "e2e-from-b",
+              "e2e-from-a"
+            ]
+          },
+          "guard": "saving an add in one client keeps the server another client added",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "hosts": [
+              "e2e-keep",
+              "e2e-from-b",
+              "e2e-from-a"
+            ],
+            "keepLabel": "Keep A"
+          },
+          "guard": "a server one client removed does not come back when another client saves an edit",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "hosts": [
+              "e2e-keep",
+              "e2e-from-b",
+              "e2e-from-a"
+            ],
+            "keepLabel": "Keep B"
+          },
+          "guard": "two clients editing the same server: the last one wins",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "active": "e2e-keep",
+            "hosts": [
+              "e2e-keep",
+              "e2e-from-b",
+              "e2e-from-a",
+              "e2e-brand-new"
+            ]
+          },
+          "guard": "switching active server keeps hosts added by another client",
+          "ok": true
+        }
+      ],
+      "step": "two clients merge adds, edits, removals and switches instead of overwriting"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "hosts": [
+              "e2e-keep",
+              "e2e-from-b",
+              "e2e-from-a",
+              "e2e-brand-new",
+              "e2e-while-locked",
+              "e2e-during-lock"
+            ],
+            "optimistic": true,
+            "reloadedInMenu": true,
+            "stillBlockedOnDisk": true
+          },
+          "guard": "opening the server menu mid-save reloads once the save lands and shows the merged list",
+          "ok": true
+        }
+      ],
+      "step": "a reload asked for during a save runs once the save finishes"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "active": "e2e-base",
+            "corruptReads": 0,
+            "customKey": "keep-me",
+            "hadRawReads": true,
+            "hosts": [
+              "e2e-base",
+              "e2e-contested",
+              "e2e-worker-0",
+              "e2e-worker-1",
+              "e2e-worker-2",
+              "e2e-worker-3",
+              "e2e-worker-4",
+              "e2e-worker-5"
+            ],
+            "leftoverTmps": 0
+          },
+          "guard": "every concurrent add survives, removal stays gone, unknown keys survive, and reads never see a partial write",
+          "ok": true
+        }
+      ],
+      "step": "simultaneous saves never drop a server or leave hosts.json half-written"
     }
   ]
 }

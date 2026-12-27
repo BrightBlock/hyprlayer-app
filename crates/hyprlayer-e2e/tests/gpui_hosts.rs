@@ -4,9 +4,12 @@
 //! server dialog. Needs `--features gpui`.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Barrier};
 use std::time::Duration;
 
-use hyprlayer_client::hosts::{self, Host, HostsFile};
+use hyprlayer_client::hosts::{self, Host, HostsChange, HostsFile};
+use hyprlayer_client::paths::AppPaths;
 use hyprlayer_client::ssh::Ssh;
 use hyprlayer_desktop::config::Config;
 use hyprlayer_desktop::io::Io;
@@ -349,5 +352,333 @@ fn gpui_hosts() {
         json!({ "active": file.active, "relaunched": hosts_model(&d)["relaunched"] }),
     );
     blocked.quit();
+
+    j.step("two clients merge adds, edits, removals and switches instead of overwriting");
+    let shared_config = sandbox.root.join("shared-hosts").join("config");
+    std::fs::create_dir_all(&shared_config).expect("create shared hosts profile");
+    let initial = HostsFile {
+        hosts: vec![
+            Host {
+                destination: "e2e-keep".into(),
+                label: "Keep".into(),
+            },
+            Host {
+                destination: "e2e-drop".into(),
+                label: "Drop".into(),
+            },
+        ],
+        active: None,
+        local_profile: None,
+    };
+    hosts::save(&shared_config, &initial).expect("seed shared hosts.json");
+    let open_shared = |name: &str| {
+        let shared = shared_config.clone();
+        let mut s = Shell::open_as(&io, &sandbox, name, |config| Config {
+            paths: AppPaths {
+                config: shared,
+                ..config.paths
+            },
+            ssh: Ssh::new(unreachable_ssh(&sandbox, env!("CARGO_BIN_EXE_fake-ssh"))),
+            ..config
+        });
+        s.wait(SETTLE, |d| d["connection"]["state"] == json!("connected"));
+        s.chord("nav.settings");
+        s.wait(SETTLE, |d| painted(d, "quick-settings:link:servers"));
+        s.click("quick-settings:link:servers");
+        s.wait(SETTLE, |d| {
+            painted(d, "servers-page") && row(d, "e2e-keep").is_some()
+        });
+        s
+    };
+    let mut client_a = open_shared("a");
+    let mut client_b = open_shared("b");
+
+    client_b.fill("servers-add-destination", "e2e-from-b");
+    client_b.fill("servers-add-label", "From B");
+    client_b.click("servers-add");
+    let (b_added, _) = client_b.wait(SETTLE, |_| {
+        destinations(&saved(&shared_config)).contains(&"e2e-from-b".to_string())
+    });
+
+    client_a.fill("servers-add-destination", "e2e-from-a");
+    client_a.fill("servers-add-label", "From A");
+    client_a.click("servers-add");
+    let (a_added, d_a) = client_a.wait(SETTLE, |d| {
+        row(d, "e2e-from-a").is_some() && row(d, "e2e-from-b").is_some()
+    });
+    let after_adds = saved(&shared_config);
+    j.guard(
+        "saving an add in one client keeps the server another client added",
+        b_added
+            && a_added
+            && destinations(&after_adds) == ["e2e-keep", "e2e-drop", "e2e-from-b", "e2e-from-a"]
+            && row(&d_a, "e2e-from-b").is_some(),
+        json!({ "hosts": destinations(&after_adds) }),
+    );
+
+    client_b.click("server-remove:e2e-drop");
+    client_b.wait(SETTLE, |d| painted(d, "servers-remove-title"));
+    client_b.click("servers-remove");
+    let (b_removed, _) = client_b.wait(SETTLE, |_| {
+        !destinations(&saved(&shared_config)).contains(&"e2e-drop".to_string())
+    });
+
+    client_a.click("server-edit:e2e-keep");
+    client_a.fill("server-edit-label", "Keep A");
+    client_a.click("server-save");
+    let (a_edited, _) = client_a.wait(SETTLE, |d| servers(d)["editing"].is_null());
+    let after_edit_a = saved(&shared_config);
+    let label_a = after_edit_a
+        .hosts
+        .iter()
+        .find(|h| h.destination == "e2e-keep")
+        .map(|h| h.label.clone());
+    j.guard(
+        "a server one client removed does not come back when another client saves an edit",
+        b_removed
+            && a_edited
+            && label_a.as_deref() == Some("Keep A")
+            && destinations(&after_edit_a) == ["e2e-keep", "e2e-from-b", "e2e-from-a"],
+        json!({ "hosts": destinations(&after_edit_a), "keepLabel": label_a }),
+    );
+
+    client_b.click("server-edit:e2e-keep");
+    client_b.fill("server-edit-label", "Keep B");
+    client_b.click("server-save");
+    let (b_edited, _) = client_b.wait(SETTLE, |d| servers(d)["editing"].is_null());
+    let after_edit_b = saved(&shared_config);
+    let label_b = after_edit_b
+        .hosts
+        .iter()
+        .find(|h| h.destination == "e2e-keep")
+        .map(|h| h.label.clone());
+    j.guard(
+        "two clients editing the same server: the last one wins",
+        b_edited
+            && label_b.as_deref() == Some("Keep B")
+            && destinations(&after_edit_b) == ["e2e-keep", "e2e-from-b", "e2e-from-a"],
+        json!({ "hosts": destinations(&after_edit_b), "keepLabel": label_b }),
+    );
+
+    client_b.fill("servers-add-destination", "e2e-brand-new");
+    client_b.fill("servers-add-label", "Brand New");
+    client_b.click("servers-add");
+    let (new_added, _) = client_b.wait(SETTLE, |_| {
+        destinations(&saved(&shared_config)).contains(&"e2e-brand-new".to_string())
+    });
+
+    client_a.click("server-default:e2e-keep");
+    client_a.wait(SETTLE, |d| painted(d, "hosts-switch-title"));
+    client_a.click("hosts-switch");
+    let (switched_a, _) = client_a.wait(SETTLE, |d| hosts_model(d)["relaunched"] == json!(true));
+    let after_switch = saved(&shared_config);
+    j.guard(
+        "switching active server keeps hosts added by another client",
+        new_added
+            && switched_a
+            && after_switch.active.as_deref() == Some("e2e-keep")
+            && destinations(&after_switch)
+                == ["e2e-keep", "e2e-from-b", "e2e-from-a", "e2e-brand-new"],
+        json!({ "active": after_switch.active, "hosts": destinations(&after_switch) }),
+    );
+
+    client_a.quit();
+    client_b.quit();
+
+    j.step("a reload asked for during a save runs once the save finishes");
+    let mut deferred = open_shared("r");
+    let lock_file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(shared_config.join("hosts.json.lock"))
+        .expect("open hosts.json.lock");
+    lock_file.lock().expect("hold hosts.json.lock");
+    deferred.fill("servers-add-destination", "e2e-during-lock");
+    deferred.fill("servers-add-label", "During Lock");
+    deferred.click("servers-add");
+    let (optimistic, _) = deferred.wait(SETTLE, |d| row(d, "e2e-during-lock").is_some());
+    let still_blocked_on_disk = !std::fs::read_to_string(shared_config.join("hosts.json"))
+        .unwrap_or_default()
+        .contains("e2e-during-lock");
+    deferred.click("status");
+    let (menu_opened, _) = deferred.wait(SETTLE, |d| painted(d, "server-menu"));
+    let mut on_disk: HostsFile = serde_json::from_slice(
+        &std::fs::read(shared_config.join("hosts.json")).expect("read locked hosts.json"),
+    )
+    .expect("parse locked hosts.json");
+    hosts::apply(
+        &mut on_disk,
+        &HostsChange::Add(Host {
+            destination: "e2e-while-locked".into(),
+            label: "While Locked".into(),
+        }),
+    );
+    let staged = shared_config.join("hosts.json.peer.tmp");
+    std::fs::write(
+        &staged,
+        serde_json::to_string_pretty(&on_disk).expect("serialize locked hosts.json"),
+    )
+    .expect("write staged hosts.json");
+    std::fs::rename(&staged, shared_config.join("hosts.json")).expect("replace locked hosts.json");
+    drop(lock_file);
+    let (reloaded_in_menu, _) = deferred.wait(SETTLE, |d| {
+        painted(d, "server-menu:e2e-during-lock")
+            && painted(d, "server-menu:e2e-while-locked")
+            && painted(d, "server-menu:e2e-brand-new")
+    });
+    let after_unlock = saved(&shared_config);
+    j.guard(
+        "opening the server menu mid-save reloads once the save lands and shows the merged list",
+        optimistic
+            && still_blocked_on_disk
+            && menu_opened
+            && reloaded_in_menu
+            && destinations(&after_unlock).contains(&"e2e-during-lock".to_string())
+            && destinations(&after_unlock).contains(&"e2e-while-locked".to_string())
+            && destinations(&after_unlock).contains(&"e2e-brand-new".to_string()),
+        json!({
+            "optimistic": optimistic,
+            "stillBlockedOnDisk": still_blocked_on_disk,
+            "reloadedInMenu": reloaded_in_menu,
+            "hosts": destinations(&after_unlock),
+        }),
+    );
+    deferred.quit();
+
+    j.step("simultaneous saves never drop a server or leave hosts.json half-written");
+    let race_config = sandbox.root.join("race-hosts").join("config");
+    std::fs::create_dir_all(&race_config).expect("create race profile");
+    std::fs::write(
+        race_config.join("hosts.json"),
+        serde_json::to_string_pretty(&json!({
+            "hosts": [
+                { "destination": "e2e-base", "label": "Base" },
+                { "destination": "e2e-removed-by-peer", "label": "Removed" },
+                { "destination": "e2e-contested", "label": "Initial" }
+            ],
+            "active": null,
+            "localProfile": null,
+            "customKey": "keep-me"
+        }))
+        .expect("serialize seed"),
+    )
+    .expect("seed race hosts.json");
+
+    let writers = 8usize;
+    let barrier = Arc::new(Barrier::new(writers + 1));
+    let done = Arc::new(AtomicBool::new(false));
+    let reader_dir = race_config.clone();
+    let reader_barrier = Arc::clone(&barrier);
+    let reader_done = Arc::clone(&done);
+    let reader = std::thread::spawn(move || {
+        reader_barrier.wait();
+        let path = reader_dir.join("hosts.json");
+        let mut reads = 0usize;
+        let mut corrupt = 0usize;
+        while !reader_done.load(Ordering::Relaxed) || reads == 0 {
+            if let Ok(bytes) = std::fs::read(&path) {
+                reads += 1;
+                if serde_json::from_slice::<Value>(&bytes).is_err() {
+                    corrupt += 1;
+                }
+            }
+            let _ = hosts::load(&reader_dir);
+        }
+        (reads, corrupt)
+    });
+
+    let handles: Vec<_> = (0..writers)
+        .map(|idx| {
+            let dir = race_config.clone();
+            let barrier = Arc::clone(&barrier);
+            std::thread::spawn(move || {
+                barrier.wait();
+                match idx {
+                    0..=5 => {
+                        let dest = format!("e2e-worker-{idx}");
+                        hosts::update(
+                            &dir,
+                            &HostsChange::Add(Host {
+                                destination: dest.clone(),
+                                label: format!("Worker {idx}"),
+                            }),
+                        )
+                        .expect("concurrent add");
+                        hosts::update(
+                            &dir,
+                            &HostsChange::Edit {
+                                destination: "e2e-contested".into(),
+                                host: Host {
+                                    destination: "e2e-contested".into(),
+                                    label: format!("Edited by {idx}"),
+                                },
+                            },
+                        )
+                        .expect("concurrent edit");
+                    }
+                    6 => {
+                        hosts::update(&dir, &HostsChange::Remove("e2e-removed-by-peer".into()))
+                            .expect("concurrent remove");
+                    }
+                    _ => {
+                        hosts::update(
+                            &dir,
+                            &HostsChange::Switch {
+                                active: Some("e2e-base".into()),
+                                local_profile: None,
+                            },
+                        )
+                        .expect("concurrent switch");
+                    }
+                }
+            })
+        })
+        .collect();
+    for handle in handles {
+        handle.join().expect("writer finished");
+    }
+    done.store(true, Ordering::Relaxed);
+    let (raw_reads, corrupt_reads) = reader.join().expect("reader finished");
+    let final_raw: Value = serde_json::from_slice(
+        &std::fs::read(race_config.join("hosts.json")).expect("read final hosts.json"),
+    )
+    .expect("parse final hosts.json");
+    let final_file = saved(&race_config);
+    let mut final_dests = destinations(&final_file);
+    final_dests.sort();
+    let expected_dests = [
+        "e2e-base",
+        "e2e-contested",
+        "e2e-worker-0",
+        "e2e-worker-1",
+        "e2e-worker-2",
+        "e2e-worker-3",
+        "e2e-worker-4",
+        "e2e-worker-5",
+    ];
+    let leftover_tmps = std::fs::read_dir(&race_config)
+        .expect("list race config dir")
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+        .count();
+    j.guard(
+        "every concurrent add survives, removal stays gone, unknown keys survive, and reads never see a partial write",
+        final_dests == expected_dests
+            && final_file.active.as_deref() == Some("e2e-base")
+            && final_raw["customKey"] == json!("keep-me")
+            && corrupt_reads == 0
+            && leftover_tmps == 0,
+        json!({
+            "hosts": final_dests,
+            "active": final_file.active,
+            "customKey": final_raw["customKey"],
+            "corruptReads": corrupt_reads,
+            "hadRawReads": raw_reads > 0,
+            "leftoverTmps": leftover_tmps,
+        }),
+    );
+
     j.finish();
 }

@@ -10,7 +10,7 @@ use gpui::{
 };
 use gpui_component::Sizable as _;
 use hyprlayer_client::autostart::Status as AutostartStatus;
-use hyprlayer_client::hosts::{Host, HostsFile};
+use hyprlayer_client::hosts::{Host, HostsChange, HostsFile};
 use hyprlayer_ui::button::click;
 use hyprlayer_ui::card::row;
 use hyprlayer_ui::dot::dot;
@@ -153,17 +153,9 @@ impl ServersPage {
             return;
         }
         let host = to_host(&destination, &label);
-        let current = self.file(cx);
-        let file = HostsFile {
-            hosts: current
-                .hosts
-                .iter()
-                .cloned()
-                .chain(std::iter::once(host.clone()))
-                .collect(),
-            ..current
-        };
-        let save = self.hosts.update(cx, |h, cx| h.save(file, cx));
+        let save = self
+            .hosts
+            .update(cx, |h, cx| h.save(HostsChange::Add(host.clone()), cx));
         cx.spawn_in(window, async move |this, cx| {
             if !save.await {
                 return;
@@ -196,22 +188,11 @@ impl ServersPage {
             return;
         };
         let (destination, label) = fields.values(cx);
-        let current = self.file(cx);
-        let file = HostsFile {
-            hosts: current
-                .hosts
-                .iter()
-                .map(|h| {
-                    if &h.destination == key {
-                        to_host(&destination, &label)
-                    } else {
-                        h.clone()
-                    }
-                })
-                .collect(),
-            ..current
+        let change = HostsChange::Edit {
+            destination: key.clone(),
+            host: to_host(&destination, &label),
         };
-        let save = self.hosts.update(cx, |h, cx| h.save(file, cx));
+        let save = self.hosts.update(cx, |h, cx| h.save(change, cx));
         cx.spawn(async move |this, cx| {
             if !save.await {
                 return;
@@ -414,14 +395,7 @@ impl ServersPage {
                         true,
                         Box::new(move |_, _, cx| {
                             let active = active.clone();
-                            hosts.update(cx, |h, cx| {
-                                let file = HostsFile {
-                                    active,
-                                    local_profile: None,
-                                    ..h.file.clone()
-                                };
-                                h.request_switch(file, cx)
-                            })
+                            hosts.update(cx, |h, cx| h.request_switch(active, None, cx))
                         }),
                         cx,
                     )

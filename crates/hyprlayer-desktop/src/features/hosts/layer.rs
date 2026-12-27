@@ -9,7 +9,7 @@ use gpui::{
     Styled as _, Subscription, Window, deferred, div,
 };
 use gpui_component::input::{InputEvent, InputState};
-use hyprlayer_client::hosts::HostsFile;
+use hyprlayer_client::hosts::HostsChange;
 use hyprlayer_client::provision::HostServerState;
 use hyprlayer_client::ssh::{SshPrompt, SshPromptKind};
 use hyprlayer_ui::badge::{Tone, badge};
@@ -268,11 +268,6 @@ impl HostsLayer {
 
         let footer = {
             let hosts = self.hosts.clone();
-            let use_local = HostsFile {
-                active: None,
-                local_profile: None,
-                ..file.clone()
-            };
             div()
                 .flex()
                 .items_center()
@@ -283,8 +278,7 @@ impl HostsLayer {
                         .enabled(!local_failed && !using_local)
                         .render(
                             Some(Box::new(move |_, _, cx| {
-                                let file = use_local.clone();
-                                hosts.update(cx, |h, cx| h.request_switch(file, cx))
+                                hosts.update(cx, |h, cx| h.request_switch(None, None, cx))
                             })),
                             cx,
                         ),
@@ -469,15 +463,19 @@ impl HostsLayer {
             bool,
             Vec<AnyElement>,
         ) = match &confirm {
-            Confirm::Switch(file) => {
-                let joining = match &file.active {
-                    Some(active) => file
+            Confirm::Switch {
+                active,
+                local_profile,
+            } => {
+                let joining = match active {
+                    Some(active) => hosts
+                        .file
                         .hosts
                         .iter()
                         .find(|h| &h.destination == active)
                         .map(|h| host_name(h).to_string())
                         .unwrap_or_else(|| active.clone()),
-                    None => match &file.local_profile {
+                    None => match local_profile {
                         Some(dir) => domain::local_profile_label(std::path::Path::new(dir)),
                         None => "this machine".into(),
                     },
@@ -575,20 +573,10 @@ impl HostsLayer {
                     Some(Box::new(move |_, _, cx| {
                         let confirm = go_confirm.clone();
                         go_h.update(cx, |h, cx| match confirm {
-                            Confirm::Switch(_) => h.confirm_switch(cx),
+                            Confirm::Switch { .. } => h.confirm_switch(cx),
                             Confirm::Remove(destination) => {
                                 h.confirm = None;
-                                let file = HostsFile {
-                                    hosts: h
-                                        .file
-                                        .hosts
-                                        .iter()
-                                        .filter(|x| x.destination != destination)
-                                        .cloned()
-                                        .collect(),
-                                    ..h.file.clone()
-                                };
-                                h.save(file, cx).detach();
+                                h.save(HostsChange::Remove(destination), cx).detach();
                             }
                             Confirm::Update => {
                                 h.confirm = None;

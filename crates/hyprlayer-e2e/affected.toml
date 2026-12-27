@@ -118,7 +118,7 @@
 "crates/hyprlayer-client/src/client_identity.rs" = ["@window"]
 "crates/hyprlayer-client/src/error.rs" = ["@window"]
 "crates/hyprlayer-client/src/geometry.rs" = ["@window"]
-"crates/hyprlayer-client/src/hosts.rs" = ["@window"]
+"crates/hyprlayer-client/src/hosts.rs" = ["@window", "gpui_hosts"]
 "crates/hyprlayer-client/src/paths.rs" = ["@window"]
 "crates/hyprlayer-client/src/provision.rs" = ["@window"]
 "crates/hyprlayer-client/src/server_version.rs" = ["@window"]

@@ -19,7 +19,7 @@ use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Task};
 use hyprlayer_client::autostart;
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::error::{AppError, SERVER_BUSY};
-use hyprlayer_client::hosts::{self, Host, HostsFile, Target};
+use hyprlayer_client::hosts::{self, Host, HostsChange, HostsFile, Target};
 use hyprlayer_client::provision::{self, HostProvisioning, ProvisionStep, StopFor};
 use hyprlayer_client::server_version::{self, SERVER_VERSION};
 use hyprlayer_client::ssh::SshPrompt;
@@ -40,8 +40,10 @@ pub use update::AutoUpdate;
 /// A destructive or switching action waiting on the user.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Confirm {
-    /// The file a confirmed switch writes before relaunching.
-    Switch(HostsFile),
+    Switch {
+        active: Option<String>,
+        local_profile: Option<String>,
+    },
     Remove(String),
     /// The dialog's update or restart.
     Update,
@@ -193,8 +195,7 @@ pub enum AutostartTarget {
 
 /// A queued `hosts.json` write waiting its turn so concurrent saves never race on disk.
 struct PendingSave {
-    file: HostsFile,
-    rev: u64,
+    change: HostsChange,
     done: tokio::sync::oneshot::Sender<bool>,
 }
 
@@ -502,8 +503,8 @@ impl Hosts {
             let _ = this.update(cx, |this, cx| {
                 this.loaded = true;
                 if !this.saving && this.save_queue.is_empty() {
-                    this.confirmed_file = file.clone();
                     if this.file_rev == rev {
+                        this.confirmed_file = file.clone();
                         this.file = file;
                     }
                 } else {
@@ -515,10 +516,20 @@ impl Hosts {
         .detach();
     }
 
+    fn recompute_file(&mut self) {
+        self.file =
+            self.save_queue
+                .iter()
+                .fold(self.confirmed_file.clone(), |mut file, pending| {
+                    hosts::apply(&mut file, &pending.change);
+                    file
+                });
+    }
+
     /// Updates `self.file` optimistically and serializes disk writes off the UI thread so rapid
     /// edits compose without racing. Refuses writes until the initial load has landed so an early
     /// caller cannot wipe an unread `hosts.json`.
-    pub fn save(&mut self, file: HostsFile, cx: &mut Context<Self>) -> Task<bool> {
+    pub fn save(&mut self, change: HostsChange, cx: &mut Context<Self>) -> Task<bool> {
         if !self.loaded {
             log::warn!("refusing hosts.json save before initial load completes");
             self.save_error = Some(UiError {
@@ -530,15 +541,10 @@ impl Hosts {
             return Task::ready(false);
         }
         self.file_rev += 1;
-        let rev = self.file_rev;
-        self.file = file.clone();
-        self.save_error = None;
         let (tx, rx) = tokio::sync::oneshot::channel();
-        self.save_queue.push_back(PendingSave {
-            file,
-            rev,
-            done: tx,
-        });
+        self.save_queue.push_back(PendingSave { change, done: tx });
+        self.recompute_file();
+        self.save_error = None;
         self.pump_saves(cx);
         cx.notify();
         cx.spawn(async move |_, _| rx.await.unwrap_or(false))
@@ -548,14 +554,13 @@ impl Hosts {
         if self.saving {
             return;
         }
-        let Some(pending) = self.save_queue.pop_front() else {
+        let Some(change) = self.save_queue.front().map(|p| p.change.clone()) else {
             return;
         };
         self.saving = true;
         let dir = self.config_dir.clone();
-        let to_write = pending.file.clone();
         let written = self.io.spawn(async move {
-            tokio::task::spawn_blocking(move || hosts::save(&dir, &to_write))
+            tokio::task::spawn_blocking(move || hosts::update(&dir, &change))
                 .await
                 .map_err(|e| std::io::Error::other(e.to_string()))?
         });
@@ -566,21 +571,23 @@ impl Hosts {
                 .and_then(|res| res);
             let _ = this.update(cx, |this, cx| {
                 this.saving = false;
+                let Some(pending) = this.save_queue.pop_front() else {
+                    return;
+                };
                 match outcome {
-                    Ok(()) => {
+                    Ok(merged) => {
                         log::info!(
                             "saved {} host(s); active: {}",
-                            pending.file.hosts.len(),
-                            pending.file.active.as_deref().unwrap_or("this machine")
+                            merged.hosts.len(),
+                            merged.active.as_deref().unwrap_or("this machine")
                         );
-                        this.confirmed_file = pending.file;
+                        this.confirmed_file = merged;
                         this.save_error = None;
+                        this.recompute_file();
                         let _ = pending.done.send(true);
                     }
                     Err(e) => {
-                        if this.file_rev == pending.rev {
-                            this.file = this.confirmed_file.clone();
-                        }
+                        this.recompute_file();
                         this.save_error = Some(UiError {
                             code: "internal".into(),
                             message: format!("could not write hosts.json: {e}"),
@@ -590,7 +597,7 @@ impl Hosts {
                     }
                 }
                 this.pump_saves(cx);
-                if this.reload_after_save {
+                if this.reload_after_save && !this.saving && this.save_queue.is_empty() {
                     this.reload(cx);
                 }
                 cx.notify();
@@ -599,18 +606,36 @@ impl Hosts {
         .detach();
     }
 
-    pub fn request_switch(&mut self, file: HostsFile, cx: &mut Context<Self>) {
+    pub fn request_switch(
+        &mut self,
+        active: Option<String>,
+        local_profile: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         self.menu_open = false;
-        self.confirm = Some(Confirm::Switch(file));
+        self.confirm = Some(Confirm::Switch {
+            active,
+            local_profile,
+        });
         cx.notify();
     }
 
     /// Writes the switch, then restarts onto it; a failed write keeps the window.
     pub fn confirm_switch(&mut self, cx: &mut Context<Self>) {
-        let Some(Confirm::Switch(file)) = self.confirm.take() else {
+        let Some(Confirm::Switch {
+            active,
+            local_profile,
+        }) = self.confirm.take()
+        else {
             return;
         };
-        let saved = self.save(file, cx);
+        let saved = self.save(
+            HostsChange::Switch {
+                active,
+                local_profile,
+            },
+            cx,
+        );
         cx.spawn(async move |_, cx| {
             if saved.await {
                 cx.update(crate::relaunch::relaunch);
@@ -1086,7 +1111,10 @@ impl Hosts {
             "blocking": self.blocking(cx),
             "menu": self.menu_open,
             "confirm": self.confirm.as_ref().map(|c| match c {
-                Confirm::Switch(f) => json!({ "kind": "switch", "active": f.active, "localProfile": f.local_profile }),
+                Confirm::Switch {
+                    active,
+                    local_profile,
+                } => json!({ "kind": "switch", "active": active, "localProfile": local_profile }),
                 Confirm::Remove(d) => json!({ "kind": "remove", "destination": d }),
                 Confirm::Update => json!({ "kind": "update" }),
                 Confirm::BarUpdate => json!({ "kind": "barUpdate" }),

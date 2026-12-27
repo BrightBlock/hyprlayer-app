@@ -5,7 +5,6 @@ use gpui::{
     AnyElement, App, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, div,
 };
-use hyprlayer_client::hosts::HostsFile;
 use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
@@ -74,14 +73,7 @@ pub fn render(
                     .hover(move |s| s.bg(t.edge.opacity(0.5)))
                     .on_click(move |_, _, cx| {
                         let active = active.clone();
-                        hosts.update(cx, |h, cx| {
-                            let file = HostsFile {
-                                active,
-                                local_profile: None,
-                                ..h.file.clone()
-                            };
-                            h.request_switch(file, cx)
-                        })
+                        hosts.update(cx, |h, cx| h.request_switch(active, None, cx))
                     })
             });
         tracked(id, el)
