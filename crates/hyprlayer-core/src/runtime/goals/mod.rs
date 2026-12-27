@@ -501,7 +501,7 @@ pub(crate) async fn resume_running(
     let mut handed_over = HashSet::new();
     for Goal { id, session_id, .. } in running.into_iter().map(|row| row.goal) {
         match resume_one(runners, &rt, &id).await {
-            Ok(Resumed::Paused) => {}
+            Ok(Resumed::LeftAlone) => {}
             Ok(Resumed::HandedOver) => {
                 handed_over.insert(session_id);
             }
@@ -513,7 +513,7 @@ pub(crate) async fn resume_running(
 
 enum Resumed {
     HandedOver,
-    Paused,
+    LeftAlone,
 }
 
 async fn resume_one(
@@ -525,11 +525,14 @@ async fn resume_one(
         let _transition = runners.transitions.lock().await;
         let (db, id) = (rt.db.clone(), goal_id.to_string());
         let Some(row) = blocking(move || db.goal(&id)).await? else {
-            return Ok(Resumed::HandedOver);
+            return Ok(Resumed::LeftAlone);
         };
         // A client's resume may have got here first.
-        if row.goal.status != GoalStatus::Running || runners.has_runner(goal_id) {
+        if runners.has_runner(goal_id) {
             return Ok(Resumed::HandedOver);
+        }
+        if row.goal.status != GoalStatus::Running {
+            return Ok(Resumed::LeftAlone);
         }
         let resumes = row.restart_resumes.saturating_add(1);
         // A pause or stop already accepted concludes as soon as the runner opens.
@@ -550,12 +553,12 @@ async fn resume_one(
         };
         let (db, id) = (rt.db.clone(), goal_id.to_string());
         let Some(written) = blocking(move || db.update_goal_state(&id, update)).await? else {
-            return Ok(Resumed::HandedOver);
+            return Ok(Resumed::LeftAlone);
         };
         announce(&rt.events, &written.goal);
         if looping {
             tracing::info!("goal {goal_id}: pauses as restart_loop after {resumes} restarts");
-            return Ok(Resumed::Paused);
+            return Ok(Resumed::LeftAlone);
         }
         tracing::info!(
             "goal {goal_id}: resuming after a server restart ({resumes} of {MAX_RESTART_RESUMES})"
