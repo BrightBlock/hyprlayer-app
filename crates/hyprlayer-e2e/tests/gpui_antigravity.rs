@@ -227,6 +227,39 @@ fn gpui_antigravity() {
         }),
     );
 
+    j.step("A check that can't reach Antigravity isn't shown as signed out");
+    agy_stub::set_probe_mode(&sandbox, "error");
+    shell = shell.reopen(&io, &sandbox);
+    shell.wait(SETTLE, |d| d["connection"]["state"] == json!("connected"));
+    shell.nav(|n, _, cx| n.open_settings(Section::Harnesses, Some(HarnessTab::Antigravity), cx));
+    let (unchecked, d_unchecked) = shell.wait(SETTLE, |d| {
+        let agy = &settings_page(d)["antigravity"];
+        agy["probe"]["fetching"] == json!(false) && agy["probe"]["error"].is_string()
+    });
+    let mut checked_as = |mode: &str, status: &str| {
+        agy_stub::set_probe_mode(&sandbox, mode);
+        shell.click("settings:harness:antigravity:refresh");
+        let (shown, _) = shell.wait(SETTLE, |d| {
+            settings_page(d)["antigravity"]["status"] == json!(status)
+        });
+        shown
+    };
+    let signed_out = checked_as("signed_out", "Not signed in");
+    let failed_after = checked_as("error", "Couldn't check");
+    let back = checked_as("signed_in", "Connected");
+    let agy = &settings_page(&d_unchecked)["antigravity"];
+    j.guard(
+        "the page says it couldn't check and why, and a refresh connects",
+        unchecked && agy["status"] == json!("Couldn't check") && signed_out && failed_after && back,
+        json!({
+            "status": agy["status"],
+            "error": agy["probe"]["error"],
+            "signedOut": signed_out,
+            "failedAfterSignedOut": failed_after,
+            "back": back,
+        }),
+    );
+
     j.step("Quick Settings harness dropdown lists and selects Antigravity");
     shell.click("quick-settings");
     let (qs_open, _) = shell.wait(PAINT, |d| painted(d, "quick-settings:harness"));

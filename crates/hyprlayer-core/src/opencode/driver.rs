@@ -37,6 +37,11 @@ const RESYNC_PAUSE: Duration = Duration::from_millis(10);
 const LOG_END: u64 = (1 << 53) - 1;
 /// Under the desktop's three seconds before a stop escalates to a kill.
 const STOP_WAIT: Duration = Duration::from_secs(2);
+const STOPPED: &str = "<system-reminder>\nThe user stopped you before you had finished. Until they \
+    write again, do not start or go on with the stopped work: a background command that ends, or a \
+    message that begins `[from hyprlayer`, is not the user writing. Say what it reports, and offer \
+    to go on with the stopped work, once.\n\
+    </system-reminder>";
 
 enum AskKind {
     Permission,
@@ -115,6 +120,8 @@ enum Post {
     Interrupt {
         session: String,
     },
+    StayStopped,
+    Note(NoteFor),
     Background,
     Cut,
     CancelInbox {
@@ -142,7 +149,47 @@ enum Post {
     },
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NoteFor {
+    RunningJobs,
+    NextTurn,
+}
+
+// WHY: OpenCode runs the model when a background command ends, and it then goes on with the stopped
+// work. A note posted without a resume waits for that run, or for the next message.
+#[derive(Default)]
+struct Stop {
+    stands: bool,
+    note: Option<String>,
+    // WHY: a compaction runs ahead of a parked note, which then starts a reply nobody asked for, so
+    // the note is taken back for it and is owed again after.
+    owed: bool,
+}
+
+impl Stop {
+    fn cut() -> Self {
+        Self {
+            stands: true,
+            ..Self::default()
+        }
+    }
+
+    fn compacting(&mut self) -> Option<String> {
+        self.owed |= self.stands && self.note.is_some();
+        self.note.take()
+    }
+}
+
 impl Post {
+    fn instructs(&self) -> bool {
+        match self {
+            Post::Prompt { body, .. } => {
+                !(body["text"].as_str()).is_some_and(crate::pipeline::from_hyprlayer)
+            }
+            other => matches!(other, Post::Command { .. }),
+        }
+    }
+
     fn renewed(&self, fresh: &str) -> Self {
         let named = |body: &Value| {
             let mut body = body.clone();
@@ -180,6 +227,7 @@ struct Core {
     posts: mpsc::UnboundedSender<Post>,
     // WHY: a read-back starts after the newest of these, the last stored message of each run that ended.
     settled: HashSet<String>,
+    stop: Stop,
 }
 
 type Shared = Arc<StdMutex<Core>>;
@@ -337,7 +385,11 @@ impl Core {
 
     fn enqueued(&mut self, ev: &OcEvent) {
         let id = ev.str("inboxID");
-        let user = ev.data.pointer("/item/type").and_then(Value::as_str) == Some("user");
+        let kind = ev.data.pointer("/item/type").and_then(Value::as_str);
+        let user = kind == Some("user");
+        if kind == Some("synthetic") {
+            self.note_again(NoteFor::NextTurn);
+        }
         let known = self.turn.undelivered.iter().any(|sent| sent.id == id);
         if user && !known && !self.turn.adopting.is_empty() {
             let ours = self.turn.adopting.remove(0);
@@ -741,6 +793,7 @@ impl Core {
         let content = self.xlate.content(ev);
         self.show(content);
         if let Some(outcome) = outcome.filter(|_| !covered) {
+            self.note_again(NoteFor::RunningJobs);
             let folded = !self.settled.insert(idle_id(&ev.id))
                 || (outcome == Outcome::Interrupted && self.step_settled());
             if folded {
@@ -749,6 +802,12 @@ impl Core {
                 self.wake_parked();
                 self.execution_end(outcome, ev.data.get("error"));
             }
+        }
+    }
+
+    fn note_again(&self, why: NoteFor) {
+        if self.stop.owed {
+            self.post(Post::Note(why));
         }
     }
 
@@ -1056,6 +1115,7 @@ impl OpenCodeDriver {
             tx: events.clone(),
             posts,
             settled,
+            stop: Stop::default(),
         }));
         if let (true, Some(model)) = (resumed, &model) {
             lock(&core).post(Post::Model {
@@ -1084,13 +1144,10 @@ impl OpenCodeDriver {
     /// Stops the run and withdraws the messages it has not read before a relaunch reuses the
     /// session; the next driver on it waits for this.
     fn end(&self, outcome: ExitOutcome) {
-        let held: Vec<String> = {
+        let (held, stopping, owed): (Vec<String>, bool, bool) = {
             let core = lock(&self.core);
-            core.turn
-                .undelivered
-                .iter()
-                .map(|sent| sent.id.clone())
-                .collect()
+            let held = (core.turn.undelivered.iter()).map(|sent| sent.id.clone());
+            (held.collect(), core.turn.stopping, core.stop.owed)
         };
         let session = self.session_id.clone();
         let server = self.server.clone();
@@ -1111,8 +1168,13 @@ impl OpenCodeDriver {
                     &format!("/session/{session}/interrupt"),
                 )
                 .query(&[("resume", "false")]);
-            if let Err(e) = interrupt.timeout(STOP_WAIT).send().await {
-                tracing::warn!("opencode interrupt of {session} failed: {e}");
+            match interrupt.timeout(STOP_WAIT).send().await {
+                Ok(resp) => {
+                    if owed || (cut_a_run(resp).await == Some(true) && stopping) {
+                        note_stop(&server, &session, NoteFor::RunningJobs).await;
+                    }
+                }
+                Err(e) => tracing::warn!("opencode interrupt of {session} failed: {e}"),
             }
             let _ = done.send(true);
         });
@@ -1267,13 +1329,63 @@ async fn send_post(
             .await
             .and_then(reqwest::Response::error_for_status)
     };
-    let is_compact = matches!(post, Post::Compact { .. });
+    let stop = |change: &mut dyn FnMut(&mut Stop)| {
+        if let Some(core) = core.upgrade() {
+            change(&mut lock(&core).stop);
+        }
+    };
+    let note = async |why: NoteFor| {
+        let posted = note_stop(server, session, why).await;
+        stop(&mut |s| {
+            s.owed = false;
+            s.note = posted.clone();
+        });
+    };
+    if post.instructs() {
+        stop(&mut |s| *s = Stop::default());
+    }
     match post {
-        Post::Prompt { id, body } | Post::Compact { id, body } => {
-            let route = if is_compact { "compact" } else { "prompt" };
-            match sent(post_json(format!("/session/{session}/{route}"), body)).await {
+        Post::Prompt { id, body } => {
+            let mut unsaid = false;
+            stop(&mut |s| unsaid = s.stands && s.note.is_none());
+            if unsaid {
+                note(NoteFor::NextTurn).await;
+            }
+            match sent(post_json(format!("/session/{session}/prompt"), body)).await {
                 Ok(_) => with_core(&|c| c.admitted(&id)),
                 Err(e) => with_core(&|c| c.post_failed(&id, &e.to_string())),
+            }
+        }
+        Post::Compact { id, body } => {
+            let mut parked = None;
+            stop(&mut |s| parked = s.compacting());
+            if let Some(note) = parked {
+                let path = format!("/session/{session}/inbox/{note}");
+                let withdrawn = sent(server.request(reqwest::Method::DELETE, &path)).await;
+                if let Err(e) = withdrawn {
+                    tracing::debug!("opencode had read the note of {session}'s stop: {e}");
+                }
+            }
+            match sent(post_json(format!("/session/{session}/compact"), body)).await {
+                Ok(_) => with_core(&|c| c.admitted(&id)),
+                Err(e) => {
+                    with_core(&|c| c.post_failed(&id, &e.to_string()));
+                    with_core(&|c| c.note_again(NoteFor::RunningJobs));
+                }
+            }
+        }
+        Post::StayStopped => {
+            let parked = parked_note(server, session).await;
+            stop(&mut |s| {
+                s.stands = true;
+                s.note = parked.clone();
+            });
+        }
+        Post::Note(why) => {
+            let mut owed = false;
+            stop(&mut |s| owed = s.owed);
+            if owed {
+                note(why).await;
             }
         }
         Post::Command { id, body, fallback } => {
@@ -1299,16 +1411,17 @@ async fn send_post(
                 )
                 .query(&[("resume", "false")]);
             match sent(request).await {
-                Ok(resp) => {
-                    let body: Value = resp.json().await.unwrap_or(Value::Null);
-                    let interrupted = body
-                        .get("interrupted")
-                        .or_else(|| body.pointer("/data/interrupted"))
-                        .and_then(Value::as_bool);
-                    if target == session && interrupted == Some(false) {
+                Ok(resp) => match cut_a_run(resp).await {
+                    Some(false) if target == session => {
                         stop_missed.notify_one();
+                        with_core(&|c| c.note_again(NoteFor::RunningJobs));
                     }
-                }
+                    Some(true) if target == session => {
+                        stop(&mut |s| *s = Stop::cut());
+                        note(NoteFor::RunningJobs).await;
+                    }
+                    _ => {}
+                },
                 Err(e) => tracing::warn!("opencode interrupt of {target} failed: {e}"),
             }
         }
@@ -1366,6 +1479,49 @@ async fn send_post(
             }
         }
     }
+}
+
+async fn cut_a_run(interrupted: reqwest::Response) -> Option<bool> {
+    let body: Value = interrupted.json().await.unwrap_or(Value::Null);
+    body.get("interrupted")
+        .or_else(|| body.pointer("/data/interrupted"))
+        .and_then(Value::as_bool)
+}
+
+// WHY: a command a subagent left running wakes it, and what it then says runs the model here.
+async fn note_stop(server: &OpenCodeServer, session: &str, why: NoteFor) -> Option<String> {
+    let running = format!("/experimental/job?sessionID={session}&descendants=true");
+    if why == NoteFor::RunningJobs
+        && (list(server, &running).await).is_ok_and(|jobs| jobs.is_empty())
+    {
+        return None;
+    }
+    let id = message_id();
+    let noted = server
+        .request(
+            reqwest::Method::POST,
+            &format!("/session/{session}/synthetic"),
+        )
+        .json(&json!({ "id": id, "text": STOPPED, "description": "stopped", "resume": false }))
+        .timeout(RESYNC_WAIT)
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status);
+    noted
+        .inspect_err(|e| {
+            tracing::warn!("opencode session {session} was not told it was stopped: {e}")
+        })
+        .ok()
+        .map(|_| id)
+}
+
+async fn parked_note(server: &OpenCodeServer, session: &str) -> Option<String> {
+    let waiting = list(server, &format!("/session/{session}/inbox")).await;
+    waiting
+        .ok()?
+        .iter()
+        .find(|item| item.pointer("/payload/text").and_then(Value::as_str) == Some(STOPPED))
+        .and_then(|item| item.get("id")?.as_str().map(str::to_string))
 }
 
 async fn background(server: &OpenCodeServer, session: &str) {
@@ -1579,6 +1735,11 @@ impl AgentDriver for OpenCodeDriver {
         client_message_id: Option<&str>,
     ) -> CoreResult<()> {
         drop(self.send(text, stage, prompt_name, client_message_id, false));
+        Ok(())
+    }
+
+    fn stay_stopped(&self) -> CoreResult<()> {
+        lock(&self.core).post(Post::StayStopped);
         Ok(())
     }
 

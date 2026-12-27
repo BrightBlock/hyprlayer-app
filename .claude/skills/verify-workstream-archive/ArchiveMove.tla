@@ -11,7 +11,7 @@ EXTENDS Naturals, FiniteSets
 CONSTANTS Design, MaxRetries, MaxExternal
 
 (* Every app-side holder of the worktree. A new one belongs here and in SKILL.md's table. *)
-AppHolders == {"watch", "terminal", "script", "harness"}
+AppHolders == {"watch", "terminal", "script", "archive_script", "harness"}
 Designs == {"v0_9_0", "fixed"}
 
 VARIABLES hold, ext, extUses, pc, fails, blockedBy, backoff

@@ -17,6 +17,7 @@ use crate::agent::{
     AskReply, AskTaken, ContextReply, KillFlag, Message, Pace, UsageSoFar, declined_message,
 };
 use crate::error::{CoreError, Result};
+use crate::pipeline::from_hyprlayer;
 use crate::store::session_event_codec::questions_from_value;
 use hyprlayer_models::session::{ClientRef, QuestionAnswers, QuestionSubject};
 
@@ -77,6 +78,9 @@ const REMOTE_CONTROL_TIMEOUT: Duration = Duration::from_secs(30);
 const CANCEL_TIMEOUT: Duration = Duration::from_secs(5);
 const MOVE_TIMEOUT: Duration = Duration::from_secs(6);
 const CONTEXT_TIMEOUT: Duration = Duration::from_secs(10);
+const STOPPED: &str = "You were stopped before you had finished, and the user has not written since. \
+    Say what this background task or message from hyprlayer reports, but do not start or go on with \
+    the stopped work in this turn; offer to, once.";
 
 struct RewindOutcome {
     rewound: bool,
@@ -113,6 +117,46 @@ struct Inbox {
     cancelling: HashSet<String>,
     /// Stdout ended: `Exited` follows, and the relay stores nothing after it.
     ended: bool,
+    stop: Stop,
+}
+
+// WHY: claude's own terminal reminds the model of a stop when a background task then starts a
+// turn, but not over stream-json, so a hook does. An unanswered hook blocks the turn, so it is
+// asked for only once something was stopped. Claude calls it for each prompt it gives the model,
+// waiting messages joined into one, and for none of the commands it answers itself.
+#[derive(Default)]
+struct Stop {
+    hooked: bool,
+    stands: bool,
+    notices: HashMap<String, String>,
+}
+
+impl Stop {
+    fn hook(&mut self) -> Option<String> {
+        let hooked = std::mem::replace(&mut self.hooked, true);
+        (!hooked).then(|| protocol::prompt_hook_json(&uuid::Uuid::new_v4().to_string()) + "\n")
+    }
+
+    fn turn_ended(&mut self, status: &str) {
+        self.stands |= status == "interrupted";
+    }
+
+    fn reminder(&mut self, prompt: &str) -> Option<&'static str> {
+        self.stands &= !self.instructs(prompt);
+        self.stands.then_some(STOPPED)
+    }
+
+    fn instructs(&self, prompt: &str) -> bool {
+        let mut notices: Vec<&str> = self.notices.values().map(String::as_str).collect();
+        notices.sort_by_key(|notice| std::cmp::Reverse(notice.len()));
+        let rest = notices
+            .into_iter()
+            .fold(prompt.to_string(), |rest, notice| {
+                rest.replacen(notice, "", 1)
+            });
+        let rest = rest.trim();
+        prompt.is_empty() || !(rest.is_empty() || rest.starts_with("<task-notification>"))
+    }
 }
 
 impl Inbox {
@@ -195,7 +239,19 @@ impl Inbox {
                 .iter_mut()
                 .filter(|call| call.id == *tool_use_id)
                 .for_each(|call| call.task = Some(task_id.clone())),
-            ParsedLine::Result { .. } => self.turn_ended(),
+            ParsedLine::Result {
+                is_error,
+                subtype,
+                terminal_reason,
+                ..
+            } => {
+                self.turn_ended();
+                self.stop.turn_ended(claude_turn_status(
+                    *is_error,
+                    subtype.as_deref(),
+                    terminal_reason.as_deref(),
+                ));
+            }
             _ => {}
         }
     }
@@ -263,6 +319,7 @@ impl Inbox {
             }
             _ => {
                 self.own.remove(wire);
+                self.stop.notices.remove(wire);
                 let withdrawn = self.cancelling.remove(wire);
                 self.take(wire)
                     .filter(|_| !withdrawn)
@@ -674,6 +731,10 @@ impl ClaudeDriver {
             });
         }
         inbox.own.insert(wire.clone());
+        if from_hyprlayer(text) {
+            let notice = text.trim().to_string();
+            inbox.stop.notices.insert(wire.clone(), notice);
+        }
         // Without lifecycle frames nothing would say when claude took it in: it still
         // waits in claude's queue, but echoes now.
         let mid_turn = !inbox.idle();
@@ -851,9 +912,23 @@ impl ClaudeDriver {
     }
 
     pub fn interrupt(&self) -> Result<()> {
-        lock(&self.inbox).armed = None;
+        let mut inbox = lock(&self.inbox);
+        inbox.armed = None;
+        self.hook_prompts(&mut inbox)?;
         let id = self.next_control_id();
         self.write_line(protocol::control_request_json(&id, "interrupt", json!({})))
+    }
+
+    pub fn stay_stopped(&self) -> Result<()> {
+        let mut inbox = lock(&self.inbox);
+        inbox.stop.stands = true;
+        self.hook_prompts(&mut inbox)
+    }
+
+    fn hook_prompts(&self, inbox: &mut Inbox) -> Result<()> {
+        inbox.stop.hook().map_or(Ok(()), |line| {
+            self.stdin_tx.send(line).map_err(|_| stdin_closed())
+        })
     }
 
     pub fn set_permission_mode(&self, mode: PermissionMode) -> Result<()> {
@@ -1252,6 +1327,15 @@ async fn read_and_wait(
                         }
                         continue;
                     }
+                    ParsedLine::PromptHook { request_id, prompt } => {
+                        let reminder = lock(&inbox).stop.reminder(prompt);
+                        if let Some(stdin) = stdin.upgrade() {
+                            let _ = stdin.send(
+                                protocol::prompt_hook_answer_json(request_id, reminder) + "\n",
+                            );
+                        }
+                        continue;
+                    }
                     ParsedLine::ControlCancel { request_id } => {
                         let withdrawn = pending_permissions
                             .lock()
@@ -1514,7 +1598,8 @@ pub(crate) fn parsed_to_events(parsed: ParsedLine) -> Vec<SessionEvent> {
         ParsedLine::PermissionMode { mode } => vec![SessionEvent::PermissionModeChanged { mode }],
         ParsedLine::ControlResponse { .. }
         | ParsedLine::ControlCancel { .. }
-        | ParsedLine::Elicitation { .. } => Vec::new(),
+        | ParsedLine::Elicitation { .. }
+        | ParsedLine::PromptHook { .. } => Vec::new(),
         ParsedLine::System { .. }
         | ParsedLine::TaskStarted { .. }
         | ParsedLine::TaskMoved { .. } => Vec::new(),

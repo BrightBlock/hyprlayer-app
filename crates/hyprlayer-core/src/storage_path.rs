@@ -73,7 +73,7 @@ impl PathStyle {
     fn is_absolute(self, raw: &str) -> bool {
         match self {
             Self::Unix => raw.starts_with('/'),
-            Self::Windows => has_drive_root(raw) || raw.starts_with(r"\\") || raw.starts_with("//"),
+            Self::Windows => parse_windows_path(raw).is_some(),
         }
     }
 }
