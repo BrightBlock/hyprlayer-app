@@ -37,7 +37,7 @@ use tokio::sync::{oneshot, watch};
 
 use self::agent::watches;
 use self::input::program_wins;
-use self::stream::{Link, Msg, drain, end};
+use self::stream::{Link, Msg, Typed, drain, end};
 use super::detect::AgentState;
 use super::swap::Swap;
 use crate::connection::{Connection, Notice};
@@ -475,7 +475,7 @@ impl TerminalView {
     /// The drive bridge's direct input: bytes as typed, for checks that don't go through keys.
     pub fn type_text(&mut self, text: &str, cx: &mut Context<Self>) {
         self.acted();
-        self.send(text.as_bytes().to_vec(), cx);
+        self.take_typed(Typed::Text(text.as_bytes().to_vec()), cx);
     }
 }
 

@@ -3,9 +3,9 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    WeakEntity, Window, div,
+    AnyElement, App, ClickEvent, Context, Div, EntityId, InteractiveElement as _, IntoElement,
+    MouseButton, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, WeakEntity, Window, div,
 };
 use gpui_component::button::Button;
 use hyprlayer_core::runtime::reviews::{ReviewComment, ReviewNote, ReviewView};
@@ -23,7 +23,7 @@ use hyprlayer_ui::type_scale::{PROSE, Type, Typed as _};
 
 use super::ReviewTab;
 use super::keyboard::Stop;
-use super::model::{Compose, Item, Thread};
+use super::model::{Compose, Item, Thread, review_side};
 use hyprlayer_ui::diff::Side;
 
 pub struct Slot {
@@ -494,7 +494,7 @@ pub fn confirm_delete(tab: &WeakEntity<ReviewTab>, id: &str, window: &mut Window
 
 pub fn confirm_discard(
     tab: WeakEntity<ReviewTab>,
-    compose: Compose,
+    draft: EntityId,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -505,7 +505,11 @@ pub fn confirm_discard(
         confirm: ("review-discard-confirm", "Discard"),
     };
     let discard = move |_: &mut Window, cx: &mut App| {
-        let _ = tab.update(cx, |t, cx| t.close_composer(&compose, cx));
+        let _ = tab.update(cx, |t, cx| {
+            if let Some(compose) = t.compose_of(draft) {
+                t.close_composer(&compose, cx);
+            }
+        });
     };
     ask(words, discard, window, cx);
 }
@@ -675,14 +679,21 @@ fn composer(
     let key = compose.key();
     let empty = c.input.read(cx).value().trim().is_empty();
     let editing = matches!(compose, Compose::Edit(_));
-    let (cancel, send, esc) = (compose.clone(), compose.clone(), compose.clone());
+    let (draft, esc) = (c.input.entity_id(), compose.clone());
     let cancel_id = format!("review-compose-cancel:{key}");
     let send_id = format!("review-compose-send:{key}");
     let esc_tab = weak.clone();
+    let gone = tab.gone(compose, cx);
+    let line = match compose {
+        Compose::Line { side, line, .. } if c.outdated || gone.is_some() || tab.no_diff(cx) => {
+            Some(line_context(review_side(*side), *line, &c.anchor, &t))
+        }
+        _ => None,
+    };
     let el = tracked_with(
         || format!("review-compose:{key}"),
         div()
-            .id(SharedString::from(format!("review-compose:{key}")))
+            .id(("review-compose", draft))
             .relative()
             .flex()
             .flex_col()
@@ -697,6 +708,14 @@ fn composer(
             .on_action(move |_: &Escape, window, cx| {
                 let _ = esc_tab.update(cx, |tab, cx| tab.leave_composer(&esc, window, cx));
             })
+            .children(gone.map(|what| {
+                div()
+                    .typed(Type::Meta)
+                    .text_color(t.ink_dim)
+                    .truncate()
+                    .child(format!("{what} is no longer in the review"))
+            }))
+            .children(line)
             .child(
                 div()
                     .rounded(zpx(4.))
@@ -738,7 +757,9 @@ fn composer(
                             .when(c.sending, |b| b.opacity(0.5))
                             .when(!c.sending, |b| {
                                 b.on_click(act(weak, move |tab, window, cx| {
-                                    tab.discard(&cancel, window, cx)
+                                    if let Some(compose) = tab.compose_of(draft) {
+                                        tab.discard(&compose, window, cx)
+                                    }
                                 }))
                             }),
                     ))
@@ -751,7 +772,11 @@ fn composer(
                             )
                             .relative()
                             .loading(c.sending || c.queued)
-                            .on_click(act(weak, move |tab, _, cx| tab.send_composer(&send, cx))),
+                            .on_click(act(weak, move |tab, _, cx| {
+                                if let Some(compose) = tab.compose_of(draft) {
+                                    tab.send_composer(&compose, cx)
+                                }
+                            })),
                             empty || c.sending || c.queued,
                             cx,
                         ),

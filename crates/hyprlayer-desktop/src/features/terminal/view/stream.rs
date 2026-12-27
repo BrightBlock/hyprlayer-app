@@ -1,9 +1,11 @@
 //! PTY stream lifecycle: opening, reattaching, relaying frames, batch drain and resizing.
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
-use gpui::{App, Bounds, Context, Pixels};
+use ghostty_vt::Terminal;
+use gpui::{App, Bounds, Context, Keystroke, Pixels};
 use hyprlayer_models::PtyLaunchSession;
 use hyprlayer_server::client::{RawTerminalEvent, RpcClient, TerminalStream};
+use hyprlayer_ui::terminal::keys;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::watch;
 
@@ -61,6 +63,49 @@ pub(super) struct Link {
     /// The last frame's history count, which a reattach resumes from.
     pub(super) history: Option<u64>,
     pub(super) writer: Option<UnboundedSender<Vec<u8>>>,
+    typing: Typing,
+}
+
+pub(super) enum Typed {
+    Key(Keystroke, bool),
+    Text(Vec<u8>),
+    Paste(String),
+}
+
+impl Typed {
+    fn encode(self, t: &Terminal) -> Vec<u8> {
+        match self {
+            Self::Key(k, held) => keys::encode_key(t, &k, held).unwrap_or_default(),
+            Self::Text(bytes) => bytes,
+            Self::Paste(text) => keys::paste(t, &text),
+        }
+    }
+}
+
+enum Typing {
+    AwaitingModes(Vec<Typed>),
+    Sent,
+    Dropped,
+}
+
+impl Default for Typing {
+    fn default() -> Self {
+        Self::AwaitingModes(Vec::new())
+    }
+}
+
+impl Typing {
+    fn drop_held(&mut self) {
+        if matches!(self, Self::AwaitingModes(_)) {
+            *self = Self::Dropped;
+        }
+    }
+
+    fn hold_again(&mut self) {
+        if matches!(self, Self::Dropped) {
+            *self = Self::default();
+        }
+    }
 }
 
 /// Deferred per-batch work coalesced across one `drain()` wake.
@@ -146,6 +191,7 @@ impl TerminalView {
     fn launch_replacing(&mut self, retiring: Option<Retiring>, cx: &mut Context<Self>) {
         if let (Kind::Output { text }, Some((cols, rows))) = (&self.kind, self.fit) {
             self.started = true;
+            self.link.typing = Typing::Dropped;
             let _ = self.screen.resize(cols, rows);
             self.screen
                 .write(format!("{}\x1b[?25l", text.replace('\n', "\r\n")).as_bytes());
@@ -156,6 +202,7 @@ impl TerminalView {
             return;
         };
         self.started = true;
+        self.link.typing.hold_again();
         self.link.generation += 1;
         let (generation, tx, kind) = (self.link.generation, self.tx.clone(), self.kind.clone());
         if self.launch.first_prompt.is_some() && action::action_launch_fails() {
@@ -215,6 +262,7 @@ impl TerminalView {
         if self.exited.is_some() {
             return;
         }
+        self.link.typing.hold_again();
         self.link.generation += 1;
         let (generation, tx, from) = (self.link.generation, self.tx.clone(), self.link.history);
         let (closed, owned) = (self.closed.subscribe(), self.kind.owns_pty());
@@ -311,6 +359,7 @@ impl TerminalView {
             Msg::Failed(generation, error) if generation == self.link.generation => {
                 log::warn!("terminal: {error}");
                 self.error = Some(error);
+                self.link.typing.drop_held();
                 cx.emit(Lifecycle::Failed);
                 if self.launch.first_prompt.take().is_some() {
                     if let Some(launched) = self.launched.take() {
@@ -350,6 +399,7 @@ impl TerminalView {
                 self.frames += 1;
                 #[cfg(feature = "perf-probe")]
                 crate::perf::terminal_frame(&data);
+                self.send_held(cx);
                 pending.screen_changed |= self.detected.is_some();
                 if let Some(seq) = frame {
                     self.link.history = offset;
@@ -388,6 +438,7 @@ impl TerminalView {
             }
             RawTerminalEvent::Exited { code } => {
                 self.exited = Some(code);
+                self.link.typing.drop_held();
                 self.quiet = None;
                 pending.screen_changed = false;
                 let was = self.detected.as_mut().map(std::mem::take);
@@ -496,6 +547,26 @@ impl TerminalView {
             }
         });
         Some(tx)
+    }
+
+    pub(super) fn take_typed(&mut self, typed: Typed, cx: &mut Context<Self>) {
+        match &mut self.link.typing {
+            Typing::AwaitingModes(held) => held.push(typed),
+            Typing::Sent => {
+                let bytes = typed.encode(self.screen.terminal());
+                self.send(bytes, cx);
+            }
+            Typing::Dropped => {}
+        }
+    }
+
+    fn send_held(&mut self, cx: &mut Context<Self>) {
+        if let Typing::AwaitingModes(held) = std::mem::replace(&mut self.link.typing, Typing::Sent)
+        {
+            let t = self.screen.terminal();
+            let bytes = held.into_iter().flat_map(|typed| typed.encode(t)).collect();
+            self.send(bytes, cx);
+        }
     }
 
     pub(super) fn send(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {

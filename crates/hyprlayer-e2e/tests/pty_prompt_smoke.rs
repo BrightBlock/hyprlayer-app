@@ -17,6 +17,8 @@ const IO: Duration = Duration::from_secs(30);
 const TURN: Duration = Duration::from_secs(180);
 const POLL: Duration = Duration::from_secs(1);
 
+const USER_ENV: &str = "CODEX_HOME OPENCODE_AUTH_JSON XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN OPENAI_API_KEY CODEX_API_KEY CODEX_ACCESS_TOKEN";
+
 struct Engine {
     id: &'static str,
     binary: &'static str,
@@ -55,25 +57,25 @@ const AGY: Engine = Engine {
 };
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "real claude with a login; run by cargo xtask e2e smoke prompts"]
+#[ignore = "real claude on the test token; run by cargo xtask e2e smoke prompts"]
 async fn claude_prompts() {
     smoke(&CLAUDE).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "real codex with a login; run by cargo xtask e2e smoke prompts"]
+#[ignore = "real codex on the test login; run by cargo xtask e2e smoke prompts"]
 async fn codex_prompts() {
     smoke(&CODEX).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "real opencode on a free model; run by cargo xtask e2e smoke prompts"]
+#[ignore = "real opencode, logged out, on a free model; run by cargo xtask e2e smoke prompts"]
 async fn opencode_prompts() {
     smoke(&OPENCODE).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "real agy with a login; run by cargo xtask e2e smoke prompts"]
+#[ignore = "real agy, which has no test login"]
 async fn antigravity_prompts() {
     smoke(&AGY).await;
 }
@@ -169,10 +171,29 @@ fn wrapper(engine: &Engine, home: &str) -> String {
         .and_then(|mut all| all.find(|p| !p.to_string_lossy().contains("/agent-accounts/bin/")))
         .map(|found| unshimmed(engine.binary, found))
         .unwrap_or_else(|| panic!("{} on PATH", engine.binary));
+    let exports = login_exports(engine.binary);
     format!(
-        "#!/bin/sh\nunset CLAUDE_CONFIG_DIR CODEX_HOME\nexport HOME='{home}' PATH='{path}'\nexec '{}' \"$@\"\n",
+        "#!/bin/sh\nunset {USER_ENV}\nexport HOME='{home}' PATH='{path}' CLAUDE_CONFIG_DIR='{home}/.claude'\n{exports}exec '{}' \"$@\"\n",
         binary.display()
     )
+}
+
+fn login_exports(binary: &str) -> String {
+    let kept = |var: &str| {
+        std::env::var(var)
+            .unwrap_or_else(|_| panic!("{var}: run it with cargo xtask e2e smoke prompts"))
+    };
+    match binary {
+        "claude" => format!(
+            "CLAUDE_CODE_OAUTH_TOKEN=$(cat '{}') || exit 1\nexport CLAUDE_CODE_OAUTH_TOKEN\n",
+            kept("HYPRLAYER_SMOKE_CLAUDE_TOKEN_FILE")
+        ),
+        "codex" => format!(
+            "export CODEX_HOME='{}'\n",
+            kept("HYPRLAYER_SMOKE_CODEX_HOME")
+        ),
+        _ => String::new(),
+    }
 }
 
 /// WHY: a mise shim reads its trust list from the real `HOME`, so under the smoke's it runs nothing.

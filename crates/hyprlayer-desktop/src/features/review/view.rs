@@ -133,7 +133,14 @@ impl Render for ReviewTab {
                     None => loading(&t),
                 },
             },
-            Some(review) if review.files.files.is_empty() => empty("No changes yet", &t),
+            Some(review) if review.files.files.is_empty() => div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .children(self.above(&weak, window, cx))
+                .child(empty("No changes yet", &t))
+                .into_any_element(),
             Some(review) => div()
                 .flex_1()
                 .min_h_0()
@@ -157,6 +164,35 @@ impl Render for ReviewTab {
 }
 
 impl ReviewTab {
+    fn above(&self, weak: &WeakEntity<ReviewTab>, window: &Window, cx: &App) -> Option<AnyElement> {
+        let t = tokens(cx);
+        (!self.placed.above.is_empty()).then(|| {
+            div()
+                .id("review-above")
+                .min_h_0()
+                .when(self.shown_diff(cx).is_some(), |d| {
+                    d.flex_none().max_h(relative(0.4))
+                })
+                .overflow_y_scroll()
+                .track_scroll(&self.keys.above_scroll)
+                .border_b_1()
+                .border_color(t.edge)
+                .bg(t.surface_2.opacity(0.4))
+                .px(zpx(16.))
+                .pt(zpx(10.))
+                .pb(zpx(12.))
+                .flex()
+                .flex_col()
+                .gap(zpx(8.))
+                .children(self.placed.above.iter().map(|i| {
+                    div()
+                        .max_w(zpx(520.))
+                        .child(item(self, weak, i, window, cx))
+                }))
+                .into_any_element()
+        })
+    }
+
     fn header(&self, weak: &WeakEntity<ReviewTab>, cx: &App) -> AnyElement {
         let t = tokens(cx);
         let review = self.data(cx);
@@ -887,30 +923,7 @@ impl ReviewTab {
                     })),
             ))
             .child(layouts);
-        let above = (!self.placed.above.is_empty()).then(|| {
-            div()
-                .id("review-above")
-                .min_h_0()
-                .when(self.shown_diff(cx).is_some(), |d| {
-                    d.flex_none().max_h(relative(0.4))
-                })
-                .overflow_y_scroll()
-                .track_scroll(&self.keys.above_scroll)
-                .border_b_1()
-                .border_color(t.edge)
-                .bg(t.surface_2.opacity(0.4))
-                .px(zpx(16.))
-                .pt(zpx(10.))
-                .pb(zpx(12.))
-                .flex()
-                .flex_col()
-                .gap(zpx(8.))
-                .children(self.placed.above.iter().map(|i| {
-                    div()
-                        .max_w(zpx(520.))
-                        .child(item(self, weak, i, window, cx))
-                }))
-        });
+        let above = self.above(weak, window, cx);
         let content = match (&pane.sides, &pane.diff) {
             _ if file.binary => empty("Binary file", &t),
             (Some(Err(e)), _) => div()

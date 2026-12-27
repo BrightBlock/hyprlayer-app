@@ -748,6 +748,100 @@ async fn pty_status_bar() {
         json!({ "refusal": refused, "keys": keys.len(), "erased": erased(&keys), "next": again }),
     );
 
+    j.step("a change ends only once its own picker has closed, so the next one goes through");
+    let lag = tui_stub
+        .launch(&mut j, &c, &mut rx, &["--stub-tui"], "$LAG")
+        .await;
+    let keep_open = lag.log.join("keep-open");
+    std::fs::write(&keep_open, "").expect("keep the picker open");
+    let ((model, model_open, effort), _) = tokio::join!(
+        async {
+            let model = control(
+                &mut j,
+                &c,
+                Request::PtyAgentSetModel {
+                    terminal_id: lag.term.clone(),
+                    model: "claude-opus-5-5".into(),
+                },
+            )
+            .await;
+            let open = keep_open.exists();
+            let effort = control(
+                &mut j,
+                &c,
+                Request::PtyAgentSetEffort {
+                    terminal_id: lag.term.clone(),
+                    effort: "high".into(),
+                },
+            )
+            .await;
+            (model, open, effort)
+        },
+        close_after(&mut rx, &lag.term, &keep_open, |s| {
+            s.status.model.as_deref() == Some("claude-opus-5-5")
+        }),
+    );
+    j.guard(
+        "with /model's picker still up after claude reports the switch, the change waits for it to close, and an effort change right after applies",
+        model == "applied" && !model_open && effort == "ok",
+        json!({ "model": model, "pickerOpenAtItsEnd": model_open, "effort": effort }),
+    );
+    std::fs::write(&keep_open, "").expect("keep the picker open");
+    let ((effort, effort_open, mode), _) = tokio::join!(
+        async {
+            let effort = control(
+                &mut j,
+                &c,
+                Request::PtyAgentSetEffort {
+                    terminal_id: lag.term.clone(),
+                    effort: "max".into(),
+                },
+            )
+            .await;
+            let open = keep_open.exists();
+            let mode = control(
+                &mut j,
+                &c,
+                Request::PtyAgentSetPermissionMode {
+                    terminal_id: lag.term.clone(),
+                    mode: "acceptEdits".into(),
+                },
+            )
+            .await;
+            (effort, open, mode)
+        },
+        close_after(&mut rx, &lag.term, &keep_open, |s| {
+            s.status.effort.as_deref() == Some("max")
+        }),
+    );
+    let after_mode = control(
+        &mut j,
+        &c,
+        Request::PtyAgentSetEffort {
+            terminal_id: lag.term.clone(),
+            effort: "low".into(),
+        },
+    )
+    .await;
+    j.guard(
+        "with /effort's slider still up after the statusLine reports it, the change waits for it to close, and a mode change right after applies, as does an effort change right after that",
+        effort == "ok" && !effort_open && mode == "ok" && after_mode == "ok",
+        json!({ "effort": effort, "pickerOpenAtItsEnd": effort_open, "mode": mode, "effortAfterMode": after_mode }),
+    );
+    std::fs::write(&keep_open, "").expect("keep the picker open");
+    let effort = |level: &str| Request::PtyAgentSetEffort {
+        terminal_id: lag.term.clone(),
+        effort: level.into(),
+    };
+    let stuck = control(&mut j, &c, effort("high")).await;
+    let next = control(&mut j, &c, effort("max")).await;
+    std::fs::remove_file(&keep_open).expect("let the picker close");
+    j.guard(
+        "a change claude reported still applies when its picker never closes, and the next one is refused as over a prompt",
+        stuck == "ok" && next == "pty_control_failed: the agent is showing a prompt",
+        json!({ "stuck": stuck, "next": next }),
+    );
+
     j.step("an unconfirmed change falls back to a relaunch, or errors mid-turn");
     let mute = tui_stub
         .launch(
@@ -827,10 +921,10 @@ async fn pty_status_bar() {
 
     j.step("the TUI never got a digit, an Enter in a picker, or a Tab in the slider");
     let mut keys = Vec::new();
-    for launch in [&tui, &route, &v330, &warm, &mute] {
+    for launch in [&tui, &route, &v330, &warm, &lag, &mute] {
         keys.extend(lines(&launch.log.join("keys.log")));
     }
-    let traps: Vec<String> = [&tui, &route, &v330, &warm, &mute]
+    let traps: Vec<String> = [&tui, &route, &v330, &warm, &lag, &mute]
         .iter()
         .flat_map(|l| lines(&l.log.join("traps.log")))
         .collect();
@@ -848,7 +942,7 @@ async fn pty_status_bar() {
         .collect();
     let typed = typed_commands(&keys);
     // A driver Esc outside a picker would interrupt the turn; the busy switch above is where it would land.
-    let interrupts = [&tui, &route, &v330, &warm, &mute]
+    let interrupts = [&tui, &route, &v330, &warm, &lag, &mute]
         .iter()
         .flat_map(|l| lines(&l.log.join("tui.log")))
         .filter(|line| line == "interrupted")
@@ -902,6 +996,17 @@ async fn until(
         .iter()
         .filter_map(|e| seen_of(e, terminal))
         .rfind(|s| stop(s))
+}
+
+async fn close_after(
+    rx: &mut Receiver<RuntimeEvent>,
+    terminal: &str,
+    keep_open: &Path,
+    reported: impl Fn(&Seen) -> bool,
+) {
+    until(rx, terminal, reported).await;
+    tokio::time::sleep(SETTLE).await;
+    std::fs::remove_file(keep_open).expect("let the picker close");
 }
 
 /// Every change for `terminal` through one turn: up to working, then up to idle.
