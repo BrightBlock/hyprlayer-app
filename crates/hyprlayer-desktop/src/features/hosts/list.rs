@@ -4,7 +4,7 @@
 use gpui::Focusable as _;
 use gpui_component::Sizable as _;
 use hyprlayer_ui::scale::zpx;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -13,7 +13,7 @@ use gpui::{
     Styled as _, Subscription, Window, anchored, div,
 };
 use gpui_component::input::{InputEvent, InputState};
-use hyprlayer_client::hosts::{HostsChange, HostsFile};
+use hyprlayer_client::hosts::{Host, HostsChange, HostsFile};
 use hyprlayer_ui::dot::dot;
 use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
 use hyprlayer_ui::theme::tokens;
@@ -27,10 +27,24 @@ use super::widgets::{field, icon_button, label, spinner, work_status};
 
 type Row = (String, String);
 
+#[derive(Clone)]
+struct DraftRow {
+    label: String,
+    destination: String,
+    confirmed: Option<Host>,
+}
+
+enum QueuedOp {
+    CommitEdits { close_row: Option<usize> },
+    RevertRow { row: usize, target: Host },
+    Add(Host),
+    Remove(String),
+    Reorder(Vec<String>),
+}
+
 struct Editor {
     /// The row as it was saved when editing began, for Cancel.
     before: Row,
-    committed: Row,
     label: Entity<InputState>,
     destination: Entity<InputState>,
     _subs: Vec<Subscription>,
@@ -61,18 +75,31 @@ impl Render for DragGhost {
 pub struct HostList {
     hosts: Entity<Hosts>,
     /// `(label, destination)` as edited; the file it was read from, to notice outside writes.
-    draft: Vec<Row>,
+    draft: Vec<DraftRow>,
     sent: HostsFile,
-    in_flight: usize,
+    in_flight: bool,
+    pending: VecDeque<QueuedOp>,
+    reopen_add: Option<Host>,
     editing: HashMap<usize, Editor>,
     adding: Option<Editor>,
     menu_for: Option<usize>,
 }
 
-fn rows(file: &HostsFile) -> Vec<Row> {
+fn rows(file: &HostsFile) -> Vec<DraftRow> {
     file.hosts
         .iter()
-        .map(|h| (h.label.clone(), h.destination.clone()))
+        .map(|h| DraftRow {
+            label: h.label.clone(),
+            destination: h.destination.clone(),
+            confirmed: Some(h.clone()),
+        })
+        .collect()
+}
+
+fn row_pairs(draft: &[DraftRow]) -> Vec<Row> {
+    draft
+        .iter()
+        .map(|r| (r.label.clone(), r.destination.clone()))
         .collect()
 }
 
@@ -81,7 +108,7 @@ impl HostList {
         let sent = hosts.read(cx).file.clone();
         cx.observe(&hosts, |this, hosts, cx| {
             let file = hosts.read(cx).file.clone();
-            if file != this.sent && this.in_flight == 0 {
+            if file != this.sent && !this.in_flight && this.pending.is_empty() {
                 this.draft = rows(&file);
                 this.sent = file;
                 this.editing.clear();
@@ -92,7 +119,9 @@ impl HostList {
         Self {
             draft: rows(&sent),
             sent,
-            in_flight: 0,
+            in_flight: false,
+            pending: VecDeque::new(),
+            reopen_add: None,
             hosts,
             editing: HashMap::new(),
             adding: None,
@@ -101,10 +130,10 @@ impl HostList {
     }
 
     fn start_edit(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((label, destination)) = self.draft.get(i).cloned() else {
+        let Some(row) = self.draft.get(i).cloned() else {
             return;
         };
-        let editor = self.editor(&label, &destination, Some(i), window, cx);
+        let editor = self.editor(&row.label, &row.destination, Some(i), window, cx);
         self.editing.insert(i, editor);
         cx.notify();
     }
@@ -114,52 +143,221 @@ impl HostList {
         cx.notify();
     }
 
-    fn send_change(&mut self, change: HostsChange, cx: &mut Context<Self>) {
+    fn sync_from_hosts(&mut self, cx: &mut Context<Self>) {
+        let file = self.hosts.read(cx).file.clone();
+        self.sent = file.clone();
+        if self.editing.is_empty() {
+            self.draft = rows(&file);
+        }
+    }
+
+    fn enqueue(&mut self, op: QueuedOp, cx: &mut Context<Self>) {
         if !self.hosts.read(cx).is_loaded() {
             return;
         }
-        self.in_flight += 1;
-        let save = self.hosts.update(cx, |h, cx| h.save(change, cx));
-        cx.spawn(async move |this, cx| {
-            let ok = save.await;
-            let _ = this.update(cx, |this, cx| {
-                this.in_flight = this.in_flight.saturating_sub(1);
-                if ok && this.in_flight == 0 {
-                    let file = this.hosts.read(cx).file.clone();
-                    this.sent = file.clone();
-                    if this.editing.is_empty() {
-                        this.draft = rows(&file);
-                    }
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
-
-    fn commit_edits(&mut self, cx: &mut Context<Self>) {
-        if !self.hosts.read(cx).is_loaded() || !validate_host_list(&self.draft).is_empty() {
+        if let (
+            Some(QueuedOp::CommitEdits { close_row: prev }),
+            QueuedOp::CommitEdits { close_row: next },
+        ) = (self.pending.back_mut(), &op)
+        {
+            if next.is_some() {
+                *prev = *next;
+            }
             return;
         }
-        let edits: Vec<_> = self
-            .editing
-            .iter_mut()
-            .filter_map(|(&i, editor)| {
-                let (label, destination) = self.draft.get(i)?;
-                let next = to_host(destination, label);
-                let prev = to_host(&editor.committed.1, &editor.committed.0);
-                if next == prev {
-                    return None;
+        self.pending.push_back(op);
+        self.pump(cx);
+    }
+
+    fn finish_op(&mut self, ok: bool, cx: &mut Context<Self>) {
+        self.in_flight = false;
+        if !self.pending.is_empty() {
+            self.pump(cx);
+        } else if ok {
+            self.sync_from_hosts(cx);
+        }
+        cx.notify();
+    }
+
+    fn pump(&mut self, cx: &mut Context<Self>) {
+        if self.in_flight {
+            return;
+        }
+        while let Some(op) = self.pending.pop_front() {
+            match op {
+                QueuedOp::CommitEdits { close_row } => {
+                    let errors = validate_host_list(&row_pairs(&self.draft));
+                    if !errors.is_empty() {
+                        if let Some(i) = close_row
+                            && !errors.contains_key(&i)
+                            && self.draft.get(i).is_some_and(|r| {
+                                r.confirmed.as_ref() == Some(&to_host(&r.destination, &r.label))
+                            })
+                        {
+                            self.editing.remove(&i);
+                        }
+                        continue;
+                    }
+                    let mut dirty: Vec<(usize, Host, HostsChange)> = self
+                        .editing
+                        .keys()
+                        .copied()
+                        .filter_map(|i| {
+                            let row = self.draft.get(i)?;
+                            let next = to_host(&row.destination, &row.label);
+                            if row.confirmed.as_ref() == Some(&next) {
+                                return None;
+                            }
+                            let change = match &row.confirmed {
+                                Some(prev) => HostsChange::Edit {
+                                    destination: prev.destination.clone(),
+                                    host: next.clone(),
+                                },
+                                None => HostsChange::Add(next.clone()),
+                            };
+                            Some((i, next, change))
+                        })
+                        .collect();
+                    dirty.sort_by_key(|(i, _, _)| (Some(*i) != close_row, *i));
+                    let Some((row_idx, next, change)) = dirty.first().cloned() else {
+                        if let Some(i) = close_row {
+                            self.editing.remove(&i);
+                        }
+                        if self.pending.is_empty() {
+                            self.sync_from_hosts(cx);
+                        }
+                        continue;
+                    };
+                    let more_dirty = dirty.len() > 1;
+                    self.in_flight = true;
+                    let save = self.hosts.update(cx, |h, cx| h.save(change, cx));
+                    cx.spawn(async move |this, cx| {
+                        let ok = save.await;
+                        let _ = this.update(cx, |this, cx| {
+                            if ok {
+                                if let Some(row) = this.draft.get_mut(row_idx) {
+                                    row.confirmed = Some(next);
+                                }
+                                if more_dirty {
+                                    this.pending.push_front(QueuedOp::CommitEdits { close_row });
+                                } else if let Some(i) = close_row
+                                    && this.draft.get(i).is_some_and(|r| {
+                                        r.confirmed.as_ref()
+                                            == Some(&to_host(&r.destination, &r.label))
+                                    })
+                                {
+                                    this.editing.remove(&i);
+                                }
+                            }
+                            this.finish_op(ok, cx);
+                        });
+                    })
+                    .detach();
+                    return;
                 }
-                editor.committed = (next.label.clone(), next.destination.clone());
-                Some(HostsChange::Edit {
-                    destination: prev.destination,
-                    host: next,
-                })
-            })
-            .collect();
-        for change in edits {
-            self.send_change(change, cx);
+                QueuedOp::RevertRow {
+                    row: row_idx,
+                    target,
+                } => {
+                    let prev_dest = self
+                        .draft
+                        .get(row_idx)
+                        .and_then(|r| r.confirmed.as_ref())
+                        .filter(|c| **c != target)
+                        .map(|c| c.destination.clone());
+                    let Some(destination) = prev_dest else {
+                        if self.pending.is_empty() {
+                            self.sync_from_hosts(cx);
+                        }
+                        continue;
+                    };
+                    self.in_flight = true;
+                    let save = self.hosts.update(cx, |h, cx| {
+                        h.save(
+                            HostsChange::Edit {
+                                destination,
+                                host: target.clone(),
+                            },
+                            cx,
+                        )
+                    });
+                    cx.spawn(async move |this, cx| {
+                        let ok = save.await;
+                        let _ = this.update(cx, |this, cx| {
+                            if ok && let Some(row) = this.draft.get_mut(row_idx) {
+                                row.confirmed = Some(target);
+                            }
+                            this.finish_op(ok, cx);
+                        });
+                    })
+                    .detach();
+                    return;
+                }
+                QueuedOp::Add(host) => {
+                    self.in_flight = true;
+                    let save = self
+                        .hosts
+                        .update(cx, |h, cx| h.save(HostsChange::Add(host.clone()), cx));
+                    cx.spawn(async move |this, cx| {
+                        let ok = save.await;
+                        let _ = this.update(cx, |this, cx| {
+                            if ok {
+                                if let Some(row) = this.draft.iter_mut().find(|r| {
+                                    r.confirmed.is_none()
+                                        && r.destination.trim() == host.destination
+                                }) {
+                                    row.confirmed = Some(host);
+                                }
+                            } else {
+                                if let Some(pos) = this.draft.iter().position(|r| {
+                                    r.confirmed.is_none()
+                                        && r.destination.trim() == host.destination
+                                }) {
+                                    this.draft.remove(pos);
+                                }
+                                this.reopen_add = Some(host);
+                            }
+                            this.finish_op(ok, cx);
+                        });
+                    })
+                    .detach();
+                    return;
+                }
+                QueuedOp::Remove(destination) => {
+                    self.in_flight = true;
+                    let save = self
+                        .hosts
+                        .update(cx, |h, cx| h.save(HostsChange::Remove(destination), cx));
+                    cx.spawn(async move |this, cx| {
+                        let ok = save.await;
+                        let _ = this.update(cx, |this, cx| {
+                            if !ok {
+                                this.sync_from_hosts(cx);
+                            }
+                            this.finish_op(ok, cx);
+                        });
+                    })
+                    .detach();
+                    return;
+                }
+                QueuedOp::Reorder(order) => {
+                    self.in_flight = true;
+                    let save = self
+                        .hosts
+                        .update(cx, |h, cx| h.save(HostsChange::Reorder(order), cx));
+                    cx.spawn(async move |this, cx| {
+                        let ok = save.await;
+                        let _ = this.update(cx, |this, cx| {
+                            if !ok {
+                                this.sync_from_hosts(cx);
+                            }
+                            this.finish_op(ok, cx);
+                        });
+                    })
+                    .detach();
+                    return;
+                }
+            }
         }
     }
 
@@ -191,17 +389,17 @@ impl HostList {
                         (InputEvent::Change, Some(i)) => this.sync(i, cx),
                         (InputEvent::PressEnter { .. }, Some(i)) => this.done(i, cx),
                         (InputEvent::PressEnter { .. }, None) => this.confirm_add(window, cx),
-                        (InputEvent::Blur, Some(_)) => this.commit_edits(cx),
+                        (InputEvent::Blur, Some(_)) => {
+                            this.enqueue(QueuedOp::CommitEdits { close_row: None }, cx)
+                        }
                         _ => cx.notify(),
                     },
                 )
             })
             .collect();
         label_input.read(cx).focus_handle(cx).focus(window, cx);
-        let initial = (label.to_string(), destination.to_string());
         Editor {
-            committed: initial.clone(),
-            before: initial,
+            before: (label.to_string(), destination.to_string()),
             label: label_input,
             destination: dest_input,
             _subs: subs,
@@ -210,22 +408,18 @@ impl HostList {
 
     fn sync(&mut self, i: usize, cx: &mut Context<Self>) {
         if let (Some(editor), Some(row)) = (self.editing.get(&i), self.draft.get_mut(i)) {
-            row.0 = editor.label.read(cx).value().to_string();
-            row.1 = editor.destination.read(cx).value().to_string();
+            row.label = editor.label.read(cx).value().to_string();
+            row.destination = editor.destination.read(cx).value().to_string();
         }
         cx.notify();
     }
 
     fn done(&mut self, i: usize, cx: &mut Context<Self>) {
-        self.commit_edits(cx);
-        if !validate_host_list(&self.draft).contains_key(&i) {
-            self.editing.remove(&i);
-            if self.editing.is_empty() && self.in_flight == 0 {
-                let file = self.hosts.read(cx).file.clone();
-                self.draft = rows(&file);
-                self.sent = file;
-            }
+        if validate_host_list(&row_pairs(&self.draft)).contains_key(&i) {
+            cx.notify();
+            return;
         }
+        self.enqueue(QueuedOp::CommitEdits { close_row: Some(i) }, cx);
         cx.notify();
     }
 
@@ -233,22 +427,16 @@ impl HostList {
     /// on Cancel blurs the field first, which commits, so this writes the old row back.
     fn cancel_edit(&mut self, i: usize, cx: &mut Context<Self>) {
         if let (Some(editor), Some(row)) = (self.editing.remove(&i), self.draft.get_mut(i)) {
-            *row = editor.before.clone();
+            row.label = editor.before.0.clone();
+            row.destination = editor.before.1.clone();
             let before = to_host(&editor.before.1, &editor.before.0);
-            let committed = to_host(&editor.committed.1, &editor.committed.0);
-            if before != committed {
-                self.send_change(
-                    HostsChange::Edit {
-                        destination: committed.destination,
-                        host: before,
-                    },
-                    cx,
-                );
-            } else if self.editing.is_empty() && self.in_flight == 0 {
-                let file = self.hosts.read(cx).file.clone();
-                self.draft = rows(&file);
-                self.sent = file;
-            }
+            self.enqueue(
+                QueuedOp::RevertRow {
+                    row: i,
+                    target: before,
+                },
+                cx,
+            );
         }
         cx.notify();
     }
@@ -257,9 +445,9 @@ impl HostList {
         if i >= self.draft.len() {
             return;
         }
-        let (_, destination) = self.draft.remove(i);
+        let row = self.draft.remove(i);
         self.editing.clear();
-        self.send_change(HostsChange::Remove(destination.trim().to_string()), cx);
+        self.enqueue(QueuedOp::Remove(row.destination.trim().to_string()), cx);
         cx.notify();
     }
 
@@ -273,9 +461,9 @@ impl HostList {
         let order = self
             .draft
             .iter()
-            .map(|(_, d)| d.trim().to_string())
+            .map(|r| r.destination.trim().to_string())
             .collect();
-        self.send_change(HostsChange::Reorder(order), cx);
+        self.enqueue(QueuedOp::Reorder(order), cx);
         cx.notify();
     }
 
@@ -285,7 +473,10 @@ impl HostList {
         match validate_destination(&destination) {
             Some(why) => Some(format!("Destination {why}.")),
             None => (!destination.is_empty()
-                && self.draft.iter().any(|(_, d)| d.trim() == destination))
+                && self
+                    .draft
+                    .iter()
+                    .any(|r| r.destination.trim() == destination))
             .then(|| "Another host already uses this destination.".to_string()),
         }
     }
@@ -300,20 +491,24 @@ impl HostList {
         }
         let label = editor.label.read(cx).value().to_string();
         let host = to_host(&destination, &label);
-        self.draft
-            .push((host.label.clone(), host.destination.clone()));
+        self.draft.push(DraftRow {
+            label: host.label.clone(),
+            destination: host.destination.clone(),
+            confirmed: None,
+        });
         self.adding = None;
-        self.send_change(HostsChange::Add(host), cx);
+        self.enqueue(QueuedOp::Add(host), cx);
         cx.notify();
     }
 
     pub fn dump(&self, cx: &App) -> Value {
+        let pairs = row_pairs(&self.draft);
         json!({
-            "draft": self.draft.iter().map(|(l, d)| json!({ "label": l, "destination": d })).collect::<Vec<_>>(),
+            "draft": self.draft.iter().map(|r| json!({ "label": r.label, "destination": r.destination })).collect::<Vec<_>>(),
             "editing": self.editing.keys().collect::<Vec<_>>(),
             "adding": self.adding.is_some(),
             "addError": self.add_problem(cx),
-            "rowErrors": validate_host_list(&self.draft).into_iter().filter(|(i, _)| self.editing.contains_key(i)).map(|(i, e)| json!({ "row": i, "error": e })).collect::<Vec<_>>(),
+            "rowErrors": validate_host_list(&pairs).into_iter().filter(|(i, _)| self.editing.contains_key(i)).map(|(i, e)| json!({ "row": i, "error": e })).collect::<Vec<_>>(),
             "menu": self.menu_for,
         })
     }
@@ -321,14 +516,14 @@ impl HostList {
     fn render_row(
         &self,
         i: usize,
-        row: &Row,
+        row: &DraftRow,
         errors: &HashMap<usize, String>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = tokens(cx);
         let hosts = self.hosts.read(cx);
-        let (label, destination) = (row.0.clone(), row.1.trim().to_string());
-        let name = Some(row.0.trim())
+        let (label, destination) = (row.label.clone(), row.destination.trim().to_string());
+        let name = Some(row.label.trim())
             .filter(|l| !l.is_empty())
             .unwrap_or("host")
             .to_string();
@@ -411,7 +606,7 @@ impl HostList {
                                 .truncate()
                                 .typed(Type::Meta)
                                 .text_color(t.ink_dim)
-                                .child(row.1.clone()),
+                                .child(row.destination.clone()),
                         )
                         .map(|el| match (&work, &check) {
                             (Some(w), _) => el.child(work_status(w, cx)),
@@ -447,7 +642,7 @@ impl HostList {
                         })
                 };
                 let install = (can_install && install_step.is_none()).then(|| {
-                    let (hosts, host) = (self.hosts.clone(), to_host(&row.1, &row.0));
+                    let (hosts, host) = (self.hosts.clone(), to_host(&row.destination, &row.label));
                     tracked(
                         id("install"),
                         div()
@@ -471,7 +666,7 @@ impl HostList {
                     )
                 });
                 let test = {
-                    let (hosts, host) = (self.hosts.clone(), to_host(&row.1, &row.0));
+                    let (hosts, host) = (self.hosts.clone(), to_host(&row.destination, &row.label));
                     let enabled = !destination.is_empty() && !testing_any && !installing_any;
                     if testing {
                         div()
@@ -646,12 +841,17 @@ impl HostList {
 }
 
 impl Render for HostList {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(host) = self.reopen_add.take()
+            && self.adding.is_none()
+        {
+            self.adding = Some(self.editor(&host.label, &host.destination, None, window, cx));
+        }
         if self.menu_for.is_some() {
             hyprlayer_ui::popover::close_under_modal(&cx.entity(), |l, _| l.menu_for = None, cx);
         }
         let t = tokens(cx);
-        let errors = validate_host_list(&self.draft);
+        let errors = validate_host_list(&row_pairs(&self.draft));
         let draft = self.draft.clone();
         let rows: Vec<AnyElement> = draft
             .iter()

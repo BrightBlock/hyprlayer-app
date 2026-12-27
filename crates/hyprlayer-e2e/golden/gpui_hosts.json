@@ -325,6 +325,67 @@
         }
       ],
       "step": "simultaneous saves never drop a server or leave hosts.json half-written"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "addFailed": true,
+            "hosts": [
+              "e2e-one",
+              "e2e-retry-add"
+            ],
+            "keptReaddable": true,
+            "retried": true
+          },
+          "guard": "a failed Add in HostList does not trap the row in draft and succeeds on retry",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "blurFailed": true,
+            "hosts": [
+              "e2e-one",
+              "e2e-renamed"
+            ],
+            "keptDraft": true,
+            "retried": true
+          },
+          "guard": "a failed destination edit keeps the editor open and reaches disk on retry",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "hosts": [
+              "e2e-one",
+              "e2e-queued-2"
+            ],
+            "keptDraft": true,
+            "queuedFailed": true,
+            "retried": true
+          },
+          "guard": "two edits queued back to back on one row where the first fails still land on retry",
+          "ok": true
+        }
+      ],
+      "step": "failed HostList saves stay retryable without losing edits or blocking re-add"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "active": null,
+            "hosts": [
+              "e2e-stay"
+            ],
+            "relaunched": false,
+            "saveError": "Vanish is no longer in the server list."
+          },
+          "guard": "confirm_switch keeps the window, shows an error, and leaves the removed server gone",
+          "ok": true
+        }
+      ],
+      "step": "confirming a switch to a server removed by another client does not relaunch"
     }
   ]
 }

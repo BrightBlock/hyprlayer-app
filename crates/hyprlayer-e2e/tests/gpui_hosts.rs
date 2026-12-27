@@ -680,5 +680,223 @@ fn gpui_hosts() {
         }),
     );
 
+    j.step("failed HostList saves stay retryable without losing edits or blocking re-add");
+    let retry_config = sandbox.root.join("d").join("config");
+    std::fs::create_dir_all(&retry_config).expect("create retry profile");
+    let retry_seed = HostsFile {
+        hosts: vec![Host {
+            destination: "e2e-one".into(),
+            label: "One".into(),
+        }],
+        active: Some("e2e-one".into()),
+        local_profile: None,
+    };
+    hosts::save(&retry_config, &retry_seed).expect("seed retry hosts.json");
+    let mut retry = Shell::open_as(&io, &sandbox, "d", |config| Config {
+        ssh: Ssh::new(unreachable_ssh(&sandbox, env!("CARGO_BIN_EXE_fake-ssh"))),
+        target: hosts::target(&config.paths.config),
+        ..config
+    });
+    retry.wait(SETTLE, |d| painted(d, "hosts-dialog"));
+    retry.set_active(true);
+
+    let hosts_file_path = retry_config.join("hosts.json");
+    let snapshot_before_add = std::fs::read(&hosts_file_path).expect("read retry hosts.json");
+    std::fs::remove_file(&hosts_file_path).expect("remove retry hosts.json");
+    std::fs::create_dir(&hosts_file_path).expect("block retry hosts.json");
+
+    retry.click("hosts-add");
+    retry.fill("hosts-add-label", "Retry Add");
+    retry.fill("hosts-add-destination", "e2e-retry-add");
+    retry.key("enter");
+    let (add_failed, d_add_fail) = retry.wait(SETTLE, |d| painted(d, "hosts-save-error"));
+    let add_kept_readdable = d_add_fail["hosts"]["layer"]["list"]["adding"] == json!(true)
+        && d_add_fail["hosts"]["layer"]["list"]["addError"].is_null()
+        && d_add_fail["hosts"]["layer"]["list"]["draft"]
+            .as_array()
+            .is_some_and(|rows| rows.len() == 1);
+
+    std::fs::remove_dir(&hosts_file_path).expect("unblock retry hosts.json");
+    std::fs::write(&hosts_file_path, &snapshot_before_add).expect("restore retry hosts.json");
+    retry.click("hosts-add-confirm");
+    let (add_retried, _) = retry.wait(SETTLE, |_| {
+        destinations(&saved(&retry_config)) == ["e2e-one", "e2e-retry-add"]
+    });
+    j.guard(
+        "a failed Add in HostList does not trap the row in draft and succeeds on retry",
+        add_failed && add_kept_readdable && add_retried,
+        json!({
+            "addFailed": add_failed,
+            "keptReaddable": add_kept_readdable,
+            "retried": add_retried,
+            "hosts": destinations(&saved(&retry_config)),
+        }),
+    );
+
+    let snapshot_before_edit = std::fs::read(&hosts_file_path).expect("read retry hosts.json");
+    std::fs::remove_file(&hosts_file_path).expect("remove retry hosts.json");
+    std::fs::create_dir(&hosts_file_path).expect("block retry hosts.json");
+
+    retry.click("host-more:e2e-retry-add");
+    retry.click("host-menu-edit");
+    retry.wait(SETTLE, |d| {
+        d["hosts"]["layer"]["list"]["editing"] == json!([1])
+    });
+    retry.clear_field();
+    retry.type_text("Edited");
+    retry.key("tab");
+    let (blur_failed, _) = retry.wait(SETTLE, |d| painted(d, "hosts-save-error"));
+    retry.clear_field();
+    retry.type_text("e2e-renamed");
+    retry.click("host-done:e2e-renamed");
+    let (done_still_open, d_edit_fail) = retry.wait(SETTLE, |d| {
+        painted(d, "hosts-save-error") && d["hosts"]["layer"]["list"]["editing"] == json!([1])
+    });
+    let kept_renamed_draft = d_edit_fail["hosts"]["layer"]["list"]["draft"][1]
+        == json!({ "label": "Edited", "destination": "e2e-renamed" });
+
+    std::fs::remove_dir(&hosts_file_path).expect("unblock retry hosts.json");
+    std::fs::write(&hosts_file_path, &snapshot_before_edit).expect("restore retry hosts.json");
+    retry.click("host-done:e2e-renamed");
+    let (edit_retried, _) = retry.wait(SETTLE, |d| {
+        d["hosts"]["layer"]["list"]["editing"] == json!([])
+            && destinations(&saved(&retry_config)) == ["e2e-one", "e2e-renamed"]
+    });
+    let renamed_host = saved(&retry_config)
+        .hosts
+        .into_iter()
+        .find(|h| h.destination == "e2e-renamed");
+    j.guard(
+        "a failed destination edit keeps the editor open and reaches disk on retry",
+        blur_failed
+            && done_still_open
+            && kept_renamed_draft
+            && edit_retried
+            && renamed_host
+                == Some(Host {
+                    destination: "e2e-renamed".into(),
+                    label: "Edited".into(),
+                }),
+        json!({
+            "blurFailed": blur_failed,
+            "keptDraft": kept_renamed_draft,
+            "retried": edit_retried,
+            "hosts": destinations(&saved(&retry_config)),
+        }),
+    );
+
+    let snapshot_before_queued = std::fs::read(&hosts_file_path).expect("read retry hosts.json");
+    std::fs::remove_file(&hosts_file_path).expect("remove retry hosts.json");
+    std::fs::create_dir(&hosts_file_path).expect("block retry hosts.json");
+    let retry_lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(retry_config.join("hosts.json.lock"))
+        .expect("open retry hosts.json.lock");
+    retry_lock.lock().expect("hold retry hosts.json.lock");
+
+    retry.click("host-more:e2e-renamed");
+    retry.click("host-menu-edit");
+    retry.wait(SETTLE, |d| {
+        d["hosts"]["layer"]["list"]["editing"] == json!([1])
+    });
+    retry.clear_field();
+    retry.type_text("Queued First");
+    retry.key("tab");
+    retry.clear_field();
+    retry.type_text("e2e-queued-1");
+    retry.click("host-done:e2e-queued-1");
+    drop(retry_lock);
+    let (queued_failed, d_queued_fail) = retry.wait(SETTLE, |d| {
+        painted(d, "hosts-save-error") && d["hosts"]["layer"]["list"]["editing"] == json!([1])
+    });
+    let kept_queued_draft = d_queued_fail["hosts"]["layer"]["list"]["draft"][1]
+        == json!({ "label": "Queued First", "destination": "e2e-queued-1" });
+
+    std::fs::remove_dir(&hosts_file_path).expect("unblock retry hosts.json");
+    std::fs::write(&hosts_file_path, &snapshot_before_queued).expect("restore retry hosts.json");
+    retry.clear_field();
+    retry.type_text("e2e-queued-2");
+    retry.click("host-done:e2e-queued-2");
+    let (queued_retried, _) = retry.wait(SETTLE, |d| {
+        d["hosts"]["layer"]["list"]["editing"] == json!([])
+            && destinations(&saved(&retry_config)) == ["e2e-one", "e2e-queued-2"]
+    });
+    j.guard(
+        "two edits queued back to back on one row where the first fails still land on retry",
+        queued_failed && kept_queued_draft && queued_retried,
+        json!({
+            "queuedFailed": queued_failed,
+            "keptDraft": kept_queued_draft,
+            "retried": queued_retried,
+            "hosts": destinations(&saved(&retry_config)),
+        }),
+    );
+    retry.quit();
+
+    j.step("confirming a switch to a server removed by another client does not relaunch");
+    let sw_config = sandbox.root.join("s").join("config");
+    std::fs::create_dir_all(&sw_config).expect("create switch-removed profile");
+    hosts::save(
+        &sw_config,
+        &HostsFile {
+            hosts: vec![
+                Host {
+                    destination: "e2e-stay".into(),
+                    label: "Stay".into(),
+                },
+                Host {
+                    destination: "e2e-vanish".into(),
+                    label: "Vanish".into(),
+                },
+            ],
+            active: None,
+            local_profile: None,
+        },
+    )
+    .expect("seed switch-removed hosts.json");
+    let mut sw = Shell::open_as(&io, &sandbox, "s", |config| Config {
+        ssh: Ssh::new(unreachable_ssh(&sandbox, env!("CARGO_BIN_EXE_fake-ssh"))),
+        ..config
+    });
+    sw.wait(SETTLE, |d| d["connection"]["state"] == json!("connected"));
+    sw.chord("nav.settings");
+    sw.wait(SETTLE, |d| painted(d, "quick-settings:link:servers"));
+    sw.click("quick-settings:link:servers");
+    sw.wait(SETTLE, |d| {
+        painted(d, "servers-page") && row(d, "e2e-vanish").is_some()
+    });
+    sw.click("server-default:e2e-vanish");
+    sw.wait(SETTLE, |d| painted(d, "hosts-switch-title"));
+    hosts::update(&sw_config, &HostsChange::Remove("e2e-vanish".into()))
+        .expect("peer removes e2e-vanish");
+    sw.click("hosts-switch");
+    let (sw_settled, d_sw) = sw.wait(SETTLE, |d| {
+        row(d, "e2e-vanish").is_none()
+            && (painted(d, "servers-save-error") || hosts_model(d)["relaunched"] == json!(true))
+    });
+    let after_sw = saved(&sw_config);
+    let sw_error = hosts_model(&d_sw)["saveError"].as_str().map(str::to_string);
+    j.guard(
+        "confirm_switch keeps the window, shows an error, and leaves the removed server gone",
+        sw_settled
+            && painted(&d_sw, "servers-save-error")
+            && hosts_model(&d_sw)["relaunched"] == json!(false)
+            && sw_error
+                .as_deref()
+                .is_some_and(|m| m.contains("no longer in the server list"))
+            && after_sw.active.is_none()
+            && destinations(&after_sw) == ["e2e-stay"],
+        json!({
+            "relaunched": hosts_model(&d_sw)["relaunched"],
+            "saveError": sw_error,
+            "active": after_sw.active,
+            "hosts": destinations(&after_sw),
+        }),
+    );
+    sw.quit();
+
     j.finish();
 }
