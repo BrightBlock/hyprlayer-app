@@ -33,6 +33,7 @@ const PERMISSION_TITLE: &str = "Requesting permission for:";
 const QUESTION_PREFIX: &str = "Question ";
 /// A background task's row, listed between the input box and the footer.
 const TASK_ROW: &str = "● [";
+const SUBAGENT_ROW: &str = "● Agent(";
 const INTERRUPTED: &str = "Interrupted · What should Antigravity CLI do instead?";
 
 /// One repaint arrives over many writes.
@@ -82,19 +83,40 @@ fn is_rule(row: &str) -> bool {
     row.starts_with("────")
 }
 
+fn is_panel_row(row: &str) -> bool {
+    let trimmed = row.trim_start();
+    if trimmed.starts_with(TASK_ROW) || trimmed.starts_with(SUBAGENT_ROW) {
+        return true;
+    }
+    let indented = trimmed.len() < row.len();
+    indented
+        && (trimmed
+            .strip_prefix(['●', '○', '✓', '✗', '✕', '…', '⎿'])
+            .is_some_and(|rest| rest.starts_with(' '))
+            || {
+                let mut chars = trimmed.chars();
+                chars
+                    .next()
+                    .is_some_and(|c| ('\u{2800}'..='\u{28FF}').contains(&c))
+                    && chars.next() == Some(' ')
+            }
+            || (trimmed.starts_with('+') && trimmed.ends_with(" more")))
+}
+
 /// The turn as the input box and the footer under it show it.
 fn input_box(rows: &[&str]) -> Option<Seen> {
     let rules: Vec<usize> = (0..rows.len()).filter(|&i| is_rule(rows[i])).collect();
     let (top, bottom, footer) = rules.windows(2).rev().find_map(|pair| {
         let tail = &rows[pair[1] + 1..];
         let (footer, between) = match tail.split_last() {
-            Some((footer, between)) => (Some(*footer), between),
-            None => (None, tail),
+            Some((last, rest)) if !is_rule(last) && !is_panel_row(last) => (Some(*last), rest),
+            _ => (None, tail),
         };
+        let panel_closed =
+            footer.is_some() || between.is_empty() || between.last().is_some_and(|r| is_rule(r));
         let boxed = rows[pair[0] + 1].starts_with('>')
-            && between
-                .iter()
-                .all(|r| is_rule(r) || r.trim_start().starts_with(TASK_ROW))
+            && panel_closed
+            && between.iter().all(|r| is_rule(r) || is_panel_row(r))
             && footer.is_none_or(|f| !f.contains(MENU_KEYS) && !f.contains(COMPLETION_KEY));
         boxed.then_some((pair[0], pair[1], footer))
     })?;
