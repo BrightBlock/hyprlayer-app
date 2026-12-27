@@ -7,6 +7,7 @@ mod attribution;
 mod checklist;
 mod coverage;
 mod deliver;
+mod drafts;
 pub mod flow;
 mod goal_actions;
 mod handoff;
@@ -40,6 +41,7 @@ use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::session::transcript::{TranscriptItem, is_terminal};
 use hyprlayer_core::models::RuntimeEvent;
 use hyprlayer_core::pr::{PrLookup, PrState};
+use hyprlayer_core::review::anchor::reanchor;
 use hyprlayer_core::review::diff::{ReviewFile, ReviewFileSides};
 use hyprlayer_core::runtime::library::Document;
 use hyprlayer_core::runtime::reviews::{
@@ -67,6 +69,7 @@ use crate::plan_doc::{self, PlanDoc};
 use crate::query::{Query, fetch};
 use crate::state::DiffMode;
 
+use drafts::{Draft, Drafts};
 use keyboard::{Area, Did, Keyboard};
 use model::{Compose, Group, GroupBy, GroupKind, Item, Placement, Thread};
 use slots::Slot;
@@ -77,6 +80,7 @@ pub struct Review {
     pub services: crate::services::Services,
     pub steps: Entity<steps::Steps>,
     pub keys: Entity<keys::PlanKeys>,
+    drafts: Entity<Drafts>,
 }
 
 impl Global for Review {}
@@ -93,10 +97,18 @@ pub fn register_lifecycle(
         let services = services.clone();
         cx.new(|_| keys::PlanKeys::new(services))
     };
+    let drafts = cx.new(|_| Drafts::load(config_dir, host, io.clone()));
+    let quitting = drafts.clone();
+    cx.on_app_quit(move |cx| {
+        quitting.read(cx).flush();
+        async {}
+    })
+    .detach();
     cx.set_global(Review {
         services,
         steps,
         keys,
+        drafts,
     });
 }
 
@@ -289,6 +301,8 @@ struct Composer {
     sent: bool,
     sending: bool,
     queued: bool,
+    maybe_posted: bool,
+    outdated: bool,
     error: Option<UiError>,
     _events: Subscription,
 }
@@ -541,6 +555,7 @@ impl ReviewTab {
             _subscriptions: subscriptions,
         }
         .with_goto(cx);
+        this.restore_drafts(window, cx);
         // The shared workstream sessions query may already be settled on open.
         this.follow_plan(cx);
         this
@@ -1201,6 +1216,7 @@ impl ReviewTab {
             }
         }
         self.scroll_to_line(cx);
+        self.follow_lines(cx);
         self.place(cx);
     }
 
@@ -1251,6 +1267,8 @@ impl ReviewTab {
 
     /// Recomputes where every note, thread and line composer goes, and hands the diff its blocks.
     fn place(&mut self, cx: &mut Context<Self>) {
+        self.drop_posted(cx);
+        self.save_drafts(cx);
         let no_diff = self.no_diff(cx);
         let lines = self.shown_diff(cx).map(|d| {
             let diff = d.read(cx).diff();
@@ -1270,6 +1288,11 @@ impl ReviewTab {
         self.placed
             .above
             .extend(pending.clone().map(Item::Composer));
+        let gone: Vec<Item> = (self.composers.keys())
+            .filter(|c| self.gone(c, cx).is_some())
+            .map(|c| Item::Composer(c.clone()))
+            .collect();
+        self.placed.above.extend(gone);
         let tab = cx.weak_entity();
         if let Some(pane) = self.pane.as_mut() {
             let wanted: Vec<(Side, u32)> = self.placed.slots.keys().copied().collect();
@@ -1317,6 +1340,25 @@ impl ReviewTab {
         (review.files.files.iter())
             .any(|f| f.path == *path)
             .then(|| path.clone())
+    }
+
+    fn gone(&self, compose: &Compose, cx: &App) -> Option<String> {
+        let review = self.data(cx)?;
+        if self.path_of(compose, cx).is_some() {
+            return None;
+        }
+        let (path, what) = match compose {
+            Compose::Line { path, .. } | Compose::Pending(path) => (Some(path), "The file"),
+            Compose::Reply(id) | Compose::Edit(id) => (
+                (review.comments.iter().find(|c| c.id == *id)).map(|c| &c.path),
+                "The comment",
+            ),
+            Compose::Note(id) => (
+                (review.notes.iter().find(|n| n.id == *id)).map(|n| &n.path),
+                "The note",
+            ),
+        };
+        Some(path.map_or(what, String::as_str).to_string())
     }
 
     fn release_gone(&mut self, cx: &mut Context<Self>) {
@@ -1497,8 +1539,22 @@ impl ReviewTab {
         if self.composers.contains_key(&compose) {
             return self.focus_draft(&compose, window, cx);
         }
+        let composer = self.composer(anchor, text.to_string(), text.to_string(), window, cx);
+        composer.input.update(cx, |s, cx| s.focus(window, cx));
+        self.composers.insert(compose.clone(), composer);
+        self.place(cx);
+        self.point_at_draft(&compose, cx);
+    }
+
+    fn composer(
+        &self,
+        anchor: String,
+        initial: String,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Composer {
         let label = self.agent_label(cx);
-        let (text, initial) = (text.to_string(), text.to_string());
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(3, 12)
@@ -1508,29 +1564,108 @@ impl ReviewTab {
         let events = cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 this.keys.follow_typing();
+                this.save_drafts(cx);
                 cx.notify();
             }
         });
         input.update(cx, |s, cx| {
             let end = s.value().len();
             s.set_selected_range(end..end, cx);
-            s.focus(window, cx)
         });
-        self.composers.insert(
-            compose.clone(),
-            Composer {
-                input,
-                anchor,
-                initial,
-                sent: false,
-                sending: false,
-                queued: false,
-                error: None,
-                _events: events,
-            },
-        );
-        self.place(cx);
-        self.point_at_draft(&compose, cx);
+        Composer {
+            input,
+            anchor,
+            initial,
+            sent: false,
+            sending: false,
+            queued: false,
+            maybe_posted: false,
+            outdated: false,
+            error: None,
+            _events: events,
+        }
+    }
+
+    fn restore_drafts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(store) = cx.try_global::<Review>().map(|r| r.drafts.clone()) else {
+            return;
+        };
+        for draft in store.read(cx).get(&self.ws) {
+            let composer = Composer {
+                maybe_posted: draft.sent,
+                ..self.composer(draft.anchor, draft.initial, draft.text, window, cx)
+            };
+            self.composers.insert(draft.compose, composer);
+        }
+    }
+
+    fn save_drafts(&self, cx: &mut Context<Self>) {
+        let Some(store) = cx.try_global::<Review>().map(|r| r.drafts.clone()) else {
+            return;
+        };
+        let drafts = (self.composers.iter())
+            .filter(|(_, c)| !c.untouched(cx))
+            .map(|(compose, c)| Draft {
+                compose: compose.clone(),
+                text: c.input.read(cx).value().to_string(),
+                anchor: c.anchor.clone(),
+                initial: c.initial.clone(),
+                sent: c.sent || c.maybe_posted,
+            })
+            .collect();
+        store.update(cx, |s, _| s.set(&self.ws, drafts));
+    }
+
+    fn drop_posted(&mut self, cx: &App) {
+        let Some(review) = self.data(cx) else {
+            return;
+        };
+        self.composers.retain(|compose, c| {
+            !std::mem::take(&mut c.maybe_posted)
+                || !model::posted(review, compose, c.input.read(cx).value().trim())
+        });
+    }
+
+    fn follow_lines(&mut self, cx: &App) {
+        let Some((path, diff)) =
+            (self.pane.as_ref()).and_then(|p| Some((p.path.clone(), p.diff.clone()?)))
+        else {
+            return;
+        };
+        let ours = |c: &Compose| matches!(c, Compose::Line { path: p, .. } if *p == path);
+        let (here, rest): (BTreeMap<_, _>, BTreeMap<_, _>) = std::mem::take(&mut self.composers)
+            .into_iter()
+            .partition(|(compose, c)| ours(compose) && !c.sending);
+        self.composers = rest;
+        if here.is_empty() {
+            return;
+        }
+        let diff = diff.read(cx).diff();
+        let lines = [Side::Original, Side::Modified].map(|side| {
+            (1..=diff.line_count(side))
+                .filter_map(|n| diff.text(side, n))
+                .collect::<Vec<_>>()
+        });
+        let mut moved = Vec::new();
+        for (from, mut composer) in here {
+            let Compose::Line { path, side, line } = &from else {
+                continue;
+            };
+            let now = reanchor(&lines[*side as usize], *line, &composer.anchor);
+            let at = |line| Compose::Line {
+                path: path.clone(),
+                side: *side,
+                line,
+            };
+            let free = (now.into_iter().chain(*line..))
+                .find(|line| !self.composers.contains_key(&at(*line)))
+                .unwrap_or(*line);
+            composer.outdated = now != Some(free);
+            let to = at(free);
+            self.composers.insert(to.clone(), composer);
+            moved.push((from, to));
+        }
+        self.keys.follow_moved(&moved);
     }
 
     fn line_text(&self, side: Side, line: u32, cx: &App) -> String {
@@ -1652,9 +1787,13 @@ impl ReviewTab {
             return;
         }
         composer.sent = true;
+        self.save_drafts(cx);
         if let Compose::Pending(_) = compose {
             return self.queue_pending(compose, cx);
         }
+        let Some(composer) = self.composers.get(compose) else {
+            return;
+        };
         let anchor_text = composer.anchor.clone();
         let ws = self.ws.clone();
         let request = match compose {
@@ -1814,6 +1953,7 @@ impl ReviewTab {
                         this.fail(&e, cx);
                     }
                     this.composers.remove(&Compose::Edit(comment));
+                    this.save_drafts(cx);
                     this.reread(cx);
                 }
             },
@@ -1906,6 +2046,8 @@ impl ReviewTab {
                     "key": c.key(),
                     "text": s.input.read(cx).value().to_string(),
                     "sending": s.sending || s.queued,
+                    "outdated": s.outdated,
+                    "gone": self.gone(c, cx),
                     "error": s.error.as_ref().map(|e| e.code.clone()),
                 })
             })

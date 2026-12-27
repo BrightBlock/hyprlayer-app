@@ -134,6 +134,14 @@ impl Keyboard {
         }
     }
 
+    pub fn follow_moved(&mut self, moved: &[(Compose, Compose)]) {
+        if let Some((Stop::Draft(at), _)) = &mut self.at
+            && let Some((_, to)) = moved.iter().find(|(from, _)| from == at)
+        {
+            *at = to.clone();
+        }
+    }
+
     pub fn coasting(&self) -> bool {
         self.coast.is_some()
     }
@@ -1061,15 +1069,8 @@ impl ReviewTab {
         let Some((stop, _)) = &self.keys.at else {
             return Vec::new();
         };
-        let draft = match stop {
-            Stop::Draft(c @ Compose::Line { .. }) if self.composers.contains_key(c) => {
-                Some(Item::Composer(c.clone()))
-            }
-            _ => None,
-        };
         (self.placement(None, cx).above.into_iter())
             .filter(|i| self.item_stops(i, cx).contains(stop))
-            .chain(draft)
             .collect()
     }
 

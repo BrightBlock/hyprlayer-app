@@ -24,7 +24,7 @@ use hyprlayer_ui::type_scale::{PROSE, Type, Typed as _};
 
 use super::ReviewTab;
 use super::keyboard::Stop;
-use super::model::{Compose, Item, Thread};
+use super::model::{Compose, Item, Thread, review_side};
 use hyprlayer_ui::diff::Side;
 
 pub struct Slot {
@@ -678,6 +678,13 @@ fn composer(
     let cancel_id = format!("review-compose-cancel:{key}");
     let send_id = format!("review-compose-send:{key}");
     let esc_tab = weak.clone();
+    let gone = tab.gone(compose, cx);
+    let line = match compose {
+        Compose::Line { side, line, .. } if c.outdated || gone.is_some() || tab.no_diff(cx) => {
+            Some(line_context(review_side(*side), *line, &c.anchor, &t))
+        }
+        _ => None,
+    };
     let el = tracked_with(
         || format!("review-compose:{key}"),
         div()
@@ -696,6 +703,14 @@ fn composer(
             .on_action(move |_: &Escape, window, cx| {
                 let _ = esc_tab.update(cx, |tab, cx| tab.leave_composer(&esc, window, cx));
             })
+            .children(gone.map(|what| {
+                div()
+                    .typed(Type::Meta)
+                    .text_color(t.ink_dim)
+                    .truncate()
+                    .child(format!("{what} is no longer in the review"))
+            }))
+            .children(line)
             .child(
                 div()
                     .rounded(zpx(4.))
