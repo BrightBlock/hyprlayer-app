@@ -1276,6 +1276,62 @@ done
         }),
     );
 
+    j.step("Clear Context's shortcut clears an ended and a live chat while focus is outside it");
+    let leave_chat = |shell: &mut Shell| {
+        shell.chord("search.open");
+        let (opened, _) = shell.wait(PAINT, |d| d["shell"]["overlay"].is_string());
+        shell.key("escape");
+        let (closed, _) = shell.wait(PAINT, |d| d["shell"]["overlay"].is_null());
+        opened && closed
+    };
+    io.handle()
+        .block_on(client.kill_session(claude_adopted_after_id.clone()))
+        .expect("stop the chat");
+    let (ended, _) = shell.wait(SETTLE, |d| d["session"]["live"] == json!(false));
+    let left_ended = leave_chat(&mut shell);
+    shell.chord("session.clear");
+    let (ended_cleared, d_ended_cleared) = shell.wait(SETTLE, |d| {
+        d["session"].is_null() && painted(d, "composer:input")
+    });
+    let ended_asked = painted(&d_ended_cleared, "clear-context-confirm");
+    let ended_model = controls(&d_ended_cleared)["model"]["active"].clone();
+    shell.fill("composer:input", "after the shortcut");
+    shell.click("composer:send");
+    let (live, d_live_again) = shell.wait(SETTLE, |d| {
+        d["session"]["link"] == json!("attached") && d["session"]["live"] == json!(true)
+    });
+    let live_id = d_live_again["session"]["id"].clone();
+    let left_live = leave_chat(&mut shell);
+    shell.chord("session.clear");
+    let (live_asked, d_live_asked) = shell.wait(PAINT, |d| painted(d, "clear-context-confirm"));
+    let live_kept = d_live_asked["session"]["id"] == live_id;
+    let live_confirmed = shell.click("clear-context-confirm");
+    let (live_cleared, _) = shell.wait(SETTLE, |d| {
+        d["session"].is_null() && painted(d, "composer:input")
+    });
+    j.guard(
+        "from outside the chat the shortcut clears an ended chat at once, and a live one once confirmed",
+        ended
+            && left_ended
+            && ended_cleared
+            && !ended_asked
+            && ended_model == json!("claude:haiku")
+            && live
+            && left_live
+            && live_asked
+            && live_kept
+            && live_confirmed
+            && live_cleared,
+        json!({
+            "endedCleared": ended_cleared,
+            "endedAsked": ended_asked,
+            "endedModel": ended_model,
+            "liveAsked": live_asked,
+            "liveKept": live_kept,
+            "liveCleared": live_cleared,
+        }),
+    );
+
     j.step("Goal sheet lists Antigravity for New session and switches budget unit to Tokens");
     shell.fill("composer:input", "Keep tests green");
     shell.click("composer:goal");
