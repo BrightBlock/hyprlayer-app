@@ -31,8 +31,6 @@ const MENU_KEYS: &str = "↑/↓ Navigate";
 const COMPLETION_KEY: &str = "tab Complete";
 const PERMISSION_TITLE: &str = "Requesting permission for:";
 const QUESTION_PREFIX: &str = "Question ";
-/// A background task's row, listed between the input box and the footer.
-const TASK_ROW: &str = "● [";
 const INTERRUPTED: &str = "Interrupted · What should Antigravity CLI do instead?";
 
 /// One repaint arrives over many writes.
@@ -82,19 +80,26 @@ fn is_rule(row: &str) -> bool {
     row.starts_with("────")
 }
 
-/// The turn as the input box and the footer under it show it.
+fn is_panel_row(row: &str) -> bool {
+    row.trim_start()
+        .strip_prefix(['●', '○'])
+        .and_then(|rest| rest.strip_prefix(' '))
+        .is_some_and(|rest| rest.starts_with('[') || rest.starts_with("Agent("))
+}
+
 fn input_box(rows: &[&str]) -> Option<Seen> {
     let rules: Vec<usize> = (0..rows.len()).filter(|&i| is_rule(rows[i])).collect();
     let (top, bottom, footer) = rules.windows(2).rev().find_map(|pair| {
         let tail = &rows[pair[1] + 1..];
         let (footer, between) = match tail.split_last() {
-            Some((footer, between)) => (Some(*footer), between),
-            None => (None, tail),
+            Some((last, rest)) if !is_rule(last) && !is_panel_row(last) => (Some(*last), rest),
+            _ => (None, tail),
         };
+        let panel_closed =
+            footer.is_some() || between.is_empty() || between.last().is_some_and(|r| is_rule(r));
         let boxed = rows[pair[0] + 1].starts_with('>')
-            && between
-                .iter()
-                .all(|r| is_rule(r) || r.trim_start().starts_with(TASK_ROW))
+            && panel_closed
+            && between.iter().all(|r| is_rule(r) || is_panel_row(r))
             && footer.is_none_or(|f| !f.contains(MENU_KEYS) && !f.contains(COMPLETION_KEY));
         boxed.then_some((pair[0], pair[1], footer))
     })?;

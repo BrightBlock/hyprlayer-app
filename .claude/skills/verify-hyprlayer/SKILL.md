@@ -65,7 +65,7 @@ $C stop <run>                 # refuses while the client runs; saves logs, remov
 ```
 
 - Every container is named `hl-verify-<suffix>` and labelled `hyprlayer-verify=1` and `hyprlayer-verify.run=<run dir>`. Every subcommand that acts on a run checks the container's label against the run dir first. `stop` removes only that exact name, and if the container is already gone it still cleans up the run dir. List your own with `docker ps --filter label=hyprlayer-verify=1`. Leave other labels alone: `hyprlayer-e2e=1` is the tier, and other agents use their own.
-- `--profile <dir>` mounts that dir only and runs the server on its `app-config`, `app-data`, `logs` and `home`. In ssh mode `~/.ssh/environment` points the relay's server at them, and since the mount reads as root-owned, the container user's `~/.gitconfig` includes the profile's and sets `safe.directory = *` for git and libgit2. `stop` leaves the profile dir alone. A kept E2E sandbox can be served this way.
+- `--profile <dir>` mounts that dir only and runs the server on its `app-config`, `app-data`, `logs` and `home`. In ssh mode `~/.ssh/environment` points the relay's server at them, and since the mount reads as root-owned, the container user's `~/.gitconfig` includes the profile's and sets `safe.directory = *` for git and libgit2. `stop` leaves the profile dir alone. A kept E2E sandbox can be served this way. `start` refuses a profile with a link to a login of the user's; it can't tell a copy from a login the scenario made up, so never put one there.
 - The client gets `TMPDIR` and `XDG_CACHE_HOME` inside the run dir. `TMPDIR` holds its drive socket and ssh control sockets. Without `XDG_CACHE_HOME`, Mesa's Vulkan driver writes `~/.cache/radv_builtin_shaders` on the Linux test host.
 - `start` touches `<run>/audit.stamp` first. `stop` lists every path under `~` changed since then (a metadata walk, `find -newer`) into `$EV/audit-*.txt`. It skips `node_modules`, `target` and, on macOS, the TCC-protected folders, whose access would put a prompt on the user's screen. It sees only paths that still exist: a dir created and removed during the run shows up only as its parent's mtime. It prints two counts that must be zero: paths naming the run, and `~/.ssh`, `~/.hyprlayer`, Saved Application State and Mesa's shader caches. Other agents and apps write under `~` all the time, so attribute every other line in the list. `thoughts/shared/plans/assets/2026-11-30-verify-containers/` has worked examples.
 - `start` onboards a fresh server (`init_thoughts_repo`), because a session launch needs the CLI config; it lands in the container. Seed a project the way `remote_host` does:
@@ -85,13 +85,37 @@ $C stop <run>                 # refuses while the client runs; saves logs, remov
 **Linux: `start socket`.** `start` bind-mounts `<run>/srv` at the same path in the container and runs `serve` there as your uid, with `HOME` and the three `HYPRLAYER_APP_*_DIR` inside it and `XDG_RUNTIME_DIR` unset. The socket and `.server-socket` land in `<run>/srv/data` and mean the same on both sides, so `--attach <run>/srv/data` and `rpc` reach it directly. This covers the local attach path. `start ssh` works on Linux too. To restart the server, take its pid from `docker top <name> -o pid,args` (the line whose args are `/opt/hl/hyprlayer-server serve`), `kill -9` that exact pid, then run `$C serve <run>`. The client goes `lost`, then `connected` with `connects` risen.
 - Build the client from a bundle in a scratch clone under `/var/tmp`, never the user's checkout, with `CARGO_TARGET_DIR` beside it and `ZIG=~/.local/share/mise/installs/zig/0.16.0/zig`. `/tmp` is a 14 GB tmpfs, too small for a target dir. Put that Zig's dir first on `PATH` too: in a clone mise doesn't trust, its `zig` shim fails with "No version is set". `--bin hyprlayer-native` applies to every `-p`, so build `hyprlayer-server` in its own `cargo build -p hyprlayer-server --bin hyprlayer-server`.
 
-**The RC live check: a native server with the user's logins.** Before an RC the user wants main driven against real claude and codex logins on this machine, which overrides the container rule for that check only:
-- Run `target/debug/hyprlayer-server serve` from a debug build under `env -i`, with `HOME`, every `XDG_*_HOME` and `TMPDIR` inside a run dir under `/tmp`, the three `HYPRLAYER_APP_*_DIR` inside it, `XDG_RUNTIME_DIR` unset (the socket lands in the data dir) and no `HYPRLAYER_*` or `CLAUDE_*` from the shell. Record the server's own pid: `setsid … & echo $!` in a subshell records the subshell.
-- In that `HOME`, symlink only the login files: `.claude/.credentials.json` and `.codex/auth.json`. Never read, copy or print them. Afterwards check they are still links and that the real files' mtimes didn't move.
-- `settings.json` in the config dir sets `binaryOverrides` to the real binaries (`/usr/bin/claude`, `/usr/bin/codex`), past Omarchy's agent-account dispatchers in `~/.local/state/omarchy/agent-accounts/bin`.
-- Onboard with `init_thoughts_repo` and import throwaway git projects inside the run's `HOME`. `windows/rpc.cjs <socket> <cmd> <args file>` sends an RPC.
-- Launch the client as in socket mode, with `--attach <data dir>`, `XDG_STATE_HOME` in the run dir and the Hyprland rule below. Take captures with `grim -T` ([Captures](features/gpui/README.md#captures-at-1x-and-2x)).
-- Teardown: `quit` the client, `kill -TERM` the server's pid, check no process has the run's `HOME` in its environ, disable the rule, diff the Hyprland snapshot, then remove the run dir.
+### Real logins
+
+**Every run is logged out, with stand-in CLIs, unless it needs a real turn.** Never link, mount or copy a login of the user's into a test profile, on any platform. claude saves a login by renaming a new file over the old path, so a link turns into a real copy at the first refresh, and the user's file keeps a token already spent. Codex's docs warn against sharing one login file for the same reason.
+
+`real-login.sh` gives a run the logins made only for tests, kept in `~/.config/hyprlayer-dev/`:
+
+| Provider | Test login | How the run gets it |
+|---|---|---|
+| claude | `claude-token`, from `claude setup-token` | `CLAUDE_CODE_OAUTH_TOKEN` in the server's environment. claude then keeps no login file, and `CLAUDE_CONFIG_DIR` in the run keeps it off the user's Keychain entry |
+| codex | `codex/`, a `CODEX_HOME` with its own sign-in | the server's `CODEX_HOME` is that folder, in place, so a refresh lands there. One run at a time |
+| OpenCode, agy | none | stand-ins only. A run that needs a real one stops and asks the Lead |
+
+```bash
+L=.claude/skills/verify-hyprlayer/real-login.sh
+$L ready claude codex                 # before building anything; says what the user must do if a login is missing
+$L serve <run> <server>               # logged out: every CLI is a stand-in
+$L serve <run> <server> claude=/usr/bin/claude codex=/usr/bin/codex
+$L check <run>                        # fails on any login file in the run, or a link that reaches the user's
+```
+
+- `cargo xtask e2e smoke prompts` uses the same test logins, from the machine it runs on: the Linux test host unless `SMOKE_HOST=local`.
+- If `ready` fails, send its steps to the Lead, who asks the user. Never do them yourself, and never sign in inside a run: no `/login`, no `claude auth login`.
+- **Run `check` after claude's first answer, again before teardown, and save both outputs as evidence.** It reads names, types, inodes and link targets, never contents, so any login file in the run fails, a copy or not. It can't tell whether someone copied a login into `codex/`.
+- The token is in the environment of the server and everything it starts, so never print or capture `env` in a run with claude. `claude setup-token`'s token can't use Remote Control or claude.ai connectors, and `claude --bare` ignores it.
+
+**The RC live check: a native server with real turns.** Before an RC the user wants main driven against real claude and codex on this machine, which overrides the container rule for that check only:
+- Make a run dir under `/tmp` and run `real-login.sh serve <run> target/debug/hyprlayer-server claude=… codex=… 2> <run>/serve.log & echo $!`. It starts the server with an environment of its own: `HOME`, every `XDG_*_HOME`, `TMPDIR` and the three `HYPRLAYER_APP_*_DIR` inside the run dir, no `XDG_RUNTIME_DIR` (the socket lands in `<run>/srv/data`) and nothing else from the shell but `PATH`, `SHELL`, `LANG` and `TERM`. The pid printed is the server's own.
+- Name the real binaries (`/usr/bin/claude`, `/usr/bin/codex`), not Omarchy's agent-account dispatchers in `~/.local/state/omarchy/agent-accounts/bin`. `serve` writes them, and a stand-in for each provider not named, to the run's `settings.json` and `<run>/bin`.
+- Onboard with `init_thoughts_repo` and import throwaway git projects inside the run's `home`. `windows/rpc.cjs <socket> <cmd> <args file>` sends an RPC.
+- Launch the client as in socket mode, with `--attach <run>/srv/data`, `XDG_STATE_HOME` in the run dir and the Hyprland rule above. Take captures with `grim -T` ([Captures](features/gpui/README.md#captures-at-1x-and-2x)).
+- Teardown: `quit` the client, `kill -TERM` the server's pid, check no process has the run's `HOME` in its environ (print only the pids that match), run `check`, disable the rule, diff the Hyprland snapshot, then remove the run dir.
 
 ## The GPUI client (`hyprlayer-native`)
 
@@ -184,7 +208,7 @@ The scripts are in `windows/`, from the G5, G7, G10 and G11 runs. After any edit
 3. **Over SSH, run a binary directly or `powershell -NoProfile -ExecutionPolicy Bypass -File`; never `-Command`.** A nested `pwsh -Command` expanded the paths in the outer shell and started claude on the real profile. `wrun.sh`'s `ps1` and `bps1` wrap `-File`. Read and append files with `rf.ps1` and `af.ps1`. Every check runs before cleanup deletes the scripts; G11b and G11d each slipped to `-Command` for a pipe listing after that.
 4. **Run only while the user is idle, measured in their session.** `idle_ok` takes six `GetLastInputInfo` samples through the task and stops unless there are exactly six, each at least 2 min, with explorer in the foreground. An SSH-side check reads uptime, not input, and passed while the user was playing. Gate before anything starts, and before keep-awake, whose mouse moves reset input idle.
 5. **Leave the user's processes alone** (codex, node, their `hyprlayer-server` and claude). Stop only the pids `wrun start` printed, with `stop.ps1`: it refuses a pid whose exe or command line isn't under `$B`, and stops that pid's descendants, skipping any child older than its parent. A bare `taskkill /PID` left the server's claude and its MCP server running. Snapshot `procs.ps1` before and after.
-6. **Never touch the user's credential files: claude's `.credentials.json`, codex's `.codex\auth.json` and OpenCode's `opencode\auth.json`.** Don't read, copy, hash or check the expiry of any of them. `mtimes.ps1` lists the two `auth.json` files by timestamp and size from file metadata, never opening them. A claude turn on the Windows test host uses the E2E stub claude. A run that truly needs a real login stops and asks the Lead, who asks the user.
+6. **Never touch the user's credential files: claude's `.credentials.json`, codex's `.codex\auth.json` and OpenCode's `opencode\auth.json`.** Don't read, copy, hash or check the expiry of any of them. `mtimes.ps1` lists the two `auth.json` files by timestamp and size from file metadata, never opening them. `logins.ps1` fails on any login file or link in the run dir, by name and type. A claude turn on the Windows test host uses the E2E stub claude, and codex, OpenCode and agy stay logged out. The [test logins](#real-logins) aren't set up for Windows: a run that truly needs a real login stops and asks the Lead, who asks the user.
 
 **Set up**, from the repo root on the Mac. `N` names the task and `%USERPROFILE%\<N>`, `W` is a local scratch dir and `EV` the evidence dir:
 ```bash
@@ -227,6 +251,7 @@ scp -q $W/settings.json $WH:$N/run/srv/config/
 wrun start "$B\\hyprlayer-server.exe" serve > $EV/server-start.txt || exit 1
 wrun start "$B\\hyprlayer-native.exe" "--identifier ai.brightblock.hyprlayer.verify-<ts> --profile-dir $R\\client --attach $R\\srv\\data" > $EV/client-start.txt || exit 1
 ```
+- After claude's first turn, `bps1 logins.ps1 | tee $EV/logins.txt` must print `no login file`.
 - The stub claude reads its controls from, and logs to, `$B\goal-control`, the folder beside its `bin` (`crates/hyprlayer-e2e/src/goal_stub.rs` lists them). With no controls each turn bumps `counter.txt` in the session's cwd and replies `counter is <n>`.
 - Extra env goes in `KEY=VALUE` arguments after the args, and the guard checks it too. A shell command runs as `wrun start 'C:\Windows\System32\cmd.exe' '/c "… > out.txt"'`, still windowless (G10's `live_fixture`).
 - The server writes no `.server-socket` on Windows. Its pipe is `\\.\pipe\hyprlayer-<hash>`, named by the `listening on` line in `run\srv\logs\hyprlayer-server.<date>.log`. The hash is the first 12 hex digits of 64-bit FNV-1a over `\\?\` plus the data dir's full path. `--attach` derives it on its own. Check that the same log's `config …` line points inside `run`. `bps1 rf.ps1 -Path <log>` reads the log while the server holds it open.
@@ -247,6 +272,7 @@ printf '{"op":"quit"}\n' | bps1 drive.ps1 -Data "$R\\client\\data"
 bps1 stop.ps1 -Id <pid> | tee -a $EV/stop.txt   # each pid wrun start printed: the server, keep-awake, a fixture; no REFUSED or LEFT
 bps1 procs.ps1 > $EV/processes-after.txt; bps1 mtimes.ps1 > $EV/mtimes-after.txt
 bps1 scan.ps1 -Since $(cat $EV/since.txt) -Out "$B\\scan.txt" && bps1 rf.ps1 -Path "$B\\scan.txt" > $EV/scan.txt
+bps1 logins.ps1 > $EV/logins-after.txt || exit 1   # STOP: a login file is in the run dir; tell the Lead
 bps1 links.ps1 > $EV/links.txt || exit 1   # STOP: a link points outside the run dir; find out why before deleting anything
 ssh $WH "schtasks /Delete /TN $N /F & rmdir /s /q $B"
 ssh $WH "schtasks /Query /TN $N" || ssh $WH "dir $B" || echo clean   # both must fail
