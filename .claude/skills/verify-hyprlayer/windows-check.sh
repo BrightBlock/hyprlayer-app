@@ -56,9 +56,9 @@ SH
 ssh() { printf 'garbage\r\n'; }; export -f ssh
 ( N=x W=$T HL_WINDOWS_HOST=windows-test-host; source "$D/wrun.sh" >/dev/null ) && { echo "WRONG: sourced with no USERPROFILE"; fail=1; } || echo "ok refuses a bad USERPROFILE"
 
-step "credential files: named only in SKILL.md's rule 6 and mtimes.ps1's metadata-only list"
-S=$(dirname "$D")/SKILL.md; C='\.credentials\.json|auth\.json'
-grep -rnE "$C" "$D" "$S" | grep -vE "^$S:[0-9]+:6\. \*\*Never touch the user's credential files|^$D/mtimes\.ps1:[0-9]+:\\\$metaOnly = " && { echo "a credential file is named outside rule 6"; fail=1; }
+step "credential files: named only in SKILL.md's rule 6, mtimes.ps1's metadata-only list and logins.ps1's name list"
+S=$(dirname "$D")/SKILL.md; C='\.credentials\\?\.json|auth\\?\.json'
+grep -rnE "$C" "$D" "$S" | grep -vE "^$S:[0-9]+:6\. \*\*Never touch the user's credential files|^$D/mtimes\.ps1:[0-9]+:\\\$metaOnly = |^$D/logins\.ps1:[0-9]+:\\\$names = " && { echo "a credential file is named outside rule 6"; fail=1; }
 [ "$(grep -c "^6\. \*\*Never touch the user's credential files: claude's \`\.credentials\.json\`, codex's \`\.codex\\\\auth\.json\` and OpenCode's \`opencode\\\\auth\.json\`" "$S")" = 1 ] || { echo "rule 6 missing or changed"; fail=1; }
 grep -qF 'if ($metaOnly -contains $p) { "metadata-only" }' "$D/mtimes.ps1" || { echo "mtimes.ps1 may hash a credential file"; fail=1; }
 echo "credential check done"

@@ -123,6 +123,21 @@
       "guards": [
         {
           "evidence": {
+            "error": {
+              "message": "Git's `user.name` isn't set, so the thoughts can't be committed.",
+              "remedy": "In a terminal, run `git config --global user.name \"Your Name\"` and `git config --global user.email you@example.com`, then sync again."
+            }
+          },
+          "guard": "the reason names the missing setting and the commands that set it",
+          "ok": true
+        }
+      ],
+      "step": "with no git identity the failure says what to set"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "following": false,
             "sync": {
               "hidden": true,

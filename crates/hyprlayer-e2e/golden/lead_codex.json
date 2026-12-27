@@ -428,6 +428,14 @@
       "guards": [
         {
           "evidence": {
+            "scratch": true,
+            "worktree": true
+          },
+          "guard": "a refused full path names the folders the Lead may write in",
+          "ok": true
+        },
+        {
+          "evidence": {
             "back": "deny: in the checkout, use a full path of your own",
             "chmod": "deny: the folder isn't there yet, use the full path",
             "findDelete": "deny: the folder isn't there yet, use the full path",

@@ -119,6 +119,7 @@ start() {
   [ "$mode" = ssh ] || { [ "$(uname -s)" = Linux ] && [ -z "$REMOTE" ]; } || die "socket mode needs a local Docker on Linux: a Unix socket doesn't cross a VM or a network"
   [ -z "$profile" ] || [ -z "$REMOTE" ] || die "--profile mounts a local dir, which a remote Docker can't see"
   [ -z "$profile" ] || [ -d "$profile/app-data" ] || die "$profile has no app-data: not a sandbox"
+  [ -z "$profile" ] || "$SKILL/real-login.sh" check --links-only "$profile" || exit 1
   [ -x "$OUT/hyprlayer-server" ] && [ -x "$OUT/goal_claude" ] && [ -x "$OUT/hyprlayer" ] || die "run container.sh build first"
   # Short, so the client's sockets under it bind.
   R=$(cd "$(mktemp -d /tmp/hlc-XXXXXX)" && pwd -P)

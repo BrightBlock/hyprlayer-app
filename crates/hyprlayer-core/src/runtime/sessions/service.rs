@@ -51,7 +51,7 @@ use super::goal_loop::is_idle;
 use super::lead_codex_home::LeadCodexHome;
 use super::recap;
 use super::registry::LeadLaunch;
-use super::wake::open_background_tasks;
+use super::wake::{open_background_tasks, stop_stands};
 use super::workflow_bridge::{self, WorkflowChannel};
 
 /// How often a cap lift looks again at a session that was mid-turn.
@@ -2497,6 +2497,7 @@ impl SessionService<'_> {
             token,
         );
         if resume {
+            self.stay_stopped(session, driver.as_ref()).await;
             super::held::resend(self.runtime, &session_id, &driver).await;
             let (db, id) = (self.runtime.db.clone(), session_id.clone());
             let _ = blocking(move || db.set_session_person_stopped(&id, false)).await;
@@ -3023,6 +3024,23 @@ impl SessionService<'_> {
                 let driver: Arc<dyn AgentDriver> = Arc::new(driver);
                 Ok((driver, rx, Some(permission_mode)))
             }
+        }
+    }
+
+    async fn stay_stopped(&self, session: &Session, driver: &dyn AgentDriver) {
+        let settled = self.runtime.session_actors.settle_arrivals(&session.id);
+        let settled = settled.await;
+        let (db, id, harness) = (self.runtime.db.clone(), session.id.clone(), session.harness);
+        let read = blocking(move || Ok(stop_stands(harness, &db.session_turn_log(&id)?))).await;
+        let told = settled.and(read).and_then(|stands| match stands {
+            true => driver.stay_stopped(),
+            false => Ok(()),
+        });
+        if let Err(e) = told {
+            tracing::warn!(
+                "session {}: not told its stop still stands: {e}",
+                session.id
+            );
         }
     }
 

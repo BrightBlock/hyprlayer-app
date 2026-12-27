@@ -133,14 +133,15 @@ fn link_dir(target: &Path, link: &Path) -> Result<()> {
     }
     #[cfg(windows)]
     {
-        match std::os::windows::fs::symlink_dir(target, link) {
-            Ok(()) => Ok(()),
-            Err(e) if e.raw_os_error() == Some(1314) => {
-                junction::create(target, link)?;
-                Ok(())
-            }
-            Err(e) => Err(e.into()),
-        }
+        symlink_or_junction(target, link).map_err(CoreError::from)
+    }
+}
+
+#[cfg(windows)]
+pub(super) fn symlink_or_junction(target: &Path, link: &Path) -> std::io::Result<()> {
+    match std::os::windows::fs::symlink_dir(target, link) {
+        Err(e) if e.raw_os_error() == Some(1314) => junction::create(target, link),
+        made => made,
     }
 }
 

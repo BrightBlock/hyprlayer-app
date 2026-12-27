@@ -3,6 +3,7 @@
 //!
 //! The lead and its child are `goal_stub`'s claude stand-in.
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use hyprlayer_core::models::{AgentControlLevel, CutBy, PermissionMode};
@@ -109,18 +110,7 @@ async fn agent_person_stop() {
 
     j.step("a person resumes the lead, and the child's message reaches it");
     let first = launch_token(&sandbox, &lead);
-    c.open_session_stream(StreamRequest::ResumeSession {
-        session_id: lead.clone(),
-        model: None,
-        effort: None,
-        permission_mode: None,
-        cursor: None,
-        echo_user_messages: true,
-        with_meta: false,
-        all_partials: false,
-    })
-    .await
-    .expect("resume the lead");
+    resume(&c, &lead).await;
     let sent = child_mcp
         .call(
             "message_agent",
@@ -244,7 +234,238 @@ async fn agent_person_stop() {
         stopped && refused && still,
         json!({ "exited": stopped, "refused": refused, "stillStopped": still }),
     );
+
+    j.step("a child's notice and /context leave a stop standing, and what a person writes ends it");
+    let spawned = parsed(
+        &lead_mcp
+            .call(
+                "spawn_agent",
+                json!({ "prompt": "E2E_HELPER", "title": "Helper", "harness": "claude" }),
+            )
+            .await,
+    );
+    let helper = text(&spawned, "/sessionId");
+    j.alias(&helper, "$HELPER");
+    let reported = format!("Your agent \"Helper\" (session {helper}) finished its turn.");
+    let notice = "[from hyprlayer]";
+    arrives(&c, &lead, &reported, 1, IO).await;
+    settled(&c, &lead).await;
+    cut(&mut j, &c, &sandbox, &lead, "E2E_CUT_1").await;
+    goal_stub::control_for(&sandbox, &lead, "task-lands", "");
+    let landed = turns(&c, &lead).await + 2;
+    say(&mut j, &c, &lead, "/context").await;
+    turns_done(&c, &lead, landed - 1).await;
+    goal_stub::control(&sandbox, "release", "");
+    let mut heard = vec![hooked(&sandbox, &lead, 1).await];
+    turns_done(&c, &lead, landed).await;
+    goal_stub::control_for(&sandbox, &lead, "task-lands", "0");
+    cut(&mut j, &c, &sandbox, &lead, "E2E_CUT_2").await;
+    heard.push(hooked(&sandbox, &lead, 2).await);
+    say(&mut j, &c, &helper, "E2E_REPORT_2").await;
+    heard.push(hooked(&sandbox, &lead, 3).await);
+    settled(&c, &lead).await;
+    say(&mut j, &c, &helper, "E2E_REPORT_3").await;
+    heard.push(hooked(&sandbox, &lead, 4).await);
+    settled(&c, &lead).await;
+    say(&mut j, &c, &lead, "E2E_GO_ON").await;
+    heard.push(hooked(&sandbox, &lead, 5).await);
+    settled(&c, &lead).await;
+    say(&mut j, &c, &helper, "E2E_REPORT_4").await;
+    heard.push(hooked(&sandbox, &lead, 6).await);
+    settled(&c, &lead).await;
+    let heard: Vec<String> = heard
+        .into_iter()
+        .map(|line| line.unwrap_or_default())
+        .collect();
+    j.guard(
+        "each turn a notice or a background task starts is reminded, until the person writes",
+        heard
+            == [
+                "reminded <task-notification>".to_string(),
+                "plain E2E_CUT_2".to_string(),
+                format!("reminded {notice}"),
+                format!("reminded {notice}"),
+                "plain E2E_GO_ON".to_string(),
+                format!("plain {notice}"),
+            ],
+        json!({ "prompts": heard }),
+    );
+
+    j.step("a child whose stop lands as the server stops is still reported, and a stopped lead not told to carry on");
+    cut(&mut j, &c, &sandbox, &lead, "E2E_CUT_3").await;
+    let (server, idle) =
+        stop_as_a_stop_lands(&mut j, &sandbox, server, &lead, &helper, &reported, 5).await;
+    let c = server.client();
+    let woken = wake_after(&c, &lead, 1).await;
+    j.guard(
+        "the idle lead has the report, and its wake keeps the stop",
+        idle && woken.contains(KEPT) && !woken.contains(CARRY_ON),
+        json!({ "reported": idle, "keepsTheStop": woken.contains(KEPT), "carryOn": woken.contains(CARRY_ON) }),
+    );
+    settled(&c, &lead).await;
+    resume(&c, &helper).await;
+    goal_stub::control_for(&sandbox, &lead, "slow", "");
+    let working = workings(&c, &lead).await;
+    say(&mut j, &c, &lead, "E2E_BUSY").await;
+    logs(&c, &lead, working + 1, is_working).await;
+    let (server, busy) =
+        stop_as_a_stop_lands(&mut j, &sandbox, server, &lead, &helper, &reported, 6).await;
+    let c = server.client();
+    let woken = wake_after(&c, &lead, 2).await;
+    j.guard(
+        "the busy lead has it after the restart, and carries on, as nobody stopped it",
+        busy && woken.contains(CARRY_ON),
+        json!({ "reported": busy, "carryOn": woken.contains(CARRY_ON) }),
+    );
     j.finish();
+}
+
+const KEPT: &str = "do not start or go on with the stopped work";
+const CARRY_ON: &str = "carry on";
+
+async fn stop_as_a_stop_lands(
+    j: &mut Journey,
+    sandbox: &Sandbox,
+    server: Server,
+    lead: &str,
+    helper: &str,
+    reported: &str,
+    count: usize,
+) -> (Server, bool) {
+    let c = server.client();
+    goal_stub::control_for(sandbox, helper, "slow", "");
+    goal_stub::control_for(sandbox, helper, "slow-stop", "500");
+    goal_stub::control_for(sandbox, lead, "slow", "");
+    let working = workings(&c, helper).await;
+    say(j, &c, helper, "E2E_SLOW_STOP").await;
+    logs(&c, helper, working + 1, is_working).await;
+    c.interrupt_session(helper.to_string())
+        .await
+        .expect("interrupt_session");
+    server.shutdown(&c).await;
+    goal_stub::control_for(sandbox, helper, "slow", "0");
+    goal_stub::control_for(sandbox, lead, "slow", "0");
+    let server = Server::start(sandbox).await;
+    let c = server.client();
+    j.call(
+        &c,
+        Request::SetEnvOverlay {
+            vars: BTreeMap::from([("LANG".to_string(), "C.UTF-8".to_string())]),
+        },
+    )
+    .await
+    .expect("set_env_overlay");
+    let arrived = arrives(&c, lead, reported, count, IO).await;
+    (server, arrived)
+}
+
+async fn wake_after(c: &RpcClient, id: &str, nth: usize) -> String {
+    let wake = "hyprlayer restarted at";
+    arrives(c, id, wake, nth, IO).await;
+    log(c, id)
+        .await
+        .into_iter()
+        .filter_map(|event| match event {
+            SessionEvent::UserMessage { text, .. } if text.contains(wake) => Some(text),
+            _ => None,
+        })
+        .nth(nth - 1)
+        .unwrap_or_default()
+}
+
+async fn cut(j: &mut Journey, c: &RpcClient, sandbox: &Sandbox, id: &str, text: &str) {
+    goal_stub::control_for(sandbox, id, "slow", "");
+    let working = workings(c, id).await;
+    let done = turns(c, id).await;
+    say(j, c, id, text).await;
+    logs(c, id, working + 1, is_working).await;
+    c.interrupt_session(id.to_string())
+        .await
+        .expect("interrupt_session");
+    turns_done(c, id, done + 1).await;
+    goal_stub::control_for(sandbox, id, "slow", "0");
+}
+
+async fn say(j: &mut Journey, c: &RpcClient, id: &str, text: &str) {
+    j.call(
+        c,
+        Request::SendUserMessage {
+            session_id: id.to_string(),
+            text: text.into(),
+            attached_docs: vec![],
+            prompt_name: None,
+            client_message_id: None,
+            base_rev: None,
+        },
+    )
+    .await
+    .expect("send_user_message");
+}
+
+async fn resume(c: &RpcClient, id: &str) {
+    c.open_session_stream(StreamRequest::ResumeSession {
+        session_id: id.to_string(),
+        model: None,
+        effort: None,
+        permission_mode: None,
+        cursor: None,
+        echo_user_messages: true,
+        with_meta: false,
+        all_partials: false,
+    })
+    .await
+    .expect("resume the session");
+}
+
+async fn hooked(sandbox: &Sandbox, id: &str, nth: usize) -> Option<String> {
+    eventually(IO, || goal_stub::hooks(sandbox, id).len() >= nth).await;
+    goal_stub::hooks(sandbox, id).into_iter().nth(nth - 1)
+}
+
+async fn log(c: &RpcClient, id: &str) -> Vec<SessionEvent> {
+    c.get_session_log(id.to_string())
+        .await
+        .expect("get_session_log")
+        .into_iter()
+        .map(|entry| entry.event)
+        .collect()
+}
+
+fn is_working(event: &SessionEvent) -> bool {
+    matches!(event, SessionEvent::AssistantText { text, .. } if text == "working")
+}
+
+async fn workings(c: &RpcClient, id: &str) -> usize {
+    log(c, id).await.iter().filter(|e| is_working(e)).count()
+}
+
+async fn turns(c: &RpcClient, id: &str) -> usize {
+    log(c, id)
+        .await
+        .iter()
+        .filter(|e| matches!(e, SessionEvent::TurnDone { .. }))
+        .count()
+}
+
+async fn settled(c: &RpcClient, id: &str) -> bool {
+    let deadline = tokio::time::Instant::now() + IO;
+    while tokio::time::Instant::now() < deadline {
+        let ended = log(c, id)
+            .await
+            .iter()
+            .rfind(|e| {
+                matches!(
+                    e,
+                    SessionEvent::UserMessage { .. } | SessionEvent::TurnDone { .. }
+                )
+            })
+            .is_some_and(|e| matches!(e, SessionEvent::TurnDone { .. }));
+        if ended {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    false
 }
 
 fn launch_token(sandbox: &Sandbox, id: &str) -> String {
