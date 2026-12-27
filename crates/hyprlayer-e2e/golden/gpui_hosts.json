@@ -300,16 +300,34 @@
           "evidence": {
             "active": "e2e-two",
             "hosts": [
-              "e2e-one=One edited",
+              "e2e-new=One",
               "e2e-two=Two",
               "e2e-peer=Peer"
-            ]
+            ],
+            "relaunched": true
           },
-          "guard": "dialog switch saves the edited label, switches active, and keeps the peer server",
+          "guard": "dialog switch saves the renamed destination, switches active, and keeps the peer server",
           "ok": true
         }
       ],
       "step": "switching from the dialog writes its edit and new active server while keeping peer servers"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "hosts": [
+              "e2e-renamed=One edited",
+              "e2e-two=Two",
+              "e2e-peer=Peer"
+            ],
+            "stayedOpen": true
+          },
+          "guard": "after a merged save lands, typing in the destination still saves and keeps the peer server",
+          "ok": true
+        }
+      ],
+      "step": "merging a peer server keeps an open row editor alive for further typing"
     }
   ]
 }

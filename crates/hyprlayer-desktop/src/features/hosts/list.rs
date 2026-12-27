@@ -83,9 +83,28 @@ impl HostList {
         cx.observe(&hosts, |this, hosts, cx| {
             let file = hosts.read(cx).file.clone();
             if file != this.sent && !this.pending_saves.contains(&file) {
-                this.draft = rows(&file);
+                let mut draft = rows(&file);
+                let pending = this.pending_saves.front();
+                this.editing.retain(|&i, editor| {
+                    let same = file.hosts.get(i).is_some_and(|h| {
+                        this.sent
+                            .hosts
+                            .get(i)
+                            .is_some_and(|old| old.destination == h.destination)
+                            || pending
+                                .and_then(|p| p.hosts.get(i))
+                                .is_some_and(|old| old.destination == h.destination)
+                    });
+                    if same {
+                        draft[i] = (
+                            editor.label.read(cx).value().to_string(),
+                            editor.destination.read(cx).value().to_string(),
+                        );
+                    }
+                    same
+                });
+                this.draft = draft;
                 this.sent = file;
-                this.editing.clear();
             }
             cx.notify();
         })

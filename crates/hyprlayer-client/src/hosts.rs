@@ -147,16 +147,20 @@ pub fn apply(file: &mut HostsFile, change: &HostsChange) -> Result<(), Refused> 
             Some(_) => {}
             None => file.hosts.push(host.clone()),
         },
-        HostsChange::Edit { destination, host } => {
-            let i = at(destination).ok_or_else(|| Refused::Gone(destination.clone()))?;
-            if host.destination != *destination {
-                if at(&host.destination).is_some() {
-                    return Err(Refused::Taken(host.destination.clone()));
+        HostsChange::Edit { destination, host } => match at(destination) {
+            Some(i) => {
+                if host.destination != *destination {
+                    if at(&host.destination).is_some() {
+                        return Err(Refused::Taken(host.destination.clone()));
+                    }
+                    file.active = file.active.take().filter(|a| a != destination);
                 }
-                file.active = file.active.take().filter(|a| a != destination);
+                file.hosts[i] = host.clone();
             }
-            file.hosts[i] = host.clone();
-        }
+            None if host.destination != *destination
+                && at(&host.destination).is_some_and(|i| file.hosts[i] == *host) => {}
+            None => return Err(Refused::Gone(destination.clone())),
+        },
         HostsChange::Remove(destination) => {
             file.hosts.retain(|h| h.destination != *destination);
             file.active = file.active.take().filter(|a| a != destination);
