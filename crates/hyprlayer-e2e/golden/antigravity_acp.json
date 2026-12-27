@@ -335,7 +335,8 @@
               "activeAgy": 4,
               "binariesHasAgy": true,
               "bootstrapHasAgy": true,
-              "bootstrapOverrideHasAgy": true,
+              "bootstrapHasAgyPath": true,
+              "bootstrapOverrideHasAgy": false,
               "sessionsAgy": 4
             }
           },
@@ -344,6 +345,23 @@
         }
       ],
       "step": "pre-0.11 wire client without antigravity_harness filters Antigravity from bootstrap, sessions, active sessions, and binaries"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "diskHasBinaryPath": true,
+            "diskHasOverrideKey": false,
+            "diskLeadClean": true,
+            "leadHarnessCleared": true,
+            "migratedOk": true,
+            "unreadableFiles": 0
+          },
+          "guard": "antigravity override stays out of binaryOverrides, Lead fields strip non-Claude/Codex, and legacy/unknown keys migrate cleanly",
+          "ok": true
+        }
+      ],
+      "step": "settings file stays compatible with older servers"
     },
     {
       "guards": [

@@ -119,12 +119,16 @@ pub struct Launch {
 }
 
 impl Launch {
-    pub fn from_settings(settings: Option<&AppSettings>) -> Self {
+    pub fn from_settings(settings: Option<&AppSettings>, antigravity_supported: bool) -> Self {
         let providers = settings.map(|s| &s.providers);
-        let harness = providers
+        let harness = match providers
             .and_then(|p| p.default_harness.as_deref())
             .map(Harness::parse)
-            .unwrap_or_default();
+            .unwrap_or_default()
+        {
+            Harness::Antigravity if !antigravity_supported => Harness::Claude,
+            harness => harness,
+        };
         // Claude's plan-mode default applies on every harness, as `newChatLaunchArgs` has it.
         let plan_mode = providers.is_some_and(|p| p.claude.default_plan_mode);
         Self {

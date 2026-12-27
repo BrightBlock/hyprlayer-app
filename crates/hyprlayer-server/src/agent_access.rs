@@ -440,6 +440,7 @@ pub(crate) fn access(request: &Request) -> Access {
         | Request::UploadProjectIcon { .. }
         | Request::GetProjectIconImage { .. }
         | Request::ReadSessionImage { .. }
+        | Request::ReadToolImage { .. }
         // Release notes are for the person updating the app.
         | Request::GetReleaseNotes { .. } => Access::Denied,
     }

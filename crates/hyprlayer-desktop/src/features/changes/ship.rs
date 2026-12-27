@@ -187,7 +187,7 @@ pub async fn revise(
             Stage::Revise,
             text,
             vec![],
-            commit::launch_opts(&settings),
+            commit::launch_opts(&settings, client.server_features().antigravity_harness),
         )
         .await?;
     let launched = client.launch_and_converse(session.id.clone()).await;

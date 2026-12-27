@@ -8,14 +8,16 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Bounds, Context, FocusHandle, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ObjectFit, ParentElement as _, Pixels, RenderImage, ScrollHandle,
-    SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _, WeakEntity,
-    Window, canvas, div, img, linear_color_stop, linear_gradient, px,
+    AnyElement, App, AppContext as _, AsyncApp, Bounds, Context, FocusHandle,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ObjectFit, ParentElement as _, Pixels,
+    RenderImage, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
+    StyledImage as _, WeakEntity, Window, canvas, div, img, linear_color_stop, linear_gradient, px,
 };
 use gpui_component::tooltip::Tooltip;
+use hyprlayer_core::runtime::image_format::ImageFormat;
 use hyprlayer_core::runtime::image_paths;
 use hyprlayer_core::runtime::image_scale::{ImageFit, ScaleError};
+use hyprlayer_core::runtime::session_images::changed_since;
 use hyprlayer_proto::WireError;
 use hyprlayer_server::rpc::SessionImage;
 use hyprlayer_ui::dialog::{Size as DialogSize, sized};
@@ -28,8 +30,11 @@ use serde_json::{Value, json};
 
 use super::super::rows::{Body, Row, Status, Tool};
 use super::Transcript;
-use super::image_cache::{self, Fetched, ImageCache, PREVIEW_MAX_H, PREVIEW_MAX_W, THUMB_H, Tier};
+use super::image_cache::{
+    self, Fetched, ImageCache, PREVIEW_MAX_H, PREVIEW_MAX_W, Picture, THUMB_H, Tier,
+};
 use crate::effects::{self, Effect};
+use crate::navigation::toast::{self, Toast, Tone};
 
 const MAX_FETCHES: usize = 3;
 const TEMP_LIFETIME: std::time::Duration = std::time::Duration::from_secs(3600);
@@ -56,6 +61,10 @@ pub(super) enum Failure {
 impl Failure {
     fn retryable(&self) -> bool {
         !matches!(self, Self::TooLarge(_))
+    }
+
+    fn is_answer(&self) -> bool {
+        !matches!(self, Self::Unavailable | Self::ServerTooOld)
     }
 
     fn label(&self) -> String {
@@ -88,11 +97,15 @@ impl Failure {
 
 #[derive(Default)]
 pub(super) struct Images {
-    dims: HashMap<String, Dims>,
-    failed: HashMap<(String, Tier), Failure>,
-    loading: HashSet<(String, Tier)>,
+    dims: HashMap<Picture, Dims>,
+    failed: HashMap<(Picture, Tier), Failure>,
+    loading: HashSet<Picture>,
+    stale: HashSet<Picture>,
+    not_kept: HashSet<Picture>,
+    mentions: HashSet<(String, Arc<str>)>,
+    keeps_reads: bool,
     minimized: HashSet<String>,
-    named_in_replies: HashSet<String>,
+    named_in_replies: HashSet<Arc<str>>,
     awaiting_view: Rc<Cell<bool>>,
     lightbox: Rc<Cell<Option<(usize, usize)>>>,
     opener: Option<(String, FocusHandle)>,
@@ -103,13 +116,35 @@ pub(super) struct Images {
 }
 
 impl Images {
-    fn failure(&self, path: &str, tier: Tier) -> Option<Failure> {
-        self.failed.get(&(path.to_string(), tier)).cloned()
+    fn failure(&self, picture: &Picture, tier: Tier) -> Option<Failure> {
+        self.failed.get(&(picture.clone(), tier)).cloned()
     }
 
-    fn card_failure(&self, path: &str) -> Option<Failure> {
-        self.failure(path, Tier::Preview)
-            .or_else(|| self.failure(path, Tier::Thumb))
+    fn card_failure(&self, picture: &Picture) -> Option<Failure> {
+        self.failure(picture, Tier::Preview)
+            .or_else(|| self.failure(picture, Tier::Thumb))
+    }
+
+    fn resolved(&self, picture: &Picture) -> Picture {
+        match self.keeps_reads && !self.not_kept.contains(picture) {
+            true => picture.clone(),
+            false => Picture::file(&picture.path),
+        }
+    }
+
+    fn mentioned(&mut self, owner: &str, picture: &Picture) -> Picture {
+        let shown = self.resolved(picture);
+        if shown.read.is_none() {
+            let by = picture.read.as_deref().unwrap_or(owner).to_string();
+            let new = self.mentions.insert((by, shown.path.clone()));
+            if new && (self.dims.contains_key(&shown) || self.loading.contains(&shown)) {
+                self.stale.insert(shown.clone());
+            }
+            if new {
+                self.failed.retain(|(failed, _), _| *failed != shown);
+            }
+        }
+        shown
     }
 
     pub(super) fn retries(&self) -> u32 {
@@ -144,7 +179,8 @@ impl Images {
         .into_any_element()
     }
 
-    pub(super) fn begin_frame(&mut self, scale: f32) {
+    pub(super) fn begin_frame(&mut self, scale: f32, keeps_reads: Option<bool>) {
+        self.keeps_reads = keeps_reads.unwrap_or(self.keeps_reads);
         self.awaiting_view.set(false);
         self.scale = image_cache::scale_key(scale);
     }
@@ -161,11 +197,12 @@ impl Images {
                 _ => None,
             })
             .flatten()
+            .map(|picture| picture.path)
             .collect();
     }
 
-    pub(super) fn of_tool(&self, tool: &Tool) -> Option<String> {
-        read_image(tool).filter(|path| !self.named_in_replies.contains(path))
+    pub(super) fn of_tool(&self, tool: &Tool) -> Option<Picture> {
+        read_image(tool).filter(|picture| !self.named_in_replies.contains(&picture.path))
     }
 
     pub(super) fn lightbox_dump(&self) -> Value {
@@ -192,23 +229,23 @@ impl Images {
     }
 
     pub(super) fn dump(&self, session: &str, cx: &App) -> Value {
-        let mut paths: Vec<&String> = self
+        let mut pictures: Vec<&Picture> = self
             .dims
             .keys()
-            .chain(self.failed.keys().map(|(path, _)| path))
-            .chain(self.loading.iter().map(|(path, _)| path))
+            .chain(self.failed.keys().map(|(picture, _)| picture))
+            .chain(&self.loading)
             .collect::<HashSet<_>>()
             .into_iter()
             .collect();
-        paths.sort();
+        pictures.sort();
         json!(
-            paths
+            pictures
                 .into_iter()
-                .map(|path| {
-                    let full = self.failure(path, Tier::Full);
+                .map(|picture| {
+                    let full = self.failure(picture, Tier::Full);
                     let mut entry = match (
-                        self.card_failure(path).as_ref(),
-                        self.dims.get(path),
+                        self.card_failure(picture).as_ref(),
+                        self.dims.get(picture),
                         full.as_ref(),
                     ) {
                         (Some(f), _, _) | (None, None, Some(f)) => {
@@ -222,9 +259,11 @@ impl Images {
                         (None, None, None) => json!({ "state": "loading" }),
                     };
                     entry["fullFailure"] = json!(full.as_ref().map(Failure::key));
-                    entry["path"] = json!(path);
-                    entry["minimized"] = json!(self.minimized.contains(path));
-                    entry["cached"] = json!(ImageCache::tiers(cx, session, path));
+                    entry["path"] = json!(&*picture.path);
+                    entry["read"] = json!(picture.read.as_deref());
+                    entry["minimized"] = json!(self.minimized.contains(&*picture.path));
+                    entry["cached"] = json!(ImageCache::tiers(cx, session, picture));
+                    entry["colors"] = ImageCache::colors(cx, session, picture);
                     entry
                 })
                 .collect::<Vec<_>>()
@@ -235,25 +274,19 @@ impl Images {
 pub(super) const BUBBLE_SHARE: f32 = 0.85;
 const BUBBLE_INSET: f32 = 30.;
 
-pub(super) fn in_text(text: &str) -> Vec<String> {
+pub(super) fn in_text(text: &str) -> impl Iterator<Item = Picture> {
     image_paths::in_text(text)
-}
-
-pub(super) fn deduped(paths: impl IntoIterator<Item = String>) -> Vec<String> {
-    let mut seen = HashSet::new();
-    paths
         .into_iter()
-        .filter(|path| seen.insert(path.clone()))
-        .collect()
+        .map(|path| Picture::file(&path))
 }
 
-fn read_image(tool: &Tool) -> Option<String> {
+fn read_image(tool: &Tool) -> Option<Picture> {
     if tool.name != "Read" || tool.status != Status::Done {
         return None;
     }
     let input: Value = serde_json::from_str(&tool.input).ok()?;
     let path = input.get("file_path")?.as_str()?;
-    image_paths::is_image_path(path).then(|| path.to_string())
+    image_paths::is_image_path(path).then(|| Picture::seen_by(&tool.tool_use_id, path))
 }
 
 fn file_name(path: &str) -> String {
@@ -308,10 +341,10 @@ impl Transcript {
         Arc::from(self.model.read(cx).id().to_string())
     }
 
-    fn image_key(&self, path: &str, tier: Tier, cx: &App) -> image_cache::Key {
+    fn image_key(&self, picture: &Picture, tier: Tier, cx: &App) -> image_cache::Key {
         image_cache::Key {
             session: self.session_key(cx),
-            path: Arc::from(path),
+            picture: picture.clone(),
             tier,
             scale: self.images.scale.max(100),
         }
@@ -319,22 +352,22 @@ impl Transcript {
 
     fn cached_image(
         &self,
-        path: &str,
+        picture: &Picture,
         tier: Tier,
         cx: &mut Context<Self>,
     ) -> Option<Arc<RenderImage>> {
-        let key = self.image_key(path, tier, cx);
+        let key = self.image_key(picture, tier, cx);
         ImageCache::peek(cx, &key)
     }
 
     fn pin_probe(
         &self,
-        path: &str,
+        picture: &Picture,
         tier: Tier,
         strip: Option<ScrollHandle>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let key = self.image_key(path, tier, cx);
+        let key = self.image_key(picture, tier, cx);
         let owner = cx.entity_id();
         let scroll = self.scroll.clone();
         canvas(
@@ -358,17 +391,22 @@ impl Transcript {
     pub(super) fn image_cards(
         &mut self,
         owner: &str,
-        paths: &[String],
+        pictures: Vec<Picture>,
         under_tool: bool,
         thumbs: bool,
         fit_within: Option<f32>,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let paths: Rc<[String]> = deduped(paths.iter().cloned()).into();
-        let body = match &*paths {
+        let mut seen = HashSet::new();
+        let pictures: Rc<[Picture]> = pictures
+            .iter()
+            .map(|picture| self.images.mentioned(owner, picture))
+            .filter(|picture| seen.insert(picture.clone()))
+            .collect();
+        let body = match &*pictures {
             [] => return None,
-            [path] if !thumbs => self.image_card(owner, path, fit_within, cx),
-            _ => self.image_gallery(owner, &paths, cx),
+            [picture] if !thumbs => self.image_card(owner, picture, fit_within, cx),
+            _ => self.image_gallery(owner, &pictures, cx),
         };
         Some(
             div()
@@ -419,12 +457,12 @@ impl Transcript {
     fn image_gallery(
         &mut self,
         owner: &str,
-        paths: &Rc<[String]>,
+        pictures: &Rc<[Picture]>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = format!("gallery:{owner}");
         let minimized = self.images.minimized.contains(&id);
-        let header = (paths.len() > 1).then(|| {
+        let header = (pictures.len() > 1).then(|| {
             div()
                 .flex()
                 .items_center()
@@ -434,17 +472,17 @@ impl Transcript {
                 .child(self.caption_toggle(
                     format!("{id}#toggle"),
                     id.clone(),
-                    format!("{} images", paths.len()),
+                    format!("{} images", pictures.len()),
                     cx,
                 ))
         });
         let minimized = minimized && header.is_some();
         let strip = (!minimized).then(|| {
             let handle = self.images.strips.entry(id.clone()).or_default().clone();
-            let thumbs: Vec<AnyElement> = paths
+            let thumbs: Vec<AnyElement> = pictures
                 .iter()
                 .enumerate()
-                .map(|(at, path)| self.image_thumb(owner, paths, at, path, &handle, cx))
+                .map(|(at, picture)| self.image_thumb(owner, pictures, at, picture, &handle, cx))
                 .collect();
             let scrolled = -f32::from(handle.offset().x);
             let overflow = f32::from(handle.max_offset().x);
@@ -510,14 +548,16 @@ impl Transcript {
     fn image_thumb(
         &mut self,
         owner: &str,
-        paths: &Rc<[String]>,
+        pictures: &Rc<[Picture]>,
         at: usize,
-        path: &str,
+        picture: &Picture,
         strip: &ScrollHandle,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = tokens(cx);
-        let id = format!("image:{owner}:{path}#thumb");
+        let path = picture.path.clone();
+        let read = (picture.read.as_deref()).map_or_else(String::new, |read| format!("@{read}"));
+        let id = format!("image:{owner}:{path}{read}#thumb");
         let frame = div()
             .id(SharedString::from(id.clone()))
             .flex_none()
@@ -533,9 +573,9 @@ impl Transcript {
                     .clamp(THUMB_H / 2., PREVIEW_MAX_W)
             })
         };
-        let frame = match self.images.failure(path, Tier::Thumb) {
+        let frame = match self.images.failure(picture, Tier::Thumb) {
             Some(failure) => {
-                let retry = path.to_string();
+                let retry = picture.clone();
                 frame
                     .w(zpx(160.))
                     .p(zpx(8.))
@@ -565,14 +605,14 @@ impl Transcript {
                                     .min_w_0()
                                     .truncate()
                                     .text_color(t.ink)
-                                    .child(file_name(path)),
+                                    .child(file_name(&path)),
                             ),
                     )
                     .child(div().min_w_0().truncate().child(failure.label()))
             }
             None => {
-                let dims = self.images.dims.get(path).copied();
-                let paths = paths.clone();
+                let dims = self.images.dims.get(picture).copied();
+                let pictures = pictures.clone();
                 let frame = frame
                     .w(zpx(width(dims)))
                     .relative()
@@ -590,43 +630,41 @@ impl Transcript {
                     .focus_visible(move |s| s.border_color(t.ink_dim).bg(t.edge.opacity(0.6)))
                     .tooltip({
                         let label = match dims {
-                            Some(d) => format!("{} · {}×{}", file_name(path), d.width, d.height),
-                            None => file_name(path),
+                            Some(d) => format!("{} · {}×{}", file_name(&path), d.width, d.height),
+                            None => file_name(&path),
                         };
                         move |window, cx| Tooltip::new(label.clone()).build(window, cx)
                     })
                     .on_key_down(cx.listener({
-                        let (paths, id) = (paths.clone(), id.clone());
+                        let (pictures, id) = (pictures.clone(), id.clone());
                         move |this, event: &KeyDownEvent, window, cx| {
                             let activates =
                                 matches!(event.keystroke.key.as_str(), "enter" | "space")
                                     && !event.keystroke.modifiers.modified();
                             if activates {
                                 cx.stop_propagation();
-                                this.open_from_thumb(&id, paths.clone(), at, window, cx);
+                                this.open_from_thumb(&id, pictures.clone(), at, window, cx);
                             }
                         }
                     }))
                     .on_click(cx.listener({
                         let id = id.clone();
                         move |this, _, window, cx| {
-                            this.open_from_thumb(&id, paths.clone(), at, window, cx);
+                            this.open_from_thumb(&id, pictures.clone(), at, window, cx);
                         }
                     }));
-                match self.cached_image(path, Tier::Thumb, cx) {
+                match self.cached_image(picture, Tier::Thumb, cx) {
                     Some(image) => frame
                         .child(img(image).size_full().object_fit(ObjectFit::Cover))
-                        .child(self.pin_probe(path, Tier::Thumb, Some(strip.clone()), cx)),
-                    None => {
-                        self.images.awaiting_view.set(true);
-                        frame.child(self.view_probe(
-                            path.to_string(),
-                            Tier::Thumb,
-                            Some(strip.clone()),
-                            cx,
-                        ))
-                    }
+                        .child(self.pin_probe(picture, Tier::Thumb, Some(strip.clone()), cx)),
+                    None => frame,
                 }
+                .children(self.view_probe(
+                    picture,
+                    Tier::Thumb,
+                    Some(strip.clone()),
+                    cx,
+                ))
             }
         };
         tracked(id, frame).into_any_element()
@@ -634,14 +672,20 @@ impl Transcript {
 
     fn view_probe(
         &self,
-        path: String,
+        picture: &Picture,
         tier: Tier,
         strip: Option<ScrollHandle>,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Option<AnyElement> {
+        let key = self.image_key(picture, tier, cx);
+        if ImageCache::contains(cx, &key) && !self.images.stale.contains(picture) {
+            return None;
+        }
+        self.images.awaiting_view.set(true);
+        let picture = picture.clone();
         let this = cx.weak_entity();
         let scroll = self.scroll.clone();
-        canvas(
+        let probe = canvas(
             move |bounds, _, cx| {
                 if near(
                     bounds,
@@ -649,38 +693,39 @@ impl Transcript {
                     strip.as_ref().map(ScrollHandle::bounds),
                 ) {
                     cx.defer(move |cx| {
-                        let _ = this.update(cx, |this, cx| this.request_image(path, tier, cx));
+                        let _ = this.update(cx, |this, cx| this.request_image(picture, tier, cx));
                     });
                 }
             },
             |_, _, _, _| {},
         )
         .absolute()
-        .size_full()
-        .into_any_element()
+        .size_full();
+        Some(probe.into_any_element())
     }
 
     fn image_card(
         &mut self,
         owner: &str,
-        path: &str,
+        picture: &Picture,
         fit_within: Option<f32>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let path = picture.path.clone();
         let id = format!("image:{owner}:{path}");
-        if let Some(failure) = self.images.failure(path, Tier::Preview) {
-            return self.image_placeholder(&id, path, &failure, cx);
+        if let Some(failure) = self.images.failure(picture, Tier::Preview) {
+            return self.image_placeholder(&id, picture, &failure, cx);
         }
-        let minimized = self.images.minimized.contains(path);
-        let body = (!minimized).then(|| self.image_preview(&id, path, fit_within, cx));
+        let minimized = self.images.minimized.contains(&*path);
+        let body = (!minimized).then(|| self.image_preview(&id, picture, fit_within, cx));
         let t = tokens(cx);
         let toggle = self.caption_toggle(
             format!("{id}#toggle"),
             path.to_string(),
-            file_name(path),
+            file_name(&path),
             cx,
         );
-        let external_path = path.to_string();
+        let opened = picture.clone();
         let external_id = format!("{id}#external");
         let external = div()
             .id(SharedString::from(external_id.clone()))
@@ -692,7 +737,7 @@ impl Transcript {
             .hover(move |s| s.text_color(t.ink).bg(t.edge.opacity(0.6)))
             .tooltip(|window, cx| Tooltip::new("Open externally").build(window, cx))
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.open_image_externally(&external_path, cx);
+                this.open_image_externally(&opened, cx);
             }))
             .child(icon(Key::External, Size::Xs));
         let header = div()
@@ -703,7 +748,7 @@ impl Transcript {
             .max_w(zpx(PREVIEW_MAX_W))
             .typed(Type::Ui)
             .child(toggle)
-            .when(self.images.dims.contains_key(path), |el| {
+            .when(self.images.dims.contains_key(picture), |el| {
                 el.child(tracked(external_id, external))
             });
         let card = div()
@@ -719,13 +764,13 @@ impl Transcript {
     fn image_preview(
         &mut self,
         id: &str,
-        path: &str,
+        picture: &Picture,
         fit_within: Option<f32>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = tokens(cx);
-        let dims = self.images.dims.get(path).copied();
-        let image = self.cached_image(path, Tier::Preview, cx);
+        let dims = self.images.dims.get(picture).copied();
+        let image = self.cached_image(picture, Tier::Preview, cx);
         let max_w = fit_within.map_or(PREVIEW_MAX_W, |within| within.clamp(THUMB_H, PREVIEW_MAX_W));
         let (w, h) = dims.map_or((max_w, 96.), |d| {
             fit(d.width, d.height, max_w, PREVIEW_MAX_H)
@@ -741,7 +786,7 @@ impl Transcript {
             .border_color(t.edge);
         match image {
             Some(image) => {
-                let open = path.to_string();
+                let open = picture.clone();
                 let preview_id = format!("{id}#preview");
                 tracked(
                     preview_id.clone(),
@@ -754,36 +799,34 @@ impl Transcript {
                             this.open_lightbox(Rc::from([open.clone()]), 0, None, window, cx);
                         }))
                         .child(img(image).size_full().object_fit(ObjectFit::Contain))
-                        .child(self.pin_probe(path, Tier::Preview, None, cx)),
+                        .child(self.pin_probe(picture, Tier::Preview, None, cx))
+                        .children(self.view_probe(picture, Tier::Preview, None, cx)),
                 )
                 .into_any_element()
             }
-            None => {
-                self.images.awaiting_view.set(true);
-                frame
-                    .relative()
-                    .bg(t.panel.opacity(0.6))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .typed(Type::Meta)
-                    .text_color(t.ink_dim)
-                    .child("Loading image…")
-                    .child(self.view_probe(path.to_string(), Tier::Preview, None, cx))
-                    .into_any_element()
-            }
+            None => frame
+                .relative()
+                .bg(t.panel.opacity(0.6))
+                .flex()
+                .items_center()
+                .justify_center()
+                .typed(Type::Meta)
+                .text_color(t.ink_dim)
+                .child("Loading image…")
+                .children(self.view_probe(picture, Tier::Preview, None, cx))
+                .into_any_element(),
         }
     }
 
     fn image_placeholder(
         &self,
         id: &str,
-        path: &str,
+        picture: &Picture,
         failure: &Failure,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = tokens(cx);
-        let retry = path.to_string();
+        let retry = picture.clone();
         let chip = div()
             .id(SharedString::from(id.to_string()))
             .flex()
@@ -810,7 +853,7 @@ impl Transcript {
                     .flex_1()
                     .truncate()
                     .font_family(hyprlayer_ui::fonts::MONO)
-                    .child(path.to_string()),
+                    .child(picture.path.to_string()),
             )
             .child(div().flex_shrink_0().child(failure.label()));
         tracked(id.to_string(), chip).into_any_element()
@@ -823,89 +866,113 @@ impl Transcript {
         cx.notify();
     }
 
-    fn retry_image(&mut self, path: &str, cx: &mut Context<Self>) {
+    fn retry_image(&mut self, picture: &Picture, cx: &mut Context<Self>) {
         self.images.retries += 1;
-        self.images.failed.retain(|(failed, _), _| failed != path);
-        self.images.dims.remove(path);
+        self.images
+            .failed
+            .retain(|(failed, _), _| failed != picture);
+        self.images.dims.remove(picture);
+        self.images
+            .not_kept
+            .retain(|not_kept| not_kept.path != picture.path);
         let session = self.session_key(cx);
-        let path: Arc<str> = Arc::from(path);
-        ImageCache::remove_where(cx, |key| key.session != session || key.path != path);
+        ImageCache::remove_where(cx, |key| key.session != session || key.picture != *picture);
         cx.notify();
     }
 
     fn fetch(
         &self,
-        path: String,
+        picture: &Picture,
         fit: Option<ImageFit>,
         cx: &mut Context<Self>,
     ) -> Option<gpui::Task<Result<Fetched, Failure>>> {
         let client = self.connection.read(cx).client()?;
         let session_id = self.model.read(cx).id().to_string();
-        let read = self.io.spawn(async move {
-            if !client.server_features().session_images {
-                return Err(Failure::ServerTooOld);
-            }
-            // server-compat: gated on session_images
-            failure_of(client.read_session_image(session_id, path, fit).await)
+        let Picture { path, read } = picture.clone();
+        let answer = self.io.spawn(async move {
+            let features = client.server_features();
+            failure_of(match read {
+                Some(_) if !features.tool_images => return Err(Failure::ServerTooOld),
+                None if !features.session_images => return Err(Failure::ServerTooOld),
+                Some(read) => {
+                    let path = Some(path.to_string());
+                    // server-compat: gated on tool_images
+                    let answer = client.read_tool_image(session_id, read.to_string(), path, fit);
+                    answer.await
+                }
+                None => {
+                    // server-compat: gated on session_images
+                    let answer = client.read_session_image(session_id, path.to_string(), fit);
+                    answer.await
+                }
+            })
         });
-        Some(cx.background_spawn(async move { read.await.unwrap_or(Err(Failure::Unavailable)) }))
+        Some(cx.background_spawn(async move { answer.await.unwrap_or(Err(Failure::Unavailable)) }))
     }
 
-    pub(super) fn request_image(&mut self, path: String, tier: Tier, cx: &mut Context<Self>) {
-        let key = self.image_key(&path, tier, cx);
+    pub(super) fn request_image(&mut self, picture: Picture, tier: Tier, cx: &mut Context<Self>) {
+        let key = self.image_key(&picture, tier, cx);
         let owner = cx.entity_id();
-        let busy = self.images.failed.contains_key(&(path.clone(), tier))
-            || self.images.loading.contains(&(path.clone(), tier))
+        let current = ImageCache::contains(cx, &key) && !self.images.stale.contains(&picture);
+        let busy = self.images.failed.contains_key(&(picture.clone(), tier))
+            || self.images.loading.contains(&picture)
             || self.images.loading.len() >= MAX_FETCHES
-            || ImageCache::contains(cx, &key)
+            || current
             || !ImageCache::may_fetch(cx, &key, owner);
         if busy {
             return;
         }
-        let fit = image_cache::fit(tier, key.scale_factor());
-        let Some(fetch) = self.fetch(path.clone(), Some(fit), cx) else {
+        // WHY: the file may have changed since, so every size held is made again from this one read.
+        let keys: Vec<image_cache::Key> = Tier::ALL
+            .into_iter()
+            .filter_map(|held| {
+                let key = self.image_key(&picture, held, cx);
+                (held == tier || ImageCache::contains(cx, &key)).then_some(key)
+            })
+            .collect();
+        let widest = keys.last().map_or(tier, |key| key.tier);
+        let fit = image_cache::fit(widest, key.scale_factor());
+        let Some(fetch) = self.fetch(&picture, Some(fit), cx) else {
             return;
         };
-        self.images.loading.insert((path.clone(), tier));
+        self.images.stale.remove(&picture);
+        self.images.loading.insert(picture.clone());
         cx.spawn(async move |this, cx| {
             let decoded = match fetch.await {
-                Ok(bytes) => {
-                    let key = key.clone();
-                    cx.background_spawn(async move {
-                        image_cache::decode(bytes, &key).await.map_err(|e| match e {
-                            ScaleError::TooLarge => Failure::TooLarge(0),
-                            ScaleError::Undecodable => Failure::Undecodable,
-                        })
-                    })
-                    .await
-                }
+                Ok(fetched) => cx.background_spawn(decode_all(fetched, keys)).await,
                 Err(failure) => Err(failure),
             };
             let _ = this.update(cx, |this, cx| {
-                this.images.loading.remove(&(path.clone(), tier));
+                this.images.loading.remove(&picture);
                 match decoded {
-                    Ok(decoded) => {
-                        this.images.dims.insert(
-                            path,
-                            Dims {
-                                width: decoded.width,
-                                height: decoded.height,
-                            },
-                        );
-                        let wanted = tier != Tier::Full || this.images.lightbox.get().is_some();
-                        if wanted {
-                            let owner = cx.entity_id();
-                            ImageCache::insert(cx, key, decoded.image, owner);
-                        }
+                    Ok((dims, images)) => {
+                        this.images.dims.insert(picture, dims);
+                        let opened = this.images.lightbox.get().is_some();
+                        let owner = cx.entity_id();
+                        images
+                            .into_iter()
+                            .filter(|(key, _)| key.tier != Tier::Full || opened)
+                            .for_each(|(key, image)| ImageCache::insert(cx, key, image, owner));
                     }
+                    Err(failure) if picture.read.is_some() && failure.is_answer() => {
+                        this.images.not_kept.insert(picture);
+                    }
+                    Err(_) if ImageCache::contains(cx, &key) => {}
                     Err(failure) => {
-                        this.images.failed.insert((path, tier), failure);
+                        this.images.failed.insert((picture, tier), failure);
                     }
                 }
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    fn refresh_image(&mut self, picture: &Picture, cx: &mut Context<Self>) {
+        if picture.read.is_none() {
+            self.images.stale.insert(picture.clone());
+            cx.notify();
+        }
     }
 
     fn resolved(&self, path: &str) -> PathBuf {
@@ -916,43 +983,82 @@ impl Transcript {
         }
     }
 
-    fn open_image_externally(&mut self, path: &str, cx: &mut Context<Self>) {
+    fn read_at(&self, picture: &Picture, cx: &App) -> Option<f64> {
+        let entry = self.model.read(cx).entry()?;
+        entry.view.call_times.get(&**picture.read.as_ref()?)?.closed
+    }
+
+    fn open_image_externally(&mut self, picture: &Picture, cx: &mut Context<Self>) {
+        let picture = self.images.resolved(picture);
         let remote = matches!(
             self.connection.read(cx).target(),
             hyprlayer_client::hosts::Target::Remote(_)
         );
-        if !remote {
-            effects::run(
-                Effect::OpenPath {
-                    path: self.resolved(path),
-                    app: None,
-                },
-                cx,
-            );
-            return;
-        }
-        let Some(fetch) = self.fetch(path.to_string(), None, cx) else {
-            return;
-        };
-        let name = file_name(path);
-        cx.spawn(async move |_, cx| {
-            let Ok(Fetched { bytes, .. }) = fetch.await else {
-                return;
-            };
-            let copied = cx
-                .background_spawn(async move { copy_to_temp(&name, &bytes) })
+        let file = (!remote).then(|| self.resolved(&picture.path));
+        let read_at = self.read_at(&picture, cx);
+        self.refresh_image(&picture, cx);
+        cx.spawn(async move |this, cx| {
+            let looked = file.clone();
+            let as_read = cx
+                .background_spawn(async move { looked.filter(|file| unchanged(file, read_at)) })
                 .await;
-            if let Some(path) = copied {
-                cx.update(|cx| effects::run(Effect::OpenPath { path, app: None }, cx));
-            }
+            let opened = match as_read {
+                Some(file) => Ok(file),
+                None => Self::copy_of(&this, &picture, remote, cx)
+                    .await
+                    .or_else(|failure| file.filter(|file| file.is_file()).ok_or(failure)),
+            };
+            cx.update(|cx| match opened {
+                Ok(path) => effects::run(Effect::OpenPath { path, app: None }, cx),
+                Err(failure) => {
+                    let toast = Toast::new("Couldn't open the image", Tone::Bad);
+                    toast::show(toast.body(failure.label()), cx);
+                }
+            });
         })
         .detach();
+    }
+
+    async fn copy_of(
+        this: &WeakEntity<Self>,
+        picture: &Picture,
+        remote: bool,
+        cx: &mut AsyncApp,
+    ) -> Result<PathBuf, Failure> {
+        let fetched = match Self::fetched(this, picture, cx).await {
+            Err(failure) if picture.read.is_some() && failure.is_answer() => {
+                let _ = this.update(cx, |this, cx| {
+                    this.images.not_kept.insert(picture.clone());
+                    cx.notify();
+                });
+                match remote {
+                    true => Self::fetched(this, &Picture::file(&picture.path), cx).await,
+                    false => Err(failure),
+                }
+            }
+            fetched => fetched,
+        }?;
+        let name = named_as(&file_name(&picture.path), &fetched.bytes);
+        cx.background_spawn(async move { copy_to_temp(&name, &fetched.bytes) })
+            .await
+            .ok_or(Failure::Unavailable)
+    }
+
+    async fn fetched(
+        this: &WeakEntity<Self>,
+        picture: &Picture,
+        cx: &mut AsyncApp,
+    ) -> Result<Fetched, Failure> {
+        match this.update(cx, |this, cx| this.fetch(picture, None, cx)) {
+            Ok(Some(fetch)) => fetch.await,
+            _ => Err(Failure::Unavailable),
+        }
     }
 
     fn open_from_thumb(
         &mut self,
         id: &str,
-        paths: Rc<[String]>,
+        pictures: Rc<[Picture]>,
         at: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -963,22 +1069,22 @@ impl Transcript {
         };
         self.images.opener = Some((id.to_string(), handle.clone()));
         cx.notify();
-        self.open_lightbox(paths, at, Some(handle), window, cx);
+        self.open_lightbox(pictures, at, Some(handle), window, cx);
     }
 
     fn open_lightbox(
         &mut self,
-        paths: Rc<[String]>,
+        pictures: Rc<[Picture]>,
         at: usize,
         restore: Option<FocusHandle>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if paths.is_empty() {
+        if pictures.is_empty() {
             return;
         }
         let this = cx.weak_entity();
-        let count = paths.len();
+        let count = pictures.len();
         let place = self.images.lightbox.clone();
         place.set(Some((at.min(count - 1), count)));
         let focus = cx.focus_handle();
@@ -1002,13 +1108,15 @@ impl Transcript {
             let t = tokens(cx);
             let shown = place.get();
             let at = shown.map_or(0, |(at, _)| at);
-            let path = paths[at].clone();
-            let (image, dims, failure) = lightbox_state(&this, &path, shown.is_some(), window, cx);
+            let picture = pictures[at].clone();
+            let path = picture.path.clone();
+            let (image, dims, failure) =
+                lightbox_state(&this, &picture, shown.is_some(), window, cx);
             let viewport = window.viewport_size();
             let max_w = f32::from(DialogSize::X4.width().to_pixels(window.rem_size())) - 48.;
             let max_h = (f32::from(viewport.height) * 0.75).max(120.);
             let (w, h) = dims.map_or((max_w, 200.), |d| fit(d.width, d.height, max_w, max_h));
-            let picture = match (&image, &failure) {
+            let painted = match (&image, &failure) {
                 (Some(image), _) => img(image.clone())
                     .w(px(w))
                     .h(px(h))
@@ -1061,7 +1169,7 @@ impl Transcript {
                 .when(count > 1, |el| {
                     el.child(arrow("image-lightbox-prev", Key::ChevronLeft, -1, at > 0))
                 })
-                .child(picture)
+                .child(painted)
                 .when(count > 1, |el| {
                     el.child(arrow(
                         "image-lightbox-next",
@@ -1071,7 +1179,7 @@ impl Transcript {
                     ))
                 });
             let keys = step.clone();
-            let (external, open_path) = (this.clone(), path.clone());
+            let (external, opened) = (this.clone(), picture.clone());
             let closed = place.clone();
             let released = session.clone();
             let retried = this.clone();
@@ -1153,7 +1261,7 @@ impl Transcript {
                                             })
                                             .on_click(move |_, _, cx| {
                                                 let _ = external.update(cx, |this, cx| {
-                                                    this.open_image_externally(&open_path, cx);
+                                                    this.open_image_externally(&opened, cx);
                                                 });
                                             })
                                             .child(icon(Key::External, Size::Xs))
@@ -1168,7 +1276,7 @@ impl Transcript {
 
 fn lightbox_state(
     this: &WeakEntity<Transcript>,
-    path: &str,
+    picture: &Picture,
     open: bool,
     window: &mut Window,
     cx: &mut App,
@@ -1176,22 +1284,59 @@ fn lightbox_state(
     let Some(view) = this.upgrade() else {
         return (None, None, None);
     };
-    let (key, dims, failure) = {
+    let (picture, key, dims, failure) = {
         let transcript = view.read(cx);
+        let picture = transcript.images.resolved(picture);
         (
-            transcript.image_key(path, Tier::Full, cx),
-            transcript.images.dims.get(path).copied(),
-            transcript.images.failure(path, Tier::Full),
+            picture.clone(),
+            transcript.image_key(&picture, Tier::Full, cx),
+            transcript.images.dims.get(&picture).copied(),
+            transcript.images.failure(&picture, Tier::Full),
         )
     };
     let image = ImageCache::get(cx, &key, this.entity_id());
-    if open && image.is_none() && failure.is_none() {
-        let (this, path) = (this.clone(), path.to_string());
+    let stale = view.read(cx).images.stale.contains(&picture);
+    if open && (image.is_none() || stale) && failure.is_none() {
+        let this = this.clone();
         window.defer(cx, move |_, cx| {
-            let _ = this.update(cx, |this, cx| this.request_image(path, Tier::Full, cx));
+            let _ = this.update(cx, |this, cx| this.request_image(picture, Tier::Full, cx));
         });
     }
     (image, dims, failure)
+}
+
+async fn decode_all(
+    fetched: Fetched,
+    keys: Vec<image_cache::Key>,
+) -> Result<(Dims, Vec<(image_cache::Key, Arc<RenderImage>)>), Failure> {
+    let mut images = Vec::with_capacity(keys.len());
+    for key in keys {
+        let image = image_cache::decode(&fetched, &key)
+            .await
+            .map_err(|e| match e {
+                ScaleError::TooLarge => Failure::TooLarge(0),
+                ScaleError::Undecodable => Failure::Undecodable,
+            })?;
+        images.push((key, image));
+    }
+    let dims = Dims {
+        width: fetched.width,
+        height: fetched.height,
+    };
+    Ok((dims, images))
+}
+
+fn unchanged(file: &Path, read_at: Option<f64>) -> bool {
+    std::fs::metadata(file).is_ok_and(|meta| meta.is_file() && !changed_since(&meta, read_at))
+}
+
+fn named_as(name: &str, bytes: &[u8]) -> String {
+    let (stem, ext) = name.rsplit_once('.').unwrap_or((name, ""));
+    let ext = ext.to_ascii_lowercase();
+    match ImageFormat::sniff(bytes).map(ImageFormat::ext) {
+        Some(real) if real != ext.replace("jpeg", "jpg") => format!("{stem}.{real}"),
+        _ => name.to_string(),
+    }
 }
 
 fn copy_to_temp(name: &str, bytes: &[u8]) -> Option<PathBuf> {
