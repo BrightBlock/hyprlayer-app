@@ -26,7 +26,9 @@ impl SessionModel {
             .auth_card()
             .and_then(|harness| match self.sign_in_at(cx) {
                 SignInAt::Harness => Some(SignedIn::Harness(harness.into())),
-                SignInAt::Lead => Some(SignedIn::LeadCodex),
+                SignInAt::Lead => Some(SignedIn::LeadCodex(
+                    self.connection.read(cx).target().name(),
+                )),
                 SignInAt::Unknown => None,
             });
         if wanted.is_some() && wanted == cx.global::<SignIns>().latest && !self.lead_signed_out() {
@@ -335,11 +337,9 @@ impl SessionModel {
     }
 
     pub fn sign_in_at(&self, cx: &App) -> SignInAt {
-        let lead_codex = self.lead
-            && self.auth_card() == Some(Harness::Codex)
-            && (self.connection.read(cx).client())
-                .is_some_and(|client| client.server_features().lead_codex_sign_in);
-        match lead_codex {
+        let legacy = (self.connection.read(cx).client())
+            .is_some_and(|client| !client.server_features().lead_codex_sign_in);
+        match self.lead && self.auth_card() == Some(Harness::Codex) && !legacy {
             true => self.sign_in_at,
             false => SignInAt::Harness,
         }
@@ -358,17 +358,28 @@ impl SessionModel {
         if check != self.auth_check {
             return;
         }
-        self.sign_in_at = match result {
-            Ok(LeadCodexSignIn { own: true, .. }) => SignInAt::Lead,
-            Ok(_) => SignInAt::Harness,
+        match result {
+            Ok(LeadCodexSignIn { own: true, .. }) => {
+                self.sign_in_at = SignInAt::Lead;
+                self.structural_rev += 1;
+                cx.notify();
+                self.check_logins(cx);
+            }
+            Ok(_) => {
+                self.sign_in_at = SignInAt::Harness;
+                self.structural_rev += 1;
+                cx.notify();
+                self.check_logins(cx);
+            }
             Err(e) => {
                 log::warn!("reading {}'s sign-in home failed: {}", self.id, e.message);
-                SignInAt::Harness
+                if self.auth_card().is_some() {
+                    self.after(AUTH_POLL, Msg::AuthDue(check));
+                } else {
+                    self.auth_polling = false;
+                }
             }
-        };
-        self.structural_rev += 1;
-        cx.notify();
-        self.check_logins(cx);
+        }
     }
 
     /// Starts the poll when a card shows; it stops itself once none does.

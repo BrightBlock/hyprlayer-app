@@ -34,6 +34,7 @@ pub const CODEX: Spec = Spec {
 struct Login {
     view: Entity<TerminalView>,
     spec: Spec,
+    settled: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -101,8 +102,9 @@ impl Login {
         cx: &mut Context<Self>,
     ) -> Self {
         let subs = vec![
-            cx.observe_in(&view, window, move |_, view, window, cx| {
-                if view.read(cx).exited() == Some(Some(0)) {
+            cx.observe_in(&view, window, move |this, view, window, cx| {
+                if !this.settled && view.read(cx).exited() == Some(Some(0)) {
+                    this.settled = true;
                     window.close_dialog(cx);
                     let signed_in = signed_in.clone();
                     cx.defer(move |cx| signed_in(cx));
@@ -113,6 +115,7 @@ impl Login {
         Self {
             view,
             spec,
+            settled: false,
             _subs: subs,
         }
     }

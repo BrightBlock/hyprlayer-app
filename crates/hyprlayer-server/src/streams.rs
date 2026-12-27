@@ -602,6 +602,7 @@ pub(crate) enum StreamSource {
         frames: Box<Frames>,
         acks: FrameAcks,
     },
+    Exited(Option<i32>),
     Session {
         session_id: String,
         /// Filled by `attach_session`, and by a resume that names the row
@@ -818,13 +819,22 @@ pub(crate) async fn prepare_stream(
                 .await
                 .wire()?;
             let stream_id = server.streams().next_id();
-            Ok((
-                StreamResponse::Terminal {
-                    terminal_id: attachment.terminal_id,
-                    stream_id,
-                },
-                Some(terminal_source(server, attachment.live, stream_id, None).0),
-            ))
+            match attachment {
+                Some(attachment) => Ok((
+                    StreamResponse::Terminal {
+                        terminal_id: attachment.terminal_id,
+                        stream_id,
+                    },
+                    Some(terminal_source(server, attachment.live, stream_id, None).0),
+                )),
+                None => Ok((
+                    StreamResponse::Terminal {
+                        terminal_id: String::new(),
+                        stream_id,
+                    },
+                    Some(StreamSource::Exited(Some(0))),
+                )),
+            }
         }
         StreamRequest::AgentOpen {
             workstream_id,
@@ -1290,6 +1300,12 @@ async fn run_stream(
         StreamSource::Terminal(live) => forward_terminal(stream_id, live, &tx).await,
         StreamSource::Frames { live, frames, acks } => {
             forward_frames(stream_id, live, frames, acks, &tx).await
+        }
+        StreamSource::Exited(code) => {
+            if let Some(ready) = tx.ready().await {
+                ready.send(stream_id, &JsonTerminalEvent::Exited { code });
+            }
+            "already settled"
         }
         StreamSource::Session {
             session_id,

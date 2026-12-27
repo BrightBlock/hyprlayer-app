@@ -34,7 +34,7 @@ use super::agent_control::pty_agents::{
 use super::agent_control::{
     AgentControlEndpoint, AgentIdentity, antigravity, inject, resume, spawn,
 };
-use super::sessions::lead_codex_home::LeadCodexHomes;
+use super::sessions::lead_codex_home::{ActiveSignIn, LeadCodexHomes};
 
 type CodexGateCell = tokio::sync::OnceCell<CodexGate>;
 
@@ -451,11 +451,38 @@ impl TerminalService<'_> {
     pub async fn open_lead_codex_sign_in(
         &self,
         req: OpenLeadCodexSignInRequest,
-    ) -> Result<TerminalAttachment> {
+    ) -> Result<Option<TerminalAttachment>> {
         ensure_running(self.runtime)?;
-        let bin = self.runtime.binaries.require(BinaryKind::Codex).await?;
+        let _op = self.runtime.lead_codex_sign_in.lock_op().await;
         let homes = LeadCodexHomes::of(self.runtime);
         let codex_home = blocking(move || homes.own_home()).await?;
+        match self.runtime.lead_codex_sign_in.settle() {
+            ActiveSignIn::Running {
+                terminal_id,
+                session,
+                lease,
+            } => {
+                if self.runtime.terminals.get(&terminal_id).await.is_some() {
+                    let live = session.subscribe().with_lease(lease);
+                    return Ok(Some(TerminalAttachment { terminal_id, live }));
+                }
+                self.runtime.lead_codex_sign_in.clear_attempt(&terminal_id);
+                session.wait_exited().await;
+            }
+            ActiveSignIn::Stopping(session) => {
+                session.wait_exited().await;
+            }
+            ActiveSignIn::None => {}
+        }
+        let bin = self.runtime.binaries.require(BinaryKind::Codex).await?;
+        let path = self.runtime.binaries.augmented_path().await;
+        let signed_in = codex::probe::signed_in_at(&bin, &path, &codex_home).await?;
+        let (rejected, signed_in_this_run) = self.runtime.lead_codex_sign_in.status();
+        let needs_reauth = rejected
+            || (!signed_in_this_run && self.runtime.sessions().own_lead_needs_auth().await?);
+        if signed_in && !needs_reauth {
+            return Ok(None);
+        }
         let args = ["login", "-c", codex::FILE_SIGN_IN].map(str::to_string);
         let (shell, args) = match cfg!(windows) {
             true => {
@@ -481,7 +508,14 @@ impl TerminalService<'_> {
             workstream_id: "harness".into(),
         })
         .map_err(|e| io_context("open pty", e))?;
-        Ok(self.register(session).await)
+        let terminal_id = uuid::Uuid::new_v4().to_string();
+        let lease = self
+            .runtime
+            .lead_codex_sign_in
+            .record_attempt(terminal_id.clone(), session.clone());
+        let mut attachment = self.register_with_id(terminal_id, session).await;
+        attachment.live = attachment.live.with_lease(lease);
+        Ok(Some(attachment))
     }
 
     pub async fn open_agent(&self, req: OpenAgentTerminalRequest) -> Result<TerminalAttachment> {

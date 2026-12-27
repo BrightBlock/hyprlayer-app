@@ -178,6 +178,70 @@
         }
       ],
       "step": "links are refused again, as after turning Developer Mode off"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "exit": 0,
+            "newLogins": 0,
+            "ownKept": true,
+            "usersKept": true
+          },
+          "guard": "it starts no second codex login and leaves the working login intact",
+          "ok": true
+        }
+      ],
+      "step": "signing in again while the shared home already has a working login"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "afterTotal": 2,
+            "exits": [
+              0,
+              0
+            ],
+            "freshAfterVanish": true,
+            "joinedSame": true,
+            "logins": 2,
+            "ownKept": true
+          },
+          "guard": "the vanished attempt is cleared, concurrent callers join one terminal, and closing one keeps it running",
+          "ok": true
+        }
+      ],
+      "step": "two clients open sign-in at once, and a vanished client never blocks the next"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "loginCode": "lead_codex_sign_in",
+            "msgCode": "lead_codex_sign_in",
+            "newLogins": 0,
+            "usersKept": true
+          },
+          "guard": "a linked shared home is refused before any login starts, leaving the user's sign-in intact",
+          "ok": true
+        }
+      ],
+      "step": "the shared home is a link to the user's codex home"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "loginCode": "lead_codex_sign_in",
+            "newLogins": 0,
+            "usersKept": true
+          },
+          "guard": "a shared home resolving to the user's CODEX_HOME is refused before any login starts",
+          "ok": true
+        }
+      ],
+      "step": "the user's CODEX_HOME points at the shared sign-in folder"
     }
   ]
 }

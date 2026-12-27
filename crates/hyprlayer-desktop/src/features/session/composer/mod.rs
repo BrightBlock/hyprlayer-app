@@ -315,7 +315,8 @@ impl Composer {
                 _ => {}
             }),
             cx.observe_global_in::<SignIns>(window, |this, window, cx| {
-                if lead_sign_in::landed(cx) && this.lead_signed_out(cx) {
+                let target = this.connection.read(cx).target().name();
+                if lead_sign_in::landed_on(&target, cx) && this.lead_signed_out(cx) {
                     this.retry_lead(window, cx);
                 }
             }),

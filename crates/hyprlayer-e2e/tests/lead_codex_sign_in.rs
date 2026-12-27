@@ -6,7 +6,7 @@ use hyprlayer_core::{Harness, SessionEvent};
 use hyprlayer_e2e::agent_stub::{lines, set_level};
 use hyprlayer_e2e::flows::onboard_and_import;
 use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value};
-use hyprlayer_e2e::{codex_lead_stub, goal_stub, json, text};
+use hyprlayer_e2e::{codex_lead_stub, goal_stub, json, symlinks, text};
 use hyprlayer_server::client::RpcClient;
 
 const IO: Duration = Duration::from_secs(30);
@@ -249,6 +249,121 @@ async fn lead_codex_sign_in() {
         good_link.clone(),
     );
 
+    j.step("signing in again while the shared home already has a working login");
+    let logins_before = codex_lead_stub::logins(&sandbox).len();
+    let exit = sign_in(&c).await;
+    let redundant = json!({
+        "exit": exit,
+        "newLogins": codex_lead_stub::logins(&sandbox).len() - logins_before,
+        "ownKept": own_home.join("auth.json").is_file(),
+        "usersKept": kept(&users),
+    });
+    j.guard(
+        "it starts no second codex login and leaves the working login intact",
+        redundant == json!({ "exit": 0, "newLogins": 0, "ownKept": true, "usersKept": true }),
+        redundant.clone(),
+    );
+
+    j.step("two clients open sign-in at once, and a vanished client never blocks the next");
+    std::fs::remove_file(own_home.join("auth.json")).expect("sign the stand-in out");
+    codex_lead_stub::set_control(&sandbox, "login-hold");
+    let logins_before = codex_lead_stub::logins(&sandbox).len();
+    let vanished = server.client();
+    let (vanished_tid, vanished_stream, _vanished_term) = vanished
+        .spawn_lead_codex_sign_in_stream(100, 30)
+        .await
+        .expect("start the first attempt");
+    wait_for_logins(&sandbox, logins_before + 1).await;
+    let _ = vanished.cancel_stream(vanished_stream).await;
+    drop(_vanished_term);
+    drop(vanished);
+
+    let (first_tid, _first_stream, mut first_term) = c
+        .spawn_lead_codex_sign_in_stream(100, 30)
+        .await
+        .expect("start after the vanished client");
+    wait_for_logins(&sandbox, logins_before + 2).await;
+    let joiner = server.client();
+    let (joined_tid, joined_stream, joined_term) = joiner
+        .spawn_lead_codex_sign_in_stream(100, 30)
+        .await
+        .expect("join the running sign-in");
+    let _ = joiner.cancel_stream(joined_stream).await;
+    drop(joined_term);
+    let (rejoined_tid, _rejoined_stream, mut rejoined_term) = joiner
+        .spawn_lead_codex_sign_in_stream(100, 30)
+        .await
+        .expect("rejoin the still-running sign-in");
+    let logins_while_shared = codex_lead_stub::logins(&sandbox).len() - logins_before;
+    codex_lead_stub::clear_control(&sandbox, "login-hold");
+    let first_exit = wait_exit(&mut first_term).await;
+    let rejoined_exit = wait_exit(&mut rejoined_term).await;
+    let concurrent = json!({
+        "freshAfterVanish": first_tid != vanished_tid,
+        "joinedSame": joined_tid == first_tid && rejoined_tid == first_tid,
+        "logins": logins_while_shared,
+        "exits": [first_exit, rejoined_exit],
+        "afterTotal": codex_lead_stub::logins(&sandbox).len() - logins_before,
+        "ownKept": own_home.join("auth.json").is_file(),
+    });
+    j.guard(
+        "the vanished attempt is cleared, concurrent callers join one terminal, and closing one keeps it running",
+        concurrent
+            == json!({ "freshAfterVanish": true, "joinedSame": true, "logins": 2, "exits": [0, 0], "afterTotal": 2, "ownKept": true }),
+        concurrent.clone(),
+    );
+
+    j.step("the shared home is a link to the user's codex home");
+    std::fs::remove_dir_all(&own_home).expect("remove the shared home");
+    symlinks::folder_link(sandbox.home.join(".codex"), &own_home).expect("link the shared home");
+    let logins_before = codex_lead_stub::logins(&sandbox).len();
+    let login_err = c
+        .spawn_lead_codex_sign_in_stream(100, 30)
+        .await
+        .err()
+        .map(|e| e.code);
+    let msg_err = message_lead(&mut j, &c, &first, "E2E_LINKED_HOME")
+        .await
+        .err();
+    remove_folder_link(&own_home);
+    let linked_home = json!({
+        "loginCode": login_err,
+        "msgCode": msg_err,
+        "newLogins": codex_lead_stub::logins(&sandbox).len() - logins_before,
+        "usersKept": kept(&users),
+    });
+    j.guard(
+        "a linked shared home is refused before any login starts, leaving the user's sign-in intact",
+        linked_home
+            == json!({ "loginCode": "lead_codex_sign_in", "msgCode": "lead_codex_sign_in", "newLogins": 0, "usersKept": true }),
+        linked_home.clone(),
+    );
+
+    j.step("the user's CODEX_HOME points at the shared sign-in folder");
+    server.shutdown(&c).await;
+    std::fs::create_dir_all(&own_home).expect("make the shared home");
+    let shared_user_auth = own_home.join("auth.json");
+    std::fs::write(&shared_user_auth, USERS_LOGIN).expect("user's login inside CODEX_HOME");
+    sandbox.set_env("CODEX_HOME", own_home.to_string_lossy().as_ref());
+    let server = Server::start(&sandbox).await;
+    let c = server.client();
+    let logins_before = codex_lead_stub::logins(&sandbox).len();
+    let same_dir_err = c
+        .spawn_lead_codex_sign_in_stream(100, 30)
+        .await
+        .err()
+        .map(|e| e.code);
+    let same_dir = json!({
+        "loginCode": same_dir_err,
+        "newLogins": codex_lead_stub::logins(&sandbox).len() - logins_before,
+        "usersKept": kept(&shared_user_auth),
+    });
+    j.guard(
+        "a shared home resolving to the user's CODEX_HOME is refused before any login starts",
+        same_dir == json!({ "loginCode": "lead_codex_sign_in", "newLogins": 0, "usersKept": true }),
+        same_dir.clone(),
+    );
+
     server.shutdown(&c).await;
     j.finish();
 }
@@ -282,6 +397,10 @@ async fn sign_in(c: &RpcClient) -> Option<i32> {
         .spawn_lead_codex_sign_in_stream(100, 30)
         .await
         .expect("open the sign-in");
+    wait_exit(&mut terminal).await
+}
+
+async fn wait_exit(terminal: &mut hyprlayer_server::client::TerminalStream) -> Option<i32> {
     tokio::time::timeout(IO, async {
         while let Some(event) = terminal.recv().await {
             if let hyprlayer_core::models::TerminalEvent::Exited { code } = event {
@@ -292,6 +411,22 @@ async fn sign_in(c: &RpcClient) -> Option<i32> {
     })
     .await
     .expect("the sign-in ends")
+}
+
+async fn wait_for_logins(sandbox: &Sandbox, expected: usize) {
+    let deadline = tokio::time::Instant::now() + IO;
+    while codex_lead_stub::logins(sandbox).len() < expected
+        && tokio::time::Instant::now() < deadline
+    {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+fn remove_folder_link(path: &Path) {
+    #[cfg(windows)]
+    let _ = std::fs::remove_dir(path);
+    #[cfg(unix)]
+    let _ = std::fs::remove_file(path);
 }
 
 async fn status(j: &mut Journey, c: &RpcClient, session_id: &str) -> Value {

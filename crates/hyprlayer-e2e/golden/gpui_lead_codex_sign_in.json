@@ -138,6 +138,50 @@
         }
       ],
       "step": "a claude Lead's chat sends after the project moves to codex, which is signed out"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "recovered": {
+              "newLogins": 1,
+              "recovered": true,
+              "resumed": true,
+              "settings": false
+            },
+            "whileDown": {
+              "authSeen": true,
+              "card": false,
+              "settings": false
+            }
+          },
+          "guard": "the card waits without showing user Codex settings, then shows the Lead's sign-in and resumes",
+          "ok": true
+        }
+      ],
+      "step": "a failed sign-in home lookup stays unknown, never opens user Codex settings, and retries"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "cards": [
+              true,
+              true
+            ],
+            "heardTwo": true,
+            "loginsAfterOne": 1,
+            "loginsAfterTwo": 1,
+            "sentOne": 1,
+            "sentTwo": 1,
+            "settledTwo": true,
+            "startedOne": true
+          },
+          "guard": "the second window starts no second codex login and sends its kept message once",
+          "ok": true
+        }
+      ],
+      "step": "two windows show the card; signing in at one lets the other settle without revoking it"
     }
   ]
 }

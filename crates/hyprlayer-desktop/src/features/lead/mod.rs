@@ -37,6 +37,7 @@ pub struct LeadAsk {
     /// The last send's failure, shown over the kept draft until the next edit or send.
     pub error: Option<crate::error::UiError>,
     dock: WeakEntity<LeadDockView>,
+    target: String,
     project: String,
     _input: Subscription,
     _signed_in: Subscription,
@@ -49,6 +50,7 @@ impl LeadAsk {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let target = cx.global::<Services>().connection.read(cx).target().name();
         let input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Ask the Lead to start, check or land work…")
         });
@@ -68,7 +70,12 @@ impl LeadAsk {
                 },
             );
         let signed_in = cx.observe_global_in::<SignIns>(window, |this, window, cx| {
-            if lead_sign_in::landed(cx) && this.error.as_ref().is_some_and(lead_sign_in::needed) {
+            let on_same_server =
+                cx.global::<Services>().connection.read(cx).target().name() == this.target;
+            if on_same_server
+                && lead_sign_in::landed_on(&this.target, cx)
+                && this.error.as_ref().is_some_and(lead_sign_in::needed)
+            {
                 this.submit(window, cx);
             }
         });
@@ -77,6 +84,7 @@ impl LeadAsk {
             sending: false,
             error: None,
             dock,
+            target,
             project,
             _input: typed,
             _signed_in: signed_in,
@@ -236,7 +244,9 @@ impl LeadDockView {
                 if sent {
                     let ws = this.lead_for(&path, cx).and_then(|l| l.workstream_id);
                     this.dock.clear_note(ws.as_deref());
-                    this.dock.expand_on_send = Some(path);
+                    if this.props.project.as_deref() == Some(path.as_str()) {
+                        this.dock.expand_on_send = Some(path);
+                    }
                     this.sync_lead_state(window, cx);
                     cx.notify();
                 }

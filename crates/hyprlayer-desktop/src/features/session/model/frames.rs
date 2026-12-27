@@ -31,6 +31,9 @@ impl SessionModel {
             Notice::Connected => {
                 self.tail_reads = true;
                 self.read_context(cx);
+                if self.sign_in_at(cx) == super::SignInAt::Unknown {
+                    self.check_logins(cx);
+                }
                 if self.entry.is_some() {
                     self.liveness(Msg::Reattach, cx);
                 } else if self.meta.is_some() {

@@ -175,10 +175,10 @@ impl From<hyprlayer_core::Harness> for HarnessTab {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SignedIn {
     Harness(HarnessTab),
-    LeadCodex,
+    LeadCodex(String),
 }
 
 #[derive(Default)]

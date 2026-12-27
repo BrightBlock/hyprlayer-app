@@ -1627,6 +1627,7 @@ impl SessionService<'_> {
                 guard: inject::codex_lead_guard_command(&endpoint.ctl, project_path),
                 writable,
             },
+            own_sign_in,
         })
     }
 
@@ -2379,7 +2380,7 @@ impl SessionService<'_> {
                 lead_prompt.as_deref(),
             )
             .await;
-        let (driver, rx, launched_mode) = match spawned {
+        let (driver, rx, launched_mode, own_codex_sign_in) = match spawned {
             Ok(spawned) => spawned,
             Err(e) => {
                 tracing::error!("session {session_id}: {described} failed to start: {e}");
@@ -2494,6 +2495,7 @@ impl SessionService<'_> {
             self.runtime.handle.clone(),
             session_id.clone(),
             session.harness,
+            own_codex_sign_in,
             token,
         );
         if resume {
@@ -2586,6 +2588,7 @@ impl SessionService<'_> {
         Arc<dyn AgentDriver>,
         broadcast::Receiver<SessionEvent>,
         Option<PermissionMode>,
+        bool,
     )> {
         let LaunchSessionParams {
             session,
@@ -2634,7 +2637,7 @@ impl SessionService<'_> {
                         .await
                         .map_err(|detail| CoreError::Opencode { detail })?;
                 let driver: Arc<dyn AgentDriver> = driver;
-                Ok((driver, rx, None))
+                Ok((driver, rx, None, false))
             }
             Harness::Codex => {
                 let bin = self.runtime.binaries.require(BinaryKind::Codex).await?;
@@ -2713,6 +2716,7 @@ impl SessionService<'_> {
                     PriorTurns::default()
                 };
 
+                let own_sign_in = lead.as_ref().is_some_and(|lead| lead.own_sign_in);
                 let (driver, rx) = CodexDriver::spawn(CodexSpawnConfig {
                     codex_bin: bin,
                     cwd: PathBuf::from(&session.cwd),
@@ -2740,7 +2744,7 @@ impl SessionService<'_> {
                     driver.set_collab_mode(Some(CollabMode::Default));
                 }
                 let driver: Arc<dyn AgentDriver> = Arc::new(driver);
-                Ok((driver, rx, Some(permission_mode)))
+                Ok((driver, rx, Some(permission_mode), own_sign_in))
             }
             Harness::Claude => {
                 let claude = self.runtime.binaries.require(BinaryKind::Claude).await?;
@@ -2860,7 +2864,7 @@ impl SessionService<'_> {
                     claude_version,
                 })?;
                 let driver: Arc<dyn AgentDriver> = Arc::new(driver);
-                Ok((driver, rx, Some(permission_mode)))
+                Ok((driver, rx, Some(permission_mode), false))
             }
             Harness::Antigravity => {
                 let bin = self
@@ -3022,7 +3026,7 @@ impl SessionService<'_> {
                 })
                 .await?;
                 let driver: Arc<dyn AgentDriver> = Arc::new(driver);
-                Ok((driver, rx, Some(permission_mode)))
+                Ok((driver, rx, Some(permission_mode), false))
             }
         }
     }
@@ -3203,6 +3207,7 @@ struct CodexLead {
     env: Vec<(String, String)>,
     args: Vec<String>,
     sandbox: LeadSandbox,
+    own_sign_in: bool,
 }
 
 const CODEX_MODEL_KEYS: [&str; 4] = [
@@ -3298,6 +3303,7 @@ fn spawn_relay(
     runtime: Weak<HyprlayerRuntime>,
     session_id: String,
     harness: Harness,
+    own_codex_sign_in: bool,
     token: Option<TokenGuard>,
 ) {
     // The driver's broadcast drops what a slow reader misses, so it is drained at once
@@ -3354,6 +3360,19 @@ fn spawn_relay(
             }
             let turn_ended = matches!(event, SessionEvent::TurnDone { .. });
             if let Some(rt) = &rt {
+                if own_codex_sign_in {
+                    match &event {
+                        SessionEvent::AssistantText {
+                            auth_required: true,
+                            ..
+                        } => rt.lead_codex_sign_in.mark_rejected(),
+                        SessionEvent::TurnDone {
+                            turn_status: Some(status),
+                            ..
+                        } if status == "completed" => rt.lead_codex_sign_in.mark_working(),
+                        _ => {}
+                    }
+                }
                 // Keeps a resume asking for the new mode from relaunching.
                 if let SessionEvent::PermissionModeChanged { mode } = event {
                     rt.session_registry

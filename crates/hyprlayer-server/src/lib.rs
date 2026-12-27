@@ -1066,9 +1066,7 @@ async fn read_requests<R: AsyncRead + Unpin>(
                                 streams::StreamResponse::Terminal { terminal_id, .. }
                                     if matches!(
                                         command,
-                                        "spawn_cli_terminal"
-                                            | "spawn_shell_terminal"
-                                            | "spawn_lead_codex_sign_in"
+                                        "spawn_cli_terminal" | "spawn_shell_terminal"
                                     ) =>
                                 {
                                     Some(terminal_id.clone())

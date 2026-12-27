@@ -21,9 +21,9 @@ pub(crate) fn needed(error: &UiError) -> bool {
     error.code == "lead_codex_signed_out"
 }
 
-pub(crate) fn landed(cx: &App) -> bool {
+pub(crate) fn landed_on(target: &str, cx: &App) -> bool {
     cx.try_global::<SignIns>()
-        .is_some_and(|s| s.latest == Some(SignedIn::LeadCodex))
+        .is_some_and(|s| s.latest.as_ref() == Some(&SignedIn::LeadCodex(target.to_string())))
 }
 
 pub(crate) fn button(
@@ -41,7 +41,14 @@ pub(crate) fn button(
             !disabled,
             |el| {
                 el.on_click(move |_, window, cx| {
-                    open_lead_codex_login(&connection, &io, signed_in, window, cx)
+                    let target = connection.read(cx).target().name();
+                    open_lead_codex_login(
+                        &connection,
+                        &io,
+                        move |cx| signed_in(target.clone(), cx),
+                        window,
+                        cx,
+                    )
                 })
             },
         ),
@@ -49,8 +56,8 @@ pub(crate) fn button(
     .into_any_element()
 }
 
-fn signed_in(cx: &mut App) {
-    cx.update_default_global::<SignIns, _>(|s, _| s.latest = Some(SignedIn::LeadCodex));
+fn signed_in(target: String, cx: &mut App) {
+    cx.update_default_global::<SignIns, _>(|s, _| s.latest = Some(SignedIn::LeadCodex(target)));
 }
 
 pub(crate) fn card(

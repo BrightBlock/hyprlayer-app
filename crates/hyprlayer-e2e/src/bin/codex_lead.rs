@@ -54,6 +54,11 @@ fn login(args: &[String]) {
         .to_string(),
     );
     println!("Starting local login server on http://localhost:1455.");
+    let _ = std::io::stdout().flush();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while control("login-hold").exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
     if control("login-fails").exists() {
         println!("Error logging in: Login was not completed");
         std::process::exit(1);
@@ -136,6 +141,13 @@ fn app_server(args: &[String]) {
         let (Some(id), Some(method)) = (request.get("id"), request["method"].as_str()) else {
             continue;
         };
+        if method == "account/read" && control("probe-fails").exists() {
+            emit(&json!({ "id": id, "error": {
+                "code": -32000,
+                "message": "account probe failed",
+            } }));
+            continue;
+        }
         if method == "thread/resume" && !thread_file().exists() {
             emit(&json!({ "id": id, "error": {
                 "code": -32600,

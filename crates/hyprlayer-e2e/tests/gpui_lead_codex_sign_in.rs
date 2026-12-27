@@ -76,6 +76,29 @@ fn type_in_chat(shell: &mut Shell, message: &str) {
     shell.key("enter");
 }
 
+fn focus_lead_ask(shell: &mut Shell) {
+    shell.nav(|n, window, cx| {
+        if let Some(a) = n.lead_ask(cx) {
+            use gpui::Focusable as _;
+            a.read(cx).input.read(cx).focus_handle(cx).focus(window, cx);
+        }
+    });
+}
+
+fn import_project(io: &Io, client: &RpcClient, sandbox: &Sandbox, repo: &Path) -> String {
+    io.handle()
+        .block_on(client.import_project(
+            sandbox.as_given(repo).display().to_string(),
+            None,
+            None,
+            None,
+            None,
+            None,
+        ))
+        .expect("import_project")
+        .path
+}
+
 #[test]
 fn gpui_lead_codex_sign_in() {
     let io = Io::start();
@@ -88,6 +111,7 @@ fn gpui_lead_codex_sign_in() {
     sandbox.set_env("HYPRLAYER_REFUSE_LEAD_CODEX_LINK", "1");
     let own_home = sandbox.app_data.join("codex-lead-sign-in");
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
+    let repo_two = sandbox.fixture_repo("two", &[("README.md", "# two\n")]);
     let mut j = Journey::new("gpui_lead_codex_sign_in", &sandbox);
     let server = io.handle().block_on(Server::start(&sandbox));
     let client = server.client();
@@ -303,6 +327,103 @@ fn gpui_lead_codex_sign_in() {
             == json!({ "seated": true, "card": true, "draft": "E2E_SWITCHED", "claudeSits": true })
             && after == json!({ "moved": true, "sent": [0, 1], "draft": "", "logins": 6 }),
         json!({ "before": before, "after": after }),
+    );
+
+    j.step(
+        "a failed sign-in home lookup stays unknown, never opens user Codex settings, and retries",
+    );
+    codex_lead_stub::expire_sign_in(&sandbox);
+    codex_lead_stub::set_control(&sandbox, "probe-fails");
+    type_in_chat(&mut shell, "E2E_PROBE_FAILS");
+    let (auth_seen, _) = shell.wait(SETTLE, |d| auth_row(d).is_some());
+    let (wrong_settings, d) = shell.wait(Duration::from_secs(2), settings_button);
+    let while_down = json!({
+        "authSeen": auth_seen,
+        "settings": wrong_settings,
+        "card": transcript_card(&d),
+    });
+    codex_lead_stub::clear_control(&sandbox, "probe-fails");
+    let (recovered, d) = shell.wait(Duration::from_secs(12), transcript_card);
+    let id = auth_row(&d).unwrap_or_default();
+    let settings_after = settings_button(&d);
+    let logins_before = logins(&sandbox);
+    shell.click(&format!("auth:{id}:sign-in"));
+    let (resumed, _) = shell.wait(LEAD_START, |d| !transcript_card(d) && heard(d, 2));
+    let lookup_recovered = json!({
+        "recovered": recovered,
+        "settings": settings_after,
+        "resumed": resumed,
+        "newLogins": logins(&sandbox) - logins_before,
+    });
+    j.guard(
+        "the card waits without showing user Codex settings, then shows the Lead's sign-in and resumes",
+        while_down == json!({ "authSeen": true, "settings": false, "card": false })
+            && lookup_recovered
+                == json!({ "recovered": true, "settings": false, "resumed": true, "newLogins": 1 }),
+        json!({ "whileDown": while_down, "recovered": lookup_recovered }),
+    );
+
+    j.step(
+        "two windows show the card; signing in at one lets the other settle without revoking it",
+    );
+    let project_two = import_project(&io, &client, &sandbox, &repo_two);
+    io.handle()
+        .block_on(client.set_lead_harness(project_two.clone(), Some(Harness::Codex)))
+        .expect("set_lead_harness two");
+    sign_out(&own_home);
+    let mut other = Shell::open_as(&io, &sandbox, "w2", |c| c);
+    let row_two = format!("projects:{project_two}");
+    for win in [&mut shell, &mut other] {
+        win.wait(SETTLE, |d| painted(d, &row_two));
+        win.click(&row_two);
+        win.wait(SETTLE, |d| painted(d, "lead-dock"));
+    }
+    focus_lead_ask(&mut shell);
+    shell.type_text("E2E_WIN_ONE");
+    shell.key("enter");
+    let (card_one, _) = shell.wait(LEAD_START, |d| painted(d, ASK_CARD));
+    focus_lead_ask(&mut other);
+    other.type_text("E2E_WIN_TWO");
+    other.key("enter");
+    let (card_two, _) = other.wait(LEAD_START, |d| painted(d, ASK_CARD));
+    let logins_before = logins(&sandbox);
+    shell.click("lead-ask-sign-in:sign-in");
+    let (started_one, d1) = shell.wait(LEAD_START, |d| {
+        lead(d)["session"].is_string() && heard(d, 1) && !painted(d, DIALOG)
+    });
+    let session_two = text(lead(&d1), "/session");
+    j.alias(&session_two, "$LEAD_TWO");
+    let logins_after_one = logins(&sandbox) - logins_before;
+    other.click("lead-ask-sign-in:sign-in");
+    let (settled_two, _) = other.wait(LEAD_START, |d| {
+        !painted(d, DIALOG) && !painted(d, ASK_CARD) && lead(d)["ask"] == json!("")
+    });
+    let (heard_two, _) = other.wait(LEAD_START, |d| heard(d, 2));
+    let two_windows = json!({
+        "cards": [card_one, card_two],
+        "startedOne": started_one,
+        "settledTwo": settled_two,
+        "heardTwo": heard_two,
+        "loginsAfterOne": logins_after_one,
+        "loginsAfterTwo": logins(&sandbox) - logins_before,
+        "sentOne": sent(&io, &client, &session_two, "E2E_WIN_ONE"),
+        "sentTwo": sent(&io, &client, &session_two, "E2E_WIN_TWO"),
+    });
+    other.quit();
+    j.guard(
+        "the second window starts no second codex login and sends its kept message once",
+        two_windows
+            == json!({
+                "cards": [true, true],
+                "startedOne": true,
+                "settledTwo": true,
+                "heardTwo": true,
+                "loginsAfterOne": 1,
+                "loginsAfterTwo": 1,
+                "sentOne": 1,
+                "sentTwo": 1,
+            }),
+        two_windows.clone(),
     );
 
     shell.quit();
