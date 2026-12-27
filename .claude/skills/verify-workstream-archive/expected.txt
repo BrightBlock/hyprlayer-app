@@ -6,3 +6,15 @@ PASS v0_9_0 TypeOK
 FAIL v0_9_0 NoAppHolderAtMove
 FAIL v0_9_0 NeverRolledBack
 PASS v0_9_0 RollbackRearms
+PASS app_deletes TypeOK
+PASS app_deletes OutsideFilesStay
+PASS app_deletes GitMeetsNoLink
+PASS app_deletes PruneKeepsLinks
+PASS git_deletes TypeOK
+FAIL git_deletes OutsideFilesStay
+FAIL git_deletes GitMeetsNoLink
+FAIL git_deletes PruneKeepsLinks
+PASS unheld TypeOK
+FAIL unheld OutsideFilesStay
+PASS unheld GitMeetsNoLink
+PASS unheld PruneKeepsLinks

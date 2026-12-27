@@ -11,7 +11,7 @@ use crate::error::{CoreError, Result};
 use crate::process::Exec;
 use crate::process::binaries::BinaryResolver;
 
-use super::thoughts_links::LinkStatus;
+use super::thoughts_links::{LinkStatus, remove_existing_link};
 
 const MOVE_RETRY_BACKOFFS: [Duration; 3] = [
     Duration::from_millis(500),
@@ -427,6 +427,7 @@ impl WorktreeManager {
             if policy == RemovePolicy::Safe {
                 ensure_removable(worktree, base_branch, branch)?;
             }
+            take_out_links(worktree)?;
             let wt = worktree.display().to_string();
             git_in(
                 git,
@@ -540,17 +541,38 @@ impl WorktreeManager {
     }
 
     pub async fn clean_ignored(&self, git: &Path, worktree: &Path, keep: &[String]) -> Result<()> {
-        let mut args: Vec<String> = vec!["clean".into(), "-d".into(), "-f".into(), "-X".into()];
-        for pat in keep {
-            args.push("-e".into());
-            args.push(format!("!{pat}"));
-        }
-        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        git_in(git, worktree, &arg_refs, &self.child_env().await)
+        // WHY: on Windows `git clean` empties the folder behind a junction, so git only lists there.
+        let (command, except): (&[&str], &str) = match cfg!(windows) {
+            true => (
+                &[
+                    "ls-files",
+                    "-z",
+                    "--others",
+                    "--ignored",
+                    "--directory",
+                    "--exclude-standard",
+                ],
+                "-x",
+            ),
+            false => (&["clean", "-d", "-f", "-X"], "-e"),
+        };
+        let keep: Vec<String> = keep.iter().map(|pat| format!("!{pat}")).collect();
+        let args: Vec<&str> = command
+            .iter()
+            .copied()
+            .chain(keep.iter().flat_map(|pat| [except, pat]))
+            .collect();
+        let ran = git_in(git, worktree, &args, &self.child_env().await)
             .timeout(Duration::from_secs(120))
             .run()
             .await?;
-        Ok(())
+        if !cfg!(windows) {
+            return Ok(());
+        }
+        let worktree = worktree.to_path_buf();
+        tokio::task::spawn_blocking(move || prune_listed(&worktree, &ran.stdout))
+            .await
+            .map_err(|e| CoreError::Io(std::io::Error::other(e)))?
     }
 
     pub async fn purge_archive(
@@ -590,6 +612,111 @@ impl WorktreeManager {
         }
         Ok(())
     }
+}
+
+// WHY: `git worktree remove` before Git for Windows 2.54 empties the folder behind a junction.
+pub fn take_out_links(dir: &Path) -> Result<()> {
+    if !cfg!(windows) || !dir.exists() {
+        return Ok(());
+    }
+    std::fs::read_dir(std::fs::canonicalize(dir)?)?.try_for_each(|entry| {
+        let path = entry?.path();
+        match std::fs::symlink_metadata(&path)? {
+            meta if meta.is_symlink() => remove_existing_link(&path, &meta).map_err(|e| {
+                CoreError::Io(std::io::Error::other(format!(
+                    "could not remove the link {}: {e}",
+                    path.display()
+                )))
+            }),
+            meta if meta.is_dir() => take_out_links(&path),
+            _ => Ok(()),
+        }
+    })
+}
+
+fn prune_listed(worktree: &Path, listed: &str) -> Result<()> {
+    // WHY: a `\\?\` path keeps every name exact, such as one ending in a dot, and takes any length.
+    let root = std::fs::canonicalize(worktree)?;
+    let paths: std::collections::BTreeSet<PathBuf> = listed
+        .split_terminator('\0')
+        .filter(|rel| !rel.contains(char::REPLACEMENT_CHARACTER))
+        .map(|rel| Path::new(rel.trim_end_matches('/')))
+        .filter(|rel| crate::gitops::is_confined(rel))
+        .map(|rel| root.join(rel))
+        .collect();
+    let paths: Vec<&PathBuf> = paths.iter().collect();
+    paths.iter().enumerate().rev().try_for_each(|(i, path)| {
+        let Some(_parents) = hold_parents(&root, path)? else {
+            return Ok(());
+        };
+        let listed_inside = paths.get(i + 1).is_some_and(|next| next.starts_with(path));
+        match unfollowed(path)? {
+            Some(meta) if meta.is_symlink() => {}
+            Some(_) if listed_inside => drop(std::fs::remove_dir(path)),
+            Some(_) if !prune(path)? => {
+                tracing::warn!("the prune left some of {}", path.display());
+            }
+            _ => {}
+        }
+        Ok(())
+    })
+}
+
+fn prune(path: &Path) -> Result<bool> {
+    let Some(meta) = unfollowed(path)? else {
+        return Ok(true);
+    };
+    if meta.is_symlink() {
+        return remove_existing_link(path, &meta).map(|()| true);
+    }
+    if !meta.is_dir() {
+        return Ok(std::fs::remove_file(path).is_ok());
+    }
+    let Some(held) = hold_unless_link(path)? else {
+        return Ok(false);
+    };
+    if path.join(".git").try_exists()? {
+        return Ok(false);
+    }
+    let emptied = std::fs::read_dir(path)?.try_fold(true, |emptied, entry| {
+        prune(&entry?.path()).map(|gone| gone && emptied)
+    })?;
+    drop(held);
+    Ok(emptied && std::fs::remove_dir(path).is_ok())
+}
+
+fn unfollowed(path: &Path) -> Result<Option<std::fs::Metadata>> {
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        meta => Ok(Some(meta?)),
+    }
+}
+
+fn hold_parents(root: &Path, path: &Path) -> Result<Option<Vec<std::fs::File>>> {
+    let parents: Vec<&Path> = path
+        .ancestors()
+        .skip(1)
+        .take_while(|dir| dir.starts_with(root))
+        .collect();
+    parents.into_iter().rev().map(hold_unless_link).collect()
+}
+
+fn hold_unless_link(dir: &Path) -> Result<Option<std::fs::File>> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    // WHY: opens a link itself, and while the handle is open nothing can swap the folder for a link.
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 0x1;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        options
+            .share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS);
+    }
+    let held = options.open(dir)?;
+    Ok((!held.metadata()?.is_symlink()).then_some(held))
 }
 
 pub fn prepare_archive_destination(dest: &Path) -> Result<()> {
@@ -717,11 +844,16 @@ fn copy_symlink(src: &Path, dest: &Path) -> std::io::Result<()> {
 
 #[cfg(windows)]
 fn copy_symlink(src: &Path, dest: &Path) -> std::io::Result<()> {
+    use std::path::{Component, Prefix};
     let target = std::fs::read_link(src)?;
-    if std::fs::metadata(src).is_ok_and(|m| m.is_dir()) {
-        std::os::windows::fs::symlink_dir(target, dest)
-    } else {
+    let on_local_drive = matches!(target.components().next(), Some(Component::Prefix(drive))
+        if matches!(drive.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)));
+    if !std::fs::metadata(src).is_ok_and(|m| m.is_dir()) {
         std::os::windows::fs::symlink_file(target, dest)
+    } else if target.is_absolute() && on_local_drive {
+        super::thoughts_links::symlink_or_junction(&target, dest)
+    } else {
+        std::os::windows::fs::symlink_dir(target, dest)
     }
 }
 
