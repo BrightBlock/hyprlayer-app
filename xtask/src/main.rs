@@ -36,6 +36,7 @@ mod sweep;
 mod ui;
 mod unit_tests;
 mod version;
+mod volumes;
 mod windows;
 mod zig;
 
@@ -102,9 +103,9 @@ cargo xtask [--dry-run] <command>
       Runs one cargo step with its JSON messages on and records the units they name, pass or fail, in
       <build-dir>/hl-prune.json; exits with the step's code.
   sweep [--list] [--under <dir> | --now <dir>]
-      What the gate and every `cargo xtask e2e` run end with: this run's copied servers, a throwaway copy's own
-      build output, then any build of this repo on this host that sat idle (1 h in a temp folder or a subagent's
-      worktree, 12 h in a worktree) and that nothing runs from. --list only prints what would go and what stays,
+      What the gate and `cargo xtask e2e` end with: this run's copied servers, a throwaway copy's own build output,
+      then what is finished on this host: builds of this repo that sat idle and that nothing uses, and old labelled
+      Docker target volumes (AGENTS.md \"What cleans up when\"). --list only prints what would go and what stays,
       and why; --under looks only below <dir>, --now does not wait for it to be idle. HYPRLAYER_SWEEP=off|list.
   check-server-compat [--root <repo>]
       Fails when the app calls an RPC that MIN_SERVER_VERSION's server lacks or has with another signature.
@@ -284,14 +285,7 @@ fn run(raw: Vec<String>) -> Result<()> {
     if command == "lint" {
         args.only(&["--root"])?;
         args.at_most(1)?;
-        let linted = lint::run(
-            &args
-                .value("--root")
-                .map(PathBuf::from)
-                .unwrap_or(root.clone()),
-        );
-        sweep::idle(&root);
-        return linted;
+        return lint::run(&args.value("--root").map(PathBuf::from).unwrap_or(root));
     }
     if command == "check-comments" {
         args.only(&["--root", "--base"])?;

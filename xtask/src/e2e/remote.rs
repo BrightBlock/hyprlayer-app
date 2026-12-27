@@ -36,7 +36,7 @@ fn script(legs: &[Leg], user: &UserArgs) -> String {
 fn on_test_host(root: &Path, command: &str, log: Option<&std::fs::File>) -> Result<i32> {
     crate::config::load_hosts();
     let (host, tree) = TestHost::from_env()?.sync(root)?;
-    let cmd = host.script_in(&tree, command).forward_signals();
+    let cmd = host.script_in(root, &tree, command).forward_signals();
     match log {
         Some(log) => cmd.stdin(Vec::new()).code_logged(log),
         None => cmd.code(),

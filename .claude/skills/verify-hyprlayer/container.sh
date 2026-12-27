@@ -46,7 +46,6 @@ build() {
     out=$src.out
   fi
   local target=hyprlayer-e2e-target$SUFFIX-$KEY
-  "$ROOT/scripts/sweep-target-volumes.sh" "$target"
   # Two builds, so the server's features match the tier's and its cache doesn't churn.
   docker run --rm --platform $PLATFORM -v "$src:/src:ro" -v "$out:/out" \
     -v hyprlayer-e2e-cargo$SUFFIX:/usr/local/cargo/registry \

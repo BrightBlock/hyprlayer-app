@@ -2,7 +2,7 @@ use crate::cmd::{Cmd, dry_run};
 use crate::config::{env, home};
 use crate::names::Names;
 use crate::processes::Processes;
-use crate::{prune, ui};
+use crate::{prune, ui, volumes};
 use anyhow::{Context, Result, bail};
 use std::collections::BTreeSet;
 use std::fs::File;
@@ -54,6 +54,7 @@ impl Mode {
 #[derive(Clone, Copy, PartialEq)]
 enum Place {
     Throwaway,
+    LeadScratch,
     Worktree,
 }
 
@@ -61,6 +62,7 @@ impl Place {
     fn name(self) -> &'static str {
         match self {
             Self::Throwaway => "throwaway copy",
+            Self::LeadScratch => "copy in lead-scratch",
             Self::Worktree => "worktree",
         }
     }
@@ -68,7 +70,7 @@ impl Place {
     fn idle(self) -> Duration {
         match self {
             Self::Throwaway => THROWAWAY_IDLE,
-            Self::Worktree => WORKTREE_IDLE,
+            Self::LeadScratch | Self::Worktree => WORKTREE_IDLE,
         }
     }
 }
@@ -99,10 +101,15 @@ pub fn after(root: &Path) {
         let Ok(target) = std::fs::canonicalize(prune::target_dir(root)?) else {
             return Ok(true);
         };
-        remove_run_copies(&target)?;
-        let throwaway = place(&target, &throwaway_roots(root)) == Place::Throwaway;
+        remove_run_copies(root, &target)?;
+        let throwaway = place(&target, &throwaway_roots(), &[]) == Place::Throwaway;
         if throwaway {
-            sweep(&builds_in(&[target], 2, root), When::Now, Mode::Remove)?;
+            sweep(
+                root,
+                &builds_in(&[target], 2, root),
+                When::Now,
+                Mode::Remove,
+            )?;
         }
         Ok(throwaway)
     };
@@ -117,13 +124,13 @@ pub fn after(root: &Path) {
     idle(root);
 }
 
-pub fn idle(root: &Path) {
+fn idle(root: &Path) {
     let swept = Mode::now().and_then(|mode| match mode {
         Mode::Off => Ok(()),
         mode => match hold_host()? {
             Some(_held) => {
-                sweep_volumes(root, mode);
-                sweep(&everywhere(root), When::Idle, mode)
+                sweep_volumes(root, mode)?;
+                sweep(root, &everywhere(root), When::Idle, mode)
             }
             None => Ok(()),
         },
@@ -150,8 +157,8 @@ pub fn cli(root: &Path, args: &[String]) -> Result<i32> {
     };
     match rest[..] {
         [] if list => {
-            sweep_volumes(root, mode);
-            sweep(&everywhere(root), When::Idle, mode)?
+            sweep_volumes(root, mode)?;
+            sweep(root, &everywhere(root), When::Idle, mode)?
         }
         [] => after(root),
         [how @ ("--under" | "--now"), dir] => {
@@ -163,22 +170,39 @@ pub fn cli(root: &Path, args: &[String]) -> Result<i32> {
                 "--now" => When::Now,
                 _ => When::Idle,
             };
-            sweep(&builds, when, mode)?
+            sweep(root, &builds, when, mode)?
         }
         _ => bail!("usage: cargo xtask sweep [--list] [--under <dir> | --now <dir>]"),
     }
     Ok(0)
 }
 
-fn sweep_volumes(root: &Path, mode: Mode) {
-    let script = Cmd::new("bash")
-        .arg(root.join("scripts/sweep-target-volumes.sh"))
-        .timeout(BUDGET.as_secs());
-    let script = match mode {
-        Mode::List => script.env("HYPRLAYER_SWEEP", "list"),
-        _ => script,
-    };
-    let _ = script.code();
+fn sweep_volumes(root: &Path, mode: Mode) -> Result<()> {
+    for volume in volumes::finished(&archived(root))? {
+        let volumes::Volume { name, size, why } = &volume;
+        match mode {
+            Mode::Off => {}
+            Mode::List => println!("would remove\t{size}\tDocker volume {name}\t{why}"),
+            Mode::Remove => match volumes::remove(&volume) {
+                Ok(()) => say(
+                    root,
+                    format!("removed Docker volume {name}, {size} ({why})"),
+                ),
+                Err(e) => say(root, format!("left Docker volume {name}: {e}")),
+            },
+        }
+    }
+    Ok(())
+}
+
+// WHY: the Linux test host has no worktree list, so the machine that starts a run there sends these names along.
+pub const ARCHIVED: &str = "HYPRLAYER_ARCHIVED_CHECKOUTS";
+
+pub fn archived(root: &Path) -> BTreeSet<String> {
+    match env(ARCHIVED) {
+        Some(names) => names.split('/').map(str::to_string).collect(),
+        None => crate::git::archived_worktrees(root),
+    }
 }
 
 fn hold_host() -> Result<Option<File>> {
@@ -193,7 +217,8 @@ fn hold_host() -> Result<Option<File>> {
 
 fn everywhere(root: &Path) -> Vec<Build> {
     let checkouts = checkouts(root);
-    builds_in(&throwaway_roots(root), DEPTH, root)
+    let deep = [throwaway_roots(), lead_scratch(root)].concat();
+    builds_in(&deep, DEPTH, root)
         .into_iter()
         .chain(builds_in(&checkouts, 2, root))
         .fold(Vec::new(), |mut all: Vec<Build>, build| {
@@ -204,20 +229,27 @@ fn everywhere(root: &Path) -> Vec<Build> {
         })
 }
 
-fn throwaway_roots(root: &Path) -> Vec<PathBuf> {
+fn throwaway_roots() -> Vec<PathBuf> {
+    real([std::env::temp_dir(), "/tmp".into(), "/var/tmp".into()])
+}
+
+fn lead_scratch(root: &Path) -> Vec<PathBuf> {
     let data = match cfg!(target_os = "macos") {
         true => home().join("Library/Application Support"),
         false => env("XDG_DATA_HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| home().join(".local/share")),
     };
-    let lead_scratch = [false, true]
-        .into_iter()
-        .filter_map(|dev| Names::load_with(root, dev).ok())
-        .map(|names| data.join(names.get("IDENTIFIER")).join("lead-scratch"));
-    [std::env::temp_dir(), "/tmp".into(), "/var/tmp".into()]
-        .into_iter()
-        .chain(lead_scratch)
+    real(
+        [false, true]
+            .into_iter()
+            .filter_map(|dev| Names::load_with(root, dev).ok())
+            .map(|names| data.join(names.get("IDENTIFIER")).join("lead-scratch")),
+    )
+}
+
+fn real(dirs: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
+    dirs.into_iter()
         .filter_map(|dir| std::fs::canonicalize(dir).ok())
         .collect::<BTreeSet<_>>()
         .into_iter()
@@ -253,13 +285,15 @@ fn checkouts(root: &Path) -> Vec<PathBuf> {
     known.union(&beside).cloned().collect()
 }
 
-fn place(path: &Path, throwaway: &[PathBuf]) -> Place {
+fn place(path: &Path, throwaway: &[PathBuf], lead_scratch: &[PathBuf]) -> Place {
+    let below = |roots: &[PathBuf]| roots.iter().any(|root| path.starts_with(root));
     let subagents = path
         .ancestors()
         .any(|dir| dir.ends_with(".claude/worktrees"));
-    match subagents || throwaway.iter().any(|root| path.starts_with(root)) {
-        true => Place::Throwaway,
-        false => Place::Worktree,
+    match (subagents || below(throwaway), below(lead_scratch)) {
+        (true, _) => Place::Throwaway,
+        (false, true) => Place::LeadScratch,
+        (false, false) => Place::Worktree,
     }
 }
 
@@ -287,7 +321,7 @@ fn name(path: &Path) -> String {
 }
 
 fn builds_in(starts: &[PathBuf], depth: usize, root: &Path) -> Vec<Build> {
-    let throwaway = throwaway_roots(root);
+    let (throwaway, scratch) = (throwaway_roots(), lead_scratch(root));
     let mut found = Vec::new();
     let mut left: Vec<(PathBuf, usize)> = starts.iter().map(|s| (s.clone(), 0)).collect();
     while let Some((dir, at)) = left.pop() {
@@ -311,7 +345,7 @@ fn builds_in(starts: &[PathBuf], depth: usize, root: &Path) -> Vec<Build> {
         };
         if !profiles.is_empty() {
             found.push(Build {
-                place: place(&dir, &throwaway),
+                place: place(&dir, &throwaway, &scratch),
                 target: dir,
                 profiles,
             });
@@ -443,7 +477,7 @@ fn verdict(
         })
 }
 
-fn sweep(builds: &[Build], when: When, mode: Mode) -> Result<()> {
+fn sweep(root: &Path, builds: &[Build], when: When, mode: Mode) -> Result<()> {
     match mode {
         Mode::Off => Ok(()),
         Mode::List => {
@@ -451,11 +485,11 @@ fn sweep(builds: &[Build], when: When, mode: Mode) -> Result<()> {
             builds.iter().for_each(|b| list(b, when, &processes));
             Ok(())
         }
-        Mode::Remove => remove_builds(builds, when),
+        Mode::Remove => remove_builds(root, builds, when),
     }
 }
 
-fn remove_builds(builds: &[Build], when: When) -> Result<()> {
+fn remove_builds(root: &Path, builds: &[Build], when: When) -> Result<()> {
     let start = Instant::now();
     let mut freed = 0;
     for build in builds {
@@ -473,7 +507,10 @@ fn remove_builds(builds: &[Build], when: When) -> Result<()> {
                 continue;
             }
             if start.elapsed() > BUDGET {
-                say("out of time, the rest goes at the end of the next run");
+                say(
+                    root,
+                    "out of time, the rest goes at the end of the next run",
+                );
                 return Ok(());
             }
             let Verdict::Goes(why) = verdict(build, profile, idle, when, &Processes::now()?) else {
@@ -482,15 +519,16 @@ fn remove_builds(builds: &[Build], when: When) -> Result<()> {
             let size = size(&parts);
             remove(&parts)?;
             freed += size;
-            say(format!(
-                "removed {} of build output from {} ({why})",
-                gigabytes(size),
-                profile.display()
-            ));
+            let removed = format!(
+                "removed {}, {} of build output",
+                profile.display(),
+                gigabytes(size)
+            );
+            say(root, format!("{removed} ({why})"));
         }
     }
     if freed > 0 {
-        say(format!("freed {}", gigabytes(freed)));
+        say(root, format!("freed {}", gigabytes(freed)));
     }
     Ok(())
 }
@@ -524,8 +562,20 @@ fn gigabytes(bytes: u64) -> String {
     format!("{:.1} GB", bytes as f64 / 1e9)
 }
 
-fn say(msg: impl AsRef<str>) {
+fn say(root: &Path, msg: impl AsRef<str>) {
+    use std::io::Write;
     crate::e2e::select::to_stderr(format!("sweep: {}", msg.as_ref()));
+    let line = format!(
+        "{} {} (a run in {})\n",
+        crate::files::utc_now(),
+        msg.as_ref(),
+        root.display()
+    );
+    let _ = File::options()
+        .create(true)
+        .append(true)
+        .open(crate::e2e::cache().join("sweep.log"))
+        .and_then(|mut log| log.write_all(line.as_bytes()));
 }
 
 fn crate_name(file: &str) -> Option<String> {
@@ -578,7 +628,7 @@ fn remove(parts: &[PathBuf]) -> Result<()> {
     })
 }
 
-fn remove_run_copies(target: &Path) -> Result<()> {
+fn remove_run_copies(root: &Path, target: &Path) -> Result<()> {
     let copies: Vec<PathBuf> = RUN_COPIES
         .iter()
         .map(|c| target.join("e2e").join(c))
@@ -597,6 +647,18 @@ fn remove_run_copies(target: &Path) -> Result<()> {
         .find_map(|dir| processes.user_of(&dir, None))
     {
         Some(_) => Ok(()),
-        None => remove(&copies),
+        None => copies.iter().try_for_each(|copy| {
+            let copy = std::slice::from_ref(copy);
+            let size = size(copy) as f64 / 1e6;
+            remove(copy)?;
+            say(
+                root,
+                format!(
+                    "removed {}, {size:.0} MB, this run's copied server",
+                    copy[0].display()
+                ),
+            );
+            Ok(())
+        }),
     }
 }

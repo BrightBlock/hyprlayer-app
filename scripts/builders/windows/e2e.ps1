@@ -39,7 +39,7 @@ $lock.Write($holder, 0, $holder.Length); $lock.Flush()
 
 Step 'Pruning the E2E dirs of gone checkouts and idle ones'
 try {
-  & (Join-Path $Run 'prune-e2e.ps1') -Root (Split-Path $Work) -KeepFile (Join-Path $Run 'keep.txt') `
+  & (Join-Path $Run 'prune-e2e.ps1') -Root (Split-Path $Work) -ArchivedFile (Join-Path $Run 'archived.txt') `
     -MaxAgeDays $MaxAgeDays -Current (Split-Path -Leaf $Work)
   if ($LASTEXITCODE) { Step "prune exited $($LASTEXITCODE), going on" }
 } catch { Step "prune failed: $_ (going on)" }
@@ -121,8 +121,10 @@ foreach ($leg in $spec.legs) {
 Step "Removing the run's homes, temp files and server copy"
 foreach ($made in $home_, "$Work\tmp", "$Work\server") {
   # WHY: rmdir takes the \\?\ form, so it removes paths past 260 characters that Remove-Item gives up on.
+  $before = (Get-PSDrive $drive).Free
   cmd /c rmdir /s /q "\\?\$made" 2>&1 | Out-Null
-  if (Test-Path -LiteralPath $made) { Step "$made is still in use, the next prune takes it" }
+  $freed = '{0:N0} MB' -f (((Get-PSDrive $drive).Free - $before) / 1MB)
+  if (Test-Path -LiteralPath $made) { Step "$made is still in use, the next run removes it" } else { Step "removed $made, freed $freed" }
 }
 
 $reports = @(Get-ChildItem $e2e -Directory -ErrorAction SilentlyContinue |

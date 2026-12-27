@@ -280,6 +280,7 @@ fn every_platform(root: &Path, skips: &[Platform]) -> Result<Vec<Platform>> {
                 let (host, tree) = host.sync(root)?;
                 let code = host
                     .script_in(
+                        root,
                         &tree,
                         "mkdir -p target/e2e\nfind target/e2e -mindepth 2 -maxdepth 2 -name report.json -delete 2>/dev/null\ncargo xtask gate --here",
                     )
@@ -828,15 +829,16 @@ impl TestHost {
     /// Runs `command` in the synced tree on a connection of its own, with cargo and mise.toml's Zig on PATH by
     /// the synced scripts/zig.sh's hl_toolchain, which finds them when the session's PATH has no mise, and
     /// fails naming what it could not find. Under bash whatever the login shell: base64 passes any shell intact.
-    pub fn script_in(&self, tree: &str, command: &str) -> Cmd {
-        let sweep = crate::config::env("HYPRLAYER_SWEEP")
-            .map(|mode| {
-                format!(
-                    "export HYPRLAYER_SWEEP={}\n",
-                    crate::e2e::select::quoted(&[mode])
-                )
-            })
-            .unwrap_or_default();
+    pub fn script_in(&self, root: &Path, tree: &str, command: &str) -> Cmd {
+        let archived: Vec<String> = crate::sweep::archived(root).into_iter().collect();
+        let sweep: String = [
+            ("HYPRLAYER_SWEEP", env("HYPRLAYER_SWEEP")),
+            (crate::sweep::ARCHIVED, Some(archived.join("/"))),
+        ]
+        .into_iter()
+        .filter_map(|(name, value)| Some((name, crate::e2e::select::quoted(&[value?]))))
+        .map(|(name, value)| format!("export {name}={value}\n"))
+        .collect();
         let script = format!(
             "{sweep}cd '{tree}' || exit 1\n. scripts/zig.sh && hl_toolchain \"$PWD\" || exit 1\n{command}\n"
         );

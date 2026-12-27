@@ -1,4 +1,5 @@
-use crate::cmd::{Cmd, have};
+use crate::cmd::have;
+use crate::volumes::docker;
 use anyhow::{Context, Result, bail};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -92,15 +93,7 @@ fn container_mounts() -> Result<Vec<PathBuf>> {
     if !have("docker") {
         return Ok(Vec::new());
     }
-    // WHY: DOCKER_HOST may name another machine, whose containers cannot mount a folder of this one.
-    let docker = |args: &[&str]| {
-        Cmd::new("docker")
-            .args(args)
-            .env_remove("DOCKER_HOST")
-            .timeout(20)
-            .output()
-    };
-    let listed = docker(&["ps", "--quiet"]).context("could not ask Docker what it runs")?;
+    let listed = docker(&["ps", "--quiet"], 20).context("could not ask Docker what it runs")?;
     let ids = String::from_utf8_lossy(&listed.stdout).into_owned();
     let ids: Vec<&str> = ids.split_whitespace().collect();
     if String::from_utf8_lossy(&listed.stderr).contains("permission denied") {
@@ -111,7 +104,7 @@ fn container_mounts() -> Result<Vec<PathBuf>> {
         return Ok(Vec::new());
     }
     let format = "{{range .Mounts}}{{println .Source}}{{end}}";
-    let mounts = docker(&[&["inspect", "--format", format], &ids[..]].concat())
+    let mounts = docker(&[&["inspect", "--format", format], &ids[..]].concat(), 20)
         .context("could not ask Docker what its containers mount")?;
     Ok(String::from_utf8_lossy(&mounts.stdout)
         .lines()
@@ -122,7 +115,7 @@ fn container_mounts() -> Result<Vec<PathBuf>> {
 
 #[cfg(unix)]
 fn commands() -> Result<Vec<(u32, u32, String)>> {
-    Ok(Cmd::new("ps")
+    Ok(crate::cmd::Cmd::new("ps")
         .args(["-axww", "-o", "pid=,ppid=,command="])
         .read()?
         .lines()
@@ -140,7 +133,7 @@ fn commands() -> Result<Vec<(u32, u32, String)>> {
 
 #[cfg(target_os = "macos")]
 fn open_files() -> Result<HashMap<u32, Vec<String>>> {
-    let out = Cmd::new("/usr/sbin/lsof")
+    let out = crate::cmd::Cmd::new("/usr/sbin/lsof")
         .args(["-w", "-n", "-P", "-F", "pn"])
         .timeout(60)
         .output()?;

@@ -223,7 +223,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<i32> {
                 .dir(root)
                 .forward_signals(),
         );
-        crate::prune::after(root);
+        crate::sweep::after(root);
         let checked = match &home {
             Some(dir) => real_login(root, "check").arg(dir).code()?,
             None => 0,
