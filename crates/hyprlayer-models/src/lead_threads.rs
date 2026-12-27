@@ -69,6 +69,18 @@ vocabulary!(LeadRisk, unknown reads as Secrets, {
     Secrets = "secrets",
 });
 
+vocabulary!(LeadEvent, unknown reads as Undelivered, {
+    Accepted = "accepted",
+    SentBack = "sent_back",
+    Declined = "declined",
+    Done = "done",
+    Blocked = "blocked",
+    Removed = "removed",
+    UserApproved = "user_approved",
+    UserDeclined = "user_declined",
+    Undelivered = "undelivered",
+});
+
 vocabulary!(LeadHandoverUpdate, unknown reads as NeedsUser, {
     Accepted = "accepted",
     NeedsUser = "needs_user",
@@ -101,6 +113,7 @@ pub struct LeadMessage {
     pub review: Option<LeadReviewReason>,
     pub handover: Option<LeadHandover>,
     pub approved: bool,
+    pub event: Option<LeadEvent>,
     pub reason: Option<String>,
     pub created_at: f64,
 }
@@ -128,6 +141,7 @@ pub struct LeadThreadBrief {
     pub allowed: bool,
     pub waiting: u32,
     pub handover: Option<LeadHandoverState>,
+    pub working: bool,
     pub updated_at: f64,
 }
 

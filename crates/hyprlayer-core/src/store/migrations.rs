@@ -456,6 +456,7 @@ const MIGRATIONS: &[&str] = &[
         reason          TEXT,
         handover        TEXT,
         handover_reason TEXT,
+        event           TEXT,
         created_at      REAL NOT NULL
     );
     CREATE INDEX idx_lead_messages_thread ON lead_messages(thread_id, seq);

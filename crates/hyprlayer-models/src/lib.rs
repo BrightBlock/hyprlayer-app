@@ -36,9 +36,10 @@ pub use goal::{
     GoalSpec, GoalStatus, GoalStep,
 };
 pub use lead_threads::{
-    LEAD_UNATTENDED_MAX, LeadHandover, LeadHandoverState, LeadHandoverUpdate, LeadMessage,
-    LeadMessageDraft, LeadMessageKind, LeadMessageReceipt, LeadMessageState, LeadParty, LeadPeer,
-    LeadReview, LeadReviewDecision, LeadReviewReason, LeadRisk, LeadThread, LeadThreadBrief,
+    LEAD_UNATTENDED_MAX, LeadEvent, LeadHandover, LeadHandoverState, LeadHandoverUpdate,
+    LeadMessage, LeadMessageDraft, LeadMessageKind, LeadMessageReceipt, LeadMessageState,
+    LeadParty, LeadPeer, LeadReview, LeadReviewDecision, LeadReviewReason, LeadRisk, LeadThread,
+    LeadThreadBrief,
 };
 pub use project::{
     CreateStep, ProjectGlyph, ProjectIcon, ProjectRecord, ProjectSource, StepStatus, TileColor,

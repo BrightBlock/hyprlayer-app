@@ -75,6 +75,7 @@ fn brief(thread: &StoredThread, labels: &Labels, with_paths: bool) -> LeadThread
         allowed: thread.allowed,
         waiting: thread.waiting,
         handover: thread.handover,
+        working: thread.working,
         updated_at: thread.updated_at,
     }
 }
@@ -98,6 +99,7 @@ fn shown(message: StoredMessage, labels: &Labels) -> LeadMessage {
         text: message.text,
         risks: message.risks,
         state: message.state,
+        event: message.event,
         reason: message.reason,
         created_at: message.created_at,
     }

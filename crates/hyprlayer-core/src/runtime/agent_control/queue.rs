@@ -67,6 +67,7 @@ impl AgentControlService<'_> {
         .await?
         .ok_or_else(|| CoreError::LeadQueueItemGone { id: id.into() })?;
         self.announce_queue(project_path);
+        self.handover_moved(started.handover_id.as_deref()).await;
         Ok(started)
     }
 

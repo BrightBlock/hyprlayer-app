@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
 use hyprlayer_models::{
-    LEAD_UNATTENDED_MAX, LeadHandoverState, LeadHandoverUpdate, LeadMessageKind, LeadMessageState,
-    LeadReviewDecision, LeadReviewReason, LeadRisk,
+    LEAD_UNATTENDED_MAX, LeadEvent, LeadHandoverState, LeadHandoverUpdate, LeadMessageKind,
+    LeadMessageState, LeadReviewDecision, LeadReviewReason, LeadRisk,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -36,6 +36,7 @@ pub(crate) struct StoredThread {
     pub allowed: bool,
     pub waiting: u32,
     pub handover: Option<LeadHandoverState>,
+    pub working: bool,
     pub updated_at: f64,
 }
 
@@ -70,6 +71,7 @@ pub(crate) struct StoredMessage {
     pub reason: Option<String>,
     pub handover: Option<LeadHandoverState>,
     pub handover_reason: Option<String>,
+    pub event: Option<LeadEvent>,
     pub created_at: f64,
 }
 
@@ -149,7 +151,7 @@ fn waits_for_user(detail: &str) -> CoreError {
 
 const MESSAGE: &str = "id, thread_id, kind, from_project, to_project, from_session, reply_to, \
      replaces, title, summary, text, risks, state, review, cleared_by, decided_at, reason, \
-     handover, handover_reason, created_at";
+     handover, handover_reason, event, created_at";
 
 fn message(row: &Row) -> rusqlite::Result<StoredMessage> {
     let word = |at: usize| row.get::<_, Option<String>>(at);
@@ -175,7 +177,8 @@ fn message(row: &Row) -> rusqlite::Result<StoredMessage> {
         reason: row.get(16)?,
         handover: word(17)?.as_deref().map(LeadHandoverState::parse),
         handover_reason: row.get(18)?,
-        created_at: row.get(19)?,
+        event: word(19)?.as_deref().and_then(LeadEvent::try_parse),
+        created_at: row.get(20)?,
     })
 }
 
@@ -193,6 +196,8 @@ const THREAD: &str = "SELECT t.id, t.project_a, t.project_b, t.subject, t.allowe
         AND (m.state = 'waiting' OR m.handover = 'sent_back')),
     (SELECT m.handover FROM lead_messages m WHERE m.thread_id = t.id
         AND m.handover IS NOT NULL ORDER BY m.seq DESC LIMIT 1),
+    EXISTS(SELECT 1 FROM lead_queue q JOIN lead_messages m ON m.id = q.handover_id
+        WHERE m.thread_id = t.id AND q.state = 'running'),
     COALESCE((SELECT MAX(m.created_at) FROM lead_messages m WHERE m.thread_id = t.id), t.created_at)
         AS updated
     FROM lead_threads t";
@@ -208,7 +213,8 @@ fn thread(row: &Row) -> rusqlite::Result<StoredThread> {
             .get::<_, Option<String>>(6)?
             .as_deref()
             .map(LeadHandoverState::parse),
-        updated_at: row.get(7)?,
+        working: row.get(7)?,
+        updated_at: row.get(8)?,
     })
 }
 
@@ -267,6 +273,8 @@ struct Report<'a> {
     from: &'a str,
     to: &'a str,
     from_session: Option<&'a str>,
+    event: LeadEvent,
+    reason: Option<&'a str>,
     text: String,
 }
 
@@ -274,8 +282,8 @@ fn report(conn: &Connection, report: Report) -> rusqlite::Result<()> {
     let id = uuid::Uuid::new_v4().to_string();
     conn.execute(
         "INSERT INTO lead_messages (id, thread_id, kind, from_project, to_project, from_session,
-                                    reply_to, summary, text, state, created_at)
-         VALUES (?1, ?2, 'report', ?3, ?4, ?5, ?6, ?7, ?7, 'waiting', ?8)",
+                                    reply_to, summary, text, state, event, reason, created_at)
+         VALUES (?1, ?2, 'report', ?3, ?4, ?5, ?6, ?7, ?7, 'waiting', ?8, ?9, ?10)",
         params![
             id,
             report.about.thread_id,
@@ -284,6 +292,8 @@ fn report(conn: &Connection, report: Report) -> rusqlite::Result<()> {
             report.from_session,
             report.about.id,
             report.text,
+            report.event.as_str(),
+            report.reason,
             now_ms()
         ],
     )?;
@@ -326,18 +336,32 @@ fn tell_asker(
 ) -> rusqlite::Result<()> {
     let them = project_name(conn, &handover.to_project)?;
     let (title, why) = (handover.name(), because(reason));
-    let text = match state {
-        LeadHandoverState::Accepted => {
-            format!("{them} accepted \"{title}\". It is in their queue{why}.")
-        }
-        LeadHandoverState::Done => format!("{them} finished \"{title}\"{why}."),
-        LeadHandoverState::Blocked => format!("{them} is blocked on \"{title}\"{why}."),
-        LeadHandoverState::Declined => format!("{them} declined \"{title}\"{why}."),
-        LeadHandoverState::SentBack => {
-            format!("{them} sent \"{title}\" back{why}. The user decides whether it goes ahead.")
-        }
-        LeadHandoverState::Removed => format!(
-            "\"{title}\" was removed from {them}'s queue. Work already running there was not stopped."
+    let (event, text) = match state {
+        LeadHandoverState::Accepted => (
+            LeadEvent::Accepted,
+            format!("{them} accepted \"{title}\". It is in their queue{why}."),
+        ),
+        LeadHandoverState::Done => (
+            LeadEvent::Done,
+            format!("{them} finished \"{title}\"{why}."),
+        ),
+        LeadHandoverState::Blocked => (
+            LeadEvent::Blocked,
+            format!("{them} is blocked on \"{title}\"{why}."),
+        ),
+        LeadHandoverState::Declined => (
+            LeadEvent::Declined,
+            format!("{them} declined \"{title}\"{why}."),
+        ),
+        LeadHandoverState::SentBack => (
+            LeadEvent::SentBack,
+            format!("{them} sent \"{title}\" back{why}. The user decides whether it goes ahead."),
+        ),
+        LeadHandoverState::Removed => (
+            LeadEvent::Removed,
+            format!(
+                "\"{title}\" was removed from {them}'s queue. Work already running there was not stopped."
+            ),
         ),
         LeadHandoverState::Offered => return Ok(()),
     };
@@ -348,6 +372,8 @@ fn tell_asker(
             from: &handover.to_project,
             to: &handover.from_project,
             from_session: by,
+            event,
+            reason,
             text,
         },
     )
@@ -544,6 +570,8 @@ impl Db {
                             from: &message.from_project,
                             to: &message.to_project,
                             from_session: None,
+                            event: LeadEvent::UserApproved,
+                            reason: None,
                             text,
                         },
                     )?;
@@ -572,6 +600,8 @@ impl Db {
                                 from,
                                 to,
                                 from_session: None,
+                                event: LeadEvent::UserDeclined,
+                                reason: note,
                                 text: text.clone(),
                             },
                         )?;
@@ -838,6 +868,8 @@ impl Db {
                         from: &message.to_project,
                         to: &message.from_project,
                         from_session: None,
+                        event: LeadEvent::Undelivered,
+                        reason: Some(why),
                         text: format!("\"{}\" was not delivered: {why}.", message.name()),
                     },
                 )?;
