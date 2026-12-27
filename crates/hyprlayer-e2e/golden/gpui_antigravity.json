@@ -31,6 +31,22 @@
       "guards": [
         {
           "evidence": {
+            "back": true,
+            "error": "Antigravity couldn't be checked: dial tcp: network unreachable",
+            "failedAfterSignedOut": true,
+            "signedOut": true,
+            "status": "Couldn't check"
+          },
+          "guard": "the page says it couldn't check and why, and a refresh connects",
+          "ok": true
+        }
+      ],
+      "step": "A check that can't reach Antigravity isn't shown as signed out"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "commitShipAsDefault": "row",
             "quickSettingsListed": true,
             "resetToClaude": true

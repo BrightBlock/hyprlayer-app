@@ -66,6 +66,9 @@ pub enum CoreError {
     #[error("GitHub Copilot models are no longer supported")]
     OpencodeProviderUnsupported,
 
+    #[error("Antigravity couldn't be checked: {detail}")]
+    AntigravityUnchecked { detail: String },
+
     #[error("OpenCode provider `{provider}` is no longer supported")]
     OpencodeProviderKeyUnsupported { provider: String },
 
@@ -751,6 +754,10 @@ impl CoreError {
                 Some("Add the repository as a project first.".into())
             }
             CoreError::ThoughtsUnsettled { remedy, .. } => Some(remedy.clone()),
+            CoreError::AntigravityUnchecked { .. } => Some(
+                "If the network is down, refresh once it is back. `agy models` in a terminal shows the same check."
+                    .into(),
+            ),
             CoreError::OpencodeProviderUnsupported => {
                 Some("Choose a model from a supported OpenCode provider.".into())
             }
@@ -1045,6 +1052,7 @@ impl CoreError {
             CoreError::SessionEpochAdvanced { .. } => "session_epoch_advanced",
             CoreError::ThoughtsNotConfigured => "config_missing",
             CoreError::ThoughtsUnsettled { .. } => "thoughts_unsettled",
+            CoreError::AntigravityUnchecked { .. } => "antigravity_unchecked",
             CoreError::OpencodeProviderUnsupported => "opencode_provider_unsupported",
             CoreError::OpencodeProviderKeyUnsupported { .. } => "opencode_provider_unsupported",
             CoreError::OpencodeModelUnavailable { .. } => "opencode_model_unavailable",
