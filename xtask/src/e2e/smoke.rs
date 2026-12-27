@@ -1,12 +1,14 @@
 use super::select::{Leg, SMOKES, UserArgs, module, quoted, to_stderr};
 use crate::cleanup::on_exit;
 use crate::cmd::Cmd;
-use crate::config::{env, home, set_env};
+use crate::config::{env, set_env};
 use anyhow::Result;
 use std::path::{Path, PathBuf};
 
 const USAGE: &str = "usage: cargo xtask e2e smoke claude|codex|opencode|prompts [name…] [--exact] [--skip name] [--test-threads n] [--nocapture] [-q]";
 const SUPPORTED: &str = "test names, --exact, --skip <name> (or --skip=<name>), --test-threads <n> (or --test-threads=<n>), --nocapture, -q";
+const OPENCODE_PROMPTS: &str = "opencode_prompts";
+const AGY_PROMPTS: &str = "antigravity_prompts";
 const SHIMS: &str = "export PATH=$HOME/.local/share/mise/shims:$PATH";
 
 #[derive(Default)]
@@ -85,6 +87,42 @@ fn filter(module_name: &str, p: &Parsed) -> String {
     .join(" & ")
 }
 
+fn selects(p: &Parsed, test: &str) -> bool {
+    let hit = |n: &String| match p.exact {
+        true => n == test,
+        false => test.contains(n.as_str()),
+    };
+    (p.names.is_empty() || p.names.iter().any(hit)) && !p.skips.iter().any(hit)
+}
+
+fn prompt_logins(p: &mut Parsed) -> Result<Vec<&'static str>, String> {
+    if p.names.is_empty() {
+        to_stderr(
+            "cargo xtask e2e smoke: opencode_prompts runs only when named, and antigravity_prompts can't run: tests have no agy login",
+        );
+        p.skips
+            .extend([OPENCODE_PROMPTS, AGY_PROMPTS].map(str::to_string));
+    }
+    if selects(p, AGY_PROMPTS) {
+        return Err(format!(
+            "{AGY_PROMPTS} needs an agy login, and tests have none of their own; leave it out with --skip {AGY_PROMPTS}"
+        ));
+    }
+    Ok([("claude_prompts", "claude"), ("codex_prompts", "codex")]
+        .into_iter()
+        .filter(|(test, _)| selects(p, test))
+        .map(|(_, login)| login)
+        .collect())
+}
+
+fn real_login(root: &Path, command: &str) -> Cmd {
+    Cmd::new("bash").args([
+        root.join(".claude/skills/verify-hyprlayer/real-login.sh")
+            .into_os_string(),
+        command.into(),
+    ])
+}
+
 fn smoke_home() -> Result<PathBuf> {
     let tmp = env("TMPDIR").map_or_else(|| PathBuf::from("/tmp"), PathBuf::from);
     let nanos = std::time::SystemTime::now()
@@ -95,24 +133,8 @@ fn smoke_home() -> Result<PathBuf> {
     [".claude", ".codex", ".config"]
         .iter()
         .try_for_each(|d| std::fs::create_dir_all(dir.join(d)))?;
-    let real = home();
-    [
-        ".claude/.credentials.json",
-        ".codex/auth.json",
-        ".local/share/opencode/auth.json",
-        ".gemini",
-    ]
-    .iter()
-    .filter(|login| real.join(login).exists())
-    .try_for_each(|login| -> Result<()> {
-        let link = dir.join(login);
-        if let Some(parent) = link.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        crate::dev_install::symlink(&real.join(login), &link)
-    })?;
     std::fs::write(
-        dir.join(".claude.json"),
+        dir.join(".claude/.claude.json"),
         "{\"hasCompletedOnboarding\":true,\"theme\":\"dark\"}\n",
     )?;
     Ok(dir)
@@ -138,6 +160,13 @@ pub fn run(root: &Path, args: &[String]) -> Result<i32> {
         }
     };
     let prompts = mode == "prompts";
+    let logins = match prompts.then(|| prompt_logins(&mut p)).transpose() {
+        Ok(logins) => logins.unwrap_or_default(),
+        Err(why) => {
+            to_stderr(format!("cargo xtask e2e smoke: {why}"));
+            return Ok(2);
+        }
+    };
     if prompts {
         if p.threads.is_empty() {
             p.threads = "1".to_string();
@@ -166,20 +195,25 @@ pub fn run(root: &Path, args: &[String]) -> Result<i32> {
         args: flags,
     });
     if !cfg!(target_os = "macos") || env("SMOKE_HOST").as_deref() == Some("local") {
-        crate::zig::setup(root)?;
-        let _home = match prompts {
-            true => {
-                let dir = smoke_home()?;
-                set_env("HYPRLAYER_SMOKE_HOME", &dir);
-                Some(on_exit(
-                    format!("{} is removed", dir.display()),
-                    move || {
-                        let _ = std::fs::remove_dir_all(&dir);
-                    },
-                ))
+        if !logins.is_empty() {
+            let code = real_login(root, "ready").args(logins).code()?;
+            if code != 0 {
+                return Ok(code);
             }
-            false => None,
-        };
+        }
+        crate::zig::setup(root)?;
+        let home = prompts.then(smoke_home).transpose()?;
+        let _removed = home.clone().map(|dir| {
+            on_exit(format!("{} is removed", dir.display()), move || {
+                let _ = std::fs::remove_dir_all(&dir);
+            })
+        });
+        if let Some(dir) = &home {
+            let kept = PathBuf::from(real_login(root, "dir").read()?.trim());
+            set_env("HYPRLAYER_SMOKE_HOME", dir);
+            set_env("HYPRLAYER_SMOKE_CLAUDE_TOKEN", kept.join("claude-token"));
+            set_env("HYPRLAYER_SMOKE_CODEX_HOME", kept.join("codex"));
+        }
         let code = crate::prune::step(
             &Cmd::new(&command[0])
                 .args(&command[1..])
@@ -187,7 +221,11 @@ pub fn run(root: &Path, args: &[String]) -> Result<i32> {
                 .forward_signals(),
         );
         crate::prune::after(root);
-        return code;
+        let checked = match &home {
+            Some(dir) => real_login(root, "check").arg(dir).code()?,
+            None => 0,
+        };
+        return code.map(|code| if code == 0 { checked } else { code });
     }
     let remote = match prompts {
         true => format!(

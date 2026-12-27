@@ -105,6 +105,7 @@ $L serve <run> <server> claude=/usr/bin/claude codex=/usr/bin/codex
 $L check <run>                        # fails on any login file in the run, or a link that reaches the user's
 ```
 
+- `cargo xtask e2e smoke prompts` uses the same test logins, from the machine it runs on: the Linux test host unless `SMOKE_HOST=local`.
 - If `ready` fails, send its steps to the Lead, who asks the user. Never do them yourself, and never sign in inside a run: no `/login`, no `claude auth login`.
 - **Run `check` after claude's first answer, again before teardown, and save both outputs as evidence.** It reads names, types, inodes and link targets, never contents, so any login file in the run fails, a copy or not. It can't tell whether someone copied a login into `codex/`.
 - The token is in the environment of the server and everything it starts, so never print or capture `env` in a run with claude. `claude setup-token`'s token can't use Remote Control or claude.ai connectors, and `claude --bare` ignores it.

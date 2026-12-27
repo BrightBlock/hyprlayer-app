@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs a native test server logged out, or on logins made only for tests; the user's own never enter the run.
 # usage: real-login.sh ready [claude] [codex] | check [--seeded] <run or profile dir>
-#   | serve <run> <hyprlayer-server> [claude=<binary>] [codex=<binary>]
+#   | dir | serve <run> <hyprlayer-server> [claude=<binary>] [codex=<binary>]
 set -euo pipefail
 set +x
 
@@ -168,6 +168,7 @@ shift || true
 case $cmd in
   ready) [ $# -gt 0 ] || set -- claude codex; ready "$@"; echo "ready: $*" ;;
   check) check "$@" ;;
+  dir) echo "$LOGINS" ;;
   serve) serve "$@" ;;
   *) sed -n '3,4p' "$0" >&2; exit 2 ;;
 esac

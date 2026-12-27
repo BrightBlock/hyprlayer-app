@@ -72,10 +72,11 @@ was walked against the code; none was replayed on a real filesystem.
    `.old-<token>-*` (update or restore) inside the store dir, and `skills.lock.tmp-*`
    beside the lock. Install, update, remove and restore now call `Layout::sweep_store`
    under the scope mutex before they start; it removes only names with exactly those
-   prefixes. Remove and restore also run `sweep_leftovers` for their folders, which
-   only update did before: without it the Windows model still fails, through a
-   crashed copy refresh's `.<folder>.tmp-`/`.old-` left beside a link and then a
-   finished remove or restore. `sweep_staging` is unchanged. `LeftoversSwept` passes
+   prefixes. Leftovers beside a link are `Layout::sweep_swaps`' job, which the same four
+   run just before it: it removes only what a recorded swap names (finding 4). Without
+   it the Windows model still fails, through a crashed copy refresh's
+   `.<folder>.tmp-<id>`/`.old-<id>` left beside a link and then a finished remove or
+   restore. `sweep_staging` is unchanged. `LeftoversSwept` passes
    on both platforms. The model has no `skills.lock.tmp-*` (the lock write is one
    atomic action), so that part of the sweep is checked only by reading the code.
 3. **Fixed: a crashed copy-fallback link was disowned forever (Windows).**
@@ -143,23 +144,23 @@ the listing's presentation. These do move it: the order of filesystem steps, wha
 an undo puts back, the ownership predicate, what restore or relink repairs, what
 gets swept, and which calls hold the scope mutex.
 
-| Model action | Code (at the sync commit) |
+| Model action | Code (line numbers at `e74a55c8a`) |
 |---|---|
-| `Owned`, `State` (a copy is `healthy` or `stale`, never `foreign`) | `layout::owned` / `link_state`, layout.rs:53/83; the marker check, `COPY_MARKER` / `mark_copy`, layout.rs:76/78 |
-| `Linked` | `layout::link_skill`, layout.rs:373 (symlink; on Windows junction or copy; the copy is `copy_dir`, layout.rs:403: tmp beside, `mark_copy`, rename) |
+| `Owned`, `State` (a copy is `healthy` or `stale`, never `foreign`) | `layout::owned` / `link_state`, layout.rs:56/86; the marker check, `COPY_MARKER` / `mark_copy`, layout.rs:79/81 |
+| `Linked` | `Layout::link_skill`, layout.rs:471 (symlink; on Windows junction or copy; the copy is `Layout::copy_dir`, layout.rs:503: tmp beside, `mark_copy`, rename) |
 | sweep at each start (`storeJunk' = 0`, then `Sweep`) | `Layout::sweep_store` in `SkillService::restore`/`install`/`remove` under the mutex; `Layout::sweep_swaps` (`swaps::sweep` over the scope's journal: `<gitdir>/hyprlayer-links/` for a project git2 opens, none for one it can't, `<store>/.hyprlayer-swaps/` for the global scope) there and in `repair_now` |
 | `InstallStart` … `InstallLock`, then the repair (`repairOf = "install"`) | `install::commit`: the precheck, `remove_dir_all(store_dir)`, tmp copy, rename, links, `lock::write`; then `EndRepair` in `SkillService::install` |
-| `InstallUndo` | `Undo::run`, install.rs:219 |
+| `InstallUndo` | `Undo::run`, install.rs:220 |
 | `ReplaceStart` … `ReplaceClean` | `install::replace` (after `SkillService::install`'s `sweep_swaps`): set the store aside, tmp copy and rename, per-link `refresh_copy` (a recorded copy swap: tmp copy, `mark_copy`, set aside, rename)/`set_aside` (a recorded copy swap)/`Layout::link_skill`, a tracked absent or text-file link reported `skipped` with its hint, `lock::write`, `remove_any` and `Swap::settle` |
-| `ReplaceUndo` (each set-aside link comes back as it was, recorded in `swapped`) | `ReplaceUndo::run`, install.rs:455 |
+| `ReplaceUndo` (each set-aside link comes back as it was, recorded in `swapped`) | `ReplaceUndo::run`, install.rs:466 |
 | `RemoveStart` … `RemoveLock`, then the repair (`repairOf = "remove"`; `RemoveFails` too) | `install::remove` (links, store, lock; no undo), then `EndRepair` in `SkillService::remove` |
 | `LaunchSkipped` | `SkillService::repair_links`' `try_lock` failing while an operation holds the scope mutex |
 | `Init`'s `text` links, `committed` | a committed skill checked out with `core.symlinks=false`: its store and lock arrive with it, each link a text file the index tracks (`repair::committed`) |
 | `Damage`'s `mine`, `purged` | the person edits a committed stub, deletes a committed link, or puts their own entry there |
 | `Sweep` (`Unaside` / `Unpurged`, or stuck on a held file) | `swaps::sweep`: for each recorded link swap, its `.<f>.old-<id>` stub goes back only while its `.<f>.tmp-<id>` link is there and the link path is free, else is removed, and the tmp link goes only once the stub is back; a copy swap's tmp and old go; `Swap::settle` drops the record only once neither is left, so a failed step is retried by the next sweep; a record that doesn't parse is recovered by its id. Called by every repair and at the start of install, update, remove and restore; nothing unrecorded is touched, and with no journal (`journal` = FALSE) nothing at all |
 | `RepairStart`, `RepairPublish`, `RepairUnrecorded`, then the per-stub steps | `repair_now` sweeps the journal and finds untouched stubs. `swaps::begin_links` publishes the complete manifest before `repair::symlink_over` makes any temp link. A failure publishing the manifest leaves each stub in place. On Windows, the stub goes beside the temp link and returns if the move fails. `LinkBatch::settle` and the sweep keep the manifest while any recorded stub or temp link remains. The launch uses `try_lock`, and `EndRepair` runs after each skill operation. |
-| `RestoreStart` … `RestoreRelink`, then the repair (`repairOf = "restore"`) | `SkillService::restore`: `sweep_swaps`, `sweep_store`, then per entry `restore_entry`: `Layout::store_matches` → `adopt_into_store` (install.rs: tmp copy, set a stale store aside, rename, `remove_any`) → `Layout::relink`, which leaves a tracked link path that is absent or a text file (`Committed::holds`); then `repair_locked`, whose refused folders are reported `Skipped` |
-| `ReplaceLink`'s committed guard, `ReplaceClean` then the repair (`repairOf = "replace"`) | `install::replace` leaves a tracked absent or text-file link (`Committed::holds`); `SkillService::install` runs `repair_locked` after a project-scope commit |
+| `RestoreStart` … `RestoreRelink`, then the repair (`repairOf = "restore"`) | `SkillService::restore`: `sweep_swaps`, `sweep_store`, then per entry `restore_entry`: `Layout::store_matches` → `adopt_into_store` (install.rs: tmp copy, set a stale store aside, rename, `remove_any`) → `Layout::relink`, which leaves a tracked link path that is absent or a text file (`Committed::holds`); then `EndRepair`, whose refused folders are reported `Skipped` |
+| `ReplaceLink`'s committed guard, `ReplaceClean` then the repair (`repairOf = "replace"`) | `install::replace` leaves a tracked absent or text-file link (`Committed::holds`); `EndRepair` in `SkillService::install` runs the repair after a project-scope one |
 | atomic lock write | `lock::write`, lock.rs:83 (tmp + rename) |
 | one operation at a time | `skill_locks.lock(&key)` in `restore`/`install`/`remove`, and `skill_locks.try_lock(&key)` in `repair_links` (runtime/skills.rs) |
 
