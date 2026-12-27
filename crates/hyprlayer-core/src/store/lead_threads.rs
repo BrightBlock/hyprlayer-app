@@ -796,7 +796,7 @@ impl Db {
                       JOIN session_events e ON e.session_id = s.id
                      WHERE w.project_path = ?1 AND s.origin = 'lead'
                        AND e.kind = 'userMessage' AND e.created_at >= ?3
-                       AND instr(e.payload, ?2) > 0
+                       AND json_extract(e.payload, '$.clientMessageId') = ?2
                        AND EXISTS(SELECT 1 FROM session_events i
                                    WHERE i.session_id = s.id AND i.kind = 'init'))",
                 params![message.to_project, message.id, message.created_at],

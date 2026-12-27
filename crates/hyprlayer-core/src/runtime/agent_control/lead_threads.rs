@@ -4,7 +4,7 @@ use std::path::Path;
 use hyprlayer_models::{
     LeadHandover, LeadHandoverUpdate, LeadMessage, LeadMessageDraft, LeadMessageReceipt,
     LeadMessageState, LeadParty, LeadPeer, LeadReview, LeadReviewDecision, LeadReviewReason,
-    LeadThread, LeadThreadBrief, PermissionMode, RuntimeEvent, Session, UiRequest,
+    LeadThread, LeadThreadBrief, PermissionMode, RuntimeEvent, UiRequest,
 };
 
 use super::leads::LeadSeat;
@@ -142,21 +142,6 @@ impl AgentControlService<'_> {
         ))
     }
 
-    async fn leads_elsewhere(&self, mine: &str) -> Result<Vec<(String, Session)>> {
-        let db = self.runtime.db.clone();
-        let projects = blocking(move || db.list_projects()).await?;
-        let mut leads = Vec::new();
-        for project in projects
-            .into_iter()
-            .filter(|p| p.source.is_git() && p.path != mine)
-        {
-            if let Some((_, lead)) = self.seated(&project.path).await? {
-                leads.push((project.path, lead));
-            }
-        }
-        Ok(leads)
-    }
-
     pub async fn list_peer_leads(&self, identity: &AgentIdentity) -> Result<Vec<LeadPeer>> {
         let mine = identity.project_path.clone();
         let labels = self.lead_labels().await?;
@@ -165,10 +150,13 @@ impl AgentControlService<'_> {
         let threads = blocking(move || db.lead_threads(&project)).await?;
         let settings = self.runtime.settings.get().await.agent_control.lead();
         let mut peers = Vec::new();
-        for (path, lead) in self.leads_elsewhere(&mine).await? {
+        for path in labels.keys().filter(|path| **path != mine) {
+            let Some((_, lead)) = self.seated(path).await? else {
+                continue;
+            };
             peers.push(LeadPeer {
-                project: label(&labels, &path).to_string(),
-                harness: settings.harness(&path),
+                project: label(&labels, path).to_string(),
+                harness: settings.harness(path),
                 running: self.runtime.sessions().is_live(&lead.id).await,
                 threads: threads
                     .iter()

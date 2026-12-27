@@ -421,8 +421,8 @@ async fn leads_across_projects() {
         json!({ "withoutReason": silent, "state": no["handover"]["state"], "told": why }),
     );
 
-    j.step("the server dies with two messages unread, and each arrives once, in order");
-    goal_stub::control_for(&sandbox, &asker, "hold", "");
+    j.step("messages reach a Lead that is asking the user something, and the server dies before it reads them");
+    goal_stub::control_for(&sandbox, &asker, "ask-question", "");
     j.call(
         &c,
         Request::MessageLead {
@@ -432,6 +432,7 @@ async fn leads_across_projects() {
     )
     .await
     .expect("message_lead");
+    let asked = asks(&c, &asker, 1).await;
     let first = send(&mut b, &thread, "The cursor is stable.", None).await;
     let second = send(&mut b, &thread, "It holds the last order's id.", None).await;
     let (first, second) = (text(&first, "/id"), text(&second, "/id"));
@@ -439,10 +440,23 @@ async fn leads_across_projects() {
     j.alias(&second, "$SECOND");
     tokio::time::sleep(QUIET).await;
     let unread = count(&c, &asker, &first).await + count(&c, &asker, &second).await;
+    let open = open_questions(&c, &asker).await;
+    j.guard(
+        "its question stays open and unanswered while they wait",
+        asked && open == 1 && unread == 0,
+        json!({ "asked": asked, "openQuestions": open, "readMeanwhile": unread }),
+    );
     let old_token = token(&sandbox, &asker);
     drop((a, b));
     let died = server.crash().await;
-    std::fs::remove_file(sandbox.root.join("goal-control").join(&asker).join("hold")).ok();
+    std::fs::remove_file(
+        sandbox
+            .root
+            .join("goal-control")
+            .join(&asker)
+            .join("ask-question"),
+    )
+    .ok();
     let server = Server::start(&sandbox).await;
     let c = server.client();
     j.call(
@@ -458,15 +472,15 @@ async fn leads_across_projects() {
     let at = positions(&c, &asker, &[&first, &second]).await;
     let once = count(&c, &asker, &first).await == 1 && count(&c, &asker, &second).await == 1;
     j.guard(
-        "both were unread at the crash; after it the Lead reads each once, in the order sent",
-        died && unread == 0 && both && once && at.is_sorted(),
-        json!({ "crashed": died, "readBefore": unread, "arrived": both, "once": once, "inOrder": at.is_sorted() }),
+        "after the crash the Lead reads each once, in the order sent",
+        died && both && once && at.is_sorted(),
+        json!({ "crashed": died, "arrived": both, "once": once, "inOrder": at.is_sorted() }),
     );
 
     j.step("two Leads left alone stop at the cap until the user steps in");
     let mut a = lead_mcp(&mut j, &sandbox, &asker, "$SHOP_TOKEN_2", &old_token).await;
     message_lead(&mut j, &c, &shop).await;
-    message_lead(&mut j, &c, &orders).await;
+    let was_running = live(&c, &maker).await;
     let mut sent = 0;
     let capped = loop {
         let receipt = send(&mut a, &thread, &format!("Note {sent}"), None).await;
@@ -475,6 +489,12 @@ async fn leads_across_projects() {
         }
         sent += 1;
     };
+    let started = arrives(&c, &maker, "Note 0", IO).await && live(&c, &maker).await;
+    j.guard(
+        "the first of them starts the Lead that wasn't running",
+        !was_running && started,
+        json!({ "wasRunning": was_running, "startedAndRead": started }),
+    );
     let capped_id = text(&capped, "/id");
     j.alias(&capped_id, "$CAPPED");
     let held = !arrives(&c, &maker, &capped_id, QUIET).await;
@@ -669,6 +689,35 @@ async fn user_messages(c: &RpcClient, session: &str) -> Vec<String> {
             _ => None,
         })
         .collect()
+}
+
+async fn live(c: &RpcClient, session: &str) -> bool {
+    c.list_active_sessions()
+        .await
+        .expect("list_active_sessions")
+        .iter()
+        .any(|a| a.session.id == session)
+}
+
+async fn open_questions(c: &RpcClient, session: &str) -> usize {
+    let log = c
+        .get_session_log(session.to_string())
+        .await
+        .expect("get_session_log");
+    let of = |wanted: fn(&SessionEvent) -> bool| log.iter().filter(|e| wanted(&e.event)).count();
+    of(|e| matches!(e, SessionEvent::QuestionAsk { .. }))
+        - of(|e| matches!(e, SessionEvent::QuestionAnswered { .. }))
+}
+
+async fn asks(c: &RpcClient, session: &str, open: usize) -> bool {
+    let deadline = tokio::time::Instant::now() + IO;
+    while tokio::time::Instant::now() < deadline {
+        if open_questions(c, session).await == open {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    false
 }
 
 async fn count(c: &RpcClient, session: &str, part: &str) -> usize {

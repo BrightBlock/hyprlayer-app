@@ -224,20 +224,36 @@
       "guards": [
         {
           "evidence": {
+            "asked": true,
+            "openQuestions": 1,
+            "readMeanwhile": 0
+          },
+          "guard": "its question stays open and unanswered while they wait",
+          "ok": true
+        },
+        {
+          "evidence": {
             "arrived": true,
             "crashed": true,
             "inOrder": true,
-            "once": true,
-            "readBefore": 0
+            "once": true
           },
-          "guard": "both were unread at the crash; after it the Lead reads each once, in the order sent",
+          "guard": "after the crash the Lead reads each once, in the order sent",
           "ok": true
         }
       ],
-      "step": "the server dies with two messages unread, and each arrives once, in order"
+      "step": "messages reach a Lead that is asking the user something, and the server dies before it reads them"
     },
     {
       "guards": [
+        {
+          "evidence": {
+            "startedAndRead": true,
+            "wasRunning": false
+          },
+          "guard": "the first of them starts the Lead that wasn't running",
+          "ok": true
+        },
         {
           "evidence": {
             "held": true,
