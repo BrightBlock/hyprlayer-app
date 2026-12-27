@@ -472,6 +472,18 @@
       "guards": [
         {
           "evidence": {
+            "rows": 1
+          },
+          "guard": "the turn's end is an interrupted row",
+          "ok": true
+        }
+      ],
+      "step": "a turn another agent stopped says so in the chat"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "link": "detached",
             "state": "killed"
           },
@@ -1035,7 +1047,245 @@
           "ok": true
         }
       ],
-      "step": "cmd/ctrl-Enter steers a message into the desktop's running turn"
+      "step": "Enter hands a message to the desktop's running turn"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "after": [
+              "E2E_NOW do this instead",
+              "E2E_HEARD_NOW"
+            ],
+            "interruptedRows": 0,
+            "sentNowCuts": 1
+          },
+          "guard": "the reply comes right after the message, and no row says the turn was interrupted",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "items": 12,
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "tool",
+              "user",
+              "assistant",
+              "user",
+              "tool",
+              "taskUpdate",
+              "interrupted",
+              "user",
+              "assistant"
+            ]
+          },
+          "guard": "the model rests with the items a fold of the whole log gives (seq, createdAt and author aside)",
+          "ok": true
+        },
+        {
+          "evidence": {},
+          "guard": "every seq it shows is the log's",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "group",
+              "user",
+              "assistant",
+              "user",
+              "group",
+              "user",
+              "assistant"
+            ],
+            "rows": 10,
+            "window": {
+              "start": 0
+            }
+          },
+          "guard": "its transcript paints, from the top, the rows that fold gives",
+          "ok": true
+        }
+      ],
+      "step": "cmd/ctrl-Enter during a command cuts the turn and is answered next"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "openAsksElsewhere": 1,
+            "queued": 1,
+            "sidebar": "Wants to run sleep 8",
+            "stillAsks": true
+          },
+          "guard": "it waits here while the ask is open, and the harness is not sent it",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "after": [
+              "E2E_NOW never mind the ask",
+              "E2E_HEARD_NOW"
+            ],
+            "interruptedRows": 0,
+            "openAsksElsewhere": 0,
+            "sidebar": "hyprlayer/steer-work-$SUFFIX"
+          },
+          "guard": "the message is answered once, and the ask is gone here, in the sidebar and on another device",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "items": 19,
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "tool",
+              "user",
+              "assistant",
+              "user",
+              "tool",
+              "taskUpdate",
+              "interrupted",
+              "user",
+              "assistant",
+              "user",
+              "taskUpdate",
+              "tool",
+              "permission",
+              "interrupted",
+              "user",
+              "assistant"
+            ]
+          },
+          "guard": "the model rests with the items a fold of the whole log gives (seq, createdAt and author aside)",
+          "ok": true
+        },
+        {
+          "evidence": {},
+          "guard": "every seq it shows is the log's",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "group",
+              "user",
+              "assistant",
+              "user",
+              "group",
+              "user",
+              "assistant",
+              "user",
+              "group",
+              "permission",
+              "user",
+              "assistant"
+            ],
+            "rows": 15,
+            "window": {
+              "start": 0
+            }
+          },
+          "guard": "its transcript paints, from the top, the rows that fold gives",
+          "ok": true
+        }
+      ],
+      "step": "Enter waits behind an open ask, and cmd/ctrl-Enter then sends it past the ask"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "after": [
+              "E2E_QUEUED and this",
+              "E2E_HEARD_WAITING"
+            ],
+            "interruptedRows": 0
+          },
+          "guard": "it is answered once, and no row says the turn was interrupted",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "items": 24,
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "tool",
+              "user",
+              "assistant",
+              "user",
+              "tool",
+              "taskUpdate",
+              "interrupted",
+              "user",
+              "assistant",
+              "user",
+              "taskUpdate",
+              "tool",
+              "permission",
+              "interrupted",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "interrupted",
+              "user",
+              "assistant"
+            ]
+          },
+          "guard": "the model rests with the items a fold of the whole log gives (seq, createdAt and author aside)",
+          "ok": true
+        },
+        {
+          "evidence": {},
+          "guard": "every seq it shows is the log's",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "kinds": [
+              "user",
+              "assistant",
+              "user",
+              "group",
+              "user",
+              "assistant",
+              "user",
+              "group",
+              "user",
+              "assistant",
+              "user",
+              "group",
+              "permission",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant"
+            ],
+            "rows": 19,
+            "window": {
+              "start": 0
+            }
+          },
+          "guard": "its transcript paints, from the top, the rows that fold gives",
+          "ok": true
+        }
+      ],
+      "step": "stopping a turn with a message queued answers that message next"
     },
     {
       "guards": [
@@ -1066,6 +1316,12 @@
               "E2E_HELLO",
               "E2E_STEER run the slow tool",
               "E2E_MIDTURN also mention lemons",
+              "E2E_LONG run the slow command",
+              "E2E_NOW do this instead",
+              "E2E_ASKS for leave to run it",
+              "E2E_NOW never mind the ask",
+              "E2E_WRITES a long answer",
+              "E2E_QUEUED and this",
               "E2E_AWAY_ONE",
               "E2E_AWAY_TWO"
             ]
@@ -1080,12 +1336,30 @@
         },
         {
           "evidence": {
-            "items": 10,
+            "items": 28,
             "kinds": [
               "user",
               "assistant",
               "user",
               "tool",
+              "user",
+              "assistant",
+              "user",
+              "tool",
+              "taskUpdate",
+              "interrupted",
+              "user",
+              "assistant",
+              "user",
+              "taskUpdate",
+              "tool",
+              "permission",
+              "interrupted",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "interrupted",
               "user",
               "assistant",
               "user",
@@ -1112,11 +1386,24 @@
               "user",
               "assistant",
               "user",
+              "group",
+              "user",
+              "assistant",
+              "user",
+              "group",
+              "permission",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
               "assistant",
               "user",
               "assistant"
             ],
-            "rows": 10,
+            "rows": 23,
             "window": {
               "start": 0
             }
@@ -1141,12 +1428,30 @@
         },
         {
           "evidence": {
-            "items": 13,
+            "items": 31,
             "kinds": [
               "user",
               "assistant",
               "user",
               "tool",
+              "user",
+              "assistant",
+              "user",
+              "tool",
+              "taskUpdate",
+              "interrupted",
+              "user",
+              "assistant",
+              "user",
+              "taskUpdate",
+              "tool",
+              "permission",
+              "interrupted",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "interrupted",
               "user",
               "assistant",
               "user",
@@ -1176,14 +1481,26 @@
               "user",
               "assistant",
               "user",
-              "assistant",
+              "group",
               "user",
               "assistant",
               "user",
               "group",
-              "interrupted"
+              "permission",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "group"
             ],
-            "rows": 13,
+            "rows": 25,
             "window": {
               "start": 0
             }
@@ -1206,12 +1523,30 @@
         },
         {
           "evidence": {
-            "items": 16,
+            "items": 34,
             "kinds": [
               "user",
               "assistant",
               "user",
               "tool",
+              "user",
+              "assistant",
+              "user",
+              "tool",
+              "taskUpdate",
+              "interrupted",
+              "user",
+              "assistant",
+              "user",
+              "taskUpdate",
+              "tool",
+              "permission",
+              "interrupted",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "interrupted",
               "user",
               "assistant",
               "user",
@@ -1244,17 +1579,28 @@
               "user",
               "assistant",
               "user",
+              "group",
+              "user",
+              "assistant",
+              "user",
+              "group",
+              "permission",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
               "assistant",
               "user",
               "assistant",
               "user",
               "group",
-              "interrupted",
               "user",
-              "group",
-              "interrupted"
+              "group"
             ],
-            "rows": 16,
+            "rows": 27,
             "window": {
               "start": 0
             }
@@ -1277,12 +1623,30 @@
         },
         {
           "evidence": {
-            "items": 16,
+            "items": 34,
             "kinds": [
               "user",
               "assistant",
               "user",
               "tool",
+              "user",
+              "assistant",
+              "user",
+              "tool",
+              "taskUpdate",
+              "interrupted",
+              "user",
+              "assistant",
+              "user",
+              "taskUpdate",
+              "tool",
+              "permission",
+              "interrupted",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "interrupted",
               "user",
               "assistant",
               "user",
@@ -1315,17 +1679,28 @@
               "user",
               "assistant",
               "user",
+              "group",
+              "user",
+              "assistant",
+              "user",
+              "group",
+              "permission",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
               "assistant",
               "user",
               "assistant",
               "user",
               "group",
-              "interrupted",
               "user",
-              "group",
-              "interrupted"
+              "group"
             ],
-            "rows": 16,
+            "rows": 27,
             "window": {
               "start": 0
             }

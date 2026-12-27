@@ -3,6 +3,7 @@
 //! `watch_sessions` for every open session at once, since the server replaces the set.
 
 use std::collections::{HashMap, HashSet};
+use std::pin::Pin;
 use std::sync::Arc;
 use std::task::Poll;
 use std::time::{Duration, Instant};
@@ -166,6 +167,8 @@ pub(super) struct Opened {
 pub(super) type Answered<T> = (T, u64, SessionEvents, Arc<RpcClient>);
 pub(super) type Attach = Answered<Attached>;
 
+pub(super) type Job = Pin<Box<dyn Future<Output = ()> + Send>>;
+
 pub(super) enum Msg {
     Opened(Result<Opened, WireError>),
     Read(ReadFor, Result<Fetched, WireError>),
@@ -256,6 +259,7 @@ pub struct SessionModel {
     /// Bumped on every `PartialText`-only batch appending to an already-open tail assistant item.
     stream_rev: u64,
     tx: UnboundedSender<Msg>,
+    lane: UnboundedSender<Job>,
     _drain: Task<()>,
     _notices: Subscription,
 }
@@ -374,6 +378,12 @@ impl SessionModel {
         let notices = cx.subscribe(&connection, |this, _, notice: &Notice, cx| {
             this.notice(notice, cx)
         });
+        let (lane, mut jobs) = unbounded_channel::<Job>();
+        io.handle().spawn(async move {
+            while let Some(job) = jobs.recv().await {
+                job.await;
+            }
+        });
         let self_id = connection.read(cx).identity().client_id.clone();
         let kept_key = drafts::key(&connection.read(cx).target().name(), &session.id);
         let mut this = Self {
@@ -417,6 +427,7 @@ impl SessionModel {
             structural_rev: 0,
             stream_rev: 0,
             tx,
+            lane,
             _drain: drain,
             _notices: notices,
         };
@@ -543,6 +554,6 @@ pub fn kind(item: &TranscriptItem) -> &'static str {
         ItemKind::Relaunched { .. } => "relaunched",
         ItemKind::Rewound => "rewound",
         ItemKind::Exit { .. } => "exit",
-        ItemKind::Interrupted => "interrupted",
+        ItemKind::Interrupted { .. } => "interrupted",
     }
 }

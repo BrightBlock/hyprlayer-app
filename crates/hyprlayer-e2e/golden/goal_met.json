@@ -137,6 +137,57 @@
       "guards": [
         {
           "evidence": {
+            "askClosed": false,
+            "echoes": 1,
+            "endsBeforeEcho": 1,
+            "handedBack": false,
+            "repliedAfterEcho": true,
+            "toolKilled": false,
+            "turnEnds": [
+              {
+                "cutBy": "send_now",
+                "status": "interrupted"
+              },
+              {
+                "cutBy": null,
+                "status": "completed"
+              }
+            ]
+          },
+          "guard": "the person's cut ends the turn and the message is answered once",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "iteration": 3,
+            "paused": false,
+            "status": "met"
+          },
+          "guard": "the goal never pauses and is met by its own iterations",
+          "ok": true
+        }
+      ],
+      "step": "a message sent now mid-iteration is answered next, and the goal carries on"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "end": [
+              "interrupted",
+              "goal"
+            ]
+          },
+          "guard": "the turn ends interrupted, by the goal",
+          "ok": true
+        }
+      ],
+      "step": "a goal stopped mid-turn cuts the turn as the goal's"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "exit": 0,
             "listening": false
           },

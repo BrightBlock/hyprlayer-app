@@ -408,15 +408,22 @@ A send also carries `base_rev`. The actor reserves it against other authors'
 committed and in-flight turns and refuses a stale one with `stale_transcript`
 (`{rev, committed_rev, missing_turns}`), before the driver ever sees it.
 
-A send during a turn reaches the harness at once, and the harness takes it in at
+A send during a turn reaches the driver at once, and the harness takes it in at
 its next step, as its own CLI does: claude queues the stdin line, whose `uuid`
 brings `command_lifecycle` frames (`started` is the take-in); codex gets
-`turn/steer`, and the `userMessage` item carrying its `clientId` is the take-in.
-The driver emits the `UserMessage` echo only then, so it lands where the model
-read it. A message the harness never takes in (codex drops the steers an
-interrupted turn hadn't committed) comes back as a `cancelled`
-`CommandLifecycle` carrying the client's id. `cancel_queued_message` withdraws
-one still waiting; only claude can.
+`turn/steer` once a step ends or a tool runs, and the `userMessage` item carrying
+its `clientId` is the take-in; OpenCode gets a prompt with `delivery: steer`, and
+`session.inbox.delivered` is the take-in. The driver emits the `UserMessage` echo
+only then, so it lands where the model read it. A message the harness never takes
+in comes back as a `cancelled` `CommandLifecycle` carrying the client's id.
+`cancel_queued_message` withdraws one still waiting; codex can't give back one it
+was already steered.
+
+`send_message_now` cuts the turn and has the message answered next;
+`send_queued_now` does that for the ones already waiting. Both need the server's
+`send_now` feature. A `turnDone` a cut ended carries `cutBy` (`user`, `agent`,
+`goal`), and the desktop shows "Turn interrupted" only for the last two. The rules
+a driver keeps are in `.claude/skills/verify-native-chat/SKILL.md`.
 
 ## Part 5b — Transcript sync
 

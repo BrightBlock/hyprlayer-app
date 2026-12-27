@@ -230,6 +230,7 @@ impl SessionModel {
             _ => None,
         };
         let before = self.entry.as_ref().map(StreamGuard::of);
+        let send_now = self.sends_now(cx);
         let effects = {
             let Some(entry) = self.entry.as_mut() else {
                 return FrameApplied::Ignored;
@@ -238,6 +239,7 @@ impl SessionModel {
                 now: now_ms(),
                 self_id: Some(&self.self_id),
                 mint: &mint,
+                send_now,
             };
             store::dispatch(entry, frame, &ctx)
         };
@@ -283,7 +285,7 @@ impl SessionModel {
                 self.pump(client, stream_id, events, drained);
                 self.step(cx, |e, ctx| store::restarted(e, attach, replayed, ctx));
                 if let Some(message) = resend {
-                    self.step(cx, |e, ctx| store::send_message(e, message, false, ctx));
+                    self.step(cx, |e, ctx| store::send_message(e, message, ctx));
                 }
             }
             // Not attempt 1: a failed restart or rewind leaves the session idle rather than resuming it.
@@ -445,6 +447,7 @@ impl SessionModel {
             now: now_ms(),
             self_id: Some(&self.self_id),
             mint: &mint,
+            send_now: self.sends_now(cx),
         };
         let (entry, effects) = store::restore(meta, &opened.read, opened.live, &ctx);
         self.entry = Some(entry);

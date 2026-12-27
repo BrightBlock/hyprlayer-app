@@ -23,6 +23,10 @@ export const colors = { ended: "purple", turn: "blue", idle: "teal" };
 
 const labels: Record<string, string> = {
   ClientSend: "you send a message",
+  ClientNow: "you send a message now",
+  ClientNowWaiting: "you ask for a waiting message now",
+  ClientWithdraw: "you take a waiting message back",
+  DriverNow: "the server tells claude to stop for the message sent now",
   AgentCheck: "an agent's send finds the session live",
   AgentHold: "the send records the message and hands it to the driver",
   ClientAnswer: "you answer the ask",
@@ -35,6 +39,7 @@ const labels: Record<string, string> = {
   ClaudeToolDone: "the tool allowed elsewhere finishes",
   ClaudeFinish: "claude finishes the turn",
   ClaudeStartQueued: "claude starts the queued message",
+  ClaudeOpensOwn: "claude opens a turn itself",
   ClaudeExit: "claude exits",
   DriverRead: "the server reads claude's output",
   ClaudeReadContext: "claude answers what its context holds",

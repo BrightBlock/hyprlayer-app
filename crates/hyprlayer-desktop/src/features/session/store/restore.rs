@@ -14,11 +14,13 @@ use hyprlayer_server::streams::SessionFrame;
 
 use super::super::sync::{SyncInput, TurnAuthor, turn_openers};
 use super::controls::settle_owed;
-use super::delivery::{abandon_resumed, flush_queued_message, resolve, settle_folded};
-use super::dispatch::dispatch;
+use super::delivery::{
+    abandon_resumed, flush_queued_message, hand_over, resolve, settle_folded, settle_unconfirmed,
+};
+use super::dispatch::receive;
 use super::sync::{finish_reload, sync_input};
 use super::{
-    Ctx, Effect, Fetched, Fold, Link, Meta, Pull, Read, ReadFor, Revs, SessionEntry, Until,
+    Ctx, Effect, Fetched, Fold, Hold, Link, Meta, Pull, Read, ReadFor, Revs, SessionEntry, Until,
     epoch_advanced, stamp, truthy,
 };
 
@@ -148,6 +150,7 @@ pub fn restore(meta: Meta, read: &Read, live: bool, ctx: &Ctx) -> (SessionEntry,
         permission_mode: meta.permission_mode,
         confirmed_permission_mode: meta.permission_mode,
         planning: false,
+        hold: Hold::None,
         queued: meta.unsent.queued,
         unechoed: meta.unsent.unechoed,
         send_receipts: HashMap::new(),
@@ -275,10 +278,11 @@ pub fn attached(
     ctx: &Ctx,
 ) -> Vec<Effect> {
     entry.link = Link::Attached;
+    entry.hold = Hold::None;
     show_open_turn(entry, attach.turn_started_at);
     let mut effects: Vec<Effect> = replayed
         .into_iter()
-        .flat_map(|frame| dispatch(entry, frame, ctx))
+        .flat_map(|frame| receive(entry, frame, ctx))
         .collect();
     // A mode picked while it came up is the one to keep.
     if entry.owed.is_none() {
@@ -292,6 +296,7 @@ pub fn attached(
         stamp(entry, ctx.now);
         return effects;
     }
+    effects.extend(settle_unconfirmed(entry, ctx));
     let delivering = entry.deferred.iter().any(|d| d.until == Until::Resumed);
     // A quiet claude resume emits no init event.
     if !is_terminal(entry.view.state) && !entry.view.streaming {
@@ -306,6 +311,7 @@ pub fn attached(
     stamp(entry, ctx.now);
     effects.extend(resolve(entry, Until::Resumed, ctx));
     effects.extend(finish_reload(entry, ctx));
+    effects.extend(hand_over(entry, ctx));
     effects
 }
 

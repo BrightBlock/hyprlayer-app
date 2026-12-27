@@ -429,9 +429,7 @@ impl Navigation {
         // An open tab's store sends it, so that tab's transcript and queue hold the run.
         if let Some(model) = self.session_model(&session, cx) {
             let named = Some(title.clone());
-            model.update(cx, |m, cx| {
-                m.send_message(text, Vec::new(), named, false, cx)
-            });
+            model.update(cx, |m, cx| m.send_message(text, Vec::new(), named, cx));
             runs(cx).last = Some((title, Outcome::Sent));
             return self.send_prompts(session, queue, window, cx);
         }

@@ -18,13 +18,14 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use super::super::complete::{self, TriggerKind};
 use super::super::handoff;
-use super::super::store;
+use super::super::store::{self, Timing};
 use super::super::sync::SyncPhase;
 use super::super::transcript::attachments;
 use super::activity_bar::Notice;
 use super::menus::{Popup, mode_icon, mode_tone};
 use super::{Composer, ComposerEvent, DocChip};
 use crate::format;
+use crate::keymap::format_chord;
 use crate::navigation::toast::keep_clear;
 
 impl Render for Composer {
@@ -280,10 +281,20 @@ impl Render for Composer {
         let tasks = self.background(cx).to_vec();
         let chip = (!tasks.is_empty()).then(|| self.background_popover(&tasks, now, cx));
         let started = self.session.is_some();
-        let send_title = match (started, busy) {
-            (false, _) => "Start session",
-            (true, true) => "Queue message",
-            (true, false) => "Send",
+        let sends_now = (self.session.as_ref()).is_some_and(|m| m.read(cx).sends_now(cx));
+        let send_title: SharedString = match (started, busy) {
+            (false, _) => "Start session".into(),
+            (true, true) if sends_now => {
+                let key = |chord| format_chord(chord, cfg!(target_os = "macos"));
+                format!(
+                    "Queue ({}) or send now ({})",
+                    key("enter"),
+                    key("mod+enter")
+                )
+                .into()
+            }
+            (true, true) => "Queue message".into(),
+            (true, false) => "Send".into(),
         };
         let sendable = can_submit && pending_arg.is_none() && !asking && !blocked && !self.starting;
         let focused = self
@@ -399,12 +410,12 @@ impl Render for Composer {
                         .bg(t.accent)
                         .text_color(t.accent_ink)
                         .hover(move |s| s.bg(t.accent.opacity(0.9)))
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.submit(false, window, cx)),
-                        ),
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.submit(Timing::NextStep, window, cx)
+                        })),
                     false => el.bg(t.edge.opacity(0.7)).text_color(t.ink_dim),
                 })
-                .tooltip(move |window, cx| Tooltip::new(send_title).build(window, cx))
+                .tooltip(move |window, cx| Tooltip::new(send_title.clone()).build(window, cx))
                 .child(icon(
                     if self.starting {
                         Key::Loading

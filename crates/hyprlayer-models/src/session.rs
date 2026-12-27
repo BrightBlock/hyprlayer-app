@@ -36,6 +36,23 @@ impl ExitOutcome {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum CutBy {
+    User,
+    SendNow,
+    Agent,
+    Goal,
+    #[serde(other)]
+    Unknown,
+}
+
+impl CutBy {
+    pub fn is_noticed(self) -> bool {
+        matches!(self, CutBy::Agent | CutBy::Goal)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SessionState {
     Idle,
     Starting,
@@ -266,6 +283,8 @@ pub enum SessionEvent {
         // The thread's cumulative uncached input plus output tokens.
         #[serde(default)]
         thread_tokens: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cut_by: Option<CutBy>,
     },
     // Live state, never stored: a `CompactBoundary` or the turn's end settles it too.
     Compacting {

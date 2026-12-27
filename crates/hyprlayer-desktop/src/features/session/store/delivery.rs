@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use hyprlayer_client::session::transcript::{ItemKind, add_user_message};
-use hyprlayer_core::{SessionEvent, SessionState};
+use hyprlayer_core::{Harness, SessionEvent, SessionState};
 use hyprlayer_proto::WireError;
 
 use super::super::sync::{SyncInput, SyncState, TurnAuthor, author_of};
@@ -9,8 +9,8 @@ use super::controls::{open_failed_start, restart};
 use super::restore::resume;
 use super::sync::{pull_now, sync_input};
 use super::{
-    Ctx, Deferred, Effect, Fold, HandBack, Later, Link, Outgoing, Pull, QueuedMessage, Relaunch,
-    SendBase, SendHow, SessionEntry, Until, is_busy, is_working, stamp,
+    Ctx, Deferred, Effect, Fold, HandBack, Hold, Later, Link, Outgoing, Pull, QueuedMessage,
+    Relaunch, SendBase, SendHow, SessionEntry, Timing, Until, is_busy, is_working, stamp,
 };
 
 pub fn handed_back_by(event: &SessionEvent) -> Option<HandBack> {
@@ -19,7 +19,9 @@ pub fn handed_back_by(event: &SessionEvent) -> Option<HandBack> {
             command_uuid,
             state,
         } if state == "cancelled" => Some(HandBack::Declined(command_uuid.clone())),
-        SessionEvent::Exited { .. } | SessionEvent::Relaunched { .. } => Some(HandBack::All),
+        // WHY: the server relaunches a harness in place only once it holds no message, so one
+        // sent as it relaunches is the new harness's.
+        SessionEvent::Exited { .. } => Some(HandBack::All),
         _ => None,
     }
 }
@@ -39,6 +41,7 @@ pub fn hand_back(
         .collect();
     for (m, _) in entry.queued.iter_mut().zip(&back).filter(|(_, b)| **b) {
         m.client_message_id = None;
+        m.unconfirmed = false;
     }
     if unechoed {
         let returned = take_unechoed(entry, which);
@@ -149,8 +152,6 @@ pub(super) fn settle_unechoed(entry: &mut SessionEntry, echoed: &HashSet<&str>) 
     });
 }
 
-/// A fold or pull can bring a delivered message's echo, or the process end that dropped it, in
-/// without its live event.
 pub fn settle_folded(entry: &mut SessionEntry, ctx: &Ctx) -> Vec<Effect> {
     if !entry.queued.iter().any(QueuedMessage::delivered) && entry.unechoed.is_empty() {
         return Vec::new();
@@ -188,9 +189,16 @@ pub fn settle_folded(entry: &mut SessionEntry, ctx: &Ctx) -> Vec<Effect> {
         settle_delivered(entry, id, ctx.now);
     }
     settle_unechoed(entry, &stored.iter().map(String::as_str).collect());
-    let (returned, mut effects) = hand_back(entry, &HandBack::HeldBefore(ended), true);
+    let which = HandBack::Logged {
+        declined: entry.view.declined.clone(),
+        ended,
+    };
+    let (returned, mut effects) = hand_back(entry, &which, true);
     if returned {
-        effects.extend(flush_queued_message(entry, ctx));
+        if entry.view.streaming {
+            entry.hold = Hold::HandedBack;
+        }
+        effects.extend(flush_unless_crashed(entry, ctx));
     }
     effects
 }
@@ -203,24 +211,20 @@ fn steers_into(entry: &SessionEntry) -> bool {
         && entry.turn_author != TurnAuthor::Other
 }
 
-/// Mid-turn, waits for the turn's end unless `steer` hands it to the harness's next step.
-pub fn send_message(
-    entry: &mut SessionEntry,
-    message: QueuedMessage,
-    steer: bool,
-    ctx: &Ctx,
-) -> Vec<Effect> {
+// WHY: agy's chat keeps its queue for the turn's end; Cmd+Enter alone joins a running turn.
+pub fn reads_at_next_step(entry: &SessionEntry) -> bool {
+    entry.harness != Some(Harness::Antigravity)
+}
+
+pub fn send_message(entry: &mut SessionEntry, message: QueuedMessage, ctx: &Ctx) -> Vec<Effect> {
     entry.stopped = false;
     // WHY: once the server stops relaunching a failing harness, only a restart retries it.
     if !entry.live && entry.link == Link::Detached && open_failed_start(&entry.view).is_some() {
         return restart(entry, Relaunch::default(), Some(message));
     }
     if entry.link == Link::Attached && is_busy(&entry.view) {
-        if steer && steers_into(entry) {
-            return steer_message(entry, message, false, ctx);
-        }
         entry.queued.push(message);
-        return Vec::new();
+        return deliver_waiting(entry, ctx);
     }
     // Senders that skip the composer's guard pull first.
     if entry.sync.as_ref().is_some_and(|s| !s.can_send()) {
@@ -229,20 +233,18 @@ pub fn send_message(
             message,
             Later::Deliver {
                 front: false,
-                steer,
                 queued: false,
             },
             ctx,
         );
     }
-    deliver_message(entry, message, false, steer, false, ctx)
+    deliver_message(entry, message, false, false, ctx)
 }
 
 pub fn deliver_message(
     entry: &mut SessionEntry,
     message: QueuedMessage,
     front: bool,
-    steer: bool,
     queued: bool,
     ctx: &Ctx,
 ) -> Vec<Effect> {
@@ -251,11 +253,7 @@ pub fn deliver_message(
     if entry.link != Link::Attached && !entry.handed_over {
         entry.deferred.push(Deferred {
             message,
-            how: Later::Deliver {
-                front,
-                steer,
-                queued,
-            },
+            how: Later::Deliver { front, queued },
             until: Until::Resumed,
         });
         return resume(entry, Fold::CatchUp);
@@ -266,12 +264,9 @@ pub fn deliver_message(
         if queued {
             entry.flushing = false;
         }
-        if steer && steers_into(entry) {
-            return steer_message(entry, message, front, ctx);
-        }
         let at = if front { 0 } else { entry.queued.len() };
         entry.queued.insert(at, message);
-        return Vec::new();
+        return deliver_waiting(entry, ctx);
     }
     let id = (ctx.mint)();
     let base = SendBase {
@@ -302,6 +297,7 @@ pub fn deliver_message(
     entry.turn_author = TurnAuthor::Own;
     // Busy from here on, so this turn's end may flush the next queued message.
     entry.flushing = false;
+    entry.hold = Hold::None;
     stamp(entry, ctx.now);
     vec![Effect::Send(Outgoing {
         client_message_id: id,
@@ -315,60 +311,84 @@ pub fn deliver_message(
     })]
 }
 
-/// Sent now; the harness takes it in at its next step, and its echo replaces the chip.
-pub fn steer_message(
-    entry: &mut SessionEntry,
-    message: QueuedMessage,
-    front: bool,
-    ctx: &Ctx,
-) -> Vec<Effect> {
-    if entry.sync.as_ref().is_some_and(|s| !s.can_send()) {
-        return defer_pulled(entry, message, Later::Steer { front }, ctx);
-    }
-    send_steer(entry, message, front, ctx)
+fn first_waiting(entry: &SessionEntry) -> Option<usize> {
+    entry.queued.iter().position(|m| !m.delivered())
 }
 
-fn send_steer(
-    entry: &mut SessionEntry,
-    message: QueuedMessage,
-    front: bool,
-    ctx: &Ctx,
-) -> Vec<Effect> {
+fn hand_over_first(entry: &mut SessionEntry, now: bool, ctx: &Ctx) -> Vec<Effect> {
+    first_waiting(entry)
+        .map(|at| hand_over_at(entry, at, now, ctx))
+        .unwrap_or_default()
+}
+
+fn hand_over_at(entry: &mut SessionEntry, at: usize, now: bool, ctx: &Ctx) -> Vec<Effect> {
+    if entry.sync.as_ref().is_some_and(|s| !s.can_send()) {
+        let message = entry.queued.remove(at);
+        return defer_pulled(entry, message, Later::HandOver { now }, ctx);
+    }
+    send_into_turn(entry, at, now, ctx)
+}
+
+fn send_into_turn(entry: &mut SessionEntry, at: usize, now: bool, ctx: &Ctx) -> Vec<Effect> {
     let id = (ctx.mint)();
-    let chip = QueuedMessage {
-        client_message_id: Some(id.clone()),
-        held_after_seq: Some(entry.applied_seq),
-        ..message.clone()
-    };
-    let at = if front { 0 } else { entry.queued.len() };
-    entry.queued.insert(at, chip);
+    let chip = &mut entry.queued[at];
+    let message = chip.clone();
+    chip.client_message_id = Some(id.clone());
+    chip.held_after_seq = Some(entry.applied_seq);
     vec![Effect::Send(Outgoing {
         client_message_id: id,
         message,
         base_rev: entry.sync.as_ref().map(|s| s.local_rev),
-        how: SendHow::Steer,
+        how: SendHow::HandOver { now },
     })]
 }
 
-/// Hands the messages waiting on the turn's end to the harness's next step instead.
-pub fn steer_queued(entry: &mut SessionEntry, ctx: &Ctx) -> Vec<Effect> {
-    if !entry.queued.iter().any(|m| !m.delivered()) {
-        return Vec::new();
+pub fn hand_over(entry: &mut SessionEntry, ctx: &Ctx) -> Vec<Effect> {
+    let takes = entry.link == Link::Attached
+        && entry.hold == Hold::None
+        && is_working(&entry.view)
+        && reads_at_next_step(entry)
+        && steers_into(entry);
+    let due = |entry: &SessionEntry| {
+        first_waiting(entry).is_some_and(|at| entry.queued[at].timing != Timing::TurnEnd)
+    };
+    let mut effects = Vec::new();
+    while takes && due(entry) {
+        effects.extend(hand_over_first(entry, false, ctx));
     }
+    effects
+}
+
+fn deliver_waiting(entry: &mut SessionEntry, ctx: &Ctx) -> Vec<Effect> {
+    let now = |m: &QueuedMessage| !m.delivered() && m.timing == Timing::Now;
+    match entry.queued.iter().position(now) {
+        Some(at) if !reads_at_next_step(entry) && steers_into(entry) => {
+            hand_over_at(entry, at, false, ctx)
+        }
+        Some(_) => send_waiting_now(entry, ctx),
+        None => hand_over(entry, ctx),
+    }
+}
+
+pub fn send_waiting_now(entry: &mut SessionEntry, ctx: &Ctx) -> Vec<Effect> {
     if !is_busy(&entry.view) {
         return flush_queued_message(entry, ctx);
     }
     if !steers_into(entry) {
         return Vec::new();
     }
-    let (waiting, chips): (Vec<_>, Vec<_>) = std::mem::take(&mut entry.queued)
-        .into_iter()
-        .partition(|m| !m.delivered());
-    entry.queued = chips;
-    waiting
-        .into_iter()
-        .flat_map(|m| steer_message(entry, m, false, ctx))
-        .collect()
+    if first_waiting(entry).is_none() {
+        let waits = ctx.send_now && !entry.queued.is_empty();
+        return waits
+            .then_some(Effect::SendWaitingNow)
+            .into_iter()
+            .collect();
+    }
+    let mut effects = hand_over_first(entry, ctx.send_now, ctx);
+    while first_waiting(entry).is_some() {
+        effects.extend(hand_over_first(entry, false, ctx));
+    }
+    effects
 }
 
 /// A send came back refused.
@@ -424,30 +444,92 @@ pub fn send_failed(
             effects.push(Effect::Returned(vec![send.message]));
             effects.push(Effect::Failed(error));
         }
-        SendHow::Steer => {
-            // Kept for the turn's end: its flush pulls first, and resumes a harness not yet live.
-            if stale.is_some() || not_found {
-                if let Some(chip) = entry.queued.iter_mut().find(|m| m.is(&id)) {
-                    chip.client_message_id = None;
-                }
-                if let Some(s) = stale {
-                    effects.extend(sync_input(
-                        entry,
-                        SyncInput::Stale {
-                            rev: s.rev,
-                            committed_rev: s.committed_rev,
-                        },
-                        ctx,
-                    ));
+        SendHow::HandOver { now } => {
+            let at = entry.queued.iter().position(|m| m.is(&id));
+            let dropped = error.code == WireError::disconnected().code;
+            if let (Some(at), true, false) = (at, dropped, entry.stopped) {
+                entry.queued[at].unconfirmed = true;
+                return effects;
+            }
+            let returned = stale.is_none() && !not_found;
+            if returned || entry.stopped {
+                entry.queued.retain(|m| !m.is(&id));
+                effects.push(Effect::Returned(vec![send.message]));
+                if returned {
+                    effects.push(Effect::Failed(error));
                 }
                 return effects;
             }
-            entry.queued.retain(|m| !m.is(&id));
-            effects.push(Effect::Returned(vec![send.message]));
-            effects.push(Effect::Failed(error));
+            // WHY: kept for the turn's end, whose flush pulls first and resumes a harness not yet live.
+            if let Some(at) = at {
+                entry.queued[at].client_message_id = None;
+            }
+            if entry.view.streaming {
+                entry.hold = Hold::HandedBack;
+            }
+            let Some(s) = stale else {
+                return effects;
+            };
+            let missed = entry
+                .sync
+                .as_ref()
+                .is_some_and(|sync| s.committed_rev > sync.local_rev);
+            let again = at.filter(|_| now && missed && entry.view.streaming);
+            let again = again.map(|at| entry.queued.remove(at));
+            effects.extend(sync_input(
+                entry,
+                SyncInput::Stale {
+                    rev: s.rev,
+                    committed_rev: s.committed_rev,
+                },
+                ctx,
+            ));
+            match again {
+                Some(message) => {
+                    effects.extend(defer_pulled(entry, message, Later::HandOver { now }, ctx));
+                }
+                None if !is_busy(&entry.view) => effects.extend(requeued(entry, ctx)),
+                None => {}
+            }
         }
     }
     effects
+}
+
+// WHY: the link dropped before the server's reply, so it may or may not have the message. It
+// ignores one it already took in; a server without `send_now` would run it twice.
+pub(super) fn settle_unconfirmed(entry: &mut SessionEntry, ctx: &Ctx) -> Vec<Effect> {
+    if !ctx.send_now {
+        let (back, kept) = std::mem::take(&mut entry.queued)
+            .into_iter()
+            .partition::<Vec<_>, _>(|m| m.unconfirmed);
+        entry.queued = kept;
+        return (!back.is_empty())
+            .then(|| Effect::Returned(back.iter().map(QueuedMessage::unsent).collect()))
+            .into_iter()
+            .collect();
+    }
+    let busy = is_busy(&entry.view);
+    let base_rev = entry.sync.as_ref().map(|s| s.local_rev);
+    entry
+        .queued
+        .iter_mut()
+        .filter(|m| m.unconfirmed)
+        .filter_map(|m| {
+            m.unconfirmed = false;
+            let id = m.client_message_id.take()?;
+            let message = m.clone();
+            m.client_message_id = busy.then(|| id.clone());
+            busy.then_some(Effect::Send(Outgoing {
+                client_message_id: id,
+                how: SendHow::HandOver {
+                    now: message.timing == Timing::Now,
+                },
+                message,
+                base_rev,
+            }))
+        })
+        .collect()
 }
 
 // A refused send never reached the harness, so the turn it opened locally never ran. But a log
@@ -467,6 +549,14 @@ fn unsent_turn(entry: &mut SessionEntry, base: SendBase, self_id: Option<&str>) 
         .unwrap_or_default();
 }
 
+// WHY: the relaunch would send it as the first message, which a harness that dies again loses.
+pub(super) fn flush_unless_crashed(entry: &mut SessionEntry, ctx: &Ctx) -> Vec<Effect> {
+    match entry.view.state {
+        SessionState::Crashed => Vec::new(),
+        _ => flush_queued_message(entry, ctx),
+    }
+}
+
 pub fn flush_queued_message(entry: &mut SessionEntry, ctx: &Ctx) -> Vec<Effect> {
     // One flush per session: a pull's own trailing flush must not overtake the one waiting on it.
     if is_busy(&entry.view) || entry.flushing {
@@ -484,13 +574,12 @@ pub fn flush_queued_message(entry: &mut SessionEntry, ctx: &Ctx) -> Vec<Effect> 
             next,
             Later::Deliver {
                 front: true,
-                steer: false,
                 queued: true,
             },
             ctx,
         );
     }
-    deliver_message(entry, next, true, false, true, ctx)
+    deliver_message(entry, next, true, true, ctx)
 }
 
 pub(super) fn behind(entry: &SessionEntry) -> bool {
@@ -541,12 +630,14 @@ pub(super) fn resolve(entry: &mut SessionEntry, until: Until, ctx: &Ctx) -> Vec<
                 entry.queued.insert(0, d.message);
                 requeued(entry, ctx)
             }
-            Later::Deliver {
-                front,
-                steer,
-                queued,
-            } => deliver_message(entry, d.message, front, steer, queued, ctx),
-            Later::Steer { front } => send_steer(entry, d.message, front, ctx),
+            Later::Deliver { front, queued } => {
+                deliver_message(entry, d.message, front, queued, ctx)
+            }
+            Later::HandOver { now } => {
+                let at = first_waiting(entry).unwrap_or(entry.queued.len());
+                entry.queued.insert(at, d.message);
+                send_into_turn(entry, at, now, ctx)
+            }
         });
     }
     effects

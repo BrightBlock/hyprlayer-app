@@ -9,12 +9,12 @@ use hyprlayer_core::{Harness, PermissionMode, SessionEvent, SessionState};
 use hyprlayer_server::streams::SessionFrame;
 
 use super::super::rows::{GOAL_PROMPT, is_auth_exit};
-use super::delivery::resolve;
+use super::delivery::{hand_back, resolve};
 use super::dispatch::dispatch;
 use super::restore::{Attached, attached, resume};
 use super::{
-    Ctx, Decline, Effect, Fold, Link, Owed, QueuedMessage, Relaunch, SessionEntry, Undo, Until,
-    is_busy, is_working, stamp,
+    Ctx, Decline, Effect, Fold, HandBack, Hold, Link, Owed, QueuedMessage, Relaunch, SessionEntry,
+    Undo, Until, is_busy, is_working, stamp,
 };
 
 pub fn respond_permission(
@@ -31,6 +31,7 @@ pub fn respond_permission(
         PermissionDecision::Deny
     };
     resolve_permission(&mut entry.view, request_id, decision);
+    entry.hold = Hold::AnsweredHere;
     stamp(entry, ctx.now);
     if entry.link != Link::Attached {
         return resume(entry, Fold::CatchUp);
@@ -54,6 +55,7 @@ pub fn answer_question(
 ) -> Vec<Effect> {
     let before = Box::new(entry.view.clone());
     resolve_question(&mut entry.view, request_id);
+    entry.hold = Hold::AnsweredHere;
     stamp(entry, ctx.now);
     if entry.link != Link::Attached {
         return resume(entry, Fold::CatchUp);
@@ -72,6 +74,7 @@ pub fn answer_question(
 pub fn reopen_ask(entry: &mut SessionEntry, undo: Undo, ctx: &Ctx) {
     if entry.view == *undo.answered {
         entry.view = *undo.before;
+        entry.hold = Hold::None;
         stamp(entry, ctx.now);
     }
 }
@@ -213,9 +216,17 @@ fn stop_interrupt(entry: &mut SessionEntry, ctx: &Ctx) -> Vec<Effect> {
     }]
 }
 
+// WHY: the stopped turn can end behind another device's send, whose items wait for a pull.
+fn holds_turn_end(entry: &SessionEntry) -> bool {
+    entry
+        .held
+        .iter()
+        .any(|arrival| matches!(arrival.item.event, SessionEvent::TurnDone { .. }))
+}
+
 /// `STOP_ESCALATION` after Stop's interrupt.
 pub fn stop_check(entry: &mut SessionEntry, ctx: &Ctx) -> Vec<Effect> {
-    if !is_working(&entry.view) {
+    if !is_working(&entry.view) || holds_turn_end(entry) {
         return Vec::new();
     }
     log::info!("{} did not stop after an interrupt; killing it", entry.id);
@@ -366,7 +377,10 @@ pub fn restarted(
 ) -> Vec<Effect> {
     cancel_pending_prompts(&mut entry.view);
     entry.view.streaming = false;
-    attached(entry, attach, replayed, ctx)
+    // WHY: the old harness's exit went to the stream this entry dropped.
+    let (_, mut effects) = hand_back(entry, &HandBack::All, false);
+    effects.extend(attached(entry, attach, replayed, ctx));
+    effects
 }
 
 /// `applyPermissionMode`: the entry takes the mode at once; a live claude switches in place and

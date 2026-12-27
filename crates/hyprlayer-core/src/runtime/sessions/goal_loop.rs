@@ -11,11 +11,11 @@ use tokio::sync::{Notify, broadcast, mpsc};
 use tokio::time::Instant;
 use xxhash_rust::xxh3::Xxh3;
 
-use hyprlayer_models::RuntimeEvent;
 use hyprlayer_models::goal::{
     Goal, GoalCheckOutcome, GoalCheckResult, GoalEndReason, GoalIterationNote, GoalPauseReason,
     GoalSpec, GoalStatus, GoalStep,
 };
+use hyprlayer_models::{CutBy, RuntimeEvent};
 
 use crate::agent::{AgentDriver, Harness, UsageSoFar};
 use crate::claude::{ExitOutcome, PermissionMode, SessionEvent, TurnStatus};
@@ -1176,6 +1176,7 @@ impl Run {
                 Err(over) => return over,
             };
             if let Some(driver) = driver {
+                self.actors.note_cut(&self.session.id, CutBy::Goal).await;
                 let escalation = tokio::select! {
                     escalation = interrupt_then_kill(&*driver, &mut self.watch, KILL_GRACE) => escalation,
                     () = self.stop.notified() => return Over,

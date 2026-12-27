@@ -1,3 +1,4 @@
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -265,6 +266,8 @@ pub(crate) fn open_background_tasks(log: &[SessionLogEntry]) -> Vec<String> {
         })
         .map_or(0, |boundary| boundary + 1);
     let mut open: Vec<(&str, String)> = Vec::new();
+    let mut calls: HashMap<&str, (&str, &str)> = HashMap::new();
+    let mut moved: HashSet<&str> = HashSet::new();
     for entry in &log[since..] {
         match &entry.event {
             SessionEvent::ToolUse {
@@ -273,42 +276,57 @@ pub(crate) fn open_background_tasks(log: &[SessionLogEntry]) -> Vec<String> {
                 input,
                 parent_id: None,
             } => {
-                if let Some(label) = background_label(name, input) {
-                    open.push((id, label));
+                calls.insert(id, (name, input));
+                if spawned(name, input) {
+                    open.push((id, label(name, input)));
                 }
             }
             SessionEvent::ToolResult {
                 tool_use_id,
                 is_error: true,
                 ..
-            } => open.retain(|(id, _)| id != tool_use_id),
+            } if !moved.contains(tool_use_id.as_str()) => open.retain(|(id, _)| id != tool_use_id),
             SessionEvent::BackgroundTaskUpdate {
                 tool_use_id: Some(tool_use_id),
                 status,
                 ..
-            } if status != "running" => open.retain(|(id, _)| id != tool_use_id),
+            } => {
+                open.retain(|(id, _)| id != tool_use_id);
+                if status == "running"
+                    && let Some((name, input)) = calls.get(tool_use_id.as_str())
+                {
+                    // WHY: claude sends an error result for a call it moved, whose command runs on.
+                    moved.insert(tool_use_id);
+                    open.push((tool_use_id, label(name, input)));
+                }
+            }
             _ => {}
         }
     }
     open.into_iter().map(|(_, label)| label).collect()
 }
 
-fn background_label(name: &str, input: &str) -> Option<String> {
+fn spawned(name: &str, input: &str) -> bool {
     let input: Value = serde_json::from_str(input).unwrap_or_default();
     let background = input.get("run_in_background").and_then(Value::as_bool);
     // As the client's task list reads it: an agent backgrounds unless told not to, a shell command only when told to.
-    let spawned = match name {
+    match name {
         "Workflow" => true,
         "Agent" | "Task" => background != Some(false),
         "Bash" => background == Some(true),
         _ => false,
-    };
-    let description = input
+    }
+}
+
+fn label(name: &str, input: &str) -> String {
+    let input: Value = serde_json::from_str(input).unwrap_or_default();
+    input
         .get("description")
         .and_then(Value::as_str)
         .map(str::trim)
-        .filter(|d| !d.is_empty());
-    spawned.then(|| description.unwrap_or(name).to_string())
+        .filter(|d| !d.is_empty())
+        .unwrap_or(name)
+        .to_string()
 }
 
 fn utc_minute(at: SystemTime) -> String {

@@ -317,6 +317,9 @@ impl Session {
         if self.tripped {
             return self.result("error_max_budget_usd", true, 1, TRIP);
         }
+        if self.ctl("lifecycle") {
+            lifecycle(line, "started");
+        }
         if self.ctl("hold") {
             await_release(&self.base);
         }
@@ -331,6 +334,9 @@ impl Session {
         }
         if self.ctl("slow") {
             return self.slow(stdin);
+        }
+        if self.ctl("cut-in") {
+            return self.cut_in(line, stdin);
         }
         if self.ctl("queue") || self.ctl("queue-crash") || self.ctl("queue-drop") {
             return self.queue(line, stdin);
@@ -416,6 +422,35 @@ impl Session {
             1,
             r#","terminal_reason":"aborted_streaming""#,
         );
+    }
+
+    fn cut_in(&mut self, line: &str, stdin: &mut impl BufRead) {
+        lifecycle(line, "started");
+        self.reply("working");
+        let next = self.read_past(stdin, r#""type":"user""#);
+        lifecycle(&next, "queued");
+        self.read_past(stdin, r#""subtype":"interrupt""#);
+        self.result(
+            "error_during_execution",
+            true,
+            1,
+            r#","terminal_reason":"aborted_streaming""#,
+        );
+        lifecycle(line, "cancelled");
+        lifecycle(&next, "started");
+        self.init();
+        self.take_turn(&next, stdin);
+        lifecycle(&next, "completed");
+    }
+
+    fn read_past(&self, stdin: &mut impl BufRead, mark: &str) -> String {
+        loop {
+            match self.read(stdin) {
+                Some(line) if line.contains(mark) => return line,
+                Some(_) => {}
+                None => std::process::exit(0),
+            }
+        }
     }
 
     fn queue(&self, line: &str, stdin: &mut impl BufRead) {

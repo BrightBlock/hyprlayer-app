@@ -308,6 +308,8 @@ hyprlayer_proto::commands! {
 
     SendUserMessage: send_user_message(session_id: String, text: String, attached_docs: Vec<String>, prompt_name: Option<String>, client_message_id: Option<String>, base_rev: Option<u64>) -> ();
     SendChatMessage: send_chat_message(session_id: String, text: String, attached_docs: Vec<String>, prompt_name: Option<String>, client_message_id: Option<String>, base_rev: Option<u64>) -> Option<String>;
+    SendMessageNow: send_message_now(session_id: String, text: String, attached_docs: Vec<String>, prompt_name: Option<String>, client_message_id: Option<String>, base_rev: Option<u64>) -> Option<String>;
+    SendQueuedNow: send_queued_now(session_id: String) -> ();
     RespondPermission: respond_permission(session_id: String, request_id: String, allow: bool, message: Option<String>) -> ();
     AnswerQuestion: answer_question(session_id: String, request_id: String, answers: QuestionAnswers) -> ();
     InterruptSession: interrupt_session(session_id: String) -> ();

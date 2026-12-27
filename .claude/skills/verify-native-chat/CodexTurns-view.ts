@@ -29,6 +29,9 @@ export const colors = { ended: "purple", turn: "blue", idle: "teal" };
 
 const labels: Record<string, string> = {
   ClientSend: "you send a message",
+  ClientNow: "you send a message now",
+  ClientNowWaiting: "you ask for a waiting message now",
+  ClientWithdraw: "you take a waiting message back",
   AgentCheck: "an agent's send finds the session live",
   AgentHold: "the send records the message and hands it to the driver",
   ClientAnswer: "you answer the ask",

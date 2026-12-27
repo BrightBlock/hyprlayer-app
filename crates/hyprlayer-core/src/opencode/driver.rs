@@ -13,7 +13,9 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, Notify, broadcast, mpsc, watch};
 
-use crate::agent::{AgentDriver, AskReply, AskTaken, KillFlag, UsageSoFar, declined_message};
+use crate::agent::{
+    AgentDriver, AskReply, AskTaken, KillFlag, Message, UsageSoFar, declined_message,
+};
 use crate::claude::{ExitOutcome, SessionEvent};
 use crate::error::Result as CoreResult;
 use crate::models::Harness;
@@ -49,6 +51,13 @@ struct Ask {
     listed: bool,
 }
 
+struct Undelivered {
+    id: String,
+    echo: Option<SessionEvent>,
+    person: bool,
+    post: Post,
+}
+
 /// What the driver knows of its turn and of the run OpenCode has going.
 #[derive(Default)]
 struct Turn {
@@ -76,16 +85,18 @@ struct Turn {
     stop_targets: HashSet<String>,
     shown_since_end: bool,
     step: Option<String>,
-    /// Messages OpenCode holds undelivered, in send order; `Some` while the echo waits.
-    undelivered: Vec<(String, Option<SessionEvent>)>,
+    undelivered: Vec<Undelivered>,
     /// Commands posted whose inbox item OpenCode names itself.
     adopting: Vec<String>,
     /// Held messages the composer is taking back, and those OpenCode cancelled for it.
     withdrawing: HashSet<String>,
     withdrawn: HashSet<String>,
+    recalled: HashSet<String>,
+    returned: HashSet<String>,
+    shells: HashMap<String, bool>,
 }
 
-/// One POST, sent in order with every other.
+#[derive(Clone)]
 enum Post {
     Prompt {
         id: String,
@@ -104,6 +115,8 @@ enum Post {
     Interrupt {
         session: String,
     },
+    Background,
+    Cut,
     CancelInbox {
         id: String,
     },
@@ -127,6 +140,33 @@ enum Post {
         owner: String,
         id: String,
     },
+}
+
+impl Post {
+    fn renewed(&self, fresh: &str) -> Self {
+        let named = |body: &Value| {
+            let mut body = body.clone();
+            body["id"] = json!(fresh);
+            body
+        };
+        let id = fresh.to_string();
+        match self {
+            Post::Prompt { body, .. } => Post::Prompt {
+                id,
+                body: named(body),
+            },
+            Post::Compact { body, .. } => Post::Compact {
+                id,
+                body: named(body),
+            },
+            Post::Command { body, fallback, .. } => Post::Command {
+                id,
+                body: body.clone(),
+                fallback: named(fallback),
+            },
+            other => other.clone(),
+        }
+    }
 }
 
 struct Core {
@@ -158,9 +198,15 @@ impl Core {
     }
 
     /// Mid-turn, a message from someone who hears back (`hold`) echoes once OpenCode reads it.
-    fn send(&mut self, id: String, echo: SessionEvent, hold: bool) {
+    fn send(&mut self, id: String, echo: SessionEvent, hold: bool, person: bool, post: Post) {
+        self.post(post.clone());
         if self.turn.open && hold {
-            self.turn.undelivered.push((id, Some(echo)));
+            self.turn.undelivered.push(Undelivered {
+                id,
+                echo: Some(echo),
+                person,
+                post,
+            });
             return;
         }
         self.emit_owed();
@@ -170,7 +216,91 @@ impl Core {
             self.turn.stopping = false;
             self.open_turn();
         }
-        self.turn.undelivered.push((id, None));
+        self.turn.undelivered.push(Undelivered {
+            id,
+            echo: None,
+            person,
+            post,
+        });
+    }
+
+    fn move_shells(&mut self) {
+        let waits = self.turn.undelivered.iter().any(|sent| {
+            sent.person && sent.echo.is_some() && !matches!(sent.post, Post::Compact { .. })
+        });
+        let running = self.turn.shells.values().any(|moved| !moved);
+        if waits && running {
+            self.turn
+                .shells
+                .values_mut()
+                .for_each(|moved| *moved = true);
+            self.post(Post::Background);
+        }
+    }
+
+    fn track_shell(&mut self, ev: &OcEvent) {
+        let id = ev.str("id");
+        match ev.kind.as_str() {
+            "session.tool.progress" if ev.data.pointer("/metadata/shellID").is_some() => {
+                self.turn.shells.entry(id.to_string()).or_default();
+                self.move_shells();
+            }
+            "session.tool.success" | "session.tool.failed" => {
+                self.turn.shells.remove(id);
+            }
+            _ => {}
+        }
+    }
+
+    fn cut(&mut self) {
+        let owners = self.withdraw_asks();
+        self.post(Post::Cut);
+        self.interrupt_each(owners);
+    }
+
+    // WHY: OpenCode may be reading a waiting message this moment and says so only by event, so
+    // each is withdrawn first and only those it had not read are worth cutting its run for.
+    fn recall(&mut self) {
+        if !self.turn.recalled.is_empty() || !self.turn.returned.is_empty() {
+            return;
+        }
+        let waiting: Vec<String> = self
+            .turn
+            .undelivered
+            .iter()
+            .filter(|sent| {
+                sent.person
+                    && sent.echo.is_some()
+                    && !self.turn.stop_targets.contains(&sent.id)
+                    && !self.turn.withdrawing.contains(&sent.id)
+            })
+            .map(|sent| sent.id.clone())
+            .collect();
+        for id in waiting {
+            self.turn.recalled.insert(id.clone());
+            self.post(Post::CancelInbox { id });
+        }
+    }
+
+    fn resend_recalled(&mut self) {
+        if !self.turn.recalled.is_empty() || self.turn.returned.is_empty() {
+            return;
+        }
+        let returned = std::mem::take(&mut self.turn.returned);
+        self.cut();
+        let posts: Vec<Post> = self
+            .turn
+            .undelivered
+            .iter_mut()
+            .filter(|sent| returned.contains(&sent.id))
+            .map(|sent| {
+                let fresh = message_id();
+                sent.post = sent.post.renewed(&fresh);
+                sent.id = fresh;
+                sent.post.clone()
+            })
+            .collect();
+        posts.into_iter().for_each(|post| self.post(post));
     }
 
     fn open_turn(&mut self) {
@@ -185,7 +315,7 @@ impl Core {
             .renamed
             .remove(id)
             .unwrap_or_else(|| id.to_string());
-        if self.turn.undelivered.iter().any(|(sent, _)| *sent == id) {
+        if self.turn.undelivered.iter().any(|sent| sent.id == id) {
             self.turn.admitted.insert(id);
         }
     }
@@ -197,27 +327,27 @@ impl Core {
             .turn
             .undelivered
             .iter()
-            .position(|(sent, _)| sent == id)?;
-        Some(self.turn.undelivered.remove(at).1)
+            .position(|sent| sent.id == id)?;
+        Some(self.turn.undelivered.remove(at).echo)
     }
 
     fn echoed_undelivered(&self) -> bool {
-        self.turn.undelivered.iter().any(|(_, held)| held.is_none())
+        self.turn.undelivered.iter().any(|sent| sent.echo.is_none())
     }
 
     fn enqueued(&mut self, ev: &OcEvent) {
         let id = ev.str("inboxID");
         let user = ev.data.pointer("/item/type").and_then(Value::as_str) == Some("user");
-        let known = self.turn.undelivered.iter().any(|(sent, _)| sent == id);
+        let known = self.turn.undelivered.iter().any(|sent| sent.id == id);
         if user && !known && !self.turn.adopting.is_empty() {
             let ours = self.turn.adopting.remove(0);
             if let Some(entry) = self
                 .turn
                 .undelivered
                 .iter_mut()
-                .find(|(sent, _)| *sent == ours)
+                .find(|sent| sent.id == ours)
             {
-                entry.0 = id.to_string();
+                entry.id = id.to_string();
             }
             self.turn.renamed.insert(ours, id.to_string());
         }
@@ -229,6 +359,7 @@ impl Core {
         };
         self.turn.withdrawing.remove(id);
         self.turn.stop_cancels.remove(id);
+        self.turn.recalled.remove(id);
         self.emit_owed();
         if let Some(echo) = held {
             self.emit(echo);
@@ -237,12 +368,24 @@ impl Core {
             self.open_turn();
         }
         self.turn.delivered = true;
+        self.resend_recalled();
     }
 
     fn cancelled(&mut self, id: &str) {
+        let recalled = self.turn.recalled.remove(id);
         if self.turn.withdrawing.remove(id) {
             self.take_undelivered(id);
             self.turn.withdrawn.insert(id.to_string());
+            self.resend_recalled();
+            return;
+        }
+        if self.turn.returned.contains(id) {
+            return;
+        }
+        if recalled {
+            self.turn.admitted.remove(id);
+            self.turn.returned.insert(id.to_string());
+            self.resend_recalled();
             return;
         }
         self.turn.stop_cancels.remove(id);
@@ -267,13 +410,16 @@ impl Core {
     fn cancel_failed(&mut self, id: &str) {
         self.turn.stop_cancels.remove(id);
         self.settle_owed();
+        if self.turn.recalled.remove(id) {
+            self.resend_recalled();
+        }
     }
 
     fn withdrawals_pending(&self) -> bool {
         self.turn
             .undelivered
             .iter()
-            .any(|(id, _)| self.turn.stop_cancels.contains(id))
+            .any(|sent| self.turn.stop_cancels.contains(&sent.id))
     }
 
     fn settle_owed(&mut self) {
@@ -307,6 +453,7 @@ impl Core {
         let text = self.xlate.close_text(None);
         self.show(text);
         self.turn.executing = false;
+        self.turn.shells.clear();
         self.settled.extend(self.turn.step.take());
         self.decline_owned(&self.root.clone(), |_| true);
         let ours = (self.turn.open && self.turn.delivered) || self.turn.stopping;
@@ -337,10 +484,12 @@ impl Core {
             .turn
             .undelivered
             .iter()
-            .filter(|(id, _)| {
-                self.turn.admitted.contains(id) && !self.turn.stop_targets.contains(id)
+            .filter(|sent| {
+                self.turn.admitted.contains(&sent.id)
+                    && !self.turn.stop_targets.contains(&sent.id)
+                    && !self.turn.recalled.contains(&sent.id)
             })
-            .map(|(id, echo)| (id.clone(), echo.is_some()))
+            .map(|sent| (sent.id.clone(), sent.echo.is_some()))
             .collect();
         for (id, held) in parked {
             if self.turn.woken.insert(id.clone()) {
@@ -382,9 +531,7 @@ impl Core {
         }
     }
 
-    /// Every held ask closes withdrawn; the stop, a stop for each subagent waiting on the user,
-    /// and a withdrawal of each message OpenCode has not read go out behind what is queued.
-    fn stop(&mut self) {
+    fn withdraw_asks(&mut self) -> Vec<String> {
         let mut owners: Vec<String> = self.asks.values().map(|ask| ask.owner.clone()).collect();
         owners.sort();
         owners.dedup();
@@ -395,11 +542,46 @@ impl Core {
                 self.emit(withdrawal(&id, &ask));
             }
         }
+        owners.retain(|owner| *owner != self.root);
+        owners
+    }
+
+    // WHY: a subagent waiting on the user stops with the turn, so no ask outlives it.
+    fn interrupt_each(&self, owners: Vec<String>) {
+        for owner in owners {
+            self.post(Post::Interrupt { session: owner });
+        }
+    }
+
+    fn hand_back_recalled(&mut self) {
+        self.turn.recalled.clear();
+        let returned = std::mem::take(&mut self.turn.returned);
+        let ids: Vec<String> = self
+            .turn
+            .undelivered
+            .iter()
+            .filter(|sent| returned.contains(&sent.id))
+            .map(|sent| sent.id.clone())
+            .collect();
+        for id in ids {
+            let echo = self.take_undelivered(&id).flatten();
+            self.show(
+                echo.as_ref()
+                    .and_then(declined_message)
+                    .into_iter()
+                    .collect(),
+            );
+        }
+    }
+
+    fn stop(&mut self) {
+        self.hand_back_recalled();
+        let owners = self.withdraw_asks();
         let undelivered: Vec<(String, bool)> = self
             .turn
             .undelivered
             .iter()
-            .map(|(id, echo)| (id.clone(), echo.is_some()))
+            .map(|sent| (sent.id.clone(), sent.echo.is_some()))
             .collect();
         if self.turn.open || self.turn.executing || !undelivered.is_empty() {
             self.turn.stopping = true;
@@ -413,14 +595,10 @@ impl Core {
             self.turn.stop_targets.insert(id.clone());
             self.post(Post::CancelInbox { id });
         }
-        let root = self.root.clone();
         self.post(Post::Interrupt {
-            session: root.clone(),
+            session: self.root.clone(),
         });
-        // A subagent waiting on the user stops with the turn, so no ask outlives the stop.
-        for owner in owners.into_iter().filter(|owner| *owner != root) {
-            self.post(Post::Interrupt { session: owner });
-        }
+        self.interrupt_each(owners);
     }
 
     fn post_failed(&mut self, id: &str, error: &str) {
@@ -557,6 +735,7 @@ impl Core {
                 self.turn.step = Some(ev.str("assistantMessageID").to_string());
             }
             "session.step.started" => return,
+            _ if !covered => self.track_shell(ev),
             _ => {}
         }
         let content = self.xlate.content(ev);
@@ -910,7 +1089,7 @@ impl OpenCodeDriver {
             core.turn
                 .undelivered
                 .iter()
-                .map(|(id, _)| id.clone())
+                .map(|sent| sent.id.clone())
                 .collect()
         };
         let session = self.session_id.clone();
@@ -960,6 +1139,38 @@ impl OpenCodeDriver {
         {
             tracing::warn!("opencode session delete failed: {e}");
         }
+    }
+
+    fn send_message(&self, message: Message<'_>) -> MutexGuard<'_, Core> {
+        let Message {
+            text,
+            prompt_name,
+            client_message_id,
+        } = message;
+        self.send(text, None, prompt_name, client_message_id, true)
+    }
+
+    fn send(
+        &self,
+        text: &str,
+        stage: Option<&str>,
+        prompt_name: Option<&str>,
+        client_message_id: Option<&str>,
+        person: bool,
+    ) -> MutexGuard<'_, Core> {
+        let echo = SessionEvent::UserMessage {
+            text: text.to_string(),
+            stage: stage.map(str::to_string),
+            prompt_name: prompt_name.map(str::to_string),
+            client_message_id: client_message_id.map(str::to_string),
+            author: None,
+            attachments: Vec::new(),
+        };
+        let id = message_id();
+        let post = self.invocation_body(&id, text, prompt_name);
+        let mut core = lock(&self.core);
+        core.send(id, echo, client_message_id.is_some(), person, post);
+        core
     }
 
     fn invocation_body(&self, id: &str, text: &str, prompt_name: Option<&str>) -> Post {
@@ -1101,6 +1312,15 @@ async fn send_post(
                 Err(e) => tracing::warn!("opencode interrupt of {target} failed: {e}"),
             }
         }
+        Post::Background => background(server, session).await,
+        Post::Cut => {
+            background(server, session).await;
+            let path = format!("/session/{session}/interrupt");
+            let request = server.request(reqwest::Method::POST, &path);
+            if let Err(e) = sent(request.query(&[("resume", "false")])).await {
+                tracing::warn!("opencode cut of {session} failed: {e}");
+            }
+        }
         Post::CancelInbox { id } => {
             let path = format!("/session/{session}/inbox/{id}");
             if let Err(e) = sent(server.request(reqwest::Method::DELETE, &path)).await {
@@ -1145,6 +1365,19 @@ async fn send_post(
                 tracing::warn!("opencode form cancel {id} failed: {e}");
             }
         }
+    }
+}
+
+async fn background(server: &OpenCodeServer, session: &str) {
+    let path = format!("/session/{session}/background");
+    let moved = server
+        .request(reqwest::Method::POST, &path)
+        .timeout(RESYNC_WAIT)
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status);
+    if let Err(e) = moved {
+        tracing::warn!("opencode did not move the running command of {session}: {e}");
     }
 }
 
@@ -1345,19 +1578,27 @@ impl AgentDriver for OpenCodeDriver {
         prompt_name: Option<&str>,
         client_message_id: Option<&str>,
     ) -> CoreResult<()> {
-        let echo = SessionEvent::UserMessage {
-            text: text.to_string(),
-            stage: stage.map(str::to_string),
-            prompt_name: prompt_name.map(str::to_string),
-            client_message_id: client_message_id.map(str::to_string),
-            author: None,
-            attachments: Vec::new(),
-        };
-        let id = message_id();
-        let post = self.invocation_body(&id, text, prompt_name);
+        drop(self.send(text, stage, prompt_name, client_message_id, false));
+        Ok(())
+    }
+
+    fn send_next_step(&self, message: Message<'_>) -> CoreResult<()> {
+        self.send_message(message).move_shells();
+        Ok(())
+    }
+
+    fn send_now(&self, message: Message<'_>) -> CoreResult<()> {
         let mut core = lock(&self.core);
-        core.send(id, echo, client_message_id.is_some());
-        core.post(post);
+        if core.turn.open || core.turn.executing {
+            core.cut();
+        }
+        drop(core);
+        drop(self.send_message(message));
+        Ok(())
+    }
+
+    fn send_waiting_now(&self) -> CoreResult<()> {
+        lock(&self.core).recall();
         Ok(())
     }
 
@@ -1371,18 +1612,25 @@ impl AgentDriver for OpenCodeDriver {
                 core.turn
                     .undelivered
                     .iter()
-                    .find_map(|(id, echo)| match echo {
+                    .find_map(|sent| match &sent.echo {
                         Some(SessionEvent::UserMessage {
                             client_message_id: Some(cmid),
                             ..
-                        }) if cmid == client_message_id => Some(id.clone()),
+                        }) if cmid == client_message_id => Some(sent.id.clone()),
                         _ => None,
                     })
             };
             let Some(id) = held else {
                 return Ok(false);
             };
-            lock(&self.core).turn.withdrawing.insert(id.clone());
+            {
+                let mut core = lock(&self.core);
+                if core.turn.returned.remove(&id) {
+                    core.take_undelivered(&id);
+                    return Ok(true);
+                }
+                core.turn.withdrawing.insert(id.clone());
+            }
             let path = format!("/session/{}/inbox/{id}", self.session_id);
             let deleted = self
                 .server
@@ -1399,7 +1647,7 @@ impl AgentDriver for OpenCodeDriver {
                     .turn
                     .undelivered
                     .iter()
-                    .any(|(sent, _)| *sent == id)
+                    .any(|sent| sent.id == id)
                 {
                     break;
                 }

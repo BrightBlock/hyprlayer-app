@@ -802,9 +802,7 @@ impl Transcript {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = tokens(cx);
-        let state = if message.client_message_id.is_some() {
-            "Steering"
-        } else if message.undelivered {
+        let state = if message.undelivered && message.client_message_id.is_none() {
             "Not delivered: the session ended first. Queued to send again"
         } else {
             "Queued"

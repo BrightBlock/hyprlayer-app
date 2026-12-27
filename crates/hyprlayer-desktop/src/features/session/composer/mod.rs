@@ -1,7 +1,3 @@
-//! The composer, `SessionChat.tsx`'s send box: Enter sends or queues behind a turn, cmd/ctrl-Enter
-//! steers, Esc interrupts, Stop hands queued messages back; `/` and `@` menus, attachments, a
-//! draft per session, and the sync guard.
-
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -28,7 +24,7 @@ use super::handoff;
 use super::history::Nav;
 use super::model::{SessionModel, SessionNotice};
 use super::question::Question;
-use super::store::{self, SessionEntry};
+use super::store::{self, SessionEntry, Timing};
 use super::transcript::image_cache::ImageCache;
 use crate::connection::{self, Connection};
 use crate::events::Topic;
@@ -223,7 +219,11 @@ impl Composer {
                     match event {
                         InputEvent::Change => this.changed(cx),
                         InputEvent::PressEnter { secondary, shift } if !shift => {
-                            this.submit(*secondary, window, cx)
+                            let timing = match secondary {
+                                true => Timing::Now,
+                                false => Timing::NextStep,
+                            };
+                            this.submit(timing, window, cx)
                         }
                         _ => {}
                     }
@@ -510,7 +510,7 @@ impl Composer {
                 Box::new(move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
                     if let Some(model) = &model {
                         model.update(cx, |m, cx| {
-                            m.send_message(handoff::COMMAND.into(), Vec::new(), None, false, cx)
+                            m.send_message(handoff::COMMAND.into(), Vec::new(), None, cx)
                         });
                     }
                 })

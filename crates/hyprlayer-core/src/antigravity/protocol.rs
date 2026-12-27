@@ -747,6 +747,7 @@ impl Translator {
             context_tokens: self.last_context_used,
             turn_status: Some(turn_status.to_string()),
             thread_tokens,
+            cut_by: None,
         };
         if self.active_prompts.is_empty() {
             self.withdraw_open_asks(stdin_open, out);

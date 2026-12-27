@@ -4,7 +4,8 @@
 use std::collections::{HashMap, HashSet};
 
 use hyprlayer_core::models::session::{
-    ClientRef, ExitOutcome, Question, QuestionOption, QuestionSubject, RelaunchReason, TurnStatus,
+    ClientRef, CutBy, ExitOutcome, Question, QuestionOption, QuestionSubject, RelaunchReason,
+    TurnStatus,
 };
 use hyprlayer_core::pipeline;
 use hyprlayer_core::{SessionEvent, SessionState};
@@ -199,7 +200,10 @@ pub enum ItemKind {
         code: Option<i32>,
         stderr_tail: String,
     },
-    Interrupted,
+    Interrupted {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cut_by: Option<CutBy>,
+    },
 }
 
 fn is_false(b: &bool) -> bool {
@@ -248,6 +252,8 @@ pub struct SessionView {
     pub queued_questions: Vec<PendingQuestion>,
     #[serde(skip)]
     pub call_times: HashMap<String, CallTimes>,
+    #[serde(skip)]
+    pub declined: HashSet<String>,
     /// Undecided permission cards currently in `items`.
     #[serde(skip)]
     open_permissions: usize,
@@ -281,6 +287,7 @@ impl SessionView {
             pending_question: None,
             queued_questions: Vec::new(),
             call_times: HashMap::new(),
+            declined: HashSet::new(),
             open_permissions: 0,
             open_assistant_idx: None,
         }
@@ -993,6 +1000,7 @@ fn reduce_inner(view: &mut SessionView, event: &SessionEvent, seq: Option<i64>) 
             num_turns,
             context_tokens,
             turn_status,
+            cut_by,
             ..
         } => {
             settle_reload(&mut view.items);
@@ -1003,7 +1011,7 @@ fn reduce_inner(view: &mut SessionView, event: &SessionEvent, seq: Option<i64>) 
             view.num_turns = num_turns.or(view.num_turns);
             view.context_tokens = context_tokens.or(view.context_tokens);
             if turn_status.as_deref().map(TurnStatus::parse) == Some(TurnStatus::Interrupted) {
-                append(view, ItemKind::Interrupted, false, seq);
+                append(view, ItemKind::Interrupted { cut_by: *cut_by }, false, seq);
             }
             true
         }
@@ -1055,6 +1063,9 @@ fn reduce_inner(view: &mut SessionView, event: &SessionEvent, seq: Option<i64>) 
             command_uuid,
             state,
         } => {
+            if state == "cancelled" {
+                view.declined.insert(command_uuid.clone());
+            }
             if state != "started" {
                 return false;
             }

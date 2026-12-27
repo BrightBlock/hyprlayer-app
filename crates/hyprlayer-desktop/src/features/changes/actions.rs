@@ -188,7 +188,7 @@ impl ChangesPanel {
             cx.spawn(async move |_, cx| {
                 if let Some(model) = live::wait_ready(&session, timeout, cx).await {
                     cx.update(|cx| {
-                        model.update(cx, |m, cx| m.send_message(text, vec![], None, false, cx));
+                        model.update(cx, |m, cx| m.send_message(text, vec![], None, cx));
                     });
                     return;
                 }

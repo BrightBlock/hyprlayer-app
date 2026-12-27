@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use hyprlayer_core::models::{AgentControlLevel, PermissionMode};
+use hyprlayer_core::models::{AgentControlLevel, CutBy, PermissionMode};
 use hyprlayer_core::{Harness, SessionEvent, Stage};
 use hyprlayer_e2e::agent_stub::{
     McpDriver, agent_env, env_var, set_level, tool_failed, tool_text, update_settings,
@@ -160,8 +160,45 @@ async fn agent_person_stop() {
         json!({ "exited": stopped, "revived": revived, "reply": tool_text(&sent) }),
     );
 
-    j.step("an agent's kill still lets a message revive the session");
+    j.step("an agent's stop is logged as the agent's");
     let mut lead_mcp = driver(&mut j, &sandbox, &lead, "$LEAD_TOKEN_2", &resumed).await;
+    goal_stub::control_for(&sandbox, &child, "slow", "3");
+    j.call(
+        &c,
+        Request::SendUserMessage {
+            session_id: child.clone(),
+            text: "E2E_TURN_3".into(),
+            attached_docs: vec![],
+            prompt_name: None,
+            client_message_id: None,
+            base_rev: None,
+        },
+    )
+    .await
+    .expect("send to the child");
+    let working = |e: &SessionEvent| matches!(e, SessionEvent::AssistantText { text, .. } if text == "working");
+    logs(&c, &child, 1, working).await;
+    let stopped = lead_mcp
+        .call("stop_agent", json!({ "session_id": child }))
+        .await;
+    let done = turns_done(&c, &child, 3).await;
+    let causes: Vec<Option<CutBy>> = c
+        .get_session_log(child.clone())
+        .await
+        .expect("get_session_log")
+        .iter()
+        .filter_map(|e| match e.event {
+            SessionEvent::TurnDone { cut_by, .. } => Some(cut_by),
+            _ => None,
+        })
+        .collect();
+    j.guard(
+        "only the turn the lead stopped names an agent",
+        !tool_failed(&stopped) && done && causes == [None, None, Some(CutBy::Agent)],
+        json!({ "turnDone": done, "cutBy": causes }),
+    );
+
+    j.step("an agent's kill still lets a message revive the session");
     let killed = lead_mcp
         .call("kill_agent", json!({ "session_id": child }))
         .await;
@@ -252,17 +289,16 @@ async fn gone(c: &RpcClient, id: &str) -> bool {
 }
 
 async fn turns_done(c: &RpcClient, id: &str, turns: usize) -> bool {
+    logs(c, id, turns, |e| matches!(e, SessionEvent::TurnDone { .. })).await
+}
+
+async fn logs(c: &RpcClient, id: &str, count: usize, what: impl Fn(&SessionEvent) -> bool) -> bool {
     let deadline = tokio::time::Instant::now() + IO;
     while tokio::time::Instant::now() < deadline {
         let done = c
             .get_session_log(id.to_string())
             .await
-            .map(|log| {
-                log.iter()
-                    .filter(|e| matches!(e.event, SessionEvent::TurnDone { .. }))
-                    .count()
-                    >= turns
-            })
+            .map(|log| log.iter().filter(|e| what(&e.event)).count() >= count)
             .unwrap_or(false);
         if done {
             return true;

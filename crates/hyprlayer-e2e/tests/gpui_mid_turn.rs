@@ -1,0 +1,244 @@
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use hyprlayer_core::{Harness, SessionEvent, Stage};
+use hyprlayer_desktop::io::Io;
+use hyprlayer_e2e::desktop::{Shell, painted};
+use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
+use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, codex_lead_stub, json, text};
+use hyprlayer_server::streams::StreamStartOpts;
+
+const SETTLE: Duration = Duration::from_secs(30);
+const PAST_THE_STOP_CHECK: Duration = Duration::from_secs(5);
+
+fn queued(d: &Value) -> Vec<String> {
+    d["session"]["queued"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|m| text(m, "/text"))
+        .collect()
+}
+
+fn last_kind(d: &Value) -> Option<&str> {
+    d["session"]["kinds"].as_array()?.last()?.as_str()
+}
+
+fn idle(d: &Value) -> bool {
+    d["session"]["link"] == "attached" && d["session"]["streaming"] == false
+}
+
+fn brief(d: &Value) -> Value {
+    let s = &d["session"];
+    json!({
+        "state": s["state"],
+        "link": s["link"],
+        "streaming": s["streaming"],
+        "kinds": s["kinds"],
+        "queued": queued(d),
+        "composer": s["composer"]["text"],
+    })
+}
+
+fn turns_opened(sandbox: &Sandbox, session: &str) -> Vec<String> {
+    std::fs::read_to_string(
+        sandbox
+            .root
+            .join("agent-control")
+            .join(session)
+            .join("requests.log"),
+    )
+    .expect("codex's requests")
+    .lines()
+    .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+    .filter(|request| request["method"] == "turn/start")
+    .map(|request| text(&request, "/params/input/0/text"))
+    .collect()
+}
+
+#[test]
+fn gpui_mid_turn() {
+    let io = Io::start();
+    let sandbox = Sandbox::new();
+    codex_lead_stub::stage(&sandbox, env!("CARGO_BIN_EXE_codex_lead"));
+    let mut j = Journey::new("gpui_mid_turn", &sandbox);
+    let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
+    let server = io.handle().block_on(Server::start(&sandbox));
+    let client = server.client();
+    let (project, ws, id) = io.handle().block_on(async {
+        let project = onboard_and_import(&mut j, &client, &sandbox, &repo).await;
+        let view = create_workstream(&mut j, &client, &project, "Mid-turn").await;
+        let ws = text(&view, "/item/id");
+        let (codex, ..) = client
+            .start_stage_session_stream(
+                ws.clone(),
+                Stage::General,
+                "E2E_HELLO".into(),
+                vec![],
+                StreamStartOpts {
+                    harness: Some(Harness::Codex),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("start_stage_session");
+        j.alias(&codex.id, "$CODEX");
+        j.call(
+            &client,
+            Request::LaunchAndConverse {
+                session_id: codex.id.clone(),
+            },
+        )
+        .await
+        .expect("launch_and_converse");
+        (project, ws, codex.id)
+    });
+
+    let mut shell = Shell::open(&io, &sandbox);
+    let row = format!("projects:{project}");
+    shell.wait(SETTLE, |d| painted(d, &row));
+    shell.click(&row);
+    shell.open_session(&ws, &id, SETTLE);
+    shell.wait(SETTLE, |d| painted(d, "composer:input") && idle(d));
+    shell.click("composer:input");
+
+    j.step("Stop after Enter and a send now gives both messages back");
+    shell.type_text("E2E_SLOW run it");
+    shell.key("enter");
+    let (working, _) = shell.wait(SETTLE, |d| last_kind(d) == Some("tool"));
+    shell.type_text("first note");
+    shell.key("enter");
+    let (waiting, _) = shell.wait(SETTLE, |d| queued(d) == ["first note"]);
+    shell.type_text("second note");
+    shell.key("cmd-enter");
+    let (_, stop) = shell.chord("session.stop");
+    let (returned, _) = shell.wait(SETTLE, |d| {
+        idle(d)
+            && queued(d).is_empty()
+            && d["session"]["composer"]["text"] == "first note\n\nsecond note"
+    });
+    let (moved_on, d) = shell.wait(PAST_THE_STOP_CHECK, |d| !idle(d));
+    let opened = turns_opened(&sandbox, &id);
+    j.guard(
+        "both wait in the composer, codex opens no turn for either, and the chat stays live",
+        working
+            && waiting
+            && stop
+            && returned
+            && !moved_on
+            && opened == ["E2E_HELLO", "E2E_SLOW run it"],
+        json!({ "chat": brief(&d), "turnsOpened": opened }),
+    );
+    shell.click("composer:input");
+    shell.key("enter");
+    let (answered, d) = shell.wait(SETTLE, |d| idle(d) && last_kind(d) == Some("assistant"));
+    j.guard(
+        "sent again, they are answered",
+        answered,
+        json!({ "chat": brief(&d) }),
+    );
+
+    j.step("a message handed back while the desktop was away is sent when it returns");
+    shell.type_text("E2E_WRITES a long answer");
+    shell.key("enter");
+    let (writing, _) = shell.wait(SETTLE, |d| {
+        d["session"]["streaming"] == true && last_kind(d) == Some("assistant")
+    });
+    shell.type_text("E2E_HELLO my follow-up");
+    shell.key("enter");
+    let (waiting, _) = shell.wait(SETTLE, |d| queued(d) == ["E2E_HELLO my follow-up"]);
+    shell.link().cut(true);
+    io.handle()
+        .block_on(client.interrupt_session(id.clone()))
+        .expect("interrupt_session");
+    shell.wait(Duration::from_secs(2), |_| false);
+    shell.link().cut(false);
+    let (sent, d) = shell.wait(SETTLE, |d| {
+        idle(d) && queued(d).is_empty() && last_kind(d) == Some("assistant")
+    });
+    let opened = turns_opened(&sandbox, &id);
+    j.guard(
+        "it opens the next turn and is answered once, and nothing stays queued",
+        writing
+            && waiting
+            && sent
+            && opened
+                .iter()
+                .filter(|t| *t == "E2E_HELLO my follow-up")
+                .count()
+                == 1,
+        json!({ "chat": brief(&d), "turnsOpened": opened }),
+    );
+
+    j.step("a message whose reply was lost with the link stays queued, and is answered once");
+    shell.type_text("E2E_LONG run it");
+    shell.key("enter");
+    let (working, _) = shell.wait(SETTLE, |d| last_kind(d) == Some("tool"));
+    shell.link().stalled.store(true, Ordering::Relaxed);
+    shell.type_text("third note");
+    shell.key("enter");
+    let read = || {
+        let rows = io.handle().block_on(client.get_session_log(id.clone()));
+        rows.expect("get_session_log")
+            .iter()
+            .filter(|row| matches!(&row.event, SessionEvent::UserMessage { text, .. } if text == "third note"))
+            .count()
+    };
+    let (taken, _) = shell.wait(SETTLE, |_| read() == 1);
+    shell.link().cut(true);
+    shell.link().stalled.store(false, Ordering::Relaxed);
+    let (away, d) = shell.wait(SETTLE, |d| d["session"]["link"] == "detached");
+    let kept = queued(&d) == ["third note"];
+    shell.link().cut(false);
+    let (settled, d) = shell.wait(SETTLE, |d| {
+        idle(d) && queued(d).is_empty() && last_kind(d) == Some("assistant")
+    });
+    let times = read();
+    j.guard(
+        "the composer stays empty and the message shows once",
+        working
+            && taken
+            && away
+            && kept
+            && settled
+            && d["session"]["composer"]["text"] == ""
+            && times == 1,
+        json!({ "keptQueued": kept, "chat": brief(&d), "timesSent": times }),
+    );
+
+    j.step("another desktop's Stop leaves the chat running once the message it handed back opens a turn");
+    let mut second = Shell::open_as(&io, &sandbox, "second", |config| config);
+    second.wait(SETTLE, |d| painted(d, &row));
+    second.click(&row);
+    second.open_session(&ws, &id, SETTLE);
+    second.wait(SETTLE, |d| painted(d, "composer:input") && idle(d));
+    shell.type_text("E2E_SLOW run it");
+    shell.key("enter");
+    let (behind, _) = second.wait(SETTLE, |d| painted(d, "composer:pull"));
+    second.click("composer:pull");
+    let (pulled, _) = second.wait(SETTLE, |d| last_kind(d) == Some("tool"));
+    shell.type_text("fourth note");
+    shell.key("enter");
+    let (waiting, _) = shell.wait(SETTLE, |d| queued(d) == ["fourth note"]);
+    second.click("composer:input");
+    let (_, stop) = second.chord("session.stop");
+    let (answered, _) = shell.wait(SETTLE, |d| {
+        idle(d) && queued(d).is_empty() && last_kind(d) == Some("assistant")
+    });
+    second.wait(PAST_THE_STOP_CHECK, |_| false);
+    let (_, d) = shell.wait(PAST_THE_STOP_CHECK, |d| last_kind(d) == Some("exit"));
+    j.guard(
+        "the message is answered and nothing force-stops the chat",
+        behind
+            && pulled
+            && waiting
+            && stop
+            && answered
+            && idle(&d)
+            && d["session"]["state"] == "running",
+        json!({ "chat": brief(&d) }),
+    );
+    second.quit();
+    shell.quit();
+    j.finish();
+}

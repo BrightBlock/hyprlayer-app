@@ -8,10 +8,17 @@
 
 use std::time::Duration;
 
+use hyprlayer_core::models::{CutBy, LogCursor};
 use hyprlayer_core::{Harness, SessionEvent, Stage};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
-use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, claude_stubs, json, text};
+use hyprlayer_e2e::mid_turn::{
+    Heard, background_pending, cut_or_join, enter, hear, hear_stop, is_writing, wait_for,
+};
+use hyprlayer_e2e::{
+    Journey, Request, Sandbox, Server, Value, claude_stubs, codex_lead_stub, json, text,
+};
 use hyprlayer_server::client::{EventStream, RpcClient};
+use hyprlayer_server::events::TARGETED_EVENTS;
 use hyprlayer_server::streams::StreamStartOpts;
 
 const IO: Duration = Duration::from_secs(20);
@@ -21,6 +28,7 @@ const QUIET: Duration = Duration::from_millis(800);
 async fn mid_turn_messages() {
     let sandbox = Sandbox::new();
     sandbox.stage_tool("claude", claude_stubs::MID_TURN);
+    codex_lead_stub::stage(&sandbox, env!("CARGO_BIN_EXE_codex_lead"));
     let harness_log = sandbox.root.join("harness.log");
     let harness_saw = |needle: &str| {
         std::fs::read_to_string(&harness_log)
@@ -247,14 +255,173 @@ async fn mid_turn_messages() {
     .await
     .expect("interrupt_session");
     let stopped = recv_until(&mut events, is_turn_done).await;
-    let status = stopped.iter().rev().find_map(|e| match e {
-        SessionEvent::TurnDone { turn_status, .. } => turn_status.clone(),
+    let end = stopped.iter().rev().find_map(|e| match e {
+        SessionEvent::TurnDone {
+            turn_status,
+            cut_by,
+            ..
+        } => Some((turn_status.as_deref(), *cut_by)),
         _ => None,
     });
     j.guard(
-        "the turn reports interrupted, not failed",
-        status.as_deref() == Some("interrupted"),
-        json!({ "turnStatus": status }),
+        "the turn reports interrupted by the user, not failed",
+        end == Some((Some("interrupted"), Some(CutBy::User))),
+        json!({ "end": end }),
+    );
+
+    client
+        .announce_client(
+            "desktop".into(),
+            "e2e".into(),
+            TARGETED_EVENTS.map(str::to_string).to_vec(),
+        )
+        .await
+        .expect("announce_client");
+    cut_or_join(&mut j, &client, &session.id, &mut events, "claude").await;
+
+    j.step("claude: send now cuts in ahead of another client's waiting message");
+    let other = server.connect().await;
+    other
+        .announce_client("other-desktop".into(), "e2e".into(), Vec::new())
+        .await
+        .expect("announce_client");
+    enter(
+        &mut j,
+        &client,
+        &session.id,
+        "E2E_CROWDED a long answer",
+        "crowded",
+    )
+    .await;
+    wait_for(&mut events, is_writing).await;
+    enter(
+        &mut j,
+        &other,
+        &session.id,
+        "E2E_OTHERS too",
+        "others-waits",
+    )
+    .await;
+    let read = client
+        .list_session_turns(session.id.clone(), LogCursor::Empty, 500)
+        .await
+        .expect("list_session_turns");
+    let sent = client
+        .send_message_now(
+            session.id.clone(),
+            "E2E_NOW stop, do this".into(),
+            vec![],
+            None,
+            Some("ahead-of-others".into()),
+            Some(read.rev),
+        )
+        .await;
+    let refused = sent.err().map(|e| e.code);
+    let heard = match refused {
+        None => hear(&mut events, "ahead-of-others").await,
+        Some(_) => Heard::default(),
+    };
+    j.guard(
+        "it is not refused as stale, cuts the turn and is answered once",
+        refused.is_none() && heard.cut_in(),
+        json!({ "refused": refused, "heard": heard.report() }),
+    );
+
+    j.step("claude: a stop with a message queued ends the turn, then the message is answered");
+    enter(
+        &mut j,
+        &client,
+        &session.id,
+        "E2E_WRITES a long answer",
+        "esc-turn",
+    )
+    .await;
+    wait_for(&mut events, is_writing).await;
+    enter(
+        &mut j,
+        &client,
+        &session.id,
+        "E2E_QUEUED and this",
+        "esc-queued",
+    )
+    .await;
+    client
+        .interrupt_session(session.id.clone())
+        .await
+        .expect("interrupt_session");
+    let heard = hear(&mut events, "esc-queued").await;
+    j.guard(
+        "the queued message opens the next turn once",
+        heard.answered_after_a_stop(),
+        heard.report(),
+    );
+
+    j.step("claude: a stop as a command moves aside leaves it counted until it ends");
+    enter(
+        &mut j,
+        &client,
+        &session.id,
+        "E2E_CUT_AS_IT_MOVES run the slow command",
+        "gap-turn",
+    )
+    .await;
+    wait_for(&mut events, |e| matches!(e, SessionEvent::ToolUse { .. })).await;
+    enter(
+        &mut j,
+        &client,
+        &session.id,
+        "E2E_QUEUED how far is it?",
+        "gap-queued",
+    )
+    .await;
+    wait_for(
+        &mut events,
+        |e| matches!(e, SessionEvent::BackgroundTaskUpdate { status, .. } if status == "running"),
+    )
+    .await;
+    client
+        .interrupt_session(session.id.clone())
+        .await
+        .expect("interrupt_session");
+    let heard = hear(&mut events, "gap-queued").await;
+    let running = background_pending(&client, &session.id).await;
+    enter(
+        &mut j,
+        &client,
+        &session.id,
+        "E2E_HELLO is it done?",
+        "gap-ended",
+    )
+    .await;
+    hear(&mut events, "gap-ended").await;
+    let ended = background_pending(&client, &session.id).await;
+    j.guard(
+        "claude's error result for the moved command does not end it, only its own finish does",
+        heard.answered_after_a_stop() && running == Some(true) && ended == Some(false),
+        json!({
+            "whileItRuns": running,
+            "onceItEnds": ended,
+            "heard": heard.report(),
+        }),
+    );
+    let log = j
+        .call(
+            &client,
+            Request::GetSessionLog {
+                session_id: session.id.clone(),
+            },
+        )
+        .await
+        .expect("get_session_log");
+    let causes = stored_causes(&log);
+    j.guard(
+        "the stored log says who cut each turn",
+        causes
+            == json!([
+                null, null, null, "user", null, "send_now", null, "send_now", null, "send_now",
+                null, "send_now", null, "user", null, "user", null, null
+            ]),
+        json!({ "cutBy": causes }),
     );
 
     j.step("a message the harness held when its process ended stays in the log");
@@ -314,10 +481,136 @@ async fn mid_turn_messages() {
         json!({ "order": stored_order(&log) }),
     );
 
+    j.step("a message sent while claude boots waits until claude can take it");
+    let boot_slow = sandbox.root.join("boot-slow");
+    std::fs::write(&boot_slow, "").expect("slow the boot");
+    let (.., mut events) = client
+        .resume_session_stream(session.id.clone(), None, None, None, None)
+        .await
+        .expect("resume_session");
+    enter(
+        &mut j,
+        &client,
+        &session.id,
+        "E2E_HELLO again",
+        "boot-first",
+    )
+    .await;
+    enter(
+        &mut j,
+        &client,
+        &session.id,
+        "E2E_HELLO once more",
+        "boot-second",
+    )
+    .await;
+    let heard = hear(&mut events, "boot-second").await;
+    std::fs::remove_file(&boot_slow).expect("boot at once again");
+    j.guard(
+        "it is answered once, in the turn after the one claude booted for",
+        heard.answered_next(),
+        heard.report(),
+    );
+
+    j.step("a message sent while claude boots comes back if claude dies first");
+    client
+        .kill_session(session.id.clone())
+        .await
+        .expect("kill_session");
+    recv_until(&mut events, |e| matches!(e, SessionEvent::Exited { .. })).await;
+    std::fs::write(sandbox.root.join("boot-dies"), "").expect("fail the boot");
+    let (.., mut events) = client
+        .resume_session_stream(session.id.clone(), None, None, None, None)
+        .await
+        .expect("resume_session");
+    enter(
+        &mut j,
+        &client,
+        &session.id,
+        "E2E_HELLO first",
+        "lost-first",
+    )
+    .await;
+    enter(
+        &mut j,
+        &client,
+        &session.id,
+        "E2E_HELLO second",
+        "lost-second",
+    )
+    .await;
+    let died = recv_until(&mut events, |e| matches!(e, SessionEvent::Exited { .. })).await;
+    let handed_back = died.iter().any(|e| {
+        matches!(e, SessionEvent::CommandLifecycle { command_uuid, state } if command_uuid == "lost-second" && state == "cancelled")
+    });
+    let shown = echo_index(&died, Some("lost-second")).is_some();
+    j.guard(
+        "it is handed back, and never shows as sent",
+        handed_back && !shown,
+        json!({ "handedBack": handed_back, "shownAsSent": shown }),
+    );
+    std::fs::remove_file(sandbox.root.join("boot-dies")).expect("boot again");
+
+    j.step("a codex session takes messages mid-turn the same way");
+    let (codex, _prompt, _stream_id, mut codex_events) = client
+        .start_stage_session_stream(
+            ws.clone(),
+            Stage::General,
+            "E2E_HELLO".into(),
+            vec![],
+            StreamStartOpts {
+                harness: Some(Harness::Codex),
+                client_message_id: Some("codex-first".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("start_stage_session");
+    j.alias(&codex.id, "$CODEX");
+    j.call(
+        &client,
+        Request::LaunchAndConverse {
+            session_id: codex.id.clone(),
+        },
+    )
+    .await
+    .expect("launch_and_converse");
+    wait_for(&mut codex_events, is_turn_done).await;
+    cut_or_join(&mut j, &client, &codex.id, &mut codex_events, "codex").await;
+
+    j.step("codex: a stop with a message queued hands the message back before the turn ends");
+    enter(
+        &mut j,
+        &client,
+        &codex.id,
+        "E2E_WRITES a long answer",
+        "codex-esc-turn",
+    )
+    .await;
+    wait_for(&mut codex_events, is_writing).await;
+    enter(
+        &mut j,
+        &client,
+        &codex.id,
+        "E2E_QUEUED and this",
+        "codex-esc-queued",
+    )
+    .await;
+    client
+        .interrupt_session(codex.id.clone())
+        .await
+        .expect("interrupt_session");
+    let heard = hear_stop(&mut codex_events, "codex-esc-queued").await;
+    j.guard(
+        "it comes back unread, for the app to send as the next turn",
+        heard.stopped_and_handed_back(),
+        heard.report(),
+    );
+
     j.step("a stopped Ship turn sends no follow-up");
     let (ship, _prompt, _stream_id, mut ship_events) = client
         .start_stage_session_stream(
-            ws,
+            ws.clone(),
             Stage::Ship,
             "E2E_STOP ship it".into(),
             vec![],
@@ -354,6 +647,64 @@ async fn mid_turn_messages() {
         json!({ "followUpSent": followed }),
     );
 
+    j.step("a Ship turn cut by a send now still sends its follow-up, after the answer");
+    let (ship, _prompt, _stream_id, mut ship_events) = client
+        .start_stage_session_stream(
+            ws,
+            Stage::Ship,
+            "E2E_LONG ship it".into(),
+            vec![],
+            StreamStartOpts {
+                harness: Some(Harness::Claude),
+                client_message_id: Some("ship-again".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("start_stage_session");
+    j.alias(&ship.id, "$SHIP_2");
+    let correct = async {
+        recv_until(&mut ship_events, |e| {
+            matches!(e, SessionEvent::ToolUse { .. })
+        })
+        .await;
+        client
+            .send_message_now(
+                ship.id.clone(),
+                "E2E_NOW mention the ticket too".into(),
+                vec![],
+                None,
+                Some("ship-now".into()),
+                None,
+            )
+            .await
+            .expect("send_message_now");
+        let mut turns = Vec::new();
+        for _ in 0..3 {
+            let turn = recv_until(&mut ship_events, is_turn_done).await;
+            turns.extend(turn.into_iter().filter_map(|e| match e {
+                SessionEvent::UserMessage { text, .. } => Some(first_word(&text)),
+                SessionEvent::TurnDone { turn_status, .. } => turn_status,
+                _ => None,
+            }));
+        }
+        turns
+    };
+    let (launched, turns) = tokio::join!(client.launch_and_converse(ship.id.clone()), correct);
+    launched.expect("launch_and_converse");
+    j.guard(
+        "the cut turn, the answer, then the describe turn",
+        turns
+            == [
+                "interrupted",
+                "E2E_NOW",
+                "completed",
+                "/describe_pr",
+                "completed",
+            ],
+        json!({ "turns": turns }),
+    );
+
     j.finish();
 }
 
@@ -371,6 +722,22 @@ async fn send(j: &mut Journey, client: &RpcClient, session_id: &str, text: &str,
     )
     .await
     .expect("send_user_message");
+}
+
+fn first_word(text: &str) -> String {
+    text.split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .to_string()
+}
+
+fn stored_causes(log: &Value) -> Value {
+    log.as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| row["event"]["kind"] == "turnDone")
+        .map(|row| row["event"]["cutBy"].clone())
+        .collect()
 }
 
 fn is_turn_done(e: &SessionEvent) -> bool {

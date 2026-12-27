@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 const THREAD: &str = "codex-lead-thread";
 const HASH: &str = "sha256:stub-guard";
 const KEY: &str = "stub:pre_tool_use:0";
+const APPROVAL: u64 = 9000;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -70,6 +71,7 @@ fn app_server(args: &[String]) {
     let tmpdir_excluded = std::env::var("TMPDIR").map_or(true, |dir| !roots.contains(&dir));
     let mut trusted = false;
     let mut turns = 0;
+    let mut held = None;
     for line in std::io::stdin().lock().lines().map_while(Result::ok) {
         append(&dir.join("requests.log"), &line);
         let Ok(request) = serde_json::from_str::<Value>(&line) else {
@@ -114,51 +116,158 @@ fn app_server(args: &[String]) {
             _ => json!({}),
         };
         emit(&json!({ "id": id, "result": result }));
-        if method == "turn/start" {
-            turn(turns, &request["params"]);
-        }
+        let params = &request["params"];
+        held = match (method, held.take()) {
+            ("turn/start", _) => Turn(turns).start(params),
+            ("turn/steer", Some((turn, Held::Slow))) => Some((turn, Held::Slow)),
+            ("turn/interrupt", Some((turn, Held::Slow))) => {
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                    turn.interrupted(Held::Slow);
+                });
+                None
+            }
+            ("turn/steer", Some((turn, held))) => {
+                turn.steered(params, held);
+                None
+            }
+            ("turn/interrupt", Some((turn, held))) => {
+                turn.interrupted(held);
+                None
+            }
+            (_, held) => held,
+        };
     }
 }
 
-fn turn(n: u32, params: &Value) {
-    let turn = format!("turn-{n}");
-    let notify = |method: &str, extra: Value| {
-        let mut params = json!({ "threadId": THREAD, "turnId": turn });
+#[derive(Clone, Copy)]
+enum Held {
+    Command,
+    Approval,
+    Text,
+    Slow,
+}
+
+#[derive(Clone, Copy)]
+struct Turn(u32);
+
+impl Turn {
+    fn start(self, params: &Value) -> Option<(Self, Held)> {
+        self.notify("turn/started", json!({ "turn": { "id": self.id() } }));
+        self.read(params);
+        let input = params["input"].to_string();
+        let held = [
+            ("E2E_SLOW", Held::Slow),
+            ("E2E_LONG", Held::Command),
+            ("E2E_ASKS", Held::Approval),
+            ("E2E_WRITES", Held::Text),
+        ]
+        .into_iter()
+        .find_map(|(mark, held)| input.contains(mark).then_some(held));
+        match held {
+            None => {
+                self.reply(&format!("codex lead heard turn {}", self.0));
+                self.complete("completed");
+            }
+            Some(Held::Text) => self.notify("item/agentMessage/delta", json!({ "delta": "Wri" })),
+            Some(_) => self.notify(
+                "item/started",
+                json!({ "item": self.command("inProgress") }),
+            ),
+        }
+        if let Some(Held::Approval) = held {
+            emit(&json!({
+                "id": APPROVAL,
+                "method": "item/commandExecution/requestApproval",
+                "params": {
+                    "threadId": THREAD,
+                    "turnId": self.id(),
+                    "itemId": self.command_id(),
+                    "command": "sleep 8",
+                },
+            }));
+        }
+        held.map(|held| (self, held))
+    }
+
+    fn steered(self, params: &Value, held: Held) {
+        self.read(params);
+        match held {
+            Held::Text => self.reply("Writing"),
+            _ => self.item(self.command("completed")),
+        }
+        self.reply("codex lead heard a steer");
+        self.complete("completed");
+    }
+
+    fn interrupted(self, held: Held) {
+        if let Held::Approval = held {
+            self.notify("serverRequest/resolved", json!({ "requestId": APPROVAL }));
+            self.item(self.command("declined"));
+        }
+        self.complete("interrupted");
+    }
+
+    fn id(self) -> String {
+        format!("turn-{}", self.0)
+    }
+
+    fn command_id(self) -> String {
+        format!("command-{}", self.0)
+    }
+
+    fn command(self, status: &str) -> Value {
+        json!({
+            "type": "commandExecution",
+            "id": self.command_id(),
+            "command": "sleep 8",
+            "status": status,
+        })
+    }
+
+    fn read(self, params: &Value) {
+        self.item(json!({
+            "type": "userMessage",
+            "id": format!("user-{}", self.0),
+            "clientId": params["clientUserMessageId"],
+            "content": params["input"],
+        }));
+    }
+
+    fn reply(self, text: &str) {
+        self.item(json!({
+            "type": "agentMessage",
+            "id": format!("reply-{}", self.0),
+            "text": text,
+        }));
+    }
+
+    fn complete(self, status: &str) {
+        self.notify(
+            "thread/tokenUsage/updated",
+            json!({ "tokenUsage": {
+                "total": { "inputTokens": 40_067, "cachedInputTokens": 17_061, "outputTokens": 632, "reasoningOutputTokens": 22, "totalTokens": 40_699 },
+                "last": { "inputTokens": 23_003, "cachedInputTokens": 17_061, "outputTokens": 627, "reasoningOutputTokens": 22, "totalTokens": 23_630 },
+                "modelContextWindow": 258_400,
+            } }),
+        );
+        self.notify(
+            "turn/completed",
+            json!({ "turn": { "id": self.id(), "status": status } }),
+        );
+    }
+
+    fn item(self, item: Value) {
+        self.notify("item/completed", json!({ "item": item }));
+    }
+
+    fn notify(self, method: &str, extra: Value) {
+        let mut params = json!({ "threadId": THREAD, "turnId": self.id() });
         if let (Some(params), Some(extra)) = (params.as_object_mut(), extra.as_object()) {
             params.extend(extra.clone());
         }
         emit(&json!({ "method": method, "params": params }));
-    };
-    notify("turn/started", json!({ "turn": { "id": turn } }));
-    notify(
-        "item/completed",
-        json!({ "item": {
-            "type": "userMessage",
-            "id": format!("user-{n}"),
-            "clientId": params["clientUserMessageId"],
-            "content": params["input"],
-        } }),
-    );
-    notify(
-        "item/completed",
-        json!({ "item": {
-            "type": "agentMessage",
-            "id": format!("reply-{n}"),
-            "text": format!("codex lead heard turn {n}"),
-        } }),
-    );
-    notify(
-        "thread/tokenUsage/updated",
-        json!({ "tokenUsage": {
-            "total": { "inputTokens": 40_067, "cachedInputTokens": 17_061, "outputTokens": 632, "reasoningOutputTokens": 22, "totalTokens": 40_699 },
-            "last": { "inputTokens": 23_003, "cachedInputTokens": 17_061, "outputTokens": 627, "reasoningOutputTokens": 22, "totalTokens": 23_630 },
-            "modelContextWindow": 258_400,
-        } }),
-    );
-    notify(
-        "turn/completed",
-        json!({ "turn": { "id": turn, "status": "completed" } }),
-    );
+    }
 }
 
 fn record_launch(dir: &Path, args: &[String]) {

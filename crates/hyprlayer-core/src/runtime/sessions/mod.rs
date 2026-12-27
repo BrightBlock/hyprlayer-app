@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 
 use tokio::sync::{Mutex as AsyncMutex, broadcast, mpsc};
 
-use hyprlayer_models::{ClientRef, RuntimeEvent, SessionGlance, SessionTurns};
+use hyprlayer_models::{ClientRef, CutBy, RuntimeEvent, SessionGlance, SessionTurns};
 
 use crate::agent::AgentDriver;
 use crate::error::{CoreError, Result};
@@ -29,7 +29,7 @@ use crate::store::{Db, LogCursor, SessionLogEntry};
 
 pub use delivery::{LiveReceiver, SessionAttachment, SessionStreamError};
 pub use forwarder::ActorRevState;
-pub(crate) use forwarder::OnCut;
+pub(crate) use forwarder::{Answers, OnCut};
 pub use held::MessageSender;
 pub(crate) use sent_docs::SentDocs;
 pub use service::{
@@ -257,7 +257,7 @@ impl SessionActors {
         &self,
         session_id: &str,
         client_message_id: String,
-        base_rev: Option<u64>,
+        answers: Option<Answers>,
         author: Option<ClientRef>,
         replay: bool,
     ) -> Result<()> {
@@ -267,8 +267,19 @@ impl SessionActors {
         }
         let handle = handles.get(session_id).expect("just inserted above");
         handle
-            .reserve_user_turn(client_message_id, base_rev, author, replay)
+            .reserve_user_turn(client_message_id, answers, author, replay)
             .await
+    }
+
+    pub(crate) async fn took_in(&self, session_id: &str, client_message_id: &str) -> bool {
+        let handles = self.handles.lock().await;
+        match handles.get(session_id) {
+            Some(handle) => handle
+                .took_in(client_message_id.to_string())
+                .await
+                .unwrap_or(false),
+            None => false,
+        }
     }
 
     pub(crate) async fn release_user_turn(&self, session_id: &str, client_message_id: String) {
@@ -298,23 +309,35 @@ impl SessionActors {
         &self,
         session_id: &str,
         driver: Arc<dyn AgentDriver>,
-        kill: bool,
+        how: forwarder::Halt,
         on_cut: Option<forwarder::OnCut>,
     ) -> Result<Option<f64>> {
         let handles = self.handles.lock().await;
         if let Some(cut) = match handles.get(session_id) {
-            Some(handle) => handle.cut(driver.clone(), kill, on_cut).await,
+            Some(handle) => handle.cut(driver.clone(), how, on_cut).await,
             None => None,
         } {
             return cut;
         }
-        match kill {
-            true => {
+        match how {
+            forwarder::Halt::Kill => {
                 driver.kill();
                 Ok(None)
             }
-            false => driver.interrupt().map(|()| None),
+            forwarder::Halt::Interrupt(_) => driver.interrupt().map(|()| None),
         }
+    }
+
+    pub(crate) async fn note_cut(&self, session_id: &str, by: CutBy) {
+        let handles = self.handles.lock().await;
+        if let Some(handle) = handles.get(session_id) {
+            handle.note_cut(by).await;
+        }
+    }
+
+    pub(crate) async fn last_cut(&self, session_id: &str) -> Option<CutBy> {
+        let handles = self.handles.lock().await;
+        handles.get(session_id)?.last_cut().await
     }
 
     /// Stops a deleted session's actor: its control channel closes, ending its open streams.

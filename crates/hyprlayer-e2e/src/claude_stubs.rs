@@ -163,11 +163,17 @@ pub const MID_TURN: &str = r#"#!/bin/sh
 sid=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    --session-id) sid="$2"; shift 2 ;;
+    --session-id|--resume) sid="$2"; shift 2 ;;
     *) shift ;;
   esac
 done
-log="$(dirname "$0")/../harness.log"
+root="$(dirname "$0")/.."
+log="$root/harness.log"
+if [ -n "$sid" ] && [ -e "$root/boot-slow" ]; then sleep 1; fi
+if [ -n "$sid" ] && [ -e "$root/boot-dies" ]; then sleep 2; exit 1; fi
+moved=""
+move_aside() { moved="$1"; printf '{"type":"system","subtype":"task_updated","task_id":"task-%s","patch":{"is_backgrounded":true},"session_id":"%s"}\n' "$1" "$sid"; }
+moved_ends() { printf '{"type":"system","subtype":"task_notification","task_id":"task-%s","tool_use_id":"%s","status":"completed","summary":"slept","session_id":"%s"}\n' "$moved" "$moved" "$sid"; moved=""; }
 field() { printf '%s' "$1" | sed -n "s/.*\"$2\":\"\([^\"]*\)\".*/\1/p"; }
 lifecycle() { printf '{"type":"command_lifecycle","command_uuid":"%s","state":"%s","uuid":"lc-%s","session_id":"%s"}\n' "$1" "$2" "$2" "$sid"; }
 init() { printf '{"type":"system","subtype":"init","session_id":"%s","model":"claude-e2e","tools":[]}\n' "$sid"; }
@@ -175,8 +181,17 @@ reply() { printf '{"type":"assistant","message":{"role":"assistant","content":[{
 result() { printf '{"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"%s","num_turns":1,"total_cost_usd":0.01,"usage":{"input_tokens":1,"output_tokens":1}}\n' "$sid"; }
 tool_use() { printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"%s","name":"Bash","input":{"command":"sleep 8"}}]},"session_id":"%s"}\n' "$1" "$sid"; }
 tool_result() { printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"%s","content":"slept","is_error":false}]},"session_id":"%s"}\n' "$1" "$sid"; }
+rejected() { printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"%s","content":"The user doesn'\''t want to proceed with this tool use.","is_error":true}]},"session_id":"%s"}\n' "$1" "$sid"; }
+started() { printf '{"type":"system","subtype":"task_started","task_id":"task-%s","tool_use_id":"%s","description":"sleep 8","task_type":"local_bash","session_id":"%s"}\n' "$1" "$1" "$sid"; }
+user_text() { printf '{"type":"user","message":{"role":"user","content":[{"type":"text","text":"%s"}]},"session_id":"%s"}\n' "$1" "$sid"; }
+answer() { printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":%s}}\n' "$(field "$1" request_id)" "$2"; }
+take() { IFS= read -r got || exit 0; printf '%s\n' "$got" >> "$log"; }
+hold_next() { take; next=$(field "$got" uuid); lifecycle "$next" queued; }
+aborted() { printf '{"type":"result","subtype":"error_during_execution","is_error":true,"session_id":"%s","num_turns":1,"total_cost_usd":0.01,"terminal_reason":"%s","usage":{"input_tokens":1,"output_tokens":1}}\n' "$sid" "$1"; lifecycle "$uuid" cancelled; }
+own_turn() { lifecycle "$next" started; init; reply "$1"; result; lifecycle "$next" completed; }
 while IFS= read -r line; do
   printf '%s\n' "$line" >> "$log"
+  [ -z "$moved" ] || moved_ends
   uuid=$(field "$line" uuid)
   lifecycle "$uuid" queued
   lifecycle "$uuid" started
@@ -215,6 +230,81 @@ while IFS= read -r line; do
       printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_stop","content":"[Request interrupted by user for tool use]","is_error":true}]},"session_id":"%s"}\n' "$sid"
       printf '{"type":"user","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user for tool use]"}]},"session_id":"%s"}\n' "$sid"
       printf '{"type":"result","subtype":"error_during_execution","is_error":true,"session_id":"%s","num_turns":1,"total_cost_usd":0.01,"terminal_reason":"aborted_tools","usage":{"input_tokens":1,"output_tokens":1}}\n' "$sid"
+      ;;
+    *E2E_LONG*)
+      tool_use toolu_long
+      started toolu_long
+      hold_next
+      sent="$got"
+      take
+      move_aside toolu_long
+      answer "$got" '{"backgrounded":true}'
+      tool_result toolu_long
+      case "$sent" in
+        *E2E_NOW*)
+          take
+          answer "$got" '{"send_now":"stopped"}'
+          user_text "[Request interrupted by user]"
+          aborted aborted_streaming
+          own_turn "E2E_HEARD_NOW"
+          continue
+          ;;
+      esac
+      lifecycle "$next" started
+      reply "E2E_HEARD_ENTER"
+      result
+      lifecycle "$next" completed
+      ;;
+    *E2E_CUT_AS_IT_MOVES*)
+      tool_use toolu_gap
+      started toolu_gap
+      hold_next
+      take
+      move_aside toolu_gap
+      answer "$got" '{"backgrounded":true}'
+      take
+      answer "$got" '{"still_queued":[]}'
+      rejected toolu_gap
+      user_text "[Request interrupted by user for tool use]"
+      aborted aborted_tools
+      own_turn "E2E_HEARD_AFTER_STOP"
+      continue
+      ;;
+    *E2E_ASKS*)
+      tool_use toolu_ask
+      printf '{"type":"control_request","request_id":"req-ask","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"sleep 8"},"tool_use_id":"toolu_ask"}}\n'
+      hold_next
+      take
+      printf '{"type":"control_cancel_request","request_id":"req-ask"}\n'
+      answer "$got" '{"send_now":"stopped"}'
+      rejected toolu_ask
+      user_text "[Request interrupted by user for tool use]"
+      aborted aborted_tools
+      own_turn "E2E_HEARD_NOW"
+      continue
+      ;;
+    *E2E_CROWDED*)
+      reply "E2E_WRITING"
+      hold_next
+      other="$next"
+      hold_next
+      take
+      answer "$got" '{"send_now":"stopped"}'
+      user_text "[Request interrupted by user]"
+      aborted aborted_streaming
+      lifecycle "$other" started
+      own_turn "E2E_HEARD_BOTH"
+      continue
+      ;;
+    *E2E_WRITES*)
+      reply "E2E_WRITING"
+      hold_next
+      take
+      answer "$got" '{"still_queued":[]}'
+      user_text "[Request interrupted by user]"
+      aborted aborted_streaming
+      own_turn "E2E_HEARD_WAITING"
+      continue
       ;;
     *)
       reply "E2E_REPLY"

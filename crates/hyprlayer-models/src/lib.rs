@@ -44,8 +44,8 @@ pub use review::{
 pub use runtime::{DocStateChange, RuntimeEvent, ThoughtsIndexUpdateKind};
 pub use script::{RunPhase, ScriptKind, ScriptRuntime, ScriptStatus};
 pub use session::{
-    ClientRef, ContextBreakdown, ContextItem, ContextKind, ContextRow, ExitOutcome, LogCursor,
-    Question, QuestionAnswers, QuestionOption, RelaunchReason, RevisedTurn, Session,
+    ClientRef, ContextBreakdown, ContextItem, ContextKind, ContextRow, CutBy, ExitOutcome,
+    LogCursor, Question, QuestionAnswers, QuestionOption, RelaunchReason, RevisedTurn, Session,
     SessionContext, SessionEvent, SessionGlance, SessionLogEntry, SessionOrigin, SessionRev,
     SessionState, SessionStreamItem, SessionTurns, TaskProgress, TurnKind, TurnStatus,
 };

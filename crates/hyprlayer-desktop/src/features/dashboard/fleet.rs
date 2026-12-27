@@ -482,6 +482,13 @@ fn background_running(items: &[TranscriptItem]) -> bool {
     let tasks = items.iter().fold(Tasks::default(), |mut t, item| {
         match &item.kind {
             ItemKind::TaskUpdate {
+                tool_use_id: Some(tool_use),
+                status,
+                ..
+            } if status == "running" => {
+                t.open.insert(tool_use.clone());
+            }
+            ItemKind::TaskUpdate {
                 task_id,
                 tool_use_id,
                 status,

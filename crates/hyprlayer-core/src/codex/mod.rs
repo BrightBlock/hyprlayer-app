@@ -4,7 +4,7 @@ pub mod protocol;
 
 pub use driver::{CodexDriver, LeadSandbox, SpawnConfig, config_sets_developer_instructions};
 pub use probe::{CodexAuthStatus, CodexModel, CodexProbe};
-pub use protocol::{CodexPosture, CollabMode};
+pub use protocol::{CodexPosture, CollabMode, PriorTurns};
 
 pub(crate) fn startup_lock() -> &'static tokio::sync::Mutex<()> {
     static LOCK: std::sync::LazyLock<tokio::sync::Mutex<()>> =

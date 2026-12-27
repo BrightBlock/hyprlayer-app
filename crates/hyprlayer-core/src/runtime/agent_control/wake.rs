@@ -1256,9 +1256,8 @@ impl Waiter {
                         return true;
                     }
                     let ctx = SendContext {
-                        base_rev: None,
                         author: Some(author()),
-                        sender: None,
+                        ..SendContext::default()
                     };
                     let relayed = self.relaying(&rt);
                     let sent = rt
@@ -1284,9 +1283,8 @@ impl Waiter {
                     return true;
                 }
                 let ctx = SendContext {
-                    base_rev: None,
                     author: Some(author()),
-                    sender: None,
+                    ..SendContext::default()
                 };
                 let sent = rt
                     .sessions()

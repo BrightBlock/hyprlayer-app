@@ -190,6 +190,56 @@ async fn agent_child_notices() {
         }),
     );
 
+    j.step("a child cut by a send now reports once, when the message is answered");
+    goal_stub::clear(&sandbox, "release");
+    goal_stub::control(&sandbox, "cut-in", "1");
+    goal_stub::control(&sandbox, "hold", "2");
+    let spawned = parsed(
+        &mcp.call(
+            "spawn_agent",
+            json!({ "prompt": "E2E_CUT", "title": "Cut", "harness": "claude" }),
+        )
+        .await,
+    );
+    let cut = text(&spawned, "/sessionId");
+    j.alias(&cut, "$CUT");
+    let partial =
+        eventually_async(|| async { last_reply(&c, &cut).await.as_deref() == Some("working") })
+            .await;
+    c.send_message_now(
+        cut.clone(),
+        "E2E_NOW".into(),
+        vec![],
+        None,
+        Some("cut-now".into()),
+        None,
+    )
+    .await
+    .expect("send_message_now");
+    let taken = eventually_async(|| async { !notices(&c, &cut, "E2E_NOW").await.is_empty() }).await;
+    let ended = format!("Your agent \"Cut\" (session {cut}) finished its turn.");
+    let quiet = !arrives(&c, &lead, &ended, 1, QUIET).await;
+    goal_stub::control(&sandbox, "release", "");
+    let told = told_once(&c, &lead, &ended).await;
+    let reply = last_reply(&c, &cut).await;
+    let carries = notices(&c, &lead, &ended)
+        .await
+        .first()
+        .is_some_and(|n| reply.as_deref().is_some_and(|r| n.ends_with(r)));
+    goal_stub::clear(&sandbox, "cut-in");
+    goal_stub::clear(&sandbox, "hold");
+    j.guard(
+        "no notice carries the cut turn's partial reply, and the answer's end sends the only one",
+        partial && taken && quiet && told && carries,
+        json!({
+            "partialReply": partial,
+            "messageTaken": taken,
+            "noNoticeWhileItWorks": quiet,
+            "toldOnce": told,
+            "carriesTheReply": carries,
+        }),
+    );
+
     j.step("a PTY child's permission prompt reaches the lead as its screen draws it");
     let pty = text(
         &parsed(
