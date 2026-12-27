@@ -313,6 +313,174 @@ async fn lead_codex_sign_in() {
         concurrent.clone(),
     );
 
+    j.step("a stale auth error from another Lead does not revoke a newer login after restart");
+    message_lead(&mut j, &c, &first, "E2E_R1_WARM_A")
+        .await
+        .expect("warm A");
+    turns_done(&c, &next, 6).await;
+    message_lead(&mut j, &c, &second, "E2E_R1_WARM_B")
+        .await
+        .expect("warm B");
+    turns_done(&c, &other, 2).await;
+    codex_lead_stub::expire_sign_in(&sandbox);
+    message_lead(&mut j, &c, &first, "E2E_R1_EXPIRE_A")
+        .await
+        .expect("expire A");
+    turns_done(&c, &next, 7).await;
+    message_lead(&mut j, &c, &second, "E2E_R1_EXPIRE_B")
+        .await
+        .expect("expire B");
+    turns_done(&c, &other, 3).await;
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    let logins_before = codex_lead_stub::logins(&sandbox).len();
+    let sign_in_exit = sign_in(&c).await;
+    let restarted = c
+        .restart_session_stream(next.clone(), None, None, None)
+        .await
+        .expect("restart A");
+    message_lead(&mut j, &c, &first, "E2E_R1_AFTER_A")
+        .await
+        .expect("after A");
+    turns_done(&c, &next, 8).await;
+    drop(restarted);
+    server.shutdown(&c).await;
+    let server = Server::start(&sandbox).await;
+    let c = server.client();
+    let logins_after_restart = codex_lead_stub::logins(&sandbox).len();
+    let stale_card_exit = sign_in(&c).await;
+    let status_after = status(&mut j, &c, &other).await;
+    let route1 = json!({
+        "signInExit": sign_in_exit,
+        "signInLogins": logins_after_restart - logins_before,
+        "staleCardExit": stale_card_exit,
+        "staleCardLogins": codex_lead_stub::logins(&sandbox).len() - logins_after_restart,
+        "status": status_after,
+        "ownKept": own_home.join("auth.json").is_file(),
+    });
+    j.guard(
+        "an older Lead's stale auth error after restart never starts codex login over a newer login",
+        route1
+            == json!({
+                "signInExit": 0,
+                "signInLogins": 1,
+                "staleCardExit": 0,
+                "staleCardLogins": 0,
+                "status": { "own": true, "signedIn": true },
+                "ownKept": true,
+            }),
+        route1.clone(),
+    );
+
+    j.step("cancelling sign-in after it saves the login does not cause the next press to replace it");
+    message_lead(&mut j, &c, &first, "E2E_R2_WARM")
+        .await
+        .expect("warm R2");
+    turns_done(&c, &next, 9).await;
+    codex_lead_stub::expire_sign_in(&sandbox);
+    message_lead(&mut j, &c, &first, "E2E_R2_EXPIRE")
+        .await
+        .expect("expire R2");
+    turns_done(&c, &next, 10).await;
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    let auth_path = own_home.join("auth.json");
+    let mtime_before = std::fs::metadata(&auth_path)
+        .ok()
+        .and_then(|meta| meta.modified().ok());
+    codex_lead_stub::set_control(&sandbox, "login-hold-after-save");
+    let logins_before = codex_lead_stub::logins(&sandbox).len();
+    let cancelled = server.client();
+    let (cancel_tid, cancel_stream, cancel_term) = cancelled
+        .spawn_lead_codex_sign_in_stream(100, 30)
+        .await
+        .expect("start sign-in that saves then cancels");
+    wait_for_auth_newer(&auth_path, mtime_before).await;
+    let _ = cancelled.cancel_stream(cancel_stream).await;
+    drop(cancel_term);
+    drop(cancelled);
+    wait_for_terminal_gone(&c, &cancel_tid).await;
+    codex_lead_stub::clear_control(&sandbox, "login-hold-after-save");
+    let status_after_cancel = status(&mut j, &c, &next).await;
+    let next_press_exit = sign_in(&c).await;
+    let route2 = json!({
+        "status": status_after_cancel,
+        "nextPressExit": next_press_exit,
+        "newLogins": codex_lead_stub::logins(&sandbox).len() - logins_before,
+        "ownKept": auth_path.is_file(),
+    });
+    j.guard(
+        "a login saved before cancel stays signed in and the next press starts no second codex login",
+        route2
+            == json!({
+                "status": { "own": true, "signedIn": true },
+                "nextPressExit": 0,
+                "newLogins": 1,
+                "ownKept": true,
+            }),
+        route2.clone(),
+    );
+
+    j.step("a late auth error from an older Lead process does not revoke a newer login");
+    let restarted = c
+        .restart_session_stream(next.clone(), None, None, None)
+        .await
+        .expect("restart A for R3");
+    message_lead(&mut j, &c, &first, "E2E_R3_WARM_A")
+        .await
+        .expect("warm R3 A");
+    turns_done(&c, &next, 11).await;
+    drop(restarted);
+    message_lead(&mut j, &c, &second, "E2E_R3_WARM_B")
+        .await
+        .expect("warm R3 B");
+    turns_done(&c, &other, 4).await;
+    codex_lead_stub::expire_sign_in(&sandbox);
+    message_lead(&mut j, &c, &first, "E2E_R3_EXPIRE_A")
+        .await
+        .expect("expire R3 A");
+    turns_done(&c, &next, 12).await;
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    let logins_before = codex_lead_stub::logins(&sandbox).len();
+    let sign_in_exit = sign_in(&c).await;
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    codex_lead_stub::expire_sign_in(&sandbox);
+    message_lead(&mut j, &c, &second, "E2E_R3_OLD_B_FAILS")
+        .await
+        .expect("old B fails");
+    turns_done(&c, &other, 5).await;
+    codex_lead_stub::clear_control(&sandbox, "expired");
+    let status_before_restart = status(&mut j, &c, &next).await;
+    let press_before_restart = sign_in(&c).await;
+    let logins_before_restart = codex_lead_stub::logins(&sandbox).len() - logins_before;
+    server.shutdown(&c).await;
+    let server = Server::start(&sandbox).await;
+    let c = server.client();
+    let status_after_restart = status(&mut j, &c, &next).await;
+    let press_after_restart = sign_in(&c).await;
+    let logins_after_restart = codex_lead_stub::logins(&sandbox).len() - logins_before;
+    let route3 = json!({
+        "signInExit": sign_in_exit,
+        "statusBefore": status_before_restart,
+        "pressBefore": press_before_restart,
+        "loginsBefore": logins_before_restart,
+        "statusAfter": status_after_restart,
+        "pressAfter": press_after_restart,
+        "loginsAfter": logins_after_restart,
+    });
+    j.guard(
+        "a failure from an older Lead process never marks a newer shared login rejected",
+        route3
+            == json!({
+                "signInExit": 0,
+                "statusBefore": { "own": true, "signedIn": true },
+                "pressBefore": 0,
+                "loginsBefore": 1,
+                "statusAfter": { "own": true, "signedIn": true },
+                "pressAfter": 0,
+                "loginsAfter": 1,
+            }),
+        route3.clone(),
+    );
+
     j.step("the shared home is a link to the user's codex home");
     std::fs::remove_dir_all(&own_home).expect("remove the shared home");
     symlinks::folder_link(sandbox.home.join(".codex"), &own_home).expect("link the shared home");
@@ -419,6 +587,30 @@ async fn wait_for_logins(sandbox: &Sandbox, expected: usize) {
         && tokio::time::Instant::now() < deadline
     {
         tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+async fn wait_for_auth_newer(path: &Path, before: Option<std::time::SystemTime>) {
+    let deadline = tokio::time::Instant::now() + IO;
+    while tokio::time::Instant::now() < deadline {
+        let modified = std::fs::metadata(path).ok().and_then(|m| m.modified().ok());
+        if modified.is_some_and(|after| before.is_none_or(|prev| after > prev)) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+async fn wait_for_terminal_gone(c: &RpcClient, terminal_id: &str) {
+    let deadline = tokio::time::Instant::now() + IO;
+    while tokio::time::Instant::now() < deadline {
+        if c.terminal_resize(terminal_id.to_string(), 100, 30)
+            .await
+            .is_err()
+        {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
     }
 }
 

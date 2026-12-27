@@ -477,12 +477,16 @@ impl TerminalService<'_> {
         let bin = self.runtime.binaries.require(BinaryKind::Codex).await?;
         let path = self.runtime.binaries.augmented_path().await;
         let signed_in = codex::probe::signed_in_at(&bin, &path, &codex_home).await?;
-        let (rejected, signed_in_this_run) = self.runtime.lead_codex_sign_in.status();
-        let needs_reauth = rejected
-            || (!signed_in_this_run && self.runtime.sessions().own_lead_needs_auth().await?);
+        let needs_reauth = self
+            .runtime
+            .sessions()
+            .own_lead_login_rejected(&codex_home)
+            .await?;
         if signed_in && !needs_reauth {
             return Ok(None);
         }
+        let homes = LeadCodexHomes::of(self.runtime);
+        let codex_home = blocking(move || homes.own_home()).await?;
         let args = ["login", "-c", codex::FILE_SIGN_IN].map(str::to_string);
         let (shell, args) = match cfg!(windows) {
             true => {

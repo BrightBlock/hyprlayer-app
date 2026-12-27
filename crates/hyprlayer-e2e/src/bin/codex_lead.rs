@@ -67,6 +67,11 @@ fn login(args: &[String]) {
     let _ = fs::remove_file(control("expired"));
     fs::write(&auth, r#"{"stand-in":"the Lead's"}"#).expect("save the login");
     println!("Successfully logged in");
+    let _ = std::io::stdout().flush();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while control("login-hold-after-save").exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
 }
 
 fn account() -> Value {

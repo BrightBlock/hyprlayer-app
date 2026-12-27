@@ -1,6 +1,7 @@
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex, PoisonError, Weak};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::service::{SessionService, blocking};
 use crate::claude::SessionEvent;
@@ -18,6 +19,23 @@ const REFUSE_LINK_ENV: &str = "HYPRLAYER_REFUSE_LEAD_CODEX_LINK";
 // WHY: a thread is stored in the home it began in, so a Lead stays there when links work later.
 const OWN_SIGN_IN: &str = "own-sign-in";
 
+// WHY: Linux coarse file timestamps can lag wall time by a tick, and whole-second filesystems round mtime.
+const FINE_MTIME_MARGIN: Duration = Duration::from_millis(15);
+const COARSE_MTIME_MARGIN: Duration = Duration::from_secs(2);
+
+#[derive(Clone)]
+pub(super) struct CodexLeadAuth {
+    pub home: PathBuf,
+    pub started_at: SystemTime,
+    pub auth_mtime: Option<SystemTime>,
+}
+
+#[derive(Clone, Copy)]
+struct LoginRejection {
+    auth_mtime: SystemTime,
+    rejected_at: SystemTime,
+}
+
 #[derive(Default)]
 pub(crate) struct LeadCodexSignInGate {
     op: tokio::sync::Mutex<()>,
@@ -27,8 +45,7 @@ pub(crate) struct LeadCodexSignInGate {
 #[derive(Default)]
 struct SignInGateState {
     attempt: Option<SignInAttempt>,
-    rejected: bool,
-    signed_in_this_run: bool,
+    rejection: Option<LoginRejection>,
 }
 
 struct SignInAttempt {
@@ -71,8 +88,7 @@ impl SignInGateState {
         };
         if let Some(code) = attempt.session.exited() {
             if code == Some(0) {
-                self.signed_in_this_run = true;
-                self.rejected = false;
+                self.rejection = None;
             }
             self.attempt = None;
             return ActiveSignIn::None;
@@ -130,22 +146,50 @@ impl LeadCodexSignInGate {
         lease
     }
 
-    pub(crate) fn mark_rejected(&self) {
+    pub(crate) fn mark_rejected(&self, auth: &CodexLeadAuth) {
+        let Some(current_mtime) = auth_mtime(&auth.home) else {
+            return;
+        };
+        if auth.auth_mtime != Some(current_mtime) {
+            return;
+        }
+        let now = SystemTime::now();
+        let margin = mtime_margin(&auth.home, current_mtime);
+        if !is_after(auth.started_at, current_mtime, now, margin)
+            || !is_after(now, current_mtime, now, margin)
+        {
+            return;
+        }
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let _ = state.settle();
-        state.rejected = true;
+        state.rejection = Some(LoginRejection {
+            auth_mtime: current_mtime,
+            rejected_at: now,
+        });
     }
 
     pub(crate) fn mark_working(&self) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let _ = state.settle();
-        state.rejected = false;
+        state.rejection = None;
     }
 
-    pub(crate) fn status(&self) -> (bool, bool) {
+    pub(crate) fn is_rejected_for(
+        &self,
+        current_mtime: SystemTime,
+        now: SystemTime,
+        margin: Duration,
+    ) -> bool {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let _ = state.settle();
-        (state.rejected, state.signed_in_this_run)
+        let Some(rejection) = state.rejection else {
+            return false;
+        };
+        if rejection.auth_mtime != current_mtime {
+            state.rejection = None;
+            return false;
+        }
+        is_after(rejection.rejected_at, current_mtime, now, margin)
     }
 }
 
@@ -408,22 +452,80 @@ fn leads_to(link: &Path, auth: &Path) -> bool {
             .unwrap_or(false)
 }
 
-fn log_needs_auth(entries: &[crate::store::SessionLogEntry]) -> bool {
+pub(super) fn auth_mtime(home: &Path) -> Option<SystemTime> {
+    std::fs::symlink_metadata(home.join("auth.json"))
+        .ok()
+        .filter(|meta| !is_link(meta) && meta.is_file())
+        .and_then(|meta| meta.modified().ok())
+}
+
+fn whole_second(time: SystemTime) -> bool {
+    time.duration_since(UNIX_EPOCH)
+        .is_ok_and(|since| since.subsec_nanos() == 0)
+}
+
+fn mtime_margin(home: &Path, auth_mtime: SystemTime) -> Duration {
+    let dir_mtime = std::fs::symlink_metadata(home)
+        .ok()
+        .and_then(|meta| meta.modified().ok());
+    match whole_second(auth_mtime) && dir_mtime.is_some_and(whole_second) {
+        true => COARSE_MTIME_MARGIN,
+        false => FINE_MTIME_MARGIN,
+    }
+}
+
+fn is_after(event: SystemTime, auth_mtime: SystemTime, now: SystemTime, margin: Duration) -> bool {
+    event <= now
+        && auth_mtime <= now
+        && event
+            .duration_since(auth_mtime)
+            .is_ok_and(|elapsed| elapsed > margin)
+}
+
+fn ms_to_system_time(ms: f64) -> Option<SystemTime> {
+    (ms.is_finite() && ms >= 0.0)
+        .then(|| UNIX_EPOCH.checked_add(Duration::from_millis(ms as u64)))
+        .flatten()
+}
+
+fn log_open_rejection(
+    entries: &[crate::store::SessionLogEntry],
+) -> Option<(SystemTime, SystemTime)> {
+    let mut rejected_at = None;
     for entry in entries.iter().rev() {
         match &entry.event {
-            SessionEvent::UserMessage { .. } => return false,
+            SessionEvent::UserMessage { .. } if rejected_at.is_none() => return None,
             SessionEvent::TurnDone {
                 turn_status: Some(status),
                 ..
-            } if status == "completed" => return false,
+            } if status == "completed" && rejected_at.is_none() => return None,
             SessionEvent::AssistantText {
                 auth_required: true,
                 ..
-            } => return true,
+            } if rejected_at.is_none() => {
+                rejected_at = Some(ms_to_system_time(entry.created_at)?);
+            }
+            SessionEvent::Exited { .. } if rejected_at.is_some() => return None,
+            SessionEvent::Init { .. } => {
+                if let Some(rejected_at) = rejected_at {
+                    return ms_to_system_time(entry.created_at)
+                        .map(|started_at| (started_at, rejected_at));
+                }
+            }
             _ => {}
         }
     }
-    false
+    None
+}
+
+fn log_latest_working(entries: &[crate::store::SessionLogEntry]) -> Option<SystemTime> {
+    entries.iter().rev().find_map(|entry| match &entry.event {
+        SessionEvent::TurnDone {
+            turn_status: Some(status),
+            ..
+        } if status == "completed" => ms_to_system_time(entry.created_at),
+        _ => None,
+    })
 }
 
 impl SessionService<'_> {
@@ -488,10 +590,10 @@ impl SessionService<'_> {
             }
             _ => None,
         };
-        let (rejected, _) = self.runtime.lead_codex_sign_in.status();
         Ok(match own {
             Some(home) => {
                 let signed_in = self.lead_codex_signed_in(&home).await?;
+                let rejected = self.own_lead_login_rejected(&home).await?;
                 LeadCodexSignIn {
                     own: true,
                     signed_in: !rejected && signed_in,
@@ -501,13 +603,25 @@ impl SessionService<'_> {
         })
     }
 
-    pub(crate) async fn own_lead_needs_auth(&self) -> Result<bool> {
+    pub(crate) async fn own_lead_login_rejected(&self, home: &Path) -> Result<bool> {
+        let home = home.to_path_buf();
         let dir = self.runtime.paths.app_data_dir.join("codex-lead");
         let db = self.runtime.db.clone();
+        let gate = self.runtime.lead_codex_sign_in.clone();
         blocking(move || {
+            let Some(current_mtime) = auth_mtime(&home) else {
+                return Ok(false);
+            };
+            let now = SystemTime::now();
+            let margin = mtime_margin(&home, current_mtime);
+            if gate.is_rejected_for(current_mtime, now, margin) {
+                return Ok(true);
+            }
             let Ok(entries) = std::fs::read_dir(&dir) else {
                 return Ok(false);
             };
+            let mut latest_working: Option<SystemTime> = None;
+            let mut rejections = Vec::new();
             for entry in entries.flatten() {
                 if !entry.path().join(OWN_SIGN_IN).is_file() {
                     continue;
@@ -515,14 +629,24 @@ impl SessionService<'_> {
                 let Some(id) = entry.file_name().to_str().map(str::to_string) else {
                     continue;
                 };
-                if db.get_session(&id)?.is_some_and(|s| {
+                if !db.get_session(&id)?.is_some_and(|s| {
                     s.lead && s.harness == Harness::Codex && s.archived_at.is_none()
-                }) && log_needs_auth(&db.session_log(&id)?)
-                {
-                    return Ok(true);
+                }) {
+                    continue;
+                }
+                let log = db.session_log(&id)?;
+                if let Some(worked) = log_latest_working(&log) {
+                    latest_working = Some(latest_working.map_or(worked, |prev| prev.max(worked)));
+                }
+                if let Some(rejection) = log_open_rejection(&log) {
+                    rejections.push(rejection);
                 }
             }
-            Ok(false)
+            Ok(rejections.into_iter().any(|(started_at, rejected_at)| {
+                is_after(started_at, current_mtime, now, margin)
+                    && is_after(rejected_at, current_mtime, now, margin)
+                    && latest_working.is_none_or(|worked| rejected_at > worked)
+            }))
         })
         .await
     }

@@ -426,6 +426,89 @@ fn gpui_lead_codex_sign_in() {
         two_windows.clone(),
     );
 
+    j.step(
+        "an older Lead's stale sign-in card after server restart settles without revoking the newer login",
+    );
+    let mut other = Shell::open_as(&io, &sandbox, "w3", |c| c);
+    other.wait(SETTLE, |d| painted(d, &row_two));
+    other.click(&row_two);
+    other.wait(SETTLE, |d| {
+        painted(d, "lead-dock-expand") || painted(d, "composer:input")
+    });
+    if painted(&other.dump(), "lead-dock-expand") {
+        other.click("lead-dock-expand");
+    }
+    other.wait(SETTLE, |d| {
+        lead(d)["session"] == json!(session_two)
+            && painted(d, "composer:input")
+            && lead(d)["busy"] == json!(false)
+    });
+    shell.click(&row);
+    shell.wait(SETTLE, |d| {
+        lead(d)["session"] == json!(successor)
+            && painted(d, "composer:input")
+            && lead(d)["busy"] == json!(false)
+    });
+    codex_lead_stub::expire_sign_in(&sandbox);
+    type_in_chat(&mut shell, "E2E_STALE_A");
+    let (card_a, d_a) = shell.wait(SETTLE, transcript_card);
+    type_in_chat(&mut other, "E2E_STALE_B");
+    let (card_b, _) = other.wait(SETTLE, transcript_card);
+    std::thread::sleep(Duration::from_millis(30));
+    let logins_before = logins(&sandbox);
+    let id_a = auth_row(&d_a).unwrap_or_default();
+    shell.click(&format!("auth:{id_a}:sign-in"));
+    let (resumed_a, _) = shell.wait(LEAD_START, |d| !transcript_card(d) && heard(d, 3));
+    let logins_after_a = logins(&sandbox) - logins_before;
+    let stopped = io.handle().block_on(server.shutdown(&client));
+    let (lost, _) = other.wait(SETTLE, |d| d["connection"]["state"] == "lost");
+    let server = io.handle().block_on(Server::start(&sandbox));
+    let _ = other.wait(SETTLE, |d| {
+        painted(d, "recovery-retry") || d["connection"]["state"] == "connected"
+    });
+    if painted(&other.dump(), "recovery-retry") {
+        other.click("recovery-retry");
+    }
+    let (reconnected_b, d_b) = other.wait(SETTLE, |d| {
+        d["connection"]["state"] == "connected" && transcript_card(d)
+    });
+    let id_b = auth_row(&d_b).unwrap_or_default();
+    other.click(&format!("auth:{id_b}:sign-in"));
+    let (resumed_b, d_after) = other.wait(LEAD_START, |d| {
+        !transcript_card(d) && !painted(d, DIALOG) && heard(d, 3)
+    });
+    let logins_after_b = logins(&sandbox) - logins_before;
+    other.quit();
+    let route1 = json!({
+        "cardA": card_a,
+        "cardB": card_b,
+        "resumedA": resumed_a,
+        "stopped": stopped.status.success(),
+        "lost": lost,
+        "reconnectedB": reconnected_b,
+        "resumedB": resumed_b,
+        "dialogAfter": painted(&d_after, DIALOG),
+        "loginsAfterA": logins_after_a,
+        "loginsAfterB": logins_after_b,
+    });
+    j.guard(
+        "pressing an older Lead's sign-in card after restart starts no second codex login and resumes the Lead",
+        route1
+            == json!({
+                "cardA": true,
+                "cardB": true,
+                "resumedA": true,
+                "stopped": true,
+                "lost": true,
+                "reconnectedB": true,
+                "resumedB": true,
+                "dialogAfter": false,
+                "loginsAfterA": 1,
+                "loginsAfterB": 1,
+            }),
+        route1.clone(),
+    );
+
     shell.quit();
     drop(server);
     j.finish();

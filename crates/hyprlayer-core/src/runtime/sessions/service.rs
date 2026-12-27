@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use hyprlayer_models::goal::GoalEndReason;
 use hyprlayer_models::session::QuestionAnswers;
@@ -48,7 +48,7 @@ use super::SessionAttachment;
 use super::followup::{self, Followup, FollowupTurn};
 use super::forwarder::{Answers, Halt, Ingress};
 use super::goal_loop::is_idle;
-use super::lead_codex_home::LeadCodexHome;
+use super::lead_codex_home::{CodexLeadAuth, LeadCodexHome, auth_mtime};
 use super::recap;
 use super::registry::LeadLaunch;
 use super::wake::{open_background_tasks, stop_stands};
@@ -1593,9 +1593,16 @@ impl SessionService<'_> {
             path: home,
             own_sign_in,
         } = self.place_lead_codex_home(session).await?;
-        if own_sign_in {
+        let own_auth = if own_sign_in {
             self.sync_lead_codex_config(&home).await?;
             self.require_lead_codex_sign_in(&home).await?;
+            let auth_home = home.clone();
+            let auth_mtime = blocking(move || Ok(auth_mtime(&auth_home))).await?;
+            Some(CodexLeadAuth {
+                home: home.clone(),
+                started_at: SystemTime::now(),
+                auth_mtime,
+            })
         } else {
             let user_config = self.runtime.paths.codex_home.join("config.toml");
             let config = home.join("config.toml");
@@ -1605,7 +1612,8 @@ impl SessionService<'_> {
                     "the codex Lead needs file-based codex credentials (auth.json); sign in with file storage",
                 ));
             }
-        }
+            None
+        };
         let text = |path: &Path| path.to_string_lossy().into_owned();
         Ok(CodexLead {
             env: vec![
@@ -1627,7 +1635,7 @@ impl SessionService<'_> {
                 guard: inject::codex_lead_guard_command(&endpoint.ctl, project_path),
                 writable,
             },
-            own_sign_in,
+            own_auth,
         })
     }
 
@@ -2588,7 +2596,7 @@ impl SessionService<'_> {
         Arc<dyn AgentDriver>,
         broadcast::Receiver<SessionEvent>,
         Option<PermissionMode>,
-        bool,
+        Option<CodexLeadAuth>,
     )> {
         let LaunchSessionParams {
             session,
@@ -2637,7 +2645,7 @@ impl SessionService<'_> {
                         .await
                         .map_err(|detail| CoreError::Opencode { detail })?;
                 let driver: Arc<dyn AgentDriver> = driver;
-                Ok((driver, rx, None, false))
+                Ok((driver, rx, None, None))
             }
             Harness::Codex => {
                 let bin = self.runtime.binaries.require(BinaryKind::Codex).await?;
@@ -2716,7 +2724,7 @@ impl SessionService<'_> {
                     PriorTurns::default()
                 };
 
-                let own_sign_in = lead.as_ref().is_some_and(|lead| lead.own_sign_in);
+                let own_auth = lead.as_ref().and_then(|lead| lead.own_auth.clone());
                 let (driver, rx) = CodexDriver::spawn(CodexSpawnConfig {
                     codex_bin: bin,
                     cwd: PathBuf::from(&session.cwd),
@@ -2744,7 +2752,7 @@ impl SessionService<'_> {
                     driver.set_collab_mode(Some(CollabMode::Default));
                 }
                 let driver: Arc<dyn AgentDriver> = Arc::new(driver);
-                Ok((driver, rx, Some(permission_mode), own_sign_in))
+                Ok((driver, rx, Some(permission_mode), own_auth))
             }
             Harness::Claude => {
                 let claude = self.runtime.binaries.require(BinaryKind::Claude).await?;
@@ -2864,7 +2872,7 @@ impl SessionService<'_> {
                     claude_version,
                 })?;
                 let driver: Arc<dyn AgentDriver> = Arc::new(driver);
-                Ok((driver, rx, Some(permission_mode), false))
+                Ok((driver, rx, Some(permission_mode), None))
             }
             Harness::Antigravity => {
                 let bin = self
@@ -3026,7 +3034,7 @@ impl SessionService<'_> {
                 })
                 .await?;
                 let driver: Arc<dyn AgentDriver> = Arc::new(driver);
-                Ok((driver, rx, Some(permission_mode), false))
+                Ok((driver, rx, Some(permission_mode), None))
             }
         }
     }
@@ -3207,7 +3215,7 @@ struct CodexLead {
     env: Vec<(String, String)>,
     args: Vec<String>,
     sandbox: LeadSandbox,
-    own_sign_in: bool,
+    own_auth: Option<CodexLeadAuth>,
 }
 
 const CODEX_MODEL_KEYS: [&str; 4] = [
@@ -3303,7 +3311,7 @@ fn spawn_relay(
     runtime: Weak<HyprlayerRuntime>,
     session_id: String,
     harness: Harness,
-    own_codex_sign_in: bool,
+    own_codex_sign_in: Option<CodexLeadAuth>,
     token: Option<TokenGuard>,
 ) {
     // The driver's broadcast drops what a slow reader misses, so it is drained at once
@@ -3360,12 +3368,12 @@ fn spawn_relay(
             }
             let turn_ended = matches!(event, SessionEvent::TurnDone { .. });
             if let Some(rt) = &rt {
-                if own_codex_sign_in {
+                if let Some(auth) = &own_codex_sign_in {
                     match &event {
                         SessionEvent::AssistantText {
                             auth_required: true,
                             ..
-                        } => rt.lead_codex_sign_in.mark_rejected(),
+                        } => rt.lead_codex_sign_in.mark_rejected(auth),
                         SessionEvent::TurnDone {
                             turn_status: Some(status),
                             ..
