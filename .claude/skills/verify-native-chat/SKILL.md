@@ -1225,7 +1225,8 @@ attachment together).
   launch's ask or release), a launch of a claude too old to ask, the stop after three misses, which the next
   turn's end or a click resets, and the pop-up's own ask (`RefreshContext`, the same `measure`).
 - Left out of `SessionTurns`: turns claude starts itself when a background task lands
-  (`ChildTurnEnds.tla` in verify-child-notices has them), relay lag (since #521 `spawn_relay` drains the
+  (`ChildTurnEnds.tla` in verify-child-notices has them), the prompt hook a Stop
+  registers, also with no turn running (`StopMark` has it), relay lag (since #521 `spawn_relay` drains the
   broadcast into an unbounded buffer, so it lags only if that reader falls
   `EVENT_CHANNEL_CAP` behind; the model's relay never lags), subagent asks,
   another desktop and its holds, questions as their own kind,
