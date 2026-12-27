@@ -107,6 +107,9 @@ pub(crate) enum Control {
     SettleArrivals {
         reply: oneshot::Sender<()>,
     },
+    SaveReply {
+        reply: oneshot::Sender<()>,
+    },
     KeepStreamsAcrossExit {
         reply: oneshot::Sender<()>,
     },
@@ -356,6 +359,14 @@ impl ActorHandle {
         reply_rx.await.map_err(|_| actor_gone())
     }
 
+    pub(crate) async fn save_reply(&self) -> Result<()> {
+        let (reply, reply_rx) = oneshot::channel();
+        self.control
+            .send(Control::SaveReply { reply })
+            .map_err(|_| actor_gone())?;
+        reply_rx.await.map_err(|_| actor_gone())
+    }
+
     pub(crate) async fn settle_on_detach(&self) -> Result<()> {
         let (reply, reply_rx) = oneshot::channel();
         self.control
@@ -453,6 +464,9 @@ fn actor_gone() -> CoreError {
 }
 
 pub(crate) const ACTOR_IDLE: Duration = Duration::from_secs(60);
+// WHY: measured, new text saved every 2 s costs 30 writes and 385 KB a minute of streaming, and a write
+// per token 4,500 and 27 MB. A killed server loses at most this much of a reply.
+const REPLY_SAVED_EVERY: Duration = Duration::from_secs(2);
 
 #[expect(clippy::too_many_arguments)]
 pub(crate) fn spawn(
@@ -500,6 +514,7 @@ async fn run(
     loop {
         let expiry = state.next_expiry();
         let expiring = !state.reservations.is_empty() || state.cut_short.is_some();
+        let save_due = state.in_flight.save_due;
         tokio::select! {
             biased;
             ctrl = control_rx.recv() => {
@@ -555,6 +570,13 @@ async fn run(
                         }
                         let _ = reply.send(());
                     }
+                    Some(Control::SaveReply { reply }) => {
+                        while let Ok(Arrival { event, from }) = ingress_rx.try_recv() {
+                            state.handle_event(event, from).await;
+                        }
+                        state.save_reply_piece().await;
+                        let _ = reply.send(());
+                    }
                     Some(Control::KeepStreamsAcrossExit { reply }) => {
                         state.keep_streams = true;
                         let _ = reply.send(());
@@ -594,6 +616,9 @@ async fn run(
             }
             answer = state.context.reply(), if state.context.asking() => {
                 state.context_answered(answer).await;
+            }
+            () = tokio::time::sleep_until(save_due.unwrap_or(last_use)), if save_due.is_some() => {
+                state.save_reply_piece().await;
             }
             arrival = ingress_rx.recv() => {
                 last_use = tokio::time::Instant::now();
@@ -700,6 +725,8 @@ struct RevSnapshot {
 struct InFlightText {
     text: String,
     author: Option<ClientRef>,
+    saved: usize,
+    save_due: Option<tokio::time::Instant>,
 }
 
 impl ActorState {
@@ -1167,6 +1194,23 @@ impl ActorState {
     }
 
     async fn handle_event(&mut self, event: SessionEvent, from: Option<LaunchId>) {
+        let ended = matches!(event, SessionEvent::Exited { .. });
+        if ended && self.server_stopping.load(Ordering::SeqCst) {
+            // WHY: the database may close before the last exit lands, and the next start settles what is saved.
+            self.save_reply_piece().await;
+        } else if ended && !self.in_flight.text.is_empty() {
+            let cut = SessionEvent::AssistantText {
+                text: self.in_flight.text.clone(),
+                parent_id: None,
+                injected: false,
+                auth_required: false,
+            };
+            self.take_event(cut, from).await;
+        }
+        self.take_event(event, from).await;
+    }
+
+    async fn take_event(&mut self, event: SessionEvent, from: Option<LaunchId>) {
         let forgotten = self.glance.apply(&event) == ContextFate::Forgotten;
         self.meter(|meter, seq| {
             if forgotten {
@@ -1739,6 +1783,8 @@ impl ActorState {
             } => {
                 self.in_flight.text.push_str(text);
                 self.in_flight.author = author.clone();
+                (self.in_flight.save_due)
+                    .get_or_insert_with(|| tokio::time::Instant::now() + REPLY_SAVED_EVERY);
             }
             SessionEvent::AssistantText {
                 parent_id: None, ..
@@ -1746,6 +1792,24 @@ impl ActorState {
             | SessionEvent::TurnDone { .. }
             | SessionEvent::Exited { .. } => self.in_flight = InFlightText::default(),
             _ => {}
+        }
+    }
+
+    async fn save_reply_piece(&mut self) {
+        self.in_flight.save_due = None;
+        let start = self.in_flight.saved;
+        let end = self.in_flight.text.len();
+        if start == end {
+            return;
+        }
+        let piece = self.in_flight.text[start..].to_string();
+        let (db, sid) = (self.db.clone(), self.session_id.clone());
+        match blocking(move || db.save_reply_piece(&sid, start, &piece)).await {
+            Ok(()) => self.in_flight.saved = end,
+            Err(e) => tracing::warn!(
+                "session {}: its unfinished reply was not saved: {e}",
+                self.session_id
+            ),
         }
     }
 
@@ -1777,7 +1841,7 @@ impl ActorState {
         });
     }
 
-    /// Partial text is never stored, so a reader attaching mid-block would otherwise start mid-sentence.
+    // WHY: the log has no partial text, so a reader attaching mid-block would otherwise start mid-sentence.
     fn seed_in_flight(&self, attachment: &mut LiveAttachment) {
         self.seed_compacting(attachment);
         if self.in_flight.text.is_empty() {
@@ -2119,9 +2183,16 @@ fn row_mutation_for(event: &SessionEvent) -> SessionRowMutation {
             state: FieldOp::Set(SessionState::Running),
             ..Default::default()
         },
+        SessionEvent::AssistantText {
+            parent_id: None, ..
+        } => SessionRowMutation {
+            ends_reply: true,
+            ..Default::default()
+        },
         SessionEvent::TurnDone { cost_usd, .. } => SessionRowMutation {
             cost_usd: cost_usd.map(FieldOp::Set).unwrap_or(FieldOp::Unchanged),
             state: FieldOp::Set(SessionState::Running),
+            ends_reply: true,
             ..Default::default()
         },
         SessionEvent::Exited { outcome, .. } if !outcome.is_reportable() => SessionRowMutation {

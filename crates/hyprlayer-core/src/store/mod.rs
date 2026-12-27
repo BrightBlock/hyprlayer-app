@@ -3,6 +3,7 @@ mod lead_handoffs;
 mod lead_queue;
 mod library;
 mod migrations;
+mod partial_replies;
 mod projects;
 mod pty_agents;
 mod reviews;
