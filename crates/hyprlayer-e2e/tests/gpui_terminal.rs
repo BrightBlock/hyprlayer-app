@@ -29,6 +29,7 @@ use hyprlayer_e2e::agent_stub::{SCREEN_TUI, install, set_engine};
 use hyprlayer_e2e::desktop::{draw_requested_frames, settle};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::{Journey, Sandbox, Server, Value, json, keystrokes, text};
+use hyprlayer_server::client::RawTerminalEvent;
 use hyprlayer_ui::track::Tracker;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
@@ -1566,7 +1567,115 @@ while :; do sleep 600 & wait $!; done
         json!({ "fresh": fresh, "error": tab(&dump, 4)["error"] }),
     );
 
-    j.step("terminal.open shows the dock on its first shell, which takes typing");
+    j.step("a running program's tab takes a paste and keys pressed before it attaches, in the program's modes");
+    let run = |command: String, ready: &str| {
+        io.handle().block_on(async {
+            let (terminal, stream, mut events) = client
+                .spawn_shell_terminal_stream(command, 120, 40)
+                .await
+                .expect("spawn the program");
+            let mut seen = Vec::new();
+            while !String::from_utf8_lossy(&seen).contains(ready) {
+                match tokio::time::timeout(SETTLE, events.recv_raw()).await {
+                    Ok(Some(RawTerminalEvent::Output { data, frame, .. })) => {
+                        seen.extend(data);
+                        if let Some(seq) = frame {
+                            let _ = client.terminal_frame_ack(stream, seq).await;
+                        }
+                    }
+                    Ok(Some(_)) => {}
+                    _ => panic!("the program never printed {ready:?}"),
+                }
+            }
+            let _ = client.cancel_stream(stream).await;
+            terminal
+        })
+    };
+    let probe = sandbox.root.join("early.sh");
+    std::fs::write(
+        &probe,
+        READ_KEYS.to_string()
+            + r#"stty raw -echo
+printf '\033[?2004h\033[?1hEARLY_READY\r\n'
+printf 'EARLY %s\r\n' "$(read_keys)"
+exec sleep 600
+"#,
+    )
+    .expect("write the early probe");
+    let program = run(format!("sh '{}'", probe.display()), "EARLY_READY");
+    proxy.hold(true);
+    open(
+        &mut cx,
+        &desktop,
+        &workstream,
+        Kind::Attach { terminal: program },
+    );
+    let (waiting, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        tab(d, 5)["attaches"] == json!(0) && !tab(d, 5)["fit"].is_null()
+    });
+    cx.write_to_clipboard(ClipboardItem::new_string("one\ntwo".into()));
+    for k in ["a", paste, "up", "ctrl-w", "b"] {
+        key(&mut cx, any, k);
+    }
+    proxy.hold(false);
+    let (read, dump) = wait(&mut cx, &desktop, SETTLE, |d| shows(tab(d, 5), "EARLY 6"));
+    let early = lines(tab(&dump, 5), "painted")
+        .iter()
+        .find_map(|l| l.trim().strip_prefix("EARLY ").map(str::to_string))
+        .unwrap_or_default();
+    j.guard(
+        "the program reads them once and in order: the paste bracketed, the arrow in application mode",
+        waiting
+            && read
+            && early == ["61", "1b5b3230307e", "6f6e650d74776f", "1b5b3230317e", "1b4f41", "17", "62"].concat(),
+        json!({ "waiting": waiting, "early": early }),
+    );
+    chord(&mut cx, any, "tab.close");
+
+    j.step("keys pressed before an attach that fails go nowhere, and the tab types again once it attaches");
+    let program = run("exec cat".into(), "");
+    proxy.hold(true);
+    open(
+        &mut cx,
+        &desktop,
+        &workstream,
+        Kind::Attach { terminal: program },
+    );
+    let (waiting, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        tab(d, 5)["attaches"] == json!(0) && !tab(d, 5)["fit"].is_null()
+    });
+    for k in ["l", "o", "s", "t", "enter"] {
+        key(&mut cx, any, k);
+    }
+    proxy.cut();
+    let (failed, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        d["connection"]["state"] == json!("lost") && !tab(d, 5)["error"].is_null()
+    });
+    proxy.hold(false);
+    let (attached, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        let t = tab(d, 5);
+        t["attaches"] == json!(1) && t["frames"].as_u64().unwrap_or(0) > 0
+    });
+    for k in ["k", "e", "p", "t", "enter"] {
+        key(&mut cx, any, k);
+    }
+    let written = |d: &Value| -> Vec<String> {
+        (lines(tab(d, 5), "painted").iter())
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect()
+    };
+    let echo_and_output = ["kept", "kept"];
+    let (_, dump) = wait(&mut cx, &desktop, SETTLE, |d| written(d) == echo_and_output);
+    let written = written(&dump);
+    j.guard(
+        "the program reads only what was typed after the attach that worked",
+        waiting && failed && attached && written == echo_and_output,
+        json!({ "waiting": waiting, "failed": failed, "attached": attached, "written": written }),
+    );
+    chord(&mut cx, any, "tab.close");
+
+    j.step("terminal.open shows the dock on its first shell, which takes keys pressed before and after it attaches");
     io.handle()
         .block_on(client.set_scripts(
             project.clone(),
@@ -1581,12 +1690,34 @@ while :; do sleep 600 & wait $!; done
     cx.simulate_window_resize(any, size(px(1400.0), px(1000.0)));
     let (_, before) = wait(&mut cx, &desktop, Duration::ZERO, |_| true);
     let hidden = !painted(&before, "scripts-dock") && painted(&before, "scripts-button");
+    proxy.hold(true);
     chord(&mut cx, any, "terminal.open");
+    let (opening, dump) = wait(&mut cx, &desktop, SETTLE, |d| {
+        painted(d, "scripts-dock") && !dock(d)["view"]["fit"].is_null()
+    });
+    let opening = opening && dock(&dump)["view"]["terminalId"].is_null();
+    cx.write_to_clipboard(ClipboardItem::new_string("echo G5_$((40 + 2))".into()));
+    for k in [
+        "z", "z", "ctrl-u", paste, "_", "e", "a", "r", "l", "y", "enter",
+    ] {
+        key(&mut cx, any, k);
+    }
+    proxy.hold(false);
     let (shown, _) = wait(&mut cx, &desktop, SETTLE, |d| {
         painted(d, "scripts-dock")
             && dock(d)["tab"] == json!({ "terminal": 1 })
             && dock(d)["view"]["frames"].as_u64().unwrap_or(0) > 0
     });
+    let (early, _) = wait(&mut cx, &desktop, SETTLE, |d| {
+        lines(&dock(d)["view"], "painted")
+            .iter()
+            .any(|l| l.trim() == "G5_42_early")
+    });
+    j.guard(
+        "a paste, text and Ctrl+U pressed before the dock's shell opened all reach it, in order",
+        opening && early,
+        json!({ "opening": opening, "early": early }),
+    );
     for k in [
         "e", "c", "h", "o", "space", "shift-d", "o", "c", "k", "e", "d", "enter",
     ] {
