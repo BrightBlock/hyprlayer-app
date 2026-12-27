@@ -94,7 +94,6 @@ mod unix {
         id: Value,
         ask: Option<u64>,
         hold: Option<String>,
-        tool: Option<AskTool>,
     }
 
     #[derive(Default)]
@@ -351,6 +350,12 @@ mod unix {
             self.lock().mode_reported
         }
 
+        pub(crate) fn has_open_approval(&self, ask: u64, except_hold: Option<&str>) -> bool {
+            self.lock().approvals.iter().any(|a| {
+                a.ask == Some(ask) && except_hold.is_none_or(|h| a.hold.as_deref() != Some(h))
+            })
+        }
+
         pub(crate) fn auto_reviews_approvals(&self) -> bool {
             let state = self.lock();
             state
@@ -526,21 +531,26 @@ mod unix {
                 return;
             }
             if method == "serverRequest/resolved" {
-                let approval = params.get("requestId").and_then(|id| {
+                let (approval, remaining) = {
                     let mut state = self.lock();
-                    let at = state.approvals.iter().position(|a| a.id == *id)?;
-                    Some(state.approvals.remove(at))
-                });
+                    let approval = params.get("requestId").and_then(|id| {
+                        let at = state.approvals.iter().position(|a| a.id == *id)?;
+                        Some(state.approvals.remove(at))
+                    });
+                    let remaining = approval
+                        .as_ref()
+                        .and_then(|a| a.ask)
+                        .is_some_and(|ask| state.approvals.iter().any(|a| a.ask == Some(ask)));
+                    (approval, remaining)
+                };
                 let agents = self.agents.upgrade();
                 if let (Some(hold), Some(agents)) =
                     (approval.as_ref().and_then(|a| a.hold.as_deref()), &agents)
                 {
                     agents.release_hold(&self.terminal_id, hold);
                 }
-                if let (Some(approval), Some(agents)) = (approval, agents)
-                    && let Some(ask) = approval.ask
-                {
-                    agents.approval_resolved(&self.terminal_id, ask, approval.tool.as_ref());
+                if let (Some(ask), Some(agents)) = (approval.and_then(|a| a.ask), agents) {
+                    agents.approval_resolved(&self.terminal_id, ask, remaining);
                 }
                 return;
             }
@@ -612,21 +622,20 @@ mod unix {
             let Some((tool, is_question)) = request_ask(method, params) else {
                 return;
             };
-            let auto_reviews = self.auto_reviews_approvals();
             let (ask, newly_asked) = self
                 .agents
                 .upgrade()
-                .and_then(|agents| {
-                    agents.remote_ask(&self.terminal_id, tool.clone(), is_question, auto_reviews)
-                })
+                .and_then(|agents| agents.remote_ask(&self.terminal_id, is_question))
                 .map_or((None, false), |(ask, newly)| (Some(ask), newly));
-            let hold = self.hold(id, method, params);
             self.lock().approvals.push(Approval {
                 id: id.clone(),
                 ask,
-                hold,
-                tool: tool.clone(),
+                hold: None,
             });
+            let hold = self.hold(id, method, params);
+            if let Some(entry) = self.lock().approvals.iter_mut().rev().find(|a| a.id == *id) {
+                entry.hold = hold;
+            }
             if newly_asked && let Some(agents) = self.agents.upgrade() {
                 agents.notify_spawner_asking(&self.terminal_id, tool);
             }
@@ -1161,6 +1170,10 @@ impl CodexRemote {
     }
 
     pub(crate) fn mode_reported(&self) -> bool {
+        match *self {}
+    }
+
+    pub(crate) fn has_open_approval(&self, _ask: u64, _except_hold: Option<&str>) -> bool {
         match *self {}
     }
 

@@ -49,6 +49,10 @@ Q == "AskUserQuestion"
 PermTools == Tools \cup SubTools
 \* opencode's question is a form (form.created), folded as claude's AskUserQuestion.
 AllTools == (IF Claude \/ Opencode THEN Tools \cup {Q} ELSE Tools) \cup SubTools
+\* Real codex 0.174 names a command differently in its hook (plain) and app-server request
+\* (shell-wrapped), and file edits differ too, so the request carries a distinct key from the hook.
+ReqKey(t) == <<t, "req">>
+ReqKeys == {ReqKey(t) : t \in AllTools}
 NoTool == ""
 Events == {"SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PermissionRequest",
            "Notification", "Stop", "Interrupt", "SessionEnd"}
@@ -75,8 +79,8 @@ VARIABLES
   first,      \* the first prompt: "owed" while first_prompt's loop runs, then "sent"
   answering,  \* a spawner's answer_screen between choose_with and answered(): its ask gen, or -1
   delivered,  \* open asks whose app-server requestApproval reached CodexRemote
-  seen,       \* approvals the remote holds (CodexRemote approvals): <<call, the ask gen it came in>>
-  resolving,  \* their serverRequest/resolved, sent and not yet folded
+  seen,       \* approvals the remote holds (CodexRemote approvals): <<call, req key, ask gen>>
+  resolving,  \* their serverRequest/resolved, sent and not yet folded (still in approvals until folded)
   turns, idleNoted,
   completed,  \* turn/completed the remote hasn't read: "no", "current", or "passed" (the next turn began)
   ending,     \* remote_turn_ended's timer: "none", "live" (on the turn it names), "stale" (a newer one began)
@@ -104,7 +108,7 @@ TypeOK ==
   /\ first \in {"owed", "sent"}
   /\ answering \in {-1} \cup Nat
   /\ delivered \subseteq AllTools
-  /\ seen \subseteq AllTools \X Nat /\ resolving \subseteq AllTools \X Nat
+  /\ seen \subseteq AllTools \X ReqKeys \X Nat /\ resolving \subseteq AllTools \X ReqKeys \X Nat
   /\ completed \in {"no", "current", "passed"} /\ ending \in {"none", "live", "stale"} /\ waitOwed \in BOOLEAN
 
 Init ==
@@ -121,8 +125,14 @@ Init ==
 
 (* ---------------- The server ---------------- *)
 
+\* CodexRemote::state.approvals holds both active requests (seen) and resolved ones whose
+\* serverRequest/resolved has not yet landed (resolving).
+OpenInAsk(g) == {r \in seen \cup resolving : r[3] = g}
+HasOpenApproval(g) == OpenInAsk(g) # {}
+HasOtherApproval(g, t) == {r \in seen \cup resolving : r[3] = g /\ r[1] # t} # {}
+
 \* fold, pty_agents.rs:1871; the asks clear at its end, :2015.
-Fold(s, a, h) ==
+Fold(s, a, h, keepAsking) ==
   LET was == Asking(s)
       e == h.ev
       t == h.tool
@@ -133,7 +143,7 @@ Fold(s, a, h) ==
              [] e = "PreToolUse" /\ was -> <<s, a>>
              [] e = "PostToolUse" /\ was ->
                   IF t \in a
-                  THEN IF a \ {t} = {} THEN <<"Working", {}>> ELSE <<s, a \ {t}>>
+                  THEN IF a \ {t} = {} /\ ~keepAsking THEN <<"Working", {}>> ELSE <<s, a \ {t}>>
                   ELSE <<s, a>>
              [] e \in {"PreToolUse", "PostToolUse"} -> <<"Working", a>>
              [] e = "PermissionRequest" /\ Codex /\ AutoReview ->
@@ -167,8 +177,9 @@ TurnStarts(h, before, after) == h.ev = "UserPromptSubmit" \/ (~MidTurn(before) /
 
 \* apply: entry.signals bumps, startup_prompt is taken (unprompt), then fold.
 S0 == IF startup # "no" /\ state = "AwaitingPermission" THEN startup ELSE state
+KeepAsking == OverServer /\ HasOpenApproval(askGen)
 Apply(h) ==
-  LET r == Fold(S0, asks, h)
+  LET r == Fold(S0, asks, h, KeepAsking)
   IN /\ state' = r[1]
      /\ asks' = r[2]
      /\ deferred' = IF Codex /\ ~Remote /\ AutoReview THEN
@@ -187,9 +198,9 @@ Deliver ==
   /\ \E i \in IF Async THEN 1..Len(pipe) ELSE {1}:
        LET h == pipe[i]
        IN /\ Apply(h)
-          /\ ending' = IF ending = "live" /\ TurnStarts(h, state, Fold(S0, asks, h)[1])
+          /\ ending' = IF ending = "live" /\ TurnStarts(h, state, Fold(S0, asks, h, KeepAsking)[1])
                        THEN "stale" ELSE ending
-          /\ completed' = IF completed = "current" /\ TurnStarts(h, state, Fold(S0, asks, h)[1])
+          /\ completed' = IF completed = "current" /\ TurnStarts(h, state, Fold(S0, asks, h, KeepAsking)[1])
                           THEN "passed" ELSE completed
           /\ pipe' = SubSeq(pipe, 1, i - 1) \o SubSeq(pipe, i + 1, Len(pipe))
   /\ UNCHANGED <<phase, started, running, reviewing, open, asked, allowed, first, answering, delivered,
@@ -325,45 +336,37 @@ AnswerLands ==
                  delivered, seen, resolving, turns, idleNoted, completed, ending, waitOwed>>
 
 \* codex_remote.rs requested -> pty_agents.rs remote_ask: accepts requests from any thread in this
-\* terminal's app-server (main thread and sub-agents). Under AutoReview, PermissionRequest was
-\* deferred, so this server request is what enters AwaitingPermission and records each open ask.
+\* terminal's app-server (main thread and sub-agents). If not already asking (deferred under
+\* AutoReview, or closed by an earlier resolve), enters AwaitingPermission. Tracks open approvals
+\* on the remote by request id rather than matching tool keys against entry.asks.
 RequestSeen(t) ==
   /\ OverServer /\ AgentReady
   /\ t \in open /\ t \notin delivered
   /\ delivered' = delivered \cup {t}
   /\ LET was == Asking(state)
          s1 == IF was THEN state ELSE "AwaitingPermission"
-         a1 == IF ~was \/ AutoReview THEN asks \cup {t} ELSE asks
          g1 == Gen(state, s1)
      IN /\ state' = s1
-        /\ asks' = a1
         /\ askGen' = g1
-        /\ seen' = seen \cup {<<t, g1>>}
-  /\ UNCHANGED <<phase, started, running, reviewing, open, asked, allowed, deferred, startup, settle,
-                 pipe, first, answering, resolving, turns, idleNoted, completed, ending, waitOwed>>
+        /\ seen' = seen \cup {<<t, ReqKey(t), g1>>}
+  /\ UNCHANGED <<phase, started, running, reviewing, open, asked, allowed, asks, deferred, startup,
+                 settle, pipe, first, answering, resolving, turns, idleNoted, completed, ending, waitOwed>>
 
 \* serverRequest/resolved, on the remote's own connection, matched by request id before the ours
-\* check (notified -> approval_resolved): closes only the ask its request came in, while asking;
-\* of several open asks the matching tool goes (or any one if unknown).
+\* check (notified -> approval_resolved): closes the ask iff no other approval in that ask remains
+\* open on the app-server connection.
 ResolvedLands ==
   /\ \E r \in resolving:
-       /\ resolving' = resolving \ {r}
-       /\ IF Asking(state) /\ askGen = r[2]
-          THEN IF r[1] \in asks
-               THEN IF asks \ {r[1]} = {}
-                    THEN /\ state' = IF startup # "no" THEN startup ELSE "Working"
-                         /\ asks' = IF startup # "no" THEN asks ELSE {}
-                         /\ startup' = "no"
-                    ELSE /\ asks' = asks \ {r[1]}
-                         /\ UNCHANGED <<state, startup>>
-               ELSE IF asks = {}
-                    THEN /\ state' = IF startup # "no" THEN startup ELSE "Working"
-                         /\ asks' = IF startup # "no" THEN asks ELSE {}
-                         /\ startup' = "no"
-                    ELSE UNCHANGED <<state, asks, startup>>
-          ELSE UNCHANGED <<state, asks, startup>>
-  /\ UNCHANGED <<phase, started, running, reviewing, open, asked, allowed, deferred, askGen, settle, pipe,
-                 first, answering, delivered, seen, turns, idleNoted, completed, ending, waitOwed>>
+       LET rest == seen \cup (resolving \ {r})
+           remaining == \E other \in rest: other[3] = r[3]
+       IN /\ resolving' = resolving \ {r}
+          /\ IF Asking(state) /\ askGen = r[3] /\ ~remaining
+             THEN /\ state' = IF startup # "no" THEN startup ELSE "Working"
+                  /\ asks' = IF startup # "no" THEN asks ELSE {}
+                  /\ startup' = "no"
+             ELSE UNCHANGED <<state, asks, startup>>
+  /\ UNCHANGED <<phase, started, running, reviewing, open, asked, allowed, deferred, askGen, settle,
+                 pipe, first, answering, delivered, seen, turns, idleNoted, completed, ending, waitOwed>>
 
 \* codex_remote.rs notified's turn/completed, on the remote's own connection, in any order with the
 \* hooks: it keeps the turn id the notification names and arms a 5 s timer (TURN_HOOK_WAIT).
@@ -543,8 +546,10 @@ HookBacked == OverServer \/ Opencode
 \* opens, or its call finishes (permission_holds::settle, in apply and emit).
 Held(t) ==
   /\ t # Q /\ (Claude \/ HookBacked)
-  /\ Asking(state) /\ t \in asks
-  /\ OverServer => \E r \in seen: r[1] = t /\ r[2] = askGen
+  /\ Asking(state)
+  /\ IF OverServer
+     THEN \E r \in seen: r[1] = t /\ r[3] = askGen
+     ELSE t \in asks
 
 \* The spawner allows it on screen through answer_prompt (choose_on_screen); answered() and
 \* note_input follow as AnswerLands. Only a prompt no hold keeps, on an engine with a screen:
@@ -608,8 +613,9 @@ Decline(t) ==
 SpawnerHeld(t) ==
   /\ AgentReady
   /\ SpawnerAnswers /\ t \in open /\ Held(t) /\ answering = -1
-  /\ state' = IF Cardinality(asks) <= 1 THEN "Working" ELSE state
-  /\ asks' = IF Cardinality(asks) <= 1 THEN {} ELSE asks
+  /\ LET moreOpen == IF OverServer THEN HasOtherApproval(askGen, t) ELSE Cardinality(asks) > 1
+     IN /\ state' = IF moreOpen THEN state ELSE "Working"
+        /\ asks' = IF moreOpen THEN asks ELSE {}
   /\ \/ /\ open' = open \ {t} /\ allowed' = allowed \cup {t}
         /\ IF Opencode THEN Emit(<<Hook("PostToolUse", t, "")>>) ELSE UNCHANGED pipe
         /\ Resolve({t})

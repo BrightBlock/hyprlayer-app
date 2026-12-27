@@ -824,12 +824,15 @@ impl PtyAgents {
     /// A spawner answered the lone prompt it read as ask `ask`, so a wait right after doesn't still
     /// see it asking. An ask opened since is left alone, and a prompt shown before the session
     /// starts goes back to `Starting`, for `SessionStart` to idle it.
-    pub(crate) fn answered(self: &Arc<Self>, terminal_id: &str, ask: u64) {
+    pub(crate) fn answered(self: &Arc<Self>, terminal_id: &str, ask: u64, hold: Option<&str>) {
         let mut entries = lock(&self.entries);
         let Some(entry) = entries.get_mut(terminal_id) else {
             return;
         };
-        if entry.ask != ask || !asking(entry.agent.state) || entry.asks.len() > 1 {
+        let more_open = entry.remote.as_ref().map_or(entry.asks.len() > 1, |r| {
+            r.has_open_approval(entry.ask, hold)
+        });
+        if entry.ask != ask || !asking(entry.agent.state) || more_open {
             return;
         }
         let before = entry.agent.clone();
@@ -963,66 +966,39 @@ impl PtyAgents {
     pub(crate) fn remote_ask(
         self: &Arc<Self>,
         terminal_id: &str,
-        tool: Option<ToolKey>,
         is_question: bool,
-        auto_reviews: bool,
     ) -> Option<(u64, bool)> {
         let mut entries = lock(&self.entries);
         let entry = entries.get_mut(terminal_id)?;
         let before = entry.agent.clone();
-        let was_asking = asking(entry.agent.state);
-        if !was_asking {
+        if !asking(entry.agent.state) {
             entry.agent.state = match is_question {
                 true => PtyAgentState::AwaitingQuestion,
                 false => PtyAgentState::AwaitingPermission,
             };
             entry.agent.last_reply_stale = entry.agent.last_reply.is_some();
-            if let Some(key) = tool {
-                entry.asks.push(key);
-            }
             self.publish(entry, terminal_id, &before);
             return Some((entry.ask, true));
-        }
-        if (auto_reviews || is_question)
-            && let Some(key) = tool
-        {
-            entry.asks.push(key);
         }
         Some((entry.ask, false))
     }
 
-    /// A codex app-server's approval, requested in ask `ask`, was answered. Of several open asks
-    /// the oldest goes, as codex shows its approvals one at a time; a later ask is left alone.
     #[cfg(unix)]
     pub(crate) fn approval_resolved(
         self: &Arc<Self>,
         terminal_id: &str,
         ask: u64,
-        tool: Option<&ToolKey>,
+        remaining: bool,
     ) {
         let mut entries = lock(&self.entries);
         let Some(entry) = entries.get_mut(terminal_id) else {
             return;
         };
-        if entry.ask != ask || !asking(entry.agent.state) {
+        if entry.ask != ask || !asking(entry.agent.state) || remaining {
             return;
         }
         let before = entry.agent.clone();
-        match tool {
-            Some(key) if !entry.asks.is_empty() => {
-                let Some(at) = entry.asks.iter().position(|a| a == key) else {
-                    return;
-                };
-                entry.asks.remove(at);
-                if entry.asks.is_empty() {
-                    close_ask(entry);
-                }
-            }
-            _ if entry.asks.len() > 1 => {
-                entry.asks.remove(0);
-            }
-            _ => close_ask(entry),
-        }
+        close_ask(entry);
         self.publish(entry, terminal_id, &before);
     }
 
@@ -1200,7 +1176,10 @@ impl PtyAgents {
                             .is_some_and(is_auto_reviewer)
                 }
             };
-        fold(entry, signal, auto_review_ask);
+        let keep_asking = remote
+            .as_ref()
+            .is_some_and(|r| r.has_open_approval(entry.ask, None));
+        fold(entry, signal, auto_review_ask, keep_asking);
         if signal.event == "SessionStart"
             && entry.agent.provider_session_id != before.provider_session_id
         {
@@ -2094,7 +2073,7 @@ fn settles(state: PtyAgentState, mirrored: bool) -> bool {
     }
 }
 
-fn fold(entry: &mut Entry, signal: &AgentSignal, auto_review_ask: bool) {
+fn fold(entry: &mut Entry, signal: &AgentSignal, auto_review_ask: bool, keep_asking: bool) {
     let Entry {
         agent,
         asks,
@@ -2180,7 +2159,7 @@ fn fold(entry: &mut Entry, signal: &AgentSignal, auto_review_ask: bool) {
         "PostToolUse" if was_asking => {
             if let Some(at) = tool().and_then(|key| asks.iter().position(|a| *a == key)) {
                 asks.remove(at);
-                if asks.is_empty() {
+                if asks.is_empty() && !keep_asking {
                     agent.state = PtyAgentState::Working;
                     agent.activity = tool_activity();
                 }

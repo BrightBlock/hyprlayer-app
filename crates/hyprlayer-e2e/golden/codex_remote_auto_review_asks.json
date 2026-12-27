@@ -63,6 +63,12 @@
       "guards": [
         {
           "evidence": {
+            "allowedWhileRunning": [
+              "working"
+            ],
+            "declinedCarryingOn": [
+              "working"
+            ],
             "guardianAlias": [
               "working",
               "idle"
@@ -72,7 +78,7 @@
               "awaiting_permission"
             ]
           },
-          "guard": "user raises awaiting_permission once and guardian_subagent stays working until idle",
+          "guard": "user clears to working immediately on allow and decline even with shell-wrapped request commands, and guardian_subagent stays working until idle",
           "ok": true
         }
       ],
