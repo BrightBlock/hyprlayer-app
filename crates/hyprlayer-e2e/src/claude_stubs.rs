@@ -189,16 +189,31 @@ user_text() { printf '{"type":"user","message":{"role":"user","content":[{"type"
 answer() { printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":%s}}\n' "$(field "$1" request_id)" "$2"; }
 hooked=""
 hook_asked() { hooked=1; answer "$1" '{"commands":[]}'; }
-take() {
-  IFS= read -r got || exit 0
+nl='
+'
+waiting=""
+next_line() {
+  if [ -n "$waiting" ]; then got="${waiting%%"$nl"*}"; waiting="${waiting#*"$nl"}"; return 0; fi
+  IFS= read -r got || return 1
   printf '%s\n' "$got" >> "$log"
+}
+take() {
+  next_line || exit 0
   case "$got" in *'"subtype":"initialize"'*) hook_asked "$got"; take ;; esac
 }
 ask_hook() {
   reminded=""
   [ -n "$hooked" ] || return 0
   printf '{"type":"control_request","request_id":"hook-%s","request":{"subtype":"hook_callback","callback_id":"stopped","input":{"hook_event_name":"UserPromptSubmit","prompt":"%s"}}}\n' "$2" "$1"
-  take
+  while :; do
+    IFS= read -r got || exit 0
+    printf '%s\n' "$got" >> "$log"
+    case "$got" in
+      *"hook-$2"*) break ;;
+      *'"subtype":"initialize"'*) hook_asked "$got" ;;
+      *) waiting="$waiting$got$nl" ;;
+    esac
+  done
   case "$got" in *"hook-$2"*"do not start or go on with the stopped work"*) reminded=1 ;; esac
 }
 background_ends() {
@@ -211,8 +226,8 @@ background_ends() {
 hold_next() { take; next=$(field "$got" uuid); lifecycle "$next" queued; }
 aborted() { printf '{"type":"result","subtype":"error_during_execution","is_error":true,"session_id":"%s","num_turns":1,"total_cost_usd":0.01,"terminal_reason":"%s","usage":{"input_tokens":1,"output_tokens":1}}\n' "$sid" "$1"; lifecycle "$uuid" cancelled; }
 own_turn() { lifecycle "$next" started; ask_hook typed "$next"; init; reply "$1"; result; lifecycle "$next" completed; }
-while IFS= read -r line; do
-  printf '%s\n' "$line" >> "$log"
+while next_line; do
+  line="$got"
   [ -z "$moved" ] || moved_ends
   case "$line" in *'"subtype":"initialize"'*) hook_asked "$line"; continue ;; esac
   uuid=$(field "$line" uuid)

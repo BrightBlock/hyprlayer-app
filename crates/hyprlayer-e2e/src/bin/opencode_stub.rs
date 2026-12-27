@@ -37,7 +37,15 @@ const MODELS: [&str; 2] = ["stub-free", "stub-other-free"];
 const INTERLEAVED: [&str; 2] = ["Reading the README.", " It says demo."];
 const KEYED_MODEL: &str = "stub-keyed";
 const STOP_NOTE: &str = "stop note";
+const NOTE_ANSWERED: &str = "note answered";
+const COMPACTION: &str = "compaction";
 const JOB_RESULT: &str = "job result: ";
+
+fn is_note(item: &Value) -> bool {
+    item["type"] == "synthetic"
+        && (item["text"].as_str())
+            .is_some_and(|text| text.contains("do not start or go on with the stopped work"))
+}
 
 // WHY: on 2.6.7 a background command's result sets off the last request again, stopped or not,
 // unless a note read since the last prompt says it was stopped.
@@ -50,14 +58,23 @@ fn read_synthetic(
         "text": read["text"], "time": { "created": now() } }));
     let text = read["text"].as_str().unwrap_or_default();
     let asked = if text.starts_with("<background-result") {
+        let waiting = list(session, "inbox").len();
+        list(session, "inbox").retain(|item| !is_note(item));
+        if list(session, "inbox").len() < waiting {
+            session["stopped"] = json!(true);
+        }
         let outcome = match session["stopped"] == true {
             true => "STUB_OFFERS to go on",
             false => "STUB_GOES_ON",
         };
         format!("{JOB_RESULT}{outcome}")
     } else {
-        session["stopped"] = json!(text.contains("do not start or go on with the stopped work"));
-        STOP_NOTE.to_string()
+        session["stopped"] = json!(is_note(read));
+        // WHY: as 2.6.7, only a run that reads something else as well answers that instead.
+        match list(session, "inbox").is_empty() {
+            true => NOTE_ANSWERED.to_string(),
+            false => STOP_NOTE.to_string(),
+        }
     };
     let delivered = json!({ "sessionID": id, "inboxID": read["id"] });
     (delivered, (session["model"].clone(), Vec::new(), asked))
@@ -357,12 +374,30 @@ impl Stub {
             }
             ("GET", ["experimental", "job"]) => {
                 let job = json!({ "id": "sh_job", "kind": "shell", "status": "running" });
-                let jobs = Vec::from_iter(self.control().job.then_some(job));
+                let control = self.control();
+                let listed =
+                    !control.subagents_job || param(&request.query, "descendants") == Some("true");
+                let jobs = Vec::from_iter((control.job && listed).then_some(job));
                 respond(stream, 200, &json!({ "data": jobs }))
             }
             ("POST", ["session", id, "synthetic"]) if request.body["resume"] == false => {
-                self.park(id, request.body["text"].as_str().unwrap_or_default());
+                let note = request.body["id"].as_str().map(str::to_string);
+                self.park(
+                    id,
+                    note.unwrap_or_else(|| format!("msg_stub{}", self.next())),
+                    request.body["text"].as_str().unwrap_or_default(),
+                );
                 respond(stream, 200, &json!({ "data": {} }))
+            }
+            ("POST", ["session", id, "compact"]) => {
+                let item = request.body["id"].as_str().unwrap_or_default().to_string();
+                self.publish(id, "session.inbox.enqueued", |session, _| {
+                    list(session, "inbox").push(json!({ "id": item, "type": COMPACTION }));
+                    json!({ "sessionID": id, "inboxID": item,
+                        "item": { "type": COMPACTION, "payload": {}, "delivery": "steer" } })
+                });
+                self.wake(id);
+                respond(stream, 200, &json!({ "data": { "id": item } }));
             }
             ("GET", ["session", id, "inbox"]) => {
                 let inbox = || self.load(id).map_or(json!([]), |s| s["inbox"].clone());
@@ -525,11 +560,25 @@ impl Stub {
             let Some((model, prompts, asked)) =
                 self.publish_if(id, "session.inbox.delivered", |session, _| {
                     let inbox = list(session, "inbox");
-                    let read = (!inbox.is_empty()).then(|| inbox.remove(0))?;
+                    // WHY: as 2.6.7, a compaction runs ahead of whatever waits before it.
+                    let next = inbox.iter().position(|item| item["type"] == COMPACTION);
+                    let read =
+                        (!inbox.is_empty()).then(|| inbox.remove(next.unwrap_or_default()))?;
                     if read["type"] == "synthetic" {
                         return Some(read_synthetic(session, id, &read));
                     }
-                    session["stopped"] = json!(false);
+                    if read["type"] == COMPACTION {
+                        session["stopped"] = json!(false);
+                        list(session, "messages").push(json!({ "id": read["id"],
+                            "type": COMPACTION, "time": { "created": now() } }));
+                        let delivered = json!({ "sessionID": id, "inboxID": read["id"] });
+                        return Some((delivered, (Value::Null, Vec::new(), COMPACTION.into())));
+                    }
+                    let notice = (read["text"].as_str())
+                        .is_some_and(|text| text.starts_with("[from hyprlayer"));
+                    if !notice {
+                        session["stopped"] = json!(false);
+                    }
                     let prompts: Vec<String> =
                         serde_json::from_value(session["prompts"].clone()).unwrap_or_default();
                     list(session, "prompts").push(read["text"].clone());
@@ -552,9 +601,18 @@ impl Stub {
             if asked == STOP_NOTE {
                 continue;
             }
+            if asked == COMPACTION {
+                self.tell(id, "session.compaction.started", json!({ "sessionID": id }));
+                if !pause(control.compact, stop) {
+                    return self.stopped(id, stop, None);
+                }
+                self.tell(id, "session.compaction.ended", json!({ "sessionID": id }));
+                continue;
+            }
             let control = &control.told_by(&asked);
             let reply = match asked.strip_prefix(JOB_RESULT) {
                 Some(outcome) => outcome.to_string(),
+                None if asked == NOTE_ANSWERED => "STUB_ANSWERS_THE_NOTE".to_string(),
                 None => format!(
                     "model={} earlier=[{}]",
                     model["id"].as_str().unwrap_or("default"),
@@ -942,8 +1000,7 @@ impl Stub {
         );
     }
 
-    fn park(&self, id: &str, text: &str) {
-        let item = format!("msg_stub{}", self.next());
+    fn park(&self, id: &str, item: String, text: &str) {
         self.publish(id, "session.inbox.enqueued", |session, _| {
             list(session, "inbox").push(json!({ "id": item, "type": "synthetic", "text": text }));
             json!({ "sessionID": id, "inboxID": item,
@@ -961,6 +1018,7 @@ impl Stub {
             }
             stub.park(
                 &id,
+                format!("msg_stub{}", stub.next()),
                 "<background-result kind=\"shell\" id=\"sh_job\" state=\"completed\">\nslept\n</background-result>",
             );
             stub.wake(&id);
@@ -1298,6 +1356,8 @@ impl Stub {
             subagent: on("subagent"),
             late_ask: on("lateAsk"),
             job: on("job"),
+            subagents_job: on("subagentsJob"),
+            compact: ms("compact"),
             interleaved: on("interleaved"),
             unclosed: on("unclosed"),
             call_mid_text: on("callMidText"),
@@ -1375,6 +1435,8 @@ struct Control {
     subagent: bool,
     late_ask: bool,
     job: bool,
+    subagents_job: bool,
+    compact: Duration,
     interleaved: bool,
     unclosed: bool,
     call_mid_text: bool,

@@ -263,6 +263,77 @@ async fn opencode_resume() {
         json!({ "noted": noted, "replies": reported }),
     );
 
+    j.step("a stop with only a subagent's command running leaves the note too");
+    let (reported, counted) = {
+        let before = notes();
+        let subagents = json!({ "reply": 2000, "job": true, "subagentsJob": true });
+        stop_with_job(&mut j, &client, &sandbox, &id, &mut events, subagents).await;
+        let counted = eventually(IO, || notes() == before + 1).await;
+        std::fs::write(stub_file("job-release"), "").expect("end the background command");
+        (turn_replies(&mut events).await, counted)
+    };
+    stub_delays(&sandbox, json!({}));
+    j.guard(
+        "the subagent's command that ends is reported, and the stopped work only offered",
+        counted && reported == ["STUB_OFFERS to go on"],
+        json!({ "noted": counted, "replies": reported }),
+    );
+
+    j.step("a stop, then /compact, answers nothing, and the stop outlasts it");
+    let mut compacted = Vec::new();
+    for ends_during in [false, true] {
+        let job = json!({ "reply": 2000, "job": true, "compact": 800 });
+        stop_with_job(&mut j, &client, &sandbox, &id, &mut events, job).await;
+        send(&mut j, &client, &id, "/compact").await;
+        sent(&mut events, "/compact").await;
+        let quiet = match ends_during {
+            true => Vec::new(),
+            false => turn_replies(&mut events).await,
+        };
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        std::fs::write(stub_file("job-release"), "").expect("end the background command");
+        let reported = turn_replies(&mut events).await;
+        compacted
+            .push(json!({ "endsDuring": ends_during, "answered": quiet, "reported": reported }));
+    }
+    stub_delays(&sandbox, json!({}));
+    let offers = json!(["STUB_OFFERS to go on"]);
+    j.guard(
+        "nothing answers the note, and a command that ends after the compaction or during it is only reported",
+        compacted.iter().all(|run| run["answered"] == json!([]) && run["reported"] == offers),
+        json!({ "runs": compacted }),
+    );
+
+    j.step("a notice from hyprlayer does not end a stop, and what the user writes does");
+    stub_delays(&sandbox, json!({ "reply": 2000 }));
+    let idle_stop = "A turn stopped with nothing in the background.";
+    send(&mut j, &client, &id, idle_stop).await;
+    sent(&mut events, idle_stop).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    client
+        .interrupt_session(id.clone())
+        .await
+        .expect("interrupt_session");
+    turn_status(&mut events).await;
+    stub_delays(&sandbox, json!({}));
+    let mut said = Vec::new();
+    for text in [
+        "[from hyprlayer]\n\nThe first notice.",
+        "[from hyprlayer]\n\nThe second notice.",
+        "The user writes.",
+        "[from hyprlayer]\n\nThe third notice.",
+    ] {
+        let before = notes();
+        send(&mut j, &client, &id, text).await;
+        turn(&mut events, text).await;
+        said.push(notes() - before);
+    }
+    j.guard(
+        "the first notice after the stop brings the note, once",
+        said == [1, 0, 0, 0],
+        json!({ "notes": said }),
+    );
+
     j.step("a turn whose permission the user denies ends, as OpenCode 2 ends it: interrupted");
     stub_delays(&sandbox, json!({ "ask": true }));
     send(&mut j, &client, &id, "Run a command.").await;
@@ -1211,6 +1282,29 @@ async fn send(j: &mut Journey, client: &RpcClient, id: &str, text: &str) {
     )
     .await
     .expect("send_user_message");
+}
+
+async fn stop_with_job(
+    j: &mut Journey,
+    client: &RpcClient,
+    sandbox: &Sandbox,
+    id: &str,
+    events: &mut EventStream<SessionEvent>,
+    delays: serde_json::Value,
+) {
+    let stub = sandbox.app_data.join("opencode/opencode-stub");
+    std::fs::remove_file(stub.join("job-release")).expect("a new background command");
+    stub_delays(sandbox, delays);
+    let text = "A turn stopped with a command running.";
+    send(j, client, id, text).await;
+    sent(events, text).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    client
+        .interrupt_session(id.to_string())
+        .await
+        .expect("interrupt_session");
+    turn_status(events).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
 }
 
 /// A send that carries a client message id, as the composer's steer does.
