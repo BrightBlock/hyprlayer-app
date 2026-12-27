@@ -3170,7 +3170,12 @@ impl SessionService<'_> {
             let _ = self
                 .runtime
                 .session_actors
-                .restore_after_failed_relaunch(&session_id, cutoff, outcome.removed)
+                .restore_after_failed_relaunch(
+                    &session_id,
+                    cutoff,
+                    outcome.removed,
+                    outcome.removed_stops,
+                )
                 .await;
             return Err(e);
         }

@@ -84,7 +84,7 @@ impl Ledger {
         stopped_unlogged.extend((!logged).then_some(stop.client_message_id));
         Self {
             open: self.open.map(|open| OpenTurn {
-                stopped: true,
+                stopped: open.stopped || logged,
                 ..open
             }),
             stopped_unlogged,
@@ -115,7 +115,7 @@ impl Ledger {
                     open: Some(OpenTurn {
                         settles: open.settles || joins,
                         answered: open.answered && !joins,
-                        stopped: open.stopped || stopped,
+                        stopped,
                     }),
                     stopped_unlogged,
                     sent,
