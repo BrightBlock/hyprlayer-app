@@ -33,6 +33,9 @@ impl Ask {
         let summary = tools::summary(tool, input, naming);
         let words = match tool {
             "Bash" => "Wants to run".to_string(),
+            _ if let Some(message) = tools::sent_message(tool, input) => {
+                format!("Wants to message {}", tools::recipient(&message.to, naming))
+            }
             _ => format!("Wants {}", tools::display_name(tool, naming)),
         };
         Self {
@@ -73,7 +76,7 @@ pub struct Run {
 
 const STEPS: usize = 5;
 
-fn title(input: &str) -> String {
+pub fn title(input: &str) -> String {
     let obj = tools::parse_input(input);
     ["description", "subagent_type", "title", "prompt"]
         .iter()

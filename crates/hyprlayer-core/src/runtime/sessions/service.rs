@@ -4,7 +4,7 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use hyprlayer_models::goal::GoalEndReason;
-use hyprlayer_models::session::QuestionAnswers;
+use hyprlayer_models::session::{CommandCause, QuestionAnswers};
 use hyprlayer_models::{
     AgentCaller, ContextBreakdown, RelaunchReason, SessionContext, SessionGlance, SessionOrigin,
 };
@@ -33,6 +33,7 @@ use crate::pipeline::{self, Stage};
 use crate::process::binaries::{BinaryKind, parse_semver};
 use crate::review::sidecar;
 use crate::runtime::HyprlayerRuntime;
+use crate::runtime::agent_control::spawn::session_label;
 use crate::runtime::agent_control::{AgentIdentity, TokenGuard, inject, notices};
 use crate::runtime::doc_status;
 use crate::runtime::lead_dirs;
@@ -3174,7 +3175,12 @@ impl SessionService<'_> {
             let _ = self
                 .runtime
                 .session_actors
-                .restore_after_failed_relaunch(&session_id, cutoff, outcome.removed)
+                .restore_after_failed_relaunch(
+                    &session_id,
+                    cutoff,
+                    outcome.removed,
+                    outcome.removed_stops,
+                )
                 .await;
             return Err(e);
         }
@@ -3343,6 +3349,10 @@ fn spawn_relay(
         let mut came_up = false;
         while let Some(event) = pending.recv().await {
             let rt = runtime.upgrade();
+            let event = match &rt {
+                Some(rt) => name_sender(rt, event).await,
+                None => event,
+            };
             let terminal = matches!(event, SessionEvent::Exited { .. });
             let crashed_at_start = !came_up
                 && matches!(
@@ -3363,6 +3373,7 @@ fn spawn_relay(
             if let SessionEvent::CommandLifecycle {
                 command_uuid,
                 state,
+                ..
             } = &event
                 && state == "cancelled"
             {
@@ -3450,8 +3461,50 @@ fn read_id(event: &SessionEvent, tells_reads: bool, shown: &mut HashSet<String>)
         SessionEvent::CommandLifecycle {
             command_uuid,
             state,
+            cause: None,
         } if state == "started" => shown.take(command_uuid),
         _ => None,
+    }
+}
+
+async fn name_sender(rt: &HyprlayerRuntime, event: SessionEvent) -> SessionEvent {
+    let SessionEvent::CommandLifecycle {
+        cause: Some(CommandCause::Message { pid: Some(pid), .. }),
+        ..
+    } = &event
+    else {
+        return event;
+    };
+    let Some(id) = rt.session_registry.session_of(*pid).await else {
+        return event;
+    };
+    let label = match rt.sessions().get(&id).await {
+        Ok(Some(session)) => Some(session_label(&session)),
+        _ => None,
+    };
+    match event {
+        SessionEvent::CommandLifecycle {
+            command_uuid,
+            state,
+            cause:
+                Some(CommandCause::Message {
+                    from,
+                    text,
+                    address,
+                    ..
+                }),
+        } => SessionEvent::CommandLifecycle {
+            command_uuid,
+            state,
+            cause: Some(CommandCause::Message {
+                from: label.unwrap_or(from),
+                text,
+                agent_id: Some(id),
+                address,
+                pid: None,
+            }),
+        },
+        other => other,
     }
 }
 

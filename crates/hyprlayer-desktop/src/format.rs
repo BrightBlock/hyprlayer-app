@@ -348,6 +348,23 @@ pub fn session_title(s: &hyprlayer_models::Session) -> String {
         .unwrap_or_else(|| stage_label(s.stage).to_string())
 }
 
+pub fn title_in<'a>(
+    sessions: impl IntoIterator<Item = &'a hyprlayer_core::runtime::sessions::ActiveSession>,
+    ptys: impl IntoIterator<Item = &'a hyprlayer_models::PtyAgent>,
+    id: &str,
+) -> Option<String> {
+    let session = sessions
+        .into_iter()
+        .find(|a| a.session.id == id)
+        .map(|a| &a.session.title);
+    let pty = || {
+        ptys.into_iter()
+            .find(|a| a.terminal_id == id)
+            .map(|a| &a.title)
+    };
+    session.or_else(pty)?.clone()
+}
+
 /// Who a notification says is waiting: the session's title, else its harness.
 pub fn agent_name(s: &hyprlayer_models::Session) -> String {
     s.title

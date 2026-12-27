@@ -1,10 +1,11 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, ClickEvent, Context, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, TextOverflow, canvas, div,
-    relative,
+    SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, TextOverflow, canvas,
+    div, relative,
 };
 use hyprlayer_client::session::transcript::ToolResult;
+use hyprlayer_core::SessionState;
 use hyprlayer_ui::button::{Look, Scale, web_button, web_button_state};
 use hyprlayer_ui::icon::{Key, Size, icon, spinner};
 use hyprlayer_ui::scale::zpx;
@@ -13,7 +14,7 @@ use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use hyprlayer_ui::{fonts, markdown};
 
-use super::super::rows::{Ask, Body, Permission, Plan, Row, Status, Tool};
+use super::super::rows::{Ask, Body, Permission, Plan, Row, Sent, Status, Tool};
 use super::super::store::QueuedMessage;
 use super::super::subagents::Left;
 use super::image_cache::Picture;
@@ -160,6 +161,65 @@ impl Transcript {
         block
             .child(body)
             .children(self.tool_images(id, tool, cx))
+            .into_any_element()
+    }
+
+    pub(super) fn sent(&mut self, id: &str, sent: &Sent, cx: &mut Context<Self>) -> AnyElement {
+        let t = tokens(cx);
+        let open = self.open.contains(id);
+        let why = sent.delivery.why();
+        let header = step(&format!("{id}#toggle"), cx)
+            .on_click(self.toggler(id.to_string(), cx))
+            .text_color(t.ink_dim)
+            .child(if sent.delivery.running() {
+                spinner(Size::Xs, t.ink_dim).into_any_element()
+            } else {
+                icon(Key::Agents, Size::Xs).into_any_element()
+            })
+            .child(
+                div()
+                    .max_w(relative(0.6))
+                    .flex_shrink_0()
+                    .truncate()
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(t.ink)
+                    .child(sent.label.clone()),
+            )
+            .when_some(sent.delivery.words(), |el, words| {
+                let words = format!("· {words}");
+                let (line, bad) = match why {
+                    Some(why) => (format!("{words}  · {why}"), Some(0..words.len())),
+                    None => (words, None),
+                };
+                el.child(
+                    div().min_w_0().truncate().child(
+                        StyledText::new(line)
+                            .with_highlights(bad.map(|range| (range, t.bad_ink.into()))),
+                    ),
+                )
+            })
+            .child(chevron(open, None, cx));
+        let body = open.then(|| {
+            div()
+                .mt(zpx(4.))
+                .flex()
+                .flex_col()
+                .gap(zpx(8.))
+                .border_l_1()
+                .border_color(t.edge)
+                .pl(zpx(12.))
+                .child(self.report(&format!("{id}#text"), &sent.text, cx))
+                .children(
+                    (sent.result.as_ref())
+                        .map(|result| self.output(&format!("{id}#result"), result, cx)),
+                )
+        });
+        div()
+            .flex()
+            .flex_col()
+            .typed(Type::Ui)
+            .child(header)
+            .children(body)
             .into_any_element()
     }
 
@@ -807,8 +867,12 @@ impl Transcript {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = tokens(cx);
-        let state = if message.undelivered && message.client_message_id.is_none() {
-            "Not delivered: the session ended first. Queued to send again"
+        let ended = self.model.read(cx).entry().is_some_and(|e| {
+            e.view.state == SessionState::Crashed
+                || (e.view.state == SessionState::Killed && !e.handed_over)
+        });
+        let state = if message.client_message_id.is_none() && (message.undelivered || ended) {
+            "Not delivered, waiting for you"
         } else {
             "Queued"
         };
@@ -851,7 +915,10 @@ impl Transcript {
                     .typed(Type::UiSm)
                     .text_color(t.ink_dim)
                     .child(icon(Key::Queued, Size::Xs))
-                    .child(state)
+                    .child(tracked_with(
+                        || format!("queued:{index}:state:{state}"),
+                        div().relative().child(state),
+                    ))
                     .when(cancel, |el| {
                         el.child(tracked(
                             cancel_id.clone(),

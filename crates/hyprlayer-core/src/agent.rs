@@ -86,6 +86,7 @@ pub(crate) fn declined_message(echo: &SessionEvent) -> Option<SessionEvent> {
     Some(SessionEvent::CommandLifecycle {
         command_uuid: id.clone(),
         state: "cancelled".into(),
+        cause: None,
     })
 }
 
@@ -93,6 +94,7 @@ pub(crate) fn read_message(client_message_id: String) -> SessionEvent {
     SessionEvent::CommandLifecycle {
         command_uuid: client_message_id,
         state: "started".into(),
+        cause: None,
     }
 }
 

@@ -533,7 +533,7 @@ async fn mid_turn_messages() {
     .expect("kill_session");
     let ended = recv_until(&mut events, |e| matches!(e, SessionEvent::Exited { .. })).await;
     let handed_back = ended.iter().any(|e| {
-        matches!(e, SessionEvent::CommandLifecycle { command_uuid, state } if command_uuid == "held" && state == "cancelled")
+        matches!(e, SessionEvent::CommandLifecycle { command_uuid, state, .. } if command_uuid == "held" && state == "cancelled")
     });
     j.guard(
         "the client is told the held message was never taken in",
@@ -622,7 +622,7 @@ async fn mid_turn_messages() {
     .await;
     let died = recv_until(&mut events, |e| matches!(e, SessionEvent::Exited { .. })).await;
     let handed_back = died.iter().any(|e| {
-        matches!(e, SessionEvent::CommandLifecycle { command_uuid, state } if command_uuid == "lost-second" && state == "cancelled")
+        matches!(e, SessionEvent::CommandLifecycle { command_uuid, state, .. } if command_uuid == "lost-second" && state == "cancelled")
     });
     let shown = echo_index(&died, Some("lost-second")).is_some();
     j.guard(

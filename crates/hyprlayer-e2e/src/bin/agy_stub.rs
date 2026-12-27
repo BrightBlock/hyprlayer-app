@@ -1269,6 +1269,13 @@ impl AcpState {
     }
 
     fn handle_cancel(&mut self) {
+        if self
+            .running
+            .iter()
+            .any(|text| text.contains("E2E_LATE_CANCEL"))
+        {
+            return;
+        }
         self.hung = self.running.iter().any(|text| text.contains("E2E_HANG"));
         if self.hung {
             return;
