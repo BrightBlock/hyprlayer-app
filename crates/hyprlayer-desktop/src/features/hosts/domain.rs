@@ -94,7 +94,6 @@ fn validate_destination(destination: &str) -> Option<String> {
         .find_map(|(broken, why)| broken.then_some(why))
 }
 
-/// The Servers page's check: `None` for a blank destination.
 pub fn destination_problem<'a>(
     destination: &str,
     mut others: impl Iterator<Item = &'a Host>,
