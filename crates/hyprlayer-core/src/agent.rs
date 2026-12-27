@@ -96,6 +96,11 @@ pub struct UsageSoFar {
     pub thread_tokens: Option<u32>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenPrompt {
+    pub client_message_id: Option<String>,
+}
+
 pub type ContextReply = Pin<Box<dyn Future<Output = Option<ContextBreakdown>> + Send + Sync>>;
 
 pub trait AgentDriver: Send + Sync {
@@ -181,6 +186,15 @@ pub trait AgentDriver: Send + Sync {
     }
 
     fn interrupt(&self) -> Result<()>;
+
+    // WHY: agy can carry a stopped prompt out later, so a Stop is stored with the ones it left open.
+    fn open_prompts(&self) -> Vec<OpenPrompt> {
+        Vec::new()
+    }
+
+    fn decline_unread(&self) -> Vec<SessionEvent> {
+        Vec::new()
+    }
 
     fn reports_context(&self) -> bool {
         false
@@ -475,6 +489,12 @@ impl AgentDriver for AgyDriver {
     }
     fn interrupt(&self) -> Result<()> {
         self.interrupt()
+    }
+    fn open_prompts(&self) -> Vec<OpenPrompt> {
+        self.open_prompts()
+    }
+    fn decline_unread(&self) -> Vec<SessionEvent> {
+        self.decline_unread()
     }
     fn kill(&self) {
         self.kill()

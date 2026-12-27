@@ -275,6 +275,8 @@ PASS OpenCodeTurns-twogaps.NowSettles
 PASS AgyTurns.TypeOK
 PASS AgyTurns.NoLostUserMessage
 PASS AgyTurns.NoLostAgentMessage
+PASS AgyTurns.RestartKeeps
+PASS AgyTurns.EndedStaysEnded
 PASS AgyTurns.SenderTold
 PASS AgyTurns.NoDoubleSend
 PASS AgyTurns.TurnProgress
@@ -289,6 +291,8 @@ PASS AgyTurns.NoteOncePerCut
 PASS AgyTurns-stops.TypeOK
 PASS AgyTurns-stops.NoLostUserMessage
 PASS AgyTurns-stops.NoLostAgentMessage
+PASS AgyTurns-stops.RestartKeeps
+PASS AgyTurns-stops.EndedStaysEnded
 PASS AgyTurns-stops.SenderTold
 PASS AgyTurns-stops.NoDoubleSend
 PASS AgyTurns-stops.TurnProgress

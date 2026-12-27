@@ -9,6 +9,7 @@ use hyprlayer_e2e::{Journey, Sandbox, Server, Value, agy_stub, json, text};
 
 const SETTLE: Duration = Duration::from_secs(30);
 const PAINT: Duration = Duration::from_secs(10);
+const OTHERS_SETTLE: Duration = Duration::from_secs(4);
 const NOTE_OPENS: &str = "The user stopped the previous request";
 
 fn settings_page(d: &Value) -> &Value {
@@ -51,12 +52,32 @@ fn queued(d: &Value) -> Vec<(String, bool)> {
         .collect()
 }
 
-fn has_row(d: &Value, kind: &str, wanted: &str) -> bool {
+fn count_rows(d: &Value, kind: &str, wanted: &str) -> usize {
     d["session"]["rows"]
         .as_array()
         .into_iter()
         .flatten()
-        .any(|r| r["kind"] == kind && r["text"] == json!(wanted))
+        .filter(|r| r["kind"] == kind && r["text"] == json!(wanted))
+        .count()
+}
+
+fn has_row(d: &Value, kind: &str, wanted: &str) -> bool {
+    count_rows(d, kind, wanted) > 0
+}
+
+fn stop_hung_agy_and_type(shell: &mut Shell, n: &str, typed: &str) {
+    let asked = format!("E2E_COMMAND_RUNNING E2E_HANG {n}");
+    shell.fill("composer:input", &asked);
+    shell.key("enter");
+    let (running, _) = shell.wait(SETTLE, |d| {
+        painted(d, "composer:stop") && tail(d, 2).first() == Some(&("user", asked.as_str()))
+    });
+    assert!(running, "agy runs {asked}");
+    shell.click("composer:stop");
+    shell.fill("composer:input", typed);
+    shell.key("enter");
+    let (waits, _) = shell.wait(PAINT, |d| queued(d) == [(typed.to_string(), true)]);
+    assert!(waits, "{typed} waits for agy");
 }
 
 fn tail(d: &Value, n: usize) -> Vec<(&str, &str)> {
@@ -703,6 +724,82 @@ fn gpui_antigravity() {
             && d_stopped["session"]["composer"]["text"] == json!("")
             && sent == ["E2E_WRITING another", "mention dates"],
         json!({ "rows": texts, "composer": d_stopped["session"]["composer"]["text"], "sent": sent }),
+    );
+
+    j.step("Stop and type, and another device restarts the chat before agy answers");
+    let carried = agy_stub::carried_out(&sandbox).len();
+    stop_hung_agy_and_type(&mut shell, "one", "typed before the restart");
+    let _other = io
+        .handle()
+        .block_on(client.restart_session_stream(stop_sid.clone(), None, None, None))
+        .expect("another device restarts the chat");
+    let reply = "echo: typed before the restart";
+    let (answered, _) = shell.wait(SETTLE, |d| {
+        has_row(d, "assistant", reply) && d["session"]["streaming"] == json!(false)
+    });
+    std::thread::sleep(OTHERS_SETTLE);
+    shell.next_frames(2);
+    let d_restarted = shell.dump();
+    let rows = (
+        count_rows(&d_restarted, "user", "typed before the restart"),
+        count_rows(&d_restarted, "assistant", reply),
+    );
+    let ran = agy_stub::carried_out(&sandbox).split_off(carried);
+    j.guard(
+        "The message runs once, and the stopped request does not",
+        answered && rows == (1, 1) && queued(&d_restarted).is_empty() && ran.is_empty(),
+        json!({ "rows": rows, "stoppedRequestsRun": ran }),
+    );
+
+    j.step("Stop and type, and another device ends the chat before agy answers");
+    let launches = agy_stub::launches(&sandbox).len();
+    stop_hung_agy_and_type(&mut shell, "two", "typed before the end");
+    io.handle()
+        .block_on(client.kill_session(stop_sid.clone()))
+        .expect("another device ends the chat");
+    let (ended, _) = shell.wait(SETTLE, |d| d["session"]["state"] == json!("killed"));
+    std::thread::sleep(OTHERS_SETTLE);
+    shell.next_frames(2);
+    let d_ended = shell.dump();
+    let live = io
+        .handle()
+        .block_on(client.list_active_sessions())
+        .expect("list_active_sessions")
+        .len();
+    let waiting = queued(&d_ended);
+    let relaunched = agy_stub::launches(&sandbox).len() - launches;
+    j.guard(
+        "No new agy starts for it, and the message waits in the chat unsent",
+        ended
+            && live == 0
+            && relaunched == 0
+            && waiting == [("typed before the end".to_string(), false)],
+        json!({ "live": live, "newLaunches": relaunched, "queued": waiting }),
+    );
+
+    j.step("The person sends again in the ended chat");
+    let carried = agy_stub::carried_out(&sandbox).len();
+    shell.fill("composer:input", "sent after the end");
+    shell.key("enter");
+    let sent_rows = |d: &Value| {
+        ["typed before the end", "sent after the end"].map(|text| {
+            (
+                count_rows(d, "user", text),
+                count_rows(d, "assistant", &format!("echo: {text}")),
+            )
+        })
+    };
+    let (answered, _) = shell.wait(SETTLE, |d| {
+        sent_rows(d).iter().all(|rows| rows.1 > 0) && d["session"]["streaming"] == json!(false)
+    });
+    std::thread::sleep(OTHERS_SETTLE);
+    shell.next_frames(2);
+    let rows = sent_rows(&shell.dump());
+    let ran = agy_stub::carried_out(&sandbox).split_off(carried);
+    j.guard(
+        "The new agy answers both messages once, and does not run the stopped request",
+        answered && rows == [(1, 1); 2] && ran.is_empty(),
+        json!({ "rows": rows, "stoppedRequestsRun": ran }),
     );
 
     j.step("Antigravity transcript hides rewind and slash autocomplete omits /rewind");

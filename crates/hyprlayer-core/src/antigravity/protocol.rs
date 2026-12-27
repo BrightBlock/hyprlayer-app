@@ -9,7 +9,7 @@ use serde_json::{Map, Value, json};
 
 use super::guard::{self, AgyGuardPolicy, AgyPosture, AskAction};
 use super::stop_note::{Debt, STOP_NOTE, is_own_command};
-use crate::agent::{AskReply, AskTaken, declined_message};
+use crate::agent::{AskReply, AskTaken, OpenPrompt, declined_message};
 
 const EFFORT_SUFFIXES: &[&str] = &["-none", "-low", "-medium", "-high", "-xhigh", "-max"];
 const MAX_ASK_RESENDS: u8 = 2;
@@ -200,7 +200,6 @@ pub struct Translator {
     pub model: Option<String>,
     pub effort: Option<String>,
     owed: Debt,
-    stop_unanswered: bool,
 }
 
 impl Translator {
@@ -242,7 +241,6 @@ impl Translator {
             model: config.model,
             effort: config.effort,
             owed: config.owed,
-            stop_unanswered: false,
         }
     }
 
@@ -342,7 +340,7 @@ impl Translator {
         if self.ended {
             return Err("ended");
         }
-        if self.has_pending_asks() || self.has_unread_note() {
+        if self.has_pending_asks() || self.has_unread_note() || !self.held_back.is_empty() {
             self.held_back.push_back(QueuedPrompt {
                 text,
                 echo: Some(echo),
@@ -691,7 +689,6 @@ impl Translator {
         let Some(slot) = self.remove_prompt_slot(rpc_id) else {
             return out;
         };
-        self.stop_unanswered |= slot.stopped;
         self.flush_buffers(&mut out.events);
         let turn_tokens = match &result {
             Ok(res) => extract_response_usage(res).unwrap_or(self.current_turn_tokens),
@@ -823,27 +820,42 @@ impl Translator {
     }
 
     pub fn on_eof(&mut self) -> Vec<SessionEvent> {
-        self.ended = true;
         self.pending_permissions.clear();
         self.pending_questions.clear();
         self.pending_mode_changes.clear();
         self.pending_deny_reasons.clear();
         let mut events = Vec::new();
         self.flush_buffers(&mut events);
-        let stopped = self.stop_unanswered || self.has_stopped_prompt();
-        let active_declines = self
-            .active_prompts
-            .drain(..)
-            .filter(|slot| !slot.echoed)
-            .filter_map(|slot| slot.echo.as_ref().and_then(declined_message));
-        let behind_declines = self
-            .held_back
-            .drain(..)
-            .filter_map(|queued| queued.echo.as_ref().and_then(declined_message));
-        events.extend(active_declines.chain(behind_declines));
-        // WHY: without its end in the log, a turn stopped just before agy went looks cut by the server.
-        events.extend(stopped.then(|| self.turn_done("cancelled")));
+        events.extend(self.decline_unread());
+        self.active_prompts.clear();
         events
+    }
+
+    pub fn decline_unread(&mut self) -> Vec<SessionEvent> {
+        self.ended = true;
+        let (taken_in, unread): (VecDeque<_>, VecDeque<_>) =
+            self.active_prompts.drain(..).partition(|slot| slot.echoed);
+        self.active_prompts = taken_in;
+        unread
+            .into_iter()
+            .map(|slot| slot.echo)
+            .chain(self.held_back.drain(..).map(|queued| queued.echo))
+            .filter_map(|echo| echo.as_ref().and_then(declined_message))
+            .collect()
+    }
+
+    pub fn open_prompts(&self) -> Vec<OpenPrompt> {
+        self.active_prompts
+            .iter()
+            .map(|slot| OpenPrompt {
+                client_message_id: slot.echo.as_ref().and_then(|echo| match echo {
+                    SessionEvent::UserMessage {
+                        client_message_id, ..
+                    } => client_message_id.clone(),
+                    _ => None,
+                }),
+            })
+            .collect()
     }
 
     fn turn_done(&self, turn_status: &str) -> SessionEvent {

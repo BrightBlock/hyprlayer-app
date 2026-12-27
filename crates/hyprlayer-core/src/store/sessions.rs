@@ -57,6 +57,12 @@ pub fn decode_session_log(session_id: &str, rows: Vec<StoredEvent>) -> Vec<Sessi
         .collect()
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionStop {
+    pub seq: i64,
+    pub client_message_id: Option<String>,
+}
+
 pub struct NewSession {
     pub id: String,
     pub workstream_id: String,
@@ -1387,7 +1393,7 @@ impl Db {
                   WHERE session_id = ?1
                     AND kind IN ('init', 'userMessage', 'assistantText', 'thinking', 'toolUse',
                                  'permissionAsk', 'questionAsk', 'turnDone', 'relaunched',
-                                 'rewound', 'exited')
+                                 'rewound', 'exited', 'commandLifecycle')
                   ORDER BY seq",
             )?
             .query_map(params![id], |row| {
@@ -1401,6 +1407,36 @@ impl Db {
             .collect()
         })?;
         Ok(decode_session_log(id, rows))
+    }
+
+    pub fn record_session_stops(&self, id: &str, stops: &[SessionStop]) -> Result<()> {
+        self.with(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            for stop in stops {
+                tx.execute(
+                    "INSERT INTO session_stops (session_id, seq, client_message_id)
+                     VALUES (?1, ?2, ?3)",
+                    params![id, stop.seq, stop.client_message_id],
+                )?;
+            }
+            tx.commit()
+        })
+    }
+
+    pub fn session_stops(&self, id: &str) -> Result<Vec<SessionStop>> {
+        self.with(|conn| {
+            conn.prepare(
+                "SELECT seq, client_message_id FROM session_stops
+                  WHERE session_id = ?1 ORDER BY seq, rowid",
+            )?
+            .query_map(params![id], |row| {
+                Ok(SessionStop {
+                    seq: row.get("seq")?,
+                    client_message_id: row.get("client_message_id")?,
+                })
+            })?
+            .collect()
+        })
     }
 
     pub fn session_last_thread_tokens(&self, id: &str) -> Result<u64> {
@@ -1448,6 +1484,10 @@ impl Db {
             };
             tx.execute(
                 "DELETE FROM session_events WHERE session_id = ?1 AND seq >= ?2",
+                params![session_id, cutoff],
+            )?;
+            tx.execute(
+                "DELETE FROM session_stops WHERE session_id = ?1 AND seq >= ?2",
                 params![session_id, cutoff],
             )?;
             tx.commit()?;

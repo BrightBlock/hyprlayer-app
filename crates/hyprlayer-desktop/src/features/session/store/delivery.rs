@@ -199,7 +199,7 @@ pub fn settle_folded(entry: &mut SessionEntry, ctx: &Ctx) -> Vec<Effect> {
         if entry.view.streaming {
             entry.hold = Hold::HandedBack;
         }
-        effects.extend(flush_unless_crashed(entry, ctx));
+        effects.extend(flush_unless_ended(entry, ctx));
     }
     effects
 }
@@ -575,10 +575,12 @@ fn unsent_turn(entry: &mut SessionEntry, base: SendBase, self_id: Option<&str>) 
         .unwrap_or_default();
 }
 
-// WHY: the relaunch would send it as the first message, which a harness that dies again loses.
-pub(super) fn flush_unless_crashed(entry: &mut SessionEntry, ctx: &Ctx) -> Vec<Effect> {
+// WHY: the relaunch would send it as the first message, which a harness that dies again loses, and
+// would start a chat again that someone ended.
+pub(super) fn flush_unless_ended(entry: &mut SessionEntry, ctx: &Ctx) -> Vec<Effect> {
     match entry.view.state {
         SessionState::Crashed => Vec::new(),
+        SessionState::Killed if !entry.handed_over => Vec::new(),
         _ => flush_queued_message(entry, ctx),
     }
 }

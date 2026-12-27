@@ -7,8 +7,10 @@
    refusal vs generic internal prompt errors, out-of-order refusals after an
    answer or ahead of a cancel, asks, deny-ends-turn, session/cancel, a cut
    prompt left open in its history and carried out by a later one), the
-   relay, forwarder actor and the debt stop_note.rs reads from the log, and one desktop's session store. The service,
-   relay, actor and desktop steps match CodexTurns / SessionTurns. *)
+   relay, forwarder actor and the debt stop_note.rs reads from the log and the
+   stored Stops, one desktop's session store, and another client that ends or
+   restarts the session. The service, relay, actor and desktop steps match
+   CodexTurns / SessionTurns. *)
 EXTENDS Integers, Sequences, FiniteSets
 
 CONSTANTS MaxRestarts,  \* desktop reloads
@@ -34,8 +36,11 @@ VARIABLES
   dNextId, dActive, dBehind, pending, dEnded, stdinOpen, bus, dOwed, dDebt,
   \* server/relay/actor
   live, procs, exits, inTurn, stored,
-  \* the note debt and open turn that stop_note.rs reads from the stored log
+  \* the note debt and open turn that stop_note.rs reads from the stored log and session_stops
   sLog,
+  \* how agy last ended, and the queued messages whose send waits on the op lock another
+  \* client's restart holds
+  how, flight,
   \* desktop view
   vLive, streaming, vSeq, clicked, chip, sends,
   \* held agent messages
@@ -45,6 +50,8 @@ VARIABLES
   \* the request a cut left open in agy's history (as dDebt), whether the running turn would
   \* leave one, notes agy read, and whether a prompt without its note carried one out
   cutOpen, hangs, notes, ranStopped,
+  \* the desktop's queue went to an agy another client was ending
+  lateFlush,
   \* relay resent-after-decline & desktop Stop
   dropped, resendDue, stopped,
   \* SessionService::send split across require_live
@@ -53,16 +60,17 @@ VARIABLES
 
 vars == <<alive, busy, curId, pipe, cOpen, asked, otherTools, promptErrs, out,
           dNextId, dActive, dBehind, pending, dEnded, stdinOpen, bus, dOwed, dDebt,
-          live, procs, exits, inTurn, stored, sLog,
+          live, procs, exits, inTurn, stored, sLog, how, flight,
           vLive, streaming, vSeq, clicked, chip, sends,
           held, resent, toldSet,
           accepted, failed, delivered, interrupts, droppedStop,
-          cutOpen, hangs, notes, ranStopped,
+          cutOpen, hangs, notes, ranStopped, lateFlush,
           dropped, resendDue, stopped, checking, checkProc, restarts>>
 
 agyVars == <<alive, busy, curId, pipe, cOpen, asked, otherTools, promptErrs, out>>
 driverVars == <<dNextId, dActive, dBehind, pending, dEnded, stdinOpen, bus, dDebt>>
 cutVars == <<cutOpen, hangs, notes, ranStopped>>
+otherVars == <<how, flight, lateFlush>>
 viewVars == <<vLive, streaming, vSeq, clicked, chip, sends>>
 heldVars == <<held, resent, toldSet>>
 
@@ -87,12 +95,20 @@ SetToSeq(S) == IF S = {} THEN <<>> ELSE LET x == CHOOSE y \in S : TRUE IN <<x>> 
 
 vOpen == Range(vSeq)
 
+\* Another client's restart holds the op lock from the kill to the new process's launch.
+Moving == ~alive /\ how = "moved"
+\* Another client ended or restarts agy, whose exit has not reached the log.
+Leaving == ~alive /\ live /\ how \in {"ended", "moved"}
+\* route_incoming after kill or kill_detached.
+Killed == ~alive /\ how \in {"detached", "ended", "moved"}
+
 Init ==
   /\ alive = TRUE /\ busy = FALSE /\ curId = 0 /\ pipe = <<>>
   /\ cOpen = {} /\ asked = {} /\ otherTools = 0 /\ promptErrs = 0 /\ out = <<>>
   /\ dNextId = 1 /\ dActive = <<>> /\ dBehind = <<>> /\ pending = {}
   /\ dEnded = FALSE /\ stdinOpen = TRUE /\ bus = <<>> /\ dOwed = <<>> /\ dDebt = 0
-  /\ sLog = [owed |-> 0, open |-> "none"]
+  /\ sLog = [owed |-> 0, open |-> "none", stopped |-> FALSE, marks |-> {}]
+  /\ how = "none" /\ flight = {} /\ lateFlush = FALSE
   /\ cutOpen = 0 /\ hangs = FALSE /\ notes = 0 /\ ranStopped = FALSE
   /\ live = TRUE /\ procs = 1 /\ exits = 0 /\ inTurn = FALSE /\ stored = {}
   /\ vLive = TRUE /\ streaming = FALSE /\ vSeq = <<>> /\ clicked = {}
@@ -140,14 +156,15 @@ Commit(st) ==
 
 \* When the driver already hit EOF (`dEnded`), it refuses with session_not_found ("gone").
 \* When an ask is open (`pending /= {}`), hold `m` in `dBehind` (ACP refuses -32603); the same
-\* while agy has not shown it read a note, since a refusal would let `m` run ahead of the note.
+\* while agy has not shown it read a note, since a refusal would let `m` run ahead of the note,
+\* and while another message is held.
 \* When idle (`dActive = <<>>`), echo now and send `session/prompt`.
 \* When busy with no ask open, send `session/prompt` and hold the echo on the slot
 \* until the prior prompt returns (proving agy accepted the steer without -32603).
 SendServer(m, result) ==
   IF ~live \/ dEnded
     THEN result = "gone" /\ UNCHANGED <<driverVars, pipe>>
-  ELSE IF pending /= {} \/ HasUnread(dActive)
+  ELSE IF pending /= {} \/ HasUnread(dActive) \/ dBehind /= <<>>
     THEN /\ result = "ok"
          /\ dBehind' = Append(dBehind, m)
          /\ UNCHANGED <<dNextId, dActive, pending, dEnded, stdinOpen, bus, dDebt, pipe>>
@@ -166,9 +183,9 @@ Outcome(m, result, kept) ==
 (* ---- the desktop's sends: deliver_message (direct) and steer_message ---- *)
 
 ClientSend(m) ==
-  /\ m \in Composer /\ vLive /\ sends[m] < 2
+  /\ m \in Composer /\ vLive /\ sends[m] < 2 /\ ~Moving
   /\ \/ chip[m] = "none" /\ sends[m] = 0
-     \/ chip[m] = "queued" /\ ~streaming
+     \/ chip[m] = "queued" /\ ~streaming /\ vSeq = <<>>
   /\ LET steer == streaming /\ chip[m] = "none" IN
      \E result \in {"ok", "err", "gone"} :
        /\ SendServer(m, result)
@@ -178,13 +195,47 @@ ClientSend(m) ==
                                      ELSE "none"]
        /\ Outcome(m, result, TRUE)
        /\ streaming' = (streaming \/ (~steer /\ result = "ok"))
+       /\ lateFlush' = (lateFlush \/ (chip[m] = "queued" /\ sends[m] = 0 /\ result = "gone" /\ how = "ended"))
+  /\ UNCHANGED <<how, flight>>
   /\ sends' = [sends EXCEPT ![m] = @ + 1]
   /\ stopped' = FALSE /\ UNCHANGED <<dropped, resendDue, checking, checkProc, restarts>>
   /\ UNCHANGED <<heldVars, alive, busy, curId, cOpen, asked, otherTools, promptErrs, out,
                  live, procs, exits, inTurn, stored, vLive, vSeq, clicked, delivered,
                  interrupts, droppedStop>>
 
+\* send_message after a Stop agy has not answered: the message waits in the desktop's queue.
+ClientQueue(m) ==
+  /\ m \in Composer /\ vLive /\ chip[m] = "none" /\ sends[m] = 0
+  /\ streaming /\ HasStopped(dActive)
+  /\ chip' = [chip EXCEPT ![m] = "queued"] /\ stopped' = FALSE
+  /\ UNCHANGED <<agyVars, driverVars, heldVars, otherVars, live, procs, exits, inTurn, stored,
+                 vLive, streaming, vSeq, clicked, sends, accepted, failed, delivered,
+                 interrupts, droppedStop, dropped, resendDue, checking, checkProc, restarts>>
+
+\* flush_queued_message while another client's restart runs: the send waits on the op lock.
+ClientFlushMoving(m) ==
+  /\ m \in Composer /\ vLive /\ sends[m] < 2 /\ Moving
+  /\ chip[m] = "queued" /\ ~streaming /\ vSeq = <<>>
+  /\ chip' = [chip EXCEPT ![m] = "unechoed"] /\ streaming' = TRUE
+  /\ sends' = [sends EXCEPT ![m] = @ + 1] /\ flight' = flight \cup {m} /\ stopped' = FALSE
+  /\ UNCHANGED <<agyVars, driverVars, heldVars, how, lateFlush, live, procs, exits, inTurn, stored,
+                 vLive, vSeq, clicked, accepted, failed, delivered,
+                 interrupts, droppedStop, dropped, resendDue, checking, checkProc, restarts>>
+
+\* The restart is over and the waiting send reaches whatever runs now.
+Land(m) ==
+  /\ m \in flight /\ ~Moving /\ flight' = flight \ {m}
+  /\ \E result \in {"ok", "err", "gone"} :
+       /\ SendServer(m, result) /\ Outcome(m, result, TRUE)
+       /\ chip' = [chip EXCEPT ![m] = IF result = "ok" \/ @ /= "unechoed" THEN @
+                                     ELSE IF result = "gone" THEN "queued" ELSE "none"]
+  /\ UNCHANGED <<heldVars, alive, busy, curId, cOpen, asked, otherTools, promptErrs, out,
+                 how, lateFlush, live, procs, exits, inTurn, stored, vLive, streaming, vSeq,
+                 clicked, sends, delivered, interrupts, droppedStop,
+                 dropped, resendDue, stopped, checking, checkProc, restarts>>
+
 AgentCheck(m) ==
+  /\ ~Moving
   /\ m \in Agent /\ m \notin accepted \cup failed \cup checking
   /\ IF live
        THEN checking' = checking \cup {m} /\ checkProc' = procs /\ UNCHANGED <<accepted, failed>>
@@ -253,9 +304,16 @@ AgyOwesTurn ==
 \* AgyDriver::interrupt:
 \* - declines any messages held in dBehind (not yet sent to agy) BEFORE TurnDone arrives
 \* - if any prompt is active, marks every active slot stopped and writes session/cancel.
+\* ActorState::cut stores the Stop first, with every prompt agy still holds.
+Marked(log) ==
+  IF dActive = <<>> THEN log
+  ELSE [log EXCEPT !.stopped = log.open /= "none",
+                   !.marks = @ \cup {m \in {dActive[i][2] : i \in 1..Len(dActive)} :
+                                      log.open = "none" \/ m \notin stored}]
+
 Interrupt ==
   /\ interrupts < MaxInterrupts /\ live /\ stdinOpen /\ ~dEnded
-  /\ interrupts' = interrupts + 1
+  /\ interrupts' = interrupts + 1 /\ sLog' = Marked(sLog)
   /\ LET behindDeclines == SetToSeq({<<"declined", m>> : m \in Range(dBehind)}) IN
      /\ dBehind' = <<>>
      /\ bus' = bus \o behindDeclines
@@ -403,17 +461,33 @@ AgyPromptErr ==
                  live, procs, exits, inTurn, stored, viewVars, accepted, failed, delivered,
                  interrupts, droppedStop>>
 
-\* A crash or a person's kill is logged ("exited"); the server's own relaunch is not ("detached"),
-\* and its cut counts as a Stop only when one was already on its way to agy.
+\* What another client's restart or end waits out: a turn's end on its way to the desktop, and the
+\* sends it sets off.
+Calm ==
+  /\ resendDue = {} /\ checking = {}
+  /\ ~\E i \in 1..Len(bus) : bus[i][1] = "turnDone"
+  /\ streaming \/ ~vLive \/ \A m \in Composer : chip[m] /= "queued"
+
+\* Left out: a kill in the instant agy's answer to one prompt is unread and another waits behind it,
+\* which gives back a message agy may have taken in.
+AnswersRead == Len(dActive) < 2 \/ ~\E i \in 1..Len(out) : out[i][1] \in {"promptDone", "promptErr"}
+
+\* A crash ("exited") or a person's end from another device ("ended") is logged as an exit; the
+\* server's own stop ("detached") and a restart by another client ("moved") are not, and their cut
+\* counts as a Stop only when one was already on its way to agy.
 AgyExit ==
   /\ alive /\ exits < MaxExits
   /\ alive' = FALSE /\ busy' = FALSE /\ curId' = 0 /\ cOpen' = {} /\ pipe' = <<>>
-  /\ \E how \in {"exited", "detached"} :
-       /\ out' = Append(out, <<"eof", how>>)
-       /\ TurnOver(IF how = "exited" \/ InSeq(<<"cancel">>, pipe) THEN 2 ELSE 1)
+  /\ \E kind \in {"exited", "ended", "detached", "moved"} :
+       /\ kind \in {"ended", "moved"} => (live /\ Calm)
+       /\ kind /= "exited" => AnswersRead
+       /\ how' = kind
+       /\ sLog' = IF kind = "ended" THEN Marked(sLog) ELSE sLog
+       /\ out' = Append(out, <<"eof", kind>>)
+       /\ TurnOver(IF kind \in {"exited", "ended"} \/ InSeq(<<"cancel">>, pipe) THEN 2 ELSE 1)
   /\ exits' = exits + 1
   /\ UNCHANGED <<heldVars, asked, otherTools, promptErrs, driverVars, live, procs, inTurn, stored,
-                 viewVars, accepted, failed, delivered, interrupts, droppedStop>>
+                 viewVars, accepted, failed, delivered, interrupts, droppedStop, flight, lateFlush>>
 
 (* ---- AgyDriver::read_and_wait ---- *)
 
@@ -475,7 +549,13 @@ DriverRead ==
          rem == IF found = <<>> THEN dActive ELSE RemoveSlotById(dActive, line[2])
      IN
      /\ out' = Tail(out)
-     /\ CASE line[1] = "promptDone" /\ found /= <<>> ->
+     /\ CASE Killed /\ found /= <<>> ->
+               \* on_prompt_response_killed: no turn end follows the kill.
+               /\ dActive' = rem /\ dOwed' = <<>>
+               /\ bus' = bus \o OwedEchoes
+                            \o (IF found[1][3] THEN <<>> ELSE <<<<"declined", found[1][2]>>>>)
+               /\ UNCHANGED <<dNextId, dBehind, pending, dEnded, stdinOpen, dDebt, pipe>>
+          [] line[1] = "promptDone" /\ found /= <<>> ->
                IF line[3] = "end_turn" /\ rem /= <<>> /\ Head(dActive)[1] = line[2]
                  THEN LET promo == PromoteHead(rem)
                           st == [St EXCEPT !.active = promo[1], !.debt = Settle(found[1], "end_turn")]
@@ -506,16 +586,15 @@ DriverRead ==
                   /\ UNCHANGED <<dOwed, pending, dEnded>>
           [] line[1] = "eof" ->
                \* Mark dEnded so no new send slips past Exited, decline every unechoed prompt
-               \* (both in dActive and in dBehind), end a turn whose Stop agy never answered, then
-               \* broadcast Exited. agy took the owed ones in.
+               \* (both in dActive and in dBehind), then broadcast Exited, with no turn end agy never
+               \* gave. agy took the owed ones in.
                LET declines == SetToSeq({<<"declined", m>> : m \in UnechoedActive(dActive) \cup Range(dBehind)})
-                   end == IF HasStopped(dActive) THEN <<<<"turnDone", "cancelled", 0>>>> ELSE <<>>
                IN
                /\ dEnded' = TRUE
                /\ dActive' = <<>>
                /\ dBehind' = <<>>
                /\ pending' = {}
-               /\ bus' = bus \o OwedEchoes \o declines \o end \o <<<<"exited", line[2]>>>>
+               /\ bus' = bus \o OwedEchoes \o declines \o <<<<"exited", line[2]>>>>
                /\ dOwed' = <<>> /\ dDebt' = 0
                /\ UNCHANGED <<dNextId, pipe, stdinOpen>>
           [] OTHER -> UNCHANGED <<driverVars, dOwed, pipe>>
@@ -535,27 +614,35 @@ DriverStepEnds ==
 
 \* stop_note.rs's debt_after, one stored event at a time. `open` is the turn the log leaves open:
 \* "own" holds only agy's own command, "sent" a prompt agy has not answered yet, "read" one it has.
+\* `stopped` says a stored Stop cut it, and `marks` holds the stopped prompts with no row yet.
 CutOff(log) ==
-  [owed |-> CASE log.open = "none" -> log.owed
+  [owed |-> CASE log.stopped \/ log.marks /= {} -> 2
+              [] log.open = "none" -> log.owed
               [] log.open = "read" -> 1
               [] OTHER -> Max(log.owed, 1),
-   open |-> "none"]
+   open |-> "none", stopped |-> FALSE, marks |-> {}]
 
 Logged(log, ev) ==
   CASE ev[1] = "echo" ->
          [log EXCEPT !.open = IF @ \in {"sent", "read"} THEN @
-                              ELSE IF ev[2] \in OwnCmds THEN "own" ELSE "sent"]
+                              ELSE IF ev[2] \in OwnCmds THEN "own" ELSE "sent",
+                     !.stopped = @ \/ ev[2] \in log.marks, !.marks = @ \ {ev[2]}]
     [] ev[1] = "ask" \/ ev = <<"toolResult", "none">> ->
          [log EXCEPT !.open = IF @ = "sent" THEN "read" ELSE @]
+    [] ev[1] = "declined" /\ ev[2] \in log.marks ->
+         [log EXCEPT !.owed = 2, !.marks = @ \ {ev[2]}]
     [] ev[1] = "turnDone" ->
-         [owed |-> CASE ev[2] = "cancelled" -> 2
-                     [] ev[2] = "end_turn" /\ log.open \in {"sent", "read"} -> 0
-                     [] OTHER -> log.owed,
-          open |-> "none"]
-    [] ev = <<"exited", "exited">> ->
-         [owed |-> IF log.open = "none" THEN log.owed ELSE 2, open |-> "none"]
+         [log EXCEPT !.owed = CASE ev[2] = "cancelled" -> 2
+                                [] ev[2] = "end_turn" /\ log.open \in {"sent", "read"} -> 0
+                                [] OTHER -> @,
+                     !.open = "none", !.stopped = FALSE]
+    [] ev[1] = "exited" /\ ev[2] \in {"exited", "ended"} ->
+         [CutOff(log) EXCEPT !.owed = IF log.open /= "none" THEN 2 ELSE @]
     [] ev[1] \in {"exited", "relaunched"} -> CutOff(log)
     [] OTHER -> log
+
+\* spawn_relay reports held messages lost on an exit that is not the server's own.
+Lost(ev) == ev[1] = "exited" /\ ev[2] \in {"exited", "ended"}
 
 Relay ==
   /\ bus /= <<>> /\ resendDue = {}
@@ -570,11 +657,13 @@ Relay ==
      /\ sLog' = Logged(sLog, ev)
      /\ live' = IF ev[1] = "exited" THEN FALSE ELSE live
      /\ bus' = IF ev[1] = "exited" THEN <<>> ELSE Tail(bus)
-     /\ streaming' = CASE ev[1] \in {"echo", "ask"} -> TRUE
+     /\ streaming' = CASE ~vLive -> streaming
+                      [] ev[1] \in {"echo", "ask"} -> TRUE
                       [] ev[1] = "toolResult" /\ InSeq(ev[2], vSeq) -> TRUE
                       [] ev[1] \in {"turnDone", "exited"} -> FALSE
                       [] OTHER -> streaming
-     /\ vSeq' = CASE ev[1] = "ask" -> Append(vSeq, ev[2])
+     /\ vSeq' = CASE ~vLive -> vSeq
+                 [] ev[1] = "ask" -> Append(vSeq, ev[2])
                  [] ev[1] = "resolved" -> Remove(vSeq, ev[2])
                  [] ev[1] = "toolResult" -> Remove(vSeq, ev[2])
                  [] ev[1] = "exited" -> <<>>
@@ -586,9 +675,9 @@ Relay ==
                  [] ev[1] = "exited" -> handBack({"delivered", "unechoed"})
                  [] OTHER -> chip
      /\ held' = CASE ev[1] = "echo" -> held \ {ev[2]}
-                 [] ev[1] = "exited" -> held \ toldSet
+                 [] Lost(ev) -> held \ toldSet
                  [] OTHER -> held
-     /\ failed' = IF ev[1] = "exited" THEN failed \cup (held \cap toldSet) ELSE failed
+     /\ failed' = IF Lost(ev) THEN failed \cup (held \cap toldSet) ELSE failed
      /\ dropped' = CASE ev[1] = "declined" -> dropped \cup {ev[2]}
                     [] ev[1] \in {"turnDone", "exited"} -> {}
                     [] OTHER -> dropped
@@ -609,7 +698,7 @@ RelayResend ==
                    interrupts, droppedStop, dropped, stopped, checking, checkProc, restarts>>
 
 ClientReload ==
-  /\ vLive /\ live
+  /\ vLive /\ live /\ ~Leaving
   /\ vSeq' = SetToSeq(pending \cap stored)
   /\ streaming' = (inTurn /\ pending \cap stored = {})
   /\ UNCHANGED <<heldVars, agyVars, driverVars, live, procs, exits, inTurn, stored,
@@ -617,7 +706,7 @@ ClientReload ==
                  interrupts, droppedStop>>
 
 ClientRestart ==
-  /\ restarts < MaxRestarts
+  /\ restarts < MaxRestarts /\ ~Leaving
   /\ restarts' = restarts + 1
   /\ vLive' = live /\ streaming' = (live /\ inTurn)
   /\ vSeq' = IF live THEN SetToSeq(pending \cap stored) ELSE <<>>
@@ -627,29 +716,41 @@ ClientRestart ==
 
 \* ResumeSession: session/load in a fresh agy acp process and driver, Relaunched;
 \* held::resend sends each held message once to the idle driver.
-ClientResume ==
+Relaunch ==
   LET again == held \ resent
       lost == held \cap resent
       f == Flush([next |-> 1, active |-> <<>>, debt |-> CutOff(sLog).owed,
                   bus |-> <<<<"relaunched">>>>, lines |-> <<>>, left |-> SetToSeq(again)])
   IN
-  /\ ~vLive /\ ~live /\ procs < MaxProcs
+  /\ ~live /\ procs < MaxProcs
   /\ alive' = TRUE /\ busy' = FALSE /\ curId' = 0 /\ cOpen' = {}
   /\ pipe' = f.lines
   /\ out' = <<>>
   /\ dNextId' = f.next /\ dActive' = f.active /\ dBehind' = f.left /\ pending' = {}
   /\ dEnded' = FALSE /\ stdinOpen' = TRUE
   /\ bus' = f.bus /\ dOwed' = <<>> /\ dDebt' = f.debt
-  /\ live' = TRUE /\ procs' = procs + 1 /\ vLive' = TRUE
+  /\ live' = TRUE /\ procs' = procs + 1
   /\ held' = again /\ resent' = resent \cup again
   /\ failed' = failed \cup (lost \cap toldSet)
   /\ UNCHANGED <<asked, otherTools, promptErrs, exits, inTurn, stored, streaming, vSeq, clicked,
-                 chip, sends, toldSet, accepted, delivered, interrupts, droppedStop>>
+                 chip, sends, toldSet, accepted, delivered, interrupts, droppedStop, otherVars>>
+
+ClientResume == ~vLive /\ ~Moving /\ vLive' = TRUE /\ Relaunch
+
+\* The other client's restart: the exit already ended this desktop's stream.
+OtherRelaunch == Moving /\ vLive' = vLive /\ Relaunch
+
+\* The desktop attaches again to what now runs.
+ClientAttach ==
+  /\ ~vLive /\ live /\ vLive' = TRUE
+  /\ vSeq' = SetToSeq(pending \cap stored) /\ streaming' = (inTurn /\ pending \cap stored = {})
+  /\ UNCHANGED <<heldVars, agyVars, driverVars, otherVars, live, procs, exits, inTurn, stored,
+                 clicked, chip, sends, accepted, failed, delivered, interrupts, droppedStop>>
 
 (* ---- the rules ---- *)
 
 Quiet ==
-  /\ out = <<>> /\ bus = <<>> /\ resendDue = {} /\ checking = {}
+  /\ out = <<>> /\ bus = <<>> /\ resendDue = {} /\ checking = {} /\ flight = {} /\ ~Moving
   /\ alive => (~busy /\ pipe = <<>>)
 
 Done == Quiet /\ UNCHANGED vars
@@ -661,16 +762,21 @@ Owes(A) == A /\ UNCHANGED dOwed
 \* agy's side of a cut and the stored log stay as they are.
 Still(A) == A /\ UNCHANGED <<cutVars, sLog>>
 
+\* No other client takes part, and nothing this desktop sent waits.
+Alone(A) == A /\ UNCHANGED otherVars
+
 Next ==
-  \/ \E m \in Composer : Still(Owes(ClientSend(m)))
-  \/ \E m \in Agent : Still(Owes(AgentCheck(m) \/ AgentHold(m)))
-  \/ \E r \in Asks : Still(Owes(Frame(ClientAnswer(r) \/ AgentAnswer(r) \/ AgyAsk(r))))
-  \/ Still(Owes(Interrupt))
-  \/ Still(Owes(Frame(AgyRefuseAfterAnswer \/ AgyRefuseCancelling \/ AgyOtherTool)))
-  \/ Owes(Frame(AgyRead \/ AgyFinish \/ AgyPromptErr \/ AgyExit)) /\ UNCHANGED sLog
-  \/ Still(Frame(DriverRead \/ DriverStepEnds \/ ClientResume)) \/ Still(Owes(Frame(ClientReload)))
-  \/ Owes(Relay) /\ UNCHANGED cutVars
-  \/ Still(Owes(RelayResend \/ ClientRestart)) \/ Done
+  \/ \E m \in Composer : Still(Owes(ClientSend(m) \/ ClientQueue(m) \/ ClientFlushMoving(m) \/ Land(m)))
+  \/ \E m \in Agent : Still(Owes(Alone(AgentCheck(m) \/ AgentHold(m))))
+  \/ \E r \in Asks : Still(Owes(Alone(Frame(ClientAnswer(r) \/ AgentAnswer(r) \/ AgyAsk(r)))))
+  \/ Owes(Alone(Interrupt)) /\ UNCHANGED cutVars
+  \/ Still(Owes(Alone(Frame(AgyRefuseAfterAnswer \/ AgyRefuseCancelling \/ AgyOtherTool))))
+  \/ Owes(Alone(Frame(AgyRead \/ AgyFinish \/ AgyPromptErr))) /\ UNCHANGED sLog
+  \/ Owes(Frame(AgyExit))
+  \/ Still(Frame(Alone(DriverRead \/ DriverStepEnds) \/ ClientResume \/ OtherRelaunch))
+  \/ Still(Owes(Frame(Alone(ClientReload) \/ ClientAttach)))
+  \/ Owes(Alone(Relay)) /\ UNCHANGED cutVars
+  \/ Still(Owes(Alone(RelayResend \/ ClientRestart))) \/ Done
 
 Spec == Init /\ [][Next]_vars
 
@@ -679,6 +785,7 @@ OnItsWay(m) ==
   \/ alive /\ InSeq(m, dBehind)
   \/ InSeq(<<"echo", m>>, bus)
   \/ InSeq(m, dOwed)
+  \/ m \in flight
 
 Kept(m) ==
   \/ m \notin accepted
@@ -694,7 +801,13 @@ NoLostAgentMessage == \A m \in Agent : Kept(m)
 
 NoDoubleSend == \A m \in Msgs : delivered[m] <= 1
 
-SenderTold == (Quiet /\ ~live) => held \cap toldSet = {}
+\* A restart gives an accepted message to the new agy: telling its sender it was lost is no excuse.
+RestartKeeps == how = "moved" => accepted \cap failed \cap Agent = {}
+
+\* The queue waits when another client ends the chat: the desktop's own send would start agy again.
+EndedStaysEnded == ~lateFlush
+
+SenderTold == (Quiet /\ ~live /\ how \in {"exited", "ended"}) => held \cap toldSet = {}
 
 TurnProgress ==
   Quiet => /\ ~inTurn /\ ~streaming
@@ -702,7 +815,7 @@ TurnProgress ==
 
 AskResolution == Quiet => vOpen \subseteq cOpen
 
-AskVisible == (out = <<>> /\ bus = <<>> /\ pipe = <<>>) => cOpen \subseteq vOpen
+AskVisible == (vLive /\ out = <<>> /\ bus = <<>> /\ pipe = <<>>) => cOpen \subseteq vOpen
 
 InterruptSafe ==
   (Quiet /\ interrupts > 0 /\ alive) =>
@@ -730,7 +843,9 @@ TypeOK ==
   /\ dNextId \in Nat /\ dEnded \in BOOLEAN
   /\ \A i \in 1..Len(dActive) : dActive[i][5] \in BOOLEAN /\ dActive[i][7] \in 0..2
   /\ OwnCmds \subseteq Composer /\ dDebt \in 0..2 /\ cutOpen \in 0..2
-  /\ sLog \in [owed : 0..2, open : {"none", "own", "sent", "read"}]
+  /\ sLog.owed \in 0..2 /\ sLog.open \in {"none", "own", "sent", "read"} /\ sLog.marks \subseteq Msgs
+  /\ sLog.open = "none" => ~sLog.stopped
+  /\ how \in {"none", "exited", "ended", "detached", "moved"} /\ flight \subseteq Composer
   /\ vOpen \subseteq Asks /\ stored \subseteq Msgs \cup Asks
   /\ chip \in [Composer -> {"none", "delivered", "unechoed", "queued", "returned"}]
   /\ Range(dOwed) \subseteq Msgs

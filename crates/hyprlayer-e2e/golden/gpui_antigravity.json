@@ -247,6 +247,63 @@
       "guards": [
         {
           "evidence": {
+            "rows": [
+              1,
+              1
+            ],
+            "stoppedRequestsRun": []
+          },
+          "guard": "The message runs once, and the stopped request does not",
+          "ok": true
+        }
+      ],
+      "step": "Stop and type, and another device restarts the chat before agy answers"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "live": 0,
+            "newLaunches": 0,
+            "queued": [
+              [
+                "typed before the end",
+                false
+              ]
+            ]
+          },
+          "guard": "No new agy starts for it, and the message waits in the chat unsent",
+          "ok": true
+        }
+      ],
+      "step": "Stop and type, and another device ends the chat before agy answers"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "rows": [
+              [
+                1,
+                1
+              ],
+              [
+                1,
+                1
+              ]
+            ],
+            "stoppedRequestsRun": []
+          },
+          "guard": "The new agy answers both messages once, and does not run the stopped request",
+          "ok": true
+        }
+      ],
+      "step": "The person sends again in the ended chat"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "builtinsPresent": true,
             "copyPainted": true,
             "hasRewindCommand": false,

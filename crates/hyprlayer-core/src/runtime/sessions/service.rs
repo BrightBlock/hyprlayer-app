@@ -3016,8 +3016,8 @@ impl SessionService<'_> {
         let (db, id) = (self.runtime.db.clone(), session_id.to_string());
         let read = blocking(move || {
             Ok(debt_after(
-                db.session_turn_log(&id)?.into_iter().map(|row| row.event),
-                db.session_person_stopped(&id)?,
+                db.session_turn_log(&id)?,
+                db.session_stops(&id)?,
             ))
         })
         .await;

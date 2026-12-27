@@ -416,6 +416,14 @@ const MIGRATIONS: &[&str] = &[
         logged_at REAL NOT NULL
     );
     ",
+    "
+    CREATE TABLE session_stops (
+        session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+        seq INTEGER NOT NULL,
+        client_message_id TEXT
+    );
+    CREATE INDEX idx_session_stops ON session_stops(session_id, seq);
+    ",
 ];
 
 pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {

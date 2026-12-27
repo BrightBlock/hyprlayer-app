@@ -14,7 +14,7 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 use super::guard::{AgyGuardPolicy, AgyPosture};
 use super::protocol::{Incoming, RpcError, Translator, TranslatorConfig, decode_line};
 use super::stop_note::Debt;
-use crate::agent::{AskReply, AskTaken, KillFlag, UsageSoFar};
+use crate::agent::{AskReply, AskTaken, KillFlag, OpenPrompt, UsageSoFar};
 use crate::error::{CoreError, Result};
 
 const STDERR_RING_LINES: usize = 200;
@@ -522,6 +522,14 @@ impl AgyDriver {
             self.write(reply)?;
         }
         Ok(())
+    }
+
+    pub fn open_prompts(&self) -> Vec<OpenPrompt> {
+        lock(&self.state).open_prompts()
+    }
+
+    pub fn decline_unread(&self) -> Vec<SessionEvent> {
+        lock(&self.state).decline_unread()
     }
 
     pub fn usage_so_far(&self) -> UsageSoFar {

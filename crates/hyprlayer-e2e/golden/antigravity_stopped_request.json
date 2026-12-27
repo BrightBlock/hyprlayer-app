@@ -72,6 +72,24 @@
         {
           "evidence": {
             "sent": [
+              "E2E_COMMAND_RUNNING lines",
+              "NOTE | /compact\nkeep names",
+              "E2E_COMMAND_RUNNING break",
+              "NOTE | /usage\n"
+            ],
+            "stoppedRequestsRun": []
+          },
+          "guard": "both carry the note, as any message does",
+          "ok": true
+        }
+      ],
+      "step": "a command name agy hands to the model: more lines after it, or a line break"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "sent": [
               "E2E_COMMAND_RUNNING three",
               "NOTE | E2E_COMMAND_RUNNING four",
               "NOTE | after two stops",
@@ -238,17 +256,15 @@
       "guards": [
         {
           "evidence": {
-            "log": [
-              "turn: cancelled"
-            ]
+            "log": []
           },
-          "guard": "the log keeps the Stop",
+          "guard": "the relaunch logs no turn end agy never gave",
           "ok": true
         },
         {
           "evidence": {
             "sent": [
-              "E2E_COMMAND_RUNNING E2E_LATE_CANCEL",
+              "E2E_COMMAND_RUNNING E2E_HANG",
               "NOTE | after the relaunch"
             ],
             "stoppedRequestsRun": []
@@ -263,20 +279,138 @@
       "guards": [
         {
           "evidence": {
-            "loads": 9,
+            "log": "woke 0 of 1 session(s) the last server stopped"
+          },
+          "guard": "the restart wakes no chat for it",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "sent": [
+              "E2E_COMMAND_RUNNING E2E_HANG fifteen",
+              "NOTE | after a silent restart"
+            ],
+            "stoppedRequestsRun": []
+          },
+          "guard": "nothing asks agy to carry on, and the next message carries the note",
+          "ok": true
+        }
+      ],
+      "step": "Stop, then a server restart before agy answers it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "handedBack": [
+              "never-sent"
+            ],
+            "idle": true
+          },
+          "guard": "the log hands it back to whoever sent it",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "sent": [
+              "E2E_COMMAND_RUNNING sixteen",
+              "NOTE | E2E_SILENT ahead",
+              "NOTE | WAKE"
+            ],
+            "stoppedRequestsRun": []
+          },
+          "guard": "agy never got it",
+          "ok": true
+        }
+      ],
+      "step": "the server stops while a message waits behind one that carries the note"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "loads": 11,
             "mentions": [
               false,
               false,
               false
             ],
-            "prompts": 42,
-            "users": 42
+            "prompts": 51,
+            "users": 51
           },
           "guard": "the log, the turns page and the session list hold no word of it, over every resume that replays it",
           "ok": true
         }
       ],
       "step": "nobody sees the note"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "log": [
+              "reply: echo: before the rewind",
+              "turn: completed",
+              "sent: after the rewind",
+              "reply: echo: after the rewind",
+              "turn: completed"
+            ]
+          },
+          "guard": "the log goes from the rewind to the next message",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "sent": [
+              "before the rewind",
+              "E2E_COMMAND_RUNNING E2E_HANG rewound",
+              "NOTE | after the rewind"
+            ],
+            "stoppedRequestsRun": []
+          },
+          "guard": "the message carries the note",
+          "ok": true
+        }
+      ],
+      "step": "rewind over a Stop agy has not answered"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "answers": 1,
+            "askedToCarryOn": false,
+            "noted": true,
+            "senderToldItIsLost": false,
+            "stoppedRequestsRun": []
+          },
+          "guard": "message one is answered once, with the note ahead of it",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "answers": 1,
+            "askedToCarryOn": false,
+            "noted": true,
+            "senderToldItIsLost": false,
+            "stoppedRequestsRun": []
+          },
+          "guard": "message two is answered once, with the note ahead of it",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "answers": 1,
+            "askedToCarryOn": false,
+            "noted": true,
+            "senderToldItIsLost": false,
+            "stoppedRequestsRun": []
+          },
+          "guard": "message three is answered once, with the note ahead of it",
+          "ok": true
+        }
+      ],
+      "step": "a Lead messages an agy it started, whose request the person stopped, and the chat is relaunched"
     },
     {
       "guards": [

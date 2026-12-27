@@ -6,6 +6,7 @@ use hyprlayer_models::{GoalStatus, WorkstreamStatus};
 use serde_json::Value;
 use tokio::task::JoinSet;
 
+use crate::antigravity::stop_note::stop_unanswered;
 use crate::claude::SessionEvent;
 use crate::error::Result;
 use crate::pipeline::RESTART_PROMPT_NAME;
@@ -25,6 +26,7 @@ struct Wake {
     session: Session,
     project_path: String,
     tasks: Vec<String>,
+    carry_on: bool,
 }
 
 pub(crate) fn spawn_after_restart(
@@ -108,7 +110,9 @@ async fn wake_stopped(runtime: &Weak<HyprlayerRuntime>, restarted_at: &str) {
 
 fn children(wake: &Wake, due: &[Wake]) -> Vec<String> {
     due.iter()
-        .filter(|child| child.session.spawn_parent() == Some(wake.session.id.as_str()))
+        .filter(|child| {
+            child.carry_on && child.session.spawn_parent() == Some(wake.session.id.as_str())
+        })
         .map(|child| {
             child
                 .session
@@ -176,6 +180,15 @@ async fn check(rt: &HyprlayerRuntime, id: &str, mid_turn: bool) -> Result<Option
     if !mid_turn && tasks.is_empty() {
         return Ok(None);
     }
+    let (db, sid) = (rt.db.clone(), id.to_string());
+    let (stops, holds) =
+        blocking(move || Ok((db.session_stops(&sid)?, !db.held_messages(&sid)?.is_empty())))
+            .await?;
+    let carry_on = !stop_unanswered(log, stops);
+    if !carry_on && !holds {
+        tracing::info!("session {id}: not woken: its turn was stopped");
+        return Ok(None);
+    }
     if session.provider_session_id.is_none() {
         tracing::warn!("session {id}: not woken: it never started a conversation to resume");
         return Ok(None);
@@ -192,6 +205,7 @@ async fn check(rt: &HyprlayerRuntime, id: &str, mid_turn: bool) -> Result<Option
         session,
         project_path: workstream.project_path,
         tasks,
+        carry_on,
     }))
 }
 
@@ -215,6 +229,9 @@ async fn wake_one(rt: &HyprlayerRuntime, wake: &Wake, text: &str) -> Result<bool
         .is_none()
     {
         return Ok(false);
+    }
+    if !wake.carry_on {
+        return Ok(true);
     }
     // Before the send: a server that stops before the actor stores the wake's echo must still count it.
     let (db, sid) = (rt.db.clone(), id.clone());

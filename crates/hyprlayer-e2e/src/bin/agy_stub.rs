@@ -285,6 +285,7 @@ struct AcpState {
     next_msg_id: u64,
     refuse_next_mode: bool,
     active_turn: Option<ActiveTurn>,
+    hung: bool,
 }
 
 impl AcpState {
@@ -315,6 +316,7 @@ impl AcpState {
             next_msg_id: 0,
             refuse_next_mode: false,
             active_turn: None,
+            hung: false,
         }
     }
 
@@ -356,6 +358,9 @@ impl AcpState {
     }
 
     fn handle_message(&mut self, msg: Value) {
+        if self.hung {
+            return;
+        }
         if let Some(method) = msg.get("method").and_then(Value::as_str) {
             let id = msg.get("id").cloned();
             let params = msg.get("params").cloned().unwrap_or(Value::Null);
@@ -1264,11 +1269,8 @@ impl AcpState {
     }
 
     fn handle_cancel(&mut self) {
-        if self
-            .running
-            .iter()
-            .any(|text| text.contains("E2E_LATE_CANCEL"))
-        {
+        self.hung = self.running.iter().any(|text| text.contains("E2E_HANG"));
+        if self.hung {
             return;
         }
         self.cut_running();
