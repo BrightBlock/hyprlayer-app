@@ -1,5 +1,7 @@
 //! Git, PR, commit, ship and discard mutations for `ChangesPanel`.
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
@@ -379,7 +381,9 @@ impl ChangesPanel {
                 self.review = Some(read(&self.services, ws, get, &mut self._subscriptions, cx));
             }
         }
-        ship::open_check(cx.entity(), window, cx);
+        let checking = Rc::new(Cell::new(false));
+        self.checking = Rc::downgrade(&checking);
+        ship::open_check(cx.entity(), checking, window, cx);
     }
 
     /// `shipWorkstream`: a working Ship session is only focused; an idle one is ended for a fresh one.

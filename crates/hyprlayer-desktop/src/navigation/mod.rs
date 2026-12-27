@@ -8,14 +8,14 @@ pub use workshop::OpenSettingsPage;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyView, App, AppContext as _, Context, Entity, FocusHandle, Focusable, Global,
-    InteractiveElement as _, IntoElement, KeyDownEvent, KeyUpEvent, MouseButton,
-    ParentElement as _, Render, SharedString, StyleRefinement, Styled as _, Subscription, Task,
-    WeakEntity, Window, deferred, div,
+    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Render,
+    SharedString, StyleRefinement, Styled as _, Subscription, Task, WeakEntity, Window, deferred,
+    div,
 };
 use gpui_component::WindowExt as _;
 use hyprlayer_client::client::RpcClient;
@@ -27,6 +27,7 @@ use hyprlayer_core::settings::AppSettings;
 use hyprlayer_models::{LeadQueueItem, LeadView, PtyAgent, SessionOrigin, SessionState};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::rpc::{ArchivedWorkstreamView, WorkstreamView};
+use hyprlayer_ui::keys;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::{Anchors, Carry, tracked};
@@ -242,8 +243,6 @@ impl Route {
         }
     }
 }
-
-const ESC_REPEAT: Duration = Duration::from_secs(1);
 
 /// The shell layers Escape closes one at a time, newest first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -479,7 +478,6 @@ pub struct Navigation {
     pub(crate) refocus: bool,
     /// The key going down is the OS repeating a held one; keystroke observers can't see that.
     pub(crate) key_held: bool,
-    esc_at: Option<Instant>,
     browsers: Result<Vec<EditorTarget>, UiError>,
     browsers_gen: u64,
     _detect_browsers: Option<Task<()>>,
@@ -862,7 +860,6 @@ impl Navigation {
             shown: None,
             refocus: false,
             key_held: false,
-            esc_at: None,
             browsers: Ok(Vec::new()),
             browsers_gen: 0,
             _detect_browsers: None,
@@ -1839,6 +1836,9 @@ impl Navigation {
     }
 
     pub fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if crate::features::review::shown(self) {
+            keys::spend(cx);
+        }
         self.set_overlay(None);
         self.board.update(cx, |b, cx| b.close_picker(cx));
         self.status_open = false;
@@ -2159,22 +2159,12 @@ impl Navigation {
         self.newest_layer().is_some()
     }
 
-    pub(crate) fn esc_taken(&mut self, cx: &App) {
-        self.esc_at = Some(cx.background_executor().now());
-    }
-
-    pub(crate) fn esc_held(&mut self, cx: &App) -> bool {
-        let now = cx.background_executor().now();
-        let held = self
-            .esc_at
-            .is_some_and(|at| now.duration_since(at) < ESC_REPEAT);
-        self.esc_at = held.then_some(now);
-        held
-    }
-
     /// `useEscape`: the layer opened last closes first, so an overlay raised over a drawer takes
     /// Escape and the drawer stays.
     fn on_dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
+        if crate::features::review::shown(self) && !keys::once(cx) {
+            return;
+        }
         // A popover closed from inside its own render notifies nothing, so re-read before judging.
         self.follow_popovers(cx);
         match self.newest_layer() {
@@ -2401,17 +2391,10 @@ impl Render for Navigation {
             .id("shell")
             .key_context(self.scopes().as_str())
             .track_focus(&self.focus)
-            .capture_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
+            .capture_key_down(cx.listener(|this, e: &KeyDownEvent, _, _| {
                 this.key_held = e.is_held;
-                if e.is_held && e.keystroke.key == "escape" && this.esc_held(cx) {
-                    cx.stop_propagation();
-                }
             }))
-            .capture_key_up(cx.listener(|this, e: &KeyUpEvent, _, _| {
-                if e.keystroke.key == "escape" {
-                    this.esc_at = None;
-                }
-            }))
+            .capture_key_up(|e, _, cx| keys::released(e, cx))
             .size_full()
             .relative()
             .flex()
@@ -2463,7 +2446,7 @@ impl Render for Navigation {
             // newer layer keeps it, so the field's Escape runs and `Dismiss` reaches that layer.
             .capture_action(
                 cx.listener(|this, _: &gpui_component::input::Escape, _, cx| {
-                    if this.esc_held(cx) {
+                    if crate::features::review::shown(this) && keys::repeating(cx) {
                         return cx.stop_propagation();
                     }
                     this.follow_popovers(cx);
@@ -2563,7 +2546,9 @@ impl Render for Navigation {
                     }),
                 )
                 .on_action(cx.listener(|this, _: &WsReview, _, cx| {
-                    crate::features::review::toggle(this, cx)
+                    if keys::once(cx) {
+                        crate::features::review::toggle(this, cx)
+                    }
                 }))
                 .on_action(cx.listener(|this, _: &SessionStop, _, cx| {
                     if let Some(tab) = this.active_session_tab() {

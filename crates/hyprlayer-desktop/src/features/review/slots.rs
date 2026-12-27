@@ -748,11 +748,11 @@ fn composer(
                                 .relative()
                                 .small()
                                 .label(if editing { "Save" } else { "Add to review" })
-                                .loading(c.sending)
+                                .loading(c.sending || c.queued)
                                 .on_click(act(weak, move |tab, _, cx| {
                                     tab.send_composer(&send, cx)
                                 })),
-                            empty || c.sending,
+                            empty || c.sending || c.queued,
                             cx,
                         ),
                     )),

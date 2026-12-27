@@ -11,7 +11,7 @@ use crate::scale::zpx;
 #[cfg(any(debug_assertions, feature = "drive-bridge"))]
 use gpui::canvas;
 use gpui::{
-    AnyElement, AnyView, App, Bounds, Context, Div, ElementId, EntityId, FontWeight,
+    AnyElement, AnyView, App, Bounds, Context, Div, ElementId, EntityId, FocusHandle, FontWeight,
     HighlightStyle, Hsla, InteractiveElement as _, IntoElement, ListAlignment, ListOffset,
     ListState, MouseButton, ParentElement as _, Pixels, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, StyledText, Window, combine_highlights, div,
@@ -99,6 +99,7 @@ pub struct DiffView {
     blocks: Vec<(Side, u32, AnyView)>,
     /// Row index to the blocks under it, each at its clamped line.
     placed: BTreeMap<usize, Vec<(Side, u32, AnyView)>>,
+    kept: Option<(Side, u32, FocusHandle)>,
     /// Row indices the last frame painted, recorded in prepaint.
     #[cfg(any(debug_assertions, feature = "drive-bridge"))]
     painted: Rc<RefCell<BTreeSet<usize>>>,
@@ -167,6 +168,7 @@ impl DiffView {
             commentable: prepared.commentable,
             blocks: Vec::new(),
             placed: BTreeMap::new(),
+            kept: None,
             #[cfg(any(debug_assertions, feature = "drive-bridge"))]
             painted: Rc::default(),
         };
@@ -400,6 +402,31 @@ impl DiffView {
         self.set_cursor(to, cx);
     }
 
+    pub fn keep_drawn(&mut self, block: Option<(Side, u32, FocusHandle)>) {
+        if self.kept != block {
+            self.hold(false);
+            self.kept = block;
+            self.hold(true);
+        }
+    }
+
+    fn hold(&self, on: bool) {
+        let row = self.kept.as_ref().and_then(|(side, line, handle)| {
+            let holds = |(s, l, _): &(Side, u32, AnyView)| s == side && l == line;
+            (self.placed.iter())
+                .find(|(_, blocks)| blocks.iter().any(holds))
+                .map(|(row, _)| (*row, handle.clone()))
+        });
+        if let Some((row, handle)) = row {
+            let top = self.list.logical_scroll_top();
+            self.list
+                .splice_focusable(row..row + 1, [on.then_some(handle)]);
+            self.list.scroll_to(top);
+            // WHY: a spliced item has no height until painted, which would misplace a page turn.
+            let _ = self.list.clone().with_uniform_item_height(LINE_HINT);
+        }
+    }
+
     /// Each view goes under its side's line, clamped to the side; one on a collapsed line opens it.
     pub fn set_blocks(&mut self, blocks: Vec<(Side, u32, AnyView)>, cx: &mut Context<Self>) {
         self.blocks = blocks;
@@ -484,6 +511,7 @@ impl DiffView {
 
     /// Rebuilds the rows, splicing only what changed into the list so the scroll position holds.
     fn rebuild(&mut self, reset: bool) {
+        self.hold(false);
         let held = self.cursor.zip(self.spot());
         let opened: Vec<u32> = self
             .blocks
@@ -525,6 +553,7 @@ impl DiffView {
         #[cfg(any(debug_assertions, feature = "drive-bridge"))]
         self.painted.borrow_mut().clear();
         self.place();
+        self.hold(true);
     }
 
     fn place(&mut self) {

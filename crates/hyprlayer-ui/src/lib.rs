@@ -24,6 +24,7 @@ pub mod hint;
 pub mod icon;
 pub mod input;
 pub mod kbd;
+pub mod keys;
 pub mod list_frame;
 pub mod markdown;
 pub mod meter;

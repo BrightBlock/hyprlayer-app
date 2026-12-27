@@ -58,7 +58,30 @@ pub fn init(cx: &mut App) {
         crate::effects::run(crate::effects::Effect::Copy { text }, cx)
     })));
     crate::keymap::bind(cx);
+    hyprlayer_ui::keys::init(crate::keymap::When::Review.context(), os_repeats, cx);
     crate::features::register(cx);
+}
+
+#[cfg(target_os = "macos")]
+fn os_repeats() -> Option<bool> {
+    use objc2::msg_send;
+    use objc2::runtime::AnyObject;
+    const KEY_DOWN: usize = 10;
+    unsafe extern "C" {
+        static NSApp: *mut AnyObject;
+    }
+    // SAFETY: AppKit sets NSApp and its current event on the main thread, where GPUI dispatches keys.
+    unsafe {
+        let event: *mut AnyObject = msg_send![NSApp.as_ref()?, currentEvent];
+        let event = event.as_ref()?;
+        let kind: usize = msg_send![event, r#type];
+        (kind == KEY_DOWN).then(|| msg_send![event, isARepeat])
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn os_repeats() -> Option<bool> {
+    None
 }
 
 // WHY: a volatile `AppleFontSmoothing = 0` stops GPUI's glyph dilation; CoreGraphics only honours a persisted one.

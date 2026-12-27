@@ -32,8 +32,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyView, App, AppContext as _, Context, Entity, EntityId, FocusHandle, Focusable as _, Global,
-    Subscription, Window,
+    AnyView, App, AppContext as _, Context, Entity, EntityId, FocusHandle, Global, Subscription,
+    Window,
 };
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 use hyprlayer_client::client::RpcClient;
@@ -67,7 +67,7 @@ use crate::plan_doc::{self, PlanDoc};
 use crate::query::{Query, fetch};
 use crate::state::DiffMode;
 
-use keyboard::{Area, Keyboard};
+use keyboard::{Area, Did, Keyboard};
 use model::{Compose, Group, GroupBy, GroupKind, Item, Placement, Thread};
 use slots::Slot;
 use submit::Submit;
@@ -194,7 +194,7 @@ pub fn shown(nav: &Navigation) -> bool {
 
 pub fn focus(nav: &Navigation, cx: &App) -> Option<FocusHandle> {
     let review = nav.review.as_ref().filter(|_| shown(nav))?.read(cx);
-    (Some(review.ws.as_str()) == nav.reviewing.as_deref()).then(|| review.keys.focus.clone())
+    (Some(review.ws.as_str()) == nav.reviewing.as_deref()).then(|| review.keys.home())
 }
 
 /// The review in the panes' and aside's place, built on its first show.
@@ -287,6 +287,7 @@ struct Composer {
     anchor: String,
     initial: String,
     sending: bool,
+    queued: bool,
     error: Option<UiError>,
     _events: Subscription,
 }
@@ -497,6 +498,7 @@ impl ReviewTab {
         if let Some(review) = cx.try_global::<Review>().cloned() {
             subscriptions.push(cx.observe(&review.keys, |this, _, cx| this.follow_plan(cx)));
         }
+        subscriptions.push(cx.on_focus_lost(window, Self::regain));
         subscriptions.push(cx.on_release(|_, cx| live::released(cx)));
         if let Some(nav) = services.nav.upgrade() {
             subscriptions.push(cx.observe(&nav, |this, nav, cx| {
@@ -520,7 +522,7 @@ impl ReviewTab {
             busy: HashSet::new(),
             submit: None,
             kept: None,
-            keys: Keyboard::new(cx),
+            keys: Keyboard::new(window, cx),
             marking_all: false,
             mode: DiffMode::default(),
             goto: None,
@@ -572,7 +574,7 @@ impl ReviewTab {
             self.scroll_to_line(cx);
         }
         if goto.submit && self.submit.is_none() {
-            self.open_submit(window, cx);
+            let _ = self.open_submit(window, cx);
         }
     }
 
@@ -1257,6 +1259,10 @@ impl ReviewTab {
             _ => Placement::default(),
         };
         self.placed = placed;
+        let pending = self.pending(cx);
+        self.placed
+            .above
+            .extend(pending.clone().map(Item::Composer));
         let tab = cx.weak_entity();
         if let Some(pane) = self.pane.as_mut() {
             let wanted: Vec<(Side, u32)> = self.placed.slots.keys().copied().collect();
@@ -1285,6 +1291,9 @@ impl ReviewTab {
             }
         }
         self.settle(cx);
+        if let Some(pending) = pending {
+            self.resolve_pending(pending, cx);
+        }
         cx.notify();
     }
 
@@ -1338,9 +1347,9 @@ impl ReviewTab {
         );
     }
 
-    fn mark_all_viewed(&mut self, cx: &mut Context<Self>) {
+    fn mark_all_viewed(&mut self, cx: &mut Context<Self>) -> Did {
         if self.marking_all {
-            return;
+            return Did::Nothing;
         }
         let viewed = self.viewed(cx);
         let reqs: Vec<SetReviewFileViewedRequest> = self
@@ -1355,7 +1364,7 @@ impl ReviewTab {
             })
             .collect();
         if reqs.is_empty() {
-            return;
+            return Did::Nothing;
         }
         self.marking_all = true;
         cx.notify();
@@ -1388,12 +1397,13 @@ impl ReviewTab {
             },
             cx,
         );
+        Did::Acted
     }
 
     /// "Mark viewed, next": marks the shown file, then moves to the next unviewed one.
-    fn viewed_next(&mut self, cx: &mut Context<Self>) {
+    fn viewed_next(&mut self, cx: &mut Context<Self>) -> Did {
         let Some((_, file)) = self.current(cx).filter(|_| self.showing == Showing::Files) else {
-            return;
+            return Did::Nothing;
         };
         let path = file.path.clone();
         let next = self.next_file(cx).map(|f| f.path.clone());
@@ -1403,6 +1413,7 @@ impl ReviewTab {
         if let Some(next) = next {
             self.select(&next, cx);
         }
+        Did::Acted
     }
 
     // Composers
@@ -1426,8 +1437,9 @@ impl ReviewTab {
                 .placeholder(format!("Leave a comment for {label}…"))
                 .default_value(text)
         });
-        let events = cx.subscribe(&input, |_, _, event: &InputEvent, cx| {
+        let events = cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
+                this.keys.follow_typing();
                 cx.notify();
             }
         });
@@ -1443,6 +1455,7 @@ impl ReviewTab {
                 anchor,
                 initial,
                 sending: false,
+                queued: false,
                 error: None,
                 _events: events,
             },
@@ -1451,16 +1464,18 @@ impl ReviewTab {
         self.point_at_draft(&compose, cx);
     }
 
+    fn line_text(&self, side: Side, line: u32, cx: &App) -> String {
+        (self.pane.as_ref().and_then(|p| p.diff.as_ref()))
+            .and_then(|d| d.read(cx).diff().text(side, line).map(str::to_string))
+            .unwrap_or_default()
+    }
+
     /// The gutter's "+".
     fn compose_line(&mut self, side: Side, line: u32, window: &mut Window, cx: &mut Context<Self>) {
         let Some(pane) = &self.pane else {
             return;
         };
-        let anchor = pane
-            .diff
-            .as_ref()
-            .and_then(|d| d.read(cx).diff().text(side, line).map(str::to_string))
-            .unwrap_or_default();
+        let anchor = self.line_text(side, line, cx);
         let compose = Compose::Line {
             path: pane.path.clone(),
             side,
@@ -1519,31 +1534,27 @@ impl ReviewTab {
             .composers
             .iter()
             .filter(|(c, s)| {
-                matches!(c, Compose::Line { .. } | Compose::Note(_))
-                    && !s.sending
+                matches!(
+                    c,
+                    Compose::Line { .. } | Compose::Pending(_) | Compose::Note(_)
+                ) && !s.sending
                     && s.untouched(cx)
             })
             .map(|(c, _)| c.clone())
             .collect();
-        idle.iter().for_each(|c| self.remove_composer(c, cx));
-    }
-
-    fn remove_composer(&mut self, compose: &Compose, cx: &App) {
-        if let Some(c) = self.composers.remove(compose) {
-            self.keys.retire(c.input.read(cx).focus_handle(cx));
-        }
+        idle.iter().for_each(|c| drop(self.composers.remove(c)));
     }
 
     fn close_composer(&mut self, compose: &Compose, cx: &mut Context<Self>) {
         if self.composers.get(compose).is_some_and(|c| c.sending) {
             return;
         }
-        self.remove_composer(compose, cx);
+        self.composers.remove(compose);
         self.place(cx);
     }
 
     fn leave_composer(&mut self, compose: &Compose, window: &mut Window, cx: &mut Context<Self>) {
-        self.esc_taken(cx);
+        hyprlayer_ui::keys::spend(cx);
         self.keys.focus.focus(window, cx);
         if self.composers.get(compose).is_some_and(|c| c.untouched(cx)) {
             self.close_composer(compose, cx);
@@ -1570,6 +1581,9 @@ impl ReviewTab {
         let body = composer.input.read(cx).value().trim().to_string();
         if body.is_empty() || composer.sending {
             return;
+        }
+        if let Compose::Pending(_) = compose {
+            return self.queue_pending(compose, cx);
         }
         let ws = self.ws.clone();
         let request = match compose {
@@ -1609,7 +1623,7 @@ impl ReviewTab {
                     parent_id: None,
                     reply_to_note_id: Some(note.id.clone()),
                 }),
-            Compose::Edit(_) => None,
+            Compose::Edit(_) | Compose::Pending(_) => None,
         };
         if let Some(c) = self.composers.get_mut(compose) {
             c.sending = true;
@@ -1620,7 +1634,7 @@ impl ReviewTab {
         let done = move |this: &mut Self, result: Result<(), UiError>, cx: &mut Context<Self>| {
             match result {
                 Ok(()) => {
-                    this.remove_composer(&key, cx);
+                    this.composers.remove(&key);
                     this.reread(cx);
                     this.place(cx);
                 }
@@ -1728,7 +1742,7 @@ impl ReviewTab {
                     if let Err(e) = result {
                         this.fail(&e, cx);
                     }
-                    this.remove_composer(&Compose::Edit(comment), cx);
+                    this.composers.remove(&Compose::Edit(comment));
                     this.reread(cx);
                 }
             },
@@ -1745,7 +1759,7 @@ impl ReviewTab {
                 .into_iter()
                 .filter(|c| self.composers[c].untouched(cx) && !self.composers[c].sending)
                 .collect();
-            idle.iter().for_each(|c| self.remove_composer(c, cx));
+            idle.iter().for_each(|c| drop(self.composers.remove(c)));
         }
         self.place(cx);
     }
@@ -1820,7 +1834,7 @@ impl ReviewTab {
                 json!({
                     "key": c.key(),
                     "text": s.input.read(cx).value().to_string(),
-                    "sending": s.sending,
+                    "sending": s.sending || s.queued,
                     "error": s.error.as_ref().map(|e| e.code.clone()),
                 })
             })

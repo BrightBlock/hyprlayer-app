@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 
 use gpui::EntityInputHandler as _;
@@ -158,6 +159,29 @@ fn held(shell: &mut Shell, chord: &str, times: usize) -> Value {
     took.sort_by(f64::total_cmp);
     let at = |q: f64| (took[((took.len() - 1) as f64 * q) as usize] * 10.).round() / 10.;
     json!({ "keys": times, "p50": at(0.5), "p95": at(0.95), "max": at(1.) })
+}
+
+fn hold(shell: &mut Shell, chord: &str) {
+    let key = keymap::keystroke(chord, mac());
+    shell.key(&key);
+    (0..30).for_each(|_| {
+        shell.advance_clock(Duration::from_millis(33));
+        shell.key_held(&key);
+    });
+    shell.release(&key);
+}
+
+fn text_of(d: &Value, key: &str) -> Value {
+    composer(d, key).map_or(Value::Null, |c| c["text"].clone())
+}
+
+fn ships(io: &Io, client: &RpcClient, ws: &str) -> usize {
+    io.handle()
+        .block_on(client.list_sessions(ws.to_string()))
+        .expect("list_sessions")
+        .iter()
+        .filter(|s| s.stage == Stage::Ship)
+        .count()
 }
 
 fn composing(shell: &mut Shell, text: &str) -> bool {
@@ -707,6 +731,195 @@ fn gpui_review_keyboard() {
         json!({ "home": moves, "runs": runs }),
     );
 
+    j.step("the next-file key from inside a comment box keeps the draft and the keys");
+    presses(&mut shell, &["home", "down"]);
+    shell.wait(SETTLE, |d| shows(d, CALC));
+    presses(&mut shell, &["enter", "home", "n", "n", "c"]);
+    shell.type_text("half a thought");
+    press(&mut shell, "ctrl+tab");
+    let (moved, d) = shell.wait(SETTLE, |d| review(d)["selected"] == "a/logo.bin");
+    let draft = text_of(&d, "line:o:40");
+    let next = review(&presses(&mut shell, &["bracketright"]))["selected"].clone();
+    let back = review(&presses(&mut shell, &["escape", "home", "down"]))["selected"].clone();
+    shell.wait(SETTLE, |d| shows(d, CALC));
+    j.guard(
+        "the draft is kept, and the next keys still move between files",
+        moved && draft == "half a thought" && next == BIG && back == CALC,
+        json!({ "draft": draft, "next": next, "back": back }),
+    );
+
+    j.step("the palette opened over a comment box gives the box back, and a held Esc closes only the palette");
+    let found = keyboard(&presses(&mut shell, &["enter", "end", "shift+p"]))["at"].clone();
+    press(&mut shell, "enter");
+    let before = read(&io, &client, &ws).viewed.len();
+    press(&mut shell, "mod+k");
+    let (palette, _) = shell.wait(SETTLE, |d| d["shell"]["overlay"].is_object());
+    hold(&mut shell, "escape");
+    let d = shell.dump();
+    let open = review(&d)["loaded"] == true && d["shell"]["overlay"].is_null();
+    shell.type_text(", review");
+    let d = shell.dump();
+    let draft = text_of(&d, "line:o:40");
+    j.guard(
+        "the review stays open, and what is typed next lands in the box",
+        palette
+            && found == "draft:line:o:40"
+            && open
+            && draft == "half a thought, review"
+            && review(&d)["selected"] == CALC
+            && read(&io, &client, &ws).viewed.len() == before,
+        json!({ "found": found, "open": open, "draft": draft }),
+    );
+
+    j.step("a second or held Cmd/Ctrl+Enter sends nothing but the box it was pressed in");
+    presses(&mut shell, &["escape", "home", "n", "c"]);
+    shell.type_text("Join these.");
+    let send = keymap::keystroke("mod+enter", mac());
+    hold(&mut shell, "mod+enter");
+    shell.press_key(&send);
+    let (sent, _) = shell.wait(SETTLE, |d| {
+        composer(d, "line:o:10").is_none() && review(d)["unsent"] == json!(2)
+    });
+    let up = keyboard(&presses(&mut shell, &["end", "shift+p"]))["at"].clone();
+    shell.press_key(&send);
+    let (posted, d) = shell.wait(Duration::from_secs(1), |d| review(d)["unsent"] != json!(2));
+    let after = read(&io, &client, &ws);
+    let draft = text_of(&d, "line:o:40");
+    j.guard(
+        "one comment is posted, and the half-written one stays a draft",
+        sent && up == "draft:line:o:40"
+            && !posted
+            && by_body(&after, "Join these.").is_some()
+            && by_body(&after, "half a thought, review").is_none()
+            && draft == "half a thought, review",
+        json!({ "at": up, "draft": draft, "posted": posted }),
+    );
+    let note = by_body(&after, "Join these.")
+        .map(|c| c.id)
+        .unwrap_or_default();
+    j.alias(&note, "$HELD");
+    presses(&mut shell, &["d"]);
+    shell.wait(SETTLE, |d| painted(d, "review-discard-confirm"));
+    press(&mut shell, "enter");
+    shell.wait(SETTLE, |d| composer(d, "line:o:40").is_none());
+    presses(&mut shell, &["home", "n", "down"]);
+    hold(&mut shell, "x");
+    let (resolved, _) = shell.wait(SETTLE, |_| {
+        (read(&io, &client, &ws).comments.iter()).any(|c| c.id == id && c.resolved)
+    });
+    let (flipped, _) = shell.wait(Duration::from_secs(1), |_| {
+        (read(&io, &client, &ws).comments.iter()).any(|c| c.id == id && !c.resolved)
+    });
+    j.guard(
+        "a held x resolves the thread once",
+        resolved && !flipped,
+        json!({ "resolved": resolved, "flipped": flipped }),
+    );
+
+    j.step("c opens its box while the diff still loads, and n waits for that file");
+    presses(&mut shell, &["escape", "home"]);
+    shell.wait(SETTLE, |d| shows(d, README));
+    press(&mut shell, "enter");
+    shell.link().stalled.store(true, Relaxed);
+    let waits = review(&presses(&mut shell, &["n", "n", "n"]))["selected"].clone();
+    press(&mut shell, "c");
+    shell.type_text("v s x? this looks");
+    let d = shell.dump();
+    let early = text_of(&d, "pending");
+    let quiet = review(&d)["selected"] == CALC && review(&d)["submit"].is_null();
+    shell.link().stalled.store(false, Relaxed);
+    let (landed, _) = shell.wait(SETTLE, |d| composer(d, "line:o:10").is_some());
+    shell.type_text(" wrong");
+    let d = shell.dump();
+    let late = text_of(&d, "line:o:10");
+    let drawn = painted(&d, "review-compose:line:o:10");
+    press(&mut shell, "mod+enter");
+    let (sent, _) = shell.wait(SETTLE, |d| review(d)["composers"] == json!([]));
+    let after = read(&io, &client, &ws);
+    let posted = by_body(&after, "v s x? this looks wrong");
+    j.alias(
+        &posted.as_ref().map(|c| c.id.clone()).unwrap_or_default(),
+        "$EARLY",
+    );
+    j.guard(
+        "every letter is in the box before and after the diff arrives, none ran, and it posts on the first change",
+        waits == CALC
+            && early == "v s x? this looks"
+            && quiet
+            && landed
+            && late == "v s x? this looks wrong"
+            && drawn
+            && sent
+            && after.viewed.len() == before
+            && after.rounds.len() == 1
+            && posted.is_some_and(|c| c.path == CALC && c.line == 10),
+        json!({ "n n n": waits, "early": early, "late": late, "drawn": drawn }),
+    );
+    presses(&mut shell, &["escape", "down"]);
+    let (binary, _) = shell.wait(SETTLE, |d| review(d)["selected"] == "a/logo.bin");
+    press(&mut shell, "c");
+    shell.type_text("vs");
+    ["v", "s", "a"].iter().for_each(|k| press(&mut shell, k));
+    let d = shell.dump();
+    j.guard(
+        "c on a file that takes no comment runs none of the letters typed after it",
+        binary
+            && review(&d)["selected"] == "a/logo.bin"
+            && review(&d)["submit"].is_null()
+            && review(&d)["composers"] == json!([])
+            && read(&io, &client, &ws).viewed.len() == before,
+        json!({ "selected": review(&d)["selected"] }),
+    );
+
+    j.step("Ship asks for its own press of Enter, and only while every check is clear");
+    let (ready, _) = shell.wait(SETTLE, |d| d["shell"]["changes"]["ship"]["ready"] == true);
+    press(&mut shell, "mod+k");
+    shell.type_text("ship");
+    shell.wait(Duration::from_secs(1), |_| false);
+    press(&mut shell, "down");
+    hold(&mut shell, "enter");
+    let (asked, _) = shell.wait(SETTLE, |d| painted(d, "ship-check-ship"));
+    let (left, _) = shell.wait(Duration::from_secs(2), |d| !painted(d, "ship-check-ship"));
+    let shipped = ships(&io, &client, &ws);
+    j.guard(
+        "Enter held from the palette opens the check and stops there",
+        ready && asked && !left && shipped == 0,
+        json!({ "ready": ready, "asked": asked, "closed": left, "sessions": shipped }),
+    );
+    press(&mut shell, "escape");
+    shell.wait(SETTLE, |d| !painted(d, "ship-check-ship"));
+    write(
+        &worktree,
+        &[(README.to_string(), "# demo again\n".to_string())],
+    );
+    shell.wait(SETTLE, |d| review(d)["files"][0]["viewed"] == false);
+    press(&mut shell, "mod+shift+p");
+    let (unviewed, _) = shell.wait(SETTLE, |d| painted(d, "ship-check-action-0"));
+    press(&mut shell, "enter");
+    let (closed, _) = shell.wait(SETTLE, |d| !painted(d, "ship-check-ship"));
+    let shipped = ships(&io, &client, &ws);
+    j.guard(
+        "once a file is unviewed again, Enter in the check cancels",
+        unviewed && closed && shipped == 0,
+        json!({ "unviewed": unviewed, "closed": closed, "sessions": shipped }),
+    );
+    press(&mut shell, "home");
+    shell.wait(SETTLE, |d| shows(d, README));
+
+    j.step("Mod+Shift+A over the review opens the archived agents, then hands the keys back");
+    press(&mut shell, "mod+shift+a");
+    let opened = shell.dump()["extras"]["sessions"]["open"].clone();
+    press(&mut shell, "mod+shift+a");
+    let shut = shell.dump()["extras"]["sessions"]["open"].clone();
+    let next = review(&presses(&mut shell, &["down"]))["selected"].clone();
+    press(&mut shell, "home");
+    let (back, _) = shell.wait(SETTLE, |d| shows(d, README));
+    j.guard(
+        "the next Down moves to the next file",
+        opened == true && shut == false && next == CALC && back,
+        json!({ "opened": opened, "shut": shut, "next": next }),
+    );
+
     j.step("Esc goes back one step per press, however long it is held, and the chat gets its keys back");
     press(&mut shell, "enter");
     let one = presses(&mut shell, &["escape"]);
@@ -718,7 +931,7 @@ fn gpui_review_keyboard() {
         shell.advance_clock(Duration::from_millis(33));
     });
     let survived = keyboard(&shell.dump())["area"].clone();
-    shell.press_key(&esc);
+    shell.release(&esc);
     shell.press_key(&esc);
     let (closed, _) = shell.wait(SETTLE, |d| review(d).is_null());
     shell.type_text("crex");

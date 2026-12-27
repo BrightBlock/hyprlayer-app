@@ -2,9 +2,9 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, FontWeight,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, div,
+    AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
+    IntoElement, MouseButton, ParentElement as _, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, WeakEntity, Window, div,
 };
 use gpui_component::button::Button;
 use gpui_component::{Disableable as _, Sizable as _};
@@ -19,6 +19,7 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{Value, json};
 
 use super::ReviewTab;
+use super::keyboard::Did;
 use super::model;
 use super::slots::act;
 use crate::error::UiError;
@@ -27,7 +28,7 @@ use crate::format::harness_label;
 pub struct Submit {
     verdict: ReviewVerdict,
     chosen: bool,
-    summary: Entity<TextareaState>,
+    pub(super) summary: Entity<TextareaState>,
     sending: bool,
     error: Option<UiError>,
     _events: Subscription,
@@ -42,16 +43,16 @@ fn verdict_name(v: ReviewVerdict) -> &'static str {
 }
 
 impl ReviewTab {
-    pub(super) fn open_submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_submit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Did {
         if self.submit.is_some() {
             self.close_submit(window, cx);
-            return;
+            return Did::Acted;
         }
         let Some(review) = self.data(cx) else {
-            return;
+            return Did::Refused("The review is still loading");
         };
         if model::undelivered(review) {
-            return;
+            return Did::Refused("Your last round isn't delivered yet");
         }
         let verdict = model::default_verdict(model::unsent(review), self.agent_working(cx));
         if let Some(mut kept) = self.kept.take() {
@@ -60,7 +61,8 @@ impl ReviewTab {
             }
             kept.summary.update(cx, |s, cx| s.focus(window, cx));
             self.submit = Some(kept);
-            return cx.notify();
+            cx.notify();
+            return Did::Acted;
         }
         let summary = cx.new(|cx| {
             TextareaState::new(window, cx)
@@ -82,6 +84,7 @@ impl ReviewTab {
             _events: events,
         });
         cx.notify();
+        Did::Acted
     }
 
     pub(super) fn close_submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -95,9 +98,9 @@ impl ReviewTab {
         }
     }
 
-    pub(super) fn step_verdict(&mut self, forward: bool, cx: &mut Context<Self>) {
+    pub(super) fn step_verdict(&mut self, forward: bool, cx: &mut Context<Self>) -> Did {
         let Some(at) = self.submit.as_ref().map(|s| s.verdict) else {
-            return cx.propagate();
+            return Did::Passed;
         };
         let busy = self.agent_working(cx);
         let open: Vec<ReviewVerdict> = [
@@ -115,6 +118,7 @@ impl ReviewTab {
             (None, _) => 0,
         };
         self.choose_verdict(open[to], cx);
+        Did::Acted
     }
 
     fn choose_verdict(&mut self, verdict: ReviewVerdict, cx: &mut Context<Self>) {
@@ -152,9 +156,7 @@ impl ReviewTab {
             move |this, result, cx| {
                 match result {
                     Ok(result) => {
-                        if let Some(sent) = this.submit.take() {
-                            this.keys.retire(sent.summary.read(cx).focus_handle(cx));
-                        }
+                        this.submit = None;
                         match (verdict, result.message) {
                             (ReviewVerdict::RequestChanges, Some(message)) => {
                                 this.deliver(&result.round, message, false, cx)
@@ -316,7 +318,7 @@ impl Submit {
                 .gap(zpx(12.))
                 .on_action(move |_: &Escape, window, cx| {
                     let _ = close.update(cx, |tab, cx| {
-                        tab.esc_taken(cx);
+                        hyprlayer_ui::keys::spend(cx);
                         tab.close_submit(window, cx)
                     });
                 })

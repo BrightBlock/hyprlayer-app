@@ -1,6 +1,8 @@
 //! Ship: `useWorkstreamGitActions`' gate, `ShipCheckDialog` and `shipWorkstream`.
 
+use std::cell::Cell;
 use std::collections::HashSet;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
@@ -22,6 +24,7 @@ use hyprlayer_server::rpc::WorkstreamView;
 use hyprlayer_ui::button::{Variant, bare, button, faded_primary, sm, with_icon};
 use hyprlayer_ui::dialog::{Buttons, Size, sized};
 use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
+use hyprlayer_ui::keys;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{Ground, tokens};
 use hyprlayer_ui::track::{tracked, tracked_with};
@@ -32,6 +35,7 @@ use super::commit::{self, Started};
 use crate::format::basename;
 use crate::format::harness_label;
 use crate::keymap;
+use crate::query::Query;
 use crate::seams::{ReviewGoto as Goto, request_open_review};
 
 /// What Ship offers a git workstream right now.
@@ -327,10 +331,15 @@ const CANCEL: usize = 3;
 const SHIP: usize = 4;
 
 /// `ShipCheckDialog`, read from the panel on every frame.
-pub fn open_check(panel: Entity<ChangesPanel>, window: &mut Window, cx: &mut App) {
+pub fn open_check(
+    panel: Entity<ChangesPanel>,
+    checking: Rc<Cell<bool>>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let buttons = Buttons::new(SHIP + 1, cx);
     hyprlayer_ui::dialog::open(window, cx, move |dialog, window, cx| {
-        check_dialog(dialog, &panel, &buttons, window, cx)
+        check_dialog(dialog, &panel, &buttons, &checking, window, cx)
     });
 }
 
@@ -338,6 +347,7 @@ fn check_dialog(
     dialog: Dialog,
     panel: &Entity<ChangesPanel>,
     buttons: &Buttons,
+    checking: &Cell<bool>,
     window: &mut Window,
     cx: &mut App,
 ) -> Dialog {
@@ -363,10 +373,14 @@ fn check_dialog(
         .flatten()
         .map(|r| r.action.as_ref().map(|(_, goto)| goto.clone()))
         .collect();
-    let read = rows.is_some() || review.is_some_and(|q| q.error().is_some());
     let error = review.and_then(|q| q.error()).map(|e| e.message.clone());
-    if read {
-        buttons.begin(if all_ok { SHIP } else { CANCEL }, window, cx);
+    let read = review.is_some_and(Query::settled);
+    let clear = rows.is_some() && error.is_none() && all_ok && !working && !shipping;
+    let first = if clear { SHIP } else { CANCEL };
+    buttons.begin(read.then_some(first), window, cx);
+    let revoked = read && checking.replace(clear) && !clear;
+    if revoked && buttons.chosen(window) == Some(SHIP) {
+        buttons.focus(CANCEL, window, cx);
     }
     let body = match (rows, error) {
         (Some(rows), _) => div()
@@ -420,7 +434,8 @@ fn check_dialog(
         let (ship, buttons, workstream) = (ship.clone(), buttons.clone(), workstream.clone());
         move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
             match buttons.chosen(window) {
-                Some(SHIP) if !working && !shipping => ship(window, cx),
+                _ if !keys::once(cx) => {}
+                Some(SHIP) if read && !working && !shipping => ship(window, cx),
                 Some(CANCEL) => window.close_dialog(cx),
                 Some(ix) => {
                     if let Some(goto) = actions.get(ix).cloned().flatten() {
@@ -514,7 +529,11 @@ fn check_dialog(
                                 )
                                 .when(working || shipping, |b| b.opacity(0.6))
                                 .when(!working && !shipping, |b| {
-                                    b.on_click(move |_, window, cx| ship(window, cx))
+                                    b.on_click(move |e, window, cx| {
+                                        if read || !matches!(e, ClickEvent::Keyboard(_)) {
+                                            ship(window, cx)
+                                        }
+                                    })
                                 }),
                         )),
                 ),

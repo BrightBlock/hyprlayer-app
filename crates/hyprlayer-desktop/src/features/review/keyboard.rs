@@ -3,8 +3,9 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Bounds, Context, Div, Entity, FocusHandle, Focusable as _, InteractiveElement as _,
-    IntoElement, Pixels, ScrollHandle, Styled as _, Task, WeakEntity, Window, canvas, point, px,
+    AnyWindowHandle, App, Bounds, Context, Div, Entity, FocusHandle, Focusable as _,
+    InteractiveElement as _, IntoElement, Pixels, ScrollHandle, Styled as _, Task, WeakEntity,
+    Window, canvas, point, px,
 };
 use gpui_component::WindowExt as _;
 use hyprlayer_core::review::diff::ReviewFile;
@@ -12,11 +13,14 @@ use hyprlayer_core::runtime::reviews::ReviewComment;
 use hyprlayer_models::review::ReviewCommentState;
 use hyprlayer_ui::cursor;
 use hyprlayer_ui::diff::{DiffView, Side, Spot};
+use hyprlayer_ui::input::TextareaState;
+use hyprlayer_ui::keys as press;
 use serde_json::{Value, json};
 
 use super::model::{self, Compose, GroupBy, Item};
 use super::{ReviewTab, Showing, deliver, slots};
 use crate::effects;
+use crate::error::UiError;
 use crate::keymap as keys;
 use crate::state::DiffMode;
 
@@ -24,6 +28,7 @@ const COAST: Duration = Duration::from_millis(90);
 const QUICK: Duration = Duration::from_millis(150);
 const GAP: Pixels = px(12.);
 const ROW: Pixels = px(28.);
+const NO_COMMENTS: &str = "This file can't take comments";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Area {
@@ -62,6 +67,24 @@ enum Arrive {
     Comment(bool),
 }
 
+pub enum Did {
+    Acted,
+    Nothing,
+    Refused(&'static str),
+    Passed,
+}
+
+enum Aim<T> {
+    At(T),
+    Several,
+    Nowhere,
+}
+
+struct Tried {
+    press: u64,
+    refusal: Option<&'static str>,
+}
+
 #[derive(Clone, PartialEq)]
 enum Conversation {
     Note(String),
@@ -83,14 +106,16 @@ pub struct Keyboard {
     arriving: Option<Arrive>,
     coast: Option<Task<()>>,
     moved: Option<Instant>,
-    gone: Vec<FocusHandle>,
+    window: AnyWindowHandle,
+    writing: Option<FocusHandle>,
+    tried: Option<Tried>,
     chip: usize,
     pub plan_scroll: ScrollHandle,
     pub above_scroll: ScrollHandle,
 }
 
 impl Keyboard {
-    pub fn new(cx: &App) -> Self {
+    pub fn new(window: &Window, cx: &App) -> Self {
         Self {
             focus: cx.focus_handle(),
             area: Area::Files,
@@ -100,7 +125,9 @@ impl Keyboard {
             arriving: None,
             coast: None,
             moved: None,
-            gone: Vec::new(),
+            window: window.window_handle(),
+            writing: None,
+            tried: None,
             chip: 0,
             plan_scroll: ScrollHandle::new(),
             above_scroll: ScrollHandle::new(),
@@ -111,8 +138,12 @@ impl Keyboard {
         self.coast.is_some()
     }
 
-    pub fn retire(&mut self, focus: FocusHandle) {
-        self.gone.push(focus);
+    pub fn home(&self) -> FocusHandle {
+        self.writing.clone().unwrap_or_else(|| self.focus.clone())
+    }
+
+    pub fn follow_typing(&self) {
+        self.chase.set(true);
     }
 
     pub fn leave_file(&mut self) {
@@ -158,10 +189,9 @@ fn editable(c: &ReviewComment) -> bool {
 }
 
 macro_rules! on {
-    ($el:expr, $cx:expr, $($action:ident => $run:expr),* $(,)?) => {
+    ($el:expr, $cx:expr, $with:ident, $($action:ident => $run:expr),* $(,)?) => {
         $el$(.on_action($cx.listener(|tab, _: &keys::$action, window, cx| {
-            let run: fn(&mut ReviewTab, &mut Window, &mut Context<ReviewTab>) = $run;
-            run(tab, window, cx)
+            tab.$with($run, window, cx)
         })))*
     };
 }
@@ -170,8 +200,10 @@ impl ReviewTab {
     pub(super) fn bind_keys(&self, el: Div, cx: &mut Context<Self>) -> Div {
         let el = el
             .key_context(keys::When::Review.context())
-            .track_focus(&self.keys.focus);
-        on!(el, cx,
+            .track_focus(&self.keys.focus)
+            .capture_any_mouse_down(|_, _, cx| press::end_typing(cx))
+            .on_key_down(cx.listener(|tab, _, _, cx| tab.explain(cx)));
+        let el = on!(el, cx, moving,
             ReviewDown => |t, _, cx| t.arrow(true, cx),
             ReviewUp => |t, _, cx| t.arrow(false, cx),
             ReviewLeft => |t, _, cx| t.leave_side(cx),
@@ -186,6 +218,14 @@ impl ReviewTab {
             ReviewPrevChange => |t, _, cx| t.next_change(false, cx),
             ReviewNextComment => |t, _, cx| t.next_comment(true, cx),
             ReviewPrevComment => |t, _, cx| t.next_comment(false, cx),
+        );
+        let el = on!(el, cx, once,
+            ReviewBack => |t, w, cx| match t.covered(cx) {
+                true => Did::Passed,
+                false => t.step_back(w, cx),
+            },
+        );
+        on!(el, cx, acting,
             ReviewOpen => |t, w, cx| t.open_here(w, cx),
             ReviewFilter => |t, w, cx| t.focus_filter(w, cx),
             ReviewComment => |t, w, cx| t.comment_here(w, cx),
@@ -206,24 +246,130 @@ impl ReviewTab {
             ReviewPlanTab => |t, _, cx| t.toggle_plan(cx),
             ReviewOpenFile => |t, _, cx| t.open_in_editor(cx),
             ReviewOpenPlan => |t, w, cx| t.open_plan_doc(w, cx),
-            ReviewBack => |t, w, cx| t.step_back(w, cx),
             ReviewClose => |t, _, cx| t.close_review(cx),
-            ReviewKeys => |_, w, cx| super::shortcuts::open(w, cx),
+            ReviewKeys => |_, w, cx| {
+                super::shortcuts::open(w, cx);
+                Did::Acted
+            },
         )
     }
 
-    pub(super) fn keep_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if window.has_active_dialog(cx) || self.keys.gone.is_empty() {
+    fn covered(&self, cx: &mut Context<Self>) -> bool {
+        (self.services.nav)
+            .update(cx, |n, cx| n.layered(cx))
+            .unwrap_or_default()
+    }
+
+    fn moving(
+        &mut self,
+        run: fn(&mut Self, &mut Window, &mut Context<Self>),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.covered(cx) {
             return;
         }
-        if self.keys.gone.drain(..).any(|h| h.is_focused(window)) {
-            self.refocus(window, cx);
+        let writing = self.writing_in(window, cx).map(|c| Stop::of(&c));
+        run(self, window, cx);
+        if writing.is_some_and(|w| self.keys.at.as_ref().is_none_or(|(at, _)| *at != w)) {
+            self.keys.focus.focus(window, cx);
         }
     }
 
-    pub(super) fn refocus(&self, window: &mut Window, cx: &mut App) {
-        let focus = self.keys.focus.clone();
-        window.defer(cx, move |window, cx| focus.focus(window, cx));
+    fn acting(
+        &mut self,
+        run: fn(&mut Self, &mut Window, &mut Context<Self>) -> Did,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.covered(cx) {
+            self.once(run, window, cx);
+        }
+    }
+
+    fn once(
+        &mut self,
+        run: fn(&mut Self, &mut Window, &mut Context<Self>) -> Did,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !press::once(cx) {
+            return;
+        }
+        let press = press::count(cx);
+        let earlier = self.keys.tried.take().filter(|t| t.press == press);
+        let refusal = match run(self, window, cx) {
+            Did::Acted => return,
+            Did::Passed => return cx.propagate(),
+            Did::Nothing => None,
+            Did::Refused(why) => Some(why),
+        };
+        self.keys.tried = Some(Tried {
+            press,
+            refusal: refusal.or(earlier.and_then(|t| t.refusal)),
+        });
+        cx.propagate();
+    }
+
+    fn explain(&mut self, cx: &mut Context<Self>) {
+        let press = press::count(cx);
+        let Some(tried) = self.keys.tried.take().filter(|t| t.press == press) else {
+            return;
+        };
+        if let Some(why) = tried.refusal {
+            press::hold_typing(cx);
+            self.note(why.into(), cx);
+        }
+        cx.stop_propagation();
+    }
+
+    fn boxes<'a>(&'a self, cx: &'a App) -> impl Iterator<Item = FocusHandle> + 'a {
+        (self.composers.values().map(|c| c.input.focus_handle(cx)))
+            .chain(self.submit.iter().map(|s| s.summary.focus_handle(cx)))
+            .chain(std::iter::once(self.filter.focus_handle(cx)))
+    }
+
+    fn writing_in(&self, window: &Window, cx: &App) -> Option<Compose> {
+        self.composers
+            .iter()
+            .find(|(_, c)| c.input.focus_handle(cx).is_focused(window))
+            .map(|(compose, _)| compose.clone())
+    }
+
+    pub(super) fn follow_focus(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let focused = self.boxes(cx).find(|h| h.is_focused(window));
+        let kept = (self.keys.writing.take())
+            .filter(|h| !self.keys.focus.is_focused(window) && self.boxes(cx).any(|b| b == *h));
+        self.keys.writing = focused.or(kept);
+        let slot = self.writing_in(window, cx).and_then(|compose| {
+            let (side, line) = self.slot_of(&Stop::of(&compose), cx)?;
+            Some((side, line, self.composers[&compose].input.focus_handle(cx)))
+        });
+        if let Some(diff) = self.shown_diff(cx) {
+            diff.update(cx, |d, _| d.keep_drawn(slot));
+        }
+    }
+
+    pub(super) fn regain(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(nav) = self.services.nav.upgrade() else {
+            return;
+        };
+        let nav = nav.read(cx);
+        let ours = super::shown(nav) && nav.reviewing.as_deref() == Some(self.ws.as_str());
+        if !ours || nav.overlay.is_some() || window.has_active_dialog(cx) {
+            return;
+        }
+        let lost = window.focused(cx);
+        self.keys.writing.take_if(|h| Some(&*h) == lost.as_ref());
+        let home = self.keys.home();
+        // WHY: a popover shut by its own shortcut gives focus back after the frame that closes it,
+        // to a field nothing draws. GPUI also schedules no frame for a focus change made in here.
+        window.defer(cx, move |window, cx| {
+            if window.context_stack().is_empty() {
+                home.focus(window, cx);
+            }
+            window.refresh();
+        });
     }
 
     pub(super) fn bright(&self, area: Area, window: &Window, cx: &App) -> bool {
@@ -379,13 +525,14 @@ impl ReviewTab {
             .or_else(|| (ordered.len() > 1).then(|| ordered[(index + 1) % ordered.len()]))
     }
 
-    fn toggle_viewed(&mut self, cx: &mut Context<Self>) {
+    fn toggle_viewed(&mut self, cx: &mut Context<Self>) -> Did {
         let Some((_, file)) = self.current(cx).filter(|_| self.on_files(cx)) else {
-            return;
+            return Did::Nothing;
         };
         let path = file.path.clone();
         let viewed = self.viewed(cx).contains(path.as_str());
         self.set_viewed(&path, !viewed, cx);
+        Did::Acted
     }
 
     pub(super) fn shown_diff(&self, cx: &App) -> Option<Entity<DiffView>> {
@@ -636,11 +783,7 @@ impl ReviewTab {
         if self.keys.area == Area::Diff {
             return;
         }
-        self.keys.area = Area::Diff;
-        if self.keys.coasting() {
-            self.keys.coast = None;
-            self.follow(cx);
-        }
+        self.stop_here(cx);
         match (&self.keys.at, self.shown_diff(cx)) {
             (Some(_), _) => self.keys.chase.set(true),
             (None, Some(diff)) => diff.read(cx).reveal(),
@@ -759,8 +902,26 @@ impl ReviewTab {
         }
     }
 
+    fn awaits(
+        &mut self,
+        arriving: Arrive,
+        wanted: impl Fn(&ReviewFile) -> bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let waits = self.loading(cx) && self.current(cx).is_some_and(|(_, f)| wanted(f));
+        if waits {
+            self.keys.arriving = Some(arriving);
+            self.stop_here(cx);
+        }
+        waits
+    }
+
     fn next_change(&mut self, forward: bool, cx: &mut Context<Self>) {
         if !self.on_files(cx) {
+            return;
+        }
+        let changed = |f: &ReviewFile| !f.binary && f.additions + f.deletions > 0;
+        if self.awaits(Arrive::Change(forward), changed, cx) {
             return;
         }
         let diff = self.shown_diff(cx);
@@ -777,12 +938,7 @@ impl ReviewTab {
                 self.enter_diff(cx);
                 self.put_row(row, cx);
             }
-            None => self.carry(
-                forward,
-                Arrive::Change(forward),
-                |f| !f.binary && f.additions + f.deletions > 0,
-                cx,
-            ),
+            None => self.carry(forward, Arrive::Change(forward), changed, cx),
         }
     }
 
@@ -819,10 +975,13 @@ impl ReviewTab {
             .map(|c| c.path.clone())
             .chain(review.notes.iter().map(|n| n.path.clone()))
             .chain(self.composers.keys().filter_map(|c| match c {
-                Compose::Line { path, .. } => Some(path.clone()),
+                Compose::Line { path, .. } | Compose::Pending(path) => Some(path.clone()),
                 _ => None,
             }))
             .collect();
+        if self.awaits(Arrive::Comment(forward), |f| talked.contains(&f.path), cx) {
+            return;
+        }
         self.carry(
             forward,
             Arrive::Comment(forward),
@@ -835,13 +994,13 @@ impl ReviewTab {
         &mut self,
         want: impl Fn(&Self, &Stop, &App) -> Option<T>,
         cx: &mut Context<Self>,
-    ) -> Option<T> {
+    ) -> Aim<T> {
         if let Some((stop, _)) = &self.keys.at {
-            let found = want(self, stop, cx);
-            if found.is_some() {
-                self.enter_diff(cx);
-            }
-            return found;
+            let Some(found) = want(self, stop, cx) else {
+                return Aim::Nowhere;
+            };
+            self.enter_diff(cx);
+            return Aim::At(found);
         }
         let mut found: Vec<(Stop, T)> = Vec::new();
         for stop in self.stops_here(cx) {
@@ -852,13 +1011,16 @@ impl ReviewTab {
             }
         }
         if found.is_empty() {
-            return None;
+            return Aim::Nowhere;
         }
         let several = found.len() > 1;
         let (stop, target) = found.swap_remove(0);
         self.keys.area = Area::Diff;
         self.land(stop, cx);
-        (!several).then_some(target)
+        match several {
+            true => Aim::Several,
+            false => Aim::At(target),
+        }
     }
 
     fn root_of(&self, comment: &str, cx: &App) -> Option<String> {
@@ -889,29 +1051,29 @@ impl ReviewTab {
         }
     }
 
-    fn open_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_here(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Did {
         if !self.keys.focus.is_focused(window) {
-            return cx.propagate();
+            return Did::Passed;
         }
         if self.showing == Showing::Plan {
             if let Some((_, path)) = self.chip_here(cx) {
                 self.keys.area = Area::Files;
                 self.select_from_plan(&path, cx);
             }
-            return;
+            return Did::Acted;
         }
         if self.keys.area == Area::Files {
             if self.on_files(cx) {
                 self.enter_diff(cx);
             }
-            return;
+            return Did::Acted;
         }
         let Some((stop, _)) = self.keys.at.clone() else {
             let spot = self.shown_diff(cx).and_then(|d| d.read(cx).spot());
             if let (Some(diff), Some(Spot::Collapsed(id))) = (self.shown_diff(cx), spot) {
                 diff.update(cx, |d, cx| d.expand(id, cx));
             }
-            return;
+            return Did::Acted;
         };
         match &stop {
             Stop::Draft(compose) => self.focus_draft(compose, window, cx),
@@ -937,6 +1099,7 @@ impl ReviewTab {
                 }
             }
         }
+        Did::Acted
     }
 
     pub(super) fn focus_draft(
@@ -951,34 +1114,159 @@ impl ReviewTab {
         }
     }
 
-    fn comment_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(diff) = self.shown_diff(cx).filter(|_| self.on_files(cx)) else {
-            return;
-        };
-        let host = match &self.keys.at {
+    fn host(&self, cx: &App) -> Option<(Side, u32)> {
+        let diff = self.shown_diff(cx)?;
+        let diff = diff.read(cx);
+        match &self.keys.at {
             Some((stop, _)) => self.slot_of(stop, cx),
-            None => match diff.read(cx).spot() {
+            None => match diff.spot() {
                 Some(Spot::Line(side, line)) => Some((side, line)),
                 _ => None,
             },
+        }
+        .filter(|(side, line)| diff.takes_comment(*side, *line))
+    }
+
+    fn loading(&self, cx: &App) -> bool {
+        self.on_files(cx) && self.shown_diff(cx).is_none() && !self.no_diff(cx)
+    }
+
+    fn stop_here(&mut self, cx: &mut Context<Self>) {
+        self.keys.area = Area::Diff;
+        if self.keys.coast.take().is_some() {
+            self.follow(cx);
+        }
+        cx.notify();
+    }
+
+    fn comment_here(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Did {
+        let Some((_, file)) = self.current(cx).filter(|_| self.on_files(cx)) else {
+            return Did::Refused("Open a file to comment on it");
         };
-        if let Some((side, line)) = host.filter(|(s, l)| diff.read(cx).takes_comment(*s, *l)) {
-            self.enter_diff(cx);
-            self.compose_line(side, line, window, cx);
+        let pending = Compose::Pending(file.path.clone());
+        if self.loading(cx) || self.composers.contains_key(&pending) {
+            self.stop_here(cx);
+            self.open_composer(pending, String::new(), "", window, cx);
+            return Did::Acted;
+        }
+        if self.no_diff(cx) {
+            return Did::Refused(NO_COMMENTS);
+        }
+        let Some((side, line)) = self.host(cx) else {
+            return Did::Refused("This line can't take a comment");
+        };
+        self.enter_diff(cx);
+        self.compose_line(side, line, window, cx);
+        Did::Acted
+    }
+
+    pub(super) fn pending(&self, cx: &App) -> Option<Compose> {
+        let pending = Compose::Pending(self.pane.as_ref()?.path.clone());
+        (self.data(cx).is_some() && self.composers.contains_key(&pending)).then_some(pending)
+    }
+
+    pub(super) fn queue_pending(&mut self, pending: &Compose, cx: &mut Context<Self>) {
+        let loading = self.loading(cx);
+        if let Some(c) = self.composers.get_mut(pending).filter(|_| loading) {
+            c.queued = true;
+            cx.notify();
         }
     }
 
-    fn reply_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.on_files(cx) {
+    pub(super) fn resolve_pending(&mut self, pending: Compose, cx: &mut Context<Self>) {
+        let host = self.host(cx).or_else(|| {
+            let diff = self.shown_diff(cx)?;
+            let diff = diff.read(cx);
+            [Side::Modified, Side::Original]
+                .into_iter()
+                .map(|side| (side, 1))
+                .find(|(side, line)| diff.takes_comment(*side, *line))
+        });
+        match (host, self.loading(cx)) {
+            (Some(host), _) => {
+                let (tab, window) = (cx.weak_entity(), self.keys.window);
+                cx.defer(move |cx| {
+                    let _ = window.update(cx, |_, window, cx| {
+                        let _ = tab.update(cx, |t, cx| t.move_pending(&pending, host, window, cx));
+                    });
+                });
+            }
+            (None, true) => {}
+            (None, false) => {
+                if let Some(c) = self.composers.get_mut(&pending) {
+                    c.queued = false;
+                    c.error = Some(UiError {
+                        code: "review_file_takes_no_comments".into(),
+                        message: NO_COMMENTS.into(),
+                        remedy: None,
+                    });
+                }
+            }
+        }
+    }
+
+    fn move_pending(
+        &mut self,
+        pending: &Compose,
+        (side, line): (Side, u32),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(path) = (self.pane.as_ref().map(|p| p.path.clone()))
+            .filter(|path| *pending == Compose::Pending(path.clone()))
+        else {
             return;
+        };
+        let Some(mut moved) = self.composers.remove(pending) else {
+            return;
+        };
+        let writing = moved.input.focus_handle(cx).is_focused(window);
+        let send = std::mem::take(&mut moved.queued);
+        moved.error = None;
+        moved.anchor = self.line_text(side, line, cx);
+        let compose = Compose::Line { path, side, line };
+        match self.composers.get(&compose) {
+            None => {
+                self.composers.insert(compose.clone(), moved);
+            }
+            Some(kept) => {
+                let (old, new) = (kept.input.read(cx).value(), moved.input.read(cx).value());
+                let text = [old.trim_end(), new.trim_start()]
+                    .into_iter()
+                    .filter(|t| !t.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                kept.input.clone().update(cx, |s, cx| {
+                    let end = text.len();
+                    s.set_value(text, window, cx);
+                    s.set_selected_range(end..end, cx);
+                    if writing {
+                        s.focus(window, cx);
+                    }
+                });
+            }
+        }
+        self.place(cx);
+        if writing {
+            self.point_at_draft(&compose, cx);
+        }
+        if send {
+            self.send_composer(&compose, cx);
+        }
+    }
+
+    fn reply_here(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Did {
+        const NONE: Did = Did::Refused("There's no conversation here to reply to");
+        if !self.on_files(cx) {
+            return NONE;
         }
         let want = |t: &Self, stop: &Stop, cx: &App| t.conversation(stop, cx);
         match self.aim(want, cx) {
-            Some(Conversation::Thread(root)) => {
+            Aim::At(Conversation::Thread(root)) => {
                 self.shown.insert(root.clone());
                 self.compose_reply(&root, window, cx);
             }
-            Some(Conversation::Note(note)) => match self.answer_to(&note) {
+            Aim::At(Conversation::Note(note)) => match self.answer_to(&note) {
                 Some(root) => {
                     self.shown.insert(note);
                     self.shown.insert(root.clone());
@@ -986,8 +1274,10 @@ impl ReviewTab {
                 }
                 None => self.compose_note_reply(&note, window, cx),
             },
-            None => {}
+            Aim::Several => press::hold_typing(cx),
+            Aim::Nowhere => return NONE,
         }
+        Did::Acted
     }
 
     fn own_comment(&self, stop: &Stop, cx: &App) -> Option<String> {
@@ -1000,97 +1290,114 @@ impl ReviewTab {
         }
     }
 
-    fn edit_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn edit_here(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Did {
+        const NONE: Did = Did::Refused("There's no comment here you can edit");
         if !self.on_files(cx) {
-            return;
+            return NONE;
         }
         if let Some((Stop::Draft(compose), _)) = self.keys.at.clone() {
-            return self.focus_draft(&compose, window, cx);
+            self.focus_draft(&compose, window, cx);
+            return Did::Acted;
         }
-        if let Some(id) = self.aim(Self::own_comment, cx) {
-            if let Some(root) = self.root_of(&id, cx) {
-                self.shown.insert(root);
+        match self.aim(Self::own_comment, cx) {
+            Aim::At(id) => {
+                if let Some(root) = self.root_of(&id, cx) {
+                    self.shown.insert(root);
+                }
+                self.compose_edit(&id, window, cx);
             }
-            self.compose_edit(&id, window, cx);
+            Aim::Several => press::hold_typing(cx),
+            Aim::Nowhere => return NONE,
         }
+        Did::Acted
     }
 
-    fn delete_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn delete_here(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Did {
         if !self.on_files(cx) {
-            return;
+            return Did::Nothing;
         }
         let want = |t: &Self, stop: &Stop, cx: &App| match stop {
             Stop::Draft(compose) => t.composers.contains_key(compose).then(|| stop.clone()),
             _ => t.own_comment(stop, cx).map(Stop::Comment),
         };
         match self.aim(want, cx) {
-            Some(Stop::Draft(compose)) => self.discard(&compose, window, cx),
-            Some(Stop::Comment(id)) => {
+            Aim::At(Stop::Draft(compose)) => self.discard(&compose, window, cx),
+            Aim::At(Stop::Comment(id)) => {
                 let edit = Compose::Edit(id.clone());
                 match self.composers.contains_key(&edit) {
                     true => self.discard(&edit, window, cx),
                     false => slots::confirm_delete(&cx.weak_entity(), &id, window, cx),
                 }
             }
-            _ => {}
+            Aim::Several => {}
+            Aim::At(Stop::Note(_)) | Aim::Nowhere => return Did::Nothing,
         }
+        Did::Acted
     }
 
-    fn resolve_here(&mut self, cx: &mut Context<Self>) {
+    fn resolve_here(&mut self, cx: &mut Context<Self>) -> Did {
         if !self.on_files(cx) {
-            return;
+            return Did::Nothing;
         }
         let want = |t: &Self, stop: &Stop, cx: &App| t.conversation(stop, cx);
         match self.aim(want, cx) {
-            Some(Conversation::Thread(root)) => {
+            Aim::At(Conversation::Thread(root)) => {
                 let resolved = self.comment(&root, cx).is_some_and(|c| c.resolved);
                 self.settle_on(Stop::Comment(root.clone()), cx);
                 self.resolve(&root, !resolved, cx);
             }
-            Some(Conversation::Note(note)) => {
+            Aim::At(Conversation::Note(note)) => {
                 let resolved = self
                     .data(cx)
                     .is_some_and(|r| r.notes.iter().any(|n| n.id == note && n.resolved));
                 self.settle_on(Stop::Note(note.clone()), cx);
                 self.resolve_note(&note, !resolved, cx);
             }
-            None => {}
+            Aim::Several => {}
+            Aim::Nowhere => return Did::Nothing,
+        }
+        Did::Acted
+    }
+
+    fn send_here(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Did {
+        let composing = |s: &Entity<TextareaState>| s.read(cx).is_composing();
+        if let Some(compose) = self.writing_in(window, cx) {
+            if composing(&self.composers[&compose].input) {
+                return Did::Passed;
+            }
+            self.send_composer(&compose, cx);
+            return Did::Acted;
+        }
+        let summary = (self.submit.as_ref().map(|s| &s.summary))
+            .filter(|s| s.focus_handle(cx).is_focused(window));
+        match summary.map(composing) {
+            Some(true) => Did::Passed,
+            Some(false) => {
+                self.send_submit(cx);
+                Did::Acted
+            }
+            None => Did::Nothing,
         }
     }
 
-    fn send_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let writing = self
-            .composers
-            .iter()
-            .find(|(_, c)| c.input.read(cx).focus_handle(cx).is_focused(window))
-            .map(|(compose, c)| (compose.clone(), c.input.read(cx).is_composing()));
-        let drafted = match &self.keys.at {
-            Some((Stop::Draft(c), _)) => Some(c.clone()),
-            Some((Stop::Comment(id), _)) => Some(Compose::Edit(id.clone())),
-            _ => None,
-        }
-        .filter(|c| self.composers.contains_key(c) && self.keys.focus.is_focused(window));
-        match (writing, self.submit.is_some(), drafted) {
-            (Some((_, true)), _, _) => cx.propagate(),
-            (Some((compose, false)), _, _) => self.send_composer(&compose, cx),
-            (None, true, _) => self.send_submit(cx),
-            (None, false, Some(compose)) => self.send_composer(&compose, cx),
-            (None, false, None) => cx.propagate(),
-        }
-    }
-
-    fn resend_undelivered(&mut self, cx: &mut Context<Self>) {
+    fn resend_undelivered(&mut self, cx: &mut Context<Self>) -> Did {
         let undelivered = self.data(cx).is_some_and(model::undelivered);
-        if undelivered && !deliver::delivering(&self.ws, cx) {
-            self.resend(cx);
+        if !undelivered || deliver::delivering(&self.ws, cx) {
+            return Did::Nothing;
         }
+        self.resend(cx);
+        Did::Acted
     }
 
-    fn focus_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn focus_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Did {
+        if self.current(cx).is_none() {
+            return Did::Refused("There are no files to filter");
+        }
         self.showing = Showing::Files;
         self.keys.area = Area::Files;
         self.filter.update(cx, |s, cx| s.focus(window, cx));
         cx.notify();
+        Did::Acted
     }
 
     pub(super) fn leave_filter(&mut self, pick: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -1105,9 +1412,9 @@ impl ReviewTab {
         cx.notify();
     }
 
-    fn toggle_layout(&mut self, cx: &mut Context<Self>) {
+    fn toggle_layout(&mut self, cx: &mut Context<Self>) -> Did {
         if !self.on_files(cx) || self.one_sided() {
-            return;
+            return Did::Nothing;
         }
         let mode = match self.mode {
             DiffMode::Unified => DiffMode::Split,
@@ -1119,27 +1426,30 @@ impl ReviewTab {
             (None, Some(diff)) if self.keys.area == Area::Diff => diff.read(cx).reveal(),
             _ => {}
         }
+        Did::Acted
     }
 
-    fn toggle_group_by(&mut self, cx: &mut Context<Self>) {
+    fn toggle_group_by(&mut self, cx: &mut Context<Self>) -> Did {
         let by = match self.layout(cx).1.filter(|_| self.on_files(cx)) {
             Some(GroupBy::Task) => GroupBy::Folder,
             Some(GroupBy::Folder) => GroupBy::Task,
-            None => return,
+            None => return Did::Nothing,
         };
         self.choose_group_by(by, cx);
         self.keys.show_file.set(true);
+        Did::Acted
     }
 
-    fn toggle_plan(&mut self, cx: &mut Context<Self>) {
+    fn toggle_plan(&mut self, cx: &mut Context<Self>) -> Did {
         match self.showing {
             Showing::Plan => self.show(Showing::Files, cx),
             Showing::Files if self.plan_read(cx).is_some() => {
                 self.show(Showing::Plan, cx);
                 self.keys.chase.set(true);
             }
-            Showing::Files => {}
+            Showing::Files => return Did::Nothing,
         }
+        Did::Acted
     }
 
     pub(super) fn chip_here(&self, cx: &App) -> Option<(String, String)> {
@@ -1168,48 +1478,37 @@ impl ReviewTab {
         cx.notify();
     }
 
-    fn open_in_editor(&mut self, cx: &mut Context<Self>) {
+    fn open_in_editor(&mut self, cx: &mut Context<Self>) -> Did {
         let effect = self
             .current(cx)
             .filter(|_| self.on_files(cx))
             .and_then(|(_, file)| self.open_effect(file, cx));
-        if let Some(effect) = effect {
-            effects::run(effect, cx);
+        match effect {
+            Some(effect) => effects::run(effect, cx),
+            None => return Did::Nothing,
         }
+        Did::Acted
     }
 
-    fn open_plan_doc(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_plan_doc(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Did {
         let Some(path) = self.plan_doc.as_ref().map(|(path, _, _)| path.clone()) else {
-            return;
+            return Did::Nothing;
         };
         let from = self.workstream(cx).map(|w| w.item.project_path.clone());
         let _ = (self.services.nav).update(cx, |n, cx| n.show_doc(path, from, window, cx));
+        Did::Acted
     }
 
-    fn close_review(&mut self, cx: &mut Context<Self>) {
+    fn close_review(&mut self, cx: &mut Context<Self>) -> Did {
         let _ = self.services.nav.update(cx, super::close);
+        Did::Acted
     }
 
-    pub(super) fn esc_taken(&self, cx: &mut App) {
-        let _ = self.services.nav.update(cx, |n, cx| n.esc_taken(cx));
-    }
-
-    fn step_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (held, layered) = self
-            .services
-            .nav
-            .update(cx, |n, cx| (n.esc_held(cx), n.layered(cx)))
-            .unwrap_or_default();
-        if held {
-            return;
-        }
-        if layered {
-            return cx.propagate();
-        }
-        self.esc_taken(cx);
+    fn step_back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Did {
         self.keys.focus.focus(window, cx);
         if self.submit.is_some() {
-            return self.close_submit(window, cx);
+            self.close_submit(window, cx);
+            return Did::Acted;
         }
         match (self.showing, self.keys.area) {
             (Showing::Plan, _) => self.show(Showing::Files, cx),
@@ -1223,8 +1522,9 @@ impl ReviewTab {
                 self.keys.show_file.set(true);
                 cx.notify();
             }
-            (Showing::Files, Area::Files) => self.close_review(cx),
+            (Showing::Files, Area::Files) => return self.close_review(cx),
         }
+        Did::Acted
     }
 
     fn tree_row(&self, cx: &App) -> Option<usize> {

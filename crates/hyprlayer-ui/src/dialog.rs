@@ -16,6 +16,7 @@ use gpui_component::dialog::{Dialog, DialogEntrance, DialogId};
 
 use crate::button::{Variant, button};
 use crate::icon::{Key, Size as IconSize, icon};
+use crate::keys;
 use crate::scale::zpx;
 use crate::theme::{Ground, tokens};
 use crate::track::tracked;
@@ -125,7 +126,7 @@ pub fn confirm_footer(
 #[derive(Clone)]
 pub struct Buttons {
     handles: Rc<[FocusHandle]>,
-    first: Rc<Cell<Option<usize>>>,
+    begun: Rc<Cell<bool>>,
     bound: Rc<RefCell<BTreeSet<usize>>>,
 }
 
@@ -135,16 +136,20 @@ impl Buttons {
             handles: (0..count)
                 .map(|ix| cx.focus_handle().tab_index(ix as isize).tab_stop(true))
                 .collect(),
-            first: Rc::default(),
+            begun: Rc::default(),
             bound: Rc::default(),
         }
     }
 
-    pub fn begin(&self, first: usize, window: &mut Window, cx: &mut App) {
+    pub fn begin(&self, first: Option<usize>, window: &mut Window, cx: &mut App) {
         self.bound.borrow_mut().clear();
-        if self.first.replace(Some(first)).is_none() {
-            self.handles[first].focus(window, cx);
+        if let Some(first) = first.filter(|_| !self.begun.replace(first.is_some())) {
+            self.focus(first, window, cx);
         }
+    }
+
+    pub fn focus(&self, ix: usize, window: &mut Window, cx: &mut App) {
+        self.handles[ix].focus(window, cx);
     }
 
     pub fn chosen(&self, window: &Window) -> Option<usize> {
@@ -171,24 +176,25 @@ impl Buttons {
 
     pub fn arrows(&self, el: Div) -> Div {
         let buttons = self.clone();
-        el.on_key_down(move |e: &KeyDownEvent, window, cx| {
-            let bound = buttons.bound.borrow();
-            let n = bound.len();
-            let at = buttons
-                .chosen(window)
-                .and_then(|at| bound.iter().position(|ix| *ix == at));
-            let to = match (e.keystroke.key.as_str(), at) {
-                ("right" | "down", Some(at)) => (at + 1) % n,
-                ("left" | "up", Some(at)) => (at + n - 1) % n,
-                _ => return,
-            };
-            let to = bound.iter().nth(to).copied();
-            drop(bound);
-            if let Some(to) = to {
-                buttons.handles[to].focus(window, cx);
-            }
-            cx.stop_propagation();
-        })
+        el.capture_key_up(|e, _, cx| keys::released(e, cx))
+            .on_key_down(move |e: &KeyDownEvent, window, cx| {
+                let bound = buttons.bound.borrow();
+                let n = bound.len();
+                let at = buttons
+                    .chosen(window)
+                    .and_then(|at| bound.iter().position(|ix| *ix == at));
+                let to = match (e.keystroke.key.as_str(), at) {
+                    ("right" | "down", Some(at)) => (at + 1) % n,
+                    ("left" | "up", Some(at)) => (at + n - 1) % n,
+                    _ => return,
+                };
+                let to = bound.iter().nth(to).copied();
+                drop(bound);
+                if let Some(to) = to {
+                    buttons.handles[to].focus(window, cx);
+                }
+                cx.stop_propagation();
+            })
     }
 }
 
@@ -211,7 +217,7 @@ pub fn ask(
         on_confirm(window, cx);
     });
     open(window, cx, move |dialog, window, cx| {
-        buttons.begin(1, window, cx);
+        buttons.begin(Some(1), window, cx);
         let (enter, click) = (confirm.clone(), confirm.clone());
         let chosen = buttons.clone();
         let small = |ix: usize, (id, label): (&'static str, &'static str), variant: Variant| {
@@ -226,6 +232,7 @@ pub fn ask(
             .close_button(false)
             .on_ok(move |_, window, cx| {
                 match chosen.chosen(window) {
+                    _ if !keys::once(cx) => {}
                     Some(1) => enter(window, cx),
                     _ => window.close_dialog(cx),
                 }

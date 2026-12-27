@@ -107,7 +107,7 @@ impl Render for ReviewTab {
             cx.defer_in(window, |tab, window, cx| tab.arrive(window, cx));
         }
         self.hold_implement(cx);
-        self.keep_focus(window, cx);
+        self.follow_focus(window, cx);
         let on_line = self.mark_line(window, cx);
         if let Some(diff) = self.shown_diff(cx) {
             diff.update(cx, |d, _| d.paint_cursor(on_line));
@@ -224,7 +224,7 @@ impl ReviewTab {
                         ))
                         .when(busy, |b| b.opacity(0.5).cursor_default())
                         .when(!busy, |b| {
-                            b.on_click(act(weak, |tab, _, cx| tab.mark_all_viewed(cx)))
+                            b.on_click(act(weak, |tab, _, cx| drop(tab.mark_all_viewed(cx))))
                         }),
                     ))
                 })
@@ -258,7 +258,9 @@ impl ReviewTab {
             })
             .when(blocked, |b| b.opacity(0.5).cursor_default())
             .when(!blocked, |b| {
-                b.on_click(act(weak, |tab, window, cx| tab.open_submit(window, cx)))
+                b.on_click(act(weak, |tab, window, cx| {
+                    drop(tab.open_submit(window, cx))
+                }))
             }),
         );
         let ws = self.workstream(cx);
@@ -672,7 +674,7 @@ impl ReviewTab {
                                 let weak = weak.clone();
                                 move |_: &Escape, window, cx| {
                                     let _ = weak.update(cx, |t, cx| {
-                                        t.esc_taken(cx);
+                                        hyprlayer_ui::keys::spend(cx);
                                         t.leave_filter(false, window, cx)
                                     });
                                 }
@@ -922,7 +924,7 @@ impl ReviewTab {
                     .tab_index(0)
                     .focus_visible(move |s| s.bg(hover))
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                    .on_click(act(weak, |tab, _, cx| tab.viewed_next(cx))),
+                    .on_click(act(weak, |tab, _, cx| drop(tab.viewed_next(cx)))),
                 ))
             });
         div()
