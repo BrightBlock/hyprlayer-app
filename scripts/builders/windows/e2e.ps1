@@ -37,7 +37,7 @@ $lock.SetLength(0)
 $holder = [Text.Encoding]::UTF8.GetBytes("pid $PID, since $((Get-Date).ToUniversalTime().ToString('o')), in $Work`n")
 $lock.Write($holder, 0, $holder.Length); $lock.Flush()
 
-Step 'Pruning the E2E dirs of gone checkouts and idle ones'
+Step 'Pruning the E2E dirs of archived worktrees and idle ones'
 try {
   & (Join-Path $Run 'prune-e2e.ps1') -Root (Split-Path $Work) -ArchivedFile (Join-Path $Run 'archived.txt') `
     -MaxAgeDays $MaxAgeDays -Current (Split-Path -Leaf $Work)
