@@ -30,6 +30,7 @@ pub enum ParsedLine {
         uuid: Option<String>,
         is_replay: bool,
         is_synthetic: bool,
+        origin: Option<Origin>,
     },
     PartialText {
         text: String,
@@ -83,6 +84,10 @@ pub enum ParsedLine {
     CommandLifecycle {
         command_uuid: String,
         state: String,
+        wakeup: bool,
+    },
+    MessageHeld {
+        to: String,
     },
     PermissionMode {
         mode: PermissionMode,
@@ -93,6 +98,17 @@ pub enum ParsedLine {
     },
     Unknown {
         raw: String,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub enum Origin {
+    Human,
+    Peer {
+        name: Option<String>,
+        address: Option<String>,
+        pid: Option<u32>,
+        body: Option<String>,
     },
 }
 
@@ -135,6 +151,12 @@ pub fn parse_line(line: &str) -> ParsedLine {
                     model: str_field(&v, "model"),
                     tools: string_list(v.get("tools")),
                     mcp_servers: mcp_server_names(v.get("mcp_servers")),
+                },
+                "informational" => match held_recipient(&v) {
+                    Some(to) => ParsedLine::MessageHeld { to },
+                    None => ParsedLine::System {
+                        subtype: "informational".into(),
+                    },
                 },
                 "compact_boundary" => {
                     let meta = v.get("compact_metadata");
@@ -213,9 +235,10 @@ pub fn parse_line(line: &str) -> ParsedLine {
                 .get("isSynthetic")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+            let is_replay = v.get("isReplay").and_then(Value::as_bool).unwrap_or(false);
             // claude sends a manual /compact's summary as plain string content.
             let blocks = match v.pointer("/message/content").and_then(Value::as_str) {
-                Some(text) if is_synthetic => vec![Block::Text {
+                Some(text) if is_synthetic || is_replay => vec![Block::Text {
                     text: text.to_string(),
                 }],
                 _ => parse_blocks(v.get("message")),
@@ -224,8 +247,9 @@ pub fn parse_line(line: &str) -> ParsedLine {
                 blocks,
                 parent_id: str_field(&v, "parent_tool_use_id"),
                 uuid: str_field(&v, "uuid"),
-                is_replay: v.get("isReplay").and_then(Value::as_bool).unwrap_or(false),
+                is_replay,
                 is_synthetic,
+                origin: v.get("origin").and_then(parse_origin),
             }
         }
         Some("stream_event") => parse_stream_event(&v),
@@ -261,6 +285,7 @@ pub fn parse_line(line: &str) -> ParsedLine {
             Some(command_uuid) => ParsedLine::CommandLifecycle {
                 command_uuid,
                 state: str_field(&v, "state").unwrap_or_default(),
+                wakeup: v.get("wakeup_source").is_some_and(Value::is_string),
             },
             None => ParsedLine::System {
                 subtype: "command_lifecycle".into(),
@@ -270,6 +295,33 @@ pub fn parse_line(line: &str) -> ParsedLine {
             raw: trimmed.to_string(),
         },
     }
+}
+
+fn parse_origin(origin: &Value) -> Option<Origin> {
+    match origin.get("kind")?.as_str()? {
+        "human" => Some(Origin::Human),
+        // WHY: a subagent's final report, which its finished task already shows.
+        "peer" if origin["handback"] == true => None,
+        "peer" => Some(Origin::Peer {
+            name: str_field(origin, "name").filter(|name| !name.trim().is_empty()),
+            address: str_field(origin, "from"),
+            pid: origin
+                .get("verifiedPeerPid")
+                .and_then(Value::as_u64)
+                .and_then(|pid| pid.try_into().ok()),
+            body: str_field(origin, "body"),
+        }),
+        _ => None,
+    }
+}
+
+fn held_recipient(v: &Value) -> Option<String> {
+    let (to, _) = v
+        .get("content")?
+        .as_str()?
+        .strip_prefix("Cross-session message held by the receiving session (recipient: ")?
+        .split_once("). ")?;
+    Some(to.trim_start_matches('@').to_string())
 }
 
 fn parse_stream_event(v: &Value) -> ParsedLine {

@@ -182,12 +182,32 @@
         },
         {
           "evidence": "as registered",
+          "guard": "Docs links in Settings open in the chosen browser",
+          "ok": true
+        },
+        {
+          "evidence": "as registered",
           "guard": "a bundle id or program file name resolves for links without opening Settings or rewriting disk",
           "ok": true
         },
         {
           "evidence": "as registered",
-          "guard": "an unmatched legacy value never guesses Google Chrome Beta, stays on disk, and still opens links as before",
+          "guard": "an unmatched legacy value shows a readable label instead of a raw path, stays on disk, and still opens links as before",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "label": "Google Chrome (not installed)"
+          },
+          "guard": "after real browser detection finishes, a removed browser shows (not installed)",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "heliumFound": true,
+            "utf8LabelOk": true
+          },
+          "guard": "Helium is offered as a detected browser",
           "ok": true
         }
       ],

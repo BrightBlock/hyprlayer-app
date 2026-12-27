@@ -280,26 +280,30 @@ fn card_row(
         })
 }
 
-fn pill(ok: bool, label: String, cx: &App) -> Div {
+fn pill(ok: bool, label: String, cx: &App) -> gpui::Stateful<Div> {
     let t = tokens(cx);
-    div()
-        .flex()
-        .items_center()
-        .gap(zpx(6.0))
-        .pl(zpx(8.0))
-        .pr(zpx(10.0))
-        .py(zpx(2.0))
-        .rounded_full()
-        .border_1()
-        .border_color(t.edge)
-        .typed(Type::Meta)
-        .child(
-            div()
-                .size(zpx(6.0))
-                .rounded_full()
-                .bg(if ok { t.ok } else { t.bad }),
-        )
-        .child(label)
+    let pill =
+        div()
+            .id(SharedString::from(format!("bundle-target:{label}")))
+            .max_w_full()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(zpx(6.0))
+            .pl(zpx(8.0))
+            .pr(zpx(10.0))
+            .py(zpx(2.0))
+            .rounded_full()
+            .border_1()
+            .border_color(t.edge)
+            .typed(Type::Meta)
+            .child(div().flex_none().size(zpx(6.0)).rounded_full().bg(if ok {
+                t.ok
+            } else {
+                t.bad
+            }))
+            .child(div().min_w_0().truncate().child(label.clone()));
+    titled(pill, label)
 }
 
 fn query<T, Fut>(
@@ -1309,11 +1313,7 @@ impl HyprlayerCard {
     /// server's config disables them.
     fn ready_row(&self, path: &str, window: &Window, cx: &mut Context<Self>) -> Div {
         let t = tokens(cx);
-        let reveal_label = if cfg!(target_os = "macos") {
-            "Reveal in Finder"
-        } else {
-            "Show in folder"
-        };
+        let reveal_label = hyprlayer_client::editors::reveal_in_file_manager_label();
         let remote = match self.ctx.connection.read(cx).target() {
             target @ Target::Remote(_) => Some(format!("The config is on {}", target.name())),
             _ => None,

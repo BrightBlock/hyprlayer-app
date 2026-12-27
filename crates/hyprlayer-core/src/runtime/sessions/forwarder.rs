@@ -32,6 +32,7 @@ pub(crate) struct RewindOutcome {
     pub epoch: u64,
     pub restart_seq: i64,
     pub removed: Vec<StoredEvent>,
+    pub removed_stops: Vec<SessionStop>,
 }
 
 /// Told the turn an interrupt or kill is about to cut, before the harness hears of it.
@@ -78,7 +79,12 @@ pub(crate) enum Control {
     RestoreAfterFailedRelaunch {
         cutoff: i64,
         removed: Vec<StoredEvent>,
+        removed_stops: Vec<SessionStop>,
         reply: oneshot::Sender<Result<()>>,
+    },
+    RecordStop {
+        driver: Arc<dyn AgentDriver>,
+        reply: oneshot::Sender<()>,
     },
     /// Interrupts or kills the harness between events, so the turn it cuts is the one open now.
     Cut {
@@ -311,16 +317,29 @@ impl ActorHandle {
         &self,
         cutoff: i64,
         removed: Vec<StoredEvent>,
+        removed_stops: Vec<SessionStop>,
     ) -> Result<()> {
         let (reply, reply_rx) = oneshot::channel();
         self.control
             .send(Control::RestoreAfterFailedRelaunch {
                 cutoff,
                 removed,
+                removed_stops,
                 reply,
             })
             .map_err(|_| actor_gone())?;
         reply_rx.await.map_err(|_| actor_gone())?
+    }
+
+    pub(crate) async fn record_stop(&self, driver: Arc<dyn AgentDriver>) {
+        let (reply, reply_rx) = oneshot::channel();
+        if self
+            .control
+            .send(Control::RecordStop { driver, reply })
+            .is_ok()
+        {
+            let _ = reply_rx.await;
+        }
     }
 
     pub(crate) async fn launched(
@@ -538,8 +557,12 @@ async fn run(
                     Some(Control::Rewind { cutoff, live, reply }) => {
                         let _ = reply.send(state.rewind(cutoff, live).await);
                     }
-                    Some(Control::RestoreAfterFailedRelaunch { cutoff, removed, reply }) => {
-                        let _ = reply.send(state.restore_after_failed_relaunch(cutoff, removed).await);
+                    Some(Control::RestoreAfterFailedRelaunch { cutoff, removed, removed_stops, reply }) => {
+                        let _ = reply.send(state.restore_after_failed_relaunch(cutoff, removed, removed_stops).await);
+                    }
+                    Some(Control::RecordStop { driver, reply }) => {
+                        state.record_stop(driver.open_prompts()).await;
+                        let _ = reply.send(());
                     }
                     Some(Control::Cut { driver, how, on_cut, reply }) => {
                         let _ = reply.send(state.cut(driver.as_ref(), how, on_cut).await);
@@ -1005,7 +1028,8 @@ impl ActorState {
 
         let sid = self.session_id.clone();
         let db = self.db.clone();
-        let removed = blocking(move || db.cut_session_events_from(&sid, cutoff)).await?;
+        let (removed, removed_stops) =
+            blocking(move || db.cut_session_events_from(&sid, cutoff)).await?;
 
         if let Some(workflow) = &self.workflow {
             let workflows = workflow.workflows.clone();
@@ -1070,6 +1094,7 @@ impl ActorState {
             epoch: self.epoch,
             restart_seq: self.seq,
             removed,
+            removed_stops,
         })
     }
 
@@ -1077,13 +1102,14 @@ impl ActorState {
         &mut self,
         cutoff: i64,
         removed: Vec<StoredEvent>,
+        removed_stops: Vec<SessionStop>,
     ) -> Result<()> {
         let sid = self.session_id.clone();
         let db = self.db.clone();
         let restore = removed.clone();
         blocking(move || {
             db.cut_session_events_from(&sid, cutoff)?;
-            db.restore_session_events(&sid, &restore)?;
+            db.restore_session_events(&sid, &restore, &removed_stops)?;
             db.set_session_state(&sid, SessionState::Idle)
         })
         .await?;

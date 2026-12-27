@@ -20,6 +20,7 @@ as raw `String`s or ad-hoc enums**.
 | `Stage` | `crates/hyprlayer-models/src/agent.rs` |
 | `SessionState` | `crates/hyprlayer-models/src/session.rs` |
 | `CutBy` | `crates/hyprlayer-models/src/session.rs` |
+| `CommandCause` | `crates/hyprlayer-models/src/session.rs` |
 | `WorktreeMode` | `crates/hyprlayer-models/src/workstream.rs` |
 | `WorkstreamStatus` | `crates/hyprlayer-models/src/workstream.rs` |
 | `Harness` | `crates/hyprlayer-models/src/agent.rs` |

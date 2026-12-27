@@ -640,16 +640,17 @@ impl TerminalView {
             return;
         }
         self.fit = Some(fit);
+        let unfed = matches!(self.kind, Kind::Output { .. }) || self.exited.is_some();
         if !self.started {
             self.start(cx);
-        } else if matches!(self.kind, Kind::Output { .. }) {
+        } else if unfed {
             self.invalidate_hover();
             let _ = self.screen.resize(fit.0, fit.1);
         } else {
             self.resize_pty(fit.0, fit.1, cx);
         }
         // Output fills its screen here, after this frame painted it; nothing else asks for the next.
-        if matches!(self.kind, Kind::Output { .. }) {
+        if unfed {
             cx.notify();
         }
     }

@@ -20,7 +20,7 @@ use crate::features::dashboard::model::capitalized;
 use crate::features::goals::display::{pause_label, step_label};
 use crate::features::session::store::{self, SessionEntry};
 use crate::features::session::subagents::{Ask, state_ask};
-use crate::features::session::tools::{self, Naming};
+use crate::features::session::tools::{self, Naming, Titles};
 use crate::status_controls::ContextUse;
 
 /// `WorkstreamActivity` less idle, which is `None`. The order is `RANK`, so `max` is the most urgent.
@@ -149,14 +149,19 @@ use crate::format::truthy;
 /// `pendingLine`: what the session waits on the user for.
 pub fn pending_line(entry: &SessionEntry, naming: Naming) -> String {
     let view = &entry.view;
-    if view.pending_question.is_some() {
-        return "waiting on an answer".into();
+    if let Some(pending) = &view.pending_question {
+        return pending
+            .questions
+            .iter()
+            .map(|q| q.question.split_whitespace().collect::<Vec<_>>().join(" "))
+            .find(|q| !q.is_empty())
+            .unwrap_or_else(|| "waiting on an answer".into());
     }
     let Some((tool, input)) = pending_tool(view) else {
         return "waiting on a permission".into();
     };
     let summary = tools::summary(tool, input, naming);
-    let label = tools::display_name(tool, naming);
+    let label = tools::call_label(tool, input, naming);
     if summary.is_empty() {
         format!("{label} permission")
     } else {
@@ -176,13 +181,13 @@ pub fn goal_ask(brief: &GoalBrief) -> Option<String> {
     capitalized(words)
 }
 
-pub fn entry_ask(entry: &SessionEntry) -> Option<Ask> {
+pub fn entry_ask(entry: &SessionEntry, titles: Titles) -> Option<Ask> {
     let view = Some(&entry.view).filter(|v| store::is_awaiting(v))?;
     if view.pending_question.is_some() {
         return Some(Ask::question());
     }
     pending_tool(view)
-        .map(|(tool, input)| Ask::permission(tool, input, naming(entry)))
+        .map(|(tool, input)| Ask::permission(tool, input, naming(entry, titles)))
         .or_else(|| state_ask(view.state))
 }
 
@@ -207,6 +212,7 @@ fn pending_tool(view: &SessionView) -> Option<(&str, &str)> {
 /// session seen keeps a tie, as TS's strict `>` does.
 pub fn pick<'a>(
     entries: impl IntoIterator<Item = (&'a SessionEntry, Option<&'a GoalBrief>)>,
+    titles: Titles,
 ) -> HashMap<String, Picked> {
     let mut queued: HashMap<&str, usize> = HashMap::new();
     let mut best: HashMap<&str, (Activity, &SessionEntry)> = HashMap::new();
@@ -222,7 +228,7 @@ pub fn pick<'a>(
     }
     best.into_iter()
         .map(|(ws, (activity, entry))| {
-            let naming = naming(entry);
+            let naming = naming(entry, titles);
             let line = match activity {
                 Activity::NeedsYou => pending_line(entry, naming),
                 Activity::Working => working_line(&entry.view.items, naming),
@@ -258,14 +264,22 @@ pub fn registry_activity(session: &Session) -> Option<Activity> {
     })
 }
 
+pub fn stale_lead(sitting: Option<&str>, is_lead: bool, id: &str) -> bool {
+    is_lead && sitting.is_some_and(|seat| seat != id)
+}
+
 /// `useServerActivity`: the most urgent of the registry's and the hooked PTY agents' activity in `workstream`.
 pub fn server_activity(
     rows: &[ActiveSession],
     pty: &[PtyAgent],
     workstream: &str,
+    sitting_lead: Option<&str>,
 ) -> Option<Activity> {
     let registry = (rows.iter())
-        .filter(|a| a.session.workstream_id == workstream)
+        .filter(|a| {
+            a.session.workstream_id == workstream
+                && !stale_lead(sitting_lead, a.session.lead, &a.session.id)
+        })
         .filter_map(|a| registry_activity(&a.session))
         .max();
     let pty = (pty.iter())
@@ -492,6 +506,7 @@ fn background_running(items: &[TranscriptItem]) -> bool {
                 task_id,
                 tool_use_id,
                 status,
+                ..
             } if status != "running" => {
                 let tool_use = tool_use_id.clone().or_else(|| t.ids.get(task_id).cloned());
                 if let Some(tool_use) = tool_use {

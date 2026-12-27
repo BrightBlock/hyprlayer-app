@@ -86,6 +86,7 @@ pub(crate) fn declined_message(echo: &SessionEvent) -> Option<SessionEvent> {
     Some(SessionEvent::CommandLifecycle {
         command_uuid: id.clone(),
         state: "cancelled".into(),
+        cause: None,
     })
 }
 
