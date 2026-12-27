@@ -828,6 +828,19 @@ async fn pty_status_bar() {
         effort == "ok" && !effort_open && mode == "ok" && after_mode == "ok",
         json!({ "effort": effort, "pickerOpenAtItsEnd": effort_open, "mode": mode, "effortAfterMode": after_mode }),
     );
+    std::fs::write(&keep_open, "").expect("keep the picker open");
+    let effort = |level: &str| Request::PtyAgentSetEffort {
+        terminal_id: lag.term.clone(),
+        effort: level.into(),
+    };
+    let stuck = control(&mut j, &c, effort("high")).await;
+    let next = control(&mut j, &c, effort("max")).await;
+    std::fs::remove_file(&keep_open).expect("let the picker close");
+    j.guard(
+        "a change claude reported still applies when its picker never closes, and the next one is refused as over a prompt",
+        stuck == "ok" && next == "pty_control_failed: the agent is showing a prompt",
+        json!({ "stuck": stuck, "next": next }),
+    );
 
     j.step("an unconfirmed change falls back to a relaunch, or errors mid-turn");
     let mute = tui_stub

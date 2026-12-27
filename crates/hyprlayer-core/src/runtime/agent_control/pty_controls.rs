@@ -137,10 +137,8 @@ impl PtyControlService<'_> {
         .await;
         let missed = match picked {
             Ok(Picked::Confirmed) => {
-                return drive
-                    .picker_closed()
-                    .await
-                    .map(|()| PtyControlOutcome::Applied);
+                drive.picker_closed().await;
+                return Ok(PtyControlOutcome::Applied);
             }
             Ok(missed) => missed,
             Err(e) => {
@@ -199,7 +197,10 @@ impl PtyControlService<'_> {
         }
         .await;
         match set {
-            Ok(true) => drive.picker_closed().await,
+            Ok(true) => {
+                drive.picker_closed().await;
+                Ok(())
+            }
             Ok(false) => {
                 drive.dismiss().await;
                 Err(failed(format!("claude didn't confirm effort {effort}")))
@@ -370,11 +371,13 @@ impl Drive {
     }
 
     // WHY: claude can report a change before it repaints. No Esc here: it would land on the input box and stop the turn.
-    async fn picker_closed(&self) -> Result<()> {
+    async fn picker_closed(&self) {
         let closed = |rows: &[String]| !showing_picker(rows) && (ready(rows) || covered(rows));
-        match self.until(SCREEN_WAIT, closed).await? {
-            true => Ok(()),
-            false => Err(failed("claude's picker is still open")),
+        if !matches!(self.until(SCREEN_WAIT, closed).await, Ok(true)) {
+            tracing::warn!(
+                "claude's picker on terminal {} is still open after the change it made",
+                self.terminal_id
+            );
         }
     }
 
