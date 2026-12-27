@@ -71,7 +71,7 @@ pub struct HostList {
 impl HostList {
     pub fn new(hosts: Entity<Hosts>, cx: &mut Context<Self>) -> Self {
         cx.observe(&hosts, |this, hosts, cx| {
-            if hosts.read(cx).ends_edits(cx) {
+            if !hosts.read(cx).dialog_visible(cx) {
                 this.end_edits(cx);
             }
             cx.notify();
@@ -121,6 +121,14 @@ impl HostList {
             asked: None,
         });
         cx.notify();
+    }
+
+    fn breaks_a_rule(&self, cx: &App) -> bool {
+        let hosts = &self.hosts.read(cx).file.hosts;
+        self.editing
+            .iter()
+            .filter(|e| e.asked != Some(Ask::Cancel))
+            .any(|e| e.form.problem(hosts, cx).is_some())
     }
 
     fn end_edits(&mut self, cx: &mut Context<Self>) {
@@ -368,7 +376,10 @@ impl HostList {
                 let select = {
                     let hosts = self.hosts.clone();
                     let switch_dest = destination.clone();
-                    let can = !destination.is_empty() && !is_active && !installing_any;
+                    let can = !destination.is_empty()
+                        && !is_active
+                        && !installing_any
+                        && !self.breaks_a_rule(cx);
                     div()
                         .id(id("select"))
                         .relative()

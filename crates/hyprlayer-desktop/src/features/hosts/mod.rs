@@ -148,7 +148,6 @@ pub struct Hosts {
     saving: bool,
     reload_after_save: bool,
     untold: Vec<(String, String)>,
-    switching: bool,
     pub checks: HashMap<String, Check>,
     pub testing: Option<String>,
     pub testing_all: bool,
@@ -268,7 +267,6 @@ impl Hosts {
             config_dir,
             data_dir,
             untold: Vec::new(),
-            switching: false,
             checks: HashMap::new(),
             testing: None,
             testing_all: false,
@@ -583,11 +581,7 @@ impl Hosts {
     fn failed(&mut self, error: &UiError, change: &HostsChange) {
         let body = match change {
             HostsChange::Add(host) | HostsChange::Edit { host, .. } => domain::not_saved(host),
-            HostsChange::Switch { .. } => {
-                self.switching = false;
-                String::new()
-            }
-            HostsChange::Remove(_) | HostsChange::Reorder(_) => String::new(),
+            _ => String::new(),
         };
         self.untold.push((error.message.clone(), body));
     }
@@ -599,23 +593,11 @@ impl Hosts {
     }
 
     fn tell(&mut self, cx: &mut Context<Self>) {
-        if self.saving || !self.save_queue.is_empty() {
+        if self.saving || !self.save_queue.is_empty() || self.untold.is_empty() {
             return;
         }
-        let switched = std::mem::take(&mut self.switching);
-        let untold = std::mem::take(&mut self.untold);
-        match (untold.is_empty(), switched) {
-            (true, false) => {}
-            (true, true) => cx.defer(crate::relaunch::relaunch),
-            (false, false) => cx.emit(HostsEvent::Saves(one_toast(untold))),
-            (false, true) => cx.emit(HostsEvent::Saves(
-                one_toast(untold).action("Relaunch", |_, cx| crate::relaunch::relaunch(cx)),
-            )),
-        }
-    }
-
-    pub fn ends_edits(&self, cx: &App) -> bool {
-        self.switching || !self.dialog_visible(cx)
+        let toast = one_toast(std::mem::take(&mut self.untold));
+        cx.emit(HostsEvent::Saves(toast));
     }
 
     fn pump_saves(&mut self, cx: &mut Context<Self>) {
@@ -707,12 +689,17 @@ impl Hosts {
         else {
             return;
         };
-        self.switching = true;
         let switch = HostsChange::Switch {
             active,
             local_profile,
         };
-        self.save(switch, cx).detach();
+        let saved = self.save(switch, cx);
+        cx.spawn(async move |_, cx| {
+            if saved.await.is_ok() {
+                cx.update(crate::relaunch::relaunch);
+            }
+        })
+        .detach();
         cx.notify();
     }
 

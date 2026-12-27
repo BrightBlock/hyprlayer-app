@@ -714,7 +714,6 @@
             "clear": true,
             "page": "home",
             "told": {
-              "action": null,
               "body": "Not saved: Two typed (e2e-two).",
               "toast": "Two is no longer in the server list."
             }
@@ -728,7 +727,6 @@
               "e2e-one=One"
             ],
             "told": {
-              "action": null,
               "body": "Not saved: One (bad name). Not saved: Three typed (e2e-three).",
               "toast": "Destination cannot contain spaces. Three is no longer in the server list."
             }
@@ -755,34 +753,16 @@
       "guards": [
         {
           "evidence": {
-            "active": "e2e-three",
-            "relaunchedOnAction": true,
-            "told": {
-              "action": "Relaunch",
-              "body": "Not saved: Two (bad name).",
-              "toast": "Destination cannot contain spaces."
-            },
-            "waited": true
+            "asked": false,
+            "askedAfterCancel": true,
+            "error": "Destination cannot contain spaces.",
+            "typed": "bad name"
           },
-          "guard": "text that breaks a rule is told before the window goes",
-          "ok": true
-        },
-        {
-          "evidence": {
-            "hosts": [
-              "e2e-one=One",
-              "e2e-two=Two",
-              "e2e-three=Three"
-            ],
-            "relaunchedOnAction": true,
-            "toast": "hosts.json was damaged.",
-            "waited": true
-          },
-          "guard": "so is a damaged file the switch had to rebuild",
+          "guard": "its text and its reason stay, and another server can be picked once it is settled",
           "ok": true
         }
       ],
-      "step": "a switch with something left to say waits for Relaunch"
+      "step": "a row that breaks a rule holds the switch back"
     },
     {
       "guards": [

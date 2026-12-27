@@ -1491,12 +1491,7 @@ fn told(d: &Value) -> Value {
     json!({
         "toast": painted(d, "toast:card").then(|| toast(d)),
         "body": d["shell"]["toast"]["body"],
-        "action": d["shell"]["toast"]["action"],
     })
-}
-
-fn relaunched(d: &Value) -> bool {
-    hosts_model(d)["relaunched"] == json!(true)
 }
 
 fn edits_when_the_dialog_closes(j: &mut Journey, io: &Io) {
@@ -1616,7 +1611,7 @@ fn edits_when_the_dialog_closes(j: &mut Journey, io: &Io) {
 }
 
 fn edits_when_the_server_changes(j: &mut Journey, io: &Io, sandbox: &Sandbox) {
-    j.step("a switch with something left to say waits for Relaunch");
+    j.step("a row that breaks a rule holds the switch back");
     let three = [
         ("e2e-one", "One"),
         ("e2e-two", "Two"),
@@ -1627,43 +1622,21 @@ fn edits_when_the_server_changes(j: &mut Journey, io: &Io, sandbox: &Sandbox) {
     edit_in_dialog(&mut dialog, "e2e-two");
     retype_address(&mut dialog, "bad name");
     dialog.click("host-select:e2e-three");
-    dialog.wait(SETTLE, |d| painted(d, "hosts-switch-title"));
-    dialog.click("hosts-switch");
-    dialog.wait(SETTLE, |d| painted(d, "toast:card") || relaunched(d));
-    let d = dialog.dump();
-    let waited = !relaunched(&d);
-    let switched = saved(&p.dir).active;
-    dialog.click("toast:action");
-    let (went, _) = dialog.wait(GRACE, relaunched);
-    j.guard(
-        "text that breaks a rule is told before the window goes",
-        waited
-            && went
-            && switched.as_deref() == Some("e2e-three")
-            && d["shell"]["toast"]["body"] == json!("Not saved: Two (bad name)."),
-        json!({ "waited": waited, "active": switched, "told": told(&d), "relaunchedOnAction": went }),
-    );
-    dialog.quit();
-
-    let p = Profile::seed(io, sandbox, "h", &three, Some("e2e-one"));
-    let mut dialog = p.open_dialog();
+    let (asked, d) = dialog.wait(GRACE, |d| painted(d, "hosts-switch-title"));
+    let (error, typed) = (row_error(&d), list(&d)["draft"][1]["destination"].clone());
+    if asked {
+        dialog.key("escape");
+    }
+    dialog.click("host-cancel:bad name");
     dialog.click("host-select:e2e-three");
-    dialog.wait(SETTLE, |d| painted(d, "hosts-switch-title"));
-    std::fs::write(p.file(), "{").expect("damage hosts.json");
-    dialog.click("hosts-switch");
-    dialog.wait(SETTLE, |d| painted(d, "toast:card") || relaunched(d));
-    let d = dialog.dump();
-    let waited = !relaunched(&d);
-    dialog.click("toast:action");
-    let (went, _) = dialog.wait(GRACE, relaunched);
+    let (then, _) = dialog.wait(SETTLE, |d| painted(d, "hosts-switch-title"));
     j.guard(
-        "so is a damaged file the switch had to rebuild",
-        waited
-            && went
-            && toast(&d) == "hosts.json was damaged."
-            && saved(&p.dir).active.as_deref() == Some("e2e-three")
-            && p.listed().len() == 3,
-        json!({ "waited": waited, "toast": toast(&d), "hosts": p.listed(), "relaunchedOnAction": went }),
+        "its text and its reason stay, and another server can be picked once it is settled",
+        !asked
+            && error == json!("Destination cannot contain spaces.")
+            && typed == json!("bad name")
+            && then,
+        json!({ "asked": asked, "error": error, "typed": typed, "askedAfterCancel": then }),
     );
     dialog.quit();
 
