@@ -1298,6 +1298,11 @@ fn wake_report(report: &str, wake: &str) -> Incoming {
     }
 }
 
+fn without_lead_note(body: &str) -> &str {
+    let note = format!("\n\n{}", hyprlayer_core::runtime::agent_control::LEAD_NOTE);
+    (body.rfind(&note)).map_or(body, |at| body[..at].trim_end())
+}
+
 /// A spawned agent's prompt less the server's closing note on how to reach its spawner, which
 /// the header's name and Open agent link already show the person.
 fn without_spawner_note(body: &str) -> String {
@@ -1309,11 +1314,6 @@ fn without_spawner_note(body: &str) -> String {
         .map_or(body, |at| &body[..at])
         .trim_end()
         .to_string()
-}
-
-fn without_lead_note(body: &str) -> &str {
-    let note = format!("\n\n{}", hyprlayer_core::runtime::agent_control::LEAD_NOTE);
-    (body.rfind(&note)).map_or(body, |at| body[..at].trim_end())
 }
 
 /// `parseIncomingMessage`.
