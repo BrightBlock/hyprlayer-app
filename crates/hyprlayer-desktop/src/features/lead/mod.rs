@@ -257,11 +257,8 @@ impl LeadDockView {
         let Some(lead) = self.lead_for(project, cx) else {
             return Value::Null;
         };
-        let ask = self
-            .lead_ask
-            .as_ref()
-            .filter(|(p, _)| p == project)
-            .map(|(_, a)| a.read(cx));
+        let ask = self.ask_for(project, cx);
+        let ask = ask.as_ref().map(|a| a.read(cx));
         let note = self.dock.note(lead.workstream_id.as_deref());
         let chat = self.chat_dump(cx);
         json!({

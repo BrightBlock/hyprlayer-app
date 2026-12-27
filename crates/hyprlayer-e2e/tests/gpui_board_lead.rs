@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{Bounds, Focusable as _, Pixels};
 use hyprlayer_core::models::{AgentControlLevel, PtyAgentState, SessionEvent};
-use hyprlayer_core::{Harness, Stage};
+use hyprlayer_core::{Harness, PermissionMode, Stage};
 use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::agent_stub::{
     McpDriver, agent_env, appears, env_var, launch_log, launch_pty, set_engine, set_level,
@@ -1111,6 +1111,228 @@ fn gpui_board_lead() {
     );
     std::fs::write(sandbox.root.join("goal-control").join("release"), "")
         .expect("release the turn");
+
+    j.step("Clear keeps model, effort and permission mode for an adopted Codex session opened from the sessions list");
+    let codex_ws = workstream(&io, &mut j, &client, &tools, "Adopted codex");
+    j.alias(&codex_ws, "$ADOPTED_CODEX_WS");
+    let adopted_codex = io.handle().block_on(async {
+        let (session, _, stream, events) = client
+            .start_stage_session_stream(
+                codex_ws.clone(),
+                Stage::General,
+                "E2E_ADOPTED_CODEX".into(),
+                Vec::new(),
+                StreamStartOpts {
+                    harness: Some(Harness::Codex),
+                    model: Some("stub-model".into()),
+                    effort: Some("low".into()),
+                    permission_mode: Some(PermissionMode::AcceptEdits),
+                    ..StreamStartOpts::default()
+                },
+            )
+            .await
+            .expect("start adopted codex");
+        client
+            .launch_and_converse(session.id.clone())
+            .await
+            .expect("launch adopted codex");
+        let _ = client.cancel_stream(stream).await;
+        drop(events);
+        session.id
+    });
+    j.alias(&adopted_codex, "$ADOPTED_CODEX");
+    let settled = self::listed(&mut shell, &adopted_codex, false);
+    shell.nav(|nav, _, cx| {
+        nav.go(
+            hyprlayer_desktop::navigation::Route::workstream(&tools, &codex_ws),
+            cx,
+        );
+    });
+    let codex_row = format!("sessions:{adopted_codex}");
+    let codex_opened = shell.wait(SETTLE, |d| painted(d, "status-sessions")).0
+        && shell.click("status-sessions")
+        && shell.wait(SETTLE, |d| painted(d, &codex_row)).0
+        && shell.click(&codex_row);
+    let (codex_attached, _) = shell.wait(SETTLE, |d| {
+        d["session"]["id"] == json!(adopted_codex)
+            && d["session"]["link"] == json!("attached")
+            && d["shell"]["controls"]["harness"] == json!("codex")
+            && d["shell"]["controls"]["model"]["active"] == json!("codex:stub-model")
+            && d["shell"]["controls"]["effort"]["active"] == json!("low")
+            && d["shell"]["controls"]["permission"]["mode"] == json!("acceptEdits")
+    });
+    shell.fill("composer:input", "/clear");
+    shell.click("composer:send");
+    let (codex_confirm, _) = shell.wait(SETTLE, |d| painted(d, "clear-context-confirm"));
+    let codex_confirmed = !codex_confirm || shell.click("clear-context-confirm");
+    let (codex_unbound, d_codex_unbound) = shell.wait(SETTLE, |d| {
+        d["session"].is_null() && painted(d, "composer:input")
+    });
+    let codex_unbound_kept = d_codex_unbound["shell"]["controls"]["harness"] == json!("codex")
+        && d_codex_unbound["shell"]["controls"]["model"]["active"] == json!("codex:stub-model")
+        && d_codex_unbound["shell"]["controls"]["effort"]["active"] == json!("low")
+        && d_codex_unbound["shell"]["controls"]["permission"]["mode"] == json!("acceptEdits");
+    shell.fill("composer:input", "E2E_AFTER_CLEAR_CODEX");
+    shell.click("composer:send");
+    let (codex_restarted, d_codex_after) = shell.wait(LEAD_START, |d| {
+        d["session"]["link"] == json!("attached")
+            && d["session"]["id"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty() && id != adopted_codex)
+            && d["session"]["rows"].as_array().is_some_and(|rows| {
+                rows.iter().any(|r| {
+                    r["kind"] == "assistant"
+                        && r["text"]
+                            .as_str()
+                            .is_some_and(|t| t.contains("codex lead heard"))
+                })
+            })
+    });
+    let codex_after_id = text(&d_codex_after, "/session/id");
+    let codex_after_row = io
+        .handle()
+        .block_on(client.list_sessions(codex_ws.clone()))
+        .ok()
+        .and_then(|rows| rows.into_iter().find(|r| r.id == codex_after_id));
+    j.guard(
+        "/clear on an adopted Codex chat keeps harness, model, effort and permission mode",
+        settled
+            && codex_opened
+            && codex_attached
+            && codex_confirmed
+            && codex_unbound
+            && codex_unbound_kept
+            && codex_restarted
+            && codex_after_row.as_ref().is_some_and(|r| {
+                r.harness == Harness::Codex
+                    && r.model.as_deref() == Some("stub-model")
+                    && r.effort.as_deref() == Some("low")
+                    && r.requested_permission_mode == Some(PermissionMode::AcceptEdits)
+            }),
+        json!({
+            "unboundKept": codex_unbound_kept,
+            "after": codex_after_row.as_ref().map(|r| json!({
+                "harness": r.harness.as_str(),
+                "model": r.model,
+                "effort": r.effort,
+                "permission": r.requested_permission_mode,
+            })),
+        }),
+    );
+
+    j.step("after a refused codex Lead is replaced by a Claude Lead that answers, the sidebar Lead row follows the Claude Lead");
+    io.handle()
+        .block_on(client.set_lead_harness(tools.clone(), Some(Harness::Codex)))
+        .expect("set codex lead on tools");
+    hyprlayer_e2e::codex_lead_stub::distrust_hooks(&sandbox);
+    let tools_lead_row = format!("projects-lead:{tools}");
+    shell.wait(SETTLE, |d| painted(d, &tools_lead_row));
+    shell.click(&tools_lead_row);
+    let (tools_docked, _) = shell.wait(SETTLE, |d| {
+        d["shell"]["route"]["project"] == json!(tools) && painted(d, "lead-dock")
+    });
+    shell.nav(|n, window, cx| {
+        if let Some(a) = n.lead_ask(cx) {
+            a.read(cx).input.read(cx).focus_handle(cx).focus(window, cx);
+        }
+    });
+    shell.type_text("E2E_CODEX_REFUSE");
+    shell.key("enter");
+    let (codex_refused, _) = shell.wait(LEAD_START, |d| {
+        lead(d)["sending"] == json!(false) && !lead(d)["error"].is_null()
+    });
+    let tools_lead_ws = io
+        .handle()
+        .block_on(client.list_leads())
+        .expect("list_leads")
+        .into_iter()
+        .find(|l| l.project_path == tools)
+        .and_then(|l| l.workstream_id)
+        .unwrap_or_default();
+    j.alias(&tools_lead_ws, "$TOOLS_LEAD_WS");
+    let lead_activity = |d: &Value| d["shell"]["rowActivity"][tools_lead_ws.as_str()].clone();
+    let (marked_failed, _) = shell.wait(SETTLE, |d| lead_activity(d) == json!("error"));
+    let _ = std::fs::remove_file(sandbox.root.join("codex-control").join("distrust"));
+    io.handle()
+        .block_on(client.set_lead_harness(tools.clone(), Some(Harness::Claude)))
+        .expect("set claude lead on tools");
+    shell.wait(SETTLE, |d| lead(d)["harness"] == json!("claude"));
+    shell.nav(|n, window, cx| {
+        if let Some(a) = n.lead_ask(cx) {
+            a.read(cx).input.read(cx).focus_handle(cx).focus(window, cx);
+        }
+    });
+    shell.key("enter");
+    let (claude_answered, d_after_handoff) = shell.wait(LEAD_START, |d| {
+        lead(d)["harness"] == json!("claude")
+            && text(lead(d), "/reply").contains("counter is 1")
+            && lead_activity(d) != json!("error")
+    });
+    let after_activity = lead_activity(&d_after_handoff);
+    j.guard(
+        "the sidebar Lead row shows error on the refused codex Lead, then follows the answering Claude Lead",
+        tools_docked
+            && codex_refused
+            && !tools_lead_ws.is_empty()
+            && marked_failed
+            && claude_answered
+            && after_activity == json!("review"),
+        json!({
+            "failedBefore": marked_failed,
+            "activityAfter": after_activity,
+        }),
+    );
+
+    let bystander = start(&io, &mut j, &client, &tools_lead_ws, Stage::General);
+    j.alias(&bystander, "$TOOLS_BYSTANDER");
+    let bystander_settled = self::listed(&mut shell, &bystander, false);
+    goal_stub::control_for(&sandbox, &bystander, "ask", "");
+    let bystander_sent = io
+        .handle()
+        .block_on(client.send_user_message(
+            bystander.clone(),
+            "E2E_BYSTANDER_ASK".into(),
+            Vec::new(),
+            None,
+            None,
+            None,
+        ))
+        .is_ok();
+    let bystander_awaiting = io.handle().block_on(async {
+        let deadline = Instant::now() + SETTLE;
+        while Instant::now() < deadline {
+            let awaiting = client
+                .list_active_sessions()
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .any(|a| {
+                    a.session.id == bystander
+                        && matches!(
+                            a.session.state,
+                            hyprlayer_core::models::SessionState::AwaitingPermission
+                                | hyprlayer_core::models::SessionState::AwaitingQuestion
+                        )
+                });
+            if awaiting {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        false
+    });
+    let (bystander_shown, d_bystander) = shell.wait(Duration::from_secs(5), |d| {
+        lead_activity(d) == json!("needs-you")
+    });
+    let _ = io.handle().block_on(client.kill_session(bystander));
+    j.guard(
+        "a non-Lead session asking in the Lead's workstream still shows on the Lead row after replacement",
+        bystander_settled && bystander_sent && bystander_awaiting && bystander_shown,
+        json!({
+            "awaiting": bystander_awaiting,
+            "activity": lead_activity(&d_bystander),
+        }),
+    );
 
     j.finish();
 }

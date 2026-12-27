@@ -360,6 +360,31 @@
       "guards": [
         {
           "evidence": {
+            "agyAfter": {
+              "effort": "low",
+              "harness": "antigravity",
+              "model": "gemini-4-carbon",
+              "permission": "plan"
+            },
+            "agyUnboundKept": true,
+            "claudeAfter": {
+              "effort": "low",
+              "harness": "claude",
+              "model": "haiku",
+              "permission": "acceptEdits"
+            },
+            "claudeUnboundKept": true
+          },
+          "guard": "/clear on adopted Antigravity and Claude chats keeps model, effort and permission mode",
+          "ok": true
+        }
+      ],
+      "step": "Clear keeps model, effort and permission mode for adopted Antigravity and Claude sessions opened from the sessions list"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "afterHarness": "antigravity",
             "afterUnit": "tokens",
             "beforeUnit": "usd",

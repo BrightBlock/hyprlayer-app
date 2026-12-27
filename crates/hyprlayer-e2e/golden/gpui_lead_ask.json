@@ -4,6 +4,24 @@
     {
       "guards": [
         {
+          "evidence": {
+            "aAfterB": "E2E_DRAFT_A",
+            "aClean": true,
+            "afterSettings": "E2E_DRAFT_A",
+            "bAfterA": "E2E_DRAFT_B",
+            "bAfterRefusal": "E2E_DRAFT_B",
+            "bInitial": "",
+            "bKeptRefusal": true
+          },
+          "guard": "each project keeps its ask draft before start and after a refusal, isolated from other projects",
+          "ok": true
+        }
+      ],
+      "step": "each project keeps its own Lead ask draft across switching projects, Settings, and a refusal"
+    },
+    {
+      "guards": [
+        {
           "evidence": {},
           "guard": "the board shows the Lead's dock",
           "ok": true

@@ -254,6 +254,7 @@ pub struct SessionTab {
     focus: FocusHandle,
     /// Known once the session's row is listed.
     origin: Option<SessionOrigin>,
+    session: Option<Session>,
     model: Option<Entity<SessionModel>>,
     pub view: Option<Entity<SessionView>>,
     /// A tab with no session yet: its composer, whose first send starts one and which the
@@ -281,6 +282,15 @@ impl SessionTab {
         cx: &mut Context<Self>,
     ) -> Self {
         let sessions = cx.observe_in(&shared.sessions, window, |this, _, window, cx| {
+            if let Some(row) = this
+                .place
+                .spec
+                .key
+                .as_deref()
+                .and_then(|id| this.shared.row(id, cx))
+            {
+                this.session = Some(row.session);
+            }
             this.build(this.shown(cx), window, cx)
         });
         let workstreams = cx.observe_in(&shared.workstreams, window, |this, _, window, cx| {
@@ -299,6 +309,7 @@ impl SessionTab {
             fallback,
             focus: cx.focus_handle(),
             origin: None,
+            session: None,
             model: None,
             view: None,
             pending: None,
@@ -326,6 +337,10 @@ impl SessionTab {
 
     pub fn session_id(&self) -> Option<&str> {
         self.place.spec.key.as_deref()
+    }
+
+    pub fn session_row(&self) -> Option<&Session> {
+        self.session.as_ref()
     }
 
     fn successor(&self, cx: &App) -> Option<String> {
@@ -601,6 +616,20 @@ impl SessionTab {
 
     /// `resetSession`: ends the session and unbinds the tab; its composer stays, unstarted.
     fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let controls = self
+            .shared
+            .navigation
+            .upgrade()
+            .map(|n| n.read(cx).session_controls.clone());
+        if let (Some(_), Some(controls)) = (self.place.spec.key.as_deref(), controls.as_ref()) {
+            let stage = self
+                .composer(cx)
+                .map(|c| c.read(cx).stage())
+                .or(self.place.spec.mode)
+                .unwrap_or(Stage::General);
+            let picks = controls.read(cx).carried_picks(self, stage, cx);
+            self.set_picks(picks, cx);
+        }
         if let Some(id) = self.place.spec.key.take() {
             self.shared.end(id, false, cx);
         }
@@ -608,11 +637,16 @@ impl SessionTab {
         kinds::request(&self.place, Change::Unbind, cx);
         let draft = format!("tab:{}:{}", self.place.workstream, self.place.tab);
         let composer = self.view.take().map(|v| v.read(cx).composer.clone());
+        self.session = None;
         self.model = None;
         self._model.clear();
         self.shared.watch.update(cx, |w, _| w.schedule());
         if let Some(composer) = composer {
             composer.update(cx, |c, cx| c.detach(&draft, cx));
+            if let Some(controls) = controls {
+                let weak = cx.weak_entity();
+                controls.update(cx, |c, cx| c.wire_launch_for(weak, &composer, cx));
+            }
             self.follow(&composer, window, cx);
             composer.update(cx, |c, cx| c.focus(window, cx));
             self.pending = Some(composer);
@@ -808,6 +842,7 @@ impl SessionTab {
         cx: &mut Context<Self>,
     ) {
         self.origin = Some(row.session.origin);
+        self.session = Some(row.session.clone());
         // Kept on the tab, so closing it later never has to guess (`markAgentTabSeen`).
         if self.place.spec.origin != self.origin {
             self.place.spec.origin = self.origin;

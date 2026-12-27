@@ -194,7 +194,9 @@ pub fn resolve(picks: &Picks, facts: Facts, sources: Sources) -> Resolved {
         .iter()
         .any(|p| p.available.is_some())
         .then(|| names.keys().collect());
-    let usable = |id: Option<String>| id.filter(|id| known.as_ref().is_none_or(|k| k.contains(id)));
+    let usable = |id: Option<String>| {
+        id.filter(|id| id.starts_with("ollama/") || known.as_ref().is_none_or(|k| k.contains(id)))
+    };
     let oc_models: Vec<String> = oc_selected
         .iter()
         .filter(|id| known.as_ref().is_none_or(|k| k.contains(id)))
@@ -533,6 +535,63 @@ pub fn resolve(picks: &Picks, facts: Facts, sources: Sources) -> Resolved {
         locked,
         row_takes_claude: !never_launched || row_harness == Some(Harness::Claude),
     }
+}
+
+pub fn carried_picks(picks: &Picks, facts: Facts, sources: Sources) -> Picks {
+    let resolved = resolve(picks, facts, sources);
+    let harness = resolved.controls.harness.unwrap_or_default();
+    let row = facts.row.filter(|r| r.harness == harness);
+    let permission = match harness {
+        Harness::Opencode => picks.permission,
+        _ => resolved
+            .requested
+            .or_else(|| facts.row.and_then(|r| r.permission_mode))
+            .or(picks.permission),
+    };
+    let mut next = Picks {
+        harness: Some(harness),
+        permission,
+        ..picks.clone()
+    };
+    match harness {
+        Harness::Claude => {
+            next.model = picks.model.clone().or_else(|| {
+                row.and_then(|r| r.model.as_deref())
+                    .map(|m| claude_model_key(m, &resolved.catalog))
+            });
+            next.effort = picks
+                .effort
+                .clone()
+                .or_else(|| row.and_then(|r| r.effort.clone()));
+        }
+        Harness::Codex => {
+            next.codex_model = picks
+                .codex_model
+                .clone()
+                .or_else(|| row.and_then(|r| r.model.clone()));
+            next.codex_effort = picks
+                .codex_effort
+                .clone()
+                .or_else(|| row.and_then(|r| r.effort.clone()));
+        }
+        Harness::Antigravity => {
+            next.antigravity_model = picks
+                .antigravity_model
+                .clone()
+                .or_else(|| row.and_then(|r| r.model.clone()));
+            next.antigravity_effort = picks
+                .antigravity_effort
+                .clone()
+                .or_else(|| row.and_then(|r| r.effort.clone()));
+        }
+        Harness::Opencode => {
+            next.opencode_model = picks
+                .opencode_model
+                .clone()
+                .or_else(|| row.and_then(|r| r.model.clone()));
+        }
+    }
+    next
 }
 
 /// A status-bar pick.

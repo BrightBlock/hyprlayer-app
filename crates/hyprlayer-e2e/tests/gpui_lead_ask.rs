@@ -20,7 +20,7 @@ use hyprlayer_e2e::agent_stub::{
 use hyprlayer_e2e::desktop::{Shell, notified, notified_since, painted};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub;
-use hyprlayer_e2e::{Journey, Sandbox, Server, Value, eventually, json, text};
+use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, eventually, json, text};
 
 const SETTLE: Duration = Duration::from_secs(30);
 /// `message_lead` answers once the Lead's harness has launched.
@@ -140,20 +140,114 @@ fn gpui_lead_ask() {
     goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
     let mut j = Journey::new("gpui_lead_ask", &sandbox);
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
+    let repo_b = sandbox.fixture_repo("other", &[("README.md", "# other\n")]);
     let mut server = io.handle().block_on(Server::start(&sandbox));
     let client = server.client();
     let project = io
         .handle()
         .block_on(onboard_and_import(&mut j, &client, &sandbox, &repo));
+    let project_b = io
+        .handle()
+        .block_on(j.call(
+            &client,
+            Request::ImportProject {
+                path: sandbox.as_given(&repo_b).display().to_string(),
+                branch: None,
+                directory_name: None,
+                thoughts_dir: None,
+                profile: None,
+                bootstrap_user: None,
+            },
+        ))
+        .expect("import second project");
+    let project_b = text(&project_b, "/path");
     // The Lead spawns a child below, as `lead_stage_spawn` does.
     io.handle()
         .block_on(set_level(&mut j, &client, AgentControlLevel::Full));
     let mut shell = Shell::open(&io, &sandbox);
 
-    j.step("the board's ask bar sends to the Lead and clears when the send lands");
+    j.step("each project keeps its own Lead ask draft across switching projects, Settings, and a refusal");
     let row = format!("projects:{project}");
-    let (listed, _) = shell.wait(SETTLE, |d| painted(d, &row));
-    shell.click(&row);
+    let row_b = format!("projects:{project_b}");
+    let (listed, _) = shell.wait(SETTLE, |d| painted(d, &row) && painted(d, &row_b));
+    let open_board = |shell: &mut Shell, tile: &str, path: &str| {
+        shell.click(tile)
+            && shell
+                .wait(SETTLE, |d| {
+                    d["shell"]["route"]["project"] == json!(path) && painted(d, "lead-dock")
+                })
+                .0
+    };
+    let focus_ask = |shell: &mut Shell| {
+        shell.nav(|n, window, cx| {
+            if let Some(a) = n.lead_ask(cx) {
+                a.read(cx).input.read(cx).focus_handle(cx).focus(window, cx);
+            }
+        });
+    };
+    let on_a = open_board(&mut shell, &row, &project);
+    focus_ask(&mut shell);
+    shell.type_text("E2E_DRAFT_A");
+    shell.nav(|n, _, cx| n.go(Route::Settings, cx));
+    let (in_settings, _) = shell.wait(SETTLE, |d| d["shell"]["route"]["page"] == "settings");
+    let back_from_settings = open_board(&mut shell, &row, &project);
+    let after_settings = lead(&shell.dump())["ask"].clone();
+    let on_b = open_board(&mut shell, &row_b, &project_b);
+    let b_initial = lead(&shell.dump())["ask"].clone();
+    focus_ask(&mut shell);
+    shell.type_text("E2E_DRAFT_B");
+    let back_to_a = open_board(&mut shell, &row, &project);
+    let a_after_b = lead(&shell.dump())["ask"].clone();
+    let back_to_b = open_board(&mut shell, &row_b, &project_b);
+    let b_after_a = lead(&shell.dump())["ask"].clone();
+    sandbox.git(&repo_b, &["checkout", "--detach", "HEAD"]);
+    focus_ask(&mut shell);
+    shell.key("enter");
+    let (refused, d_refused) = shell.wait(SETTLE, |d| {
+        lead(d)["sending"] == json!(false) && !lead(d)["error"].is_null()
+    });
+    let b_after_refusal = lead(&d_refused)["ask"].clone();
+    let check_a = open_board(&mut shell, &row, &project);
+    let d_a = shell.dump();
+    let a_clean = lead(&d_a)["ask"] == json!("E2E_DRAFT_A") && lead(&d_a)["error"].is_null();
+    let check_b = open_board(&mut shell, &row_b, &project_b);
+    let d_b = shell.dump();
+    let b_kept_refusal =
+        lead(&d_b)["ask"] == json!("E2E_DRAFT_B") && !lead(&d_b)["error"].is_null();
+    j.guard(
+        "each project keeps its ask draft before start and after a refusal, isolated from other projects",
+        listed
+            && on_a
+            && in_settings
+            && back_from_settings
+            && after_settings == json!("E2E_DRAFT_A")
+            && on_b
+            && b_initial == json!("")
+            && back_to_a
+            && a_after_b == json!("E2E_DRAFT_A")
+            && back_to_b
+            && b_after_a == json!("E2E_DRAFT_B")
+            && refused
+            && b_after_refusal == json!("E2E_DRAFT_B")
+            && check_a
+            && a_clean
+            && check_b
+            && b_kept_refusal,
+        json!({
+            "afterSettings": after_settings,
+            "bInitial": b_initial,
+            "aAfterB": a_after_b,
+            "bAfterA": b_after_a,
+            "bAfterRefusal": b_after_refusal,
+            "aClean": a_clean,
+            "bKeptRefusal": b_kept_refusal,
+        }),
+    );
+    open_board(&mut shell, &row, &project);
+    focus_ask(&mut shell);
+    shell.clear_field();
+
+    j.step("the board's ask bar sends to the Lead and clears when the send lands");
     let (docked, _) = shell.wait(SETTLE, |d| painted(d, "lead-dock"));
     j.guard(
         "the board shows the Lead's dock",

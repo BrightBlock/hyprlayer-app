@@ -2805,6 +2805,90 @@ fn gpui_session() {
         json!({ "live": kinds(&live), "log": kinds(&folded), "replies": replies_and_streaming(&live) }),
     );
 
+    j.step("Clear keeps the model for an adopted OpenCode session opened from the sessions list");
+    std::fs::write(stub.join("control.json"), "{}").expect("reset opencode stub control");
+    let (oc_ws, oc_worktree) = run.workstream(&mut j, &project, "Adopted opencode");
+    let s13 = run.start_on(
+        &mut j,
+        &oc_ws,
+        Stage::General,
+        "E2E_OC_ADOPT",
+        None,
+        (Harness::Opencode, Some("opencode/stub-other-free")),
+    );
+    run.worktrees.insert(s13.clone(), oc_worktree);
+    j.alias(&s13, "$SESSION_13");
+    let (oc_opened, _) = run.open(&s13);
+    let (oc_ready, _) = run.wait(SETTLE, |d| {
+        at_rest(&d["session"])
+            && d["shell"]["controls"]["harness"] == json!("opencode")
+            && d["shell"]["controls"]["model"]["active"]
+                == json!("opencode:opencode/stub-other-free")
+    });
+    let oc_cleared = run.compose("/clear");
+    let (oc_confirm, _) = run.wait(SETTLE, |d| painted(d, "clear-context-confirm"));
+    let oc_confirmed = !oc_confirm || run.press("clear-context-confirm");
+    let (oc_unbound, d_oc_unbound) = run.wait(SETTLE, |d| {
+        d["session"].is_null() && painted(d, "composer:input")
+    });
+    let oc_unbound_kept = d_oc_unbound["shell"]["controls"]["harness"] == json!("opencode")
+        && d_oc_unbound["shell"]["controls"]["model"]["active"]
+            == json!("opencode:opencode/stub-other-free");
+    let oc_typed = run.tab().is_some_and(|tab| {
+        let composer = run.cx.read(|cx| tab.read(cx).composer(cx));
+        composer.is_some_and(|composer| {
+            run.window
+                .update(&mut run.cx, |_, window, cx| {
+                    composer.update(cx, |c, cx| c.type_text("E2E_OC_AFTER_CLEAR", window, cx))
+                })
+                .is_ok()
+        })
+    });
+    let oc_sent = oc_typed && run.press("composer:send");
+    let (oc_restarted, d_oc_after) = run.wait(SETTLE, |d| {
+        d["session"]["link"] == json!("attached")
+            && d["session"]["id"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty() && id != s13)
+            && at_rest(&d["session"])
+            && d["session"]["rows"].as_array().is_some_and(|rows| {
+                rows.iter().any(|r| {
+                    r["kind"] == "assistant"
+                        && r["text"]
+                            .as_str()
+                            .is_some_and(|t| t.contains("model=stub-other-free"))
+                })
+            })
+    });
+    let oc_after_id = text(&d_oc_after, "/session/id");
+    let oc_after_row = io
+        .handle()
+        .block_on(client.list_sessions(oc_ws.clone()))
+        .ok()
+        .and_then(|rows| rows.into_iter().find(|r| r.id == oc_after_id));
+    j.guard(
+        "/clear on an adopted OpenCode chat keeps its harness and model",
+        oc_opened
+            && oc_ready
+            && oc_cleared
+            && oc_confirmed
+            && oc_unbound
+            && oc_unbound_kept
+            && oc_sent
+            && oc_restarted
+            && oc_after_row.as_ref().is_some_and(|r| {
+                r.harness == Harness::Opencode
+                    && r.model.as_deref() == Some("opencode/stub-other-free")
+            }),
+        json!({
+            "unboundKept": oc_unbound_kept,
+            "after": oc_after_row.as_ref().map(|r| json!({
+                "harness": r.harness.as_str(),
+                "model": r.model,
+            })),
+        }),
+    );
+
     j.step("shutdown");
     run.cx.update(|cx| cx.quit());
     let stopped = io.handle().block_on(server.shutdown(&client));
