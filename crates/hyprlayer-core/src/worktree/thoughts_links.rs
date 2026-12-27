@@ -121,7 +121,10 @@ pub fn check_thoughts(worktree: &Path, effective: &EffectiveConfig, home: &Path)
 
 fn link_dir(target: &Path, link: &Path) -> Result<()> {
     match std::fs::symlink_metadata(link) {
-        Ok(meta) => remove_existing_link(link, &meta)?,
+        Ok(meta) if meta.is_symlink() => remove_existing_link(link, &meta)?,
+        Ok(_) => std::fs::remove_dir(link).map_err(|_| CoreError::NotesInTheWay {
+            path: link.to_path_buf(),
+        })?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(e.into()),
     }

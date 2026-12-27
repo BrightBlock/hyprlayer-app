@@ -360,6 +360,9 @@ pub enum CoreError {
     #[error("The worktree for this workstream is missing ({path}).")]
     WorkstreamWorktreeMissing { path: String },
 
+    #[error("{} should be a link to your notes, but files of yours are there.", .path.display())]
+    NotesInTheWay { path: PathBuf },
+
     #[error("{path} is not a git repository")]
     NotAGitRepo { path: String },
 
@@ -707,6 +710,9 @@ impl CoreError {
             }
             CoreError::WorkstreamWorktreeMissing { .. } => {
                 Some("The worktree may have been deleted; archive this workstream.".into())
+            }
+            CoreError::NotesInTheWay { .. } => {
+                Some("Move its files somewhere safe, then repair the thoughts links.".into())
             }
             CoreError::Exec { program, stderr_tail, .. } if program == "hyprlayer" => {
                 thoughts_sync_remedy(stderr_tail)
@@ -1142,6 +1148,7 @@ impl CoreError {
             CoreError::WorkstreamRestoreTargetInvalid { .. } => "restore_target_invalid",
             CoreError::WorkstreamFolderNoThoughts => "folder_no_thoughts",
             CoreError::WorkstreamWorktreeMissing { .. } => "worktree_missing",
+            CoreError::NotesInTheWay { .. } => "notes_in_the_way",
             CoreError::NotAGitRepo { .. } => "not_a_git_repo",
             CoreError::DocConflict => "doc_conflict",
             CoreError::DocNotIndexed { .. } => "doc_not_found",
