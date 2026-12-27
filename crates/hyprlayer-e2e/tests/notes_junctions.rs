@@ -1,0 +1,867 @@
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
+use hyprlayer_e2e::symlinks::{folder_link, is_junction, refuse_symlinks, remove_symlink};
+use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, eventually, json, text};
+use hyprlayer_server::client::RpcClient;
+
+const LOOK: Duration = Duration::from_secs(30);
+const RULE: &str = "/thoughts/";
+const LOCK: &str = "Hyprlayer keeps this file here on purpose. It stops Git from deleting your notes. Please don't remove it.\n";
+const LINKS: [&str; 3] = ["e2e", "shared", "global"];
+const FOLDERS: [&str; 3] = ["repos/demo/e2e", "repos/demo/shared", "global"];
+const NOTES: [&str; 3] = ["top.md", "plans/one.md", "plans/deep/two.md"];
+
+type Commands = &'static [&'static [&'static str]];
+
+const COMMIT: &[&str] = &["commit", "--allow-empty", "--quiet", "-m", "x"];
+const BACK: &[&str] = &["reset", "--hard", "HEAD~1"];
+
+const COMMANDS: &[(&str, Commands)] = &[
+    ("", &[&["add", "-A"], &["reset", "--hard"]]),
+    ("", &[&["add", "-A"], COMMIT, BACK]),
+    (
+        "",
+        &[
+            &["add", "-A"],
+            COMMIT,
+            &["checkout", "--detach", "HEAD~1"],
+            &["checkout", "-"],
+            BACK,
+        ],
+    ),
+    ("", &[&["add", "-f", "thoughts"], &["reset", "--hard"]]),
+    ("", &[&["stash", "--include-untracked"], &["stash", "drop"]]),
+    ("", &[&["stash", "--all"], &["stash", "drop"]]),
+    ("", &[&["clean", "-fdx"]]),
+    ("", &[&["clean", "-fdX"]]),
+    ("", &[&["clean", "-ffdx"]]),
+    ("", &[&["clean", "-ffdX"]]),
+    ("thoughts", &[&["add", "-f", "."], &["reset", "--hard"]]),
+    (
+        "thoughts",
+        &[&["add", "-f", "."], COMMIT, &["rm", "-rqf", "."], BACK],
+    ),
+    ("thoughts", &[&["stash", "--all"], &["stash", "drop"]]),
+    ("thoughts", &[&["clean", "-ffdx"]]),
+];
+
+const ON_ONE_LINK: &[(&str, Commands)] = &[
+    (
+        "",
+        &[
+            &["add", "-f", "thoughts/shared/top.md"],
+            &["reset", "--hard"],
+        ],
+    ),
+    ("", &[&["clean", "-ffdx", "thoughts/shared"]]),
+    ("thoughts", &[&["clean", "-ffdx", "shared"]]),
+    ("thoughts/shared", &[&["add", "-A"], &["reset", "--hard"]]),
+    (
+        "thoughts/shared",
+        &[&["add", "-f", "."], &["reset", "--hard"]],
+    ),
+    ("thoughts/shared", &[&["clean", "-ffdx"]]),
+];
+
+struct Notes {
+    root: PathBuf,
+}
+
+impl Notes {
+    fn new(sandbox: &Sandbox) -> Self {
+        let root = sandbox.home.join("thoughts");
+        let notes = Self { root };
+        notes.fill();
+        sandbox.git(&notes.root, &["add", "--all"]);
+        sandbox.git(&notes.root, &["commit", "--quiet", "--message", "Notes"]);
+        notes
+    }
+
+    fn all(&self) -> impl Iterator<Item = PathBuf> + '_ {
+        FOLDERS
+            .into_iter()
+            .flat_map(|folder| NOTES.map(|note| self.root.join(folder).join(note)))
+    }
+
+    fn fill(&self) {
+        self.all().for_each(|note| write(&note, "kept only here\n"));
+    }
+
+    fn lost(&self) -> Vec<String> {
+        self.all()
+            .filter(|note| std::fs::read(note).ok().as_deref() != Some(b"kept only here\n"))
+            .map(|note| {
+                let within = note.strip_prefix(&self.root).expect("a note");
+                within.display().to_string().replace('\\', "/")
+            })
+            .collect()
+    }
+}
+
+// WHY: the pinned CLI makes a project's links only as real ones, so Windows starts refusing them after the import.
+async fn linked(
+    j: &mut Journey,
+    sandbox: &Sandbox,
+    repo: &Path,
+) -> (Server, Arc<RpcClient>, String, Notes) {
+    let server = Server::start(sandbox).await;
+    let client = server.client();
+    let project = onboard_and_import(j, &client, sandbox, repo).await;
+    let notes = Notes::new(sandbox);
+    server.shutdown(&client).await;
+    refuse_symlinks();
+    as_junctions(&notes, repo);
+    let server = Server::start(sandbox).await;
+    let client = server.client();
+    (server, client, project, notes)
+}
+
+fn as_junctions(notes: &Notes, checkout: &Path) {
+    for (link, folder) in LINKS.into_iter().zip(FOLDERS) {
+        let link = checkout.join("thoughts").join(link);
+        remove_symlink(&link).expect("take a link out");
+        folder_link(notes.root.join(folder), &link).expect("link the notes");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn notes_survive_git() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
+    let mut j = Journey::new("notes_survive_git", &sandbox);
+    let (_server, client, project, notes) = linked(&mut j, &sandbox, &repo).await;
+
+    j.step("link the notes into a project and a workstream");
+    let view = create_workstream(&mut j, &client, &project, "Linked").await;
+    let id = text(&view, "/item/id");
+    let worktree = PathBuf::from(text(&view, "/item/worktreePath"));
+    let inside = [&repo, &worktree].map(|checkout| links_stay_inside(&sandbox, checkout));
+    assert_eq!(inside, [true; 2], "every link's target is in the sandbox");
+    for (name, checkout) in [("project", &repo), ("workstream", &worktree)] {
+        let right = eventually(LOOK, || protected_as_needed(&repo, checkout)).await;
+        j.guard(
+            &format!("the {name}'s links have the guards Windows junctions need, and no others"),
+            right,
+            json!({ "right": right }),
+        );
+    }
+
+    j.step("run git's commands in the project");
+    for (at, commands) in COMMANDS {
+        survives(&mut j, &sandbox, &notes, &repo, at, commands);
+        relink_by_hand(&notes, &repo);
+        let _ = client.run_backend_health(project.clone()).await;
+        let back = eventually(LOOK, || protected_as_needed(&repo, &repo)).await;
+        assert!(back, "the project's links are back after {commands:?}");
+    }
+
+    j.step("run git's commands in the workstream");
+    for (at, commands) in COMMANDS.iter().chain(ON_ONE_LINK) {
+        survives(&mut j, &sandbox, &notes, &worktree, at, commands);
+        let relink = Request::ReprovisionWorkstream { id: id.clone() };
+        client.call(relink).await.expect("repair the links");
+        let back = protected_as_needed(&repo, &worktree);
+        assert!(back, "the workstream's links are back after {commands:?}");
+    }
+
+    j.step("read the workstream in Hyprlayer and sync the notes");
+    let status = client.worktree_git_status(id.clone()).await;
+    let status = json!(status.expect("worktree_git_status"));
+    let changed = [&status["staged"], &status["unstaged"]];
+    let found = client
+        .worktree_search_files(id.clone(), "one.md".into(), 10)
+        .await
+        .expect("worktree_search_files");
+    j.guard(
+        "its changes and its file search hold no notes",
+        changed.iter().all(|files| *files == &json!([])) && found.is_empty(),
+        json!({ "changed": changed, "found": found }),
+    );
+    write(&notes.root.join(FOLDERS[1]).join("new.md"), "new\n");
+    let synced = client.sync_thoughts(project.clone(), None).await;
+    let committed = sandbox
+        .git(&notes.root, &["status", "--porcelain"])
+        .is_empty();
+    j.guard(
+        "a sync from the project commits a new note",
+        synced.is_ok() && committed,
+        json!({ "error": synced.err(), "committed": committed }),
+    );
+
+    j.step("archive the workstream and restore it");
+    let archive = Request::ArchiveWorkstream {
+        id: id.clone(),
+        skip_scripts: true,
+    };
+    j.call(&client, archive).await.expect("archive_workstream");
+    let restore = Request::RestoreWorkstream {
+        id: id.clone(),
+        target: None,
+    };
+    j.call(&client, restore).await.expect("restore_workstream");
+    let back = protected_as_needed(&repo, &worktree);
+    let quiet = !sandbox.server_log().contains("the prune left some of");
+    j.guard(
+        "its links and their guards are back, and every note is there",
+        back && quiet && notes.lost().is_empty(),
+        json!({ "back": back, "quiet": quiet, "lost": notes.lost() }),
+    );
+
+    j.step("remove the worktree from the project");
+    let path = worktree.display().to_string();
+    let remove: &[&str] = &["worktree", "remove", "--force", &path];
+    let ran = git(&sandbox, &repo, remove);
+    j.event("git", json!({ "ran": remove, "said": ran }));
+    let (lost, listed) = (notes.lost(), sandbox.worktrees(&repo).len());
+    j.guard(
+        "git no longer lists it and every note is there",
+        listed == 1 && lost.is_empty(),
+        json!({ "listed": listed, "lost": lost }),
+    );
+
+    j.step("a sync that meets the lock which protects notes");
+    let lock = notes.root.join(".git/index.lock");
+    write(&lock, LOCK);
+    let refused = j
+        .call(
+            &client,
+            Request::SyncThoughts {
+                path: project.clone(),
+                message: None,
+            },
+        )
+        .await
+        .err();
+    std::fs::remove_file(&lock).expect("take the lock out");
+    let remedy = refused.and_then(|e| e.remedy).unwrap_or_default();
+    j.guard(
+        "nobody is told to delete it",
+        !remedy.is_empty() && !remedy.contains("delete"),
+        json!({ "remedy": remedy }),
+    );
+    j.finish();
+}
+
+fn survives(
+    j: &mut Journey,
+    sandbox: &Sandbox,
+    notes: &Notes,
+    checkout: &Path,
+    at: &str,
+    commands: Commands,
+) {
+    for args in commands {
+        let ran = git(sandbox, &checkout.join(at), args);
+        j.event("git", json!({ "at": at, "ran": args, "said": ran }));
+    }
+    let lost = notes.lost();
+    let ran: Vec<String> = commands.iter().map(|args| args.join(" ")).collect();
+    let place = match at {
+        "" => "the checkout",
+        at => at,
+    };
+    j.guard(
+        &format!("`{}` in {place}", ran.join("`, `")),
+        lost.is_empty(),
+        json!({ "lost": lost }),
+    );
+    notes.fill();
+}
+
+// WHY: with real links nothing in the app puts back what git took out of a project.
+fn relink_by_hand(notes: &Notes, repo: &Path) {
+    if cfg!(unix) {
+        std::fs::create_dir_all(repo.join("thoughts")).expect("make the folder");
+        for (link, folder) in LINKS.into_iter().zip(FOLDERS) {
+            let _ = folder_link(notes.root.join(folder), repo.join("thoughts").join(link));
+        }
+    }
+}
+
+fn git(sandbox: &Sandbox, dir: &Path, args: &[&str]) -> Value {
+    let ran = std::process::Command::new(&sandbox.git)
+        .args(args)
+        .current_dir(dir)
+        .env_clear()
+        .envs(sandbox.server_env())
+        .output()
+        .expect("run git");
+    json!({
+        "code": ran.status.code(),
+        "stdout": String::from_utf8_lossy(&ran.stdout),
+        "stderr": String::from_utf8_lossy(&ran.stderr),
+    })
+}
+
+fn links_stay_inside(sandbox: &Sandbox, checkout: &Path) -> bool {
+    LINKS.iter().all(|link| {
+        dunce::canonicalize(checkout.join("thoughts").join(link))
+            .is_ok_and(|target| target.starts_with(&sandbox.root))
+    })
+}
+
+fn protected_as_needed(repo: &Path, checkout: &Path) -> bool {
+    let thoughts = checkout.join("thoughts");
+    let linked = |is: fn(&Path) -> bool| LINKS.iter().all(|link| is(&thoughts.join(link)));
+    let guard = thoughts.join(".git");
+    match cfg!(windows) {
+        true => {
+            linked(is_junction)
+                && rules(repo).lines().filter(|line| *line == RULE).count() == 1
+                && std::fs::read_to_string(guard.join("index.lock")).is_ok_and(|it| it == LOCK)
+                && std::fs::read_to_string(guard.join("info/exclude"))
+                    .is_ok_and(|it| it.lines().any(|line| line == "*"))
+        }
+        false => linked(|link| link.is_symlink()) && !guard.exists() && !rules(repo).contains(RULE),
+    }
+}
+
+fn rules(repo: &Path) -> String {
+    std::fs::read_to_string(repo.join(".git/info/exclude")).unwrap_or_default()
+}
+
+fn write(path: &Path, content: &str) {
+    std::fs::create_dir_all(path.parent().expect("a parent folder")).expect("make the folder");
+    std::fs::write(path, content).expect("write a file");
+}
+
+// windows: junctions and their guards exist only there; notes_survive_git checks real links on the others
+#[cfg(windows)]
+mod on_windows {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    use hyprlayer_core::WorktreeMode;
+    use hyprlayer_e2e::RAW_DESKTOP;
+    use hyprlayer_e2e::symlinks::symlink;
+
+    use super::*;
+
+    const MINE: &str = "# mine\r\n*.log";
+    const REFUSED: &str = "notes_unprotected";
+    const OLD_GIT: &str = "#!/bin/sh\ncase \"$1\" in\n--version) echo 'git version 2.53.0.windows.1' ;;\n*) exec 'GIT' \"$@\" ;;\nesac\n";
+    const FILE_SHARE_READ: u32 = 0x1;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn notes_junctions_adopted() {
+        let mut sandbox = Sandbox::new();
+        let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
+        let decoy = sandbox.fixture_repo("decoy", &[("README.md", "# decoy\n")]);
+        let mut j = Journey::new("notes_junctions_adopted", &sandbox);
+        let (server, client, project, notes) = linked(&mut j, &sandbox, &repo).await;
+        let view = create_workstream(&mut j, &client, &project, "Linked").await;
+        let worktree = PathBuf::from(text(&view, "/item/worktreePath"));
+        let both = [&repo, &worktree];
+        assert!(
+            eventually(LOOK, || both
+                .iter()
+                .all(|at| protected_as_needed(&repo, at)))
+            .await
+        );
+
+        j.step("start on links an older Hyprlayer made without guards");
+        server.shutdown(&client).await;
+        both.iter().for_each(|at| take_guard_out(at));
+        write(&repo.join(".git/info/exclude"), MINE);
+        let by_hand = sandbox.home.join("by-hand");
+        let at = by_hand.display().to_string();
+        sandbox.git(&repo, &["worktree", "add", "--quiet", &at]);
+        let made = both.map(|at| link_times(at));
+        let server = Server::start(&sandbox).await;
+        let client = server.client();
+        let guarded = eventually(LOOK, || {
+            both.iter().all(|at| protected_as_needed(&repo, at))
+        })
+        .await;
+        let kept = made == both.map(|at| link_times(at)) && notes.lost().is_empty();
+        j.guard(
+            "both checkouts get the guards, with the same links and notes",
+            guarded && kept,
+            json!({ "guarded": guarded, "kept": kept }),
+        );
+        j.guard(
+            "the person's own exclude rules stay as they were",
+            rules(&repo) == format!("{MINE}\r\n{RULE}\r\n"),
+            json!({ "exclude": rules(&repo) }),
+        );
+
+        std::fs::remove_dir_all(repo.join("thoughts")).expect("take thoughts/ out");
+        look(&client, &project).await;
+        let back = eventually(LOOK, || protected_as_needed(&repo, &repo)).await;
+        let bare = !by_hand.join("thoughts").exists();
+        j.guard(
+            "wiped links come back, and a worktree that never had any gets none",
+            back && bare && notes.lost().is_empty(),
+            json!({ "back": back, "bare": bare, "lost": notes.lost() }),
+        );
+
+        j.step("look again at a checkout without its lock, and at one with another lock");
+        let locks = both.map(|at| at.join("thoughts/.git/index.lock"));
+        std::fs::remove_file(&locks[0]).expect("take the lock out");
+        write(&locks[1], "someone else's\n");
+        for at in both {
+            write(&at.join("thoughts/searchable/found.md"), "x\n");
+        }
+        let own = worktree.join("thoughts/searchable/.ignore");
+        write(&own, "mine\n");
+        look(&client, &project).await;
+        let read = |path: &Path| std::fs::read_to_string(path).unwrap_or_default();
+        let ignore = repo.join("thoughts/searchable/.ignore");
+        let back = eventually(LOOK, || read(&locks[0]) == LOCK && read(&ignore) == "!*\n").await;
+        let left = read(&locks[1]) == "someone else's\n" && read(&own) == "mine\n";
+        j.guard(
+            "what is missing is put back, and the person's files stay",
+            back && left,
+            json!({ "put_back": back, "left": left }),
+        );
+        write(&locks[1], LOCK);
+
+        j.step("fetch a branch that has files under thoughts/");
+        let origin = sandbox.home.join("origin.git");
+        let at = origin.display().to_string();
+        sandbox.git(&repo, &["init", "--quiet", "--bare", &at]);
+        sandbox.git(&repo, &["remote", "add", "origin", &at]);
+        sandbox.git(&repo, &["push", "--quiet", "origin", "main"]);
+        let old_notes = commit_with(&repo, "thoughts/shared/top.md");
+        let reference = |name: &str| format!("{old_notes}:refs/heads/{name}");
+        sandbox.git(
+            &repo,
+            &["push", "--quiet", "origin", &reference("old-notes")],
+        );
+        client
+            .fetch_project_remote(project.clone())
+            .await
+            .expect("fetch");
+        let row = notes_row(&client, &project, |row| {
+            row["detail"]
+                .as_str()
+                .is_some_and(|it| it.contains("old-notes"))
+        })
+        .await;
+        j.guard(
+            "the project's settings name the branch",
+            row["status"] == "Fail",
+            row,
+        );
+        let linked = both.iter().all(|at| protected_as_needed(&repo, at));
+        j.guard(
+            "the links stay",
+            linked && notes.lost().is_empty(),
+            json!({ "linked": linked, "lost": notes.lost() }),
+        );
+
+        j.step("use Hyprlayer's own buttons on that branch");
+        let refused = j
+            .call(
+                &client,
+                Request::CreateWorkstream {
+                    project_path: project.clone(),
+                    title: "In place".into(),
+                    base: None,
+                    mode: WorktreeMode::Inplace,
+                    branch: Some("origin/old-notes".into()),
+                    branch_prefix: None,
+                },
+            )
+            .await
+            .err();
+        j.guard(
+            "a workstream in the project doesn't check it out",
+            refused.as_ref().is_some_and(|e| e.code == REFUSED) && notes.lost().is_empty(),
+            json!({ "error": refused, "lost": notes.lost() }),
+        );
+        sandbox.git(
+            &repo,
+            &[
+                "push",
+                "--quiet",
+                "origin",
+                &format!("+{}", reference("main")),
+            ],
+        );
+        let id = text(&view, "/item/id");
+        let refused = j
+            .call(&client, Request::UpdateWorkstreamFromBase { id })
+            .await
+            .err();
+        j.guard(
+            "an update from main doesn't merge it",
+            refused.as_ref().is_some_and(|e| e.code == REFUSED) && notes.lost().is_empty(),
+            json!({ "error": refused, "lost": notes.lost() }),
+        );
+
+        j.step("start with git variables that point somewhere else");
+        server.shutdown(&client).await;
+        both.iter().for_each(|at| take_guard_out(at));
+        write(&repo.join(".git/info/exclude"), "");
+        sandbox.git(&repo, &["remote", "remove", "origin"]);
+        sandbox.git(&repo, &["branch", "-D", "old-notes"]);
+        let before = sandbox.listing(&decoy.join(".git"));
+        let config = sandbox.read(&decoy.join(".git/config"));
+        for (key, value) in [
+            ("GIT_DIR", decoy.join(".git")),
+            ("GIT_COMMON_DIR", decoy.join(".git")),
+            ("GIT_INDEX_FILE", decoy.join(".git/index")),
+            ("GIT_WORK_TREE", decoy.clone()),
+        ] {
+            sandbox.set_env(key, value);
+        }
+        let _server = Server::start(&sandbox).await;
+        let guarded = eventually(LOOK, || {
+            both.iter().all(|at| protected_as_needed(&repo, at))
+        })
+        .await;
+        let untouched = sandbox.listing(&decoy.join(".git")) == before
+            && sandbox.read(&decoy.join(".git/config")) == config;
+        j.guard(
+            "the guards still land in the checkouts, and nothing in the other repository",
+            guarded && untouched,
+            json!({ "guarded": guarded, "untouched": untouched }),
+        );
+        j.finish();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn notes_junctions_refused() {
+        let sandbox = Sandbox::new();
+        let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
+        let mut j = Journey::new("notes_junctions_refused", &sandbox);
+        let (server, client, project, notes) = linked(&mut j, &sandbox, &repo).await;
+        assert!(eventually(LOOK, || protected_as_needed(&repo, &repo)).await);
+
+        j.step("the project's index has files under thoughts/");
+        let blob = sandbox.git(&repo, &["rev-parse", "HEAD:README.md"]);
+        let entry = format!("100644,{blob},thoughts/shared/top.md");
+        sandbox.git(&repo, &["update-index", "--add", "--cacheinfo", &entry]);
+        said(&mut j, &client, &project, &repo, &notes, "Git tracks files").await;
+        sandbox.git(
+            &repo,
+            &["update-index", "--force-remove", "thoughts/shared/top.md"],
+        );
+
+        for (step, path) in [
+            (
+                "a branch has files under thoughts/",
+                "thoughts/shared/top.md",
+            ),
+            ("a branch has a file named Thoughts", "Thoughts"),
+        ] {
+            j.step(step);
+            let commit = commit_with(&repo, path);
+            sandbox.git(&repo, &["update-ref", "refs/heads/old-notes", &commit]);
+            said(
+                &mut j,
+                &client,
+                &project,
+                &repo,
+                &notes,
+                "`old-notes` has files",
+            )
+            .await;
+            cannot_create(&mut j, &client, &sandbox, &project, &repo).await;
+        }
+
+        j.step("only an older commit on a branch has them");
+        let old = sandbox.git(&repo, &["rev-parse", "old-notes"]);
+        let tree = sandbox.git(&repo, &["rev-parse", "HEAD^{tree}"]);
+        let gone = sandbox.git(&repo, &["commit-tree", &tree, "-p", &old, "-m", "x"]);
+        sandbox.git(&repo, &["update-ref", "refs/heads/old-notes", &gone]);
+        said(
+            &mut j,
+            &client,
+            &project,
+            &repo,
+            &notes,
+            "Older commits on `old-notes`",
+        )
+        .await;
+        cannot_create(&mut j, &client, &sandbox, &project, &repo).await;
+        sandbox.git(&repo, &["update-ref", "-d", "refs/heads/old-notes"]);
+
+        j.step("an ignore rule brings thoughts/ back");
+        write(&repo.join(".gitignore"), "!/thoughts/\n");
+        said(&mut j, &client, &project, &repo, &notes, "An ignore rule").await;
+        std::fs::remove_file(repo.join(".gitignore")).expect("take the rule out");
+
+        j.step("thoughts/ is the person's own repository");
+        server.shutdown(&client).await;
+        take_guard_out(&repo);
+        let own = repo.join("thoughts");
+        sandbox.git(&own, &["init", "--quiet"]);
+        sandbox.git(
+            &own,
+            &["commit", "--quiet", "--allow-empty", "--message", "mine"],
+        );
+        let server = Server::start(&sandbox).await;
+        let client = server.client();
+        said(
+            &mut j,
+            &client,
+            &project,
+            &repo,
+            &notes,
+            "a repository or notes folder",
+        )
+        .await;
+        let untouched = sandbox.git(&own, &["log", "--format=%s"]) == "mine"
+            && !own.join(".git/index.lock").exists();
+        j.guard(
+            "it stays as it was",
+            untouched,
+            json!({ "untouched": untouched }),
+        );
+        take_guard_out(&repo);
+        look(&client, &project).await;
+        assert!(eventually(LOOK, || protected_as_needed(&repo, &repo)).await);
+
+        j.step("Git is older than 2.54");
+        server.shutdown(&client).await;
+        let real = sandbox.git.display().to_string().replace('\\', "/");
+        let shim = sandbox.write_script(
+            &sandbox.root.join("old-git"),
+            &OLD_GIT.replace("GIT", &real),
+        );
+        let settings = sandbox.app_config.join("settings.json");
+        let mut pins = sandbox.read_json(&settings);
+        pins["binaryOverrides"]["git"] = json!(shim);
+        write(&settings, &pins.to_string());
+        let server = Server::start(&sandbox).await;
+        let client = server.client();
+        said(&mut j, &client, &project, &repo, &notes, "Git 2.53.0").await;
+        cannot_create(&mut j, &client, &sandbox, &project, &repo).await;
+        j.finish();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn notes_junctions_swapped() {
+        let sandbox = Sandbox::new();
+        let probe = sandbox.home.join("probe");
+        symlink(&sandbox.cwd, &probe).expect("this account can make symlinks");
+        let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
+        let mut j = Journey::new("notes_junctions_swapped", &sandbox);
+        let server = Server::start(&sandbox).await;
+        let client = server.connect_announcing(RAW_DESKTOP).await;
+        let project = onboard_and_import(&mut j, &client, &sandbox, &repo).await;
+        let notes = Notes::new(&sandbox);
+        let view = create_workstream(&mut j, &client, &project, "Linked").await;
+        let id = text(&view, "/item/id");
+        let worktree = PathBuf::from(text(&view, "/item/worktreePath"));
+
+        j.step("links made where Windows allows symlinks");
+        let real = [&repo, &worktree].map(|at| real_links(&notes, at) && !guarded(at));
+        j.guard(
+            "are symlinks, with no guards",
+            real == [true; 2],
+            json!(real),
+        );
+
+        j.step("a junction that can't be moved while it is swapped");
+        let elsewhere = sandbox.home.join("elsewhere");
+        write(&elsewhere.join("mine.md"), "x\n");
+        folder_link(&elsewhere, repo.join("thoughts/mine")).expect("link the person's folder");
+        let shared = repo.join("thoughts/shared");
+        server.shutdown(&client).await;
+        as_junctions(&notes, &repo);
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+            .open(&shared)
+            .expect("hold the junction");
+        let server = Server::start(&sandbox).await;
+        let client = server.connect_announcing(RAW_DESKTOP).await;
+        let others = eventually(LOOK, || {
+            ["e2e", "global"]
+                .iter()
+                .all(|link| !is_junction(&repo.join("thoughts").join(link)))
+        })
+        .await;
+        let stayed = is_junction(&shared) && guarded(&repo) && shared.join("top.md").is_file();
+        j.guard(
+            "it stays, with its guards, and the others are swapped",
+            others && stayed && left_over(&repo).is_empty() && notes.lost().is_empty(),
+            json!({
+                "others": others,
+                "stayed": stayed,
+                "left_over": left_over(&repo),
+                "lost": notes.lost(),
+            }),
+        );
+        drop(held);
+        look(&client, &project).await;
+        let swapped = eventually(LOOK, || real_links(&notes, &repo)).await;
+        j.guard(
+            "the next look swaps it",
+            swapped && left_over(&repo).is_empty() && notes.lost().is_empty(),
+            json!({ "swapped": swapped, "left_over": left_over(&repo), "lost": notes.lost() }),
+        );
+        let theirs = is_junction(&repo.join("thoughts/mine"));
+        j.guard(
+            "a junction of the person's own stays",
+            theirs && elsewhere.join("mine.md").is_file(),
+            json!({ "junction": theirs }),
+        );
+
+        j.step("junctions in a workstream with an open terminal");
+        let (terminal, _, _events) = client
+            .terminal_open_stream(id, 80, 24)
+            .await
+            .expect("open a terminal");
+        as_junctions(&notes, &worktree);
+        look(&client, &project).await;
+        let waits = eventually(LOOK, || guarded(&worktree)).await
+            && LINKS
+                .iter()
+                .all(|link| is_junction(&worktree.join("thoughts").join(link)));
+        j.guard(
+            "get their guards and aren't swapped",
+            waits,
+            json!({ "waits": waits }),
+        );
+        client.terminal_close(terminal).await.expect("close it");
+        look(&client, &project).await;
+        let swapped = eventually(LOOK, || real_links(&notes, &worktree)).await;
+        j.guard(
+            "are swapped once it is closed",
+            swapped && notes.lost().is_empty(),
+            json!({ "swapped": swapped, "lost": notes.lost() }),
+        );
+        j.finish();
+    }
+
+    async fn look(client: &RpcClient, project: &str) {
+        client
+            .run_backend_health(project.to_string())
+            .await
+            .expect("run_backend_health");
+    }
+
+    async fn notes_row(
+        client: &RpcClient,
+        project: &str,
+        wanted: impl Fn(&Value) -> bool,
+    ) -> Value {
+        let deadline = std::time::Instant::now() + LOOK;
+        loop {
+            let health = client.run_backend_health(project.to_string()).await;
+            let row = health
+                .expect("run_backend_health")
+                .checks
+                .into_iter()
+                .find(|check| check.id == "thoughts.symlinks")
+                .map(|check| json!(check))
+                .expect("the links' row");
+            if wanted(&row) || std::time::Instant::now() > deadline {
+                return row;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
+
+    async fn said(
+        j: &mut Journey,
+        client: &RpcClient,
+        project: &str,
+        repo: &Path,
+        notes: &Notes,
+        why: &str,
+    ) {
+        let says = |row: &Value| row["detail"].as_str().is_some_and(|it| it.contains(why));
+        let row = notes_row(client, project, says).await;
+        j.guard("the project's settings say why", says(&row), row);
+        let linked = LINKS
+            .iter()
+            .all(|link| is_junction(&repo.join("thoughts").join(link)));
+        j.guard(
+            "the links that are there stay",
+            linked && notes.lost().is_empty(),
+            json!({ "linked": linked, "lost": notes.lost() }),
+        );
+    }
+
+    async fn cannot_create(
+        j: &mut Journey,
+        client: &RpcClient,
+        sandbox: &Sandbox,
+        project: &str,
+        repo: &Path,
+    ) {
+        let request = Request::CreateWorkstream {
+            project_path: project.to_string(),
+            title: "Refused".into(),
+            base: None,
+            mode: WorktreeMode::Isolated,
+            branch: None,
+            branch_prefix: None,
+        };
+        let refused = j.call(client, request).await.err();
+        let worktrees = sandbox.worktrees(repo).len();
+        j.guard(
+            "a new workstream is refused, and leaves no worktree",
+            refused.as_ref().is_some_and(|e| e.code == REFUSED) && worktrees == 1,
+            json!({ "error": refused, "worktrees": worktrees }),
+        );
+    }
+
+    fn commit_with(repo: &Path, path: &str) -> String {
+        let repo = git2::Repository::open(repo).expect("open the project");
+        let head = repo
+            .head()
+            .expect("HEAD")
+            .peel_to_commit()
+            .expect("a commit");
+        let blob = repo.blob(b"from the branch\n").expect("write a file");
+        let tree = git2::build::TreeUpdateBuilder::new()
+            .upsert(path, blob, git2::FileMode::Blob)
+            .create_updated(&repo, &head.tree().expect("its tree"))
+            .and_then(|tree| repo.find_tree(tree))
+            .expect("write a tree");
+        let me = git2::Signature::now("e2e", "e2e@example.invalid").expect("a name");
+        repo.commit(None, &me, &me, "old notes", &tree, &[&head])
+            .expect("commit")
+            .to_string()
+    }
+
+    fn take_guard_out(checkout: &Path) {
+        std::fs::remove_dir_all(checkout.join("thoughts/.git")).expect("take the guard out");
+    }
+
+    fn guarded(checkout: &Path) -> bool {
+        checkout.join("thoughts/.git/index.lock").is_file()
+    }
+
+    fn link_times(checkout: &Path) -> Vec<std::time::SystemTime> {
+        LINKS
+            .iter()
+            .map(|link| {
+                let link = checkout.join("thoughts").join(link);
+                let meta = link.symlink_metadata().expect("read a link");
+                meta.created().expect("when it was made")
+            })
+            .collect()
+    }
+
+    fn real_links(notes: &Notes, checkout: &Path) -> bool {
+        LINKS.into_iter().zip(FOLDERS).all(|(link, folder)| {
+            let link = checkout.join("thoughts").join(link);
+            let same = |path: &Path| dunce::canonicalize(path).ok();
+            link.is_symlink()
+                && !is_junction(&link)
+                && same(&link).is_some()
+                && same(&link) == same(&notes.root.join(folder))
+        })
+    }
+
+    fn left_over(checkout: &Path) -> Vec<String> {
+        std::fs::read_dir(checkout.join("thoughts"))
+            .expect("read thoughts/")
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with(".hyprlayer-"))
+            .collect()
+    }
+}

@@ -1,0 +1,228 @@
+{
+  "scenario": "notes_junctions_refused",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "detail": "Git tracks files under `thoughts/` here, so it can delete your notes.",
+            "id": "thoughts.symlinks",
+            "label": "Repository thoughts/ links",
+            "remedy": "Run `git rm -r --cached thoughts`, or turn on Developer Mode (Settings > System > For developers).",
+            "status": "Fail"
+          },
+          "guard": "the project's settings say why",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "linked": true,
+            "lost": []
+          },
+          "guard": "the links that are there stay",
+          "ok": true
+        }
+      ],
+      "step": "the project's index has files under thoughts/"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "detail": "`old-notes` has files under `thoughts/`. Checking it out or merging it here can overwrite or delete your notes.",
+            "id": "thoughts.symlinks",
+            "label": "Repository thoughts/ links",
+            "remedy": "Don't check out or merge `old-notes` here, or turn on Developer Mode (Settings > System > For developers).",
+            "status": "Fail"
+          },
+          "guard": "the project's settings say why",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "linked": true,
+            "lost": []
+          },
+          "guard": "the links that are there stay",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "error": {
+              "code": "notes_unprotected",
+              "message": "`old-notes` has files under `thoughts/`. Checking it out or merging it here can overwrite or delete your notes.",
+              "remedy": "Don't check out or merge `old-notes` here, or turn on Developer Mode (Settings > System > For developers)."
+            },
+            "worktrees": 1
+          },
+          "guard": "a new workstream is refused, and leaves no worktree",
+          "ok": true
+        }
+      ],
+      "step": "a branch has files under thoughts/"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "detail": "`old-notes` has files under `thoughts/`. Checking it out or merging it here can overwrite or delete your notes.",
+            "id": "thoughts.symlinks",
+            "label": "Repository thoughts/ links",
+            "remedy": "Don't check out or merge `old-notes` here, or turn on Developer Mode (Settings > System > For developers).",
+            "status": "Fail"
+          },
+          "guard": "the project's settings say why",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "linked": true,
+            "lost": []
+          },
+          "guard": "the links that are there stay",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "error": {
+              "code": "notes_unprotected",
+              "message": "`old-notes` has files under `thoughts/`. Checking it out or merging it here can overwrite or delete your notes.",
+              "remedy": "Don't check out or merge `old-notes` here, or turn on Developer Mode (Settings > System > For developers)."
+            },
+            "worktrees": 1
+          },
+          "guard": "a new workstream is refused, and leaves no worktree",
+          "ok": true
+        }
+      ],
+      "step": "a branch has a file named Thoughts"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "detail": "Older commits on `old-notes` have files under `thoughts/`. Checking one out here can overwrite or delete your notes.",
+            "id": "thoughts.symlinks",
+            "label": "Repository thoughts/ links",
+            "remedy": "Don't check those commits out here, or turn on Developer Mode (Settings > System > For developers).",
+            "status": "Fail"
+          },
+          "guard": "the project's settings say why",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "linked": true,
+            "lost": []
+          },
+          "guard": "the links that are there stay",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "error": {
+              "code": "notes_unprotected",
+              "message": "Older commits on `old-notes` have files under `thoughts/`. Checking one out here can overwrite or delete your notes.",
+              "remedy": "Don't check those commits out here, or turn on Developer Mode (Settings > System > For developers)."
+            },
+            "worktrees": 1
+          },
+          "guard": "a new workstream is refused, and leaves no worktree",
+          "ok": true
+        }
+      ],
+      "step": "only an older commit on a branch has them"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "detail": "An ignore rule in this project brings `thoughts/` back, so Git can reach your notes.",
+            "id": "thoughts.symlinks",
+            "label": "Repository thoughts/ links",
+            "remedy": "Remove that rule, or turn on Developer Mode (Settings > System > For developers).",
+            "status": "Fail"
+          },
+          "guard": "the project's settings say why",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "linked": true,
+            "lost": []
+          },
+          "guard": "the links that are there stay",
+          "ok": true
+        }
+      ],
+      "step": "an ignore rule brings thoughts/ back"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "detail": "`thoughts/` here is a repository or notes folder of its own, so links in it can't be protected from Git.",
+            "id": "thoughts.symlinks",
+            "label": "Repository thoughts/ links",
+            "remedy": "Move it somewhere else, or turn on Developer Mode (Settings > System > For developers).",
+            "status": "Fail"
+          },
+          "guard": "the project's settings say why",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "linked": true,
+            "lost": []
+          },
+          "guard": "the links that are there stay",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "untouched": true
+          },
+          "guard": "it stays as it was",
+          "ok": true
+        }
+      ],
+      "step": "thoughts/ is the person's own repository"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "detail": "Git 2.53.0 can delete your notes when it removes a worktree.",
+            "id": "thoughts.symlinks",
+            "label": "Repository thoughts/ links",
+            "remedy": "Update Git to 2.54 or newer, or turn on Developer Mode (Settings > System > For developers).",
+            "status": "Fail"
+          },
+          "guard": "the project's settings say why",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "linked": true,
+            "lost": []
+          },
+          "guard": "the links that are there stay",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "error": {
+              "code": "notes_unprotected",
+              "message": "Git 2.53.0 can delete your notes when it removes a worktree.",
+              "remedy": "Update Git to 2.54 or newer, or turn on Developer Mode (Settings > System > For developers)."
+            },
+            "worktrees": 1
+          },
+          "guard": "a new workstream is refused, and leaves no worktree",
+          "ok": true
+        }
+      ],
+      "step": "Git is older than 2.54"
+    }
+  ]
+}

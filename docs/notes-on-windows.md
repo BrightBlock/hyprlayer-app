@@ -1,0 +1,31 @@
+# Notes links on Windows
+
+Hyprlayer links your notes into each project's `thoughts/` folder, and into every workstream's.
+
+With Developer Mode on (Settings > System > For developers) those links are real symlinks, and Git leaves the
+notes behind them alone. This is the safest setup.
+
+Without it, Windows refuses symlinks and Hyprlayer makes junctions. Git takes a junction for an ordinary
+folder, so some Git commands can reach the notes behind it. Hyprlayer lowers that risk. It doesn't remove it.
+
+- It adds `/thoughts/` to the project's `.git/info/exclude`.
+- It makes `thoughts/` an empty Git repository with a permanent `index.lock`. Leave that file in place, even
+  when Git calls it stale.
+- It makes no junctions, and says why, when Git is older than 2.54, when the project's index or any commit
+  holds something named `thoughts`, when an ignore rule brings `thoughts/` back, when `thoughts/` is a
+  repository of your own, or when the notes aren't on a local drive.
+- It looks at every project and worktree it knows when it starts, after each fetch, pull and sync it runs,
+  and when the notes settings change. Links made by an older version get the same protection then. If
+  Developer Mode is on by that time and nothing is running in the checkout, it swaps the junctions for symlinks.
+- When it can't protect a checkout it leaves the links alone. The project's settings say what is wrong.
+
+## What can still go wrong
+
+- **A branch that holds files under `thoughts/`.** Checking it out, merging it or pulling it overwrites a note
+  with the same name without asking, and switching back deletes that note. Hyprlayer's own buttons refuse to,
+  but it learns of a branch you fetched by hand only at its next look.
+- **An old commit that no branch, tag or stash points to.** The check doesn't cover those.
+- **A Git older than 2.54 that you run yourself.** Its `git worktree remove` can delete the notes.
+- **`git clean -ffdx`.** It removes `thoughts/`, though not your notes. The next look brings the links back.
+
+Keep your notes repository pushed to a remote, so anything lost can be recovered.

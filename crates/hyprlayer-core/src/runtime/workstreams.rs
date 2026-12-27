@@ -48,7 +48,9 @@ fn ensure_running(runtime: &HyprlayerRuntime) -> Result<()> {
     Ok(())
 }
 
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
+pub(super) async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
     match tokio::task::spawn_blocking(f).await {
         Ok(result) => result,
         Err(join_err) => Err(CoreError::Io(std::io::Error::other(join_err.to_string()))),
@@ -1053,39 +1055,45 @@ impl WorkstreamService<'_> {
     pub async fn fetch_project_remote(&self, project_path: &str) -> Result<()> {
         ensure_running(self.runtime)?;
         let git = self.runtime.binaries.require(BinaryKind::Git).await?;
-        worktree::fetch_remote(
+        let fetched = worktree::fetch_remote(
             &git,
             Path::new(project_path),
             None,
             &self.runtime.child_env().await,
         )
-        .await
+        .await;
+        self.runtime.notes_due();
+        fetched
     }
 
     pub async fn update_from_base(&self, id: &str) -> Result<worktree::PullOutcome> {
         ensure_running(self.runtime)?;
         let item = self.find(id).await?;
         let git = self.runtime.binaries.require(BinaryKind::Git).await?;
-        worktree::pull_base(
+        let pulled = worktree::pull_base(
             &git,
             Path::new(&item.worktree_path),
             &item.base_branch,
             &self.runtime.child_env().await,
         )
-        .await
+        .await;
+        self.runtime.notes_due();
+        pulled
     }
 
     pub async fn pull_branch(&self, id: &str) -> Result<worktree::PullOutcome> {
         ensure_running(self.runtime)?;
         let item = self.find(id).await?;
         let git = self.runtime.binaries.require(BinaryKind::Git).await?;
-        worktree::pull_upstream(
+        let pulled = worktree::pull_upstream(
             &git,
             Path::new(&item.worktree_path),
             &item.base_branch,
             &self.runtime.child_env().await,
         )
-        .await
+        .await;
+        self.runtime.notes_due();
+        pulled
     }
 
     pub(crate) async fn fetch_active_remotes(&self, history: &mut FetchHistory, regained: bool) {
@@ -1143,13 +1151,15 @@ impl WorkstreamService<'_> {
         let item = self.find(id).await?;
         self.runtime.watchers.pr_kick.kick(id);
         let git = self.runtime.binaries.require(BinaryKind::Git).await?;
-        worktree::fetch_remote(
+        let fetched = worktree::fetch_remote(
             &git,
             Path::new(&item.worktree_path),
             Some(&item.base_branch),
             &self.runtime.child_env().await,
         )
-        .await
+        .await;
+        self.runtime.notes_due();
+        fetched
     }
 
     /// A missing gh, a remote gh doesn't know or a gh that isn't signed in is an error, never an
@@ -1768,29 +1778,33 @@ impl WorkstreamService<'_> {
                 .thoughts_init(&worktree_path, &mapped, effective.profile_name.as_deref())
                 .await;
             let provision = match cli_init {
-                Ok(_) => Ok(thoughts_links::check_thoughts(
-                    &worktree_path,
-                    &effective,
-                    &self.runtime.environment.home_dir,
-                )),
+                Ok(_) => self
+                    .runtime
+                    .look_after_notes(&worktree_path, &effective)
+                    .await
+                    .map(|()| {
+                        thoughts_links::check_thoughts(
+                            &worktree_path,
+                            &effective,
+                            &self.runtime.environment.home_dir,
+                        )
+                    }),
                 Err(init_err) => {
                     tracing::warn!(
                         "thoughts init in worktree failed ({init_err}); provisioning manually"
                     );
-                    (|| -> Result<LinkStatus> {
-                        let link = thoughts_links::provision_thoughts(
-                            &worktree_path,
-                            &effective,
-                            &self.runtime.environment.home_dir,
-                        )?;
-                        thoughts_links::add_worktree_mapping(
-                            self.runtime.config.path(),
-                            &worktree_path,
-                            &mapped,
-                            effective.profile_name.as_deref(),
-                        )?;
-                        Ok(link)
-                    })()
+                    self.runtime
+                        .link_notes(&worktree_path, &effective)
+                        .await
+                        .and_then(|link| {
+                            thoughts_links::add_worktree_mapping(
+                                self.runtime.config.path(),
+                                &worktree_path,
+                                &mapped,
+                                effective.profile_name.as_deref(),
+                            )
+                            .map(|()| link)
+                        })
                 }
             };
             let link = match provision {
@@ -2410,11 +2424,7 @@ impl WorkstreamService<'_> {
     async fn relink_thoughts(&self, project_path: &str, worktree: &Path) -> Option<LinkStatus> {
         let link = match self.effective_for(project_path).await {
             Ok(effective) => {
-                let link = match thoughts_links::provision_thoughts(
-                    worktree,
-                    &effective,
-                    &self.runtime.environment.home_dir,
-                ) {
+                let link = match self.runtime.link_notes(worktree, &effective).await {
                     Ok(link) => Some(link),
                     Err(e) => {
                         tracing::warn!(
@@ -2690,11 +2700,7 @@ impl WorkstreamService<'_> {
             });
         }
         let effective = self.effective_for(&item.project_path).await?;
-        let link = thoughts_links::provision_thoughts(
-            &worktree,
-            &effective,
-            &self.runtime.environment.home_dir,
-        )?;
+        let link = self.runtime.link_notes(&worktree, &effective).await?;
         Ok(ReprovisionWorkstreamResult { item, link })
     }
 }

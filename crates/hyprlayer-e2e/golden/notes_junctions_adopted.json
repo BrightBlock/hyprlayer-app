@@ -1,0 +1,113 @@
+{
+  "scenario": "notes_junctions_adopted",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "guarded": true,
+            "kept": true
+          },
+          "guard": "both checkouts get the guards, with the same links and notes",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "exclude": "# mine\r\n*.log\r\n/thoughts/\r\n"
+          },
+          "guard": "the person's own exclude rules stay as they were",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "back": true,
+            "bare": true,
+            "lost": []
+          },
+          "guard": "wiped links come back, and a worktree that never had any gets none",
+          "ok": true
+        }
+      ],
+      "step": "start on links an older Hyprlayer made without guards"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "left": true,
+            "put_back": true
+          },
+          "guard": "what is missing is put back, and the person's files stay",
+          "ok": true
+        }
+      ],
+      "step": "look again at a checkout without its lock, and at one with another lock"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "detail": "`origin/old-notes` has files under `thoughts/`. Checking it out or merging it here can overwrite or delete your notes.",
+            "id": "thoughts.symlinks",
+            "label": "Repository thoughts/ links",
+            "remedy": "Don't check out or merge `origin/old-notes` here, or turn on Developer Mode (Settings > System > For developers).",
+            "status": "Fail"
+          },
+          "guard": "the project's settings name the branch",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "linked": true,
+            "lost": []
+          },
+          "guard": "the links stay",
+          "ok": true
+        }
+      ],
+      "step": "fetch a branch that has files under thoughts/"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "error": {
+              "code": "notes_unprotected",
+              "message": "`old-notes` has files under `thoughts/`. Checking it out or merging it here can overwrite or delete your notes.",
+              "remedy": "Don't check out or merge `old-notes` here, or turn on Developer Mode (Settings > System > For developers)."
+            },
+            "lost": []
+          },
+          "guard": "a workstream in the project doesn't check it out",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "error": {
+              "code": "notes_unprotected",
+              "message": "`origin/main` has files under `thoughts/`. Checking it out or merging it here can overwrite or delete your notes.",
+              "remedy": "Don't check out or merge `origin/main` here, or turn on Developer Mode (Settings > System > For developers)."
+            },
+            "lost": []
+          },
+          "guard": "an update from main doesn't merge it",
+          "ok": true
+        }
+      ],
+      "step": "use Hyprlayer's own buttons on that branch"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "guarded": true,
+            "untouched": true
+          },
+          "guard": "the guards still land in the checkouts, and nothing in the other repository",
+          "ok": true
+        }
+      ],
+      "step": "start with git variables that point somewhere else"
+    }
+  ]
+}

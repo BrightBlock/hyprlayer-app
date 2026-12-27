@@ -258,6 +258,15 @@ impl BinaryResolver {
         status
     }
 
+    // WHY: probed each time, since a tool can be updated while the server runs and `status` keeps its answer.
+    pub(crate) async fn version(&self, kind: BinaryKind) -> Option<[u64; 3]> {
+        self.probe(kind)
+            .await
+            .version
+            .as_deref()
+            .and_then(parse_semver)
+    }
+
     /// A missing tool is looked for again on every ask, so a launch right after an install
     /// finds it before the rescan loop does. The rescan loop watches only required tools, so
     /// an optional one's answer holds only while the file it came from is unchanged. Neither
