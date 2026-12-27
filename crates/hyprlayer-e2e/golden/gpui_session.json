@@ -2438,6 +2438,34 @@
       "guards": [
         {
           "evidence": {
+            "afterClear": "default",
+            "nextAsked": null
+          },
+          "guard": "with nothing picked here, the next chat does not start in Bypass again",
+          "ok": true
+        }
+      ],
+      "step": "a chat another device takes out of Bypass clears to a chat that asks"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "afterClear": "bypassPermissions",
+            "backOnClaude": "default",
+            "nextAsked": null,
+            "openCodeAsked": null
+          },
+          "guard": "the chat after it keeps Bypass, OpenCode does not run in it, and Claude asks again afterwards",
+          "ok": true
+        }
+      ],
+      "step": "an opened chat still in Bypass clears to Bypass, which does not outlive an OpenCode chat"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "exit": 0
           },
           "guard": "shutdown stops the server cleanly",

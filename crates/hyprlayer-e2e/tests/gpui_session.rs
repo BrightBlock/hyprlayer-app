@@ -2913,7 +2913,7 @@ fn gpui_session() {
                 })
                 .0
     };
-    let send = |run: &mut Run, message: &str| {
+    let send = |run: &mut Run, ws: &str, message: &str| {
         let composer = run
             .tab()
             .and_then(|tab| run.cx.read(|cx| tab.read(cx).composer(cx)));
@@ -2933,13 +2933,12 @@ fn gpui_session() {
                     .is_some_and(|rows| rows.iter().any(|r| r["kind"] == "assistant"))
         });
         let id = text(&d, "/session/id");
-        let ran = io
+        let row = io
             .handle()
-            .block_on(client.list_sessions(oc_ws.clone()))
+            .block_on(client.list_sessions(ws.to_string()))
             .ok()
-            .and_then(|rows| rows.into_iter().find(|r| r.id == id))
-            .and_then(|r| r.model);
-        (sent && answered, active(&d), ran)
+            .and_then(|rows| rows.into_iter().find(|r| r.id == id));
+        (sent && answered, active(&d), row)
     };
     VisualTestContext::from_window(run.window, &run.cx)
         .simulate_resize(gpui::size(px(1400.), px(1800.)));
@@ -2961,14 +2960,16 @@ fn gpui_session() {
         && run.wait(SETTLE, |d| active(d) == json!(picked)).0;
     select_ollama(&mut run, &[]);
     let (fell_back, d_fell_back) = run.wait(SETTLE, |d| active(d) != json!(picked));
-    let (started, shown, ran) = send(&mut run, "E2E_OC_FALLBACK");
+    let (started, shown, row) = send(&mut run, &oc_ws, "E2E_OC_FALLBACK");
+    let ran = row.and_then(|r| r.model);
     select_ollama(&mut run, &["e2e-llama"]);
     let relisted = run.press("status:model") && run.wait(SETTLE, |d| painted(d, &picked_row)).0;
     let shown_relisted = active(&run.dump());
     run.press("status:model");
     let cleared = clear(&mut run);
     let shown_cleared = active(&run.dump());
-    let (started_again, shown_again, ran_again) = send(&mut run, "E2E_OC_FALLBACK_AGAIN");
+    let (started_again, shown_again, row_again) = send(&mut run, &oc_ws, "E2E_OC_FALLBACK_AGAIN");
+    let ran_again = row_again.and_then(|r| r.model);
     let names = |shown: &Value, ran: &Option<String>| {
         ran.as_ref()
             .is_some_and(|m| *shown == json!(format!("opencode:{m}")))
@@ -2997,6 +2998,84 @@ fn gpui_session() {
             "shownCleared": shown_cleared,
             "shownAgain": shown_again,
             "ranAgain": ran_again,
+        }),
+    );
+
+    j.step("a chat another device takes out of Bypass clears to a chat that asks");
+    let mode = |d: &Value| d["shell"]["controls"]["permission"]["mode"].clone();
+    let bypass = Some(PermissionMode::BypassPermissions);
+    let open_in_bypass = |run: &mut Run, j: &mut Journey, title: &str, alias: &str| {
+        let (ws, worktree) = run.workstream(j, &project, title);
+        let id = run.start(j, &ws, Stage::General, "E2E_BYPASS", bypass);
+        run.worktrees.insert(id.clone(), worktree);
+        j.alias(&id, alias);
+        let opened = run.open(&id).0
+            && run
+                .wait(SETTLE, |d| {
+                    at_rest(&d["session"]) && mode(d) == json!("bypassPermissions")
+                })
+                .0;
+        (ws, id, opened)
+    };
+    let (ws, s14, opened) = open_in_bypass(&mut run, &mut j, "Bypass taken back", "$SESSION_14");
+    io.handle()
+        .block_on((run.oracle).set_session_permission_mode(s14, Some(PermissionMode::Default)))
+        .expect("another device's change");
+    let (asks, _) = run.wait(SETTLE, |d| mode(d) == json!("default"));
+    let cleared = clear(&mut run);
+    let after_clear = mode(&run.dump());
+    let (started, _, row) = send(&mut run, &ws, "E2E_AFTER_BYPASS");
+    let next = row.map(|r| (r.harness, r.requested_permission_mode));
+    j.guard(
+        "with nothing picked here, the next chat does not start in Bypass again",
+        opened
+            && asks
+            && cleared
+            && after_clear == json!("default")
+            && started
+            && next == Some((Harness::Claude, None)),
+        json!({ "afterClear": after_clear, "nextAsked": next.and_then(|n| n.1) }),
+    );
+
+    j.step(
+        "an opened chat still in Bypass clears to Bypass, which does not outlive an OpenCode chat",
+    );
+    let (ws, _, opened) = open_in_bypass(&mut run, &mut j, "Bypass kept", "$SESSION_15");
+    let cleared = clear(&mut run);
+    let kept = mode(&run.dump());
+    let pick = |run: &mut Run, model: &str| {
+        let row = format!("status:model:{model}");
+        run.press("status:model")
+            && run.wait(SETTLE, |d| painted(d, &row)).0
+            && run.press(&row)
+            && run.wait(SETTLE, |d| active(d) == json!(model)).0
+    };
+    let to_opencode = pick(&mut run, "opencode:opencode/stub-free");
+    let (ran_opencode, _, row) = send(&mut run, &ws, "E2E_OC_BETWEEN");
+    let between = row.map(|r| (r.harness, r.requested_permission_mode));
+    let cleared_again = clear(&mut run);
+    let to_claude = pick(&mut run, "claude:haiku");
+    let back = mode(&run.dump());
+    let (started, _, row) = send(&mut run, &ws, "E2E_BACK_ON_CLAUDE");
+    let next = row.map(|r| (r.harness, r.requested_permission_mode));
+    j.guard(
+        "the chat after it keeps Bypass, OpenCode does not run in it, and Claude asks again afterwards",
+        opened
+            && cleared
+            && kept == json!("bypassPermissions")
+            && to_opencode
+            && ran_opencode
+            && between == Some((Harness::Opencode, None))
+            && cleared_again
+            && to_claude
+            && back == json!("default")
+            && started
+            && next == Some((Harness::Claude, None)),
+        json!({
+            "afterClear": kept,
+            "openCodeAsked": between.and_then(|b| b.1),
+            "backOnClaude": back,
+            "nextAsked": next.and_then(|n| n.1),
         }),
     );
 

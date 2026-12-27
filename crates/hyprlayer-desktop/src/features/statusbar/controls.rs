@@ -556,12 +556,15 @@ pub fn carried_picks(picks: &Picks, facts: Facts, sources: Sources) -> Picks {
     let harness = resolved.controls.harness.unwrap_or_default();
     let row = facts.row.filter(|r| r.harness == harness);
     let plan = Some(PermissionMode::Plan);
-    let shows_plan = (resolved.controls.permission)
-        .is_some_and(|shown| shown.planning || resolved.requested == plan);
+    let shown = resolved.controls.permission;
+    let shows_plan = shown.is_some_and(|p| p.planning || resolved.requested == plan);
+    let bypass = PermissionMode::BypassPermissions;
+    let shows_bypass = shown.is_some_and(|p| p.mode == bypass);
+    let from_chat = (picks.chat_permission).filter(|mode| *mode != bypass || shows_bypass);
     let (permission, chat_permission) =
         match shows_plan && next_permission(picks, harness, sources.settings) != plan {
             true => (None, plan),
-            false => (picks.permission, picks.chat_permission),
+            false => (picks.permission, from_chat),
         };
     let mut next = Picks {
         harness: Some(harness),
