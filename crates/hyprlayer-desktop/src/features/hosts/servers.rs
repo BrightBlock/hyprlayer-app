@@ -29,8 +29,7 @@ use super::domain::{
 };
 use super::form::Form;
 use super::widgets::{
-    Button, Variant, card, error_note, field, icon_button, label, remedy, spinner, text,
-    work_status,
+    Button, Variant, card, field, icon_button, label, remedy, spinner, text, work_status,
 };
 use super::{AutostartState, AutostartTarget, Hosts};
 use crate::keymap::Dismiss;
@@ -110,15 +109,19 @@ impl ServersPage {
         form.problem(&self.hosts.read(cx).file.hosts, cx)
     }
 
+    fn error(&self, form: &Form, cx: &App) -> Option<String> {
+        form.error(&self.hosts.read(cx).file.hosts, cx)
+    }
+
     fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_save(&self.add, cx) {
             return;
         }
         let save = self.add.save(&self.hosts, cx);
         cx.spawn_in(window, async move |this, cx| {
-            let landed = save.await.is_ok();
+            let result = save.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.add.settle(landed);
+                this.add.settle(result);
                 let typed_on = !this.add.is_saved(cx);
                 let Some(host) = this.add.saved.take() else {
                     return cx.notify();
@@ -146,12 +149,13 @@ impl ServersPage {
         }
         let (id, save) = (form.id(), form.save(&self.hosts, cx));
         cx.spawn(async move |this, cx| {
-            let landed = save.await.is_ok();
+            let result = save.await;
             let _ = this.update(cx, |this, cx| {
                 let Some(form) = this.editing.as_mut().filter(|f| f.id() == id) else {
                     return;
                 };
-                form.settle(landed);
+                let landed = result.is_ok();
+                form.settle(result);
                 if landed && form.is_saved(cx) {
                     this.editing = None;
                 }
@@ -190,9 +194,9 @@ impl ServersPage {
         let rows = server_rows(&h.file, link.as_ref(), &h.checks);
         json!({
             "draft": self.add.destination.read(cx).value(),
-            "addError": self.problem(&self.add, cx),
+            "addError": self.error(&self.add, cx),
             "editing": self.editing.as_ref().and_then(|f| f.saved.as_ref()).map(|h| &h.destination),
-            "editError": self.editing.as_ref().and_then(|f| self.problem(f, cx)),
+            "editError": self.editing.as_ref().and_then(|f| self.error(f, cx)),
             "rows": rows.iter().map(|r| json!({
                 "key": r.key,
                 "name": r.name,
@@ -351,7 +355,7 @@ impl ServersPage {
                         true,
                         Box::new(move |_, _, cx| {
                             let active = active.clone();
-                            hosts.update(cx, |h, cx| h.request_switch(active, None, false, cx))
+                            hosts.update(cx, |h, cx| h.request_switch(active, None, cx))
                         }),
                         cx,
                     )
@@ -425,7 +429,8 @@ impl ServersPage {
     fn render_editor(&self, form: &Form, is_default: bool, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
         let key = form.saved.as_ref().map_or("", |h| &h.destination);
-        let (problem, can_save) = (self.problem(form, cx), self.can_save(form, cx));
+        let (error, can_save) = (self.error(form, cx), self.can_save(form, cx));
+        let invalid = self.problem(form, cx).is_some();
         let this = cx.entity();
         let save = Box::new(move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
             this.update(cx, |this, cx| this.save_edit(cx))
@@ -456,7 +461,7 @@ impl ServersPage {
                         .child(tracked(
                             "server-edit-destination",
                             div().relative().flex_1().min_w_0().child(
-                                field(&form.destination, true, problem.is_some(), cx)
+                                field(&form.destination, true, invalid, cx)
                                     .small()
                                     .disabled(is_default),
                             ),
@@ -482,7 +487,7 @@ impl ServersPage {
                         ),
                 )
                 .children(
-                    problem.map(|p| {
+                    error.map(|p| {
                         tracked("server-edit-error", text(Type::Ui, t.bad_ink, p).relative())
                     }),
                 )
@@ -513,9 +518,8 @@ impl Render for ServersPage {
             .collect();
         // Test all probes remote hosts; this machine alone has nothing for it to test.
         let any_remote = rows.iter().any(|r| r.host.is_some());
-        let save_error = h.save_error.clone();
-        let add_problem = self.problem(&self.add, cx);
-        let add_invalid = add_problem.is_some();
+        let add_error = self.error(&self.add, cx);
+        let add_invalid = self.problem(&self.add, cx).is_some();
         let can_add = self.can_save(&self.add, cx);
         let add_card = card(cx)
             .child(
@@ -574,7 +578,7 @@ impl Render for ServersPage {
                                     ),
                             ),
                     )
-                    .children(add_problem.map(|p| {
+                    .children(add_error.map(|p| {
                         tracked("servers-add-error", text(Type::Ui, t.bad_ink, p).relative())
                     })),
             );
@@ -630,7 +634,6 @@ impl Render for ServersPage {
                 .flex()
                 .flex_col()
                 .gap(zpx(14.0))
-                .children(save_error.map(|e| error_note("servers-save-error", &e, cx)))
                 .child(add_card)
                 .child(list_card)
                 .child(self.render_autostart(cx)),

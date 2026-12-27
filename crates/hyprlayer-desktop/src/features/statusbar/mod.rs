@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use crate::connection::Status;
 use crate::error::UiError;
 use crate::navigation::Navigation;
+use crate::navigation::toast::keep_clear;
 use hyprlayer_client::hosts::Target;
 
 mod breakdown;
@@ -414,7 +415,14 @@ impl Navigation {
     }
 
     /// The lost-link notice (`ServerDisconnectedNotice`) and the last action's toast.
-    pub fn render_toast(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub fn render_toasts(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        [self.render_recovery(cx), self.render_toast_card(cx)]
+            .into_iter()
+            .flatten()
+            .collect()
+    }
+
+    fn render_recovery(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let t = tokens(cx);
         let card = || {
             div()
@@ -451,7 +459,7 @@ impl Navigation {
             return Some(
                 tracked(
                     "recovery",
-                    card()
+                    keep_clear(card())
                         .child(
                             div()
                                 .flex()
@@ -500,7 +508,7 @@ impl Navigation {
                 .into_any_element(),
             );
         }
-        self.render_toast_card(cx)
+        None
     }
 
     pub fn status_dump(&self, cx: &App) -> Value {

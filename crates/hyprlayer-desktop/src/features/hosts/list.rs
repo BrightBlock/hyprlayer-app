@@ -23,6 +23,7 @@ use super::Hosts;
 use super::domain::{self, NO_SERVER, host_name, to_host};
 use super::form::Form;
 use super::widgets::{field, icon_button, label, spinner, work_status};
+use crate::error::UiError;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Ask {
@@ -69,7 +70,13 @@ pub struct HostList {
 
 impl HostList {
     pub fn new(hosts: Entity<Hosts>, cx: &mut Context<Self>) -> Self {
-        cx.observe(&hosts, |_, _, cx| cx.notify()).detach();
+        cx.observe(&hosts, |this, hosts, cx| {
+            if hosts.read(cx).ends_edits(cx) {
+                this.end_edits(cx);
+            }
+            cx.notify();
+        })
+        .detach();
         Self {
             hosts,
             editing: Vec::new(),
@@ -114,6 +121,16 @@ impl HostList {
             asked: None,
         });
         cx.notify();
+    }
+
+    fn end_edits(&mut self, cx: &mut Context<Self>) {
+        let (cancelled, ended): (Vec<_>, Vec<_>) = std::mem::take(&mut self.editing)
+            .into_iter()
+            .partition(|e| e.asked == Some(Ask::Cancel));
+        self.editing = cancelled;
+        ended
+            .into_iter()
+            .for_each(|e| e.form.finish(&self.hosts, cx));
     }
 
     fn start_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -172,17 +189,18 @@ impl HostList {
                 editor.asked = Some(ask).filter(|a| *a == Ask::Close);
                 let save = editor.form.save(&self.hosts, cx);
                 cx.spawn(async move |this, cx| {
-                    let landed = save.await.is_ok();
-                    let _ = this.update(cx, |this, cx| this.settled(id, landed, cx));
+                    let result = save.await;
+                    let _ = this.update(cx, |this, cx| this.settled(id, result, cx));
                 })
                 .detach();
             }
         }
     }
 
-    fn settled(&mut self, id: EntityId, landed: bool, cx: &mut Context<Self>) {
+    fn settled(&mut self, id: EntityId, result: Result<(), UiError>, cx: &mut Context<Self>) {
         if let Some(editor) = self.editing.iter_mut().find(|e| e.form.id() == id) {
-            editor.form.settle(landed);
+            let landed = result.is_ok();
+            editor.form.settle(result);
             editor.asked = editor.asked.filter(|asked| landed || *asked == Ask::Cancel);
             self.answer(id, cx);
         }
@@ -200,20 +218,22 @@ impl HostList {
         };
         let active = Some(before.destination.clone())
             .filter(|destination| was_active && *destination != saved.destination);
-        self.hosts.update(cx, |h, cx| {
-            let edit = HostsChange::Edit {
-                destination: saved.destination,
-                host: before,
-            };
-            h.save(edit, cx).detach();
-            if active.is_some() {
+        let edit = HostsChange::Edit {
+            destination: saved.destination,
+            host: before,
+        };
+        let put_back = self.hosts.update(cx, |h, cx| h.save(edit, cx));
+        let hosts = self.hosts.clone();
+        cx.spawn(async move |_, cx| {
+            if put_back.await.is_ok() && active.is_some() {
                 let switch = HostsChange::Switch {
                     active,
                     local_profile: None,
                 };
-                h.save(switch, cx).detach();
+                hosts.update(cx, |h, cx| h.save(switch, cx).detach());
             }
-        });
+        })
+        .detach();
     }
 
     fn remove(&mut self, destination: &str, cx: &mut Context<Self>) {
@@ -234,10 +254,10 @@ impl HostList {
             .update(cx, |h, cx| h.save(HostsChange::Reorder(order), cx).detach());
     }
 
-    fn add_problem(&self, cx: &App) -> Option<String> {
+    fn add_error(&self, cx: &App) -> Option<String> {
         self.adding
             .as_ref()?
-            .problem(&self.hosts.read(cx).file.hosts, cx)
+            .error(&self.hosts.read(cx).file.hosts, cx)
     }
 
     fn can_add(&self, cx: &App) -> bool {
@@ -253,13 +273,13 @@ impl HostList {
         };
         let (id, save) = (form.id(), form.save(&self.hosts, cx));
         cx.spawn(async move |this, cx| {
-            let landed = save.await.is_ok();
+            let result = save.await;
             let _ = this.update(cx, |this, cx| {
                 let Some(form) = this.adding.as_mut().filter(|f| f.id() == id) else {
                     return;
                 };
-                form.settle(landed);
-                if landed && form.is_saved(cx) {
+                form.settle(result);
+                if form.is_saved(cx) {
                     this.adding = None;
                 } else {
                     form.saved = None;
@@ -283,8 +303,8 @@ impl HostList {
             "draft": rows.iter().map(|(h, _)| json!({ "label": h.label, "destination": h.destination })).collect::<Vec<_>>(),
             "editing": editing().map(|(i, _)| i).collect::<Vec<_>>(),
             "adding": self.adding.is_some(),
-            "addError": self.add_problem(cx),
-            "rowErrors": editing().filter_map(|(i, e)| e.form.problem(hosts, cx).map(|p| json!({ "row": i, "error": p }))).collect::<Vec<_>>(),
+            "addError": self.add_error(cx),
+            "rowErrors": editing().filter_map(|(i, e)| e.form.error(hosts, cx).map(|p| json!({ "row": i, "error": p }))).collect::<Vec<_>>(),
             "menu": rows.iter().position(|(h, _)| self.menu_for.as_ref() == Some(&h.destination)),
         })
     }
@@ -300,7 +320,8 @@ impl HostList {
         let hosts = self.hosts.read(cx);
         let (label, destination) = (host.label.clone(), host.destination.clone());
         let is_active = !destination.is_empty() && Some(&destination) == hosts.file.active.as_ref();
-        let error = editing.and_then(|e| e.form.problem(&hosts.file.hosts, cx));
+        let error = editing.and_then(|e| e.form.error(&hosts.file.hosts, cx));
+        let invalid = editing.is_some_and(|e| e.form.problem(&hosts.file.hosts, cx).is_some());
         let check = hosts.checks.get(&destination).cloned();
         let install_step = hosts
             .installing
@@ -359,9 +380,7 @@ impl HostList {
                         .when(can, |el| {
                             el.cursor_pointer().on_click(move |_, _, cx| {
                                 let dest = switch_dest.clone();
-                                hosts.update(cx, |h, cx| {
-                                    h.request_switch(Some(dest), None, false, cx)
-                                });
+                                hosts.update(cx, |h, cx| h.request_switch(Some(dest), None, cx));
                             })
                         })
                         .child(
@@ -519,13 +538,13 @@ impl HostList {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .child(field(&form.destination, true, error.is_some(), cx).small()),
+                        .child(field(&form.destination, true, invalid, cx).small()),
                 )
                 .child(icon_button(
                     id("done"),
                     Key::Check,
                     false,
-                    error.is_none(),
+                    !invalid,
                     Box::new({
                         let this = cx.entity();
                         move |_, _, cx| this.update(cx, |this, cx| this.ask(id_of, Ask::Close, cx))
@@ -631,7 +650,7 @@ impl Render for HostList {
             .enumerate()
             .map(|(i, (host, editing))| self.render_row(i, host, *editing, cx))
             .collect();
-        let (add_error, can_add) = (self.add_problem(cx), self.can_add(cx));
+        let (add_error, can_add) = (self.add_error(cx), self.can_add(cx));
         let header = div()
             .flex()
             .items_center()
@@ -653,7 +672,9 @@ impl Render for HostList {
                 cx,
             ));
         let adding = self.adding.as_ref().map(|editor| {
-            let invalid = add_error.is_some();
+            let invalid = editor
+                .problem(&self.hosts.read(cx).file.hosts, cx)
+                .is_some();
             tracked(
                 "hosts-adding",
                 div()
@@ -797,7 +818,7 @@ pub fn local_servers(hosts: &Entity<Hosts>, cx: &App) -> Option<AnyElement> {
                 .when(can, |el| {
                     el.cursor_pointer().on_click(move |_, _, cx| {
                         let dir = dir.clone();
-                        hosts.update(cx, |h, cx| h.request_switch(None, Some(dir), false, cx))
+                        hosts.update(cx, |h, cx| h.request_switch(None, Some(dir), cx))
                     })
                 })
                 .child(

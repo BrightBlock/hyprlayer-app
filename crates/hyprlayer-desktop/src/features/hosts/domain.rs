@@ -108,6 +108,30 @@ pub fn destination_problem<'a>(
     }
 }
 
+pub fn not_saved(host: &Host) -> String {
+    match (host.label.as_str(), host.destination.as_str()) {
+        ("", "") => String::new(),
+        (label, "") => format!("Not saved: {label}."),
+        (label, destination) if label == destination => format!("Not saved: {destination}."),
+        (label, destination) => format!("Not saved: {label} ({destination})."),
+    }
+}
+
+pub fn rebuilt(damaged_copy: Option<&Path>, restored: bool) -> Option<(String, String)> {
+    let title = match (damaged_copy, restored) {
+        (Some(_), _) => "hosts.json was damaged.",
+        (None, true) => "hosts.json was missing.",
+        (None, false) => return None,
+    };
+    let list = restored.then(|| {
+        "The list was put back as this window last read it, without what other windows changed since."
+            .to_string()
+    });
+    let copy = damaged_copy.map(|at| format!("The damaged file is at {}.", at.display()));
+    let body: Vec<String> = list.into_iter().chain(copy).collect();
+    Some((title.to_string(), body.join(" ")))
+}
+
 /// A blank label becomes the destination: the backend names a host by its label in every error.
 pub fn to_host(destination: &str, label: &str) -> Host {
     let destination = destination.trim().to_string();

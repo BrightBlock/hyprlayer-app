@@ -677,6 +677,7 @@ impl Navigation {
                     let tone = if *bad { Tone::Bad } else { Tone::Ok };
                     this.show_toast(Toast::new(message.clone(), tone), cx);
                 }
+                HostsEvent::Saves(toast) => this.show_toast(toast.clone(), cx),
             }),
             cx.observe(&services.settings, |_, store, cx| {
                 if let Some(s) = store.read(cx).view() {
@@ -2613,7 +2614,8 @@ impl Render for Navigation {
             )
             // Above every layer, as `<Toast />` is last in Root.tsx.
             .children(
-                self.render_toast(cx)
+                self.render_toasts(cx)
+                    .into_iter()
                     .map(|toast| deferred(toast).with_priority(TOAST_LAYER)),
             )
             .child(self.system.clone())

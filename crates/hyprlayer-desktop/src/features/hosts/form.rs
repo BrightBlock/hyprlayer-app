@@ -15,6 +15,7 @@ pub(super) struct Form {
     pub destination: Entity<InputState>,
     pub saved: Option<Host>,
     sending: Option<Host>,
+    failed: Option<String>,
     _subs: [Subscription; 2],
 }
 
@@ -54,6 +55,7 @@ impl Form {
             destination,
             saved,
             sending: None,
+            failed: None,
             _subs: subs,
         }
     }
@@ -98,6 +100,10 @@ impl Form {
         )
     }
 
+    pub fn error(&self, hosts: &[Host], cx: &App) -> Option<String> {
+        self.problem(hosts, cx).or_else(|| self.failed.clone())
+    }
+
     pub fn can_save(&self, hosts: &[Host], cx: &App) -> bool {
         !self.saving()
             && !self.typed(cx).destination.is_empty()
@@ -115,6 +121,7 @@ impl Form {
     pub fn save(&mut self, hosts: &Entity<Hosts>, cx: &mut App) -> Task<Result<(), UiError>> {
         let host = self.typed(cx);
         self.sending = Some(host.clone());
+        self.failed = None;
         let change = match &self.saved {
             Some(saved) => HostsChange::Edit {
                 destination: saved.destination.clone(),
@@ -125,11 +132,24 @@ impl Form {
         hosts.update(cx, |h, cx| h.save(change, cx))
     }
 
-    pub fn settle(&mut self, landed: bool) {
-        self.saved = self
-            .sending
-            .take()
-            .filter(|_| landed)
-            .or_else(|| self.saved.take());
+    pub fn settle(&mut self, result: Result<(), UiError>) {
+        if let Some(sent) = self.sending.take() {
+            match result {
+                Ok(()) => self.saved = Some(sent),
+                Err(e) => self.failed = Some(e.message),
+            }
+        }
+    }
+
+    pub fn finish(mut self, hosts: &Entity<Hosts>, cx: &mut App) {
+        self.saved = self.sending.take().or(self.saved);
+        if self.is_saved(cx) {
+            return;
+        }
+        let typed = self.typed(cx);
+        match self.problem(&hosts.read(cx).file.hosts, cx) {
+            Some(problem) => hosts.update(cx, |h, cx| h.dropped(problem, &typed, cx)),
+            None => self.save(hosts, cx).detach(),
+        }
     }
 }

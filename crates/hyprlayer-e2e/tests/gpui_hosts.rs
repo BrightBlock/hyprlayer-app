@@ -218,10 +218,12 @@ fn gpui_hosts() {
     let asked = painted(&d, "servers-remove-title")
         && hosts_model(&d)["confirm"] == json!({ "kind": "remove", "destination": "e2e-three" });
     shell.click("servers-remove");
-    let (gone, d) = shell.wait(SETTLE, |d| row(d, "e2e-three").is_none());
+    let (gone, d) = shell.wait(SETTLE, |d| {
+        row(d, "e2e-three").is_none() && destinations(&saved(&config_dir)) == ["e2e-down"]
+    });
     j.guard(
         "Remove asks first, then forgets it",
-        asked && gone && destinations(&saved(&config_dir)) == ["e2e-down"],
+        asked && gone,
         json!({ "rows": servers(&d)["rows"].as_array().map(|r| r.len()) }),
     );
 
@@ -272,11 +274,11 @@ fn gpui_hosts() {
     std::fs::create_dir(config_dir.join("hosts.json")).expect("block hosts.json");
     shell.fill("servers-add-destination", "e2e-blocked");
     shell.click("servers-add");
-    let (failed, d) = shell.wait(SETTLE, |d| painted(d, "servers-save-error"));
+    let (failed, d) = shell.wait(SETTLE, |d| painted(d, "servers-add-error"));
     j.guard(
         "the page shows the error, keeps the draft, and does not list the host",
         failed && row(&d, "e2e-blocked").is_none() && servers(&d)["draft"] == json!("e2e-blocked"),
-        json!({ "error": hosts_model(&d)["saveError"].is_string() }),
+        json!({ "error": servers(&d)["addError"].is_string() }),
     );
     std::fs::remove_dir(config_dir.join("hosts.json")).expect("unblock hosts.json");
     shell.quit();
@@ -714,9 +716,8 @@ fn gpui_hosts() {
     retry.fill("hosts-add-label", "Retry Add");
     retry.fill("hosts-add-destination", "e2e-retry-add");
     retry.key("enter");
-    let (add_failed, d_add_fail) = retry.wait(SETTLE, |d| painted(d, "hosts-save-error"));
+    let (add_failed, d_add_fail) = retry.wait(SETTLE, |d| painted(d, "hosts-add-error"));
     let add_kept_readdable = d_add_fail["hosts"]["layer"]["list"]["adding"] == json!(true)
-        && d_add_fail["hosts"]["layer"]["list"]["addError"].is_null()
         && d_add_fail["hosts"]["layer"]["list"]["draft"]
             .as_array()
             .is_some_and(|rows| rows.len() == 1);
@@ -750,12 +751,12 @@ fn gpui_hosts() {
     retry.clear_field();
     retry.type_text("Edited");
     retry.key("tab");
-    let (blur_failed, _) = retry.wait(SETTLE, |d| painted(d, "hosts-save-error"));
+    let (blur_failed, _) = retry.wait(SETTLE, |d| painted(d, "host-row-error:1"));
     retry.clear_field();
     retry.type_text("e2e-renamed");
     retry.click("host-done:e2e-renamed");
     let (done_still_open, d_edit_fail) = retry.wait(SETTLE, |d| {
-        painted(d, "hosts-save-error") && d["hosts"]["layer"]["list"]["editing"] == json!([1])
+        painted(d, "host-row-error:1") && d["hosts"]["layer"]["list"]["editing"] == json!([1])
     });
     let kept_renamed_draft = d_edit_fail["hosts"]["layer"]["list"]["draft"][1]
         == json!({ "label": "Edited", "destination": "e2e-renamed" });
@@ -815,7 +816,7 @@ fn gpui_hosts() {
     retry.click("host-done:e2e-queued-1");
     drop(retry_lock);
     let (queued_failed, d_queued_fail) = retry.wait(SETTLE, |d| {
-        painted(d, "hosts-save-error") && d["hosts"]["layer"]["list"]["editing"] == json!([1])
+        painted(d, "host-row-error:1") && d["hosts"]["layer"]["list"]["editing"] == json!([1])
     });
     let kept_queued_draft = d_queued_fail["hosts"]["layer"]["list"]["draft"][1]
         == json!({ "label": "Queued First", "destination": "e2e-queued-1" });
@@ -879,23 +880,19 @@ fn gpui_hosts() {
     sw.click("hosts-switch");
     let (sw_settled, d_sw) = sw.wait(SETTLE, |d| {
         row(d, "e2e-vanish").is_none()
-            && (painted(d, "servers-save-error") || hosts_model(d)["relaunched"] == json!(true))
+            && (painted(d, "toast:card") || hosts_model(d)["relaunched"] == json!(true))
     });
     let after_sw = saved(&sw_config);
-    let sw_error = hosts_model(&d_sw)["saveError"].as_str().map(str::to_string);
     j.guard(
         "confirm_switch keeps the window, shows an error, and leaves the removed server gone",
         sw_settled
-            && painted(&d_sw, "servers-save-error")
             && hosts_model(&d_sw)["relaunched"] == json!(false)
-            && sw_error
-                .as_deref()
-                .is_some_and(|m| m.contains("no longer in the server list"))
+            && toast(&d_sw) == "Vanish is no longer in the server list."
             && after_sw.active.is_none()
             && destinations(&after_sw) == ["e2e-stay"],
         json!({
             "relaunched": hosts_model(&d_sw)["relaunched"],
-            "saveError": sw_error,
+            "toast": toast(&d_sw),
             "active": after_sw.active,
             "hosts": destinations(&after_sw),
         }),
@@ -1047,8 +1044,12 @@ fn host(destination: &str, label: &str) -> Host {
     }
 }
 
-fn save_error(d: &Value) -> Value {
-    hosts_model(d)["saveError"].clone()
+fn edit_error(d: &Value) -> Value {
+    servers(d)["editError"].clone()
+}
+
+fn row_error(d: &Value) -> Value {
+    list(d)["rowErrors"][0]["error"].clone()
 }
 
 fn toast(d: &Value) -> &str {
@@ -1080,8 +1081,8 @@ fn edits_to_servers_another_window_changed(j: &mut Journey, io: &Io, sandbox: &S
     page.fill("server-edit-label", "Two typed");
     p.peer(|hosts| hosts.retain(|h| h.destination != "e2e-two"));
     page.click("server-save");
-    let (_, d) = page.wait(SETTLE, |d| painted(d, "servers-save-error"));
-    let (open, error, removed) = (painted(&d, "server-edit-label"), save_error(&d), p.listed());
+    let (_, d) = page.wait(SETTLE, |d| painted(d, "server-edit-error"));
+    let (open, error, removed) = (painted(&d, "server-edit-label"), edit_error(&d), p.listed());
     p.peer(|hosts| hosts.push(host("e2e-two", "Two")));
     page.click("server-save");
     let (landed, _) = page.wait(SETTLE, |d| {
@@ -1100,8 +1101,8 @@ fn edits_to_servers_another_window_changed(j: &mut Journey, io: &Io, sandbox: &S
     page.fill("server-edit-label", "Three typed");
     p.peer(|hosts| hosts[1].destination = "e2e-moved".into());
     page.click("server-save");
-    let (_, d) = page.wait(SETTLE, |d| painted(d, "servers-save-error"));
-    let (open, error) = (painted(&d, "server-edit-label"), save_error(&d));
+    let (_, d) = page.wait(SETTLE, |d| painted(d, "server-edit-error"));
+    let (open, error) = (painted(&d, "server-edit-label"), edit_error(&d));
     let moved = p.listed();
     page.click("server-cancel");
     let (closed, _) = page.wait(SETTLE, |d| {
@@ -1119,12 +1120,13 @@ fn edits_to_servers_another_window_changed(j: &mut Journey, io: &Io, sandbox: &S
     page.fill("server-edit-destination", "e2e-new");
     p.peer(|hosts| hosts.push(host("e2e-new", "Added elsewhere")));
     page.click("server-save");
-    let (_, d) = page.wait(SETTLE, |d| painted(d, "servers-save-error"));
-    let (open, error) = (painted(&d, "server-edit-destination"), save_error(&d));
+    let (_, d) = page.wait(SETTLE, |d| painted(d, "server-edit-error"));
+    let (open, error) = (painted(&d, "server-edit-destination"), edit_error(&d));
     let hosts = p.listed();
     j.guard(
         "an address another window just added is refused, and both servers stay",
-        open && error == json!("e2e-new is already in the server list.")
+        open && error == json!("Another server already uses this destination.")
+            && toast(&d) == "e2e-new is already in the server list."
             && hosts
                 == [
                     "e2e-one=One",
@@ -1132,7 +1134,7 @@ fn edits_to_servers_another_window_changed(j: &mut Journey, io: &Io, sandbox: &S
                     "e2e-two=Two typed",
                     "e2e-new=Added elsewhere",
                 ],
-        json!({ "editorOpen": open, "error": error, "hosts": hosts }),
+        json!({ "editorOpen": open, "error": error, "toast": toast(&d), "hosts": hosts }),
     );
     page.quit();
 
@@ -1142,8 +1144,8 @@ fn edits_to_servers_another_window_changed(j: &mut Journey, io: &Io, sandbox: &S
     retype(&mut dialog, "Two typed");
     p.peer(|hosts| hosts.retain(|h| h.destination != "e2e-two"));
     dialog.key("enter");
-    let (_, d) = dialog.wait(SETTLE, |d| painted(d, "hosts-save-error"));
-    let (open, error) = (painted(&d, "host-done:e2e-two"), save_error(&d));
+    let (_, d) = dialog.wait(SETTLE, |d| row_error(d).is_string());
+    let (open, error) = (painted(&d, "host-done:e2e-two"), row_error(&d));
     p.peer(|hosts| hosts.push(host("e2e-two", "Two")));
     dialog.click("host-done:e2e-two");
     let (landed, _) = dialog.wait(SETTLE, |d| {
@@ -1193,9 +1195,17 @@ fn a_damaged_or_deleted_file(j: &mut Journey, io: &Io, sandbox: &Sandbox) {
             let (kept, _) = page.wait(SETTLE, |_| p.listed() == expected);
             let copied =
                 contents.is_none_or(|text| p.damaged_copies().iter().any(|c| c == text.as_bytes()));
-            let (said, _) = page.wait(if copied { SETTLE } else { GRACE }, |d| {
-                contents.is_none() || toast(d).starts_with("hosts.json was damaged.")
+            let title = match contents {
+                Some(_) => "hosts.json was damaged.",
+                None => "hosts.json was missing.",
+            };
+            let (said, d) = page.wait(if copied { SETTLE } else { GRACE }, |d| {
+                painted(d, "toast:card") && toast(d) == title
             });
+            let warned = d["shell"]["toast"]["body"].as_str().is_some_and(|b| {
+                b.starts_with("The list was put back as this window last read it")
+            });
+            page.click("toast:dismiss");
             let when = if reread {
                 "read again, then saved"
             } else {
@@ -1203,8 +1213,8 @@ fn a_damaged_or_deleted_file(j: &mut Journey, io: &Io, sandbox: &Sandbox) {
             };
             j.guard(
                 &format!("{case}, {when}: every server stays, and a damaged file is copied beside it"),
-                still_shown && kept && copied && said,
-                json!({ "stillShown": still_shown, "hosts": p.listed(), "copied": copied, "said": said }),
+                still_shown && kept && copied && said && warned,
+                json!({ "stillShown": still_shown, "hosts": p.listed(), "copied": copied, "said": said, "warned": warned }),
             );
         }
     }
@@ -1225,7 +1235,7 @@ fn edits_that_outlive_other_saves(j: &mut Journey, io: &Io, sandbox: &Sandbox) {
     retype(&mut dialog, "Typed");
     let kept = p.block();
     dialog.key("enter");
-    let (failed, _) = dialog.wait(SETTLE, |d| painted(d, "hosts-save-error"));
+    let (failed, _) = dialog.wait(SETTLE, |d| row_error(d).is_string());
     p.unblock(&kept);
     dialog.click("host-more:e2e-three");
     dialog.click("host-menu-remove");
@@ -1305,7 +1315,7 @@ fn edits_that_outlive_other_saves(j: &mut Journey, io: &Io, sandbox: &Sandbox) {
     dialog.key("enter");
     dialog.click("hosts-add");
     drop(lock);
-    let (failed, _) = dialog.wait(SETTLE, |d| painted(d, "hosts-save-error"));
+    let (failed, _) = dialog.wait(SETTLE, |d| painted(d, "hosts-add-error"));
     p.unblock(&kept);
     dialog.click("hosts-add-confirm");
     let (landed, _) = dialog.wait(SETTLE, |_| {
@@ -1339,13 +1349,11 @@ fn edits_that_outlive_other_saves(j: &mut Journey, io: &Io, sandbox: &Sandbox) {
     dialog.key("tab");
     dialog.click("host-cancel:e2e-two");
     drop(lock);
-    let (failed, _) = dialog.wait(SETTLE, |d| painted(d, "hosts-save-error"));
+    let (failed, _) = dialog.wait(SETTLE, |d| painted(d, "toast:card"));
     dialog.wait(GRACE, |_| false);
     let d = dialog.dump();
     p.unblock(&kept);
-    let write_error = save_error(&d)
-        .as_str()
-        .is_some_and(|e| e.starts_with("could not write hosts.json"));
+    let write_error = toast(&d).starts_with("could not write hosts.json");
     let closed = painted(&d, "host-more:e2e-two");
     j.guard(
         "Cancel during a save that fails closes the editor and reports the failed write",
@@ -1549,12 +1557,17 @@ fn edits_when_the_dialog_closes(j: &mut Journey, io: &Io) {
     away.peer(|hosts| hosts.retain(|h| h.destination != "e2e-two"));
     close_dialog(&mut home);
     let (said, d) = home.wait(SETTLE, |d| painted(d, "toast:card"));
+    let clear = home
+        .bounds_of("toast:card")
+        .zip(home.bounds_of("recovery"))
+        .is_some_and(|(toast, lost)| toast.bottom() <= lost.top());
     j.guard(
-        "an edit refused after Escape is told in a toast with the text, wherever the person is",
-        said && page(&d) == "home"
+        "an edit refused after Escape is told in a toast with the text, clear of the lost-connection card",
+        said && clear
+            && page(&d) == "home"
             && toast(&d) == "Two is no longer in the server list."
             && d["shell"]["toast"]["body"] == json!("Not saved: Two typed (e2e-two)."),
-        json!({ "page": page(&d), "told": told(&d) }),
+        json!({ "page": page(&d), "clear": clear, "told": told(&d) }),
     );
     home.click("toast:dismiss");
 

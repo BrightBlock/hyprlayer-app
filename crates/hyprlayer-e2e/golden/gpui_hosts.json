@@ -379,7 +379,7 @@
               "e2e-stay"
             ],
             "relaunched": false,
-            "saveError": "Vanish is no longer in the server list."
+            "toast": "Vanish is no longer in the server list."
           },
           "guard": "confirm_switch keeps the window, shows an error, and leaves the removed server gone",
           "ok": true
@@ -419,13 +419,14 @@
         {
           "evidence": {
             "editorOpen": true,
-            "error": "e2e-new is already in the server list.",
+            "error": "Another server already uses this destination.",
             "hosts": [
               "e2e-one=One",
               "e2e-moved=Three",
               "e2e-two=Two typed",
               "e2e-new=Added elsewhere"
-            ]
+            ],
+            "toast": "e2e-new is already in the server list."
           },
           "guard": "an address another window just added is refused, and both servers stay",
           "ok": true
@@ -453,7 +454,8 @@
               "e2e-0-saved=e2e-0-saved"
             ],
             "said": true,
-            "stillShown": true
+            "stillShown": true,
+            "warned": true
           },
           "guard": "cut short, saved: every server stays, and a damaged file is copied beside it",
           "ok": true
@@ -468,7 +470,8 @@
               "e2e-0-reread=e2e-0-reread"
             ],
             "said": true,
-            "stillShown": true
+            "stillShown": true,
+            "warned": true
           },
           "guard": "cut short, read again, then saved: every server stays, and a damaged file is copied beside it",
           "ok": true
@@ -484,7 +487,8 @@
               "e2e-1-saved=e2e-1-saved"
             ],
             "said": true,
-            "stillShown": true
+            "stillShown": true,
+            "warned": true
           },
           "guard": "wrong shape, saved: every server stays, and a damaged file is copied beside it",
           "ok": true
@@ -501,7 +505,8 @@
               "e2e-1-reread=e2e-1-reread"
             ],
             "said": true,
-            "stillShown": true
+            "stillShown": true,
+            "warned": true
           },
           "guard": "wrong shape, read again, then saved: every server stays, and a damaged file is copied beside it",
           "ok": true
@@ -519,7 +524,8 @@
               "e2e-2-saved=e2e-2-saved"
             ],
             "said": true,
-            "stillShown": true
+            "stillShown": true,
+            "warned": true
           },
           "guard": "deleted, saved: every server stays, and a damaged file is copied beside it",
           "ok": true
@@ -538,7 +544,8 @@
               "e2e-2-reread=e2e-2-reread"
             ],
             "said": true,
-            "stillShown": true
+            "stillShown": true,
+            "warned": true
           },
           "guard": "deleted, read again, then saved: every server stays, and a damaged file is copied beside it",
           "ok": true
@@ -676,6 +683,130 @@
         }
       ],
       "step": "a launch reads the list while another window holds the lock"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "editing": [],
+            "row": {
+              "destination": "e2e-two",
+              "label": "Final"
+            },
+            "savedOnEscape": true
+          },
+          "guard": "Escape saves an edit and ends its editor, so the dialog reopens on what the Servers page saved since",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "hosts": [
+              "e2e-one=One",
+              "e2e-moved=Final",
+              "e2e-three=Three"
+            ]
+          },
+          "guard": "changing only the address after that keeps the newer name",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "clear": true,
+            "page": "home",
+            "told": {
+              "action": null,
+              "body": "Not saved: Two typed (e2e-two).",
+              "toast": "Two is no longer in the server list."
+            }
+          },
+          "guard": "an edit refused after Escape is told in a toast with the text, clear of the lost-connection card",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "hosts": [
+              "e2e-one=One"
+            ],
+            "told": {
+              "action": null,
+              "body": "Not saved: One (bad name). Not saved: Three typed (e2e-three).",
+              "toast": "Destination cannot contain spaces. Three is no longer in the server list."
+            }
+          },
+          "guard": "text that breaks a rule and a refused edit, both open on Escape, share one toast",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "body": "Not saved: New (e2e-new).",
+            "hosts": [
+              "e2e-one=One",
+              "e2e-new=New"
+            ],
+            "said": true
+          },
+          "guard": "an Add that fails after Escape is told too, and its form is still there to retry",
+          "ok": true
+        }
+      ],
+      "step": "closing the dialog ends its editors and says what was not saved"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "active": "e2e-three",
+            "relaunchedOnAction": true,
+            "told": {
+              "action": "Relaunch",
+              "body": "Not saved: Two (bad name).",
+              "toast": "Destination cannot contain spaces."
+            },
+            "waited": true
+          },
+          "guard": "text that breaks a rule is told before the window goes",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "hosts": [
+              "e2e-one=One",
+              "e2e-two=Two",
+              "e2e-three=Three"
+            ],
+            "relaunchedOnAction": true,
+            "toast": "hosts.json was damaged.",
+            "waited": true
+          },
+          "guard": "so is a damaged file the switch had to rebuild",
+          "ok": true
+        }
+      ],
+      "step": "a switch with something left to say waits for Relaunch"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "rowErrors": [
+              {
+                "error": "Two is no longer in the server list.",
+                "row": 1
+              }
+            ]
+          },
+          "guard": "a refusal stays on its row after another save lands",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "body": "Not saved: One (e2e-one)."
+          },
+          "guard": "a Cancel that cannot be written says so, not that the server is gone",
+          "ok": true
+        }
+      ],
+      "step": "each failure says what failed, and stays while its editor does"
     }
   ]
 }

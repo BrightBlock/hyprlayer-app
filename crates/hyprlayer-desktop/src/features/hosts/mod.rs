@@ -32,6 +32,7 @@ use tokio::sync::mpsc::unbounded_channel;
 use crate::connection::{Connection, Halt, Notice, Status};
 use crate::error::UiError;
 use crate::io::Io;
+use crate::navigation::toast::{Toast, Tone};
 use domain::{Check, Link, LinkState, NO_SERVER};
 
 pub use layer::HostsLayer;
@@ -44,7 +45,6 @@ pub enum Confirm {
     Switch {
         active: Option<String>,
         local_profile: Option<String>,
-        bar: bool,
     },
     Remove(String),
     /// The dialog's update or restart.
@@ -121,9 +121,17 @@ enum Restart {
 
 pub enum HostsEvent {
     Toast { message: String, bad: bool },
+    Saves(Toast),
 }
 
 impl EventEmitter<HostsEvent> for Hosts {}
+
+fn one_toast(untold: Vec<(String, String)>) -> Toast {
+    let (mut titles, mut bodies): (Vec<_>, Vec<_>) = untold.into_iter().unzip();
+    titles.dedup();
+    bodies.retain(|b| !b.is_empty());
+    Toast::new(titles.join(" "), Tone::Bad).body(bodies.join(" "))
+}
 
 pub struct Hosts {
     pub connection: Entity<Connection>,
@@ -139,7 +147,8 @@ pub struct Hosts {
     save_queue: VecDeque<PendingSave>,
     saving: bool,
     reload_after_save: bool,
-    pub save_error: Option<UiError>,
+    untold: Vec<(String, String)>,
+    switching: bool,
     pub checks: HashMap<String, Check>,
     pub testing: Option<String>,
     pub testing_all: bool,
@@ -258,7 +267,8 @@ impl Hosts {
             reload_after_save: false,
             config_dir,
             data_dir,
-            save_error: None,
+            untold: Vec::new(),
+            switching: false,
             checks: HashMap::new(),
             testing: None,
             testing_all: false,
@@ -540,15 +550,14 @@ impl Hosts {
                 message: "Still loading hosts — try again in a moment.".into(),
                 remedy: None,
             };
-            self.save_error = Some(error.clone());
-            cx.notify();
+            self.failed(&error, &change);
+            self.tell(cx);
             return Task::ready(Err(error));
         }
         self.file_rev += 1;
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.save_queue.push_back(PendingSave { change, done: tx });
         self.recompute_file();
-        self.save_error = None;
         self.pump_saves(cx);
         cx.notify();
         cx.spawn(async move |_, _| rx.await.unwrap_or_else(|_| Err(UiError::cancelled())))
@@ -569,6 +578,44 @@ impl Hosts {
                 format!("{destination} is already in the server list.")
             }
         })
+    }
+
+    fn failed(&mut self, error: &UiError, change: &HostsChange) {
+        let body = match change {
+            HostsChange::Add(host) | HostsChange::Edit { host, .. } => domain::not_saved(host),
+            HostsChange::Switch { .. } => {
+                self.switching = false;
+                String::new()
+            }
+            HostsChange::Remove(_) | HostsChange::Reorder(_) => String::new(),
+        };
+        self.untold.push((error.message.clone(), body));
+    }
+
+    pub(super) fn dropped(&mut self, problem: String, typed: &Host, cx: &mut Context<Self>) {
+        self.untold.push((problem, domain::not_saved(typed)));
+        let hosts = cx.entity();
+        cx.defer(move |cx| hosts.update(cx, |h, cx| h.tell(cx)));
+    }
+
+    fn tell(&mut self, cx: &mut Context<Self>) {
+        if self.saving || !self.save_queue.is_empty() {
+            return;
+        }
+        let switched = std::mem::take(&mut self.switching);
+        let untold = std::mem::take(&mut self.untold);
+        match (untold.is_empty(), switched) {
+            (true, false) => {}
+            (true, true) => cx.defer(crate::relaunch::relaunch),
+            (false, false) => cx.emit(HostsEvent::Saves(one_toast(untold))),
+            (false, true) => cx.emit(HostsEvent::Saves(
+                one_toast(untold).action("Relaunch", |_, cx| crate::relaunch::relaunch(cx)),
+            )),
+        }
+    }
+
+    pub fn ends_edits(&self, cx: &App) -> bool {
+        self.switching || !self.dialog_visible(cx)
     }
 
     fn pump_saves(&mut self, cx: &mut Context<Self>) {
@@ -592,7 +639,7 @@ impl Hosts {
                 .and_then(|res| res);
             let _ = this.update(cx, |this, cx| {
                 this.saving = false;
-                let Some(pending) = this.save_queue.pop_front() else {
+                let Some(PendingSave { change, done }) = this.save_queue.pop_front() else {
                     return;
                 };
                 let result = match outcome {
@@ -600,6 +647,7 @@ impl Hosts {
                         file,
                         refused,
                         damaged_copy,
+                        restored,
                     }) => {
                         let result = refused.map_or(Ok(()), |r| Err(this.refusal(r)));
                         if result.is_ok() {
@@ -610,15 +658,8 @@ impl Hosts {
                             );
                         }
                         this.confirmed_file = file;
-                        if let Some(copy) = damaged_copy {
-                            cx.emit(HostsEvent::Toast {
-                                message: format!(
-                                    "hosts.json was damaged. A copy of it is at {}.",
-                                    copy.display()
-                                ),
-                                bad: true,
-                            });
-                        }
+                        this.untold
+                            .extend(domain::rebuilt(damaged_copy.as_deref(), restored));
                         result
                     }
                     Err(e) => Err(UiError {
@@ -629,10 +670,11 @@ impl Hosts {
                 };
                 this.recompute_file();
                 if let Err(e) = &result {
-                    this.save_error = Some(e.clone());
+                    this.failed(e, &change);
                 }
-                let _ = pending.done.send(result);
+                let _ = done.send(result);
                 this.pump_saves(cx);
+                this.tell(cx);
                 if this.reload_after_save && !this.saving && this.save_queue.is_empty() {
                     this.reload(cx);
                 }
@@ -646,14 +688,12 @@ impl Hosts {
         &mut self,
         active: Option<String>,
         local_profile: Option<String>,
-        bar: bool,
         cx: &mut Context<Self>,
     ) {
         self.menu_open = false;
         self.confirm = Some(Confirm::Switch {
             active,
             local_profile,
-            bar,
         });
         cx.notify();
     }
@@ -663,33 +703,16 @@ impl Hosts {
         let Some(Confirm::Switch {
             active,
             local_profile,
-            bar,
         }) = self.confirm.take()
         else {
             return;
         };
-        let saved = self.save(
-            HostsChange::Switch {
-                active,
-                local_profile,
-            },
-            cx,
-        );
-        cx.spawn(async move |this, cx| match saved.await {
-            Ok(()) => cx.update(crate::relaunch::relaunch),
-            Err(e) if bar => {
-                let _ = this.update(cx, |this, cx| {
-                    this.save_error = None;
-                    cx.emit(HostsEvent::Toast {
-                        message: e.message,
-                        bad: true,
-                    });
-                    cx.notify();
-                });
-            }
-            Err(_) => {}
-        })
-        .detach();
+        self.switching = true;
+        let switch = HostsChange::Switch {
+            active,
+            local_profile,
+        };
+        self.save(switch, cx).detach();
         cx.notify();
     }
 
@@ -1144,7 +1167,6 @@ impl Hosts {
                 "active": self.file.active,
                 "localProfile": self.file.local_profile,
             },
-            "saveError": self.save_error.as_ref().map(|e| &e.message),
             "checks": self.checks.iter().map(|(k, c)| (k.clone(), json!({
                 "ok": c.ok, "code": c.code, "short": c.short, "release": c.release,
             }))).collect::<serde_json::Map<_, _>>(),
@@ -1162,7 +1184,6 @@ impl Hosts {
                 Confirm::Switch {
                     active,
                     local_profile,
-                    ..
                 } => json!({ "kind": "switch", "active": active, "localProfile": local_profile }),
                 Confirm::Remove(d) => json!({ "kind": "remove", "destination": d }),
                 Confirm::Update => json!({ "kind": "update" }),

@@ -303,6 +303,7 @@ pub struct Updated {
     pub file: HostsFile,
     pub refused: Option<Refused>,
     pub damaged_copy: Option<PathBuf>,
+    pub restored: bool,
 }
 
 pub fn update(
@@ -313,13 +314,16 @@ pub fn update(
     let _lock = acquire_exclusive_lock(app_config_dir)?;
     let path = hosts_path(app_config_dir);
     let disk = read_disk(&path)?;
-    let mut file = disk.file.clone().unwrap_or_else(|| last_good.clone());
+    let found = disk.file.clone();
+    let restored = found.is_none() && *last_good != HostsFile::default();
+    let mut file = found.unwrap_or_else(|| last_good.clone());
     let refused = apply(&mut file, change).err();
     let damaged_copy = match refused {
         Some(_) => None,
         None => write_merged(app_config_dir, &path, disk, &file)?,
     };
     Ok(Updated {
+        restored: restored && refused.is_none(),
         file,
         refused,
         damaged_copy,
