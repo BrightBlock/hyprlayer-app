@@ -1222,48 +1222,50 @@ impl ReviewTab {
             .is_some_and(|s| !s.original_exists || !s.modified_exists)
     }
 
+    fn placement(&self, lines: Option<[u32; 2]>, cx: &App) -> Placement {
+        let (Some(review), Some(pane)) = (self.data(cx), &self.pane) else {
+            return Placement::default();
+        };
+        let threads: Vec<_> = self
+            .threads(review, cx)
+            .into_iter()
+            .filter(|t| t.root.path == pane.path)
+            .collect();
+        let notes: Vec<_> = review
+            .notes
+            .iter()
+            .filter(|n| n.path == pane.path)
+            .collect();
+        let composers = self
+            .composers
+            .keys()
+            .filter_map(|c| match c {
+                Compose::Line { path, side, line } if *path == pane.path => {
+                    Some((*side, *line, c.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        model::place(&threads, &notes, lines, composers)
+    }
+
     /// Recomputes where every note, thread and line composer goes, and hands the diff its blocks.
     fn place(&mut self, cx: &mut Context<Self>) {
-        let placed = match (self.data(cx), &self.pane) {
-            (Some(review), Some(pane)) => {
-                let threads = self.threads(review, cx);
-                let threads: Vec<_> = threads
-                    .into_iter()
-                    .filter(|t| t.root.path == pane.path)
-                    .collect();
-                let notes: Vec<_> = review
-                    .notes
-                    .iter()
-                    .filter(|n| n.path == pane.path)
-                    .collect();
-                let no_diff = self.no_diff(cx);
-                let lines = pane.diff.as_ref().filter(|_| !no_diff).map(|d| {
-                    let diff = d.read(cx).diff();
-                    [
-                        diff.line_count(Side::Original),
-                        diff.line_count(Side::Modified),
-                    ]
-                });
-                let composers = self
-                    .composers
-                    .keys()
-                    .filter_map(|c| match c {
-                        Compose::Line { path, side, line } if *path == pane.path => {
-                            Some((*side, *line, c.clone()))
-                        }
-                        _ => None,
-                    })
-                    .collect();
-                if lines.is_none() && !no_diff {
-                    // Still loading: nothing sits above a diff that is coming.
-                    Placement::default()
-                } else {
-                    model::place(&threads, &notes, lines, composers)
-                }
-            }
-            _ => Placement::default(),
+        let no_diff = self.no_diff(cx);
+        let lines = self.shown_diff(cx).map(|d| {
+            let diff = d.read(cx).diff();
+            [
+                diff.line_count(Side::Original),
+                diff.line_count(Side::Modified),
+            ]
+        });
+        self.placed = match lines.is_none() && !no_diff {
+            true => Placement {
+                above: self.opened_early(cx),
+                ..Placement::default()
+            },
+            false => self.placement(lines, cx),
         };
-        self.placed = placed;
         let pending = self.pending(cx);
         self.placed
             .above

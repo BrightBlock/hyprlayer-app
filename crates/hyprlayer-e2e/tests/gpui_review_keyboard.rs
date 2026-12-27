@@ -897,6 +897,132 @@ fn gpui_review_keyboard() {
         json!({ "first": steady[0], "last": steady[7] }),
     );
 
+    j.step("Enter or e on a draft opens its box while its big file still loads");
+    shell.wait(SETTLE, |d| shows(d, BIG));
+    shell.advance_clock(Duration::from_secs(2));
+    presses(&mut shell, &["enter", "end", "up", "c"]);
+    shell.type_text("Look again");
+    let deep = keyboard(&presses(&mut shell, &["escape"]))["at"].clone();
+    let key = deep.as_str().unwrap_or_default().replace("draft:", "");
+    let drawn = |d: &Value| painted(d, &format!("review-compose:{key}"));
+    let ran = |d: &Value| {
+        !review(d)["submit"].is_null()
+            || painted(d, "review-discard-confirm")
+            || review(d)["mode"] != "unified"
+    };
+    let on_its_way =
+        |d: &Value| review(d)["selected"] == BIG && review(d)["pane"]["sides"] == json!("loading");
+    let jump = |shell: &mut Shell| {
+        press(shell, "bracketleft");
+        shell.link().stalled.store(true, Relaxed);
+        on_its_way(&presses(shell, &["shift+n"]))
+    };
+    let waits = jump(&mut shell);
+    press(&mut shell, "enter");
+    shell.type_text("sd");
+    press(&mut shell, "enter");
+    shell.type_text("sd");
+    let d = shell.dump();
+    let early = text_of(&d, &key);
+    let quiet = !ran(&d) && on_its_way(&d) && drawn(&d);
+    shell.link().stalled.store(false, Relaxed);
+    let (landed, _) = shell.wait(SETTLE, |d| {
+        shows(d, BIG) && drawn(d) && painted(d, "diff-line:m:5999")
+    });
+    shell.type_text("sd");
+    let d = shell.dump();
+    let late = text_of(&d, &key);
+    j.guard(
+        "s, d and Enter land in the box before the diff arrives, and it moves to its far line with the keys",
+        waits
+            && early == "Look againsd\nsd"
+            && quiet
+            && landed
+            && late == "Look againsd\nsdsd"
+            && keyboard(&d)["at"] == deep
+            && drawn(&d)
+            && !ran(&d),
+        json!({ "at": deep, "early": early, "late": late, "quiet": quiet, "landed": landed }),
+    );
+    press(&mut shell, "escape");
+    let waits = jump(&mut shell);
+    press(&mut shell, "e");
+    shell.type_text("sd");
+    presses(&mut shell, &["escape", "c"]);
+    shell.type_text("sd");
+    press(&mut shell, if mac() { "ctrl+tab" } else { "ctrl+pagedown" });
+    let away = review(&shell.dump())["selected"].clone();
+    let back = review(&presses(&mut shell, &["bracketleft"]))["selected"].clone();
+    shell.link().stalled.store(false, Relaxed);
+    let (landed, d) = shell.wait(SETTLE, |d| shows(d, BIG));
+    let edited = text_of(&d, &key);
+    j.guard(
+        "e opens it too, c goes back to it, and leaving the file before it loads keeps the text and the keys",
+        waits
+            && away == "m/file_000.rs"
+            && back == BIG
+            && landed
+            && edited == "Look againsd\nsdsdsdsd"
+            && !ran(&d),
+        json!({ "edited": edited, "away": away, "back": back }),
+    );
+    presses(&mut shell, &["enter", "home", "n", "c"]);
+    shell.type_text("Old side");
+    press(&mut shell, "escape");
+    let waits = jump(&mut shell);
+    press(&mut shell, "enter");
+    shell.type_text("sd");
+    let d = shell.dump();
+    let kept = (text_of(&d, "line:o:2"), text_of(&d, &key));
+    let quiet = !ran(&d) && on_its_way(&d);
+    shell.link().stalled.store(false, Relaxed);
+    let (landed, d) = shell.wait(SETTLE, |d| {
+        shows(d, BIG) && keyboard(d)["at"] == "draft:line:o:2"
+    });
+    j.guard(
+        "with drafts on both sides Enter opens neither until the diff says which is first, and no letter runs",
+        waits
+            && kept == (json!("Old side"), json!("Look againsd\nsdsdsdsd"))
+            && quiet
+            && landed
+            && !ran(&d),
+        json!({ "first": kept.0, "quiet": quiet, "at": keyboard(&d)["at"] }),
+    );
+    shell.advance_clock(Duration::from_secs(2));
+    ["line:o:2", key.as_str()].into_iter().for_each(|draft| {
+        press(&mut shell, "d");
+        shell.wait(SETTLE, |d| painted(d, "review-discard-confirm"));
+        press(&mut shell, "enter");
+        shell.wait(SETTLE, |d| composer(d, draft).is_none());
+        press(&mut shell, "shift+n");
+    });
+    press(&mut shell, "bracketleft");
+    shell.link().stalled.store(true, Relaxed);
+    let waits = on_its_way(&presses(&mut shell, &["bracketright", "c"]));
+    shell.type_text("Left early");
+    press(&mut shell, "escape");
+    let waits = waits && jump(&mut shell);
+    press(&mut shell, "enter");
+    shell.type_text("sd");
+    let d = shell.dump();
+    let early = text_of(&d, "pending");
+    let quiet = !ran(&d) && on_its_way(&d);
+    press(&mut shell, "escape");
+    shell.link().stalled.store(false, Relaxed);
+    let (landed, d) = shell.wait(SETTLE, |d| {
+        shows(d, BIG) && text_of(d, "line:o:2") == "Left earlysd"
+    });
+    j.guard(
+        "Enter goes back to a comment that was left before its file ever loaded",
+        waits && early == "Left earlysd" && quiet && landed && !ran(&d),
+        json!({ "early": early, "quiet": quiet, "landed": landed }),
+    );
+    presses(&mut shell, &["home", "shift+n", "d"]);
+    shell.wait(SETTLE, |d| painted(d, "review-discard-confirm"));
+    press(&mut shell, "enter");
+    shell.wait(SETTLE, |d| review(d)["composers"] == json!([]));
+    press(&mut shell, "escape");
+
     j.step("a review can't go out ahead of a comment that is still on its way");
     press(&mut shell, "home");
     shell.wait(SETTLE, |d| shows(d, README));
