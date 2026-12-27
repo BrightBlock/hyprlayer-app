@@ -40,6 +40,7 @@ mod pr_branch_drift;
 mod pr_lifecycle;
 mod project_management;
 mod pty_action_prompt;
+mod pty_antigravity_screen;
 mod pty_ask_cancelled;
 mod pty_child_mode;
 mod pty_folder_trust;

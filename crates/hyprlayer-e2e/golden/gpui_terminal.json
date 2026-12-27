@@ -493,6 +493,45 @@
       "guards": [
         {
           "evidence": {
+            "early": "611b5b3230307e6f6e650d74776f1b5b3230317e1b4f411762",
+            "waiting": true
+          },
+          "guard": "the program reads them once and in order: the paste bracketed, the arrow in application mode",
+          "ok": true
+        }
+      ],
+      "step": "a running program's tab takes a paste and keys pressed before it attaches, in the program's modes"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "attached": true,
+            "failed": true,
+            "waiting": true,
+            "written": [
+              "kept",
+              "kept"
+            ]
+          },
+          "guard": "the program reads only what was typed after the attach that worked",
+          "ok": true
+        }
+      ],
+      "step": "keys pressed before an attach that fails go nowhere, and the tab types again once it attaches"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "early": true,
+            "opening": true
+          },
+          "guard": "a paste, text and Ctrl+U pressed before the dock's shell opened all reach it, in order",
+          "ok": true
+        },
+        {
+          "evidence": {
             "hidden_before": true,
             "shown": true,
             "typed": true
@@ -511,7 +550,7 @@
           "ok": true
         }
       ],
-      "step": "terminal.open shows the dock on its first shell, which takes typing"
+      "step": "terminal.open shows the dock on its first shell, which takes keys pressed before and after it attaches"
     },
     {
       "guards": [

@@ -1,0 +1,78 @@
+{
+  "scenario": "pty_antigravity_screen",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "arrived": true,
+            "delivery": "sent",
+            "idle": true
+          },
+          "guard": "screen watcher sees idle under the subagent panel and message_agent delivers immediately",
+          "ok": true
+        }
+      ],
+      "step": "idle Antigravity showing a running-subagent panel reads idle and takes a message"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "arrivedAfterIdle": true,
+            "heldWhileBusy": true,
+            "queued": true,
+            "working": true
+          },
+          "guard": "message_agent queues while working with the subagent panel and delivers once idle",
+          "ok": true
+        }
+      ],
+      "step": "working Antigravity showing a pulsing subagent row queues a message until idle"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "refusedBlank": true,
+            "refusedStatus": true,
+            "untouched": true
+          },
+          "guard": "drafts with a right-aligned footer or blank footer both refuse messages with a draft error",
+          "ok": true
+        }
+      ],
+      "step": "a person's draft is still refused while the subagent panel is showing"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "asking": true,
+            "interruptedIdle": true,
+            "picked": true,
+            "promptOk": true,
+            "resumedWorking": true
+          },
+          "guard": "permission prompt parses and answers with the subagent panel below it, then Interrupted settles idle",
+          "ok": true
+        }
+      ],
+      "step": "permission prompt over a subagent panel blocks messages, answers cleanly, and interrupt settles idle"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "pickerUnknown": true,
+            "pickerUntouched": true,
+            "refusedPicker": true
+          },
+          "guard": "open model picker refuses messages as a prompt and exposes no answerable options",
+          "ok": true
+        }
+      ],
+      "step": "model picker over a subagent panel refuses messages and fails safe on read_prompt"
+    }
+  ]
+}

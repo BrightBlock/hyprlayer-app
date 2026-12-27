@@ -1818,7 +1818,7 @@ fn gpui_session() {
     // `open` shows the page before the turn writes, so the panel's status trails the card.
     let (gated, dump) = run.wait(SETTLE, |d| {
         painted(d, "ready-ship")
-            && !d["shell"]["changes"]["ship"].is_null()
+            && d["shell"]["changes"]["ship"]["ready"] == true
             && d["shell"]["changes"]["unstaged"]
                 .as_array()
                 .is_some_and(|u| !u.is_empty())

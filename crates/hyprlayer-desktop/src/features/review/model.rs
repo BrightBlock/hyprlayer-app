@@ -8,6 +8,7 @@ use hyprlayer_core::review::diff::ReviewFile;
 use hyprlayer_core::runtime::reviews::{ReviewComment, ReviewNote, ReviewView};
 use hyprlayer_models::review::{ReviewCommentState, ReviewSide, ReviewStatus, ReviewVerdict};
 use hyprlayer_ui::diff::Side;
+use serde::{Deserialize, Serialize};
 
 use super::attribution::{Attribution, tasks_for_file};
 use crate::plan_doc::{Phase, RowKind};
@@ -278,6 +279,25 @@ pub fn unsent(review: &ReviewView) -> usize {
         .count()
 }
 
+pub fn posted(review: &ReviewView, compose: &Compose, body: &str) -> bool {
+    review
+        .comments
+        .iter()
+        .filter(|c| c.body == body)
+        .any(|c| match compose {
+            Compose::Line { path, side, line } => {
+                c.parent_id.is_none()
+                    && c.path == *path
+                    && c.side == review_side(*side)
+                    && c.line == *line
+            }
+            Compose::Reply(root) => c.parent_id.as_ref() == Some(root),
+            Compose::Note(note) => c.reply_to_note_id.as_ref() == Some(note),
+            Compose::Edit(id) => c.id == *id,
+            Compose::Pending(_) => false,
+        })
+}
+
 /// Only a change request is ever delivered; other verdicts stay undelivered.
 pub fn undelivered(review: &ReviewView) -> bool {
     review
@@ -337,13 +357,33 @@ pub fn review_side(side: Side) -> ReviewSide {
 use crate::format::plural;
 
 /// An open text box: a new thread on a line, a reply, a note's first reply, or an edit.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Compose {
-    Line { path: String, side: Side, line: u32 },
+    Line {
+        path: String,
+        #[serde(with = "saved_side")]
+        side: Side,
+        line: u32,
+    },
     Pending(String),
     Reply(String),
     Note(String),
     Edit(String),
+}
+
+mod saved_side {
+    use hyprlayer_models::review::ReviewSide;
+    use hyprlayer_ui::diff::Side;
+    use serde::{Deserialize as _, Deserializer, Serialize as _, Serializer};
+
+    pub fn serialize<S: Serializer>(side: &Side, s: S) -> Result<S::Ok, S::Error> {
+        super::review_side(*side).serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Side, D::Error> {
+        ReviewSide::deserialize(d).map(super::side)
+    }
 }
 
 impl Compose {
@@ -443,11 +483,9 @@ pub fn place(
             item,
         );
     }
-    for (side, line, compose) in composers.into_iter().filter(|_| lines.is_some()) {
-        out.slots
-            .entry((side, line))
-            .or_default()
-            .push(Item::Composer(compose));
+    for (side, line, compose) in composers {
+        let item = Item::Composer(compose);
+        put(&mut out, side, Some(line), line, item);
     }
     out
 }
