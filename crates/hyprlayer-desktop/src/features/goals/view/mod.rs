@@ -534,9 +534,10 @@ impl Render for GoalView {
                         .flex()
                         .items_center()
                         .justify_center()
+                        .px(zpx(20.0))
                         .typed(token)
                         .text_color(t.ink_4)
-                        .child(message),
+                        .child(div().min_w_0().text_center().child(message)),
                 )
                 .child(footer)
                 .into_any_element();

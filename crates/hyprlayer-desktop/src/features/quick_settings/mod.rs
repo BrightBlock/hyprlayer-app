@@ -763,22 +763,26 @@ impl Render for QuickSettings {
                     }
                 })
                 .child(icon(Key::Settings, Size::Md))
-                .tooltip(move |window, cx| {
-                    let chord = chord.clone();
-                    Tooltip::element(move |_, cx| {
-                        let dim = tokens(cx).ink_dim;
-                        tracked(
-                            "quick-settings:tooltip",
-                            div()
-                                .relative()
-                                .flex()
-                                .items_center()
-                                .gap(zpx(8.0))
-                                .child("Settings")
-                                .children(chord.as_deref().map(|c| chord_hint(c).text_color(dim))),
-                        )
+                .when(!expanded, |el| {
+                    el.tooltip(move |window, cx| {
+                        let chord = chord.clone();
+                        Tooltip::element(move |_, cx| {
+                            let dim = tokens(cx).ink_dim;
+                            tracked(
+                                "quick-settings:tooltip",
+                                div()
+                                    .relative()
+                                    .flex()
+                                    .items_center()
+                                    .gap(zpx(8.0))
+                                    .child("Settings")
+                                    .children(
+                                        chord.as_deref().map(|c| chord_hint(c).text_color(dim)),
+                                    ),
+                            )
+                        })
+                        .build(window, cx)
                     })
-                    .build(window, cx)
                 })
                 // The title bar would turn a press that moves into a window drag.
                 .on_mouse_down(MouseButton::Left, |_, window, cx| {
