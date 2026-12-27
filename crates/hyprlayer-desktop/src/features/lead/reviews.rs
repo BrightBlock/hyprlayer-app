@@ -901,11 +901,13 @@ impl Navigation {
         let css = LeadDockView::css_px(window);
         let view = window.viewport_size();
         let (width, height) = (f32::from(view.width) / css, f32::from(view.height) / css);
-        let on_board = matches!(self.route, Route::Project { item: None, .. });
         let right = RIGHT + self.toast_aside_width();
         let at = CardPlace {
             right,
-            dock: (on_board.then(|| self.lead_dock.read(cx).docked_height())).unwrap_or_default(),
+            dock: match self.route {
+                Route::Project { item: None, .. } => self.lead_dock.read(cx).docked_height(),
+                _ => Rc::default(),
+            },
             width: CARD_W.min(width - right - RIGHT).max(0.0),
             height: height * CARD_SHARE,
             reading: self.lead_reading(cx),
