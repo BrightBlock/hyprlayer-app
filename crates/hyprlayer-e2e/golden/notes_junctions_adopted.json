@@ -47,6 +47,81 @@
       "guards": [
         {
           "evidence": {
+            "detail": "[b]!#: This worktree is inside another Git checkout. Once it is removed, Git there can delete your notes.",
+            "id": "thoughts.symlinks",
+            "label": "Repository thoughts/ links",
+            "remedy": "Put the worktree outside that folder, or turn on Developer Mode (Settings > System > For developers).",
+            "status": "Fail"
+          },
+          "guard": "the project's settings warn about them",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "alike": 1,
+            "guarded": [
+              true,
+              true
+            ],
+            "once": [
+              true,
+              true
+            ]
+          },
+          "guard": "they get the guards and one line each, which matches nothing else",
+          "ok": true
+        }
+      ],
+      "step": "junctions made before now, in worktrees inside the project"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "left": [
+              true,
+              true
+            ],
+            "lost": []
+          },
+          "guard": "it leaves their junctions, without the guard repository",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "lost": []
+          },
+          "guard": "`add -A`, `reset --hard` in the checkout",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "lost": []
+          },
+          "guard": "`clean -fd` in the checkout",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "lost": []
+          },
+          "guard": "`stash --include-untracked`, `stash drop` in the checkout",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "lost": []
+          },
+          "guard": "`clean -fdx` in the checkout",
+          "ok": true
+        }
+      ],
+      "step": "git removes those worktrees"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "detail": "`origin/old-notes` has files under `thoughts/`. Checking it out or merging it here can overwrite or delete your notes.",
             "id": "thoughts.symlinks",
             "label": "Repository thoughts/ links",

@@ -13,11 +13,15 @@ folder, so some Git commands can reach the notes behind it. Hyprlayer lowers tha
   when Git calls it stale.
 - It makes no junctions, and says why, when Git is older than 2.54, when the project's index or any commit
   holds something named `thoughts`, when an ignore rule brings `thoughts/` back, when `thoughts/` is a
-  repository of your own, or when the notes aren't on a local drive.
+  repository of your own, when the worktree is inside another Git checkout, or when the notes aren't on a
+  local drive.
 - It looks at every project and worktree it knows when it starts, after each fetch, pull and sync it runs,
   and when the notes settings change. Links made by an older version get the same protection then. If
   Developer Mode is on by that time and nothing is running in the checkout, it swaps the junctions for symlinks.
 - When it can't protect a checkout it leaves the links alone. The project's settings say what is wrong.
+- A worktree inside another Git checkout that already has junctions keeps them. Hyprlayer also adds that
+  worktree's `thoughts/` folder to the outer checkout's `.git/info/exclude`, because `git worktree remove`
+  leaves the junctions behind there.
 
 ## What can still go wrong
 
@@ -26,6 +30,10 @@ folder, so some Git commands can reach the notes behind it. Hyprlayer lowers tha
   but it learns of a branch you fetched by hand only at its next look.
 - **An old commit that no branch, tag or stash points to.** The check doesn't cover those.
 - **A Git older than 2.54 that you run yourself.** Its `git worktree remove` can delete the notes.
+- **A worktree inside another Git checkout.** After `git worktree remove`, its junctions stay in that folder.
+  Your notes can then be lost if you run `git add -f` on what is left, if you moved the worktree or that
+  folder first, or if you made the worktree somewhere else, moved it in and removed it before Hyprlayer
+  looked again. Move such a worktree out of the other checkout, then remove it.
 - **`git clean -ffdx`.** It removes `thoughts/`, though not your notes. The next look brings the links back.
 
 Keep your notes repository pushed to a remote, so anything lost can be recovered.

@@ -192,6 +192,57 @@
       "guards": [
         {
           "evidence": {
+            "error": {
+              "code": "notes_unprotected",
+              "message": "This worktree is inside another Git checkout. Once it is removed, Git there can delete your notes.",
+              "remedy": "Put the worktree outside that folder, or turn on Developer Mode (Settings > System > For developers)."
+            },
+            "worktrees": 2
+          },
+          "guard": "a new workstream is refused, and leaves no worktree",
+          "ok": true
+        }
+      ],
+      "step": "new worktrees go inside the project"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "error": {
+              "code": "notes_unprotected",
+              "message": "This worktree is inside another Git checkout. Once it is removed, Git there can delete your notes.",
+              "remedy": "Put the worktree outside that folder, or turn on Developer Mode (Settings > System > For developers)."
+            },
+            "worktrees": 2
+          },
+          "guard": "a new workstream is refused, and leaves no worktree",
+          "ok": true
+        }
+      ],
+      "step": "new worktrees go inside another worktree"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "error": {
+              "code": "notes_unprotected",
+              "message": "This worktree is inside another Git checkout. Once it is removed, Git there can delete your notes.",
+              "remedy": "Put the worktree outside that folder, or turn on Developer Mode (Settings > System > For developers)."
+            },
+            "worktrees": 2
+          },
+          "guard": "a new workstream is refused, and leaves no worktree",
+          "ok": true
+        }
+      ],
+      "step": "new worktrees go inside another repository"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "detail": "Git 2.53.0 can delete your notes when it removes a worktree.",
             "id": "thoughts.symlinks",
             "label": "Repository thoughts/ links",

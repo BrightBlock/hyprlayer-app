@@ -341,6 +341,16 @@ mod on_windows {
 
     const MINE: &str = "# mine\r\n*.log";
     const REFUSED: &str = "notes_unprotected";
+    const INSIDE: [(&str, &str); 2] = [
+        ("inner/b", "/inner/b/thoughts/"),
+        ("in side/[b]!#", "/in side/\\[b]!#/thoughts/"),
+    ];
+    const AFTER_REMOVE: [Commands; 4] = [
+        &[&["add", "-A"], &["reset", "--hard"]],
+        &[&["clean", "-fd"]],
+        &[&["stash", "--include-untracked"], &["stash", "drop"]],
+        &[&["clean", "-fdx"]],
+    ];
     const OLD_GIT: &str = "#!/bin/sh\ncase \"$1\" in\n--version) echo 'git version 2.53.0.windows.1' ;;\n*) exec 'GIT' \"$@\" ;;\nesac\n";
     const FILE_SHARE_READ: u32 = 0x1;
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
@@ -419,6 +429,50 @@ mod on_windows {
             json!({ "put_back": back, "left": left }),
         );
         write(&locks[1], LOCK);
+
+        j.step("junctions made before now, in worktrees inside the project");
+        let inside = INSIDE.map(|(at, _)| repo.join(at));
+        for at in &inside {
+            let path = at.display().to_string();
+            sandbox.git(&repo, &["worktree", "add", "--quiet", "--detach", &path]);
+            std::fs::create_dir_all(at.join("thoughts")).expect("make the folder");
+            for (link, folder) in LINKS.into_iter().zip(FOLDERS) {
+                let link = at.join("thoughts").join(link);
+                folder_link(notes.root.join(folder), link).expect("link the notes");
+            }
+        }
+        let warned = |row: &Value| row["status"] == "Fail";
+        let row = notes_row(&client, &project, warned).await;
+        j.guard("the project's settings warn about them", warned(&row), row);
+        let ready = || inside.iter().all(|at| protected_as_needed(&repo, at));
+        let first = eventually(LOOK, ready).await;
+        std::fs::remove_file(inside[0].join("thoughts/.git/index.lock")).expect("take it out");
+        look(&client, &project).await;
+        let again = eventually(LOOK, ready).await;
+        let once = |line: &str| rules(&repo).lines().filter(|it| *it == line).count() == 1;
+        let lines = INSIDE.map(|(_, line)| once(line));
+        let alike = git(&sandbox, &repo, &["check-ignore", "in side/b!#/thoughts/x"]);
+        j.guard(
+            "they get the guards and one line each, which matches nothing else",
+            first && again && lines == [true; 2] && alike["code"] == 1,
+            json!({ "guarded": [first, again], "once": lines, "alike": alike["code"] }),
+        );
+
+        j.step("git removes those worktrees");
+        let left = inside.each_ref().map(|at| {
+            let path = at.display().to_string();
+            git(&sandbox, &repo, &["worktree", "remove", &path]);
+            let links = LINKS.map(|link| is_junction(&at.join("thoughts").join(link)));
+            links == [true; 3] && !at.join("thoughts/.git").exists()
+        });
+        j.guard(
+            "it leaves their junctions, without the guard repository",
+            left == [true; 2] && notes.lost().is_empty(),
+            json!({ "left": left, "lost": notes.lost() }),
+        );
+        for commands in AFTER_REMOVE {
+            survives(&mut j, &sandbox, &notes, &repo, "", commands);
+        }
 
         j.step("fetch a branch that has files under thoughts/");
         let origin = sandbox.home.join("origin.git");
@@ -618,6 +672,29 @@ mod on_windows {
         look(&client, &project).await;
         assert!(eventually(LOOK, || protected_as_needed(&repo, &repo)).await);
 
+        let settings = sandbox.app_config.join("settings.json");
+        let before = sandbox.read_json(&settings);
+        let outer = sandbox.home.join("outer");
+        let at = outer.display().to_string();
+        sandbox.git(&repo, &["worktree", "add", "--quiet", "--detach", &at]);
+        let (mut server, mut client) = (server, client);
+        let other = sandbox.fixture_repo("other", &[("README.md", "# other\n")]);
+        for (step, around) in [
+            ("new worktrees go inside the project", &repo),
+            ("new worktrees go inside another worktree", &outer),
+            ("new worktrees go inside another repository", &other),
+        ] {
+            j.step(step);
+            server.shutdown(&client).await;
+            let mut inside = before.clone();
+            inside["worktreeRoot"] = json!(around.join("inner"));
+            write(&settings, &inside.to_string());
+            server = Server::start(&sandbox).await;
+            client = server.client();
+            cannot_create(&mut j, &client, &sandbox, &project, &repo).await;
+        }
+        sandbox.git(&repo, &["worktree", "remove", "--force", &at]);
+
         j.step("Git is older than 2.54");
         server.shutdown(&client).await;
         let real = sandbox.git.display().to_string().replace('\\', "/");
@@ -625,8 +702,7 @@ mod on_windows {
             &sandbox.root.join("old-git"),
             &OLD_GIT.replace("GIT", &real),
         );
-        let settings = sandbox.app_config.join("settings.json");
-        let mut pins = sandbox.read_json(&settings);
+        let mut pins = before;
         pins["binaryOverrides"]["git"] = json!(shim);
         write(&settings, &pins.to_string());
         let server = Server::start(&sandbox).await;
@@ -798,11 +874,12 @@ mod on_windows {
             branch: None,
             branch_prefix: None,
         };
+        let before = sandbox.worktrees(repo).len();
         let refused = j.call(client, request).await.err();
         let worktrees = sandbox.worktrees(repo).len();
         j.guard(
             "a new workstream is refused, and leaves no worktree",
-            refused.as_ref().is_some_and(|e| e.code == REFUSED) && worktrees == 1,
+            refused.as_ref().is_some_and(|e| e.code == REFUSED) && worktrees == before,
             json!({ "error": refused, "worktrees": worktrees }),
         );
     }

@@ -10,6 +10,7 @@ use super::thoughts_links::is_junction;
 
 const SAFE_GIT: [u64; 3] = [2, 54, 0];
 pub(super) const OUTER_RULE: &str = "/thoughts/";
+const ARCHIVED: &str = "/archived-contexts/";
 const INNER_RULE: &str = "*";
 const LOCK_FILE: &str = "index.lock";
 // WHY: the CLI's file too, one full commit id per line, so neither side repeats the other's check.
@@ -60,6 +61,11 @@ pub enum Unprotected {
     )]
     NotTheTop,
 
+    #[error(
+        "This worktree is inside another Git checkout. Once it is removed, Git there can delete your notes."
+    )]
+    InsideAnother,
+
     #[error("{} keeps Git away from your notes, and it couldn't be written: {detail}", .path.display())]
     Unwritable { path: PathBuf, detail: String },
 
@@ -87,6 +93,7 @@ impl Unprotected {
                 or_real_links("Run `git fetch --refetch --no-filter` to get the rest")
             }
             Unprotected::NotTheTop => or_real_links("Use the repository's top folder"),
+            Unprotected::InsideAnother => or_real_links("Put the worktree outside that folder"),
             Unprotected::Unwritable { .. } => or_real_links("Make it writable"),
             Unprotected::Unreadable { .. } => {
                 or_real_links("Fix what `git status` reports in the project")
@@ -135,6 +142,10 @@ pub(super) fn protect(checkout: &Path, notes: &Path, git: Option<[u64; 3]>) -> C
         Err(_) if Repository::discover(checkout).is_ok() => return Err(Unprotected::NotTheTop),
         Err(_) => return Ok(()),
     };
+    let around = checkout_around(&repo, checkout);
+    if around.is_some() && junctions(checkout).is_empty() {
+        return Err(Unprotected::InsideAnother);
+    }
     let thoughts = checkout.join(THOUGHTS_DIR);
     let guard = Guard::of(&thoughts, notes)?;
     if guard == Guard::Ours {
@@ -142,12 +153,9 @@ pub(super) fn protect(checkout: &Path, notes: &Path, git: Option<[u64; 3]>) -> C
         keep_searchable(&thoughts);
     }
     safe_git(git)?;
-    let exclude = crate::gitops::common_dir(&repo)
-        .join("info")
-        .join("exclude");
+    let exclude = exclude_of(&repo);
     let rules = read_rules(&exclude)?;
-    let missing = !rules.lines().any(|line| line.trim() == OUTER_RULE);
-    let addition = missing.then(|| rule_after(&rules, OUTER_RULE));
+    let addition = (!holds(&rules, OUTER_RULE)).then(|| rule_after(&rules, OUTER_RULE));
     let ignored = format!(
         "{rules}{}\n{}",
         addition.as_deref().unwrap_or_default(),
@@ -169,17 +177,56 @@ pub(super) fn protect(checkout: &Path, notes: &Path, git: Option<[u64; 3]>) -> C
         make_guard(&thoughts)?;
         keep_searchable(&thoughts);
     }
-    Ok(())
+    match around {
+        None => Ok(()),
+        Some((outer, rule)) => {
+            let exclude = exclude_of(&outer);
+            let rules = read_rules(&exclude)?;
+            if !holds(&rules, &rule) {
+                append(&exclude, &rule_after(&rules, &rule))?;
+            }
+            Err(Unprotected::InsideAnother)
+        }
+    }
+}
+
+// WHY: `git worktree remove` takes the guard and leaves the junctions, and then the checkout around them
+// reaches the notes. `archived-contexts/` is excluded there as a whole.
+fn checkout_around(repo: &Repository, checkout: &Path) -> Option<(Repository, String)> {
+    let checkout = dunce::canonicalize(checkout)
+        .ok()
+        .filter(|_| repo.is_worktree())?;
+    let outer = Repository::discover(checkout.parent()?).ok()?;
+    let inside = checkout.strip_prefix(dunce::canonicalize(outer.workdir()?).ok()?);
+    let folders: String = inside
+        .ok()?
+        .iter()
+        .map(|folder| escaped(&folder.to_string_lossy()) + "/")
+        .collect();
+    let archived = format!("/{folders}").starts_with(ARCHIVED)
+        && read_rules(&exclude_of(&outer)).is_ok_and(|rules| holds(&rules, ARCHIVED));
+    (!archived).then(|| (outer, format!("/{folders}{THOUGHTS_DIR}/")))
+}
+
+fn escaped(folder: &str) -> String {
+    ['\\', '[', '*', '?']
+        .iter()
+        .fold(folder.to_string(), |name, c| {
+            name.replace(*c, &format!("\\{c}"))
+        })
+}
+
+fn exclude_of(repo: &Repository) -> PathBuf {
+    crate::gitops::common_dir(repo).join("info").join("exclude")
+}
+
+fn holds(rules: &str, rule: &str) -> bool {
+    rules.lines().any(|line| line.trim() == rule)
 }
 
 pub(super) fn excluded(checkout: &Path) -> bool {
     Repository::open(checkout).is_ok_and(|repo| {
-        read_rules(
-            &crate::gitops::common_dir(&repo)
-                .join("info")
-                .join("exclude"),
-        )
-        .is_ok_and(|rules| rules.lines().any(|line| line.trim() == OUTER_RULE))
+        read_rules(&exclude_of(&repo)).is_ok_and(|rules| holds(&rules, OUTER_RULE))
     })
 }
 
