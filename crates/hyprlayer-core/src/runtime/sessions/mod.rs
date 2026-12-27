@@ -238,13 +238,10 @@ impl SessionActors {
         }
     }
 
-    pub(crate) async fn record_stop(&self, session_id: &str, open: Vec<crate::agent::OpenPrompt>) {
-        if open.is_empty() {
-            return;
-        }
+    pub(crate) async fn record_stop(&self, session_id: &str, driver: Arc<dyn AgentDriver>) {
         let handles = self.handles.lock().await;
         if let Some(handle) = handles.get(session_id) {
-            handle.record_stop(open).await;
+            handle.record_stop(driver).await;
         }
     }
 

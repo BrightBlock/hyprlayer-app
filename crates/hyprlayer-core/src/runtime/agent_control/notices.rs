@@ -935,10 +935,21 @@ async fn notice_asks(rt: &HyprlayerRuntime, children: &mut HashMap<String, Child
     }
 }
 
-pub(crate) async fn notify_stopped_not_resumed(rt: &HyprlayerRuntime, id: &str) {
+pub(crate) async fn notify_stopped_not_resumed(
+    rt: &HyprlayerRuntime,
+    id: &str,
+    stopped_sessions: &HashSet<String>,
+) {
     let Some((spawner, project, label)) = session_spawner(rt, id).await else {
         return;
     };
+    if spawner_stayed_stopped(rt, &spawner, stopped_sessions).await {
+        tracing::info!(
+            "session {id}: stopped, not resumed; no notice for {} (stayed stopped)",
+            spawner.id()
+        );
+        return;
+    }
     let text = notice(&label, "session", id, "was stopped, not resumed.");
     tracing::info!(
         "session {id}: stopped, not resumed; notice raised for {}",
@@ -951,6 +962,38 @@ pub(crate) async fn notify_stopped_not_resumed(rt: &HyprlayerRuntime, id: &str) 
         None,
         Some(rt.child_notices.line_up(id)),
     );
+}
+
+async fn spawner_stayed_stopped(
+    rt: &HyprlayerRuntime,
+    spawner: &AgentCaller,
+    stopped_sessions: &HashSet<String>,
+) -> bool {
+    match spawner {
+        AgentCaller::Terminal { terminal_id } => rt.pty_agents.snapshot(terminal_id).is_none(),
+        AgentCaller::Session { session_id } => {
+            if stopped_sessions.contains(session_id) {
+                return true;
+            }
+            if rt.sessions().is_live(session_id).await {
+                return false;
+            }
+            let (db, sid) = (rt.db.clone(), session_id.clone());
+            if super::blocking(move || db.session_person_stopped(&sid))
+                .await
+                .unwrap_or(false)
+            {
+                return true;
+            }
+            let Ok(Some(session)) = rt.sessions().get(session_id).await else {
+                return false;
+            };
+            let Ok(log) = rt.sessions().log(session_id).await else {
+                return false;
+            };
+            crate::runtime::sessions::wake::stop_stands(session.harness, &log)
+        }
+    }
 }
 
 pub(crate) async fn followup_settled(rt: &HyprlayerRuntime, child: &str, sent: bool) {

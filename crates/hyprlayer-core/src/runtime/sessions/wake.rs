@@ -114,8 +114,10 @@ async fn wake_stopped(runtime: &Weak<HyprlayerRuntime>, restarted_at: &str) {
     while let Some(result) = running.join_next().await {
         woken += usize::from(matches!(result, Ok(true)));
     }
-    for id in stopped_children {
-        crate::runtime::agent_control::notices::notify_stopped_not_resumed(&rt, &id).await;
+    let stopped_set: HashSet<String> = stopped_children.iter().cloned().collect();
+    for id in &stopped_children {
+        crate::runtime::agent_control::notices::notify_stopped_not_resumed(&rt, id, &stopped_set)
+            .await;
     }
     let stopped = pending.len();
     tracing::info!("woke {woken} of {stopped} session(s) the last server stopped");
@@ -291,7 +293,7 @@ fn wake_text(wake: &Wake, children: &[String], restarted_at: &str) -> String {
     text
 }
 
-pub(super) fn stop_stands(harness: Harness, log: &[SessionLogEntry]) -> bool {
+pub(crate) fn stop_stands(harness: Harness, log: &[SessionLogEntry]) -> bool {
     let instructed = log.iter().rposition(|entry| {
         matches!(&entry.event, SessionEvent::UserMessage { text, .. } if slash::instructs(harness, text))
     });

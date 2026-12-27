@@ -1049,7 +1049,7 @@ impl GoalService<'_> {
                 {
                     self.runtime
                         .session_actors
-                        .record_stop(&goal.session_id, driver.open_prompts())
+                        .record_stop(&goal.session_id, driver)
                         .await;
                 }
                 return Ok(goal);

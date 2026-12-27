@@ -2358,6 +2358,86 @@ async fn antigravity_stopped_request() {
         json!({ "log": checked, "childNotWoken": child_not_woken, "leadTold": lead_told }),
     );
 
+    j.step("when both the Lead and its child were stopped, a restart leaves the Lead stopped");
+    self::idle(&client, &ws, &lead).await;
+    let mut lead_events = resume(&client, &lead).await;
+    goal_stub::control_for(&sandbox, &lead, "slow", "");
+    send(&mut j, &client, &lead, "E2E_STOP_LEAD", "stop-lead").await;
+    recv_until(
+        &mut lead_events,
+        |e| matches!(e, SessionEvent::AssistantText { text, .. } if text == "working"),
+    )
+    .await;
+    client
+        .interrupt_session(lead.clone())
+        .await
+        .expect("interrupt lead");
+    let lead_done = recv_until(&mut lead_events, is_turn_done).await;
+    let lead_cut = lead_done.iter().any(|e| {
+        matches!(
+            e,
+            SessionEvent::TurnDone {
+                cut_by: Some(_),
+                ..
+            }
+        )
+    });
+    drop(lead_events);
+    goal_stub::control_for(&sandbox, &lead, "slow", "0");
+    let mut child_events = resume(&client, &child).await;
+    hang(
+        &mut j,
+        &client,
+        &mut child_events,
+        &child,
+        "E2E_COMMAND_RUNNING E2E_HANG both-stopped",
+    )
+    .await;
+    drop(child_events);
+    let notices_before = log_texts(&client, &lead)
+        .await
+        .iter()
+        .filter(|t| t.contains("was stopped, not resumed"))
+        .count();
+    seen.skip(&sandbox);
+    let before_wakes = wakes(&sandbox).len();
+    (server, client) = restart(&sandbox, server, &client).await;
+    set_overlay(&mut j, &client).await;
+    eventually(IO, || wakes(&sandbox).len() > before_wakes).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let checked = wakes(&sandbox).pop();
+    let child_not_woken = agy_stub::prompts(&sandbox)
+        .split_off(seen.prompts)
+        .is_empty();
+    let lead_live = client
+        .list_active_sessions()
+        .await
+        .expect("list_active_sessions")
+        .iter()
+        .any(|s| s.session.id == lead);
+    let notices_after = log_texts(&client, &lead)
+        .await
+        .iter()
+        .filter(|t| t.contains("was stopped, not resumed"))
+        .count();
+    j.guard(
+        "neither the stopped child nor the stopped Lead is woken after the restart",
+        lead_cut
+            && checked
+                .as_deref()
+                .is_some_and(|line| line.starts_with("woke 0 of "))
+            && child_not_woken
+            && !lead_live
+            && notices_after == notices_before,
+        json!({
+            "leadCut": lead_cut,
+            "log": checked,
+            "childNotWoken": child_not_woken,
+            "leadLive": lead_live,
+            "newNotices": notices_after - notices_before,
+        }),
+    );
+
     j.step("shutdown");
     let stopped = server.shutdown(&client).await;
     j.guard(

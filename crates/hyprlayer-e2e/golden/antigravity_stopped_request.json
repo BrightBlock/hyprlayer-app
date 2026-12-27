@@ -474,6 +474,22 @@
       "guards": [
         {
           "evidence": {
+            "childNotWoken": true,
+            "leadCut": true,
+            "leadLive": false,
+            "log": "woke 0 of 2 session(s) the last server stopped",
+            "newNotices": 0
+          },
+          "guard": "neither the stopped child nor the stopped Lead is woken after the restart",
+          "ok": true
+        }
+      ],
+      "step": "when both the Lead and its child were stopped, a restart leaves the Lead stopped"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "exit": 0,
             "listening": false
           },

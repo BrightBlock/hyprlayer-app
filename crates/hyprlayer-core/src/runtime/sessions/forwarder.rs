@@ -83,7 +83,7 @@ pub(crate) enum Control {
         reply: oneshot::Sender<Result<()>>,
     },
     RecordStop {
-        open: Vec<OpenPrompt>,
+        driver: Arc<dyn AgentDriver>,
         reply: oneshot::Sender<()>,
     },
     /// Interrupts or kills the harness between events, so the turn it cuts is the one open now.
@@ -328,14 +328,11 @@ impl ActorHandle {
         reply_rx.await.map_err(|_| actor_gone())?
     }
 
-    pub(crate) async fn record_stop(&self, open: Vec<OpenPrompt>) {
-        if open.is_empty() {
-            return;
-        }
+    pub(crate) async fn record_stop(&self, driver: Arc<dyn AgentDriver>) {
         let (reply, reply_rx) = oneshot::channel();
         if self
             .control
-            .send(Control::RecordStop { open, reply })
+            .send(Control::RecordStop { driver, reply })
             .is_ok()
         {
             let _ = reply_rx.await;
@@ -548,8 +545,8 @@ async fn run(
                     Some(Control::RestoreAfterFailedRelaunch { cutoff, removed, removed_stops, reply }) => {
                         let _ = reply.send(state.restore_after_failed_relaunch(cutoff, removed, removed_stops).await);
                     }
-                    Some(Control::RecordStop { open, reply }) => {
-                        state.record_stop(open).await;
+                    Some(Control::RecordStop { driver, reply }) => {
+                        state.record_stop(driver.open_prompts()).await;
                         let _ = reply.send(());
                     }
                     Some(Control::Cut { driver, how, on_cut, reply }) => {
