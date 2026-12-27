@@ -5,13 +5,14 @@
 
 use std::time::Duration;
 
-use gpui::{AppContext as _, Focusable as _};
+use gpui::{AppContext as _, Context, Focusable as _};
 use gpui::{
-    Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, point, px,
+    Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput,
+    point, px,
 };
 use hyprlayer_core::models::{AgentControlLevel, PtyAgentState};
 use hyprlayer_desktop::io::Io;
-use hyprlayer_desktop::navigation::Route;
+use hyprlayer_desktop::navigation::{Navigation, Route};
 use hyprlayer_desktop::tabs::tree::{SESSION, TabSpec};
 use hyprlayer_e2e::agent_stub::{
     McpDriver, agent_env, env_var, set_engine, set_level, stage_pty_hook_claude, tool_failed,
@@ -20,9 +21,10 @@ use hyprlayer_e2e::agent_stub::{
 use hyprlayer_e2e::desktop::{Shell, notified, notified_since, painted};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub;
-use hyprlayer_e2e::{Journey, Sandbox, Server, Value, eventually, json, text};
+use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, eventually, json, text};
 
 const SETTLE: Duration = Duration::from_secs(30);
+const PAINT: Duration = Duration::from_secs(10);
 /// `message_lead` answers once the Lead's harness has launched.
 const LEAD_START: Duration = Duration::from_secs(120);
 /// `goal_claude`'s Remote Control link.
@@ -140,20 +142,169 @@ fn gpui_lead_ask() {
     goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
     let mut j = Journey::new("gpui_lead_ask", &sandbox);
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
+    let repo_b = sandbox.fixture_repo("other", &[("README.md", "# other\n")]);
     let mut server = io.handle().block_on(Server::start(&sandbox));
     let client = server.client();
     let project = io
         .handle()
         .block_on(onboard_and_import(&mut j, &client, &sandbox, &repo));
+    let project_b = io
+        .handle()
+        .block_on(j.call(
+            &client,
+            Request::ImportProject {
+                path: sandbox.as_given(&repo_b).display().to_string(),
+                branch: None,
+                directory_name: None,
+                thoughts_dir: None,
+                profile: None,
+                bootstrap_user: None,
+            },
+        ))
+        .expect("import second project");
+    let project_b = text(&project_b, "/path");
     // The Lead spawns a child below, as `lead_stage_spawn` does.
     io.handle()
         .block_on(set_level(&mut j, &client, AgentControlLevel::Full));
     let mut shell = Shell::open(&io, &sandbox);
 
-    j.step("the board's ask bar sends to the Lead and clears when the send lands");
+    j.step("each project keeps its own Lead ask draft across switching projects, Settings, and a refusal");
     let row = format!("projects:{project}");
-    let (listed, _) = shell.wait(SETTLE, |d| painted(d, &row));
-    shell.click(&row);
+    let row_b = format!("projects:{project_b}");
+    let (listed, _) = shell.wait(SETTLE, |d| painted(d, &row) && painted(d, &row_b));
+    let open_board = |shell: &mut Shell, tile: &str, path: &str| {
+        shell.click(tile)
+            && shell
+                .wait(SETTLE, |d| {
+                    d["shell"]["route"]["project"] == json!(path) && painted(d, "lead-dock")
+                })
+                .0
+    };
+    let focus_ask = |shell: &mut Shell| {
+        shell.nav(|n, window, cx| {
+            if let Some(a) = n.lead_ask(cx) {
+                a.read(cx).input.read(cx).focus_handle(cx).focus(window, cx);
+            }
+        });
+    };
+    let on_a = open_board(&mut shell, &row, &project);
+    focus_ask(&mut shell);
+    shell.type_text("E2E_DRAFT_A");
+    shell.nav(|n, _, cx| n.go(Route::Settings, cx));
+    let (in_settings, _) = shell.wait(SETTLE, |d| d["shell"]["route"]["page"] == "settings");
+    let back_from_settings = open_board(&mut shell, &row, &project);
+    let after_settings = lead(&shell.dump())["ask"].clone();
+    let on_b = open_board(&mut shell, &row_b, &project_b);
+    let b_initial = lead(&shell.dump())["ask"].clone();
+    focus_ask(&mut shell);
+    shell.type_text("E2E_DRAFT_B");
+    let back_to_a = open_board(&mut shell, &row, &project);
+    let a_after_b = lead(&shell.dump())["ask"].clone();
+    let back_to_b = open_board(&mut shell, &row_b, &project_b);
+    let b_after_a = lead(&shell.dump())["ask"].clone();
+    sandbox.git(&repo_b, &["checkout", "--detach", "HEAD"]);
+    focus_ask(&mut shell);
+    shell.key("enter");
+    let (refused, d_refused) = shell.wait(SETTLE, |d| {
+        lead(d)["sending"] == json!(false) && !lead(d)["error"].is_null()
+    });
+    let b_after_refusal = lead(&d_refused)["ask"].clone();
+    let check_a = open_board(&mut shell, &row, &project);
+    let d_a = shell.dump();
+    let a_clean = lead(&d_a)["ask"] == json!("E2E_DRAFT_A") && lead(&d_a)["error"].is_null();
+    let check_b = open_board(&mut shell, &row_b, &project_b);
+    let d_b = shell.dump();
+    let b_kept_refusal =
+        lead(&d_b)["ask"] == json!("E2E_DRAFT_B") && !lead(&d_b)["error"].is_null();
+    j.guard(
+        "each project keeps its ask draft before start and after a refusal, isolated from other projects",
+        listed
+            && on_a
+            && in_settings
+            && back_from_settings
+            && after_settings == json!("E2E_DRAFT_A")
+            && on_b
+            && b_initial == json!("")
+            && back_to_a
+            && a_after_b == json!("E2E_DRAFT_A")
+            && back_to_b
+            && b_after_a == json!("E2E_DRAFT_B")
+            && refused
+            && b_after_refusal == json!("E2E_DRAFT_B")
+            && check_a
+            && a_clean
+            && check_b
+            && b_kept_refusal,
+        json!({
+            "afterSettings": after_settings,
+            "bInitial": b_initial,
+            "aAfterB": a_after_b,
+            "bAfterA": b_after_a,
+            "bAfterRefusal": b_after_refusal,
+            "aClean": a_clean,
+            "bKeptRefusal": b_kept_refusal,
+        }),
+    );
+    j.step("a Lead refusal shows as a toast when its ask bar is no longer on screen");
+    let refusal = lead(&d_b)["error"].clone();
+    let toast = |d: &Value| d["shell"]["toast"].clone();
+    let on_screen_toast = toast(&d_refused);
+    let mut refused_after = |leave: &dyn Fn(&mut Navigation, &mut Context<Navigation>)| {
+        let back = open_board(&mut shell, &row_b, &project_b);
+        focus_ask(&mut shell);
+        let nav = shell
+            .cx
+            .read(|cx| shell.desktop.read(cx).navigation.clone());
+        let left = shell
+            .cx
+            .update_window(shell.window.into(), |_, window, cx| {
+                window.dispatch_keystroke(Keystroke::parse("enter").expect("a keystroke"), cx);
+                nav.update(cx, |n, cx| leave(n, cx));
+            });
+        let (toasted, d) = shell.wait(PAINT, |d| toast(d)["tone"] == "bad");
+        let same = toast(&d)["message"] == refusal["message"]
+            && toast(&d)["body"] == refusal["remedy"]
+            && refusal["remedy"].is_string();
+        shell.click("toast:dismiss");
+        let (dismissed, _) = shell.wait(PAINT, |d| toast(d).is_null());
+        back && left.is_ok() && toasted && same && dismissed
+    };
+    let from_other_board = refused_after(&|n, cx| n.go(Route::project(&project), cx));
+    let from_settings = refused_after(&|n, cx| n.go(Route::Settings, cx));
+    let lead_off = refused_after(&|n, cx| {
+        n.leads.update(cx, |q, cx| {
+            let others = q.last().into_iter().flatten();
+            let others = others.filter(|l| l.project_path != project_b).cloned();
+            q.set(others.collect(), cx);
+        })
+    });
+    shell.nav(|n, _, cx| n.leads.update(cx, |q, cx| q.invalidate(cx)));
+    let back_on_b = open_board(&mut shell, &row_b, &project_b);
+    let d_back = shell.dump();
+    let kept_in_box = lead(&d_back)["ask"] == json!("E2E_DRAFT_B")
+        && lead(&d_back)["error"]["code"] == refusal["code"];
+    j.guard(
+        "a refusal toasts its reason and remedy on another project's board, in Settings and once the project's Lead is off, and its ask bar keeps both",
+        on_screen_toast.is_null()
+            && from_other_board
+            && from_settings
+            && lead_off
+            && back_on_b
+            && kept_in_box,
+        json!({
+            "code": refusal["code"],
+            "onScreenToast": on_screen_toast,
+            "fromOtherBoard": from_other_board,
+            "fromSettings": from_settings,
+            "leadOff": lead_off,
+            "keptInBox": kept_in_box,
+        }),
+    );
+    open_board(&mut shell, &row, &project);
+    focus_ask(&mut shell);
+    shell.clear_field();
+
+    j.step("the board's ask bar sends to the Lead and clears when the send lands");
     let (docked, _) = shell.wait(SETTLE, |d| painted(d, "lead-dock"));
     j.guard(
         "the board shows the Lead's dock",
