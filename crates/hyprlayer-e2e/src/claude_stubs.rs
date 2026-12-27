@@ -27,7 +27,7 @@ turn=0
 while IFS= read -r line; do
   printf '%s\n' "$line" >> "$log"
   case "$line" in
-    *control_response*) continue ;;
+    *control_response*|*'"subtype":"initialize"'*) continue ;;
   esac
   turn=$((turn + 1))
   [ "$turn" = 1 ] && printf '{"type":"system","subtype":"init","session_id":"%s","model":"claude-e2e","tools":[]}\n' "$sid"
