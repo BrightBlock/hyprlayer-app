@@ -23,8 +23,8 @@ Lead's engine can go at any step.
 .claude/skills/verify-lead-threads/check.sh
 ```
 
-It checks each rule by itself for each config and compares the verdicts with
-`expected.txt`. `current` is the code. Every other design breaks one step of it, and must
+It checks a config's rules in one walk of its states, and each rule by itself when one
+breaks, and compares the verdicts with `expected.txt`. `current` is the code. Every other design breaks one step of it, and must
 fail the rule that step is there for.
 
 | Rule | Says |
