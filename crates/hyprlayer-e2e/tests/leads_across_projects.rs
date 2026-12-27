@@ -10,7 +10,7 @@ use hyprlayer_e2e::leads::{
 };
 use hyprlayer_e2e::symlinks::symlink;
 use hyprlayer_e2e::{
-    Journey, Request, Sandbox, Server, Value, codex_lead_stub, goal_stub, json, text,
+    Journey, Request, Sandbox, Server, Value, codex_lead_stub, eventually, goal_stub, json, text,
 };
 use hyprlayer_server::client::RpcClient;
 
@@ -44,12 +44,7 @@ async fn leads_across_projects() {
     )
     .await
     .expect("set_lead_harness");
-    update_settings(&mut j, &c, |s| {
-        let mut lead = s.agent_control.lead();
-        lead.permission_mode = LeadPermissionMode(Some(PermissionMode::BypassPermissions));
-        s.agent_control.lead = Some(lead);
-    })
-    .await;
+    set_lead_mode(&mut j, &c, PermissionMode::BypassPermissions).await;
     let asker = message_lead(&mut j, &c, &shop).await;
     let maker = message_lead(&mut j, &c, &orders).await;
     j.alias(&asker, "$SHOP_LEAD");
@@ -424,7 +419,56 @@ async fn leads_across_projects() {
         json!({ "withoutReason": silent, "state": no["handover"]["state"], "told": why }),
     );
 
+    j.step("a message handed to a busy Lead comes back to the user once the modes change and that Lead stops");
+    goal_stub::control_for(&sandbox, &asker, "ask-question", "");
+    message_lead(&mut j, &c, &shop).await;
+    let busy = asks(&c, &asker, 1).await;
+    let pulled = json!({ "project": "storefront", "summary": "Does the web app still call v0?" });
+    let pulled = parsed(&b.call("message_lead", pulled).await);
+    let pulled_id = text(&pulled, "/id");
+    j.alias(&pulled_id, "$PULLED_BACK");
+    let handed = eventually(IO, || held(&sandbox, &pulled_id)).await;
+    set_lead_mode(&mut j, &c, PermissionMode::Auto).await;
+    j.call(
+        &c,
+        Request::KillSession {
+            session_id: asker.clone(),
+        },
+    )
+    .await
+    .expect("kill_session");
+    let returned = reviews_become(&c, &[format!("modes {pulled_id}")]).await;
+    j.guard(
+        "it was with that Lead, unread, and now waits in the review list",
+        busy && pulled["state"] == json!("sending") && handed && returned,
+        json!({ "sent": pulled["state"], "handed": handed, "waits": returned }),
+    );
+    stop_asking(&sandbox, &asker);
+    c.message_lead(shop.clone(), "E2E_RELAUNCHED".into())
+        .await
+        .expect("message_lead");
+    let relaunched = arrives(&c, &asker, "E2E_RELAUNCHED", IO).await;
+    tokio::time::sleep(QUIET).await;
+    let leaked = count(&c, &asker, &pulled_id).await;
+    j.guard(
+        "relaunching that Lead does not give it the message the user has yet to decide on",
+        relaunched && leaked == 0,
+        json!({ "relaunched": relaunched, "read": leaked }),
+    );
+    decide(&mut j, &c, &pulled_id, LeadReviewDecision::Approve).await;
+    let read = arrives(&c, &asker, &pulled_id, IO).await;
+    tokio::time::sleep(QUIET).await;
+    let times = count(&c, &asker, &pulled_id).await;
+    j.guard(
+        "the user's approval then sends it, once",
+        read && times == 1,
+        json!({ "read": read, "times": times }),
+    );
+    set_lead_mode(&mut j, &c, PermissionMode::BypassPermissions).await;
+    set_mode(&mut j, &c, &asker, PermissionMode::BypassPermissions).await;
+
     j.step("messages reach a Lead that is asking the user something, and the server dies before it reads them");
+    let left_open = open_questions(&c, &asker).await;
     goal_stub::control_for(&sandbox, &asker, "ask-question", "");
     j.call(
         &c,
@@ -435,7 +479,7 @@ async fn leads_across_projects() {
     )
     .await
     .expect("message_lead");
-    let asked = asks(&c, &asker, 1).await;
+    let asked = asks(&c, &asker, left_open + 1).await;
     let first = send(&mut b, &thread, "The cursor is stable.", None).await;
     let second = send(&mut b, &thread, "It holds the last order's id.", None).await;
     let (first, second) = (text(&first, "/id"), text(&second, "/id"));
@@ -443,7 +487,7 @@ async fn leads_across_projects() {
     j.alias(&second, "$SECOND");
     tokio::time::sleep(QUIET).await;
     let unread = count(&c, &asker, &first).await + count(&c, &asker, &second).await;
-    let open = open_questions(&c, &asker).await;
+    let open = open_questions(&c, &asker).await - left_open;
     j.guard(
         "its question stays open and unanswered while they wait",
         asked && open == 1 && unread == 0,
@@ -452,14 +496,7 @@ async fn leads_across_projects() {
     let old_token = token(&sandbox, &asker);
     drop((a, b));
     let died = server.crash().await;
-    std::fs::remove_file(
-        sandbox
-            .root
-            .join("goal-control")
-            .join(&asker)
-            .join("ask-question"),
-    )
-    .ok();
+    stop_asking(&sandbox, &asker);
     let server = Server::start(&sandbox).await;
     let c = server.client();
     j.call(
@@ -515,6 +552,47 @@ async fn leads_across_projects() {
     );
     server.shutdown(&c).await;
     j.finish();
+}
+
+async fn set_lead_mode(j: &mut Journey, c: &RpcClient, mode: PermissionMode) {
+    update_settings(j, c, |s| {
+        let mut lead = s.agent_control.lead();
+        lead.permission_mode = LeadPermissionMode(Some(mode));
+        s.agent_control.lead = Some(lead);
+    })
+    .await;
+}
+
+fn stop_asking(sandbox: &Sandbox, lead: &str) {
+    let controls = sandbox.root.join("goal-control").join(lead);
+    std::fs::remove_file(controls.join("ask-question")).ok();
+}
+
+fn held(sandbox: &Sandbox, message: &str) -> bool {
+    rusqlite::Connection::open(sandbox.app_data.join("hyprlayer.db"))
+        .and_then(|db| {
+            db.query_row(
+                "SELECT COUNT(*) FROM held_messages WHERE nonce = ?1",
+                [message],
+                |row| row.get::<_, u32>(0),
+            )
+        })
+        .is_ok_and(|rows| rows > 0)
+}
+
+async fn reviews_become(c: &RpcClient, wanted: &[String]) -> bool {
+    let deadline = tokio::time::Instant::now() + IO;
+    while tokio::time::Instant::now() < deadline {
+        let waiting = c.list_lead_reviews().await.expect("list_lead_reviews");
+        let shown = waiting
+            .iter()
+            .map(|r| format!("{} {}", r.reason.as_str(), r.message.id));
+        if shown.eq(wanted.iter().cloned()) {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    false
 }
 
 async fn set_mode(j: &mut Journey, c: &RpcClient, session: &str, mode: PermissionMode) {

@@ -227,6 +227,36 @@
       "guards": [
         {
           "evidence": {
+            "handed": true,
+            "sent": "sending",
+            "waits": true
+          },
+          "guard": "it was with that Lead, unread, and now waits in the review list",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "read": 0,
+            "relaunched": true
+          },
+          "guard": "relaunching that Lead does not give it the message the user has yet to decide on",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "read": true,
+            "times": 1
+          },
+          "guard": "the user's approval then sends it, once",
+          "ok": true
+        }
+      ],
+      "step": "a message handed to a busy Lead comes back to the user once the modes change and that Lead stops"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "asked": true,
             "openQuestions": 1,
             "readMeanwhile": 0
