@@ -1045,7 +1045,16 @@ fn gpui_open_in() {
     let file_manager_ok = !hyprlayer_client::editors::open_in_file_manager_label().is_empty()
         && !hyprlayer_client::editors::reveal_in_file_manager_label().is_empty();
     let utf8_label_ok = hyprlayer_client::editors::browser_label("éabc") == "éabc (not installed)"
-        && hyprlayer_client::editors::browser_label("é.app") == "é (not installed)";
+        && hyprlayer_client::editors::browser_label("é.app") == "é (not installed)"
+        && hyprlayer_client::editors::browser_label(
+            r"C:\Users\me\AppData\Local\Chromium\Application\chrome.exe",
+        ) == "Chromium (not installed)"
+        && hyprlayer_client::editors::browser_label(
+            r"C:\Users\me\AppData\Local\imput\Helium\Application\chrome.exe",
+        ) == "Helium (not installed)"
+        && hyprlayer_client::editors::browser_label(
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        ) == "Google Chrome (not installed)";
     j.guard(
         "Helium is offered as a detected browser",
         helium_found && file_manager_ok && utf8_label_ok,

@@ -87,11 +87,22 @@ impl General {
 
     fn browser_label(&self, choices: &[ui::Choice], cx: &App) -> String {
         let value = self.browser(cx).unwrap_or_default();
+        let detecting = self
+            .ctx
+            .nav
+            .upgrade()
+            .is_some_and(|nav| nav.read(cx).detecting_browsers());
         choices
             .iter()
             .find(|c| c.value == value)
             .map(|c| c.label.clone())
-            .unwrap_or_else(|| hyprlayer_client::editors::browser_label(&value))
+            .unwrap_or_else(|| {
+                if detecting {
+                    hyprlayer_client::editors::browser_name(&value)
+                } else {
+                    hyprlayer_client::editors::browser_label(&value)
+                }
+            })
     }
 
     fn title_choices(&self, s: &AppSettings, cx: &App) -> Vec<ui::Choice> {

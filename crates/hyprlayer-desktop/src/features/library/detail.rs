@@ -270,6 +270,7 @@ impl DocDetail {
             return;
         }
         let old_id = std::mem::replace(&mut self.id, new_id.clone());
+        self.related.clear();
         let (connection, io) = (self.services.connection.clone(), self.services.io.clone());
         let read = fetch(|c: Arc<RpcClient>, id: String| async move { c.doc_web_url(id).await });
         let scope_id = new_id.clone();

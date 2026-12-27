@@ -540,9 +540,10 @@
             "casedId": "$CASED_DOC",
             "casedRel": "repos/demo/shared/plans/DETAIL-DOC.md",
             "movedId": "$MOVED_DOC",
-            "movedRel": "repos/demo/shared/plans/renamed-while-open.md"
+            "movedRel": "repos/demo/shared/plans/renamed-while-open.md",
+            "relatedResolved": "doc"
           },
-          "guard": "both the case-only rename and the full rename update the open doc's id and relative path",
+          "guard": "both the case-only rename and the full rename update the open doc's id, relative path, and related links",
           "ok": true
         }
       ],
@@ -572,6 +573,14 @@
             "followed": false
           },
           "guard": "when multiple newly appeared identical copies match a removed doc, none is followed",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "bigFollowed": false,
+            "emptyFollowed": false
+          },
+          "guard": "a doc differing past 64 KiB and an empty file are never followed as renames",
           "ok": true
         }
       ],

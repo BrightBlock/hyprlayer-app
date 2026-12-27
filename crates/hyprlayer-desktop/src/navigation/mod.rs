@@ -1015,6 +1015,10 @@ impl Navigation {
         self.browsers.as_deref()
     }
 
+    pub fn detecting_browsers(&self) -> bool {
+        self._detect_browsers.is_some()
+    }
+
     pub fn refresh_browsers(&mut self, cx: &mut Context<Self>) {
         self.browsers_gen = self.browsers_gen.wrapping_add(1);
         let generation = self.browsers_gen;
@@ -1634,6 +1638,21 @@ impl Navigation {
             };
             let closed = match change {
                 Change::Update(update) => {
+                    let dup = update.key.as_ref().and_then(|new_key| {
+                        let kind = tabs
+                            .tabs
+                            .iter()
+                            .find(|t| t.id == place.tab)
+                            .map(|t| t.spec.kind.clone())?;
+                        tabs.tabs
+                            .iter()
+                            .find(|t| {
+                                t.id != place.tab
+                                    && t.spec.kind == kind
+                                    && t.spec.key.as_deref() == Some(new_key.as_str())
+                            })
+                            .map(|t| t.id)
+                    });
                     if let Some(tab) = tabs.tabs.iter_mut().find(|t| t.id == place.tab) {
                         tab.spec.key = update.key.or(tab.spec.key.take());
                         tab.spec.origin = update.origin.or(tab.spec.origin);
@@ -1649,7 +1668,7 @@ impl Navigation {
                             tab.spec.handoff_nudge_dismissed = dismissed;
                         }
                     }
-                    None
+                    dup.and_then(|id| tabs.close(id))
                 }
                 Change::Open(spec) => {
                     tabs.open(spec);

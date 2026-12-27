@@ -6,7 +6,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
-use xxhash_rust::xxh3::xxh3_64;
+use xxhash_rust::xxh3::Xxh3;
 
 use super::roots::ThoughtsRoot;
 use super::search;
@@ -181,8 +181,8 @@ impl Scan<'_> {
         };
         let id = abs.to_string_lossy().into_owned();
         match read_doc(abs) {
-            Some((meta, prefix)) => {
-                let record = build_record(root, abs, parts, &meta, prefix, 0);
+            Some((meta, prefix, hash)) => {
+                let record = build_record(root, abs, parts, &meta, prefix, hash, 0);
                 self.records.insert(id, Arc::new(record));
             }
             None => {
@@ -341,10 +341,9 @@ impl ThoughtsIndex {
         let parts = Self::classify(root, abs)?;
         self.note_changed([abs]);
         let id = abs.to_string_lossy().into_owned();
-        let (meta, prefix) = read_doc(abs)?;
+        let (meta, prefix, hash) = read_doc(abs)?;
         let size_bytes = meta.len() as f64;
         let mtime_ms = mtime_ms_from(&meta);
-        let hash = xxh3_64(&prefix);
 
         let stored = {
             let map = self.records.read().expect("index lock poisoned");
@@ -356,7 +355,7 @@ impl ThoughtsIndex {
         match stored {
             Some((true, stored_mtime, _)) if stored_mtime == mtime_ms => return None,
             Some((true, _, added_seq)) => {
-                let record = build_record(root, abs, parts, &meta, prefix, added_seq);
+                let record = build_record(root, abs, parts, &meta, prefix, hash, added_seq);
                 self.records
                     .write()
                     .expect("index lock poisoned")
@@ -367,7 +366,7 @@ impl ThoughtsIndex {
         }
 
         let added_seq = stored.map_or_else(|| self.next_seq(), |(_, _, seq)| seq);
-        let record = build_record(root, abs, parts, &meta, prefix, added_seq);
+        let record = build_record(root, abs, parts, &meta, prefix, hash, added_seq);
         self.records
             .write()
             .expect("index lock poisoned")
@@ -622,7 +621,7 @@ impl ThoughtsIndex {
         let (hash, size, removed_seq) = {
             let removed = self.removed.read().expect("index lock poisoned");
             let &(hash, size, seq, at) = removed.get(id)?;
-            (at.elapsed() < REMOVED_TTL).then_some((hash, size, seq))?
+            (size > 0.0 && at.elapsed() < REMOVED_TTL).then_some((hash, size, seq))?
         };
         let map = self.records.read().expect("index lock poisoned");
         let mut matches = map
@@ -731,10 +730,30 @@ fn doc_walk(dir: &Path) -> impl Iterator<Item = walkdir::Result<(PathBuf, bool)>
         })
 }
 
-fn read_doc(abs: &Path) -> Option<(std::fs::Metadata, Vec<u8>)> {
-    std::fs::metadata(abs)
-        .ok()
-        .zip(read_capped_prefix(abs, FRONTMATTER_READ_CAP))
+fn read_doc(abs: &Path) -> Option<(std::fs::Metadata, Vec<u8>, u64)> {
+    let meta = std::fs::metadata(abs).ok()?;
+    let (prefix, hash) = read_prefix_and_hash(abs, FRONTMATTER_READ_CAP)?;
+    Some((meta, prefix, hash))
+}
+
+fn read_prefix_and_hash(abs: &Path, cap: usize) -> Option<(Vec<u8>, u64)> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(abs).ok()?;
+    let mut hasher = Xxh3::new();
+    let mut prefix = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        let n = file.read(&mut chunk).ok()?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&chunk[..n]);
+        if prefix.len() < cap {
+            let take = (cap - prefix.len()).min(n);
+            prefix.extend_from_slice(&chunk[..take]);
+        }
+    }
+    Some((prefix, hasher.digest()))
 }
 
 fn read_capped_prefix(abs: &Path, cap: usize) -> Option<Vec<u8>> {
@@ -772,10 +791,10 @@ fn build_record(
     (rel_path, project, area, path_scope): (String, Option<String>, Area, String),
     meta: &std::fs::Metadata,
     prefix: Vec<u8>,
+    content_hash: u64,
     added_seq: u64,
 ) -> DocRecord {
     let size_bytes = meta.len() as f64;
-    let content_hash = xxh3_64(&prefix);
     let content = String::from_utf8_lossy(&prefix);
     let parsed = frontmatter::parse(&content);
     let excerpt = excerpt(content.get(parsed.body_offset..).unwrap_or(""));

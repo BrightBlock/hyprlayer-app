@@ -821,7 +821,7 @@ fn with_icons(entries: Vec<(EditorTarget, Option<PathBuf>)>) -> Vec<EditorTarget
     entries.into_iter().map(|(target, _)| target).collect()
 }
 
-pub fn browser_label(saved: &str) -> String {
+pub fn browser_name(saved: &str) -> String {
     let trimmed = saved.trim();
     if trimmed.is_empty() {
         return "System default".into();
@@ -834,15 +834,23 @@ pub fn browser_label(saved: &str) -> String {
         .next()
         .unwrap_or(trimmed);
     let stem = strip_app_suffix(tail);
-    let known = APPS
-        .iter()
-        .filter(|app| app.kind == EditorKind::Browser)
-        .find(|app| matches_browser(app, trimmed, &lower, stem));
-    let name = known
+    let browsers = || APPS.iter().filter(|app| app.kind == EditorKind::Browser);
+    let known = browsers()
+        .find(|app| matches_browser_specific(app, trimmed, &lower, stem))
+        .or_else(|| browsers().find(|app| matches_browser_general(app, trimmed, stem)));
+    known
         .map(|app| app.name)
         .or_else(|| (!stem.is_empty()).then_some(stem))
-        .unwrap_or(trimmed);
-    format!("{name} (not installed)")
+        .unwrap_or(trimmed)
+        .into()
+}
+
+pub fn browser_label(saved: &str) -> String {
+    let trimmed = saved.trim();
+    if trimmed.is_empty() {
+        return "System default".into();
+    }
+    format!("{} (not installed)", browser_name(trimmed))
 }
 
 fn strip_app_suffix(name: &str) -> &str {
@@ -860,21 +868,26 @@ fn strip_app_suffix(name: &str) -> &str {
         .unwrap_or(name)
 }
 
-fn matches_browser(app: &App, saved: &str, lower_path: &str, stem: &str) -> bool {
+fn matches_browser_specific(app: &App, saved: &str, lower_path: &str, stem: &str) -> bool {
+    let eq = |candidate: &str| {
+        candidate.eq_ignore_ascii_case(saved) || candidate.eq_ignore_ascii_case(stem)
+    };
+    app.windows_paths.iter().any(|rel| {
+        let rel = rel.replace('\\', "/").to_ascii_lowercase();
+        lower_path.ends_with(&rel)
+    }) || app.bundle_ids.iter().any(|id| eq(id))
+        || app.desktop_ids.iter().any(|id| eq(id))
+}
+
+fn matches_browser_general(app: &App, saved: &str, stem: &str) -> bool {
     let eq = |candidate: &str| {
         candidate.eq_ignore_ascii_case(saved) || candidate.eq_ignore_ascii_case(stem)
     };
     eq(app.id)
         || eq(app.name)
         || eq(app.macos_app)
-        || app.bundle_ids.iter().any(|id| eq(id))
-        || app.desktop_ids.iter().any(|id| eq(id))
         || app.bins.iter().any(|bin| eq(bin))
         || app.windows_names.iter().any(|name| eq(name))
-        || app.windows_paths.iter().any(|rel| {
-            let rel = rel.replace('\\', "/").to_ascii_lowercase();
-            lower_path.ends_with(&rel)
-        })
 }
 
 pub fn file_manager_name() -> &'static str {

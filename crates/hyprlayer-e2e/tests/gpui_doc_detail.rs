@@ -842,15 +842,20 @@ fn gpui_doc_detail() {
             && detail(d)["relPath"]
                 .as_str()
                 .is_some_and(|rel| rel.ends_with(moved_name))
+            && related(d, "linked-doc")["kind"] == json!("doc")
     });
     j.guard(
-        "both the case-only rename and the full rename update the open doc's id and relative path",
-        cased && moved && library(&d_moved)["selected"] == json!(moved_id),
+        "both the case-only rename and the full rename update the open doc's id, relative path, and related links",
+        cased
+            && moved
+            && library(&d_moved)["selected"] == json!(moved_id)
+            && related(&d_moved, "linked-doc")["kind"] == json!("doc"),
         json!({
             "casedId": detail(&d_cased)["id"],
             "casedRel": detail(&d_cased)["relPath"],
             "movedId": detail(&d_moved)["id"],
             "movedRel": detail(&d_moved)["relPath"],
+            "relatedResolved": related(&d_moved, "linked-doc")["kind"],
         }),
     );
 
@@ -965,6 +970,37 @@ fn gpui_doc_detail() {
         "when multiple newly appeared identical copies match a removed doc, none is followed",
         ambiguous_get.is_err(),
         json!({ "followed": ambiguous_get.is_ok() }),
+    );
+
+    let big_head = "---\ntitle: Big doc\ntype: note\nstatus: active\n---\n\n";
+    let big_fill = "log line that every export shares\n".repeat(2100);
+    let big_a = shared.join("notes/big-a.md");
+    let big_b = shared.join("notes/big-b.md");
+    let big_a_id = big_a.to_string_lossy().into_owned();
+    let big_b_id = big_b.to_string_lossy().into_owned();
+    std::fs::write(&big_a, format!("{big_head}{big_fill}TAIL 1111\n")).expect("write big a");
+    shell.wait(SETTLE, |d| !row(d, &big_a_id).is_null());
+    std::fs::remove_file(&big_a).expect("remove big a");
+    shell.wait(SETTLE, |d| row(d, &big_a_id).is_null());
+    std::fs::write(&big_b, format!("{big_head}{big_fill}TAIL 2222\n")).expect("write big b");
+    shell.wait(SETTLE, |d| !row(d, &big_b_id).is_null());
+    let big_follow = io.handle().block_on(client.get_doc(big_a_id));
+
+    let empty_a = shared.join("notes/empty-one.md");
+    let empty_b = shared.join("notes/empty-two.md");
+    let empty_a_id = empty_a.to_string_lossy().into_owned();
+    let empty_b_id = empty_b.to_string_lossy().into_owned();
+    std::fs::write(&empty_a, "").expect("write empty a");
+    shell.wait(SETTLE, |d| !row(d, &empty_a_id).is_null());
+    std::fs::remove_file(&empty_a).expect("remove empty a");
+    shell.wait(SETTLE, |d| row(d, &empty_a_id).is_null());
+    std::fs::write(&empty_b, "").expect("write empty b");
+    shell.wait(SETTLE, |d| !row(d, &empty_b_id).is_null());
+    let empty_follow = io.handle().block_on(client.get_doc(empty_a_id));
+    j.guard(
+        "a doc differing past 64 KiB and an empty file are never followed as renames",
+        big_follow.is_err() && empty_follow.is_err(),
+        json!({ "bigFollowed": big_follow.is_ok(), "emptyFollowed": empty_follow.is_ok() }),
     );
 
     shell.quit();

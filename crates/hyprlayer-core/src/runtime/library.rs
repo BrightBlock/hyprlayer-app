@@ -320,7 +320,22 @@ impl LibraryService<'_> {
 
     pub async fn get(&self, id: &str) -> Result<Document> {
         ensure_running(self.runtime)?;
-        if let Some(resolved) = self.runtime.index.resolve_for_read(id)
+        let resolved = match self.runtime.index.resolve_for_read(id) {
+            Some(resolved) => Some(resolved),
+            None => {
+                let abs = PathBuf::from(id);
+                if let Ok(root) = self.root_for_doc(&abs).await {
+                    let index = self.runtime.index.clone();
+                    blocking(move || Ok(index.upsert_path(&root, &abs)))
+                        .await
+                        .ok()
+                        .flatten()
+                } else {
+                    None
+                }
+            }
+        };
+        if let Some(resolved) = resolved
             && let Some(mut meta) = self.runtime.index.get(&resolved)
         {
             let hash = self.runtime.index.content_hash(&resolved);

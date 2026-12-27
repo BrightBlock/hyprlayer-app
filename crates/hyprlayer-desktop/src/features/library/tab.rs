@@ -95,6 +95,7 @@ impl Global for Drafts {}
 pub struct DocPreviewTab {
     place: TabPlace,
     id: String,
+    loaded_id: Option<String>,
     services: ShellServices,
     doc: Entity<Query<String, Document>>,
     memory: Entity<Query<String, ProjectMemory>>,
@@ -160,6 +161,7 @@ impl DocPreviewTab {
         let mut this = Self {
             place,
             id,
+            loaded_id: None,
             services,
             doc,
             memory,
@@ -206,18 +208,25 @@ impl DocPreviewTab {
         let Some(doc) = self.read(cx) else {
             return cx.notify();
         };
+        let renamed = self
+            .loaded_id
+            .as_deref()
+            .is_some_and(|prev| prev != doc.meta.id);
+        self.loaded_id = Some(doc.meta.id.clone());
         if doc.meta.id != self.id {
             self.id = doc.meta.id.clone();
-            self.place.spec.key = Some(self.id.clone());
-            kinds::update(
-                &self.place,
-                TabUpdate {
-                    key: Some(self.id.clone()),
-                    title: Some(doc_title(&doc.meta)),
-                    ..Default::default()
-                },
-                cx,
-            );
+            if renamed {
+                self.place.spec.key = Some(self.id.clone());
+                kinds::update(
+                    &self.place,
+                    TabUpdate {
+                        key: Some(self.id.clone()),
+                        title: Some(doc_title(&doc.meta)),
+                        ..Default::default()
+                    },
+                    cx,
+                );
+            }
             let next = Self::open_doc_query(&self.services, &self.id, cx);
             self._doc_sub =
                 cx.observe_in(&next, window, |this, _, window, cx| this.landed(window, cx));
