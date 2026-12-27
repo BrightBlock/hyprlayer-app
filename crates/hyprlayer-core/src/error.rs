@@ -554,6 +554,12 @@ pub enum CoreError {
     Io(#[from] std::io::Error),
 }
 
+fn missing_git_identity(stderr: &str) -> Option<&'static str> {
+    ["user.name", "user.email"]
+        .into_iter()
+        .find(|key| stderr.contains(&format!("config value '{key}' was not found")))
+}
+
 fn thoughts_sync_remedy(stderr: &str) -> Option<String> {
     let behind = ["[rejected]", "non-fast-forward", "fetch first"]
         .iter()
@@ -571,6 +577,11 @@ fn thoughts_sync_remedy(stderr: &str) -> Option<String> {
                 .map(|(lock, _)| format!(" at {lock}"))
                 .unwrap_or_default()
         )),
+        _ if missing_git_identity(stderr).is_some() => Some(
+            "In a terminal, run `git config --global user.name \"Your Name\"` and \
+             `git config --global user.email you@example.com`, then sync again."
+                .into(),
+        ),
         _ if stderr.contains("git pull --rebase") => Some(
             "Pull in the thoughts repo and resolve the conflict there, then sync again.".into(),
         ),
@@ -655,6 +666,13 @@ impl CoreError {
             } if program.contains("gh") && crate::repos::is_github_auth_failure(stderr_tail) => {
                 "GitHub CLI isn't signed in.".into()
             }
+            CoreError::Exec {
+                program,
+                stderr_tail,
+                ..
+            } if program == "hyprlayer" => missing_git_identity(stderr_tail)
+                .map(|key| format!("Git's `{key}` isn't set, so the thoughts can't be committed."))
+                .unwrap_or_else(|| self.to_string()),
             other => other.to_string(),
         }
     }
