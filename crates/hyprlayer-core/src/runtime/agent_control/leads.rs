@@ -335,6 +335,51 @@ impl AgentControlService<'_> {
             .map(|()| None)
     }
 
+    pub(super) async fn seated(&self, project_path: &str) -> Result<Option<(Workstream, Session)>> {
+        let enabled = self
+            .runtime
+            .settings
+            .get()
+            .await
+            .agent_control
+            .lead()
+            .enabled;
+        let main = self
+            .active_workstreams(project_path)
+            .await?
+            .into_iter()
+            .find(|w| w.lead && enabled);
+        match main {
+            Some(main) => Ok(self.sitting_lead(&main.id).await?.map(|lead| (main, lead))),
+            None => Ok(None),
+        }
+    }
+
+    pub(super) async fn deliver_to_lead(
+        &self,
+        project_path: &str,
+        text: &str,
+        nonce: &str,
+        author: ClientRef,
+    ) -> Result<String> {
+        let _one_lead = self.lock_lead(project_path).await;
+        let settings = self.runtime.settings.get().await.agent_control.lead();
+        let (main, lead) = self
+            .seated(project_path)
+            .await?
+            .ok_or_else(|| super::denied("that project has no Lead"))?;
+        let message = LeadMessage {
+            text,
+            nonce: Some(nonce),
+            context: SendContext {
+                author: Some(author),
+                ..SendContext::default()
+            },
+            ..LeadMessage::default()
+        };
+        self.deliver_lead(main, Some(lead), settings, message).await
+    }
+
     async fn deliver_lead(
         &self,
         main: Workstream,
@@ -373,7 +418,9 @@ impl AgentControlService<'_> {
                 self.resume_exited_lead(session, main.project_path, mode)
                     .await?;
             }
-            self.note_human_turn(&id);
+            if !context.author.as_ref().is_some_and(ClientRef::is_agent) {
+                self.note_human_turn(&id);
+            }
             sessions
                 .send(&id, text, docs, prompt, nonce, context)
                 .await?;
@@ -617,7 +664,7 @@ impl AgentControlService<'_> {
     }
 
     /// A Lead row's project and the Lead that sits there; `None` for a caller that is no Lead row.
-    async fn lead_seat(&self, caller: &AgentCaller) -> Result<Option<LeadSeat>> {
+    pub(super) async fn lead_seat(&self, caller: &AgentCaller) -> Result<Option<LeadSeat>> {
         let AgentCaller::Session { session_id } = caller else {
             return Ok(None);
         };
@@ -729,10 +776,10 @@ impl AgentControlService<'_> {
     }
 }
 
-struct LeadSeat {
-    lead: String,
+pub(super) struct LeadSeat {
+    pub(super) lead: String,
     project: String,
-    sitting: Option<String>,
+    pub(super) sitting: Option<String>,
 }
 
 /// A Lead another has taken over from never sits again, even once its successor is archived.

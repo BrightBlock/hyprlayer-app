@@ -424,6 +424,51 @@ const MIGRATIONS: &[&str] = &[
     );
     CREATE INDEX idx_session_stops ON session_stops(session_id, seq);
     ",
+    "
+    CREATE TABLE lead_threads (
+        id         TEXT PRIMARY KEY,
+        project_a  TEXT NOT NULL REFERENCES projects(path) ON DELETE CASCADE,
+        project_b  TEXT NOT NULL REFERENCES projects(path) ON DELETE CASCADE,
+        subject    TEXT NOT NULL,
+        allowed    INTEGER NOT NULL DEFAULT 0,
+        created_at REAL NOT NULL
+    );
+    CREATE TABLE lead_messages (
+        seq             INTEGER PRIMARY KEY AUTOINCREMENT,
+        id              TEXT NOT NULL UNIQUE,
+        thread_id       TEXT NOT NULL REFERENCES lead_threads(id) ON DELETE CASCADE,
+        kind            TEXT NOT NULL,
+        from_project    TEXT NOT NULL,
+        to_project      TEXT NOT NULL,
+        from_session    TEXT,
+        reply_to        TEXT,
+        replaces        TEXT,
+        title           TEXT,
+        summary         TEXT NOT NULL,
+        text            TEXT NOT NULL,
+        risks           TEXT NOT NULL DEFAULT '[]',
+        state           TEXT NOT NULL,
+        review          TEXT,
+        send_order      INTEGER,
+        cleared_by      TEXT,
+        decided_at      REAL,
+        decided_by      TEXT,
+        reason          TEXT,
+        handover        TEXT,
+        handover_reason TEXT,
+        created_at      REAL NOT NULL
+    );
+    CREATE INDEX idx_lead_messages_thread ON lead_messages(thread_id, seq);
+    CREATE INDEX idx_lead_messages_sending ON lead_messages(to_project, send_order)
+        WHERE state = 'sending';
+    CREATE TABLE lead_pairs (
+        project_a  TEXT NOT NULL REFERENCES projects(path) ON DELETE CASCADE,
+        project_b  TEXT NOT NULL REFERENCES projects(path) ON DELETE CASCADE,
+        unattended INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (project_a, project_b)
+    );
+    ALTER TABLE lead_queue ADD COLUMN handover_id TEXT;
+    ",
 ];
 
 pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {

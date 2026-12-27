@@ -30,6 +30,7 @@ as raw `String`s or ad-hoc enums**.
 | `AgentControlLevel` / `PtyAgentState` / `ActionKind` | `crates/hyprlayer-models/src/agent_control.rs` |
 | `LeadRuleScope` | `crates/hyprlayer-core/src/settings.rs` |
 | `LeadQueueState` | `crates/hyprlayer-models/src/agent_control.rs` |
+| `LeadMessageKind` / `LeadMessageState` / `LeadHandoverState` / `LeadHandoverUpdate` / `LeadReviewReason` / `LeadReviewDecision` / `LeadRisk` | `crates/hyprlayer-models/src/lead_threads.rs` |
 
 SQLite columns stay TEXT. Core `parse()` functions do tolerant parsing so legacy
 rows keep loading.

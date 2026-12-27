@@ -49,6 +49,10 @@ pub enum RuntimeEvent {
     LeadQueueChanged {
         project_path: String,
     },
+    LeadThreadsChanged {
+        thread_id: String,
+        project_paths: Vec<String>,
+    },
     PrStatusChanged {
         workstream_id: String,
         /// The row's `observed_pr` changed, so workstream lists are stale too.

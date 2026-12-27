@@ -100,6 +100,10 @@ pub struct LeadQueueItem {
     pub workstream_id: Option<String>,
     pub position: u32,
     pub created_at: f64,
+    #[serde(default)]
+    pub handover_id: Option<String>,
+    #[serde(default)]
+    pub asked_by: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

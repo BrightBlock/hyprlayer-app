@@ -156,6 +156,7 @@ pub struct HyprlayerRuntime {
     agent_tokens: AgentTokens,
     agent_hops: AgentHops,
     agent_spawn_locks: SpawnLocks,
+    lead_post: agent_control::lead_post::LeadPost,
     /// One resume, close or supersede of a PTY agent at a time, by terminal id.
     pty_resume_locks: SpawnLocks,
     agent_links: Arc<AgentLinks>,
@@ -355,6 +356,7 @@ impl HyprlayerRuntime {
             agent_tokens: AgentTokens::default(),
             agent_hops: AgentHops::default(),
             agent_spawn_locks: SpawnLocks::default(),
+            lead_post: agent_control::lead_post::LeadPost::default(),
             pty_resume_locks: SpawnLocks::default(),
             agent_links,
             pty_agents,
@@ -554,6 +556,8 @@ impl HyprlayerRuntime {
 
         let notice_task = agent_control::notices::spawn_worker(self.child_notices.clone(), self);
 
+        let lead_post_task = agent_control::lead_post::spawn_worker(self);
+
         let restart_task =
             sessions::wake::spawn_after_restart(self.goal_runners.clone(), Arc::downgrade(self));
 
@@ -655,6 +659,7 @@ impl HyprlayerRuntime {
             title_task,
             lead_summary_task,
             notice_task,
+            lead_post_task,
             restart_task,
             rescan_task,
             fetch_task,

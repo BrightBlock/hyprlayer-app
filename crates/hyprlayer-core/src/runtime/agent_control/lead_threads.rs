@@ -1,0 +1,476 @@
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use hyprlayer_models::{
+    LeadHandover, LeadHandoverUpdate, LeadMessage, LeadMessageDraft, LeadMessageReceipt,
+    LeadMessageState, LeadParty, LeadPeer, LeadReview, LeadReviewDecision, LeadReviewReason,
+    LeadThread, LeadThreadBrief, PermissionMode, RuntimeEvent, Session, UiRequest,
+};
+
+use super::leads::LeadSeat;
+use super::{AgentControlService, AgentIdentity, blocking, denied};
+use crate::error::{CoreError, Result};
+use crate::runtime::lead_dirs;
+use crate::store::{NewLeadMessage, StoredMessage, StoredThread, project_labels};
+
+const TEXT_MAX: u64 = 256 * 1024;
+const SUMMARY_CHARS: usize = 300;
+
+type Labels = BTreeMap<String, String>;
+
+fn invalid(detail: impl Into<String>) -> CoreError {
+    CoreError::LeadThreadInvalid {
+        detail: detail.into(),
+    }
+}
+
+fn one_line(field: &str, text: &str) -> Result<String> {
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    match text.chars().count() {
+        0 => Err(invalid(format!("give a {field}"))),
+        n if n > SUMMARY_CHARS => Err(invalid(format!(
+            "keep the {field} under {SUMMARY_CHARS} characters; the rest goes in `text`"
+        ))),
+        _ => Ok(text),
+    }
+}
+
+fn scratch_file(scratch: &Path, named: &str) -> Result<String> {
+    use std::io::Read as _;
+    let refused = |why: &str| invalid(format!("{named} can't be handed over: {why}"));
+    let root = dunce::canonicalize(scratch).map_err(|_| refused("you have no scratch folder"))?;
+    let path = dunce::canonicalize(root.join(named)).map_err(|_| refused("it isn't there"))?;
+    if !path.starts_with(&root) {
+        return Err(refused("it isn't in your scratch folder"));
+    }
+    if !std::fs::metadata(&path)?.is_file() {
+        return Err(refused("it isn't a regular file"));
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(&path)?
+        .take(TEXT_MAX + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > TEXT_MAX {
+        return Err(refused("it is over 256 KB"));
+    }
+    String::from_utf8(bytes).map_err(|_| refused("it isn't text"))
+}
+
+fn label<'a>(labels: &'a Labels, path: &str) -> &'a str {
+    labels.get(path).map_or("a removed project", String::as_str)
+}
+
+fn brief(thread: &StoredThread, labels: &Labels, with_paths: bool) -> LeadThreadBrief {
+    let party = |path: &String| LeadParty {
+        name: label(labels, path).to_string(),
+        path: with_paths.then(|| path.clone()),
+    };
+    LeadThreadBrief {
+        id: thread.id.clone(),
+        subject: thread.subject.clone(),
+        parties: [party(&thread.projects[0]), party(&thread.projects[1])],
+        allowed: thread.allowed,
+        waiting: thread.waiting,
+        handover: thread.handover,
+        updated_at: thread.updated_at,
+    }
+}
+
+fn shown(message: StoredMessage, labels: &Labels) -> LeadMessage {
+    LeadMessage {
+        review: message.waits_for(),
+        from: label(labels, &message.from_project).to_string(),
+        to: label(labels, &message.to_project).to_string(),
+        handover: message.handover.map(|state| LeadHandover {
+            state,
+            reason: message.handover_reason,
+        }),
+        approved: message.decided_at.is_some() && message.state != LeadMessageState::Declined,
+        id: message.id,
+        thread_id: message.thread_id,
+        kind: message.kind,
+        reply_to: message.reply_to,
+        title: message.title,
+        summary: message.summary,
+        text: message.text,
+        risks: message.risks,
+        state: message.state,
+        reason: message.reason,
+        created_at: message.created_at,
+    }
+}
+
+fn receipt_note(review: Option<LeadReviewReason>) -> &'static str {
+    match review {
+        None => "Sent.",
+        Some(LeadReviewReason::Modes) => {
+            "It waits for the user, who reviews messages unless both Leads run in bypass mode. You hear if they decline it."
+        }
+        Some(LeadReviewReason::Marked) => {
+            "It waits for the user, because of what you marked. You hear if they decline it."
+        }
+        Some(LeadReviewReason::SentBack) => {
+            "It waits for the user, because it replaces a handover they had to check."
+        }
+        Some(LeadReviewReason::Unattended) => {
+            "It waits for the user: these two Leads have written a lot with no word from them and no work moving. Send nothing more until they decide."
+        }
+    }
+}
+
+impl AgentControlService<'_> {
+    pub async fn check_sitting_lead(&self, identity: &AgentIdentity) -> Result<()> {
+        let seat = match identity.lead {
+            true => self.lead_seat(&identity.caller).await?,
+            false => None,
+        };
+        match seat {
+            Some(LeadSeat { lead, sitting, .. }) if sitting.as_deref() == Some(&lead) => Ok(()),
+            Some(_) => Err(denied("another Lead has taken over this project")),
+            None => Err(denied("only a project's Lead talks to other projects")),
+        }
+    }
+
+    pub(super) async fn lead_labels(&self) -> Result<Labels> {
+        let db = self.runtime.db.clone();
+        let projects = blocking(move || db.list_projects()).await?;
+        Ok(project_labels(
+            &projects
+                .into_iter()
+                .map(|p| (p.path, p.name))
+                .collect::<Vec<_>>(),
+        ))
+    }
+
+    async fn leads_elsewhere(&self, mine: &str) -> Result<Vec<(String, Session)>> {
+        let db = self.runtime.db.clone();
+        let projects = blocking(move || db.list_projects()).await?;
+        let mut leads = Vec::new();
+        for project in projects
+            .into_iter()
+            .filter(|p| p.source.is_git() && p.path != mine)
+        {
+            if let Some((_, lead)) = self.seated(&project.path).await? {
+                leads.push((project.path, lead));
+            }
+        }
+        Ok(leads)
+    }
+
+    pub async fn list_peer_leads(&self, identity: &AgentIdentity) -> Result<Vec<LeadPeer>> {
+        let mine = identity.project_path.clone();
+        let labels = self.lead_labels().await?;
+        let db = self.runtime.db.clone();
+        let project = mine.clone();
+        let threads = blocking(move || db.lead_threads(&project)).await?;
+        let settings = self.runtime.settings.get().await.agent_control.lead();
+        let mut peers = Vec::new();
+        for (path, lead) in self.leads_elsewhere(&mine).await? {
+            peers.push(LeadPeer {
+                project: label(&labels, &path).to_string(),
+                harness: settings.harness(&path),
+                running: self.runtime.sessions().is_live(&lead.id).await,
+                threads: threads
+                    .iter()
+                    .filter(|thread| thread.other(&mine) == Some(path.as_str()))
+                    .map(|thread| brief(thread, &labels, false))
+                    .collect(),
+            });
+        }
+        Ok(peers)
+    }
+
+    pub async fn read_lead_thread(
+        &self,
+        identity: &AgentIdentity,
+        thread_id: &str,
+    ) -> Result<LeadThread> {
+        self.my_thread(&identity.project_path, thread_id).await?;
+        self.lead_thread_with(thread_id, false).await
+    }
+
+    pub async fn lead_thread(&self, thread_id: &str) -> Result<LeadThread> {
+        self.lead_thread_with(thread_id, true).await
+    }
+
+    async fn lead_thread_with(&self, thread_id: &str, with_paths: bool) -> Result<LeadThread> {
+        let labels = self.lead_labels().await?;
+        let (db, id) = (self.runtime.db.clone(), thread_id.to_string());
+        let (thread, messages) =
+            blocking(move || Ok((db.lead_thread(&id)?, db.lead_thread_messages(&id)?))).await?;
+        let thread = thread.ok_or_else(|| invalid("that thread is gone"))?;
+        Ok(LeadThread {
+            brief: brief(&thread, &labels, with_paths),
+            messages: messages.into_iter().map(|m| shown(m, &labels)).collect(),
+        })
+    }
+
+    pub async fn lead_threads(&self, project: &str) -> Result<Vec<LeadThreadBrief>> {
+        let labels = self.lead_labels().await?;
+        let (db, project) = (self.runtime.db.clone(), project.to_string());
+        let threads = blocking(move || db.lead_threads(&project)).await?;
+        Ok(threads.iter().map(|t| brief(t, &labels, true)).collect())
+    }
+
+    pub async fn lead_reviews(&self) -> Result<Vec<LeadReview>> {
+        let labels = self.lead_labels().await?;
+        let db = self.runtime.db.clone();
+        blocking(move || {
+            db.lead_reviews()?
+                .into_iter()
+                .filter_map(|message| {
+                    let reason = message.waits_for()?;
+                    match db.lead_thread(&message.thread_id) {
+                        Ok(thread) => Some(Ok(LeadReview {
+                            thread: brief(&thread?, &labels, true),
+                            message: shown(message, &labels),
+                            reason,
+                        })),
+                        Err(e) => Some(Err(e)),
+                    }
+                })
+                .collect()
+        })
+        .await
+    }
+
+    async fn my_thread(&self, project: &str, thread_id: &str) -> Result<StoredThread> {
+        let (db, id) = (self.runtime.db.clone(), thread_id.to_string());
+        blocking(move || db.lead_thread(&id))
+            .await?
+            .filter(|thread| thread.other(project).is_some())
+            .ok_or_else(|| invalid(format!("this project has no thread {thread_id}")))
+    }
+
+    async fn addressee(&self, mine: &str, draft: &LeadMessageDraft) -> Result<String> {
+        if let Some(id) = &draft.thread_id {
+            let thread = self.my_thread(mine, id).await?;
+            let other = thread.other(mine).unwrap_or_default().to_string();
+            return match &draft.project {
+                Some(named) if *named != label(&self.lead_labels().await?, &other) => {
+                    Err(invalid(format!("thread {id} isn't with {named}")))
+                }
+                _ => Ok(other),
+            };
+        }
+        let named = draft
+            .project
+            .as_deref()
+            .ok_or_else(|| invalid("name the `project`, or the `thread_id` to answer in"))?;
+        let labels = self.lead_labels().await?;
+        labels
+            .iter()
+            .find(|(path, label)| label.as_str() == named && path.as_str() != mine)
+            .map(|(path, _)| path.clone())
+            .ok_or_else(|| invalid(format!("there is no other project {named}; see list_leads")))
+    }
+
+    pub async fn send_lead_message(
+        &self,
+        identity: &AgentIdentity,
+        draft: LeadMessageDraft,
+    ) -> Result<LeadMessageReceipt> {
+        let mine = identity.project_path.clone();
+        let to = self.addressee(&mine, &draft).await?;
+        let theirs = self.seated(&to).await?;
+        if theirs.is_none() {
+            return Err(denied("that project has no Lead to message"));
+        }
+        let summary = one_line("summary", &draft.summary)?;
+        let title = draft
+            .title
+            .as_deref()
+            .map(|title| one_line("title", title))
+            .transpose()?;
+        let text = match (draft.text, draft.file) {
+            (Some(_), Some(_)) => return Err(invalid("give `text` or `file`, not both")),
+            (Some(text), None) if text.len() as u64 > TEXT_MAX => {
+                return Err(invalid("that text is over 256 KB"));
+            }
+            (Some(text), None) => text,
+            (None, None) => summary.clone(),
+            (None, Some(file)) => {
+                let scratch =
+                    lead_dirs::scratch(&self.runtime.paths.app_data_dir, identity.caller.id());
+                blocking(move || scratch_file(&scratch, &file)).await?
+            }
+        };
+        if let Some(reply_to) = draft.reply_to.clone() {
+            let db = self.runtime.db.clone();
+            let answered = blocking(move || db.lead_message(&reply_to)).await?;
+            if answered.map(|m| m.thread_id) != draft.thread_id {
+                return Err(invalid("`reply_to` names a message in that thread"));
+            }
+        }
+        let both_bypass = self.both_bypass(&mine, &to).await?;
+        let new = NewLeadMessage {
+            thread_id: draft.thread_id,
+            from_project: mine,
+            to_project: to,
+            from_session: identity.caller.id().to_string(),
+            reply_to: draft.reply_to,
+            replaces: draft.replaces,
+            title,
+            summary,
+            text,
+            risks: draft.risks,
+        };
+        let db = self.runtime.db.clone();
+        let sent = blocking(move || db.send_lead_message(new, both_bypass)).await?;
+        self.lead_message_moved(&sent).await;
+        Ok(LeadMessageReceipt {
+            note: receipt_note(sent.waits_for()).into(),
+            review: sent.waits_for(),
+            state: sent.state,
+            id: sent.id,
+            thread_id: sent.thread_id,
+        })
+    }
+
+    pub async fn update_lead_handover(
+        &self,
+        identity: &AgentIdentity,
+        id: &str,
+        update: LeadHandoverUpdate,
+        reason: Option<&str>,
+    ) -> Result<LeadMessage> {
+        let reason = reason
+            .map(|reason| one_line("reason", reason))
+            .transpose()?;
+        let (db, project, id, by) = (
+            self.runtime.db.clone(),
+            identity.project_path.clone(),
+            id.to_string(),
+            identity.caller.id().to_string(),
+        );
+        let (handover, moved) = blocking(move || {
+            db.update_lead_handover(&project, &id, update, reason.as_deref(), &by)
+        })
+        .await?;
+        if moved {
+            self.lead_message_moved(&handover).await;
+            self.announce_queue(&handover.to_project);
+        }
+        Ok(shown(handover, &self.lead_labels().await?))
+    }
+
+    pub async fn decide_lead_review(
+        &self,
+        id: &str,
+        decision: LeadReviewDecision,
+        by: Option<String>,
+        note: Option<&str>,
+    ) -> Result<LeadMessage> {
+        let note = note.map(|note| one_line("note", note)).transpose()?;
+        let (db, id) = (self.runtime.db.clone(), id.to_string());
+        let decided =
+            blocking(move || db.decide_lead_review(&id, decision, by.as_deref(), note.as_deref()))
+                .await?;
+        self.lead_message_moved(&decided).await;
+        Ok(shown(decided, &self.lead_labels().await?))
+    }
+
+    pub async fn allow_lead_thread(&self, id: &str, allowed: bool) -> Result<LeadThreadBrief> {
+        let (db, id) = (self.runtime.db.clone(), id.to_string());
+        let thread = blocking(move || db.allow_lead_thread(&id, allowed)).await?;
+        self.announce_thread(&thread.id, thread.projects.to_vec());
+        Ok(brief(&thread, &self.lead_labels().await?, true))
+    }
+
+    pub(super) async fn both_bypass(&self, a: &str, b: &str) -> Result<bool> {
+        for project in [a, b] {
+            if self.lead_mode(project).await? != Some(PermissionMode::BypassPermissions) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    async fn lead_mode(&self, project: &str) -> Result<Option<PermissionMode>> {
+        let Some((_, lead)) = self.seated(project).await? else {
+            return Ok(None);
+        };
+        let settings = self.runtime.settings.get().await.agent_control.lead();
+        let fresh = settings.permission_mode();
+        if lead.harness != settings.harness(project) {
+            return Ok(Some(fresh));
+        }
+        let live = self
+            .runtime
+            .session_registry
+            .permission_mode(&lead.id)
+            .await;
+        Ok(Some(live.unwrap_or_else(|| {
+            lead.requested_permission_mode
+                .map_or(fresh, |chosen| super::spawn::lower(chosen, fresh))
+        })))
+    }
+
+    pub(super) fn announce_thread(&self, thread_id: &str, project_paths: Vec<String>) {
+        let _ = self.runtime.events.send(RuntimeEvent::LeadThreadsChanged {
+            thread_id: thread_id.to_string(),
+            project_paths,
+        });
+    }
+
+    pub(super) async fn lead_message_moved(&self, message: &StoredMessage) {
+        self.announce_thread(
+            &message.thread_id,
+            vec![message.from_project.clone(), message.to_project.clone()],
+        );
+        if message.waits_for().is_some() {
+            self.ask_user_to_review(message).await;
+        }
+        for project in [&message.to_project, &message.from_project] {
+            self.post_lead_messages(project);
+        }
+    }
+
+    pub(super) async fn handover_moved(&self, id: Option<&str>) {
+        let Some(id) = id.map(str::to_string) else {
+            return;
+        };
+        let db = self.runtime.db.clone();
+        if let Ok(Some(handover)) = blocking(move || db.lead_message(&id)).await {
+            self.lead_message_moved(&handover).await;
+        }
+    }
+
+    async fn ask_user_to_review(&self, message: &StoredMessage) {
+        let (Ok(labels), Ok(Some((main, _)))) = (
+            self.lead_labels().await,
+            self.seated(&message.from_project).await,
+        ) else {
+            return;
+        };
+        let (from, to) = (
+            label(&labels, &message.from_project),
+            label(&labels, &message.to_project),
+        );
+        let title = match message.waits_for() {
+            Some(LeadReviewReason::SentBack) if message.state != LeadMessageState::Waiting => {
+                format!("{to} sent work back to {from}")
+            }
+            _ => format!("{from}: message to {to}"),
+        };
+        let _ = self.runtime.events.send(RuntimeEvent::UiRequested {
+            request: UiRequest::Notify {
+                workstream_id: main.id,
+                title,
+                body: message.summary.clone(),
+                session_id: None,
+                terminal_id: None,
+                from_lead: false,
+            },
+        });
+    }
+
+    pub(super) fn note_lead_attended(&self, target_id: &str) {
+        let (db, id) = (self.runtime.db.clone(), target_id.to_string());
+        tokio::task::spawn_blocking(move || {
+            if let Err(e) = db.note_lead_attended(&id) {
+                tracing::warn!("session {id}: a person's turn was not counted: {e}");
+            }
+        });
+    }
+}
