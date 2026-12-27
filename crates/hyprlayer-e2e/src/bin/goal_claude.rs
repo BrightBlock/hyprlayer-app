@@ -533,7 +533,8 @@ impl Session {
         ));
     }
 
-    /// Emits each line of `script` as is, with `{sid}` as the session id and `{cwd}` as its dir.
+    /// Emits each line of `script` as is, with `{sid}` as the session id and `{cwd}` as its dir;
+    /// `@sleep <ms>` waits.
     fn script(&self) {
         // WHY: `{cwd}` lands inside a JSON string, where a Windows dir's `\` must be escaped.
         let cwd = std::env::current_dir()
@@ -542,7 +543,12 @@ impl Session {
         self.setting("script")
             .lines()
             .filter(|l| !l.trim().is_empty())
-            .for_each(|l| emit(&l.replace("{sid}", &self.sid).replace("{cwd}", &cwd)));
+            .for_each(|l| match l.strip_prefix("@sleep ") {
+                Some(ms) => {
+                    std::thread::sleep(Duration::from_millis(ms.trim().parse().unwrap_or(0)))
+                }
+                None => emit(&l.replace("{sid}", &self.sid).replace("{cwd}", &cwd)),
+            });
     }
 
     /// Ticks every unchecked box in the plan `tick-plan` names, on the turn its second line names.

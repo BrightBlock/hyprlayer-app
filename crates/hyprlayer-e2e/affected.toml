@@ -279,3 +279,4 @@
 "crates/hyprlayer-core/src/store/session_context.rs" = ["gpui_context_breakdown"]
 "crates/hyprlayer-e2e/tests/gpui_context_breakdown.rs" = ["gpui_context_breakdown"]
 "crates/hyprlayer-e2e/golden/gpui_context_breakdown.json" = ["gpui_context_breakdown"]
+"crates/hyprlayer-e2e/golden/gpui_context_unanswered.json" = ["gpui_context_breakdown"]

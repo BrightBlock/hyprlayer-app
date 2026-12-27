@@ -11,6 +11,7 @@ use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::streams::StreamStartOpts;
 
 const SETTLE: Duration = Duration::from_secs(30);
+const SLOW: Duration = Duration::from_secs(60);
 const QUIET: Duration = Duration::from_secs(1);
 const POPOVER: &str = "status:ctx:popover";
 
@@ -75,6 +76,15 @@ fn second_reply(cwd: &str) -> Value {
             ],
         },
     })
+}
+
+fn call(tokens: u32) -> String {
+    json!({
+        "type": "assistant",
+        "message": { "role": "assistant", "content": [], "usage": { "input_tokens": tokens, "output_tokens": 1 } },
+        "session_id": "{sid}",
+    })
+    .to_string()
 }
 
 fn context(d: &Value) -> &Value {
@@ -170,12 +180,14 @@ fn show(shell: &mut Shell, project: &str, ws: &str, session: &str) {
     shell.wait(SETTLE, |d| d["session"]["id"] == session);
 }
 
-fn at_rest(d: &Value, users: usize) -> bool {
-    let s = &d["session"];
-    let sent = (s["kinds"].as_array().into_iter().flatten())
+fn users(d: &Value) -> usize {
+    (d["session"]["kinds"].as_array().into_iter().flatten())
         .filter(|kind| *kind == "user")
-        .count();
-    sent == users && s["streaming"] == false
+        .count()
+}
+
+fn at_rest(d: &Value, sent: usize) -> bool {
+    users(d) == sent && d["session"]["streaming"] == false
 }
 
 fn board_tip(shell: &mut Shell, project: &str, session: &str) -> Vec<String> {
@@ -234,16 +246,7 @@ fn gpui_context_breakdown() {
     j.step("the next turn's answer says 400k, where the turn's result still says 1M");
     goal_stub::control(&sandbox, "usage", "53900 1000000");
     goal_stub::control(&sandbox, "context", &second_reply(&cwd).to_string());
-    let calls: Vec<String> = (1..=5)
-        .map(|n| {
-            json!({
-                "type": "assistant",
-                "message": { "role": "assistant", "content": [], "usage": { "input_tokens": 53_000 + n, "output_tokens": 1 } },
-                "session_id": "{sid}",
-            })
-            .to_string()
-        })
-        .collect();
+    let calls: Vec<String> = (1..=5).map(|n| call(53_000 + n)).collect();
     goal_stub::control(&sandbox, "script", &calls.join("\n"));
     goal_stub::control(&sandbox, "hold-context", "");
     let before = asks(&sandbox, &sid);
@@ -416,6 +419,251 @@ fn gpui_context_breakdown() {
         "the measured chat falls back to tokens only, never a percent of the model's window",
         tokens_only && !opened,
         json!({ "context": context(&d), "opened": opened }),
+    );
+
+    shell.quit();
+    drop(server);
+    j.finish();
+}
+
+fn reply(tokens: u32, percent: u32) -> Value {
+    json!({
+        "categories": [
+            category(Some("messages"), "Messages", tokens, "used"),
+            category(Some("free_space"), "Free space", 400_000 - tokens, "free"),
+        ],
+        "totalTokens": tokens,
+        "maxTokens": 400_000,
+        "percentage": percent,
+    })
+}
+
+fn overfull_reply() -> Value {
+    json!({
+        "categories": [
+            category(Some("system_prompt"), "System prompt", 3_200, "used"),
+            category(Some("skills"), "Skills", 2_500, "used"),
+            { "id": "messages", "name": "Messages", "tokens": 446_300 },
+            category(Some("free_space"), "Free space", 0, "free"),
+        ],
+        "totalTokens": 452_000,
+        "maxTokens": 400_000,
+        "percentage": 113,
+        "skills": {
+            "skillFrontmatter": [
+                { "name": "tidy-changelog", "source": "user", "tokens": 1_000.4 },
+                { "name": "plan-release", "source": "user", "tokens": 1_499.6 },
+            ],
+        },
+    })
+}
+
+fn answer_with(sandbox: &Sandbox, tokens: u32, context: &Value) {
+    goal_stub::control(sandbox, "usage", &format!("{tokens} 1000000"));
+    goal_stub::control(sandbox, "context", &context.to_string());
+}
+
+fn turn(shell: &mut Shell, text: &str) -> bool {
+    let sent = users(&shell.dump()) + 1;
+    say(shell, text);
+    shell.wait(SETTLE, |d| at_rest(d, sent)).0
+}
+
+fn click_opens(shell: &mut Shell) -> bool {
+    shell.click("status:ctx");
+    shell.next_frames(1);
+    let opened = painted(&shell.dump(), POPOVER);
+    if opened {
+        shell.key("escape");
+    }
+    opened
+}
+
+fn logged_elsewhere(sandbox: &Sandbox, session: &str, tokens: u32) -> usize {
+    let db = rusqlite::Connection::open(sandbox.app_data.join("hyprlayer.db"))
+        .expect("open the profile db");
+    db.execute(
+        "INSERT INTO session_events (session_id, seq, kind, payload, created_at)
+         SELECT session_id, (SELECT MAX(seq) + 1 FROM session_events WHERE session_id = ?1),
+                kind, json_set(payload, '$.contextTokens', ?2), created_at + 1
+           FROM session_events WHERE session_id = ?1 AND kind = 'usage'
+          ORDER BY seq DESC LIMIT 1",
+        rusqlite::params![session, tokens],
+    )
+    .expect("log another server's call")
+}
+
+#[test]
+fn gpui_context_unanswered() {
+    let io = Io::start();
+    let sandbox = Sandbox::new();
+    goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
+    let mut j = Journey::new("gpui_context_unanswered", &sandbox);
+    let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
+    let mut server = io.handle().block_on(Server::start(&sandbox));
+    let client = server.client();
+    let rt = io.handle();
+    let project = rt.block_on(onboard_and_import(&mut j, &client, &sandbox, &repo));
+    let created = rt.block_on(create_workstream(&mut j, &client, &project, "Unanswered"));
+    let ws = text(&created, "/item/id");
+    j.alias(&ws, "$WS");
+
+    j.step("a measured chat");
+    answer_with(&sandbox, 53_900, &reply(53_900, 13));
+    let sid = start(&io, &client, &mut j, &ws, "$SESSION");
+    let mut shell = Shell::open(&io, &sandbox);
+    shell.resize(1400.0, 860.0);
+    let project_row = format!("projects:{project}");
+    shell.wait(SETTLE, |d| painted(d, &project_row));
+    shell.click(&project_row);
+    let shown = shell.open_session(&ws, &sid, SETTLE);
+    let first = json!({ "percent": 13, "figures": "53.9k / 400.0k" });
+    let (metered, d) = shell.wait(SETTLE, |d| *context(d) == first);
+    j.guard(
+        "the meter shows claude's answer",
+        shown && metered,
+        json!({ "context": context(&d) }),
+    );
+
+    j.step("three calls 11 s apart, none answered in time");
+    let calls: Vec<String> = (1..=3)
+        .map(|n| format!("{}\n@sleep 11000", call(90_000 + n)))
+        .collect();
+    goal_stub::control(&sandbox, "script", &calls.join("\n"));
+    answer_with(&sandbox, 100_000, &reply(100_000, 25));
+    let before = asks(&sandbox, &sid);
+    say(&mut shell, "E2E_SLOW_ANSWERS");
+    let unmeasured = |d: &Value| context(d)["tokens"].is_u64() && context(d)["percent"].is_null();
+    let (let_go, d) = shell.wait(SETTLE, |d| {
+        unmeasured(d) && d["session"]["streaming"] == true
+    });
+    j.guard(
+        "the figure goes as its replacement times out, mid-turn",
+        let_go,
+        json!({ "context": context(&d) }),
+    );
+    let fresh = json!({ "percent": 25, "figures": "100.0k / 400.0k" });
+    let (measured, d) = shell.wait(SLOW, |d| at_rest(d, 2) && *context(d) == fresh);
+    let asked = asks(&sandbox, &sid) - before;
+    j.guard(
+        "after three misses the turn's end asks once more, and its answer shows",
+        measured && asked == 4,
+        json!({ "context": context(&d), "asked": asked }),
+    );
+    goal_stub::clear(&sandbox, "script");
+
+    j.step("answers that can't be read");
+    let plain = |tokens: u32| json!({ "tokens": tokens });
+    let shown: Vec<Value> = [120_000, 200_000, 300_000, 350_000]
+        .into_iter()
+        .map(|tokens| {
+            answer_with(&sandbox, tokens, &json!({ "nope": 1 }));
+            let ended = turn(&mut shell, "E2E_UNREADABLE");
+            let (_, d) = shell.wait(SETTLE, |d| ended && *context(d) == plain(tokens));
+            context(&d).clone()
+        })
+        .collect();
+    let opened = click_opens(&mut shell);
+    j.guard(
+        "each turn shows its tokens alone, and a click opens nothing",
+        shown == [120_000, 200_000, 300_000, 350_000].map(plain) && !opened,
+        json!({ "contexts": shown, "opened": opened }),
+    );
+
+    j.step("claude answers again, past its window");
+    answer_with(&sandbox, 452_000, &overfull_reply());
+    let ended = turn(&mut shell, "E2E_OVERFULL");
+    let over = json!({ "percent": 113, "figures": "452.0k / 400.0k" });
+    let (metered, _) = shell.wait(SETTLE, |d| *context(d) == over);
+    shell.click("status:ctx");
+    let (opened, _) = shell.wait(SETTLE, |d| painted(d, POPOVER) && !rows(d).is_empty());
+    shell.click("status:ctx:row:Skills");
+    let d = shell.dump();
+    j.guard(
+        "its own 113% shows, with a used row that names no kind, and skills of fractional sizes open",
+        ended && metered && opened
+            && row(&d, "Messages").is_some()
+            && row(&d, "tidy-changelog").is_some(),
+        json!({ "context": context(&d), "rows": rows(&d) }),
+    );
+    shell.key("escape");
+
+    j.step("claude exits owing an answer");
+    answer_with(&sandbox, 380_000, &reply(380_000, 95));
+    goal_stub::control(&sandbox, "crash-after", "");
+    let ended = turn(&mut shell, "E2E_DIES");
+    let (tokens_only, d) = shell.wait(SETTLE, |d| *context(d) == plain(380_000));
+    let opened = click_opens(&mut shell);
+    j.guard(
+        "the figure goes with it",
+        ended && tokens_only && !opened,
+        json!({ "context": context(&d), "opened": opened }),
+    );
+    goal_stub::clear(&sandbox, "crash-after");
+    let ended = turn(&mut shell, "E2E_BACK");
+    let nearly = json!({ "percent": 95, "figures": "380.0k / 400.0k" });
+    let (metered, d) = shell.wait(SETTLE, |d| *context(d) == nearly);
+    j.guard(
+        "the next claude is asked, and answers",
+        ended && metered,
+        json!({ "context": context(&d) }),
+    );
+
+    j.step("a server too old to measure takes the chat on, and this one comes back");
+    let mut between = None;
+    shell = shell.reopen_after(&io, &sandbox, |_| {
+        let killed = io.handle().block_on(server.kill());
+        let logged = logged_elsewhere(&sandbox, &sid, 390_000);
+        between = Some((
+            killed,
+            logged,
+            io.handle().block_on(Server::start(&sandbox)),
+        ));
+    });
+    let (killed, logged, next) = between.expect("the server came back");
+    server = next;
+    shell.wait(SETTLE, |d| d["connection"]["state"] == "connected");
+    show(&mut shell, &project, &ws, &sid);
+    let (tokens_only, d) = shell.wait(SETTLE, |d| *context(d) == plain(390_000));
+    let opened = click_opens(&mut shell);
+    j.guard(
+        "the chat has moved past its stored answer, so its tokens show alone",
+        killed && logged == 1 && tokens_only && !opened,
+        json!({ "context": context(&d), "opened": opened }),
+    );
+
+    j.step("measured again, then resumed on a claude too old to be asked");
+    let ended = turn(&mut shell, "E2E_AGAIN");
+    let (metered, _) = shell.wait(SETTLE, |d| *context(d) == nearly);
+    let mut restarted = None;
+    shell = shell.reopen_after(&io, &sandbox, |_| {
+        let killed = io.handle().block_on(server.kill());
+        goal_stub::control(&sandbox, "version", "2.1.256 (Claude Code)\n");
+        goal_stub::control(&sandbox, "usage", "700000 1000000");
+        restarted = Some((killed, io.handle().block_on(Server::start(&sandbox))));
+    });
+    let (killed, next) = restarted.expect("the server restarted");
+    server = next;
+    shell.wait(SETTLE, |d| d["connection"]["state"] == "connected");
+    show(&mut shell, &project, &ws, &sid);
+    let (kept, d) = shell.wait(SETTLE, |d| *context(d) == nearly);
+    let before = asks(&sandbox, &sid);
+    let resumed = turn(&mut shell, "E2E_ON_OLD_CLAUDE");
+    let (tokens_only, after) = shell.wait(SETTLE, |d| *context(d) == plain(700_000));
+    let opened = click_opens(&mut shell);
+    let tips = board_tip(&mut shell, &project, &sid);
+    j.guard(
+        "the answer holds until the chat resumes, then only its tokens show",
+        ended
+            && metered
+            && killed
+            && kept
+            && resumed
+            && tokens_only
+            && !opened
+            && tips == ["700,000 tokens used"]
+            && asks(&sandbox, &sid) == before,
+        json!({ "before": context(&d), "after": context(&after), "opened": opened, "tips": tips }),
     );
 
     shell.quit();
