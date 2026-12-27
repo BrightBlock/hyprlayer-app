@@ -533,7 +533,7 @@ fn merge_and_refusals(j: &mut Journey, io: &Io, sandbox: &Sandbox) {
     sw.quit();
 
     j.step("switching from the dialog writes its edit and new active server while keeping peer servers");
-    let dlg_dir = sandbox.root.join("dialog-switch").join("config");
+    let dlg_dir = sandbox.root.join("ds").join("config");
     std::fs::create_dir_all(&dlg_dir).expect("create dialog-switch config");
     hosts::save(
         &dlg_dir,
@@ -544,7 +544,7 @@ fn merge_and_refusals(j: &mut Journey, io: &Io, sandbox: &Sandbox) {
         },
     )
     .expect("seed dialog-switch hosts.json");
-    let mut dlg = Shell::open_as(io, sandbox, "dialog-switch", |config| Config {
+    let mut dlg = Shell::open_as(io, sandbox, "ds", |config| Config {
         ssh: Ssh::new(unreachable_ssh(sandbox, env!("CARGO_BIN_EXE_fake-ssh"))),
         target: hosts::target(&config.paths.config),
         ..config
@@ -579,7 +579,7 @@ fn merge_and_refusals(j: &mut Journey, io: &Io, sandbox: &Sandbox) {
     dlg.quit();
 
     j.step("merging a peer server keeps an open row editor alive for further typing");
-    let keep_dir = sandbox.root.join("dialog-keep-edit").join("config");
+    let keep_dir = sandbox.root.join("ke").join("config");
     std::fs::create_dir_all(&keep_dir).expect("create dialog-keep-edit config");
     hosts::save(
         &keep_dir,
@@ -590,7 +590,7 @@ fn merge_and_refusals(j: &mut Journey, io: &Io, sandbox: &Sandbox) {
         },
     )
     .expect("seed dialog-keep-edit hosts.json");
-    let mut keep = Shell::open_as(io, sandbox, "dialog-keep-edit", |config| Config {
+    let mut keep = Shell::open_as(io, sandbox, "ke", |config| Config {
         ssh: Ssh::new(unreachable_ssh(sandbox, env!("CARGO_BIN_EXE_fake-ssh"))),
         target: hosts::target(&config.paths.config),
         ..config
@@ -630,5 +630,201 @@ fn merge_and_refusals(j: &mut Journey, io: &Io, sandbox: &Sandbox) {
             && keep_hosts == ["e2e-renamed=One edited", "e2e-two=Two", "e2e-peer=Peer"],
         json!({ "stayedOpen": stayed_open, "hosts": keep_hosts }),
     );
+
+    j.step("Cancel after a peer server merges in puts the edited row back and keeps the peer");
+    peer_write(&keep_dir, |f| f.hosts.push(host("e2e-peer-2", "Peer 2")));
+    keep.click("host-more:e2e-two");
+    keep.click("host-menu-edit");
+    keep.wait(SETTLE, |d| {
+        d["hosts"]["layer"]["list"]["editing"] == json!([1])
+    });
+    keep.clear_field();
+    keep.type_text("Two temp");
+    keep.key("tab");
+    let (merged_cancel, d_mc) = keep.wait(SETTLE, |d| {
+        listed(&keep_dir)
+            == [
+                "e2e-renamed=One edited",
+                "e2e-two=Two temp",
+                "e2e-peer=Peer",
+                "e2e-peer-2=Peer 2",
+            ]
+            && d["hosts"]["layer"]["list"]["draft"]
+                .as_array()
+                .is_some_and(|rows| rows.len() == 4)
+    });
+    let open_for_cancel = d_mc["hosts"]["layer"]["list"]["editing"] == json!([1]);
+    if open_for_cancel {
+        keep.click("host-cancel:e2e-two");
+        keep.wait(SETTLE, |d| {
+            d["hosts"]["layer"]["list"]["editing"] == json!([])
+                && listed(&keep_dir)
+                    == [
+                        "e2e-renamed=One edited",
+                        "e2e-two=Two",
+                        "e2e-peer=Peer",
+                        "e2e-peer-2=Peer 2",
+                    ]
+        });
+    }
+    let cancel_hosts = listed(&keep_dir);
+    j.guard(
+        "Cancel restores the original label and keeps the merged peer server",
+        merged_cancel
+            && open_for_cancel
+            && cancel_hosts
+                == [
+                    "e2e-renamed=One edited",
+                    "e2e-two=Two",
+                    "e2e-peer=Peer",
+                    "e2e-peer-2=Peer 2",
+                ],
+        json!({ "stayedOpen": open_for_cancel, "hosts": cancel_hosts }),
+    );
     keep.quit();
+
+    j.step("an untouched open editor drops when Settings changes the server's label");
+    let (stale_dir, mut stale) = open_servers(
+        "st",
+        HostsFile {
+            hosts: vec![host("e2e-one", "One"), host("e2e-two", "Two")],
+            active: None,
+            local_profile: None,
+        },
+    );
+    let open_dialog = |shell: &mut Shell| {
+        shell.cx.update(|cx| {
+            let hosts = shell.desktop.read(cx).navigation.read(cx).hosts.clone();
+            hosts.update(cx, |h, cx| h.show_dialog(cx));
+        });
+    };
+    let mut stale_checks = Vec::new();
+    for (button, next_label) in [
+        ("host-cancel:e2e-one", "New"),
+        ("host-done:e2e-one", "Newer"),
+    ] {
+        open_dialog(&mut stale);
+        stale.wait(SETTLE, |d| painted(d, "host-more:e2e-one"));
+        stale.set_active(true);
+        stale.click("host-more:e2e-one");
+        stale.click("host-menu-edit");
+        stale.wait(SETTLE, |d| {
+            d["hosts"]["layer"]["list"]["editing"] == json!([0])
+        });
+        stale.key("escape");
+        stale.wait(SETTLE, |d| !painted(d, "hosts-dialog"));
+        stale.click("server-edit:e2e-one");
+        stale.fill("server-edit-label", next_label);
+        stale.click("server-save");
+        stale.wait(SETTLE, |d| {
+            servers(d)["editing"].is_null()
+                && listed(&stale_dir) == [format!("e2e-one={next_label}"), "e2e-two=Two".into()]
+        });
+        open_dialog(&mut stale);
+        let (_, d_reopen) = stale.wait(SETTLE, |d| painted(d, "hosts-dialog"));
+        let closed_on_reopen = d_reopen["hosts"]["layer"]["list"]["editing"] == json!([]);
+        let shown_label = d_reopen["hosts"]["layer"]["list"]["draft"][0]["label"].clone();
+        if !closed_on_reopen && painted(&d_reopen, button) {
+            stale.click(button);
+            stale.wait(Duration::from_secs(2), |d| {
+                d["hosts"]["layer"]["list"]["editing"] == json!([])
+            });
+        }
+        stale.key("escape");
+        stale.wait(SETTLE, |d| !painted(d, "hosts-dialog"));
+        let after = listed(&stale_dir);
+        stale_checks.push(json!({
+            "action": button,
+            "closed": closed_on_reopen,
+            "shown": shown_label,
+            "kept": after == [format!("e2e-one={next_label}"), "e2e-two=Two".into()],
+        }));
+    }
+    let all_stale_ok = stale_checks
+        .iter()
+        .all(|c| c["closed"] == json!(true) && c["kept"] == json!(true));
+    j.guard(
+        "reopening after Settings renames the row closes the untouched editor and keeps the new label",
+        all_stale_ok,
+        json!({ "checks": stale_checks }),
+    );
+    stale.quit();
+
+    j.step("after a refused duplicate address in the dialog, later edits and adds still save");
+    let dup_dir = sandbox.root.join("du").join("config");
+    std::fs::create_dir_all(&dup_dir).expect("create dialog-refused-dup config");
+    hosts::save(
+        &dup_dir,
+        &HostsFile {
+            hosts: vec![host("e2e-one", "One"), host("e2e-two", "Two")],
+            active: Some("e2e-one".into()),
+            local_profile: None,
+        },
+    )
+    .expect("seed dialog-refused-dup hosts.json");
+    let mut dup = Shell::open_as(io, sandbox, "du", |config| Config {
+        ssh: Ssh::new(unreachable_ssh(sandbox, env!("CARGO_BIN_EXE_fake-ssh"))),
+        target: hosts::target(&config.paths.config),
+        ..config
+    });
+    dup.wait(SETTLE, |d| painted(d, "host-more:e2e-one"));
+    dup.set_active(true);
+    peer_write(&dup_dir, |f| f.hosts.push(host("e2e-x", "Peer X")));
+    dup.click("host-more:e2e-one");
+    dup.click("host-menu-edit");
+    dup.wait(SETTLE, |d| {
+        d["hosts"]["layer"]["list"]["editing"] == json!([0])
+    });
+    dup.key("tab");
+    dup.clear_field();
+    dup.type_text("e2e-x");
+    dup.key("tab");
+    let (refused, d_dup) = dup.wait(SETTLE, |d| {
+        painted(d, "toast:card")
+            && d["hosts"]["layer"]["list"]["draft"]
+                .as_array()
+                .is_some_and(|rows| rows.len() == 3)
+    });
+    let editor_closed = d_dup["hosts"]["layer"]["list"]["editing"] == json!([]);
+    dup.click("toast:dismiss");
+    dup.click("host-more:e2e-two");
+    dup.click("host-menu-edit");
+    let (edit_two_opened, _) = dup.wait(Duration::from_secs(3), |d| {
+        d["hosts"]["layer"]["list"]["editing"]
+            .as_array()
+            .is_some_and(|e| e.contains(&json!(1)))
+    });
+    if edit_two_opened {
+        dup.clear_field();
+        dup.type_text("Two updated");
+        dup.key("enter");
+    }
+    let (edit_saved, _) = dup.wait(Duration::from_secs(3), |_| {
+        listed(&dup_dir) == ["e2e-one=One", "e2e-two=Two updated", "e2e-x=Peer X"]
+    });
+    dup.click("hosts-add");
+    dup.fill("hosts-add-label", "Added");
+    dup.fill("hosts-add-destination", "e2e-added");
+    dup.key("enter");
+    let (add_saved, _) = dup.wait(Duration::from_secs(3), |_| {
+        listed(&dup_dir)
+            == [
+                "e2e-one=One",
+                "e2e-two=Two updated",
+                "e2e-x=Peer X",
+                "e2e-added=Added",
+            ]
+    });
+    let dup_hosts = listed(&dup_dir);
+    j.guard(
+        "refused duplicate address closes its editor so later edits and adds save cleanly",
+        refused && editor_closed && edit_saved && add_saved,
+        json!({
+            "editorClosed": editor_closed,
+            "editSaved": edit_saved,
+            "addSaved": add_saved,
+            "hosts": dup_hosts,
+        }),
+    );
+    dup.quit();
 }
