@@ -503,7 +503,11 @@ fn gpui_workspace_extras() {
     let (scrolled, _) = shell.wait(SETTLE, |d| painted(d, "scripts-dock:tabs-right"));
     let away = !active_shows(&mut shell);
     shell.click("scripts-dock:position");
-    let (moved, _) = shell.wait(SETTLE, |d| scripts(d)["position"] == json!("bottom"));
+    let (moved, _) = shell.wait(SETTLE, |d| {
+        scripts(d)["position"] == json!("bottom")
+            && (scripts(d)["dock"]["tab"]["terminal"].as_u64())
+                .is_some_and(|n| painted(d, &format!("scripts-dock:tab:terminal:{n}")))
+    });
     let kept = active_shows(&mut shell);
     j.guard(
         "at the bottom the strip shows the last terminal's tab, clear of its arrows",
