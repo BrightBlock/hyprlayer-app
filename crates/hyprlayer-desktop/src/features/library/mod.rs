@@ -660,7 +660,21 @@ fn saved_read_fails() -> bool {
 
 /// Keyed by the id `get_doc` resolves: an indexed id or the doc's path.
 pub(crate) struct Doc {
-    pub id: String,
+    path: String,
+    current: std::cell::RefCell<String>,
+}
+
+impl Doc {
+    pub(crate) fn new(id: String) -> Self {
+        Self {
+            path: id.clone(),
+            current: std::cell::RefCell::new(id),
+        }
+    }
+
+    fn id(&self) -> String {
+        self.current.borrow().clone()
+    }
 }
 
 fn base(doc: Document) -> Base {
@@ -683,11 +697,11 @@ fn base(doc: Document) -> Base {
 
 impl Source for Doc {
     fn path(&self) -> &str {
-        &self.id
+        &self.path
     }
 
     fn read(&self, client: Arc<RpcClient>) -> Fetched<Base> {
-        let id = self.id.clone();
+        let id = self.id();
         Box::pin(async move { Ok(base(client.get_doc(id).await.map_err(UiError::from)?)) })
     }
 
@@ -699,7 +713,7 @@ impl Source for Doc {
         frontmatter: Option<FrontmatterEdit>,
         sent: Base,
     ) -> Fetched<Base> {
-        let id = self.id.clone();
+        let id = self.id();
         Box::pin(async move {
             let frontmatter =
                 frontmatter.unwrap_or_else(|| FrontmatterEdit::Patch(FmPatch::default()));
@@ -759,5 +773,12 @@ impl Source for Doc {
 
     fn look(&self) -> Look {
         Look::Prose
+    }
+
+    fn follow(&self, id: &str) {
+        let mut current = self.current.borrow_mut();
+        if *current != id {
+            *current = id.to_string();
+        }
     }
 }

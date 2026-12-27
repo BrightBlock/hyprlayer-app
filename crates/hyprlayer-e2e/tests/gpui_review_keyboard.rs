@@ -971,6 +971,7 @@ fn gpui_review_keyboard() {
     press(&mut shell, "escape");
     let waits = jump(&mut shell);
     press(&mut shell, "enter");
+    let loading_toast = shell.dump()["shell"]["toast"].clone();
     shell.type_text("sd");
     let d = shell.dump();
     let kept = (text_of(&d, "line:o:2"), text_of(&d, &key));
@@ -980,13 +981,20 @@ fn gpui_review_keyboard() {
         shows(d, BIG) && keyboard(d)["at"] == "draft:line:o:2"
     });
     j.guard(
-        "with drafts on both sides Enter opens neither until the diff says which is first, and no letter runs",
+        "with drafts on both sides Enter refuses with a warning toast until the diff says which is first, and no letter runs",
         waits
+            && loading_toast["message"] == json!("This file is still loading")
+            && loading_toast["tone"] == json!("warn")
             && kept == (json!("Old side"), json!("Look againsd\nsdsdsdsd"))
             && quiet
             && landed
             && !ran(&d),
-        json!({ "first": kept.0, "quiet": quiet, "at": keyboard(&d)["at"] }),
+        json!({
+            "toast": { "message": loading_toast["message"], "tone": loading_toast["tone"] },
+            "first": kept.0,
+            "quiet": quiet,
+            "at": keyboard(&d)["at"],
+        }),
     );
     shell.advance_clock(Duration::from_secs(2));
     ["line:o:2", key.as_str()].into_iter().for_each(|draft| {
@@ -1054,6 +1062,32 @@ fn gpui_review_keyboard() {
             && after.rounds.len() == 2
             && comment.is_some_and(|c| c.state == ReviewCommentState::Saved),
         json!({ "waiting": submit["waiting"], "rounds": [rounds, after.rounds.len()] }),
+    );
+    press(&mut shell, "escape");
+
+    j.step("submitting a review notes any comment boxes still open and keeps them");
+    press(&mut shell, "home");
+    shell.wait(SETTLE, |d| shows(d, README));
+    presses(&mut shell, &["down", "c"]);
+    shell.type_text("Unsent draft box");
+    presses(&mut shell, &["escape", "s"]);
+    let (open_note_shown, d_open) = shell.wait(SETTLE, |d| {
+        painted(d, "review-submit-popover") && painted(d, "review-submit-open-composers")
+    });
+    let open_count = review(&d_open)["submit"]["openComposers"].clone();
+    press(&mut shell, "escape");
+    shell.wait(SETTLE, |d| review(d)["submit"].is_null());
+    let still_open = !review(&shell.dump())["composers"]
+        .as_array()
+        .is_none_or(Vec::is_empty);
+    press(&mut shell, "d");
+    shell.wait(SETTLE, |d| painted(d, "review-discard-confirm"));
+    press(&mut shell, "enter");
+    shell.wait(SETTLE, |d| review(d)["composers"] == json!([]));
+    j.guard(
+        "the submit dialog reports the open comment box and leaves it untouched",
+        open_note_shown && open_count == json!(1) && still_open,
+        json!({ "openComposers": open_count, "stillOpen": still_open }),
     );
     press(&mut shell, "escape");
 

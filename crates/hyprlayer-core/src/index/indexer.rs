@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
@@ -18,6 +18,7 @@ const BODY_SEARCH_CAP: usize = 256 * 1024;
 const FRONTMATTER_READ_CAP: usize = 64 * 1024;
 const MAX_SCAN_DEPTH: usize = 12;
 const UNLOCKED_REREADS: usize = 3;
+const REMOVED_TTL: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(
@@ -141,6 +142,7 @@ type Records = HashMap<String, Arc<DocRecord>>;
 #[derive(Debug, Default)]
 pub struct ThoughtsIndex {
     pub(super) records: RwLock<Records>,
+    removed: RwLock<HashMap<String, (u64, f64, Instant)>>,
     roots: RwLock<Vec<PathBuf>>,
     changed_mid_scan: Mutex<Option<HashSet<PathBuf>>>,
     scan_lock: Mutex<()>,
@@ -287,9 +289,15 @@ impl ThoughtsIndex {
                 scan.records.entry(id).or_insert(known);
             }
         }
+        let gone: Vec<(String, Arc<DocRecord>)> = map
+            .iter()
+            .filter(|(id, _)| !scan.records.contains_key(*id))
+            .map(|(id, rec)| (id.clone(), Arc::clone(rec)))
+            .collect();
         *map = scan.records;
         let indexed = map.len() as u32;
         drop(map);
+        self.note_removed(gone);
         // WHY: the debouncer drops both events of a doc created and deleted within one window.
         self.remove_missing(
             &roots
@@ -344,6 +352,10 @@ impl ThoughtsIndex {
             .write()
             .expect("index lock poisoned")
             .insert(id.clone(), Arc::new(record));
+        self.removed
+            .write()
+            .expect("index lock poisoned")
+            .remove(&id);
         Some(id)
     }
 
@@ -357,14 +369,25 @@ impl ThoughtsIndex {
             .collect()
     }
 
+    fn note_removed(&self, entries: impl IntoIterator<Item = (String, Arc<DocRecord>)>) {
+        let now = Instant::now();
+        let mut removed = self.removed.write().expect("index lock poisoned");
+        removed.retain(|_, (_, _, at)| now.duration_since(*at) < REMOVED_TTL);
+        for (id, rec) in entries {
+            removed.insert(id, (rec.content_hash, rec.meta.size_bytes, now));
+        }
+    }
+
     pub fn remove_path(&self, abs: &Path) -> Option<String> {
         self.note_changed([abs]);
         let id = abs.to_string_lossy().into_owned();
-        self.records
+        let rec = self
+            .records
             .write()
             .expect("index lock poisoned")
-            .remove(&id)
-            .map(|_| id)
+            .remove(&id)?;
+        self.note_removed([(id.clone(), rec)]);
+        Some(id)
     }
 
     pub(crate) fn remove_missing(&self, roots: &[&Path]) -> Vec<String> {
@@ -405,10 +428,14 @@ impl ThoughtsIndex {
         }
         self.note_changed(missing.iter().map(Path::new));
         let mut map = self.records.write().expect("index lock poisoned");
-        missing
+        let taken: Vec<(String, Arc<DocRecord>)> = missing
             .into_iter()
-            .filter(|id| map.remove(id).is_some())
-            .collect()
+            .filter_map(|id| map.remove(&id).map(|rec| (id, rec)))
+            .collect();
+        drop(map);
+        let ids = taken.iter().map(|(id, _)| id.clone()).collect();
+        self.note_removed(taken);
+        ids
     }
 
     pub(crate) fn remove_subtree(&self, prefix: &Path) -> Vec<String> {
@@ -419,9 +446,12 @@ impl ThoughtsIndex {
             .filter(|id| Path::new(id.as_str()).starts_with(prefix))
             .cloned()
             .collect();
-        for id in &ids {
-            map.remove(id);
-        }
+        let taken: Vec<(String, Arc<DocRecord>)> = ids
+            .iter()
+            .filter_map(|id| map.remove(id).map(|rec| (id.clone(), rec)))
+            .collect();
+        drop(map);
+        self.note_removed(taken);
         ids
     }
 
@@ -549,6 +579,48 @@ impl ThoughtsIndex {
         indexed(path)
             .or_else(|| self.spelled(path).and_then(|spelled| indexed(&spelled)))
             .or_else(|| dunce::canonicalize(path).ok().and_then(|c| indexed(&c)))
+            .or_else(|| self.moved_to(id))
+    }
+
+    fn moved_to(&self, id: &str) -> Option<String> {
+        let (hash, size) = {
+            let removed = self.removed.read().expect("index lock poisoned");
+            let &(hash, size, at) = removed.get(id)?;
+            (at.elapsed() < REMOVED_TTL).then_some((hash, size))?
+        };
+        let map = self.records.read().expect("index lock poisoned");
+        let matches: Vec<&str> = map
+            .values()
+            .filter(|r| r.content_hash == hash && r.meta.size_bytes == size)
+            .map(|r| r.meta.id.as_str())
+            .collect();
+        if matches.len() == 1 {
+            return Some(matches[0].to_string());
+        }
+        let old = Path::new(id);
+        let old_parent = old.parent();
+        let old_name = old.file_name().and_then(|n| n.to_str());
+        let same_case: Vec<&str> = matches
+            .iter()
+            .copied()
+            .filter(|cand| {
+                let p = Path::new(cand);
+                p.parent() == old_parent
+                    && old_name.is_some_and(|name| {
+                        p.file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|n| n.eq_ignore_ascii_case(name))
+                    })
+            })
+            .collect();
+        if same_case.len() == 1 {
+            return Some(same_case[0].to_string());
+        }
+        let same_dir: Vec<&str> = matches
+            .into_iter()
+            .filter(|cand| Path::new(cand).parent() == old_parent)
+            .collect();
+        (same_dir.len() == 1).then(|| same_dir[0].to_string())
     }
 
     fn spelled(&self, path: &Path) -> Option<PathBuf> {

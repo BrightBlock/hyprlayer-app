@@ -213,15 +213,43 @@ impl Inputs {
         };
         Self {
             url: make("https://github.com/user/thoughts.git", ""),
-            location: make("~/thoughts", ""),
-            path: make("/path/to/repo-or-folder", ""),
+            location: make(
+                if cfg!(target_os = "windows") {
+                    r"~\thoughts"
+                } else {
+                    "~/thoughts"
+                },
+                "",
+            ),
+            path: make(
+                if cfg!(target_os = "windows") {
+                    r"C:\path\to\repo-or-folder"
+                } else {
+                    "/path/to/repo-or-folder"
+                },
+                "",
+            ),
             init_branch: make("main", "main"),
             user: make("e.g. jane", ""),
             name: make("my-project", ""),
-            create_location: make("~/hyprlayer/repos", ""),
+            create_location: make(
+                if cfg!(target_os = "windows") {
+                    r"~\hyprlayer\repos"
+                } else {
+                    "~/hyprlayer/repos"
+                },
+                "",
+            ),
             branch: make("main", "main"),
             profile_name: make("work", ""),
-            profile_repo: make("~/work-thoughts", ""),
+            profile_repo: make(
+                if cfg!(target_os = "windows") {
+                    r"~\work-thoughts"
+                } else {
+                    "~/work-thoughts"
+                },
+                "",
+            ),
             new_folder: make("my-project", ""),
             retry_name: make("", ""),
         }
@@ -934,10 +962,17 @@ impl AddProject {
     /// The placeholders that follow what is typed: `~/<profile name>-thoughts` and the repo's name.
     fn placeholders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = text(&self.inputs.profile_name, cx);
-        let repo = format!(
-            "~/{}-thoughts",
-            non_empty(name.trim()).unwrap_or_else(|| "work".into())
-        );
+        let repo = if cfg!(target_os = "windows") {
+            format!(
+                r"~\{}-thoughts",
+                non_empty(name.trim()).unwrap_or_else(|| "work".into())
+            )
+        } else {
+            format!(
+                "~/{}-thoughts",
+                non_empty(name.trim()).unwrap_or_else(|| "work".into())
+            )
+        };
         let folder = non_empty(&self.form(cx).repo_name()).unwrap_or_else(|| "my-project".into());
         for (input, wanted) in [
             (&self.inputs.profile_repo, repo),

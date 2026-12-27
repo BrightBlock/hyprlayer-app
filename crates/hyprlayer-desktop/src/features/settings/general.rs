@@ -85,6 +85,15 @@ impl General {
             .collect()
     }
 
+    fn browser_label(&self, choices: &[ui::Choice], cx: &App) -> String {
+        let value = self.browser(cx).unwrap_or_default();
+        choices
+            .iter()
+            .find(|c| c.value == value)
+            .map(|c| c.label.clone())
+            .unwrap_or_else(|| hyprlayer_client::editors::browser_label(&value))
+    }
+
     fn title_choices(&self, s: &AppSettings, cx: &App) -> Vec<ui::Choice> {
         models::title_model_choices(
             self.probe.read(cx).last(),
@@ -181,10 +190,14 @@ impl Render for General {
         };
         let browser = {
             let nav = self.ctx.nav.clone();
-            ui::select(
+            let value = self.browser(cx).unwrap_or_default();
+            let choices = self.browser_choices(cx);
+            let label = self.browser_label(&choices, cx);
+            ui::select_as(
                 BROWSER,
-                &self.browser(cx).unwrap_or_default(),
-                self.browser_choices(cx),
+                &value,
+                label,
+                choices,
                 false,
                 &self.ctx.menus,
                 pick(move |v, _, cx| {
@@ -341,6 +354,8 @@ impl Tab for General {
     fn dump(&self, cx: &App) -> Value {
         let store = self.ctx.settings.read(cx);
         let view = store.view();
+        let choices = self.browser_choices(cx);
+        let browser_label = self.browser_label(&choices, cx);
         json!({
             "loaded": view.is_some(),
             "defaultHarness": view.as_ref().map(default_harness),
@@ -351,7 +366,8 @@ impl Tab for General {
             "recaps": view.as_ref().map(|s| s.recaps.enabled),
             "confirmQuit": view.as_ref().map(|s| s.quit.confirm),
             "browser": self.browser(cx),
-            "browsers": self.browser_choices(cx).into_iter().map(|c| json!({ "value": c.value, "label": c.label })).collect::<Vec<_>>(),
+            "browserLabel": browser_label,
+            "browsers": choices.into_iter().map(|c| json!({ "value": c.value, "label": c.label })).collect::<Vec<_>>(),
             "error": store.error.as_ref().map(|e| &e.message),
         })
     }

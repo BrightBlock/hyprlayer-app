@@ -153,13 +153,23 @@ impl Onboarding {
         cx: &mut Context<Self>,
     ) -> Self {
         let name = input(window, cx, "e.g. alice");
+        let thoughts_placeholder = if cfg!(target_os = "windows") {
+            r"~\thoughts"
+        } else {
+            "~/thoughts"
+        };
+        let repo_placeholder = if cfg!(target_os = "windows") {
+            r"C:\path\to\your\repo"
+        } else {
+            "/path/to/your/repo"
+        };
         let thoughts = Thoughts {
             probe: None,
             mode: None,
-            create: input(window, cx, "~/thoughts"),
-            disk: input(window, cx, "/path/to/your/repo"),
+            create: input(window, cx, thoughts_placeholder),
+            disk: input(window, cx, repo_placeholder),
             url: input(window, cx, "https://github.com/user/thoughts.git"),
-            location: input(window, cx, "~/thoughts"),
+            location: input(window, cx, thoughts_placeholder),
             busy: false,
             error: None,
         };

@@ -27,9 +27,17 @@ use crate::query::{Query, fetch};
 use crate::seams::{self, FolderPick};
 
 const DEFAULT: &str = "Default";
-const NOT_FULL_PATH: &str = "Use a full path, like /home/you/worktrees or ~/worktrees.";
 const RESTART_NOTE: &str = "The server uses the new location once it restarts. Restarting ends \
                             running chats and terminals; idle CLI agents come back.";
+
+fn not_full_path_note(style: Option<PathStyle>) -> &'static str {
+    let windows =
+        style == Some(PathStyle::Windows) || (style.is_none() && cfg!(target_os = "windows"));
+    match windows {
+        true => r"Use a full path, like C:\Users\you\worktrees or ~\worktrees.",
+        false => "Use a full path, like /home/you/worktrees or ~/worktrees.",
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Location {
@@ -388,11 +396,9 @@ impl Storage {
                     )),
             )
             .when(invalid, |el| {
-                el.child(
-                    div()
-                        .mt(zpx(6.0))
-                        .child(ui::note(NOT_FULL_PATH, true, cx).max_w(zpx(330.0))),
-                )
+                el.child(div().mt(zpx(6.0)).child(
+                    ui::note(not_full_path_note(self.server_style(cx)), true, cx).max_w(zpx(330.0)),
+                ))
             })
     }
 

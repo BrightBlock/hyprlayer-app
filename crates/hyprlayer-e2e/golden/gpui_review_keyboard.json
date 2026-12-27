@@ -363,9 +363,13 @@
           "evidence": {
             "at": "draft:line:o:2",
             "first": "Old side",
-            "quiet": true
+            "quiet": true,
+            "toast": {
+              "message": "This file is still loading",
+              "tone": "warn"
+            }
           },
-          "guard": "with drafts on both sides Enter opens neither until the diff says which is first, and no letter runs",
+          "guard": "with drafts on both sides Enter refuses with a warning toast until the diff says which is first, and no letter runs",
           "ok": true
         },
         {
@@ -395,6 +399,19 @@
         }
       ],
       "step": "a review can't go out ahead of a comment that is still on its way"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "openComposers": 1,
+            "stillOpen": true
+          },
+          "guard": "the submit dialog reports the open comment box and leaves it untouched",
+          "ok": true
+        }
+      ],
+      "step": "submitting a review notes any comment boxes still open and keeps them"
     },
     {
       "guards": [

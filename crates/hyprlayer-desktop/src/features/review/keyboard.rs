@@ -318,7 +318,7 @@ impl ReviewTab {
         };
         if let Some(why) = tried.refusal {
             press::hold_typing(cx);
-            self.note(why.into(), cx);
+            self.warn(why.into(), cx);
         }
         cx.stop_propagation();
     }

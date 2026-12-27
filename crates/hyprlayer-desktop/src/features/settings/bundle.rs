@@ -1309,11 +1309,7 @@ impl HyprlayerCard {
     /// server's config disables them.
     fn ready_row(&self, path: &str, window: &Window, cx: &mut Context<Self>) -> Div {
         let t = tokens(cx);
-        let reveal_label = if cfg!(target_os = "macos") {
-            "Reveal in Finder"
-        } else {
-            "Show in folder"
-        };
+        let reveal_label = hyprlayer_client::editors::reveal_in_file_manager_label();
         let remote = match self.ctx.connection.read(cx).target() {
             target @ Target::Remote(_) => Some(format!("The config is on {}", target.name())),
             _ => None,

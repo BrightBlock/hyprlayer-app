@@ -532,6 +532,21 @@
         }
       ],
       "step": "the open doc is remembered with the last search"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "casedId": "$CASED_DOC",
+            "casedRel": "repos/demo/shared/plans/DETAIL-DOC.md",
+            "movedId": "$MOVED_DOC",
+            "movedRel": "repos/demo/shared/plans/renamed-while-open.md"
+          },
+          "guard": "both the case-only rename and the full rename update the open doc's id and relative path",
+          "ok": true
+        }
+      ],
+      "step": "renaming an open doc updates its path, including a case-only rename"
     }
   ]
 }

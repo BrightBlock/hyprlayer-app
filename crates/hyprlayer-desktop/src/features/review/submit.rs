@@ -194,14 +194,21 @@ impl Submit {
     pub fn dump(&self, tab: &ReviewTab, cx: &App) -> Value {
         let unsent = tab.data(cx).map_or(0, model::unsent);
         let summary = self.summary.read(cx).value().to_string();
-        json!({
+        let open = tab.open_composers(cx);
+        let mut dump = json!({
             "verdict": verdict_name(self.verdict),
             "summary": summary,
             "needsSummary": model::needs_summary(unsent, self.verdict, &summary),
             "sending": self.sending,
             "waiting": tab.waiting(cx),
             "error": self.error.as_ref().map(|e| e.code.clone()),
-        })
+        });
+        if open > 0
+            && let Some(fields) = dump.as_object_mut()
+        {
+            fields.insert("openComposers".into(), open.into());
+        }
+        dump
     }
 
     pub fn render(&self, tab: &ReviewTab, weak: &WeakEntity<ReviewTab>, cx: &App) -> AnyElement {
@@ -217,6 +224,13 @@ impl Submit {
         let needs = model::needs_summary(unsent, self.verdict, &summary);
         let blocked = self.verdict == ReviewVerdict::RequestChanges && busy;
         let waiting = tab.waiting(cx);
+        let open_note = match tab.open_composers(cx) {
+            0 => None,
+            1 => Some("1 comment box is still open. It stays here and won't be sent.".into()),
+            n => Some(format!(
+                "{n} comment boxes are still open. They stay here and won't be sent."
+            )),
+        };
         let options = [
             (
                 ReviewVerdict::Comment,
@@ -378,6 +392,16 @@ impl Submit {
                         ),
                 ))
                 .child(div().flex().flex_col().gap(zpx(4.)).children(radios))
+                .children(open_note.map(|note| {
+                    tracked(
+                        "review-submit-open-composers",
+                        div()
+                            .relative()
+                            .typed(Type::Body)
+                            .text_color(t.ink_2)
+                            .child(note),
+                    )
+                }))
                 .children(waiting.clone().map(|why| {
                     tracked(
                         "review-submit-waiting",

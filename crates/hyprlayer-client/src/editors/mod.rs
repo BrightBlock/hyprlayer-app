@@ -458,6 +458,22 @@ const APPS: &[App] = &[
         bins: &["zen-browser", "zen"],
         remote: Remote::None,
     },
+    App {
+        id: "helium",
+        name: "Helium",
+        kind: EditorKind::Browser,
+        bundle_ids: &["net.imput.helium"],
+        macos_app: "Helium",
+        desktop_ids: &["helium", "net.imput.helium", "helium-browser"],
+        windows_names: &["Helium"],
+        windows_paths: &[
+            "imput\\Helium\\Application\\chrome.exe",
+            "Helium\\Application\\chrome.exe",
+            "Helium\\helium.exe",
+        ],
+        bins: &["helium", "helium-browser"],
+        remote: Remote::None,
+    },
 ];
 
 pub fn detect(registry: &Registry) -> Vec<EditorTarget> {
@@ -805,7 +821,60 @@ fn with_icons(entries: Vec<(EditorTarget, Option<PathBuf>)>) -> Vec<EditorTarget
     entries.into_iter().map(|(target, _)| target).collect()
 }
 
-fn file_manager_name() -> &'static str {
+pub fn browser_label(saved: &str) -> String {
+    let trimmed = saved.trim();
+    if trimmed.is_empty() {
+        return "System default".into();
+    }
+    let normalized = trimmed.replace('\\', "/");
+    let lower = normalized.to_ascii_lowercase();
+    let tail = normalized
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or(trimmed);
+    let stem = strip_app_suffix(tail);
+    let known = APPS
+        .iter()
+        .filter(|app| app.kind == EditorKind::Browser)
+        .find(|app| matches_browser(app, trimmed, &lower, stem));
+    let name = known
+        .map(|app| app.name)
+        .or_else(|| (!stem.is_empty()).then_some(stem))
+        .unwrap_or(trimmed);
+    format!("{name} (not installed)")
+}
+
+fn strip_app_suffix(name: &str) -> &str {
+    [".app", ".exe", ".desktop"]
+        .into_iter()
+        .find_map(|suffix| {
+            name.len()
+                .checked_sub(suffix.len())
+                .filter(|&at| name[at..].eq_ignore_ascii_case(suffix))
+                .map(|at| &name[..at])
+        })
+        .unwrap_or(name)
+}
+
+fn matches_browser(app: &App, saved: &str, lower_path: &str, stem: &str) -> bool {
+    let eq = |candidate: &str| {
+        candidate.eq_ignore_ascii_case(saved) || candidate.eq_ignore_ascii_case(stem)
+    };
+    eq(app.id)
+        || eq(app.name)
+        || eq(app.macos_app)
+        || app.bundle_ids.iter().any(|id| eq(id))
+        || app.desktop_ids.iter().any(|id| eq(id))
+        || app.bins.iter().any(|bin| eq(bin))
+        || app.windows_names.iter().any(|name| eq(name))
+        || app.windows_paths.iter().any(|rel| {
+            let rel = rel.replace('\\', "/").to_ascii_lowercase();
+            lower_path.ends_with(&rel)
+        })
+}
+
+pub fn file_manager_name() -> &'static str {
     #[cfg(target_os = "macos")]
     {
         "Finder"
@@ -817,5 +886,21 @@ fn file_manager_name() -> &'static str {
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         "Files"
+    }
+}
+
+pub fn open_in_file_manager_label() -> &'static str {
+    match file_manager_name() {
+        "Finder" => "Open in Finder",
+        "Explorer" => "Open in Explorer",
+        _ => "Open in Files",
+    }
+}
+
+pub fn reveal_in_file_manager_label() -> &'static str {
+    match file_manager_name() {
+        "Finder" => "Reveal in Finder",
+        "Explorer" => "Reveal in Explorer",
+        _ => "Reveal in Files",
     }
 }

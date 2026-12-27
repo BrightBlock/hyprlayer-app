@@ -815,6 +815,45 @@ fn gpui_doc_detail() {
         json!({ "selected": library(&d)["selected"] }),
     );
 
+    j.step("renaming an open doc updates its path, including a case-only rename");
+    let parent = path.parent().expect("doc parent dir");
+    let stem = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .expect("doc file name");
+    let cased_name = stem.to_ascii_uppercase().replace(".MD", ".md");
+    let cased_path = parent.join(&cased_name);
+    std::fs::rename(&path, &cased_path).expect("case-only rename");
+    let cased_id = cased_path.to_string_lossy().into_owned();
+    j.alias(&cased_id, "$CASED_DOC");
+    let (cased, d_cased) = shell.wait(SETTLE, |d| {
+        showing(d, &cased_id)
+            && detail(d)["relPath"]
+                .as_str()
+                .is_some_and(|rel| rel.ends_with(&cased_name))
+    });
+    let moved_name = "renamed-while-open.md";
+    let moved_path = parent.join(moved_name);
+    std::fs::rename(&cased_path, &moved_path).expect("full rename");
+    let moved_id = moved_path.to_string_lossy().into_owned();
+    j.alias(&moved_id, "$MOVED_DOC");
+    let (moved, d_moved) = shell.wait(SETTLE, |d| {
+        showing(d, &moved_id)
+            && detail(d)["relPath"]
+                .as_str()
+                .is_some_and(|rel| rel.ends_with(moved_name))
+    });
+    j.guard(
+        "both the case-only rename and the full rename update the open doc's id and relative path",
+        cased && moved && library(&d_moved)["selected"] == json!(moved_id),
+        json!({
+            "casedId": detail(&d_cased)["id"],
+            "casedRel": detail(&d_cased)["relPath"],
+            "movedId": detail(&d_moved)["id"],
+            "movedRel": detail(&d_moved)["relPath"],
+        }),
+    );
+
     shell.quit();
     drop(server);
     j.finish();

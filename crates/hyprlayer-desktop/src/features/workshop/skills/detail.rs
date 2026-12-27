@@ -654,11 +654,7 @@ impl SkillDetail {
         let item = |id: &'static str, label: &'static str, danger: bool, enabled: bool| {
             menu_item(id, label, danger, !enabled, None, cx)
         };
-        let reveal_label = if cfg!(target_os = "macos") {
-            "Reveal in Finder"
-        } else {
-            "Show in folder"
-        };
+        let reveal_label = hyprlayer_client::editors::reveal_in_file_manager_label();
         let dir = self.skill.dir.clone();
         let installed = self.skill.installed;
         let items = [

@@ -83,6 +83,7 @@ pub trait Source: 'static {
     /// The part the preview renders; `None` for a file that isn't markdown.
     fn preview<'a>(&self, text: &'a str) -> Option<&'a str>;
     fn look(&self) -> Look;
+    fn follow(&self, _id: &str) {}
 }
 
 /// Dirty buffers of closed tabs by `Base::id`, with the base each was edited from.
@@ -173,6 +174,7 @@ pub struct TextEditor {
     /// The frontmatter edit the next save sends; pending makes the buffer dirty.
     beside: Option<FrontmatterEdit>,
     reading: bool,
+    orphaned: bool,
     /// A change landed while a read was in flight, so it reads once more.
     again: bool,
     flashes: u64,
@@ -205,6 +207,7 @@ impl TextEditor {
             phase: Phase::Idle,
             beside: None,
             reading: false,
+            orphaned: false,
             again: false,
             flashes: 0,
             unreadable: None,
@@ -291,10 +294,14 @@ impl TextEditor {
     ) {
         let wanted = match notice {
             Notice::Connected | Notice::EventsMissed => true,
-            Notice::Runtime(event) => self
-                .base
-                .as_ref()
-                .is_some_and(|base| self.source.changed_by(event, base)),
+            Notice::Runtime(event) => {
+                (self.orphaned
+                    && matches!(event.as_ref(), RuntimeEvent::ThoughtsIndexUpdated { .. }))
+                    || self
+                        .base
+                        .as_ref()
+                        .is_some_and(|base| self.source.changed_by(event, base))
+            }
             Notice::Lost => false,
         };
         if !wanted {
@@ -319,11 +326,21 @@ impl TextEditor {
             move |this, result, window, cx| {
                 this.reading = false;
                 match (result, then) {
-                    (Ok(base), Then::Open) => this.open(base, window, cx),
-                    (Ok(base), Then::Reload) => this.replace(base, window, cx),
+                    (Ok(base), Then::Open) => {
+                        this.orphaned = false;
+                        this.open(base, window, cx);
+                    }
+                    (Ok(base), Then::Reload) => {
+                        this.orphaned = false;
+                        this.replace(base, window, cx);
+                    }
                     (Ok(base), Then::Adopt) => {
+                        this.orphaned = false;
                         let moved = this.base.as_ref().is_some_and(|b| {
-                            b.mtime != base.mtime || b.head.as_ref().is_some_and(|h| h.stale)
+                            b.mtime != base.mtime
+                                || b.id != base.id
+                                || b.label != base.label
+                                || b.head.as_ref().is_some_and(|h| h.stale)
                         });
                         if moved && !this.dirty && !this.saving() {
                             this.replace(base, window, cx);
@@ -331,7 +348,7 @@ impl TextEditor {
                     }
                     (Err(e), Then::Open) => this.unreadable = Some(e),
                     (Err(e), Then::Reload) => this.phase = Phase::Failed(e),
-                    (Err(_), Then::Adopt) => {}
+                    (Err(_), Then::Adopt) => this.orphaned = true,
                 }
                 if std::mem::take(&mut this.again) && this.base.is_some() {
                     this.read(Then::Adopt, window, cx);
@@ -373,6 +390,7 @@ impl TextEditor {
                 cx,
             );
         }
+        self.source.follow(&base.id);
         self.unreadable = None;
         self.editor = Some(editor);
         self.base = Some(base);
@@ -382,6 +400,24 @@ impl TextEditor {
 
     /// Reload and adopt: the buffer becomes the file, edits and undo history gone.
     fn replace(&mut self, base: Base, window: &mut Window, cx: &mut Context<Self>) {
+        self.source.follow(&base.id);
+        if let Some(place) = &mut self.place {
+            let renamed = place.spec.key.as_deref() != Some(base.id.as_str());
+            if renamed {
+                place.spec.key = Some(base.id.clone());
+            }
+            if renamed || base.title.is_some() {
+                kinds::update(
+                    place,
+                    TabUpdate {
+                        key: renamed.then(|| base.id.clone()),
+                        title: base.title.clone(),
+                        ..Default::default()
+                    },
+                    cx,
+                );
+            }
+        }
         if let Some(editor) = &self.editor {
             let text = base.text.clone();
             editor.update(cx, |e, cx| e.set_value(text, window, cx));

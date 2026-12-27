@@ -61,7 +61,7 @@ use crate::features::session::store::SessionEntry;
 use crate::features::session::{live, rows};
 use crate::format::harness_label;
 use crate::io::Io;
-use crate::navigation::{Navigation, ShellServices};
+use crate::navigation::{Navigation, ShellServices, Toast, Tone};
 use crate::plan_doc::tracker;
 use crate::plan_doc::{self, PlanDoc};
 use crate::query::{Query, fetch};
@@ -618,6 +618,12 @@ impl ReviewTab {
 
     fn note(&self, message: String, cx: &mut App) {
         let _ = self.services.nav.update(cx, |n, cx| n.note(message, cx));
+    }
+
+    fn warn(&self, message: String, cx: &mut App) {
+        let _ = self.services.nav.update(cx, |n, cx| {
+            n.show_toast(Toast::new(message, Tone::Warn), cx)
+        });
     }
 
     fn data<'a>(&self, cx: &'a App) -> Option<&'a ReviewView> {
@@ -1343,6 +1349,12 @@ impl ReviewTab {
 
     fn unposted(&self, cx: &App) -> usize {
         (self.composers.values()).filter(|c| c.unposted(cx)).count()
+    }
+
+    pub(super) fn open_composers(&self, cx: &App) -> usize {
+        (self.composers.values())
+            .filter(|c| !c.unposted(cx))
+            .count()
     }
 
     fn waiting(&self, cx: &App) -> Option<String> {
