@@ -15,7 +15,8 @@ amended 2026-10-06 (`Dialog` gains `4xl`; the Agents editor's `Segmented` moved 
 amended 2026-10-08 (keyboard focus is a soft fill, never a ring; see "Focus") ·
 amended 2026-10-16 (no native alerts, and `useConfirm`; see "Native alerts") ·
 amended 2026-11-12 (a PTY tab has only the status bar; its Restart ends the session controls) ·
-amended 2026-12-26 (two-line sidebar rows with critters; see "Sidebar workstream rows")
+amended 2026-12-26 (two-line sidebar rows with critters; see "Sidebar workstream rows") ·
+amended 2026-12-26 (the keyboard cursor in a code review; see "Keyboard cursor")
 
 ## Decision
 
@@ -792,3 +793,31 @@ other animated property still repaints on the main thread each frame.
   the open workstream keeps its row until the user leaves it, also uncounted. A project with no
   workstreams shows no bar. The filter is never saved: a restart or opening another project clears
   it.
+
+### Keyboard cursor (2026-12-26)
+
+- **A 3px bar on the left edge, over a wash.** Where arrow keys move through rows or cards, the
+  current one carries `hyprlayer_ui::cursor::bar`. Its colours are `tokens(cx).cursor` (`bar`,
+  `rest`, `wash`) in `crates/hyprlayer-ui/src/theme.rs`; Omarchy themes derive them from their
+  palette. It is not a focus ring, so "Focus" above still holds.
+- **Only the pane with the keys is bright.** The other pane keeps its bar in `rest` with no wash,
+  so there is one bright bar on screen and it shows where the next key goes. A text box in the pane
+  counts as the pane having the keys.
+- **The mouse moves the same cursor.** A click puts it on the row or card it hit.
+- **Rows are full width**, so the bar meets the pane's edge.
+- **Scrolling follows the cursor** and leaves a margin of rows, through `cursor::reveal`, `page` and
+  `bring_into_view`. It is not animated, so a held key never runs ahead of the view.
+- **A dialog's first button takes focus**, arrows and Tab move between its buttons, and Enter
+  presses the focused one (`dialog::ask`, `dialog::Buttons`). Closing it returns focus to the pane.
+- **A held key repeats movement only.** Arrows, page keys and next or previous line, change, comment
+  or file repeat. Every other review command and every confirm button needs its own press
+  (`hyprlayer_ui::keys::once`), and a press that closed a layer does nothing more until it is
+  released (`keys::spend`).
+- **Focus is always on something drawn.** A text box gets focus back when a palette or dialog over
+  it closes. When its box leaves the screen for good, focus goes to the pane and the draft stays. A
+  box scrolled out of view stays drawn (`DiffView::keep_drawn`).
+- **Typing meant for a text box never runs as commands.** A box opened on a diff that is still
+  loading opens at once and moves to its line when the diff arrives. When a key can't open its box,
+  or the box goes away mid-word, the letters that follow without a one-second pause do nothing.
+- **Enter in a confirm presses a primary button only on the current result.** If the check it shows
+  stops being clear, focus moves to Cancel.

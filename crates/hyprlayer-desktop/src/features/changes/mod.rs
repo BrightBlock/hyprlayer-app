@@ -19,7 +19,9 @@ pub use aside::{
     resize, shows, toggle,
 };
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::rc::Weak;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -261,6 +263,7 @@ pub struct ChangesPanel {
     pr: Option<Read<String, PrLookup>>,
     /// Read when the ship check opens, as `useReview` is.
     review: Option<Read<String, ReviewView>>,
+    checking: Weak<Cell<bool>>,
     /// Every session, ended ones too, which name the implement agent in the check.
     history: Option<Read<String, Vec<Session>>>,
     /// Mounted under every aside view, so it lives apart from this panel's column.
@@ -483,6 +486,7 @@ impl ChangesPanel {
             sessions,
             pr,
             review: None,
+            checking: Default::default(),
             history,
             checks,
             _subscriptions: subscriptions,
@@ -546,7 +550,11 @@ impl ChangesPanel {
             RuntimeEvent::WorktreeChanged { workstream_id }
                 if *workstream_id == self.workstream =>
             {
-                self.reread_git(false, cx)
+                self.reread_git(false, cx);
+                if let Some(q) = (self.review.as_ref()).filter(|_| self.checking.strong_count() > 0)
+                {
+                    q.update(cx, |q, cx| q.invalidate(cx));
+                }
             }
             RuntimeEvent::PrStatusChanged { workstream_id, .. }
                 if *workstream_id == self.workstream =>

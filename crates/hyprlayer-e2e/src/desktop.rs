@@ -138,6 +138,8 @@ fn tab_holding(dump: &Value, kind: &str, key: &str) -> Option<u32> {
 /// The title of a tab `Shell::show_plan` adopts to reach a plan.
 pub const PLAN_SESSION_TITLE: &str = "Plan session";
 
+const BETWEEN_KEYS: Duration = Duration::from_millis(50);
+
 /// Every tour seen through a version far ahead, so no scenario but the tour's own meets it.
 const SETTLED_TOUR: &str = r#"{"lastSeenVersion":"999.0.0","seen":[],"firstRun":{"status":"done","stepIds":[],"index":0},"whatsNew":{"status":"done","stepIds":[],"index":0},"projectPath":null}"#;
 
@@ -431,6 +433,7 @@ impl Shell {
     pub fn chord(&mut self, id: &str) -> (String, bool) {
         let keystroke = default_chord(id);
         let handled = self.key(&keystroke);
+        self.release(&keystroke);
         (keystroke, handled)
     }
 
@@ -475,14 +478,21 @@ impl Shell {
     /// `key` with its release, as a focused element's Enter or Space click needs.
     pub fn press_key(&mut self, keystroke: &str) {
         let keystroke = parse(keystroke).with_simulated_ime();
-        self.input([
-            PlatformInput::KeyDown(KeyDownEvent {
-                keystroke: keystroke.clone(),
-                is_held: false,
-                prefer_character_input: false,
-            }),
-            PlatformInput::KeyUp(KeyUpEvent { keystroke }),
-        ]);
+        self.input([PlatformInput::KeyDown(KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        })]);
+        self.lift(keystroke);
+    }
+
+    pub fn release(&mut self, keystroke: &str) {
+        self.lift(parse(keystroke));
+    }
+
+    fn lift(&mut self, keystroke: Keystroke) {
+        self.input([PlatformInput::KeyUp(KeyUpEvent { keystroke })]);
+        self.advance_clock(BETWEEN_KEYS);
     }
 
     /// Opens `id`'s context menu as a right-click does; the menu paints on the next frame.
