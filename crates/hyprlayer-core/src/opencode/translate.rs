@@ -556,7 +556,9 @@ fn content_text(content: Option<&Value>) -> String {
         .flatten()
         .filter_map(|item| match item.get("type").and_then(Value::as_str) {
             Some("text") => item.get("text").and_then(Value::as_str).map(str::to_string),
-            Some("file") => item.get("uri").and_then(Value::as_str).map(str::to_string),
+            Some("file") => (item.get("uri").and_then(Value::as_str))
+                .filter(|uri| !uri.starts_with("data:"))
+                .map(str::to_string),
             _ => None,
         })
         .collect::<Vec<_>>()

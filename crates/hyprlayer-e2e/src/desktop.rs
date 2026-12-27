@@ -76,6 +76,25 @@ pub fn unreachable_ssh(sandbox: &Sandbox, program: &str) -> SshSetup {
     }
 }
 
+// WHY: one copy per desktop, since rewriting a binary a live relay still runs breaks its signature on macOS.
+pub fn relayed_ssh(sandbox: &Sandbox, program: &str, name: &str, config: &str) -> SshSetup {
+    let dir = sandbox.root.join("relay-ssh").join(name);
+    std::fs::create_dir_all(&dir).expect("make the relay dir");
+    let source = Path::new(program);
+    let program = dir.join(source.file_name().expect("a binary name"));
+    std::fs::copy(source, &program).expect("copy relay_ssh");
+    let socket = sandbox.socket().display().to_string();
+    std::fs::write(dir.join("relay-socket"), socket).expect("write the relay's socket");
+    std::fs::write(dir.join("ssh_config"), config).expect("write the ssh config");
+    SshSetup {
+        program,
+        askpass: None,
+        socket_dir: dir,
+        control_dir: None,
+        prompt_timeout: Duration::from_secs(95),
+    }
+}
+
 pub struct Shell {
     pub cx: TestAppContext,
     pub window: WindowHandle<Root>,

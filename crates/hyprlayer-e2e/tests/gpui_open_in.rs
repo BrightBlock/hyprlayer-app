@@ -6,10 +6,10 @@ use hyprlayer_client::editors::{
     EditorKind, EditorTarget, Registry, SshDestination, detect_remote, launch, launch_remote,
 };
 use hyprlayer_client::hosts::{Host, Target};
-use hyprlayer_client::ssh::{Ssh, SshSetup};
+use hyprlayer_client::ssh::Ssh;
 use hyprlayer_desktop::config::{Config, Editors};
 use hyprlayer_desktop::navigation::Route;
-use hyprlayer_e2e::desktop::{Shell, painted};
+use hyprlayer_e2e::desktop::{Shell, painted, relayed_ssh};
 use hyprlayer_e2e::flows::onboard_and_import;
 use hyprlayer_e2e::{Journey, Sandbox, Server, Value, json};
 
@@ -1203,27 +1203,6 @@ fn lookup<'a>(pairs: &'a [(&'static str, String)], id: &str) -> &'a str {
         .expect("a fixture entry")
 }
 
-// WHY: one copy per desktop, since rewriting a binary a live relay still runs breaks its signature on macOS.
-fn relay_ssh(sandbox: &Sandbox, name: &str, config: &str) -> SshSetup {
-    let dir = sandbox.root.join("relay-ssh").join(name);
-    std::fs::create_dir_all(&dir).expect("make the relay dir");
-    let source = PathBuf::from(env!("CARGO_BIN_EXE_relay_ssh"));
-    let program = dir.join(source.file_name().expect("a binary name"));
-    std::fs::copy(&source, &program).expect("copy relay_ssh");
-    write(
-        &dir.join("relay-socket"),
-        &sandbox.socket().display().to_string(),
-    );
-    write(&dir.join("ssh_config"), config);
-    SshSetup {
-        program,
-        askpass: None,
-        socket_dir: dir,
-        control_dir: None,
-        prompt_timeout: Duration::from_secs(95),
-    }
-}
-
 fn percent_path(path: &str) -> String {
     let path = if path.starts_with('/') {
         path.to_string()
@@ -1293,7 +1272,7 @@ fn remote_shell_with(
     destination: &str,
     config: &str,
 ) -> Shell {
-    let ssh = relay_ssh(sandbox, name, config);
+    let ssh = relayed_ssh(sandbox, env!("CARGO_BIN_EXE_relay_ssh"), name, config);
     Shell::open_as(io, sandbox, name, |c| Config {
         target: Target::Remote(Host {
             destination: destination.into(),

@@ -1294,7 +1294,7 @@ fn rewind_local_start(ordinal: usize, len: usize) -> std::result::Result<usize, 
 
 /// Prefers the copy under `cwd`'s project key: claude appends there, and a
 /// restore to a new path leaves a stale copy under the old key.
-pub(super) fn transcript_path(
+pub(crate) fn transcript_path(
     session_id: &str,
     claude_config_dir: Option<&Path>,
     cwd: Option<&Path>,

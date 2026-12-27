@@ -226,7 +226,19 @@ impl Server {
                 .session_images()
                 .read(session_id, path, fit)
                 .await
-                .map(image_answer)
+                .map(|lookup| image_answer(lookup, Response::ReadSessionImage))
+                .wire(),
+            Request::ReadToolImage {
+                session_id,
+                tool_use_id,
+                path,
+                fit,
+            } if self.agent_token().is_none() => self
+                .runtime
+                .session_images()
+                .read_tool(session_id, tool_use_id, path, fit)
+                .await
+                .map(|lookup| image_answer(lookup, Response::ReadToolImage))
                 .wire(),
             body => self.dispatch_checked(body).await.map(Answer::Response),
         }
@@ -2225,30 +2237,27 @@ impl Dispatch for Server {
         path: String,
         fit: Option<ImageFit>,
     ) -> Result<SessionImage, WireError> {
-        let lookup = self
-            .runtime
+        self.runtime
             .session_images()
             .read(session_id, path, fit)
             .await
-            .wire()?;
-        Ok(match lookup {
-            SessionImageLookup::Found {
-                format,
-                bytes,
-                width,
-                height,
-                ..
-            } => SessionImage::Found {
-                format,
-                data: B64.encode(bytes),
-                width,
-                height,
-            },
-            SessionImageLookup::Missing => SessionImage::Missing,
-            SessionImageLookup::TooLarge { bytes } => SessionImage::TooLarge { bytes },
-            SessionImageLookup::Unsupported => SessionImage::Unsupported,
-            SessionImageLookup::Unreferenced => SessionImage::Unreferenced,
-        })
+            .map(inline_image)
+            .wire()
+    }
+
+    async fn read_tool_image(
+        &self,
+        session_id: String,
+        tool_use_id: String,
+        path: Option<String>,
+        fit: Option<ImageFit>,
+    ) -> Result<SessionImage, WireError> {
+        self.runtime
+            .session_images()
+            .read_tool(session_id, tool_use_id, path, fit)
+            .await
+            .map(inline_image)
+            .wire()
     }
 
     async fn set_binary_override(
@@ -3691,30 +3700,45 @@ impl Dispatch for Server {
     }
 }
 
-fn image_answer(lookup: SessionImageLookup) -> Answer {
-    let refusal = match lookup {
+fn inline_image(lookup: SessionImageLookup) -> SessionImage {
+    match lookup {
+        SessionImageLookup::Found {
+            format,
+            bytes,
+            width,
+            height,
+            ..
+        } => SessionImage::Found {
+            format,
+            data: B64.encode(bytes),
+            width,
+            height,
+        },
+        SessionImageLookup::Missing => SessionImage::Missing,
+        SessionImageLookup::TooLarge { bytes } => SessionImage::TooLarge { bytes },
+        SessionImageLookup::Unsupported => SessionImage::Unsupported,
+        SessionImageLookup::Unreferenced => SessionImage::Unreferenced,
+    }
+}
+
+fn image_answer(lookup: SessionImageLookup, respond: fn(SessionImage) -> Response) -> Answer {
+    match lookup {
         SessionImageLookup::Found {
             format,
             bytes,
             width,
             height,
             hold,
-        } => {
-            return Answer::Base64 {
-                envelope: Response::ReadSessionImage(SessionImage::Found {
-                    format,
-                    data: String::new(),
-                    width,
-                    height,
-                }),
-                raw: bytes,
-                hold: Some(hold),
-            };
-        }
-        SessionImageLookup::Missing => SessionImage::Missing,
-        SessionImageLookup::TooLarge { bytes } => SessionImage::TooLarge { bytes },
-        SessionImageLookup::Unsupported => SessionImage::Unsupported,
-        SessionImageLookup::Unreferenced => SessionImage::Unreferenced,
-    };
-    Answer::Response(Response::ReadSessionImage(refusal))
+        } => Answer::Base64 {
+            envelope: respond(SessionImage::Found {
+                format,
+                data: String::new(),
+                width,
+                height,
+            }),
+            raw: bytes,
+            hold: Some(hold),
+        },
+        refusal => Answer::Response(respond(inline_image(refusal))),
+    }
 }

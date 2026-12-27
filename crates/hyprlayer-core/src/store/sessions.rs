@@ -435,6 +435,12 @@ fn insert_row(
     Ok(())
 }
 
+pub struct Mention {
+    pub seq: i64,
+    pub payload: String,
+    pub created_at: f64,
+}
+
 impl Db {
     /// Leads that are archived, or that ended with no conversation to resume.
     pub fn finished_lead_session_ids(&self) -> Result<Vec<String>> {
@@ -1283,19 +1289,37 @@ impl Db {
         needle: &str,
         after_seq: i64,
         limit: usize,
-    ) -> Result<Vec<(i64, String)>> {
+    ) -> Result<Vec<Mention>> {
         self.with(|conn| {
             let mut stmt = conn.prepare_cached(
-                "SELECT seq, payload FROM session_events
+                "SELECT seq, payload, created_at FROM session_events
                  WHERE session_id = ?1 AND seq > ?2 AND instr(payload, ?3) > 0
                  ORDER BY seq
                  LIMIT ?4",
             )?;
             stmt.query_map(
                 params![session_id, after_seq, needle, limit as i64],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| {
+                    Ok(Mention {
+                        seq: row.get(0)?,
+                        payload: row.get(1)?,
+                        created_at: row.get(2)?,
+                    })
+                },
             )?
             .collect()
+        })
+    }
+
+    pub fn harness_sessions(&self, session_id: &str) -> Result<Vec<String>> {
+        self.with(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT json_extract(payload, '$.claudeSessionId') AS id FROM session_events
+                 WHERE session_id = ?1 AND kind = 'init' AND id IS NOT NULL
+                 GROUP BY id ORDER BY MAX(seq) DESC",
+            )?;
+            stmt.query_map(params![session_id], |row| row.get(0))?
+                .collect()
         })
     }
 
