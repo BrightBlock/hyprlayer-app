@@ -238,6 +238,7 @@ impl AgentService<'_> {
 
     pub async fn update_bundle(&self) -> Result<BundleReport> {
         ensure_running(self.runtime)?;
+        self.runtime.setup().refuse_unseen_edits(&[]).await?;
         let home = self.home();
         let stdout = HyprCli::new(&self.runtime.binaries)
             .ai_reinstall(&home)
@@ -261,7 +262,12 @@ impl AgentService<'_> {
     }
 
     pub async fn repair_bundle(&self) -> Result<BundleInstall> {
+        self.replace_edited(&[]).await
+    }
+
+    pub async fn replace_edited(&self, seen: &[String]) -> Result<BundleInstall> {
         ensure_running(self.runtime)?;
+        self.runtime.setup().refuse_unseen_edits(seen).await?;
         let home = self.home();
         let cli = HyprCli::new(&self.runtime.binaries);
         let output = cli
@@ -287,6 +293,7 @@ impl AgentService<'_> {
 
     pub async fn install_bundle_version(&self, version: Option<String>) -> Result<BundleInstall> {
         ensure_running(self.runtime)?;
+        self.runtime.setup().refuse_unseen_edits(&[]).await?;
         let home = self.home();
         let cli = HyprCli::new(&self.runtime.binaries);
         require_manageable(&cli, &home).await?;

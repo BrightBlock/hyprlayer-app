@@ -8,6 +8,8 @@ use crate::error::{CoreError, Result};
 use crate::process::binaries::{BinaryKind, BinaryResolver};
 use crate::process::{Exec, ExecOutput};
 
+pub const SETUP_CLI: [u64; 3] = [1, 7, 0];
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct StorageSettings {
@@ -65,6 +67,13 @@ pub struct AiStatus {
     pub pinned_version: Option<String>,
     pub providers: Vec<AiProviderStatus>,
     pub conflicts: Vec<AiConflict>,
+    pub edited: Option<Vec<AiEditedFile>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiEditedFile {
+    pub path: String,
+    pub affects: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -281,24 +290,15 @@ impl<'a> HyprCli<'a> {
         .await
     }
 
+    // WHY: without `--read-only`, which came in 1.7.0, the CLI first downloads and links the agent files, and
+    // that replaces any the person edited.
     pub async fn ai_status(&self, cwd: &Path) -> Result<AiStatus> {
-        self.read_ai_status(cwd, &["ai", "status", "--json"], Duration::from_secs(300))
-            .await
-    }
-
-    pub async fn ai_status_read_only(&self, cwd: &Path) -> Result<AiStatus> {
-        let args = ["ai", "status", "--json", "--read-only"];
-        self.read_ai_status(cwd, &args, Duration::from_secs(30))
-            .await
-    }
-
-    async fn read_ai_status(
-        &self,
-        cwd: &Path,
-        args: &[&str],
-        timeout: Duration,
-    ) -> Result<AiStatus> {
-        let stdout = self.exec(cwd, args, timeout).await?;
+        let cli = self.resolver.status(BinaryKind::Hyprlayer).await;
+        let (args, seconds): (&[&str], u64) = match cli.is_at_least(SETUP_CLI) {
+            true => (&["ai", "status", "--json", "--read-only"], 30),
+            false => (&["ai", "status", "--json"], 300),
+        };
+        let stdout = self.exec(cwd, args, Duration::from_secs(seconds)).await?;
         serde_json::from_str(&stdout).map_err(|e| CoreError::OutputParse {
             program: "hyprlayer ai status".into(),
             detail: parse_detail(&e, &stdout),

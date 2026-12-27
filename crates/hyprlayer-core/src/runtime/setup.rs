@@ -9,11 +9,9 @@ use super::projects::thoughts_location;
 use crate::agent_bundle::{self, AgentConflict};
 use crate::config::BackendConfig;
 use crate::error::{CoreError, Result};
-use crate::hyprcli::{AiConflict, AiStatus, ConflictResolution, HyprCli};
-use crate::process::binaries::{BinaryKind, BinaryState, BinaryStatus, parse_semver};
+use crate::hyprcli::{AiConflict, AiStatus, ConflictResolution, HyprCli, SETUP_CLI};
+use crate::process::binaries::{BinaryKind, BinaryState, BinaryStatus};
 use crate::settings::LeadSettings;
-
-const SETUP_CLI: [u64; 3] = [1, 7, 0];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -21,6 +19,7 @@ pub struct SetupStatus {
     pub cli: ToolStatus,
     pub git: ToolStatus,
     pub agents: Vec<AgentStatus>,
+    pub agent_files_current: bool,
     pub lead: LeadStatus,
     pub thoughts: ThoughtsStatus,
     pub has_projects: bool,
@@ -48,6 +47,7 @@ pub struct AgentStatus {
     pub needs_command: bool,
     pub linked: bool,
     pub conflicts: Vec<AgentConflict>,
+    pub edited: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,11 +109,6 @@ fn dotted([major, minor, patch]: [u64; 3]) -> String {
     format!("{major}.{minor}.{patch}")
 }
 
-fn is_at_least(binary: &BinaryStatus, min: [u64; 3]) -> bool {
-    let version = binary.version.as_deref().and_then(parse_semver);
-    version.is_some_and(|version| version >= min)
-}
-
 fn lead_status(
     lead: &LeadSettings,
     has_projects: bool,
@@ -142,7 +137,7 @@ fn lead_status(
 fn lead_need(binary: &BinaryStatus, lead_min: Option<[u64; 3]>) -> Option<LeadNeed> {
     match (&binary.state, lead_min) {
         (BinaryState::Missing, _) => Some(LeadNeed::Install),
-        (_, Some(min)) if !is_at_least(binary, min) => Some(LeadNeed::Update { min: dotted(min) }),
+        (_, Some(min)) if !binary.is_at_least(min) => Some(LeadNeed::Update { min: dotted(min) }),
         (BinaryState::TooOld { min }, _) => Some(LeadNeed::Update { min: min.clone() }),
         (BinaryState::Ok, _) => None,
     }
@@ -206,6 +201,16 @@ impl SetupService<'_> {
                 .filter(|found| found.affects.iter().any(|id| id == harness.as_str()))
                 .map(|found| found.conflict.clone())
                 .collect(),
+            edited: links
+                .as_ref()
+                .and_then(|links| links.edited.as_ref())
+                .map(|edited| {
+                    edited
+                        .iter()
+                        .filter(|file| file.affects.iter().any(|id| id == harness.as_str()))
+                        .map(|file| file.path.clone())
+                        .collect()
+                }),
         })
         .collect();
         Ok(SetupStatus {
@@ -218,28 +223,44 @@ impl SetupService<'_> {
                 update: None,
             },
             agents,
+            agent_files_current: links.as_ref().is_some_and(agent_bundle::is_current),
             lead,
             thoughts: self.thoughts().await?,
             has_projects,
         })
     }
 
-    // WHY: before 1.7.0 the CLI has no `--read-only`, and asking it with no config of its own downloads and
-    // links the agent files.
+    // WHY: asking a CLI older than 1.7.0 with no config of its own downloads and links the agent files.
     async fn ai_status(&self, cli: &BinaryStatus) -> Option<AiStatus> {
-        let hyprlayer = HyprCli::new(&self.runtime.binaries);
-        let asked = match cli.state {
-            BinaryState::Ok if is_at_least(cli, SETUP_CLI) => {
-                hyprlayer.ai_status_read_only(self.home()).await
-            }
-            BinaryState::Ok if self.runtime.config.exists() => {
-                hyprlayer.ai_status(self.home()).await
-            }
-            _ => return None,
-        };
-        asked
+        let only_reads = cli.is_at_least(SETUP_CLI)
+            || (cli.state == BinaryState::Ok && self.runtime.config.exists());
+        if !only_reads {
+            return None;
+        }
+        HyprCli::new(&self.runtime.binaries)
+            .ai_status(self.home())
+            .await
             .inspect_err(|e| tracing::warn!("setup can't tell which agents are linked: {e}"))
             .ok()
+    }
+
+    pub(crate) async fn refuse_unseen_edits(&self, seen: &[String]) -> Result<()> {
+        let cli = self.runtime.binaries.status(BinaryKind::Hyprlayer).await;
+        if !cli.is_at_least(SETUP_CLI) {
+            return Ok(());
+        }
+        let links = self.ai_status(&cli).await.unwrap_or_default();
+        let unseen: Vec<String> = links
+            .edited
+            .into_iter()
+            .flatten()
+            .map(|file| file.path)
+            .filter(|path| !seen.contains(path))
+            .collect();
+        match unseen.is_empty() {
+            true => Ok(()),
+            false => Err(CoreError::AgentFilesEdited { paths: unseen }),
+        }
     }
 
     async fn conflicts_in(&self, links: Option<AiStatus>) -> Vec<AiConflict> {
@@ -271,6 +292,7 @@ impl SetupService<'_> {
     ) -> Result<ConflictResolution> {
         self.ensure_running()?;
         self.require_setup_cli().await?;
+        self.refuse_unseen_edits(&[]).await?;
         HyprCli::new(&self.runtime.binaries)
             .ai_resolve(self.home(), replace, keep, backup)
             .await
@@ -279,7 +301,7 @@ impl SetupService<'_> {
     async fn require_setup_cli(&self) -> Result<()> {
         self.runtime.binaries.require(BinaryKind::Hyprlayer).await?;
         let cli = self.runtime.binaries.status(BinaryKind::Hyprlayer).await;
-        if is_at_least(&cli, SETUP_CLI) {
+        if cli.is_at_least(SETUP_CLI) {
             return Ok(());
         }
         Err(CoreError::BinaryTooOld {

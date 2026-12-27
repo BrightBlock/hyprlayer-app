@@ -86,6 +86,14 @@ pub fn update_available(status: &AiStatus, latest_sha: Option<&str>) -> bool {
     }
 }
 
+pub fn is_current(status: &AiStatus) -> bool {
+    let desired = desired_version(
+        status.pinned_version.as_deref(),
+        status.binary_version.as_deref(),
+    );
+    desired.is_some() && status.assets_version.as_deref() == desired
+}
+
 pub fn is_manageable_pair(status: &AiStatus) -> bool {
     status.installed
         && status.agent_tool.as_deref() == Some(MANAGEABLE_AGENT_TOOL)

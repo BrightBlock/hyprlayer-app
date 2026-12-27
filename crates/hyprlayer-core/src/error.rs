@@ -399,6 +399,9 @@ pub enum CoreError {
     #[error("{detail}")]
     AgentBundleUpdateFailed { detail: String },
 
+    #[error("These agent files may have been edited, and this would replace them: {}", .paths.join(", "))]
+    AgentFilesEdited { paths: Vec<String> },
+
     #[error("Bundle versions require both Claude Code and Codex to be provisioned.")]
     AgentBundleNotManageable,
 
@@ -963,6 +966,9 @@ impl CoreError {
             CoreError::AgentBundleUpdateFailed { .. } => Some(
                 "Check your network connection and try again. The CLI's own error is under \"Technical details\".".into(),
             ),
+            CoreError::AgentFilesEdited { .. } => Some(
+                "If another program has one open, close it and try again. Otherwise copy any you want to keep to a new name, then run `hyprlayer ai reinstall` in a terminal.".into(),
+            ),
             CoreError::AgentBundleNotManageable => {
                 Some("Update the Hyprlayer CLI, then run `hyprlayer ai reinstall`.".into())
             }
@@ -1152,6 +1158,7 @@ impl CoreError {
             CoreError::BackendNotGit { .. } => "backend_not_git",
             CoreError::AgentBundleUpdateFailed { .. } => "agent_bundle_update_failed",
             CoreError::AgentBundleNotManageable => "agent_bundle_not_manageable",
+            CoreError::AgentFilesEdited { .. } => "agent_files_edited",
             CoreError::AgentBundleVersionUnavailable { .. } => "agent_bundle_version_unavailable",
             CoreError::PromptsFileTooLarge => "prompts_file_too_large",
             CoreError::AttachmentTooLarge => "attachment_too_large",

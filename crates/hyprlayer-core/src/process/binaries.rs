@@ -169,6 +169,13 @@ pub struct BinaryStatus {
     pub overridden: bool,
 }
 
+impl BinaryStatus {
+    pub fn is_at_least(&self, min: [u64; 3]) -> bool {
+        let version = self.version.as_deref().and_then(parse_semver);
+        self.state == BinaryState::Ok && version.is_some_and(|version| version >= min)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BinaryFingerprint {
     path: PathBuf,

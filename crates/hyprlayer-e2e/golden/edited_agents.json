@@ -1,0 +1,193 @@
+{
+  "scenario": "edited_agents",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "antigravity": {
+              "edited": [
+                "$SANDBOX/home/.agents/skills/commit/notes.md"
+              ],
+              "linked": true
+            },
+            "claude": {
+              "edited": [
+                "$SANDBOX/home/.claude/agents/herald.md"
+              ],
+              "linked": false
+            },
+            "codex": {
+              "edited": [
+                "$SANDBOX/home/.agents/skills/commit/notes.md"
+              ],
+              "linked": true
+            },
+            "opencode": {
+              "edited": [
+                "$SANDBOX/home/.agents/skills/commit/notes.md"
+              ],
+              "linked": true
+            }
+          },
+          "guard": "each agent lists the files it reads, linked or not",
+          "ok": true
+        }
+      ],
+      "step": "one agent file was edited, and one added to a shared skill"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "args": [
+              "ai",
+              "status",
+              "--json",
+              "--read-only",
+              "ai",
+              "status",
+              "--json",
+              "--read-only",
+              "ai",
+              "status",
+              "--json",
+              "--read-only"
+            ]
+          },
+          "guard": "no read lets the CLI replace an edit",
+          "ok": true
+        }
+      ],
+      "step": "the app reads the agents' status everywhere it shows it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "args": [
+              "ai",
+              "status",
+              "--json",
+              "--read-only"
+            ],
+            "error": "agent_files_edited",
+            "names_them": true
+          },
+          "guard": "update: the error names the files, and the CLI only reads",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "args": [
+              "ai",
+              "status",
+              "--json",
+              "--read-only"
+            ],
+            "error": "agent_files_edited",
+            "names_them": true
+          },
+          "guard": "repair: the error names the files, and the CLI only reads",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "args": [
+              "ai",
+              "status",
+              "--json",
+              "--read-only"
+            ],
+            "error": "agent_files_edited",
+            "names_them": true
+          },
+          "guard": "another version: the error names the files, and the CLI only reads",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "args": [
+              "ai",
+              "status",
+              "--json",
+              "--read-only"
+            ],
+            "error": "agent_files_edited",
+            "names_them": true
+          },
+          "guard": "settling a conflict: the error names the files, and the CLI only reads",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "args": [
+              "ai",
+              "status",
+              "--json",
+              "--read-only"
+            ],
+            "error": "agent_files_edited",
+            "names_them": true
+          },
+          "guard": "replacing them with only one named: the error names the files, and the CLI only reads",
+          "ok": true
+        }
+      ],
+      "step": "everything that would replace the edits is refused"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "args": [
+              "ai",
+              "status",
+              "--json",
+              "--read-only",
+              "ai",
+              "reinstall",
+              "--force"
+            ],
+            "ok": true,
+            "stderr": "Saved 2 edited agent files\n"
+          },
+          "guard": "the CLI is asked to, and what it says about the saved copies comes back",
+          "ok": true
+        }
+      ],
+      "step": "the person saw both and says to replace them"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "edited": [
+              null,
+              null,
+              null,
+              null
+            ]
+          },
+          "guard": "the status says unknown, not none",
+          "ok": true
+        }
+      ],
+      "step": "a CLI that doesn't report edits"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "never": false,
+            "older": false,
+            "this_version": true
+          },
+          "guard": "installed files with an unknown problem don't pass for an older version's or none",
+          "ok": true
+        }
+      ],
+      "step": "the CLI says nothing is linked and gives no reason"
+    }
+  ]
+}

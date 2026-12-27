@@ -399,7 +399,8 @@ real server without a webview.
 `new_file_path(String, String, Option<String>)`, `context_files(Option<String>)`,
 `mcp_servers(Option<String>)`, `skills(Option<String>)`,
 `harness_counts()`, `export(AgentFile, AgentOverlay)`, `bundle_status()`, `update_bundle()`,
-`bundle_versions()`, `repair_bundle()`, `install_bundle_version(Option<String>)`.
+`bundle_versions()`, `repair_bundle()`, `replace_edited(&[String])`,
+`install_bundle_version(Option<String>)`.
 
 The `Option<String>` in most positions is a project path; `None` means the
 user-global scope. `harness_counts()` counts each `ai status` platform's `agents/`
@@ -408,6 +409,13 @@ files (`.md`; `.toml` for codex) and `skills/*/SKILL.md` dirs on the server host
 
 `repair_bundle()` never moves or deletes a person's file. When the CLI can't link
 everything, `BundleInstall.conflicts` lists what is in the way.
+
+`update_bundle()`, `repair_bundle()`, `install_bundle_version()` and
+`SetupService::resolve_agent_conflicts()` fail with `AgentFilesEdited` while an
+installed agent file may have been edited, because each would replace it.
+`replace_edited(seen)` goes ahead once `seen` names every one of them, so pass
+the files the person was shown. The CLI saves a copy first. Older CLIs than
+1.7.0 don't report edits.
 
 ### `SetupService`
 
@@ -421,7 +429,14 @@ because asking would install them, so they count as not linked. With a config,
 that CLI may first repair its links or download the agent files, as it does for
 every call. `needs_command` is true for a Codex that is installed but doesn't run
 as `codex` in a new terminal; `install_tool` with winget fixes it. An agent is also not linked while one of its `conflicts` has
-`kept: false`. All four are not
+`kept: false`. With `agent_files_current` true, an agent that isn't linked and
+lists no conflict or edit has no known reason, such as a file another program has
+locked: read the status again instead of offering to install. `edited` lists the files that may have been changed, or
+added to an installed skill, whether or not the agent is linked. A file another
+program has locked is listed too, so say "may have been edited". It is `None`
+when the CLI doesn't say, as before 1.7.0, and an empty list doesn't prove that
+nothing was changed. While `edited` isn't empty, empty `conflicts` don't mean
+there are none: read the status again once the files are saved or released. All four are not
 linked, with no conflicts, until the agent files have been downloaded.
 
 `check_thoughts_location` returns `None` when projects can link to the folder.

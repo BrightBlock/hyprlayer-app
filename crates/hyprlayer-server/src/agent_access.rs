@@ -257,7 +257,9 @@ pub(crate) fn access(request: &Request) -> Access {
         Request::InstallAgentBundleVersion { .. } => {
             Access::Excluded("the agent bundle is the user's")
         }
-        Request::RepairAgentBundle { .. } | Request::ResolveAgentConflicts { .. } => {
+        Request::RepairAgentBundle { .. }
+        | Request::ReplaceEditedAgents { .. }
+        | Request::ResolveAgentConflicts { .. } => {
             Access::Excluded("the agent bundle is the user's")
         }
         Request::GetBootstrap { .. }

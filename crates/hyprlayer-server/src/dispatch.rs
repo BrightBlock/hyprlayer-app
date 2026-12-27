@@ -3290,6 +3290,10 @@ impl Dispatch for Server {
             .wire()
     }
 
+    async fn replace_edited_agents(&self, seen: Vec<String>) -> Result<BundleInstall, WireError> {
+        self.runtime.agents().replace_edited(&seen).await.wire()
+    }
+
     async fn check_thoughts_location(
         &self,
         path: String,
