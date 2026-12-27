@@ -1112,7 +1112,7 @@ fn gpui_board_lead() {
 
     j.step("at 1180 wide and the largest text, the board's header still names the project and the Lead");
     let heading = |shell: &mut Shell| {
-        ["board-title", "lead-chip"]
+        ["board-title", "lead-chip", "board-new"]
             .map(|id| (shell.bounds_of(id)).map_or(0.0, |b| f32::from(b.size.width)))
     };
     shell.resize(1920.0, 900.0);
@@ -1125,12 +1125,12 @@ fn gpui_board_lead() {
     let edge = shell.bounds().size.width;
     let inside = (shell.bounds_of("board-new")).is_some_and(|b| b.right() <= edge);
     shell.chord("view.zoomReset");
-    let whole = normal
-        .iter()
-        .zip(&largest)
-        .all(|(normal, largest)| *normal > 0.0 && largest > normal);
+    let zoomed = largest[2] / normal[2];
+    let whole = zoomed > 1.2
+        && (normal.iter().zip(&largest))
+            .all(|(normal, largest)| *normal > 0.0 && *largest >= normal * zoomed * 0.98);
     j.guard(
-        "both are drawn wider than at the normal size, not cut short, and New worktree stays in the window",
+        "both grow as much as New worktree does, not cut short, and it stays in the window",
         whole && inside,
         json!({ "whole": whole, "inside": inside }),
     );

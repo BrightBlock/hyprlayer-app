@@ -90,7 +90,7 @@ fn centered(text: &'static str, token: Type, color: Hsla) -> AnyElement {
         .justify_center()
         .typed(token)
         .text_color(color)
-        .child(text)
+        .child(tracked("review-message", div().relative().child(text)))
         .into_any_element()
 }
 
@@ -942,7 +942,7 @@ impl ReviewTab {
                 .into_any_element(),
         };
         let hover = t.accent_hover;
-        let footer = div()
+        let footer = tracked("review-pane-footer", div().relative())
             .h(zpx(48.))
             .flex_none()
             .flex()
@@ -988,7 +988,14 @@ impl ReviewTab {
             .flex_col()
             .child(header)
             .children(above)
-            .child(div().flex_1().min_h_0().flex().flex_col().child(content))
+            .child(
+                div()
+                    .flex_1()
+                    .when(self.shown_diff(cx).is_some(), |d| d.min_h_0())
+                    .flex()
+                    .flex_col()
+                    .child(content),
+            )
             .child(footer)
             .on_mouse_down(MouseButton::Left, area_click(weak, Area::Diff))
             .into_any_element()

@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use gpui::AppContext as _;
 use hyprlayer_core::models::review::{ReviewCommentState, ReviewSide, ReviewVerdict};
-use hyprlayer_core::runtime::reviews::{ReviewComment, ReviewView};
+use hyprlayer_core::runtime::reviews::{AddReviewCommentRequest, ReviewComment, ReviewView};
 use hyprlayer_desktop::features::review::{Goto, request_open_at};
 use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::desktop::{Shell, mac, painted};
@@ -392,6 +392,44 @@ fn gpui_review() {
         lifted && review(&dump)["pane"]["slots"] == json!([]),
         json!({ "slots": review(&dump)["pane"]["slots"] }),
     );
+    let long = [1, 5].map(|line| {
+        let added = client.add_review_comment(AddReviewCommentRequest {
+            workstream_id: ws.clone(),
+            path: CALC.into(),
+            side: ReviewSide::Modified,
+            line,
+            anchor_text: String::new(),
+            body: "A long comment on the total.\n\n".repeat(40),
+            parent_id: None,
+            reply_to_note_id: None,
+        });
+        io.handle().block_on(added).expect("add_review_comment").id
+    });
+    let (listed, _) = shell.wait(SETTLE, |d| {
+        let view = review(d);
+        long.iter().all(|id| above(&view, id))
+    });
+    shell.next_frames(2);
+    let comments: Vec<_> = [&root_a, &root_b, &long[0], &long[1]]
+        .into_iter()
+        .filter_map(|id| shell.bounds_of(&format!("review-thread:{id}")))
+        .collect();
+    let message = shell.bounds_of("review-message");
+    let footer = shell.bounds_of("review-pane-footer");
+    let between = !comments.is_empty()
+        && (message.zip(footer)).is_some_and(|(message, footer)| {
+            comments.iter().all(|c| c.bottom() <= message.top()) && message.bottom() <= footer.top()
+        });
+    j.guard(
+        "with two long comments over it, Binary file still sits between them and the footer",
+        listed && between,
+        json!({ "listed": listed, "between": between }),
+    );
+    for id in long {
+        (io.handle()
+            .block_on(client.delete_review_comment(ws.clone(), id)))
+        .expect("delete_review_comment");
+    }
     write(&worktree, CALC, CALC_EDIT);
     let (lowered, dump) = shell.wait(SETTLE, |d| {
         let view = review(d);

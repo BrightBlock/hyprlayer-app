@@ -220,26 +220,35 @@ fn gpui_quick_settings() {
     j.step("a menu opened before its button's tooltip shows stays clear of it");
     shell.key("escape");
     let _ = shell.wait(PAINT, closed);
-    let over = [GEAR, "account"].map(|button| {
-        shell.move_to(gpui::point(gpui::px(600.0), gpui::px(300.0)));
+    let over = [(GEAR, "quickSettings"), ("account", "account")].map(|(button, menu)| {
+        let away = gpui::point(gpui::px(600.0), gpui::px(300.0));
+        let tips = |d: &Value| {
+            (d["painted"].as_array().into_iter().flatten())
+                .filter(|id| id.as_str().is_some_and(|id| id.contains("tooltip")))
+                .count()
+        };
+        shell.move_to(away);
         shell.advance_clock(Duration::from_secs(1));
-        shell.hover(button);
+        let hovered = shell.hover(button);
+        shell.advance_clock(Duration::from_millis(700));
+        let alone = tips(&shell.dump());
+        shell.move_to(away);
+        shell.advance_clock(Duration::from_secs(1));
+        let again = shell.hover(button);
         shell.advance_clock(Duration::from_millis(150));
-        shell.click(button);
+        let clicked = shell.click(button);
         shell.next_frames(3);
         shell.advance_clock(Duration::from_secs(1));
-        let tips: Vec<Value> = (shell.dump()["painted"].as_array().into_iter().flatten())
-            .filter(|id| id.as_str().is_some_and(|id| id.contains("tooltip")))
-            .cloned()
-            .collect();
+        let d = shell.dump();
+        let opened = clicked && d["shell"][menu]["open"] == json!(true);
         shell.key("escape");
         shell.next_frames(1);
-        tips
+        json!({ "onHover": hovered && again && alone == 1, "opened": opened, "over": tips(&d) })
     });
     j.guard(
-        "neither Settings nor the account button leaves a tooltip over its menu",
-        over.iter().all(Vec::is_empty),
-        json!({ "over": over }),
+        "Settings and the account button each show a tooltip on a hover, and none over their open menu",
+        (over.iter()).all(|o| *o == json!({ "onHover": true, "opened": true, "over": 0 })),
+        json!({ "settings": over[0], "account": over[1] }),
     );
     let _ = open_popover(&mut shell);
 

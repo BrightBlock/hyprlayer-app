@@ -8,8 +8,8 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use gpui::{
-    AppContext as _, Focusable as _, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, PlatformInput, Point, point, px,
+    AppContext as _, Bounds, Focusable as _, Modifiers, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, point, px,
 };
 use hyprlayer_core::models::AgentControlLevel;
 use hyprlayer_core::repo_settings::ScriptSettings;
@@ -118,6 +118,11 @@ fn release(shell: &mut Shell, at: Point<Pixels>) {
             click_count: 1,
         }),
     );
+}
+
+fn active_tab(shell: &mut Shell) -> Option<Bounds<Pixels>> {
+    let n = scripts(&shell.dump())["dock"]["tab"]["terminal"].as_u64()?;
+    shell.bounds_of(&format!("scripts-dock:tab:terminal:{n}"))
 }
 
 fn width(shell: &mut Shell, id: &str) -> f32 {
@@ -455,16 +460,18 @@ fn gpui_workspace_extras() {
     );
 
     j.step("at 1180 wide a terminal opened in the dock shows its whole tab, clear of the strip's arrows");
+    shell.click("scripts-dock:position");
+    let (roomy, _) = shell.wait(SETTLE, |d| scripts(d)["position"] == json!("bottom"));
+    let whole = active_tab(&mut shell).map_or(0.0, |pill| f32::from(pill.size.width));
+    shell.click("scripts-dock:position");
+    shell.wait(SETTLE, |d| scripts(d)["position"] == json!("right"));
     shell.resize(1180.0, 900.0);
     let active_shows = |shell: &mut Shell| {
-        let n = scripts(&shell.dump())["dock"]["tab"]["terminal"].as_u64();
-        let tab = n.map(|n| format!("scripts-dock:tab:terminal:{n}"));
-        let [pill, close] = [tab.clone(), tab.map(|t| format!("{t}:close"))]
-            .map(|id| id.and_then(|id| shell.bounds_of(&id)));
+        let pill = active_tab(shell);
         let arrows =
             ["scripts-dock:tabs-left", "scripts-dock:tabs-right"].map(|id| shell.bounds_of(id));
-        pill.zip(close).is_some_and(|(pill, close)| {
-            close.right() <= pill.right()
+        pill.is_some_and(|pill| {
+            f32::from(pill.size.width) >= whole - 0.5
                 && arrows
                     .iter()
                     .flatten()
@@ -478,9 +485,9 @@ fn gpui_workspace_extras() {
     });
     let opened = active_shows(&mut shell);
     j.guard(
-        "the shell's tab shows once the window narrows, and so does the next one's",
-        resized && opened,
-        json!({ "afterResize": resized, "afterOpen": opened }),
+        "the shell's tab is as wide as with room to spare once the window narrows, and so is the next one's",
+        roomy && whole > 0.0 && resized && opened,
+        json!({ "measured": roomy && whole > 0.0, "afterResize": resized, "afterOpen": opened }),
     );
 
     j.step("a dock that moves keeps its active tab in view, even one scrolled away before");

@@ -185,9 +185,10 @@
         {
           "evidence": {
             "afterOpen": true,
-            "afterResize": true
+            "afterResize": true,
+            "measured": true
           },
-          "guard": "the shell's tab shows once the window narrows, and so does the next one's",
+          "guard": "the shell's tab is as wide as with room to spare once the window narrows, and so is the next one's",
           "ok": true
         }
       ],

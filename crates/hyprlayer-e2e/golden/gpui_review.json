@@ -169,6 +169,14 @@
         },
         {
           "evidence": {
+            "between": true,
+            "listed": true
+          },
+          "guard": "with two long comments over it, Binary file still sits between them and the footer",
+          "ok": true
+        },
+        {
+          "evidence": {
             "blocks": [
               {
                 "line": 2,

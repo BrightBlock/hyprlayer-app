@@ -422,7 +422,7 @@
             "inside": true,
             "whole": true
           },
-          "guard": "both are drawn wider than at the normal size, not cut short, and New worktree stays in the window",
+          "guard": "both grow as much as New worktree does, not cut short, and it stays in the window",
           "ok": true
         }
       ],

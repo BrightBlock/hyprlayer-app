@@ -75,12 +75,18 @@
       "guards": [
         {
           "evidence": {
-            "over": [
-              [],
-              []
-            ]
+            "account": {
+              "onHover": true,
+              "opened": true,
+              "over": 0
+            },
+            "settings": {
+              "onHover": true,
+              "opened": true,
+              "over": 0
+            }
           },
-          "guard": "neither Settings nor the account button leaves a tooltip over its menu",
+          "guard": "Settings and the account button each show a tooltip on a hover, and none over their open menu",
           "ok": true
         }
       ],

@@ -333,6 +333,13 @@
       "guards": [
         {
           "evidence": {
+            "sameHeight": true
+          },
+          "guard": "in a folder with more files than fit, a file's row is as tall as a folder's",
+          "ok": true
+        },
+        {
+          "evidence": {
             "chosen": "$SANDBOX/home/code/demo"
           },
           "guard": "both repositories list, \"de\" leaves demo, a click opens it, and Choose returns it",
