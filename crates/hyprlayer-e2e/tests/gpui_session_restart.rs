@@ -79,6 +79,16 @@ fn users(d: &Value) -> usize {
         .map_or(0, |kinds| kinds.iter().filter(|k| *k == "user").count())
 }
 
+fn replies(d: &Value, marker: &str) -> usize {
+    d["session"]["rows"].as_array().map_or(0, |rows| {
+        rows.iter()
+            .filter(|r| r["kind"] == "assistant")
+            .filter_map(|r| r["text"].as_str())
+            .map(|t| t.matches(marker).count())
+            .sum()
+    })
+}
+
 fn auth_card(d: &Value) -> Option<String> {
     d["painted"].as_array()?.iter().find_map(|p| {
         let id = p.as_str()?.strip_prefix("auth:")?.strip_suffix(":retry")?;
@@ -222,6 +232,50 @@ fn gpui_session_restart() {
         "its turn runs and ends with no sync notice",
         focused && answered && seen.iter().all(|c| c["busy"] == false && in_sync(c)),
         json!({ "composer": composer(&d), "seen": seen }),
+    );
+
+    j.step("the server is killed while the tab streams a reply, and the tab reconnects");
+    goal_stub::control(
+        &sandbox,
+        "script",
+        r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"E2E_HALF a reply"}},"session_id":"{sid}","parent_tool_use_id":null}"#,
+    );
+    goal_stub::control(&sandbox, "script-hold", "");
+    let focused = shell.click("composer:input");
+    shell.type_text("E2E_KILLED");
+    shell.key("enter");
+    let (streams, _) = shell.wait(SETTLE, |d| busy(d) && replies(d, "E2E_HALF") == 1);
+    watch(&mut shell, WATCH);
+    let crashed = io.handle().block_on(server.crash());
+    let (lost, _) = shell.wait(SETTLE, |d| d["connection"]["state"] == "lost");
+    goal_stub::clear(&sandbox, "script");
+    goal_stub::clear(&sandbox, "script-hold");
+    goal_stub::control(&sandbox, "release", "");
+    std::thread::sleep(Duration::from_secs(1));
+    goal_stub::clear(&sandbox, "release");
+    let server = io.handle().block_on(Server::start(&sandbox));
+    let client = server.client();
+    shell.wait(SETTLE, |d| {
+        painted(d, "recovery-retry") || d["connection"]["state"] == "connected"
+    });
+    if painted(&shell.dump(), "recovery-retry") {
+        shell.click("recovery-retry");
+    }
+    let (woken, _) = shell.wait(SETTLE, |d| {
+        d["connection"]["state"] == "connected" && at_rest(d, &sid, 5)
+    });
+    watch(&mut shell, WATCH);
+    let d = shell.dump();
+    j.guard(
+        "the half reply is in the tab once, and the restart's wake ran after it",
+        focused
+            && streams
+            && crashed
+            && lost
+            && woken
+            && at_rest(&d, &sid, 5)
+            && replies(&d, "E2E_HALF") == 1,
+        json!({ "shown": replies(&d, "E2E_HALF"), "users": users(&d), "kinds": d["session"]["kinds"] }),
     );
 
     j.step("a start the server's stop cuts off offers Retry first");

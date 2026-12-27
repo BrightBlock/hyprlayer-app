@@ -661,6 +661,16 @@
             "ran": false,
             "turnStatus": "interrupted"
           },
+          "guard": "nor does it with a message sent before the gap ends",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "cancelledBeforeEnd": true,
+            "echoed": false,
+            "ran": false,
+            "turnStatus": "interrupted"
+          },
           "guard": "a stop hands back a command, and OpenCode never runs it",
           "ok": true
         }
@@ -801,6 +811,21 @@
         }
       ],
       "step": "a turn that fails before any reply ends once, as failed"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "kept": [
+              "model="
+            ],
+            "repliesToTheWake": 1
+          },
+          "guard": "the chat has what it had received, then the wake's own reply",
+          "ok": true
+        }
+      ],
+      "step": "a reply the server is killed in is in the chat once, though OpenCode has it too"
     },
     {
       "guards": [

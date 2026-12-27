@@ -94,6 +94,90 @@
         }
       ],
       "step": "a client attaching after the block was saved gets no partial text"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "atMostOneWriteForTenTokens": true,
+            "manyTokens": true
+          },
+          "guard": "streaming writes to the database every two seconds, not on every token",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "isWhatClaudeSaid": true,
+            "lostOnlyTheEnd": true,
+            "replies": 1
+          },
+          "guard": "the chat has one reply, the text the client saw but for its last seconds",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "namesTheEnd": true,
+            "woken": true
+          },
+          "guard": "the wake tells claude where the chat's copy ends, and that the rest is not in it",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "pieces": 0
+          },
+          "guard": "nothing is kept beside the chat once it is in it",
+          "ok": true
+        }
+      ],
+      "step": "a reply the server is killed in stays in the chat, up to its last save"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "hasAllTheClientSaw": true,
+            "replies": 1
+          },
+          "guard": "the chat has one reply, with all the client saw",
+          "ok": true
+        }
+      ],
+      "step": "a reply a clean stop cuts off is kept whole"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "runs": [
+              {
+                "how": "killed",
+                "noPiecesAfter": true,
+                "replies": 1,
+                "savedWhileWriting": true,
+                "streamed": true
+              },
+              {
+                "how": "rewound",
+                "noPiecesAfter": true,
+                "replies": 0,
+                "savedWhileWriting": true,
+                "streamed": true
+              }
+            ]
+          },
+          "guard": "each takes its saved pieces with it, and only the killed one keeps the reply",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "exit": 0
+          },
+          "guard": "shutdown stops the server cleanly",
+          "ok": true
+        }
+      ],
+      "step": "a session killed or rewound as it writes leaves no pieces behind"
     }
   ]
 }

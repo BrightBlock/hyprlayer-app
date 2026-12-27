@@ -590,7 +590,10 @@ impl Stub {
     /// Reads the inbox until it is empty, answering each message, then ends.
     fn run(self: &Arc<Self>, id: &str, stop: &AtomicBool, moved: &AtomicBool, control: &Control) {
         let deadline = Instant::now() + Duration::from_secs(5);
-        while self.subscribers.lock().unwrap().is_empty() && Instant::now() < deadline {
+        while !control.cut_command
+            && self.subscribers.lock().unwrap().is_empty()
+            && Instant::now() < deadline
+        {
             std::thread::sleep(Duration::from_millis(20));
         }
         self.cut.lock().unwrap().clone_from(&control.cut);

@@ -723,7 +723,7 @@ async fn opencode_resume() {
             json!({ "heard": heard }),
         );
     }
-    for cut in [true, false] {
+    for (cut, sent_at_once) in [(true, false), (true, true), (false, false)] {
         stub_delays(&sandbox, json!({ "reply": 3000 }));
         let running = "A turn stopped with a command waiting.";
         send(&mut j, &client, &id, running).await;
@@ -731,24 +731,33 @@ async fn opencode_resume() {
         tokio::time::sleep(Duration::from_millis(300)).await;
         stub_delays(&sandbox, json!({ "cutCommand": cut }));
         let command = "/stub-hello never";
-        let cmid = format!("command-stopped-{cut}");
+        let cmid = format!("command-stopped-{cut}-{sent_at_once}");
         send_steer(&mut j, &client, &id, command, &cmid).await;
         client
             .interrupt_session(id.clone())
             .await
             .expect("interrupt_session");
+        let after = "What did you run?";
+        let next = format!("after-{cmid}");
+        if sent_at_once {
+            send_steer(&mut j, &client, &id, after, &next).await;
+        }
         let back = hand_back(&mut events, &cmid).await;
         stub_delays(&sandbox, json!({}));
-        let after = "What did you run?";
-        send(&mut j, &client, &id, after).await;
+        if !sent_at_once {
+            send_steer(&mut j, &client, &id, after, &next).await;
+        }
         let (_, reply) = turn(&mut events, after).await;
         let ran = reply
             .as_deref()
             .is_none_or(|r| r.contains("stub-hello never"));
         j.guard(
-            match cut {
-                true => "a stop hands back the command the gap took, and OpenCode never runs it",
-                false => "a stop hands back a command, and OpenCode never runs it",
+            match (cut, sent_at_once) {
+                (true, false) => {
+                    "a stop hands back the command the gap took, and OpenCode never runs it"
+                }
+                (true, true) => "nor does it with a message sent before the gap ends",
+                (false, _) => "a stop hands back a command, and OpenCode never runs it",
             },
             back.cancelled_before_end && !back.echoed && !ran,
             json!({ "cancelledBeforeEnd": back.cancelled_before_end, "echoed": back.echoed,
@@ -985,6 +994,39 @@ async fn opencode_resume() {
             && said.as_deref() == Some("⚠ OpenCode error: model gone")
             && extra == 0,
         json!({ "said": said, "turnStatus": status_of(&seen), "laterTurnEnds": extra }),
+    );
+
+    j.step("a reply the server is killed in is in the chat once, though OpenCode has it too");
+    stub_delays(&sandbox, json!({ "partial": true, "midText": 30000 }));
+    let cut = "A reply the server dies in.";
+    send(&mut j, &client, &id, cut).await;
+    sent(&mut events, cut).await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    drop(events);
+    let crashed = server.crash().await;
+    stub_delays(&sandbox, json!({}));
+    let server = Server::start(&sandbox).await;
+    let client = server.client();
+    j.call(
+        &client,
+        Request::SetEnvOverlay {
+            vars: BTreeMap::from([("LANG".to_string(), "C.UTF-8".to_string())]),
+        },
+    )
+    .await
+    .expect("set_env_overlay");
+    let woken = |text: &str| text.contains("hyprlayer restarted at");
+    let deadline = Instant::now() + IO;
+    while replies_to(&client, &id, woken).await.is_empty() && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let events = resume(&client, &id).await;
+    let kept = replies_to(&client, &id, |text| text == cut).await;
+    let after = replies_to(&client, &id, woken).await;
+    j.guard(
+        "the chat has what it had received, then the wake's own reply",
+        crashed && kept == ["model="] && matches!(&after[..], [reply] if reply.contains(cut)),
+        json!({ "kept": kept, "repliesToTheWake": after.len() }),
     );
 
     j.step("a resume after OpenCode's data is wiped starts a new session and says so");
@@ -1371,6 +1413,20 @@ async fn opencode_resume() {
     );
 
     j.finish();
+}
+
+async fn replies_to(client: &RpcClient, id: &str, asked: impl Fn(&str) -> bool) -> Vec<String> {
+    let log = client.get_session_log(id.to_string()).await;
+    (log.expect("get_session_log").into_iter())
+        .map(|row| row.event)
+        .skip_while(|e| !matches!(e, SessionEvent::UserMessage { text, .. } if asked(text)))
+        .skip(1)
+        .take_while(|e| !matches!(e, SessionEvent::UserMessage { .. }))
+        .filter_map(|e| match e {
+            SessionEvent::AssistantText { text, .. } => Some(text),
+            _ => None,
+        })
+        .collect()
 }
 
 async fn parts_after(client: &RpcClient, id: &str, asked: &str) -> Vec<String> {

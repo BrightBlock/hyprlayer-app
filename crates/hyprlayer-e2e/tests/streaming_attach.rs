@@ -1,12 +1,14 @@
-//! A client attaching while a text block streams sees what the block already
-//! said: partial text is never stored, so the replay alone would start it mid-sentence.
+// WHY: the log has no partial text, so a client attaching mid-block is given what the block already said.
 
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use hyprlayer_core::{Harness, LogCursor, SessionEvent, Stage};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
-use hyprlayer_e2e::{Journey, Request, Sandbox, Server, json, text};
-use hyprlayer_server::client::EventStream;
+use hyprlayer_e2e::{Journey, Request, Sandbox, Server, eventually, json, text};
+use hyprlayer_server::client::{EventStream, RpcClient};
 use hyprlayer_server::streams::StreamStartOpts;
 
 const IO: Duration = Duration::from_secs(20);
@@ -17,14 +19,25 @@ const FAKE_CLAUDE: &str = r#"#!/bin/sh
 sid=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    --session-id) sid="$2"; shift 2 ;;
+    --session-id|--resume) sid="$2"; shift 2 ;;
     *) shift ;;
   esac
 done
 gate="$(dirname "$0")/../release"
 delta() { printf '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"%s"}},"session_id":"%s","parent_tool_use_id":null}\n' "$1" "$sid"; }
 while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$gate.$sid.stdin"
   printf '{"type":"system","subtype":"init","session_id":"%s","model":"claude-e2e","tools":[]}\n' "$sid"
+  case "$line" in
+    *E2E_LONG*)
+      n=0
+      while [ $n -lt 1200 ]; do
+        n=$((n + 1))
+        delta "word$n "
+        sleep 0.03
+      done
+      ;;
+  esac
   delta "Rivers carve "
   delta "their patience "
   # Left in place: the title request runs this script too and waits on the same gate.
@@ -141,7 +154,227 @@ async fn streaming_attach() {
         json!({ "events": shape(&after_seen) }),
     );
 
+    drop((first, late, after));
+
+    j.step("a reply the server is killed in stays in the chat, up to its last save");
+    let id = session.id.clone();
+    let db = sandbox.app_data.join("hyprlayer.db");
+    let stdin = sandbox.root.join(format!("release.{id}.stdin"));
+    let (mut events, seen) = long_reply(&client, &id, "E2E_LONG until killed", 40).await;
+    let commits = commits_in(&db);
+    let more = recv_for(&mut events, Duration::from_secs(5)).await;
+    let (tokens, commits) = (more.len(), commits_in(&db).saturating_sub(commits));
+    let streamed = partial_text(&seen) + &partial_text(&more);
+    j.note(
+        "streamingFiveSeconds",
+        json!({ "tokens": tokens, "databaseCommits": commits }),
+    );
+    j.guard(
+        "streaming writes to the database every two seconds, not on every token",
+        tokens > 40 && commits * 10 <= tokens,
+        json!({ "atMostOneWriteForTenTokens": commits * 10 <= tokens, "manyTokens": tokens > 40 }),
+    );
+    drop(events);
+    let crashed = server.crash().await;
+    let (server, client) = boot(&mut j, &sandbox).await;
+    let kept = replies_after(&client, &id, "E2E_LONG until killed").await;
+    let first_kept = kept.first().cloned().unwrap_or_default();
+    let lost = streamed.len().saturating_sub(first_kept.len());
+    let per_second = partial_text(&more).len() / 5;
+    j.guard(
+        "the chat has one reply, the text the client saw but for its last seconds",
+        crashed
+            && kept.len() == 1
+            && !first_kept.is_empty()
+            && spoken().starts_with(&first_kept)
+            && lost <= per_second * 4,
+        json!({ "replies": kept.len(), "isWhatClaudeSaid": spoken().starts_with(&first_kept),
+                "lostOnlyTheEnd": lost <= per_second * 4 }),
+    );
+    let told = eventually(IO, || wakes(&stdin).len() == 1).await;
+    let wake = wakes(&stdin).pop().unwrap_or_default();
+    let last_words = first_kept.trim_end().rsplit(' ').next().unwrap_or_default();
+    j.guard(
+        "the wake tells claude where the chat's copy ends, and that the rest is not in it",
+        told && !last_words.is_empty()
+            && wake.contains(&format!("{last_words}\\\"."))
+            && wake.contains("it is not in the chat"),
+        json!({ "woken": told, "namesTheEnd": wake.contains(&format!("{last_words}\\\".")) }),
+    );
+    j.guard(
+        "nothing is kept beside the chat once it is in it",
+        kept_pieces(&db, &id) == 0,
+        json!({ "pieces": kept_pieces(&db, &id) }),
+    );
+
+    j.step("a reply a clean stop cuts off is kept whole");
+    let (mut events, seen) = long_reply(&client, &id, "E2E_LONG until stopped", 40).await;
+    let (stopped, rest) = tokio::join!(server.shutdown(&client), recv_for(&mut events, IO));
+    let streamed = partial_text(&seen) + &partial_text(&rest);
+    drop(events);
+    let (server, client) = boot(&mut j, &sandbox).await;
+    let kept = replies_after(&client, &id, "E2E_LONG until stopped").await;
+    let first_kept = kept.first().cloned().unwrap_or_default();
+    j.guard(
+        "the chat has one reply, with all the client saw",
+        stopped.status.success()
+            && kept.len() == 1
+            && !streamed.is_empty()
+            && first_kept.starts_with(&streamed)
+            && spoken().starts_with(&first_kept),
+        json!({ "replies": kept.len(), "hasAllTheClientSaw": first_kept.starts_with(&streamed) }),
+    );
+    eventually(IO, || wakes(&stdin).len() == 2).await;
+
+    j.step("a session killed or rewound as it writes leaves no pieces behind");
+    let mut left = Vec::new();
+    for how in ["killed", "rewound"] {
+        let asked = format!("E2E_LONG until {how}");
+        let (events, seen) = long_reply(&client, &id, &asked, 40).await;
+        let saved = eventually(IO, || kept_pieces(&db, &id) > 0).await;
+        drop(events);
+        match how {
+            "killed" => client.kill_session(id.clone()).await.expect("kill_session"),
+            _ => {
+                let log = client.get_session_log(id.clone()).await.expect("the log");
+                let turns = log
+                    .iter()
+                    .filter(|row| matches!(row.event, SessionEvent::UserMessage { .. }))
+                    .count();
+                drop(
+                    client
+                        .rewind_session_stream(id.clone(), turns as u32, None)
+                        .await
+                        .expect("rewind_session"),
+                );
+            }
+        }
+        let gone = eventually(IO, || kept_pieces(&db, &id) == 0).await;
+        let replies = replies_after(&client, &id, &asked).await.len();
+        left.push(
+            json!({ "how": how, "streamed": !seen.is_empty(), "savedWhileWriting": saved,
+                          "noPiecesAfter": gone, "replies": replies }),
+        );
+    }
+    j.guard(
+        "each takes its saved pieces with it, and only the killed one keeps the reply",
+        left.iter()
+            .map(|run| run["replies"].clone())
+            .collect::<Vec<_>>()
+            == [1, 0]
+            && (left.iter())
+                .all(|run| run["savedWhileWriting"] == true && run["noPiecesAfter"] == true),
+        json!({ "runs": left }),
+    );
+
+    let stopped = server.shutdown(&client).await;
+    j.guard(
+        "shutdown stops the server cleanly",
+        stopped.status.success(),
+        json!({ "exit": stopped.status.code() }),
+    );
+
     j.finish();
+}
+
+async fn boot(j: &mut Journey, sandbox: &Sandbox) -> (Server, Arc<RpcClient>) {
+    let server = Server::start(sandbox).await;
+    let client = server.client();
+    j.call(
+        &client,
+        Request::SetEnvOverlay {
+            vars: BTreeMap::from([("LANG".to_string(), "C.UTF-8".to_string())]),
+        },
+    )
+    .await
+    .expect("set_env_overlay");
+    (server, client)
+}
+
+async fn long_reply(
+    client: &RpcClient,
+    id: &str,
+    text: &str,
+    tokens: usize,
+) -> (EventStream<SessionEvent>, Vec<SessionEvent>) {
+    let (_, _, _, mut events) = client
+        .resume_session_stream(id.to_string(), None, None, None, None)
+        .await
+        .expect("resume_session");
+    client
+        .send_user_message(id.to_string(), text.into(), vec![], None, None, None)
+        .await
+        .expect("send_user_message");
+    let partials = |seen: &[SessionEvent]| partial_text(seen).split_whitespace().count();
+    let seen = recv_until(&mut events, |seen| partials(seen) >= tokens).await;
+    (events, seen)
+}
+
+fn spoken() -> String {
+    (1..=1200).map(|n| format!("word{n} ")).collect()
+}
+
+async fn recv_for(events: &mut EventStream<SessionEvent>, window: Duration) -> Vec<SessionEvent> {
+    let mut seen = Vec::new();
+    let _ = tokio::time::timeout(window, async {
+        while let Some(event) = events.recv().await {
+            seen.push(event);
+        }
+    })
+    .await;
+    seen
+}
+
+async fn replies_after(client: &RpcClient, id: &str, asked: &str) -> Vec<String> {
+    client
+        .get_session_log(id.to_string())
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|row| row.event)
+        .skip_while(|e| !matches!(e, SessionEvent::UserMessage { text, .. } if text == asked))
+        .skip(1)
+        .take_while(|e| !matches!(e, SessionEvent::UserMessage { .. }))
+        .filter_map(|e| match e {
+            SessionEvent::AssistantText { text, .. } => Some(text),
+            _ => None,
+        })
+        .collect()
+}
+
+fn wakes(stdin: &Path) -> Vec<String> {
+    std::fs::read_to_string(stdin)
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| line.contains("[from hyprlayer]"))
+        .map(str::to_string)
+        .collect()
+}
+
+fn kept_pieces(db: &Path, id: &str) -> i64 {
+    rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .and_then(|db| {
+            db.query_row(
+                "SELECT COUNT(*) FROM partial_replies WHERE session_id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+        })
+        .unwrap_or(-1)
+}
+
+// WHY: a WAL frame that ends a commit carries the database's size, and the others carry zero.
+fn commits_in(db: &Path) -> usize {
+    let wal = std::fs::read(db.with_extension("db-wal")).unwrap_or_default();
+    let word = |bytes: &[u8]| u32::from_be_bytes(bytes.try_into().expect("four bytes"));
+    let Some(header) = wal.get(..32) else {
+        return 0;
+    };
+    wal[32..]
+        .chunks(24 + word(&header[8..12]) as usize)
+        .filter(|frame| frame.len() > 24 && frame[8..16] == header[16..24])
+        .filter(|frame| word(&frame[4..8]) != 0)
+        .count()
 }
 
 fn partial_text(events: &[SessionEvent]) -> String {
