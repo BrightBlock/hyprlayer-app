@@ -444,7 +444,8 @@ fn overfull_reply() -> Value {
             category(Some("system_prompt"), "System prompt", 3_200, "used"),
             category(Some("skills"), "Skills", 2_500, "used"),
             { "id": "messages", "name": "Messages", "tokens": 446_300 },
-            category(Some("free_space"), "Free space", 0, "free"),
+            { "name": "Autocompact buffer", "tokens": 33_000 },
+            { "name": "Free space", "tokens": 0 },
         ],
         "totalTokens": 452_000,
         "maxTokens": 400_000,
@@ -479,18 +480,24 @@ fn click_opens(shell: &mut Shell) -> bool {
     opened
 }
 
-fn logged_elsewhere(sandbox: &Sandbox, session: &str, tokens: u32) -> usize {
+fn logged_elsewhere(
+    sandbox: &Sandbox,
+    session: &str,
+    kind: &str,
+    key: &str,
+    value: impl rusqlite::ToSql,
+) -> usize {
     let db = rusqlite::Connection::open(sandbox.app_data.join("hyprlayer.db"))
         .expect("open the profile db");
     db.execute(
         "INSERT INTO session_events (session_id, seq, kind, payload, created_at)
          SELECT session_id, (SELECT MAX(seq) + 1 FROM session_events WHERE session_id = ?1),
-                kind, json_set(payload, '$.contextTokens', ?2), created_at + 1
-           FROM session_events WHERE session_id = ?1 AND kind = 'usage'
+                kind, json_set(payload, ?3, ?4), created_at + 1
+           FROM session_events WHERE session_id = ?1 AND kind = ?2
           ORDER BY seq DESC LIMIT 1",
-        rusqlite::params![session, tokens],
+        rusqlite::params![session, kind, key, value],
     )
-    .expect("log another server's call")
+    .expect("log another server's event")
 }
 
 #[test]
@@ -580,9 +587,11 @@ fn gpui_context_unanswered() {
     shell.click("status:ctx:row:Skills");
     let d = shell.dump();
     j.guard(
-        "its own 113% shows, with a used row that names no kind, and skills of fractional sizes open",
+        "its own 113% shows, each row that names no kind falls where it belongs, and skills of fractional sizes open",
         ended && metered && opened
-            && row(&d, "Messages").is_some()
+            && row(&d, "Messages").is_some_and(|r| r["kind"] == "used")
+            && row(&d, "Autocompact buffer").is_some_and(|r| r["kind"] == "buffer")
+            && row(&d, "Free space").is_some_and(|r| r["kind"] == "free")
             && row(&d, "tidy-changelog").is_some(),
         json!({ "context": context(&d), "rows": rows(&d) }),
     );
@@ -613,7 +622,7 @@ fn gpui_context_unanswered() {
     let mut between = None;
     shell = shell.reopen_after(&io, &sandbox, |_| {
         let killed = io.handle().block_on(server.kill());
-        let logged = logged_elsewhere(&sandbox, &sid, 390_000);
+        let logged = logged_elsewhere(&sandbox, &sid, "usage", "$.contextTokens", 390_000);
         between = Some((
             killed,
             logged,
@@ -630,6 +639,32 @@ fn gpui_context_unanswered() {
         "the chat has moved past its stored answer, so its tokens show alone",
         killed && logged == 1 && tokens_only && !opened,
         json!({ "context": context(&d), "opened": opened }),
+    );
+
+    j.step("measured again, then cleared under that older server");
+    let ended = turn(&mut shell, "E2E_BEFORE_CLEAR");
+    let (metered, _) = shell.wait(SETTLE, |d| *context(d) == nearly);
+    let mut between = None;
+    shell = shell.reopen_after(&io, &sandbox, |_| {
+        let killed = io.handle().block_on(server.kill());
+        let cleared = logged_elsewhere(&sandbox, &sid, "init", "$.claudeSessionId", "cleared");
+        between = Some((
+            killed,
+            cleared,
+            io.handle().block_on(Server::start(&sandbox)),
+        ));
+    });
+    let (killed, cleared, next) = between.expect("the server came back");
+    server = next;
+    shell.wait(SETTLE, |d| d["connection"]["state"] == "connected");
+    show(&mut shell, &project, &ws, &sid);
+    let (loaded, _) = shell.wait(SETTLE, |d| users(d) > 0);
+    std::thread::sleep(QUIET);
+    let d = shell.dump();
+    j.guard(
+        "the old conversation's figure does not come back",
+        ended && metered && killed && cleared == 1 && loaded && context(&d).is_null(),
+        json!({ "context": context(&d) }),
     );
 
     j.step("measured again, then resumed on a claude too old to be asked");

@@ -131,10 +131,14 @@ fn whole(figure: f64) -> u32 {
 }
 
 fn kind_of(category: &Category) -> Option<ContextKind> {
-    match (category.kind.as_deref(), category.id.as_deref()) {
+    // WHY: claude 2.1.257 sends a category's name alone.
+    let id = category.id.as_deref().unwrap_or(&category.name);
+    match (category.kind.as_deref(), id) {
         (Some("used"), _) => Some(ContextKind::Used),
-        (Some("free"), _) | (None, Some("free_space")) => Some(ContextKind::Free),
-        (Some("buffer"), _) | (None, Some("autocompact_buffer")) => Some(ContextKind::Buffer),
+        (Some("free"), _) | (None, "free_space" | "Free space") => Some(ContextKind::Free),
+        (Some("buffer"), _) | (None, "autocompact_buffer" | "Autocompact buffer") => {
+            Some(ContextKind::Buffer)
+        }
         (Some("deferred"), _) => Some(ContextKind::Deferred),
         (Some(_), _) => None,
         (None, _) if category.is_deferred == Some(true) => Some(ContextKind::Deferred),

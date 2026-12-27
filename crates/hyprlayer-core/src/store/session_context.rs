@@ -107,7 +107,14 @@ impl Db {
                                  WHERE e.session_id = c.session_id AND e.seq > c.seq
                                    AND (e.kind IN ('usage', 'compactBoundary')
                                         OR e.kind = 'turnDone'
-                                           AND json_extract(e.payload, '$.contextTokens') IS NOT NULL))",
+                                           AND json_extract(e.payload, '$.contextTokens') IS NOT NULL
+                                        OR e.kind = 'init'
+                                           AND json_extract(e.payload, '$.claudeSessionId') <>
+                                               (SELECT json_extract(i.payload, '$.claudeSessionId')
+                                                  FROM session_events i
+                                                 WHERE i.session_id = c.session_id AND i.kind = 'init'
+                                                   AND i.seq <= c.seq
+                                                 ORDER BY i.seq DESC LIMIT 1)))",
                 [],
             )?;
             Ok(())

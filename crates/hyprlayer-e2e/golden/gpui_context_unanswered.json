@@ -79,10 +79,11 @@
               "  plan-release | 1.5k | 0.4% | used",
               "  tidy-changelog | 1.0k | 0.3% | used",
               "Messages | 446.3k | 111.6% | used",
-              "Free space | 0 | 0% | free"
+              "Free space | 0 | 0% | free",
+              "Autocompact buffer | 33.0k | 8.3% | buffer"
             ]
           },
-          "guard": "its own 113% shows, with a used row that names no kind, and skills of fractional sizes open",
+          "guard": "its own 113% shows, each row that names no kind falls where it belongs, and skills of fractional sizes open",
           "ok": true
         }
       ],
@@ -127,6 +128,18 @@
         }
       ],
       "step": "a server too old to measure takes the chat on, and this one comes back"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "context": null
+          },
+          "guard": "the old conversation's figure does not come back",
+          "ok": true
+        }
+      ],
+      "step": "measured again, then cleared under that older server"
     },
     {
       "guards": [
