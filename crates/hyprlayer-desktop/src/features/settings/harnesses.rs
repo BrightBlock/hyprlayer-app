@@ -13,6 +13,8 @@ mod opencode;
 mod providers_dialog;
 mod sign_in;
 
+pub(crate) use login::open_lead_codex as open_lead_codex_login;
+
 use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;

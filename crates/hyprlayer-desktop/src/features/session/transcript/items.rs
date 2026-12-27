@@ -108,7 +108,7 @@ impl Transcript {
                 auth_prompt,
             } => {
                 let text = self.assistant(id, text, *streaming, cx);
-                if !auth_prompt {
+                if !auth_prompt || !self.model.read(cx).asks_sign_in(cx) {
                     return text;
                 }
                 div()
@@ -205,7 +205,7 @@ impl Transcript {
                 auth_prompt,
                 cut_off,
             } => {
-                let auth = auth_prompt.then(|| {
+                let auth = (*auth_prompt && self.model.read(cx).asks_sign_in(cx)).then(|| {
                     div().flex().justify_center().child(tracked_with(
                         || format!("auth:{id}"),
                         self.auth_actions(id, *cut_off, cx),

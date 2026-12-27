@@ -22,6 +22,7 @@ use super::drafts::{self, Drafts};
 use super::drawer::{Drawer, DrawerEvent};
 use super::handoff;
 use super::history::Nav;
+use super::lead_sign_in;
 use super::model::{SessionModel, SessionNotice};
 use super::question::Question;
 use super::store::{self, SessionEntry, Timing};
@@ -31,6 +32,7 @@ use crate::events::Topic;
 use crate::features::goals::{Launch, StartRequest};
 use crate::format;
 use crate::io::Io;
+use crate::navigation::SignIns;
 use crate::query::{Query, fetch};
 use crate::tabs::tree::HANDOFF;
 
@@ -311,6 +313,11 @@ impl Composer {
                 }
                 SessionNotice::ErrorCleared if this.error.take().is_some() => cx.notify(),
                 _ => {}
+            }),
+            cx.observe_global_in::<SignIns>(window, |this, window, cx| {
+                if lead_sign_in::landed(cx) && this.lead_signed_out(cx) {
+                    this.retry_lead(window, cx);
+                }
             }),
         ];
         self.drawer

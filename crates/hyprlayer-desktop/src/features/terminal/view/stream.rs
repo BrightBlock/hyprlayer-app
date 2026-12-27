@@ -664,6 +664,11 @@ async fn open_fresh(
             .await
             .map(fresh)
             .map_err(wire),
+        Kind::Setup(SetupCommand::LeadCodexSignIn) => client
+            .spawn_lead_codex_sign_in_stream(cols, rows)
+            .await
+            .map(fresh)
+            .map_err(wire),
         Kind::Output { .. } => Err("output has no PTY".into()),
     }
 }

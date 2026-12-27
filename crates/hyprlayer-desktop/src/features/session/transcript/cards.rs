@@ -13,6 +13,8 @@ use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use hyprlayer_ui::{fonts, markdown};
 
+use super::super::lead_sign_in;
+use super::super::model::SignInAt;
 use super::super::rows::{Ask, Body, Permission, Plan, Row, Status, Tool};
 use super::super::store::QueuedMessage;
 use super::super::subagents::Left;
@@ -568,20 +570,19 @@ impl Transcript {
 
     /// `AuthPromptCard`.
     pub(super) fn auth_card(&self, id: &str, cx: &mut Context<Self>) -> AnyElement {
-        let label = self
-            .model
-            .read(cx)
-            .entry()
-            .map_or("The agent", |e| harness_label(e.harness));
+        let model = self.model.read(cx);
+        let title = match model.sign_in_at(cx) {
+            SignInAt::Lead => lead_sign_in::TITLE.to_string(),
+            SignInAt::Harness | SignInAt::Unknown => {
+                let label = (model.entry()).map_or("The agent", |e| harness_label(e.harness));
+                format!("{label} couldn't sign in")
+            }
+        };
         tracked_with(
             || format!("auth:{id}"),
             q_card(cx)
                 .relative()
-                .child(card_title(
-                    Key::Lock,
-                    &format!("{label} couldn't sign in"),
-                    cx,
-                ))
+                .child(card_title(Key::Lock, &title, cx))
                 .child(self.auth_actions(id, false, cx)),
         )
         .into_any_element()
@@ -603,30 +604,39 @@ impl Transcript {
             true => (Look::Ghost, Look::Primary),
             false => (Look::Primary, Look::Ghost),
         };
-        let settings = tracked(
-            settings.clone(),
-            web_button_state(
-                settings,
-                format!("Open {} settings", harness_label(harness)),
-                settings_look,
-                Scale::Md,
-                false,
-                retrying,
-                cx,
-            )
-            .when(!retrying, |el| {
-                el.on_click(
-                    cx.listener(move |_, _, _, cx| cx.emit(TranscriptEvent::OpenSettings(harness))),
+        let settings = match model.read(cx).sign_in_at(cx) {
+            SignInAt::Lead => {
+                let (connection, io) = model.read(cx).link();
+                let id = format!("auth:{id}:sign-in");
+                lead_sign_in::button(id, settings_look, retrying, &connection, &io, cx)
+            }
+            SignInAt::Harness | SignInAt::Unknown => tracked(
+                settings.clone(),
+                web_button_state(
+                    settings,
+                    format!("Open {} settings", harness_label(harness)),
+                    settings_look,
+                    Scale::Md,
+                    false,
+                    retrying,
+                    cx,
                 )
-            }),
-        );
+                .when(!retrying, |el| {
+                    el.on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(TranscriptEvent::OpenSettings(harness))
+                    }))
+                }),
+            )
+            .into_any_element(),
+        };
         let retry = tracked(
             retry.clone(),
             web_button_state(retry, "Retry", retry_look, Scale::Md, retrying, false, cx)
                 .when(!retrying, |el| {
                     el.on_click(move |_, _, cx| model.update(cx, |m, cx| m.retry_auth(cx)))
                 }),
-        );
+        )
+        .into_any_element();
         let [first, second] = match retry_first {
             true => [retry, settings],
             false => [settings, retry],

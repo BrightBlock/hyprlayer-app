@@ -76,6 +76,7 @@ pub enum SetupCommand {
     Shell(String),
     /// The hyprlayer CLI with these arguments.
     Cli(Vec<String>),
+    LeadCodexSignIn,
 }
 
 impl Kind {

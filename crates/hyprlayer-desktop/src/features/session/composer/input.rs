@@ -172,6 +172,18 @@ impl Composer {
             .is_some_and(|s| !s.can_send())
     }
 
+    pub(super) fn lead_signed_out(&self, cx: &App) -> bool {
+        (self.session.as_ref()).is_some_and(|m| m.read(cx).lead_signed_out())
+    }
+
+    pub(super) fn retry_lead(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.text(cx).trim().is_empty() && self.attachments.is_empty() {
+            self.update_session(cx, |m, cx| m.retry_lead_auth(cx));
+        } else {
+            self.submit(Timing::NextStep, window, cx);
+        }
+    }
+
     pub(super) fn submit(&mut self, timing: Timing, window: &mut Window, cx: &mut Context<Self>) {
         self.send(timing, true, window, cx);
     }
@@ -337,6 +349,7 @@ impl Composer {
         self.unmark_after_pull = self.sync_blocks(cx);
         model.update(cx, |m, cx| {
             m.clear_divider(cx);
+            m.clear_error(cx);
             m.send_armed(text, attachments, prompt_name, timing, cx);
         });
         self.set_text("", 0, window, cx);

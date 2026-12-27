@@ -26,7 +26,9 @@ use serde_json::{Value, json};
 
 pub use dock::{LeadDockOverlay, LeadDockProps, LeadDockView, LeadPanelView};
 
-use crate::navigation::Navigation;
+use crate::features::session::lead_sign_in;
+use crate::navigation::{Navigation, SignIns};
+use crate::services::Services;
 
 /// The dock's ask field, kept across renders.
 pub struct LeadAsk {
@@ -37,6 +39,7 @@ pub struct LeadAsk {
     dock: WeakEntity<LeadDockView>,
     project: String,
     _input: Subscription,
+    _signed_in: Subscription,
 }
 
 impl LeadAsk {
@@ -56,12 +59,19 @@ impl LeadAsk {
                 |this, _, event: &InputEvent, window, cx| match event {
                     InputEvent::PressEnter { .. } => this.submit(window, cx),
                     InputEvent::Change => {
-                        this.error = None;
+                        let empty = this.draft(cx).is_empty();
+                        this.error =
+                            (this.error.take()).filter(|e| !empty && lead_sign_in::needed(e));
                         cx.notify()
                     }
                     _ => {}
                 },
             );
+        let signed_in = cx.observe_global_in::<SignIns>(window, |this, window, cx| {
+            if lead_sign_in::landed(cx) && this.error.as_ref().is_some_and(lead_sign_in::needed) {
+                this.submit(window, cx);
+            }
+        });
         Self {
             input,
             sending: false,
@@ -69,6 +79,7 @@ impl LeadAsk {
             dock,
             project,
             _input: typed,
+            _signed_in: signed_in,
         }
     }
 
@@ -108,6 +119,17 @@ impl gpui::Render for LeadAsk {
             el.on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
         });
         let error = self.error.as_ref().map(|e| {
+            if lead_sign_in::needed(e) {
+                let retry = cx.listener(|this, _, window, cx| this.submit(window, cx));
+                let services = cx.global::<Services>();
+                return div().py(zpx(6.0)).child(lead_sign_in::card(
+                    "lead-ask-sign-in",
+                    Box::new(retry),
+                    &services.connection,
+                    &services.io,
+                    cx,
+                ));
+            }
             let dismiss: hyprlayer_ui::button::OnClick = Box::new(cx.listener(|this, _, _, cx| {
                 this.error = None;
                 cx.notify();
@@ -277,6 +299,7 @@ impl LeadDockView {
             "reply": self.lead_reply(cx),
             "chat": chat["rows"],
             "drawer": chat["composer"]["drawer"],
+            "composer": chat["composer"]["text"],
             "busy": self.lead_model(cx).and_then(|m| {
                 m.read(cx).entry().map(|e| crate::features::session::store::is_busy(&e.view))
             }),

@@ -11,6 +11,7 @@ pub(crate) mod drawer;
 mod handoff;
 mod history;
 pub(crate) mod kept;
+pub(crate) mod lead_sign_in;
 pub(crate) mod live;
 pub mod model;
 mod place;

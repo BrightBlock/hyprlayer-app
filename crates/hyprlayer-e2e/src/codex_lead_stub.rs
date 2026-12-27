@@ -31,7 +31,11 @@ pub fn logins(sandbox: &Sandbox) -> Vec<Value> {
         .collect()
 }
 
-fn set_control(sandbox: &Sandbox, name: &str) {
+pub fn clear_control(sandbox: &Sandbox, name: &str) {
+    std::fs::remove_file(sandbox.root.join("codex-control").join(name)).expect("clear a control");
+}
+
+pub fn set_control(sandbox: &Sandbox, name: &str) {
     let dir = sandbox.root.join("codex-control");
     std::fs::create_dir_all(&dir).expect("create the control dir");
     std::fs::write(dir.join(name), "").expect("write a control");
