@@ -417,7 +417,7 @@ impl AgentControlService<'_> {
             if !agents.decide(terminal_id, &held.id, decision) {
                 return Err(screen_gone());
             }
-            agents.answered(terminal_id, target.ask);
+            agents.answered(terminal_id, target.ask, Some(&held.id));
             tracing::info!(
                 "terminal {terminal_id}: {} {} by {label} ({}) through its hook",
                 held.tool,
@@ -489,7 +489,7 @@ impl AgentControlService<'_> {
             parse_prompt(&engine_id, rows)
         })
         .await?;
-        agents.answered(terminal_id, ask);
+        agents.answered(terminal_id, ask, None);
         // claude fires no hook after a deny; the settle idles it once its input box is back.
         agents.note_input(terminal_id);
         tracing::info!(

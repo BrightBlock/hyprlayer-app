@@ -1,0 +1,138 @@
+{
+  "scenario": "codex_remote_auto_review_asks",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "controllable": true,
+            "lastReply": "done: remote-auto",
+            "states": [
+              "working",
+              "idle"
+            ]
+          },
+          "guard": "remote codex under auto_review never enters awaiting_permission when codex settles the ask",
+          "ok": true
+        }
+      ],
+      "step": "remote codex: auto_review ask settled by codex never asks"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "handover": [
+              "awaiting_permission"
+            ],
+            "resolved": [
+              "working",
+              "idle"
+            ],
+            "review": [
+              "working"
+            ]
+          },
+          "guard": "remote codex stays working until requestApproval arrives, then enters awaiting_permission and clears on serverRequest/resolved",
+          "ok": true
+        }
+      ],
+      "step": "remote codex: late handover via requestApproval raises awaiting_permission"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "asked": [
+              "working",
+              "awaiting_permission"
+            ],
+            "lastReply": "done: kid-ask",
+            "resolved": [
+              "working",
+              "idle"
+            ]
+          },
+          "guard": "sub-agent requestApproval under auto_review raises awaiting_permission and clears on serverRequest/resolved",
+          "ok": true
+        }
+      ],
+      "step": "remote codex: sub-agent ask raises awaiting_permission and clears on resolve"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "allowedWhileRunning": [
+              "working"
+            ],
+            "declinedCarryingOn": [
+              "working"
+            ],
+            "guardianAlias": [
+              "working",
+              "idle"
+            ],
+            "user": [
+              "working",
+              "awaiting_permission"
+            ]
+          },
+          "guard": "user clears to working immediately on allow and decline even with shell-wrapped request commands, and guardian_subagent stays working until idle",
+          "ok": true
+        }
+      ],
+      "step": "remote codex: thread/settings/updated toggles user and guardian_subagent"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "afterReply": "done: lead-answered",
+            "autoAskedSpawner": false,
+            "autoNotified": false,
+            "autoStates": [
+              "working",
+              "idle"
+            ],
+            "handoverNotified": true,
+            "hasPromptId": true,
+            "spawnerHeardAsk": true
+          },
+          "guard": "auto-settle sends neither UiRequest::Notify nor a spawner ask notice; late handover sends both and answer_prompt settles it",
+          "ok": true
+        }
+      ],
+      "step": "spawned remote codex: auto-settle never notifies or wakes the spawner, late handover does"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "distinctPrompts": true,
+            "firstIsRoot": true,
+            "overlapReply": "done: overlap",
+            "secondIsKid": true,
+            "stillAskingAfterFirst": true
+          },
+          "guard": "answering the main ask keeps awaiting_permission for the sub-agent ask, read_prompt then shows the sub-agent ask, and answering it finishes the turn",
+          "ok": true
+        }
+      ],
+      "step": "spawned remote codex: overlapping main and sub-agent asks stay awaiting until both settle"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "exit": 0,
+            "listening": false
+          },
+          "guard": "shutdown stops the server cleanly",
+          "ok": true
+        }
+      ],
+      "step": "shutdown"
+    }
+  ]
+}
