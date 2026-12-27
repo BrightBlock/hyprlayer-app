@@ -83,9 +83,32 @@ impl HostList {
         cx.observe(&hosts, |this, hosts, cx| {
             let file = hosts.read(cx).file.clone();
             if file != this.sent && !this.pending_saves.contains(&file) {
-                this.draft = rows(&file);
+                let mut draft = rows(&file);
+                let pending = this.pending_saves.front();
+                this.editing.retain(|&i, editor| {
+                    let unchanged = file.hosts.get(i).is_some_and(|h| {
+                        this.sent.hosts.get(i) == Some(h)
+                            || pending.and_then(|p| p.hosts.get(i)) == Some(h)
+                    });
+                    let typed_dest = editor.destination.read(cx).value();
+                    let trimmed = typed_dest.trim();
+                    let collides = !trimmed.is_empty()
+                        && file
+                            .hosts
+                            .iter()
+                            .enumerate()
+                            .any(|(j, h)| j != i && h.destination == trimmed);
+                    let keep = unchanged && !collides;
+                    if keep {
+                        draft[i] = (
+                            editor.label.read(cx).value().to_string(),
+                            typed_dest.to_string(),
+                        );
+                    }
+                    keep
+                });
+                this.draft = draft;
                 this.sent = file;
-                this.editing.clear();
             }
             cx.notify();
         })
@@ -151,7 +174,11 @@ impl HostList {
             let _ = this.update(cx, |this, cx| {
                 this.pending_saves.pop_front();
                 if ok {
-                    this.sent = file;
+                    this.sent = if this.pending_saves.is_empty() {
+                        this.hosts.read(cx).file.clone()
+                    } else {
+                        file
+                    };
                     cx.notify();
                 }
             });
