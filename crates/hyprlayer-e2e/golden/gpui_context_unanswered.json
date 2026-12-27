@@ -20,9 +20,7 @@
       "guards": [
         {
           "evidence": {
-            "context": {
-              "tokens": 90001
-            }
+            "percent": null
           },
           "guard": "the figure goes as its replacement times out, mid-turn",
           "ok": true

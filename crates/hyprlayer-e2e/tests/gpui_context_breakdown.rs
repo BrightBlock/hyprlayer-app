@@ -540,7 +540,7 @@ fn gpui_context_unanswered() {
     j.guard(
         "the figure goes as its replacement times out, mid-turn",
         let_go,
-        json!({ "context": context(&d) }),
+        json!({ "percent": context(&d)["percent"] }),
     );
     let fresh = json!({ "percent": 25, "figures": "100.0k / 400.0k" });
     let (measured, d) = shell.wait(SLOW, |d| at_rest(d, 2) && *context(d) == fresh);
