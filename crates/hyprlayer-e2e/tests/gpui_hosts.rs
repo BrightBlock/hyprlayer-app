@@ -469,12 +469,7 @@ fn merge_and_refusals(j: &mut Journey, io: &Io, sandbox: &Sandbox) {
     j.guard(
         "adding a taken address refuses without overwriting and toasts reason and unsaved text",
         taken_told
-            && taken_hosts
-                == [
-                    "e2e-one=One local",
-                    "e2e-peer=Peer",
-                    "e2e-taken=Peer box",
-                ]
+            && taken_hosts == ["e2e-one=One local", "e2e-peer=Peer", "e2e-taken=Peer box"]
             && taken_msg
                 == "e2e-taken is already in the server list. Not saved: My box (e2e-taken).",
         json!({ "hosts": taken_hosts, "toast": taken_msg }),
@@ -558,7 +553,9 @@ fn merge_and_refusals(j: &mut Journey, io: &Io, sandbox: &Sandbox) {
     dlg.set_active(true);
     dlg.click("host-more:e2e-one");
     dlg.click("host-menu-edit");
-    dlg.wait(SETTLE, |d| d["hosts"]["layer"]["list"]["editing"] == json!([0]));
+    dlg.wait(SETTLE, |d| {
+        d["hosts"]["layer"]["list"]["editing"] == json!([0])
+    });
     dlg.clear_field();
     dlg.type_text("One edited");
     peer_write(&dlg_dir, |f| f.hosts.push(host("e2e-peer", "Peer")));
