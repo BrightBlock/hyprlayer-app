@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::agent_bundle::{self, BundleSource, CollisionReport};
+use crate::agent_bundle::{self, AgentConflict, BundleSource, CollisionReport};
 use crate::agents::{AgentContextFile, AgentFile, AgentMcpServer, AgentOverlay, HarnessCounts};
 use crate::error::{CoreError, Result};
 use crate::hyprcli::{AiVersions, BundleSelection, HyprCli};
@@ -63,6 +63,8 @@ pub struct BundleInstall {
     pub stdout: String,
     pub stderr: String,
     pub resolved: Option<CollisionReport>,
+    #[serde(default)]
+    pub conflicts: Vec<AgentConflict>,
 }
 
 pub struct AgentService<'a> {
@@ -262,37 +264,24 @@ impl AgentService<'_> {
         ensure_running(self.runtime)?;
         let home = self.home();
         let cli = HyprCli::new(&self.runtime.binaries);
-        let mut output = cli
+        let output = cli
             .ai_reinstall_selected(&home, BundleSelection::Force)
             .await?;
-
-        // the CLI refuses to overwrite an occupied path, so clear what blocks it and retry once
-        let mut resolved: Option<CollisionReport> = None;
-        if output.exit_code != Some(0)
-            && let Ok(status) = cli.ai_status(&home).await
-        {
-            let stamp = agent_bundle::backup_stamp(
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_secs())
-                    .unwrap_or(0),
-            );
-            let report = agent_bundle::clear_link_collisions(&status, &stamp, Some(home.as_path()));
-            if !report.is_empty() {
-                output = cli
-                    .ai_reinstall_selected(&home, BundleSelection::Force)
-                    .await?;
-                resolved = Some(report);
-            }
-        }
+        let ok = output.exit_code == Some(0);
+        let conflicts = if ok {
+            Vec::new()
+        } else {
+            self.runtime.setup().unsettled_conflicts().await
+        };
 
         Ok(BundleInstall {
-            ok: output.exit_code == Some(0),
+            ok,
             exit_code: output.exit_code,
             source: agent_bundle::reinstall_source(&output.stdout),
             stdout: output.stdout,
             stderr: output.stderr,
-            resolved,
+            resolved: None,
+            conflicts,
         })
     }
 
@@ -324,6 +313,7 @@ impl AgentService<'_> {
             stdout: output.stdout,
             stderr: output.stderr,
             resolved: None,
+            conflicts: Vec::new(),
         })
     }
 }

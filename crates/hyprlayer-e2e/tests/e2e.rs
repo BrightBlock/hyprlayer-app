@@ -61,6 +61,7 @@ mod session_lifecycle;
 mod session_stream_payload;
 mod session_working;
 mod settings_persistence;
+mod setup_status;
 mod shared_terminal_screen;
 mod shared_terminal_size;
 mod ship_reports_after_describe;

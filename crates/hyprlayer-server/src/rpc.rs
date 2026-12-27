@@ -21,7 +21,7 @@ use hyprlayer_core::docs::frontmatter::FmPatch;
 use hyprlayer_core::gitops::{
     CommitEntry, DirEntry, FileSides, GitFileEntry, ThoughtsRepoStatus, WorktreeGitStatus,
 };
-use hyprlayer_core::hyprcli::{AiStatus, AiVersions, CliUpdateCheck};
+use hyprlayer_core::hyprcli::{AiStatus, AiVersions, CliUpdateCheck, ConflictResolution};
 use hyprlayer_core::index::{DocCounts, DocMeta, QueryResult, ThoughtQuery};
 use hyprlayer_core::models::ProjectIcon;
 use hyprlayer_core::models::goal::{Goal, GoalDetail, GoalSpec};
@@ -62,6 +62,7 @@ use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_core::runtime::settings_service::{
     CliInstallMethod, CliInstallMethodId, CliUpdateResult, ToolInstallMethods,
 };
+use hyprlayer_core::runtime::setup::{FolderProblem, SetupStatus};
 use hyprlayer_core::runtime::workstreams::{
     ArchiveCleanupReport, ArchiveInfo, BranchRename, ProjectMemory, WorkstreamBases,
 };
@@ -462,6 +463,9 @@ hyprlayer_proto::commands! {
     GetScriptOutput: get_script_output(workstream_id: String, kind: ScriptKind) -> Option<String>;
     ScriptClearOutput: script_clear_output(workstream_id: String, kind: ScriptKind, terminal_id: Option<String>) -> ();
 
+    GetSetupStatus: get_setup_status() -> SetupStatus;
+    ResolveAgentConflicts: resolve_agent_conflicts(replace: Vec<String>, keep: Vec<String>, backup: bool) -> ConflictResolution;
+    CheckThoughtsLocation: check_thoughts_location(path: String) -> Option<FolderProblem>;
     GetAiStatus: get_ai_status() -> AiStatus;
     ProbeDefaultThoughts: probe_default_thoughts() -> ThoughtsProbe;
     InitThoughtsRepo: init_thoughts_repo(user: String, source: ThoughtsSource) -> BootstrapResult;

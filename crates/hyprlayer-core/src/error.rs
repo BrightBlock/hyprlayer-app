@@ -245,6 +245,12 @@ pub enum CoreError {
     #[error("The thoughts location has to be a full path, not {path:?}.")]
     ThoughtsLocationInvalid { path: String },
 
+    #[error("Windows only links to the thoughts folder {path} with Developer Mode turned on.")]
+    ThoughtsNeedDeveloperMode { path: String },
+
+    #[error("The drive {drive} can't hold links, so a project on it can't use your thoughts.")]
+    ProjectDriveCannotLink { drive: String },
+
     #[error(
         "{path:?} can't be used: a part after ~ names a drive, which would replace the home folder."
     )]
@@ -828,6 +834,12 @@ impl CoreError {
             CoreError::ThoughtsLocationInvalid { .. } => {
                 Some("Pick the folder, or type a full path such as ~/thoughts.".into())
             }
+            CoreError::ThoughtsNeedDeveloperMode { .. } => Some(
+                "Turn on Developer Mode in Windows Settings, or use a thoughts folder on one of this computer's own drives.".into(),
+            ),
+            CoreError::ProjectDriveCannotLink { .. } => {
+                Some("Move the project to a drive formatted as NTFS.".into())
+            }
             CoreError::PathLeavesHome { .. } | CoreError::StoragePathInvalid { .. } => {
                 Some("Type a folder under ~, such as ~/worktrees, or a full path.".into())
             }
@@ -1083,6 +1095,8 @@ impl CoreError {
             CoreError::RepoAlreadyExists { .. } => "repo_exists",
             CoreError::PathNotADirectory { .. } => "invalid_path",
             CoreError::ThoughtsLocationInvalid { .. } => "invalid_path",
+            CoreError::ThoughtsNeedDeveloperMode { .. } => "thoughts_need_developer_mode",
+            CoreError::ProjectDriveCannotLink { .. } => "project_drive_cannot_link",
             CoreError::PathLeavesHome { .. } => "invalid_path",
             CoreError::StoragePathInvalid { .. } => "invalid_path",
             CoreError::BareRepo { .. } => "bare_repo",

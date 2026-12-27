@@ -257,7 +257,9 @@ pub(crate) fn access(request: &Request) -> Access {
         Request::InstallAgentBundleVersion { .. } => {
             Access::Excluded("the agent bundle is the user's")
         }
-        Request::RepairAgentBundle { .. } => Access::Excluded("the agent bundle is the user's"),
+        Request::RepairAgentBundle { .. } | Request::ResolveAgentConflicts { .. } => {
+            Access::Excluded("the agent bundle is the user's")
+        }
         Request::GetBootstrap { .. }
         | Request::GetProject { .. }
         | Request::InspectRepoPath { .. }
@@ -413,6 +415,8 @@ pub(crate) fn access(request: &Request) -> Access {
         | Request::GetScripts { .. }
         | Request::SetScripts { .. }
         | Request::ScriptClearOutput { .. }
+        | Request::GetSetupStatus { .. }
+        | Request::CheckThoughtsLocation { .. }
         | Request::GetAiStatus { .. }
         | Request::ProbeDefaultThoughts { .. }
         | Request::InitThoughtsRepo { .. }

@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use crate::agent_bundle::AgentConflict;
 use crate::error::{CoreError, Result};
 use crate::process::binaries::{BinaryKind, BinaryResolver};
 use crate::process::{Exec, ExecOutput};
@@ -62,6 +63,35 @@ pub struct AiStatus {
     pub assets_version: Option<String>,
     pub binary_version: Option<String>,
     pub pinned_version: Option<String>,
+    pub providers: Vec<AiProviderStatus>,
+    pub conflicts: Vec<AiConflict>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiProviderStatus {
+    pub id: String,
+    pub linked: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiConflict {
+    #[serde(flatten)]
+    pub conflict: AgentConflict,
+    pub affects: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplacedFile {
+    pub path: String,
+    pub backup: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConflictResolution {
+    pub replaced: Vec<ReplacedFile>,
+    pub kept: Vec<String>,
+    pub installed: bool,
+    pub conflicts: Vec<AgentConflict>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -252,11 +282,57 @@ impl<'a> HyprCli<'a> {
     }
 
     pub async fn ai_status(&self, cwd: &Path) -> Result<AiStatus> {
-        let stdout = self
-            .exec(cwd, &["ai", "status", "--json"], Duration::from_secs(300))
-            .await?;
+        self.read_ai_status(cwd, &["ai", "status", "--json"], Duration::from_secs(300))
+            .await
+    }
+
+    pub async fn ai_status_read_only(&self, cwd: &Path) -> Result<AiStatus> {
+        let args = ["ai", "status", "--json", "--read-only"];
+        self.read_ai_status(cwd, &args, Duration::from_secs(30))
+            .await
+    }
+
+    async fn read_ai_status(
+        &self,
+        cwd: &Path,
+        args: &[&str],
+        timeout: Duration,
+    ) -> Result<AiStatus> {
+        let stdout = self.exec(cwd, args, timeout).await?;
         serde_json::from_str(&stdout).map_err(|e| CoreError::OutputParse {
             program: "hyprlayer ai status".into(),
+            detail: parse_detail(&e, &stdout),
+        })
+    }
+
+    pub async fn ai_resolve(
+        &self,
+        cwd: &Path,
+        replace: &[String],
+        keep: &[String],
+        backup: bool,
+    ) -> Result<ConflictResolution> {
+        let chosen = |flag: &'static str, paths: &[String]| -> Vec<String> {
+            paths
+                .iter()
+                .flat_map(|path| [flag.to_string(), path.clone()])
+                .collect()
+        };
+        let choices = [chosen("--replace", replace), chosen("--keep", keep)].concat();
+        let args: Vec<&str> = ["ai", "resolve", "--json"]
+            .into_iter()
+            .chain(choices.iter().map(String::as_str))
+            .chain((!backup).then_some("--no-backup"))
+            .collect();
+        let stdout = self
+            .command(cwd, &args, Duration::from_secs(300))
+            .await?
+            .finishes_on_stop()
+            .run()
+            .await?
+            .stdout;
+        serde_json::from_str(&stdout).map_err(|e| CoreError::OutputParse {
+            program: "hyprlayer ai resolve".into(),
             detail: parse_detail(&e, &stdout),
         })
     }

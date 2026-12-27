@@ -1,0 +1,578 @@
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use hyprlayer_core::process::binaries::BinaryKind;
+use hyprlayer_core::runtime::projects::ThoughtsSource;
+use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, json, text};
+use hyprlayer_server::client::RpcClient;
+
+const BEFORE_SETUP: &str = "1.6.5";
+const WITH_SETUP: &str = "1.7.0";
+const HARNESSES: [&str; 4] = ["claude", "codex", "opencode", "antigravity"];
+
+struct StandInCli {
+    dir: PathBuf,
+    run: PathBuf,
+    home: PathBuf,
+    store: PathBuf,
+}
+
+impl StandInCli {
+    fn stage(sandbox: &Sandbox, version: &str) -> Self {
+        let dir = sandbox.root.join(format!("cli-{version}"));
+        std::fs::create_dir_all(&dir).expect("create the CLI's dir");
+        let own = |name: &str| dir.join(name).display().to_string();
+        let script = format!(
+            "#!/bin/sh\n[ \"$1\" = --version ] && {{ echo 'hyprlayer {version}'; exit 0; }}\n\
+             for arg in \"$@\"; do echo \"$arg\" >> '{log}'; done\ncase \"$1 $2\" in\n\
+             \"ai status\") cat '{status}' ;;\n\
+             \"ai resolve\") [ -f '{resolve}' ] && cat '{resolve}' || {{ echo 'not a conflict' >&2; exit 1; }} ;;\n\
+             *) echo 'files are in the way' >&2; exit 1 ;;\nesac\n",
+            log = own("ran"),
+            status = own("status.json"),
+            resolve = own("resolve.json"),
+        );
+        let run = sandbox.write_script(&dir.join("hyprlayer"), &script);
+        Self {
+            dir,
+            run,
+            home: sandbox.home.clone(),
+            store: sandbox.cli_config().with_file_name("agents"),
+        }
+    }
+
+    fn answers(&self, call: &str, with: Value) {
+        std::fs::write(self.dir.join(format!("{call}.json")), with.to_string())
+            .expect("write what the CLI answers");
+    }
+
+    fn status(&self, version: &str, claude: bool, codex: bool) -> Value {
+        let platform = |id: &str, name: &str, installed: bool| json!({ "id": id, "name": name, "installed": installed, "location": self.home.join(format!(".{id}")) });
+        json!({
+            "agentTool": "Claude + Codex",
+            "installed": claude && codex,
+            "location": self.store,
+            "platforms": [
+                platform("claude", "Claude Code", claude),
+                platform("codex", "Codex", codex),
+            ],
+            "assetsVersion": version,
+            "pinnedVersion": null,
+            "desiredVersion": version,
+            "binaryVersion": version,
+            "agentsInstalledSha": null,
+            "lastAgentCheck": null,
+        })
+    }
+
+    fn links(&self, linked: &[&str], conflicts: Value) {
+        let names = ["Claude Code", "Codex", "OpenCode", "Antigravity"];
+        let providers: Vec<Value> = HARNESSES
+            .iter()
+            .zip(names)
+            .map(|(id, name)| json!({ "id": id, "name": name, "linked": linked.contains(id) }))
+            .collect();
+        let mut status = self.status(
+            WITH_SETUP,
+            linked.contains(&"claude"),
+            linked.contains(&"codex"),
+        );
+        status["providers"] = json!(providers);
+        status["conflicts"] = conflicts;
+        self.answers("status", status);
+    }
+
+    fn take_args(&self) -> Vec<String> {
+        let log = self.dir.join("ran");
+        let args = std::fs::read_to_string(&log).unwrap_or_default();
+        let _ = std::fs::remove_file(log);
+        args.lines().map(str::to_string).collect()
+    }
+}
+
+async fn pin(j: &mut Journey, client: &Arc<RpcClient>, kind: BinaryKind, path: &Path) {
+    let path = Some(path.display().to_string());
+    j.call(client, Request::SetBinaryOverride { kind, path })
+        .await
+        .expect("set_binary_override");
+}
+
+async fn setup(j: &mut Journey, client: &Arc<RpcClient>) -> Value {
+    let status = j
+        .call(client, Request::GetSetupStatus {})
+        .await
+        .expect("get_setup_status");
+    let agents = status["agents"].as_array().cloned().unwrap_or_default();
+    let agents: serde_json::Map<String, Value> = agents
+        .iter()
+        .map(|agent| {
+            let shown = json!({
+                "tool": text(agent, "/binary/state/state"),
+                "linked": agent["linked"],
+                "conflicts": agent["conflicts"],
+            });
+            (text(agent, "/harness"), shown)
+        })
+        .collect();
+    json!({
+        "cli": text(&status, "/cli/binary/state/state"),
+        "git": text(&status, "/git/binary/state/state"),
+        "agents": agents,
+        "lead": status["lead"],
+        "thoughts": status["thoughts"],
+        "hasProjects": status["hasProjects"],
+    })
+}
+
+async fn choose_lead(j: &mut Journey, client: &Arc<RpcClient>, bootstrap: &Value, lead: Value) {
+    let mut settings = bootstrap["settings"].clone();
+    settings["agentControl"]["lead"]["harness"] = lead;
+    let settings = serde_json::from_value(settings).expect("settings");
+    j.call(client, Request::SetAppSettings { settings })
+        .await
+        .expect("set_app_settings");
+}
+
+fn all(tool: &str, linked: bool) -> Value {
+    let agent = json!({ "tool": tool, "linked": linked, "conflicts": [] });
+    HARNESSES
+        .iter()
+        .map(|id| (id.to_string(), agent.clone()))
+        .collect()
+}
+
+fn lead(harness: Option<&str>, chosen: bool, needs: Value) -> Value {
+    json!({ "harness": harness, "chosen": chosen, "needs": needs })
+}
+
+fn files_under(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut files: Vec<(PathBuf, Vec<u8>)> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .flat_map(|entry| match entry.path() {
+            path if path.is_dir() => {
+                let mut inside = files_under(&path);
+                inside.push((path, Vec::new()));
+                inside
+            }
+            path => vec![(path.clone(), std::fs::read(&path).unwrap_or_default())],
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn setup_status() {
+    let sandbox = Sandbox::new();
+    let absent = sandbox.root.join("absent");
+    let config_dir = sandbox
+        .cli_config()
+        .parent()
+        .expect("its dir")
+        .to_path_buf();
+    std::fs::remove_dir_all(&config_dir).expect("start with no CLI config");
+    sandbox.pin_cli(&absent.join("hyprlayer"));
+    let mut j = Journey::new("setup_status", &sandbox);
+    let server = Server::start(&sandbox).await;
+    let client = server.client();
+    pin(&mut j, &client, BinaryKind::Git, &absent.join("git")).await;
+
+    j.step("nothing is installed");
+    let folders = || (files_under(&sandbox.home), files_under(&sandbox.app_config));
+    let before = folders();
+    let got = setup(&mut j, &client).await;
+    j.guard(
+        "every part is missing",
+        got == json!({
+            "cli": "missing",
+            "git": "missing",
+            "agents": all("missing", false),
+            "lead": lead(None, false, Value::Null),
+            "thoughts": { "state": "missing" },
+            "hasProjects": false,
+        }) && client.server_features().setup_status,
+        got,
+    );
+
+    j.step("the CLI and Git are installed, and nothing is set up");
+    pin(&mut j, &client, BinaryKind::Git, &sandbox.git).await;
+    pin(&mut j, &client, BinaryKind::Hyprlayer, &sandbox.hyprlayer).await;
+    let pinned = files_under(&sandbox.app_config);
+    let got = setup(&mut j, &client).await;
+    j.guard(
+        "both are found and nothing else is",
+        got["cli"] == "ok" && got["git"] == "ok" && got["agents"] == all("missing", false),
+        got,
+    );
+    let old = StandInCli::stage(&sandbox, BEFORE_SETUP);
+    pin(&mut j, &client, BinaryKind::Hyprlayer, &old.run).await;
+    setup(&mut j, &client).await;
+    let asked = old.take_args();
+    j.guard(
+        "a CLI that would install the agent files isn't asked about them",
+        asked.is_empty(),
+        json!({ "asked": asked }),
+    );
+    let home_kept = files_under(&sandbox.home) == before.0;
+    j.guard(
+        "reading the status left the home and config folders as they were",
+        home_kept && !config_dir.exists() && pinned.len() == before.1.len(),
+        json!({ "home_unchanged": home_kept, "cli_config_made": config_dir.exists() }),
+    );
+
+    j.step("check a folder for thoughts");
+    let thoughts = sandbox.home.join("thoughts");
+    let fine = j
+        .call(
+            &client,
+            Request::CheckThoughtsLocation {
+                path: thoughts.display().to_string(),
+            },
+        )
+        .await
+        .expect("check_thoughts_location");
+    let relative = j
+        .call(
+            &client,
+            Request::CheckThoughtsLocation {
+                path: "thoughts".into(),
+            },
+        )
+        .await
+        .err()
+        .map(|e| e.code);
+    j.guard(
+        "a new folder here is fine and isn't made, and one that isn't a full path is refused",
+        fine.is_null() && !thoughts.exists() && relative.as_deref() == Some("invalid_path"),
+        json!({ "problem": fine, "made": thoughts.exists(), "relative": relative }),
+    );
+
+    j.step("thoughts are set up, with the CLI from before setup");
+    j.call(
+        &client,
+        Request::InitThoughtsRepo {
+            user: "e2e".into(),
+            source: ThoughtsSource::Create {
+                path: thoughts.display().to_string(),
+            },
+        },
+    )
+    .await
+    .expect("init_thoughts_repo");
+    old.answers("status", old.status(BEFORE_SETUP, true, true));
+    let got = setup(&mut j, &client).await;
+    j.guard(
+        "all four count as linked when Claude and Codex are",
+        got["agents"] == all("missing", true)
+            && got["thoughts"]["state"] == "ready"
+            && old.take_args() == ["ai", "status", "--json"],
+        json!({ "agents": got["agents"], "thoughts": got["thoughts"] }),
+    );
+    old.answers("status", old.status(BEFORE_SETUP, true, false));
+    let got = setup(&mut j, &client).await;
+    let linked: Vec<bool> = HARNESSES
+        .iter()
+        .map(|id| got["agents"][id]["linked"] == true)
+        .collect();
+    j.guard(
+        "with Codex unlinked only Claude counts",
+        linked == [true, false, false, false],
+        json!({ "linked": linked }),
+    );
+
+    j.step("the CLI is updated and the agents are installed one by one");
+    let cli = StandInCli::stage(&sandbox, WITH_SETUP);
+    cli.links(&HARNESSES, json!([]));
+    pin(&mut j, &client, BinaryKind::Hyprlayer, &cli.run).await;
+    let got = setup(&mut j, &client).await;
+    j.guard(
+        "with no agent there is no Lead to pick, and the CLI is asked read-only",
+        got["lead"] == lead(None, false, Value::Null)
+            && cli.take_args() == ["ai", "status", "--json", "--read-only"],
+        json!({ "lead": got["lead"] }),
+    );
+    let codex = sandbox.install_absent("codex", "#!/bin/sh\necho 'codex-cli 0.160.0'\n");
+    let got = setup(&mut j, &client).await;
+    j.guard(
+        "a Codex too old to lead isn't picked, though chats can use it",
+        got["agents"]["codex"]["tool"] == "ok" && got["lead"] == lead(None, false, Value::Null),
+        json!({ "codex": got["agents"]["codex"], "lead": got["lead"] }),
+    );
+    sandbox.restage_script(&codex, "#!/bin/sh\necho 'codex-cli 0.180.0'\n");
+    let got = setup(&mut j, &client).await;
+    j.guard(
+        "a newer one is",
+        got["lead"] == lead(Some("codex"), false, Value::Null),
+        json!({ "lead": got["lead"] }),
+    );
+    sandbox.install_absent("claude", "#!/bin/sh\necho '2.1.322 (Claude Code)'\n");
+    sandbox.install_absent("antigravity", "#!/bin/sh\necho 1.7.0\n");
+    sandbox.install_absent("opencode", "#!/bin/sh\necho 2.4.0\n");
+    let got = setup(&mut j, &client).await;
+    j.guard(
+        "with everything installed Claude is the default, still for the person to confirm",
+        got == json!({
+            "cli": "ok",
+            "git": "ok",
+            "agents": all("ok", true),
+            "lead": lead(Some("claude"), false, Value::Null),
+            "thoughts": { "state": "ready", "backendKind": "git", "path": thoughts },
+            "hasProjects": false,
+        }),
+        got,
+    );
+
+    j.step("the person has files of their own where two agents' files go");
+    let settled = json!({
+        "path": sandbox.home.join(".claude").join("agents").join("herald.md"),
+        "provider": "claude",
+        "affects": ["claude"],
+        "kind": "file",
+        "kept": true,
+    });
+    let open = json!({
+        "path": sandbox.home.join(".agents").join("skills").join("commit"),
+        "provider": "codex",
+        "affects": ["codex", "opencode", "antigravity"],
+        "kind": "folder",
+        "kept": false,
+    });
+    cli.links(&["claude"], json!([open, settled]));
+    let got = setup(&mut j, &client).await;
+    let of = |id: &str| got["agents"][id]["conflicts"][0]["path"].clone();
+    j.guard(
+        "each agent that reads the folder shows the conflict, and a kept file leaves its agent linked",
+        got["agents"]["claude"]["linked"] == true
+            && of("claude") == settled["path"]
+            && ["codex", "opencode", "antigravity"]
+                .iter()
+                .all(|id| of(id) == open["path"] && got["agents"][id]["linked"] == false),
+        got["agents"].clone(),
+    );
+    cli.links(&HARNESSES, json!([]));
+
+    j.step("the person chose a Codex Lead, and it goes away");
+    let bootstrap = j
+        .call(&client, Request::GetBootstrap {})
+        .await
+        .expect("get_bootstrap");
+    choose_lead(&mut j, &client, &bootstrap, json!("codex")).await;
+    let ready = setup(&mut j, &client).await["lead"].clone();
+    sandbox.restage_script(&codex, "#!/bin/sh\necho 'codex-cli 0.160.0'\n");
+    let old_codex = setup(&mut j, &client).await["lead"].clone();
+    std::fs::remove_file(&codex).expect("uninstall codex");
+    let gone = setup(&mut j, &client).await["lead"].clone();
+    let update = json!({ "kind": "update", "min": "0.174.0" });
+    j.guard(
+        "it stays their choice, and the status says what it needs",
+        ready == lead(Some("codex"), true, Value::Null)
+            && old_codex == lead(Some("codex"), true, update)
+            && gone == lead(Some("codex"), true, json!({ "kind": "install" })),
+        json!({ "ready": ready, "too_old": old_codex, "gone": gone }),
+    );
+
+    j.step("someone who has a project never chose a Lead");
+    choose_lead(&mut j, &client, &bootstrap, Value::Null).await;
+    let folder = sandbox.home.join("notes");
+    std::fs::create_dir_all(&folder).expect("create a folder to add");
+    j.call(
+        &client,
+        Request::ImportLocalFolder {
+            path: folder.display().to_string(),
+            directory_name: None,
+        },
+    )
+    .await
+    .expect("import_local_folder");
+    let got = setup(&mut j, &client).await;
+    j.guard(
+        "they aren't asked: their Lead is Claude, as it is today",
+        got["hasProjects"] == true && got["lead"] == lead(Some("claude"), true, Value::Null),
+        json!({ "hasProjects": got["hasProjects"], "lead": got["lead"] }),
+    );
+
+    j.step("the thoughts folder, then the config, can't be read");
+    std::fs::rename(&thoughts, sandbox.home.join("moved")).expect("move the thoughts folder");
+    let moved = setup(&mut j, &client).await["thoughts"].clone();
+    std::fs::write(sandbox.cli_config(), "{ not json").expect("break the CLI config");
+    let broken = setup(&mut j, &client).await["thoughts"]["state"].clone();
+    j.guard(
+        "each says so instead of passing for not set up",
+        moved["state"] == "unreachable"
+            && moved["why"] == json!({ "kind": "notFound" })
+            && broken == "configError",
+        json!({ "moved": moved, "broken": broken }),
+    );
+
+    j.finish();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn agent_conflicts() {
+    let sandbox = Sandbox::new();
+    let agents = sandbox.home.join(".claude").join("agents");
+    let skill = sandbox.home.join(".claude").join("skills").join("commit");
+    let shared = sandbox.home.join(".agents").join("skills").join("commit");
+    let own = agents.join("adjudicator.md");
+    let same = agents.join("herald.md");
+    let old = StandInCli::stage(&sandbox, BEFORE_SETUP);
+    old.answers("status", old.status(BEFORE_SETUP, false, false));
+    let bundle = old.store.join(BEFORE_SETUP).join("claude");
+    let our_skill = bundle.join("skills").join("commit");
+    for dir in [&agents, &skill, &shared, &bundle.join("agents"), &our_skill] {
+        std::fs::create_dir_all(dir).expect("create a dir");
+    }
+    for name in ["adjudicator.md", "herald.md", "scout.md"] {
+        std::fs::write(bundle.join("agents").join(name), "Ours.\n").expect("write our agent");
+    }
+    std::fs::hard_link(
+        bundle.join("agents").join("scout.md"),
+        agents.join("scout.md"),
+    )
+    .expect("link one of ours");
+    std::fs::write(&own, "My own adjudicator.\n").expect("write the person's agent");
+    std::fs::write(&same, "Ours.\n").expect("copy one of ours");
+    std::fs::write(agents.join("mine.md"), "Mine.\n").expect("write an agent we don't have");
+    for dir in [&skill, &shared] {
+        std::fs::write(dir.join("SKILL.md"), "My own skill.\n").expect("write the person's skill");
+    }
+    sandbox.pin_cli(&old.run);
+    let theirs = || [".claude", ".agents"].map(|folder| files_under(&sandbox.home.join(folder)));
+    let before = theirs();
+    let mut j = Journey::new("agent_conflicts", &sandbox);
+    let server = Server::start(&sandbox).await;
+    let client = server.client();
+
+    j.step("repair with the CLI from before setup");
+    let repaired = repair(&mut j, &client).await;
+    j.guard(
+        "it says what is in the way in every folder the CLI fills",
+        repaired["ok"] == false
+            && names(&repaired)
+                == [
+                    ".agents/skills/commit: folder",
+                    ".claude/agents/adjudicator.md: file",
+                    ".claude/agents/herald.md: file",
+                    ".claude/skills/commit: folder",
+                ],
+        json!({ "ok": repaired["ok"], "conflicts": names(&repaired) }),
+    );
+    j.guard(
+        "it moves and deletes nothing",
+        theirs() == before,
+        json!({ "unchanged": theirs() == before }),
+    );
+    let refused = resolve(&mut j, &client, &[&own], &[], true).await;
+    old.take_args();
+    j.guard(
+        "settling them needs a newer CLI",
+        refused == json!("binary_too_old"),
+        json!({ "error": refused }),
+    );
+
+    j.step("repair with the CLI that settles conflicts");
+    let cli = StandInCli::stage(&sandbox, WITH_SETUP);
+    pin(&mut j, &client, BinaryKind::Hyprlayer, &cli.run).await;
+    let entry = |path: &Path, kept: bool| json!({ "path": path, "provider": "claude", "affects": ["claude"], "kind": "file", "kept": kept });
+    cli.links(&[], json!([entry(&own, false), entry(&same, true)]));
+    let repaired = repair(&mut j, &client).await;
+    j.guard(
+        "it lists the ones still open, and changes nothing",
+        names(&repaired) == [".claude/agents/adjudicator.md: file"] && theirs() == before,
+        json!({ "conflicts": names(&repaired), "unchanged": theirs() == before }),
+    );
+
+    j.step("the person replaces one and keeps one");
+    let backup = sandbox.home.join("backup").join("adjudicator.md");
+    cli.answers(
+        "resolve",
+        json!({
+            "replaced": [{ "path": own, "backup": backup }],
+            "kept": [same],
+            "installed": true,
+            "conflicts": [entry(&same, true)],
+        }),
+    );
+    cli.take_args();
+    let settled = resolve(&mut j, &client, &[&own], &[&same], true).await;
+    let args = cli.take_args();
+    let spelled = |path: &Path| path.display().to_string();
+    let asked = [
+        "ai",
+        "resolve",
+        "--json",
+        "--replace",
+        &spelled(&own),
+        "--keep",
+        &spelled(&same),
+    ]
+    .map(str::to_string);
+    j.guard(
+        "the CLI gets both paths as they were listed, and the answer names the backup",
+        args == asked
+            && settled["replaced"][0]["backup"] == json!(backup)
+            && settled["installed"] == true,
+        json!({ "asked_as_listed": args == asked, "answer": settled }),
+    );
+    resolve(&mut j, &client, &[&own], &[], false).await;
+    let args = cli.take_args();
+    j.guard(
+        "a backup is made unless the person turns it off",
+        !asked.contains(&"--no-backup".into()) && args.last().is_some_and(|a| a == "--no-backup"),
+        json!({ "last": args.last() }),
+    );
+
+    j.step("the CLI refuses a choice");
+    std::fs::remove_file(cli.dir.join("resolve.json")).expect("make the CLI refuse");
+    let refused = resolve(&mut j, &client, &[&own], &[], true).await;
+    j.guard(
+        "its error reaches the person",
+        refused == json!("exec_failed") && theirs() == before,
+        json!({ "error": refused, "unchanged": theirs() == before }),
+    );
+
+    j.finish();
+}
+
+async fn repair(j: &mut Journey, client: &Arc<RpcClient>) -> Value {
+    j.call(client, Request::RepairAgentBundle {})
+        .await
+        .expect("repair_agent_bundle")
+}
+
+fn names(repaired: &Value) -> Vec<String> {
+    let conflicts = repaired["conflicts"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    conflicts
+        .iter()
+        .map(|conflict| {
+            let path = PathBuf::from(text(conflict, "/path"));
+            let parts: Vec<_> = path.iter().map(|part| part.to_string_lossy()).collect();
+            let end = parts[parts.len().saturating_sub(3)..].join("/");
+            format!("{end}: {}", text(conflict, "/kind"))
+        })
+        .collect()
+}
+
+async fn resolve(
+    j: &mut Journey,
+    client: &Arc<RpcClient>,
+    replace: &[&PathBuf],
+    keep: &[&PathBuf],
+    backup: bool,
+) -> Value {
+    let listed = |paths: &[&PathBuf]| paths.iter().map(|p| p.display().to_string()).collect();
+    let request = Request::ResolveAgentConflicts {
+        replace: listed(replace),
+        keep: listed(keep),
+        backup,
+    };
+    match j.call(client, request).await {
+        Ok(answer) => answer,
+        Err(e) => json!(e.code),
+    }
+}

@@ -228,21 +228,21 @@ lags and receives `RecvError::Lagged`.
 
 ## Services
 
-Eighteen handles, each borrowed from the runtime for the duration of one call:
+Nineteen handles, each borrowed from the runtime for the duration of one call:
 
 ```rust
 runtime.settings()   runtime.providers()  runtime.sessions()   runtime.projects()
 runtime.library()    runtime.agents()     runtime.prompts()    runtime.workstreams()
 runtime.attachments() runtime.terminals() runtime.scripts()    runtime.reviews()
 runtime.skills()     runtime.account()    runtime.goals()      runtime.agent_control()
-runtime.pty_controls() runtime.avatars()
+runtime.pty_controls() runtime.avatars() runtime.setup()
 ```
 
 Each handle's operational request/result types live in that service's module and
 are supported alongside it: `hyprlayer_core::runtime::{settings_service,
 providers, sessions, projects, library, agents, prompts, workstreams,
 attachments, terminals, scripts, reviews, skills, account, goals, agent_control,
-agent_control::pty_controls, avatars}`. The handles
+agent_control::pty_controls, avatars, setup}`. The handles
 themselves are also re-exported at the crate root.
 
 Every method takes `&self` and returns `Result<T>` unless shown otherwise.
@@ -398,6 +398,30 @@ The `Option<String>` in most positions is a project path; `None` means the
 user-global scope. `harness_counts()` counts each `ai status` platform's `agents/`
 files (`.md`; `.toml` for codex) and `skills/*/SKILL.md` dirs on the server host;
 `agent_files` is its headless test.
+
+`repair_bundle()` never moves or deletes a person's file. When the CLI can't link
+everything, `BundleInstall.conflicts` lists what is in the way.
+
+### `SetupService`
+
+`status()`, `check_thoughts_location(&str)`,
+`resolve_agent_conflicts(&[String], &[String], bool)`.
+
+`status()` says in one `SetupStatus` which tools are found, which agents are
+linked, what the Lead needs and whether the thoughts folder can be used. It only
+reads. A CLI older than 1.7.0 isn't asked about agents while it has no config,
+because asking would install them, so they count as not linked. With a config,
+that CLI may first repair its links or download the agent files, as it does for
+every call. An agent is also not linked while one of its `conflicts` has
+`kept: false`. All four are not
+linked, with no conflicts, until the agent files have been downloaded.
+
+`check_thoughts_location` returns `None` when projects can link to the folder.
+On Windows it can answer `NeedsDeveloperMode`; to find out, it makes a link in
+the temporary folder and removes it. `run_onboarding` makes the same check.
+
+`resolve_agent_conflicts(replace, keep, backup)` takes the paths as `conflicts`
+gave them and needs CLI 1.7.0. It applies all of them or none.
 
 ### `SkillService`
 

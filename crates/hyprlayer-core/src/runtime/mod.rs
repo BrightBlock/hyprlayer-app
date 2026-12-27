@@ -26,6 +26,7 @@ pub mod scripts;
 pub mod session_images;
 pub mod sessions;
 pub mod settings_service;
+pub mod setup;
 pub mod shutdown;
 pub mod skills;
 pub mod terminal_registry;
