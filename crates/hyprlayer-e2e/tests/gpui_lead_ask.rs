@@ -5,14 +5,14 @@
 
 use std::time::Duration;
 
-use gpui::{AppContext as _, Focusable as _};
+use gpui::{AppContext as _, Context, Focusable as _};
 use gpui::{
     Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput,
     point, px,
 };
 use hyprlayer_core::models::{AgentControlLevel, PtyAgentState};
 use hyprlayer_desktop::io::Io;
-use hyprlayer_desktop::navigation::Route;
+use hyprlayer_desktop::navigation::{Navigation, Route};
 use hyprlayer_desktop::tabs::tree::{SESSION, TabSpec};
 use hyprlayer_e2e::agent_stub::{
     McpDriver, agent_env, env_var, set_engine, set_level, stage_pty_hook_claude, tool_failed,
@@ -249,7 +249,7 @@ fn gpui_lead_ask() {
     let refusal = lead(&d_b)["error"].clone();
     let toast = |d: &Value| d["shell"]["toast"].clone();
     let on_screen_toast = toast(&d_refused);
-    let mut refused_away = |to: Route| {
+    let mut refused_after = |leave: &dyn Fn(&mut Navigation, &mut Context<Navigation>)| {
         let back = open_board(&mut shell, &row_b, &project_b);
         focus_ask(&mut shell);
         let nav = shell
@@ -259,7 +259,7 @@ fn gpui_lead_ask() {
             .cx
             .update_window(shell.window.into(), |_, window, cx| {
                 window.dispatch_keystroke(Keystroke::parse("enter").expect("a keystroke"), cx);
-                nav.update(cx, |n, cx| n.go(to, cx));
+                nav.update(cx, |n, cx| leave(n, cx));
             });
         let (toasted, d) = shell.wait(PAINT, |d| toast(d)["tone"] == "bad");
         let same = toast(&d)["message"] == refusal["message"]
@@ -269,20 +269,34 @@ fn gpui_lead_ask() {
         let (dismissed, _) = shell.wait(PAINT, |d| toast(d).is_null());
         back && left.is_ok() && toasted && same && dismissed
     };
-    let from_other_board = refused_away(Route::project(&project));
-    let from_settings = refused_away(Route::Settings);
+    let from_other_board = refused_after(&|n, cx| n.go(Route::project(&project), cx));
+    let from_settings = refused_after(&|n, cx| n.go(Route::Settings, cx));
+    let lead_off = refused_after(&|n, cx| {
+        n.leads.update(cx, |q, cx| {
+            let others = q.last().into_iter().flatten();
+            let others = others.filter(|l| l.project_path != project_b).cloned();
+            q.set(others.collect(), cx);
+        })
+    });
+    shell.nav(|n, _, cx| n.leads.update(cx, |q, cx| q.invalidate(cx)));
     let back_on_b = open_board(&mut shell, &row_b, &project_b);
     let d_back = shell.dump();
     let kept_in_box = lead(&d_back)["ask"] == json!("E2E_DRAFT_B")
         && lead(&d_back)["error"]["code"] == refusal["code"];
     j.guard(
-        "a refusal toasts its reason and remedy on another project's board and in Settings, and its ask bar keeps both",
-        on_screen_toast.is_null() && from_other_board && from_settings && back_on_b && kept_in_box,
+        "a refusal toasts its reason and remedy on another project's board, in Settings and once the project's Lead is off, and its ask bar keeps both",
+        on_screen_toast.is_null()
+            && from_other_board
+            && from_settings
+            && lead_off
+            && back_on_b
+            && kept_in_box,
         json!({
             "code": refusal["code"],
             "onScreenToast": on_screen_toast,
             "fromOtherBoard": from_other_board,
             "fromSettings": from_settings,
+            "leadOff": lead_off,
             "keptInBox": kept_in_box,
         }),
     );

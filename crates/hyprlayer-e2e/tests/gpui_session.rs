@@ -2889,6 +2889,108 @@ fn gpui_session() {
         }),
     );
 
+    j.step("the bar names the model a chat runs when the Ollama model picked for it leaves Settings before its first message");
+    let select_ollama = |run: &mut Run, models: &[&str]| {
+        let models = models.iter().map(|m| m.to_string()).collect();
+        io.handle()
+            .block_on(client.ollama_set_selected_models(models))
+            .expect("select Ollama models");
+        let nav = run.cx.read(|cx| run.desktop.read(cx).navigation.clone());
+        nav.update(&mut run.cx, |n, cx| {
+            n.services.settings.update(cx, |s, cx| s.refresh(cx))
+        });
+    };
+    let active = |d: &Value| d["shell"]["controls"]["model"]["active"].clone();
+    let clear = |run: &mut Run| {
+        run.compose("/clear")
+            && run.wait(SETTLE, |d| painted(d, "clear-context-confirm")).0
+            && run.press("clear-context-confirm")
+            && run
+                .wait(SETTLE, |d| {
+                    d["session"].is_null()
+                        && painted(d, "composer:input")
+                        && !painted(d, "clear-context-confirm")
+                })
+                .0
+    };
+    let send = |run: &mut Run, message: &str| {
+        let composer = run
+            .tab()
+            .and_then(|tab| run.cx.read(|cx| tab.read(cx).composer(cx)));
+        let typed = composer.is_some_and(|composer| {
+            run.window
+                .update(&mut run.cx, |_, window, cx| {
+                    composer.update(cx, |c, cx| c.type_text(message, window, cx))
+                })
+                .is_ok()
+        });
+        let sent = typed && run.press("composer:send");
+        let (answered, d) = run.wait(SETTLE, |d| {
+            d["session"]["link"] == json!("attached")
+                && at_rest(&d["session"])
+                && d["session"]["rows"]
+                    .as_array()
+                    .is_some_and(|rows| rows.iter().any(|r| r["kind"] == "assistant"))
+        });
+        let id = text(&d, "/session/id");
+        let ran = io
+            .handle()
+            .block_on(client.list_sessions(oc_ws.clone()))
+            .ok()
+            .and_then(|rows| rows.into_iter().find(|r| r.id == id))
+            .and_then(|r| r.model);
+        (sent && answered, active(&d), ran)
+    };
+    VisualTestContext::from_window(run.window, &run.cx)
+        .simulate_resize(gpui::size(px(1400.), px(1800.)));
+    let picked = "opencode:ollama/e2e-llama";
+    select_ollama(&mut run, &["e2e-llama", "e2e-other"]);
+    let picked_row = format!("status:model:{picked}");
+    let bar_picked = clear(&mut run)
+        && run.press("status:model")
+        && run.wait(SETTLE, |d| painted(d, &picked_row)).0
+        && run.press(&picked_row)
+        && run.wait(SETTLE, |d| active(d) == json!(picked)).0;
+    select_ollama(&mut run, &["e2e-other"]);
+    let (fell_back, d_fell_back) = run.wait(SETTLE, |d| active(d) != json!(picked));
+    let (started, shown, ran) = send(&mut run, "E2E_OC_FALLBACK");
+    select_ollama(&mut run, &["e2e-llama", "e2e-other"]);
+    let relisted = run.press("status:model") && run.wait(SETTLE, |d| painted(d, &picked_row)).0;
+    let shown_relisted = active(&run.dump());
+    run.press("status:model");
+    let cleared = clear(&mut run);
+    let shown_cleared = active(&run.dump());
+    let (started_again, shown_again, ran_again) = send(&mut run, "E2E_OC_FALLBACK_AGAIN");
+    let names = |shown: &Value, ran: &Option<String>| {
+        ran.as_ref()
+            .is_some_and(|m| *shown == json!(format!("opencode:{m}")))
+    };
+    j.guard(
+        "the bar and the session agree after the send, with the model back in Settings, and after /clear",
+        bar_picked
+            && fell_back
+            && started
+            && names(&shown, &ran)
+            && ran.as_deref() != Some("ollama/e2e-llama")
+            && active(&d_fell_back) == shown
+            && relisted
+            && shown_relisted == shown
+            && cleared
+            && shown_cleared == shown
+            && started_again
+            && names(&shown_again, &ran_again)
+            && ran_again == ran,
+        json!({
+            "beforeSend": active(&d_fell_back),
+            "shown": shown,
+            "ran": ran,
+            "shownRelisted": shown_relisted,
+            "shownCleared": shown_cleared,
+            "shownAgain": shown_again,
+            "ranAgain": ran_again,
+        }),
+    );
+
     j.step("shutdown");
     run.cx.update(|cx| cx.quit());
     let stopped = io.handle().block_on(server.shutdown(&client));

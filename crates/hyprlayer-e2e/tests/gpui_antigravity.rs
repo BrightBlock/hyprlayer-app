@@ -1094,6 +1094,95 @@ fn gpui_antigravity() {
         }),
     );
 
+    j.step("Clear starts the next chat in the default plan mode after the agent leaves plan mode");
+    let plan_by_default = |on: bool| {
+        io.handle().block_on(async {
+            let mut settings = client.get_app_settings().await.expect("get_app_settings");
+            settings.providers.claude.default_plan_mode = on;
+            client
+                .set_app_settings(settings)
+                .await
+                .expect("set plan mode by default");
+        });
+    };
+    let mode_shows = |shell: &mut Shell, mode: &str| {
+        shell.nav(|n, _, cx| n.services.settings.update(cx, |s, cx| s.refresh(cx)));
+        shell
+            .wait(SETTLE, |d| controls(d)["permission"]["mode"] == json!(mode))
+            .0
+    };
+    plan_by_default(true);
+    let plan_tab = shell.click(&format!("tab-new:{pane}"))
+        && shell
+            .wait(SETTLE, |d| {
+                d["session"].is_null() && painted(d, "composer:input")
+            })
+            .0;
+    let opens_in_plan = mode_shows(&mut shell, "plan");
+    shell.fill("composer:input", "EXIT_PLAN now");
+    shell.click("composer:send");
+    let (plan_asked, d_asked) = shell.wait(SETTLE, |d| {
+        d["session"]["pendingPermission"]["toolName"] == json!("ExitPlanMode")
+    });
+    let planned_id = d_asked["session"]["id"].clone();
+    let planned_mode = controls(&d_asked)["permission"]["mode"].clone();
+    let request = text(&d_asked, "/session/pendingPermission/requestId");
+    let plan_approved = shell.click(&format!("permission:{request}:allow"));
+    let (plan_left, d_left) = shell.wait(SETTLE, |d| {
+        controls(d)["permission"]["mode"] == json!("default")
+            && !painted(d, "composer:stop")
+            && d["session"]["pendingPermission"].is_null()
+    });
+    shell.click("composer:clear");
+    let (plan_confirm, _) = shell.wait(PAINT, |d| painted(d, "clear-context-confirm"));
+    let plan_confirmed = plan_confirm && shell.click("clear-context-confirm");
+    let (plan_unbound, d_plan_unbound) = shell.wait(SETTLE, |d| {
+        d["session"].is_null()
+            && painted(d, "composer:input")
+            && !painted(d, "clear-context-confirm")
+    });
+    let next_mode = controls(&d_plan_unbound)["permission"]["mode"].clone();
+    plan_by_default(false);
+    let follows_setting = mode_shows(&mut shell, "default");
+    plan_by_default(true);
+    let plans_again = mode_shows(&mut shell, "plan");
+    shell.fill("composer:input", "after the plan");
+    shell.click("composer:send");
+    let (plan_restarted, d_next) = shell.wait(SETTLE, |d| {
+        d["session"]["link"] == json!("attached") && d["session"]["id"] != planned_id
+    });
+    let next_id = text(&d_next, "/session/id");
+    let next_asked = io
+        .handle()
+        .block_on(client.list_sessions(ws.clone()))
+        .ok()
+        .and_then(|rows| rows.into_iter().find(|r| r.id == next_id))
+        .and_then(|r| r.requested_permission_mode);
+    plan_by_default(false);
+    j.guard(
+        "with plan mode the default and nothing picked, the chat after an approved plan starts in plan mode",
+        plan_tab
+            && opens_in_plan
+            && plan_asked
+            && planned_mode == json!("plan")
+            && plan_approved
+            && plan_left
+            && plan_confirmed
+            && plan_unbound
+            && next_mode == json!("plan")
+            && follows_setting
+            && plans_again
+            && plan_restarted
+            && next_asked == Some(PermissionMode::Plan),
+        json!({
+            "planned": planned_mode,
+            "afterApproval": controls(&d_left)["permission"]["mode"],
+            "afterClear": next_mode,
+            "followsTheSetting": follows_setting,
+            "nextChatAsked": next_asked,
+        }),
+    );
+
     j.step("Clear keeps model, effort and permission mode for adopted Antigravity and Claude sessions opened from the sessions list");
     const MODEL_ECHO_CLAUDE: &str = r##"#!/bin/sh
 sid=""
