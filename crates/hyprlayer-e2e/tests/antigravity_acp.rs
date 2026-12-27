@@ -2048,7 +2048,7 @@ async fn antigravity_stopped_request() {
         &client,
         &mut events,
         &late_stop,
-        "E2E_COMMAND_RUNNING E2E_HANG late-stop",
+        "E2E_COMMAND_RUNNING E2E_LATE_CANCEL late-stop",
     )
     .await;
     send(

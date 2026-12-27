@@ -1042,6 +1042,16 @@ impl GoalService<'_> {
     async fn end(&self, goal_id: &str, reason: GoalEndReason) -> Result<Goal> {
         for _ in 0..2 {
             if let Some(goal) = self.try_end(goal_id, reason).await? {
+                if reason == GoalEndReason::StoppedByUser
+                    && goal.status == GoalStatus::Running
+                    && let Some(driver) =
+                        self.runtime.sessions().live_driver(&goal.session_id).await
+                {
+                    self.runtime
+                        .session_actors
+                        .record_stop(&goal.session_id, driver.open_prompts())
+                        .await;
+                }
                 return Ok(goal);
             }
             self.runtime

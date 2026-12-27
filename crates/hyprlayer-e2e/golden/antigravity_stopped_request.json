@@ -378,6 +378,19 @@
       "guards": [
         {
           "evidence": {
+            "log": "woke 1 of 3 session(s) the last server stopped",
+            "wokePrompt": true
+          },
+          "guard": "the restart wakes the session whose next message joined after the late Stop",
+          "ok": true
+        }
+      ],
+      "step": "a Stop pressed just as agy finishes does not block a later restart wake"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "answers": 1,
             "askedToCarryOn": false,
             "noted": true,
@@ -411,6 +424,51 @@
         }
       ],
       "step": "a Lead messages an agy it started, whose request the person stopped, and the chat is relaunched"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "answers": 1,
+            "noted": true,
+            "rewindFailed": true,
+            "stoppedRequestsRun": []
+          },
+          "guard": "the failed rewind keeps the Stop, so a later agent message carries the note and never runs the stopped request",
+          "ok": true
+        }
+      ],
+      "step": "a failed rewind relaunch puts back the Stops it cleared"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "answers": 1,
+            "log": "woke 0 of 4 session(s) the last server stopped",
+            "noted": true,
+            "stoppedRequestsRun": [],
+            "wokeGoal": false
+          },
+          "guard": "stopping a goal records the Stop so restart does not wake it and a later agent message carries the note",
+          "ok": true
+        }
+      ],
+      "step": "stopping a goal records a stop so a restart does not resume that work"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "childNotWoken": true,
+            "leadTold": true,
+            "log": "woke 0 of 3 session(s) the last server stopped"
+          },
+          "guard": "the stopped child is not resumed and the Lead is told it was stopped, not resumed",
+          "ok": true
+        }
+      ],
+      "step": "after a restart, the Lead is told when a stopped child stayed stopped"
     },
     {
       "guards": [

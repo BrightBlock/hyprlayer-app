@@ -225,11 +225,26 @@ impl SessionActors {
         session_id: &str,
         cutoff: i64,
         removed: Vec<crate::store::StoredEvent>,
+        removed_stops: Vec<crate::store::SessionStop>,
     ) -> Result<()> {
         let handles = self.handles.lock().await;
         match handles.get(session_id) {
-            Some(handle) => handle.restore_after_failed_relaunch(cutoff, removed).await,
+            Some(handle) => {
+                handle
+                    .restore_after_failed_relaunch(cutoff, removed, removed_stops)
+                    .await
+            }
             None => Ok(()),
+        }
+    }
+
+    pub(crate) async fn record_stop(&self, session_id: &str, open: Vec<crate::agent::OpenPrompt>) {
+        if open.is_empty() {
+            return;
+        }
+        let handles = self.handles.lock().await;
+        if let Some(handle) = handles.get(session_id) {
+            handle.record_stop(open).await;
         }
     }
 

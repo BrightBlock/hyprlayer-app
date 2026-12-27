@@ -935,6 +935,24 @@ async fn notice_asks(rt: &HyprlayerRuntime, children: &mut HashMap<String, Child
     }
 }
 
+pub(crate) async fn notify_stopped_not_resumed(rt: &HyprlayerRuntime, id: &str) {
+    let Some((spawner, project, label)) = session_spawner(rt, id).await else {
+        return;
+    };
+    let text = notice(&label, "session", id, "was stopped, not resumed.");
+    tracing::info!(
+        "session {id}: stopped, not resumed; notice raised for {}",
+        spawner.id()
+    );
+    rt.agent_control().notify_spawner_guarded(
+        spawner,
+        project,
+        text,
+        None,
+        Some(rt.child_notices.line_up(id)),
+    );
+}
+
 pub(crate) async fn followup_settled(rt: &HyprlayerRuntime, child: &str, sent: bool) {
     let notices = &rt.child_notices;
     match notices.settle_followup(child, sent) {
