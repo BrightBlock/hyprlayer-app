@@ -1434,3 +1434,622 @@ async fn start_codex(
     .expect("launch_and_converse");
     (session.id, events)
 }
+
+// windows: CodexRemote uses a unix:// app-server socket, so Codex PTY runs embedded on Windows
+#[cfg(unix)]
+const PTY_CODEX_REMOTE: &str = r#"#!/usr/bin/env python3
+import base64, hashlib, json, os, re, select, socket, struct, subprocess, sys, time
+
+args = sys.argv[1:]
+if args[:1] == ["--version"]:
+    print("codex-cli 0.180.0")
+    sys.exit(0)
+if args[:1] == ["--help"]:
+    print("  --remote <ADDR> unix://PATH")
+    sys.exit(0)
+if args[:2] == ["app-server", "--help"]:
+    print("  --listen <URL> unix://PATH")
+    sys.exit(0)
+
+base = os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), "..", "agent-control")
+os.makedirs(base, exist_ok=True)
+tid = os.environ.get("HYPRLAYER_TERMINAL_ID", "codex-remote")
+log_dir = os.path.join(base, tid)
+os.makedirs(log_dir, exist_ok=True)
+
+def ws_send(conn, payload):
+    data = json.dumps(payload).encode("utf-8")
+    n = len(data)
+    if n < 126:
+        hdr = bytes([0x81, n])
+    elif n < 65536:
+        hdr = struct.pack("!BBH", 0x81, 126, n)
+    else:
+        hdr = struct.pack("!BBQ", 0x81, 127, n)
+    conn.sendall(hdr + data)
+
+def ws_recv_frame(conn):
+    def read_exact(k):
+        buf = b""
+        while len(buf) < k:
+            chunk = conn.recv(k - len(buf))
+            if not chunk:
+                return None
+            buf += chunk
+        return buf
+    h = read_exact(2)
+    if not h:
+        return None
+    opcode = h[0] & 0x0f
+    masked = (h[1] & 0x80) != 0
+    ln = h[1] & 0x7f
+    if ln == 126:
+        ln = struct.unpack("!H", read_exact(2))[0]
+    elif ln == 127:
+        ln = struct.unpack("!Q", read_exact(8))[0]
+    mask = read_exact(4) if masked else b""
+    body = read_exact(ln)
+    if body is None:
+        return None
+    if masked:
+        body = bytes(b ^ mask[i % 4] for i, b in enumerate(body))
+    if opcode == 8:
+        return None
+    if opcode == 9:
+        conn.sendall(bytes([0x8a, len(body)]) + body)
+        return ""
+    return body.decode("utf-8", errors="replace")
+
+if args[:1] == ["app-server"]:
+    sock_path = None
+    hooks = {}
+    i = 1
+    while i < len(args):
+        if args[i] == "--listen" and i + 1 < len(args):
+            sock_path = args[i + 1].removeprefix("unix://")
+            i += 2
+        elif args[i] == "-c" and i + 1 < len(args):
+            m = re.match(r"hooks\.([^=]+)=.*command='([^']+)'", args[i + 1])
+            if m:
+                hooks[m.group(1)] = m.group(2)
+            i += 2
+        else:
+            i += 1
+    if os.path.exists(sock_path):
+        os.unlink(sock_path)
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind(sock_path)
+    srv.listen(4)
+    conn, _ = srv.accept()
+    req = b""
+    while b"\r\n\r\n" not in req:
+        req += conn.recv(4096)
+    m = re.search(rb"Sec-WebSocket-Key:\s*([^\r\n]+)", req, re.I)
+    accept = base64.b64encode(hashlib.sha1(m.group(1).strip() + b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest()).decode()
+    conn.sendall(
+        f"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n".encode()
+    )
+    thread_id = "codex-remote-thread"
+    reviewer = "auto_review"
+    resumed = False
+    cmd_file = os.path.join(log_dir, "remote.cmds")
+    cmd_pos = 0
+    open(os.path.join(log_dir, "remote.ready"), "w").close()
+
+    def run_hook(ev, extra):
+        cmd = hooks.get(ev)
+        if not cmd:
+            return
+        payload = {"session_id": thread_id, "turn_id": "turn-r1", "hook_event_name": ev}
+        payload.update(extra)
+        subprocess.run(cmd, input=json.dumps(payload).encode(), shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def drain_ws():
+        global resumed
+        while True:
+            r, _, _ = select.select([conn], [], [], 0.02)
+            if not r:
+                return
+            text = ws_recv_frame(conn)
+            if text is None:
+                sys.exit(0)
+            if not text:
+                continue
+            msg = json.loads(text)
+            if "id" in msg and "method" not in msg:
+                if msg["id"] == 9003:
+                    ws_send(conn, {"method": "serverRequest/resolved", "params": {"threadId": thread_id, "requestId": 9003}})
+                    run_hook("PostToolUse", {"tool_name": "Bash", "tool_input": {"command": "rm -rf build"}})
+                    run_hook("Stop", {"last_assistant_message": "done: lead-answered"})
+                continue
+            if "id" not in msg or "method" not in msg:
+                continue
+            mid, method = msg["id"], msg["method"]
+            if method == "initialize":
+                ws_send(conn, {"id": mid, "result": {}})
+            elif method == "config/read":
+                ws_send(conn, {"id": mid, "result": {"config": {"approvals_reviewer": None}}})
+            elif method == "thread/loaded/list":
+                ws_send(conn, {"id": mid, "result": {"data": [thread_id]}})
+            elif method == "thread/resume":
+                resumed = True
+                ws_send(conn, {"id": mid, "result": {
+                    "thread": {"id": thread_id},
+                    "model": "gpt-5.6-luna",
+                    "approvalPolicy": "on-request",
+                    "approvalsReviewer": reviewer,
+                    "sandbox": {"type": "workspaceWrite"},
+                }})
+            else:
+                ws_send(conn, {"id": mid, "result": {}})
+
+    while True:
+        drain_ws()
+        if os.path.exists(cmd_file):
+            with open(cmd_file, "r") as f:
+                f.seek(cmd_pos)
+                lines = f.readlines()
+                cmd_pos = f.tell()
+            for raw in lines:
+                cmd = raw.strip()
+                if not cmd:
+                    continue
+                if cmd == "start":
+                    ws_send(conn, {"method": "thread/started", "params": {"thread": {"id": thread_id, "ephemeral": False, "parentThreadId": None}}})
+                    run_hook("SessionStart", {"source": "startup"})
+                    ws_send(conn, {"method": "thread/status/changed", "params": {"threadId": thread_id, "status": {"type": "active", "activeFlags": []}}})
+                    deadline = time.time() + 10
+                    while not resumed and time.time() < deadline:
+                        drain_ws()
+                elif cmd == "auto-settle":
+                    run_hook("UserPromptSubmit", {"prompt": "auto-settle"})
+                    run_hook("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": "rm -rf build"}})
+                    run_hook("PermissionRequest", {"tool_name": "Bash", "tool_input": {"command": "rm -rf build"}})
+                    ws_send(conn, {"method": "item/autoApprovalReview/started", "params": {"threadId": thread_id, "turnId": "turn-r1", "reviewId": "r1"}})
+                    time.sleep(0.25)
+                    ws_send(conn, {"method": "item/autoApprovalReview/completed", "params": {"threadId": thread_id, "turnId": "turn-r1", "reviewId": "r1", "review": {"status": "approved"}}})
+                    run_hook("PostToolUse", {"tool_name": "Bash", "tool_input": {"command": "rm -rf build"}})
+                    run_hook("Stop", {"last_assistant_message": "done: remote-auto"})
+                elif cmd == "late-handover-review":
+                    run_hook("UserPromptSubmit", {"prompt": "late-handover"})
+                    run_hook("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": "rm -rf build"}})
+                    run_hook("PermissionRequest", {"tool_name": "Bash", "tool_input": {"command": "rm -rf build"}})
+                    ws_send(conn, {"method": "item/autoApprovalReview/started", "params": {"threadId": thread_id, "turnId": "turn-r1", "reviewId": "r2"}})
+                elif cmd == "late-handover-request":
+                    ws_send(conn, {"method": "item/autoApprovalReview/completed", "params": {"threadId": thread_id, "turnId": "turn-r1", "reviewId": "r2", "review": {"status": "aborted"}}})
+                    ws_send(conn, {"id": 9001, "method": "item/commandExecution/requestApproval", "params": {"threadId": thread_id, "turnId": "turn-r1", "itemId": "item-1", "command": "rm -rf build"}})
+                elif cmd == "child-late-handover":
+                    run_hook("UserPromptSubmit", {"prompt": "child-late-handover"})
+                    run_hook("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": "rm -rf build"}})
+                    run_hook("PermissionRequest", {"tool_name": "Bash", "tool_input": {"command": "rm -rf build"}})
+                    ws_send(conn, {"method": "item/autoApprovalReview/started", "params": {"threadId": thread_id, "turnId": "turn-r1", "reviewId": "r3"}})
+                    time.sleep(0.25)
+                    ws_send(conn, {"method": "item/autoApprovalReview/completed", "params": {"threadId": thread_id, "turnId": "turn-r1", "reviewId": "r3", "review": {"status": "aborted"}}})
+                    ws_send(conn, {"id": 9003, "method": "item/commandExecution/requestApproval", "params": {"threadId": thread_id, "turnId": "turn-r1", "itemId": "item-3", "command": "rm -rf build"}})
+                elif cmd == "resolve":
+                    ws_send(conn, {"method": "serverRequest/resolved", "params": {"threadId": thread_id, "requestId": 9001}})
+                    run_hook("PostToolUse", {"tool_name": "Bash", "tool_input": {"command": "rm -rf build"}})
+                    run_hook("Stop", {"last_assistant_message": "done: remote-handover"})
+                elif cmd == "switch-user":
+                    reviewer = "user"
+                    ws_send(conn, {"method": "thread/settings/updated", "params": {"threadId": thread_id, "threadSettings": {"approvalsReviewer": "user", "approvalPolicy": "on-request", "sandboxPolicy": {"type": "workspaceWrite"}}}})
+                    time.sleep(0.1)
+                    run_hook("UserPromptSubmit", {"prompt": "user-ask"})
+                    run_hook("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": "rm -rf build"}})
+                    run_hook("PermissionRequest", {"tool_name": "Bash", "tool_input": {"command": "rm -rf build"}})
+                    ws_send(conn, {"id": 9002, "method": "item/commandExecution/requestApproval", "params": {"threadId": thread_id, "turnId": "turn-r1", "itemId": "item-2", "command": "rm -rf build"}})
+                elif cmd == "resolve-user":
+                    ws_send(conn, {"method": "serverRequest/resolved", "params": {"threadId": thread_id, "requestId": 9002}})
+                    run_hook("PostToolUse", {"tool_name": "Bash", "tool_input": {"command": "rm -rf build"}})
+                    run_hook("Stop", {"last_assistant_message": "done: remote-user"})
+                elif cmd == "guardian-alias":
+                    reviewer = "guardian_subagent"
+                    ws_send(conn, {"method": "thread/settings/updated", "params": {"threadId": thread_id, "threadSettings": {"approvalsReviewer": "guardian_subagent", "approvalPolicy": "on-request", "sandboxPolicy": {"type": "workspaceWrite"}}}})
+                    time.sleep(0.1)
+                    run_hook("UserPromptSubmit", {"prompt": "guardian-alias"})
+                    run_hook("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": "rm -rf build"}})
+                    run_hook("PermissionRequest", {"tool_name": "Bash", "tool_input": {"command": "rm -rf build"}})
+                    time.sleep(0.2)
+                    run_hook("PostToolUse", {"tool_name": "Bash", "tool_input": {"command": "rm -rf build"}})
+                    run_hook("Stop", {"last_assistant_message": "done: remote-guardian"})
+                elif cmd == "exit":
+                    run_hook("SessionEnd", {"reason": "exit"})
+                    sys.exit(0)
+        time.sleep(0.02)
+
+cmd_file = os.path.join(log_dir, "remote.cmds")
+deadline = time.time() + 10
+while not os.path.exists(os.path.join(log_dir, "remote.ready")) and time.time() < deadline:
+    time.sleep(0.05)
+sys.stdout.write("\x1b[2J\x1b[H\u203a ")
+sys.stdout.flush()
+with open(cmd_file, "a") as f:
+    f.write("start\n")
+    f.flush()
+for line in sys.stdin:
+    cmd = line.replace("\x1b[200~", "").replace("\x1b[201~", "").strip()
+    if not cmd:
+        continue
+    with open(cmd_file, "a") as f:
+        f.write(cmd + "\n")
+        f.flush()
+    if cmd == "exit":
+        time.sleep(0.2)
+        sys.exit(0)
+"#;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn codex_auto_review_asks() {
+    let sandbox = Sandbox::new();
+    let codex = sandbox.stage_tool("codex", PTY_CODEX);
+    let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
+    let mut j = Journey::new("codex_auto_review_asks", &sandbox);
+    let server = Server::start(&sandbox).await;
+    let c = server.client();
+    let mut rx = c.take_events().expect("runtime events");
+    j.call(
+        &c,
+        Request::AnnounceClient {
+            client_id: "desktop-a".into(),
+            device: "device-a".into(),
+            capabilities: TARGETED_EVENTS.iter().map(|k| k.to_string()).collect(),
+        },
+    )
+    .await
+    .expect("announce_client");
+    let project = onboard_and_import(&mut j, &c, &sandbox, &repo).await;
+    let view = create_workstream(&mut j, &c, &project, "Codex auto review").await;
+    let ws = text(&view, "/item/id");
+    set_engine(&mut j, &c, "codex", &codex, &[]).await;
+
+    j.step("embedded codex: auto_review ask settled by codex never asks or notifies");
+    let (launched, mut codex_events) = launch_pty(&c, &ws, "codex").await;
+    let term = launched.terminal_id.clone();
+    j.alias(&term, "$EMBEDDED_CODEX");
+    changes_until(&mut rx, &term, |c| c.state == PtyAgentState::Idle).await;
+    type_line(&c, &term, "auto-settle").await;
+    let seen = changes_until(&mut rx, &term, |c| c.state == PtyAgentState::Idle).await;
+    let settled_states = states(&seen);
+    let settled_reply = seen.last().and_then(|c| c.last_reply.clone());
+    j.guard(
+        "auto_review ask stays working until idle with no awaiting_permission",
+        settled_states == ["working", "idle"]
+            && settled_reply.as_deref() == Some("done: auto-settled"),
+        json!({ "states": settled_states, "lastReply": settled_reply }),
+    );
+
+    j.step("embedded codex: late handover to the person raises awaiting_permission");
+    type_line(&c, &term, "auto-handover-review").await;
+    let during_review = changes_within(&mut rx, &term, Duration::from_millis(600)).await;
+    let review_states = states(&during_review);
+    type_line(&c, &term, "auto-handover-dialog").await;
+    let seen = changes_until(&mut rx, &term, |c| {
+        c.state == PtyAgentState::AwaitingPermission
+    })
+    .await;
+    let handover_states = states(&seen);
+    type_line(&c, &term, "approve-clear").await;
+    let cleared = changes_until(&mut rx, &term, |c| c.state == PtyAgentState::Idle).await;
+    let cleared_states = states(&cleared);
+    j.guard(
+        "stays working while reviewing, enters awaiting_permission once the dialog shows, and returns to idle once approved",
+        review_states == ["working"]
+            && handover_states == ["awaiting_permission"]
+            && cleared_states == ["working", "idle"],
+        json!({ "review": review_states, "handover": handover_states, "cleared": cleared_states }),
+    );
+
+    j.step("embedded codex: switching reviewer to user raises awaiting_permission on the hook");
+    type_line(&c, &term, "reviewer-user").await;
+    let seen = changes_until(&mut rx, &term, |c| {
+        c.state == PtyAgentState::AwaitingPermission
+    })
+    .await;
+    let user_states = states(&seen);
+    type_line(&c, &term, "esc").await;
+    changes_until(&mut rx, &term, |c| c.state == PtyAgentState::Idle).await;
+    type_line(&c, &term, "exit").await;
+    changes_until(&mut rx, &term, |c| c.state == PtyAgentState::Exited).await;
+    wait_for_exit(&mut codex_events, IO).await;
+    j.guard(
+        "user reviewer transitions immediately to awaiting_permission",
+        user_states == ["working", "awaiting_permission"],
+        json!({ "states": user_states }),
+    );
+
+    j.step("embedded codex: unknown reviewer fails safe as waiting for the person");
+    let (launched, mut fresh_events) = launch_pty(&c, &ws, "codex").await;
+    let fresh = launched.terminal_id.clone();
+    j.alias(&fresh, "$FRESH_CODEX");
+    changes_until(&mut rx, &fresh, |c| c.state == PtyAgentState::Idle).await;
+    type_line(&c, &fresh, "ask").await;
+    let seen = changes_until(&mut rx, &fresh, |c| {
+        c.state == PtyAgentState::AwaitingPermission
+    })
+    .await;
+    let unknown_states = states(&seen);
+    type_line(&c, &fresh, "exit").await;
+    changes_until(&mut rx, &fresh, |c| c.state == PtyAgentState::Exited).await;
+    wait_for_exit(&mut fresh_events, IO).await;
+    j.guard(
+        "without a known reviewer, PermissionRequest enters awaiting_permission immediately",
+        unknown_states == ["awaiting_permission"],
+        json!({ "states": unknown_states }),
+    );
+
+    j.step("shutdown");
+    let stopped = server.shutdown(&c).await;
+    j.guard(
+        "shutdown stops the server cleanly",
+        stopped.status.success() && !stopped.still_listening,
+        json!({ "exit": stopped.status.code(), "listening": stopped.still_listening }),
+    );
+    j.finish();
+}
+
+// windows: CodexRemote uses a unix:// app-server socket, so Codex PTY runs embedded on Windows
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn codex_remote_auto_review_asks() {
+    let mut sandbox = Sandbox::new();
+    #[cfg(target_os = "macos")]
+    let _short_tmp = {
+        let dir = tempfile::Builder::new()
+            .prefix("hl-")
+            .tempdir_in("/tmp")
+            .expect("short tmpdir");
+        sandbox.set_env("TMPDIR", dir.path());
+        dir
+    };
+    let remote_codex = install(&sandbox, "codex-remote", PTY_CODEX_REMOTE);
+    let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
+    let mut j = Journey::new("codex_remote_auto_review_asks", &sandbox);
+    let server = Server::start(&sandbox).await;
+    let c = server.client();
+    let mut rx = c.take_events().expect("runtime events");
+    j.call(
+        &c,
+        Request::AnnounceClient {
+            client_id: "desktop-a".into(),
+            device: "device-a".into(),
+            capabilities: TARGETED_EVENTS.iter().map(|k| k.to_string()).collect(),
+        },
+    )
+    .await
+    .expect("announce_client");
+    let project = onboard_and_import(&mut j, &c, &sandbox, &repo).await;
+    let view = create_workstream(&mut j, &c, &project, "Codex remote auto review").await;
+    let ws = text(&view, "/item/id");
+    set_engine(&mut j, &c, "codex", &remote_codex, &[]).await;
+
+    j.step("remote codex: auto_review ask settled by codex never asks");
+    let (launched, mut remote_events) = launch_pty(&c, &ws, "codex").await;
+    let rterm = launched.terminal_id.clone();
+    j.alias(&rterm, "$REMOTE_CODEX");
+    changes_until(&mut rx, &rterm, |c| c.state == PtyAgentState::Idle).await;
+    let deadline = tokio::time::Instant::now() + IO;
+    let mut is_remote = false;
+    while tokio::time::Instant::now() < deadline {
+        let ready = c
+            .list_pty_agents(Some(ws.clone()))
+            .await
+            .expect("list_pty_agents")
+            .into_iter()
+            .find(|a| a.terminal_id == rterm)
+            .is_some_and(|a| {
+                a.status.controllable && a.status.model.as_deref() == Some("gpt-5.6-luna")
+            });
+        if ready {
+            is_remote = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    type_line(&c, &rterm, "auto-settle").await;
+    let seen = changes_until(&mut rx, &rterm, |c| c.state == PtyAgentState::Idle).await;
+    let remote_auto = states(&seen);
+    let remote_auto_reply = seen.last().and_then(|c| c.last_reply.clone());
+    j.guard(
+        "remote codex under auto_review never enters awaiting_permission when codex settles the ask",
+        is_remote
+            && remote_auto == ["working", "idle"]
+            && remote_auto_reply.as_deref() == Some("done: remote-auto"),
+        json!({ "controllable": is_remote, "states": remote_auto, "lastReply": remote_auto_reply }),
+    );
+
+    j.step("remote codex: late handover via requestApproval raises awaiting_permission");
+    type_line(&c, &rterm, "late-handover-review").await;
+    let during_review = changes_within(&mut rx, &rterm, Duration::from_millis(600)).await;
+    let review_states = states(&during_review);
+    type_line(&c, &rterm, "late-handover-request").await;
+    let seen = changes_until(&mut rx, &rterm, |c| {
+        c.state == PtyAgentState::AwaitingPermission
+    })
+    .await;
+    let handover_states = states(&seen);
+    type_line(&c, &rterm, "resolve").await;
+    let resolved = changes_until(&mut rx, &rterm, |c| c.state == PtyAgentState::Idle).await;
+    let resolved_states = states(&resolved);
+    j.guard(
+        "remote codex stays working until requestApproval arrives, then enters awaiting_permission and clears on serverRequest/resolved",
+        review_states == ["working"]
+            && handover_states == ["awaiting_permission"]
+            && resolved_states == ["working", "idle"],
+        json!({ "review": review_states, "handover": handover_states, "resolved": resolved_states }),
+    );
+
+    j.step("remote codex: thread/settings/updated toggles user and guardian_subagent");
+    type_line(&c, &rterm, "switch-user").await;
+    let seen = changes_until(&mut rx, &rterm, |c| {
+        c.state == PtyAgentState::AwaitingPermission
+    })
+    .await;
+    let user_states = states(&seen);
+    type_line(&c, &rterm, "resolve-user").await;
+    changes_until(&mut rx, &rterm, |c| c.state == PtyAgentState::Idle).await;
+    type_line(&c, &rterm, "guardian-alias").await;
+    let seen = changes_until(&mut rx, &rterm, |c| c.state == PtyAgentState::Idle).await;
+    let alias_states = states(&seen);
+    type_line(&c, &rterm, "exit").await;
+    changes_until(&mut rx, &rterm, |c| c.state == PtyAgentState::Exited).await;
+    wait_for_exit(&mut remote_events, IO).await;
+    j.guard(
+        "user raises awaiting_permission once and guardian_subagent stays working until idle",
+        user_states == ["working", "awaiting_permission"] && alias_states == ["working", "idle"],
+        json!({ "user": user_states, "guardianAlias": alias_states }),
+    );
+
+    j.step(
+        "spawned remote codex: auto-settle never notifies or wakes the spawner, late handover does",
+    );
+    let pty_claude = install(&sandbox, "pty-claude-spawner", PTY_CLAUDE);
+    set_engine(&mut j, &c, "claude-code", &pty_claude, &[]).await;
+    set_level(&mut j, &c, AgentControlLevel::Full).await;
+    let (spawner, _sid, mut spawner_events) = c
+        .pty_launch_stream(
+            ws.clone(),
+            "claude-code".into(),
+            PtyLaunchSession {
+                session_id: None,
+                resume: false,
+                bypass: true,
+                model: None,
+                permission_mode: None,
+                effort: None,
+                first_prompt: None,
+            },
+            80,
+            24,
+        )
+        .await
+        .expect("pty_launch spawner");
+    let spawner_term = spawner.terminal_id.clone();
+    j.alias(&spawner_term, "$SPAWNER");
+    changes_until(&mut rx, &spawner_term, |c| c.state == PtyAgentState::Idle).await;
+    let spawner_env = agent_env(&sandbox, &spawner_term);
+    let mut mcp = McpDriver::start(&spawner_env, false);
+    mcp.initialize("2025-06-18").await;
+    let spawned_raw = tool_text(
+        &mcp.call(
+            "spawn_agent",
+            json!({
+                "terminal_engine": "codex",
+                "permission_mode": "default",
+                "title": "Codex Child",
+            }),
+        )
+        .await,
+    );
+    let spawned: Value = serde_json::from_str(&spawned_raw).unwrap_or(Value::Null);
+    let child = text(&spawned, "/terminalId");
+    j.alias(&child, "$CHILD_CODEX");
+    let deadline = tokio::time::Instant::now() + IO;
+    while tokio::time::Instant::now() < deadline {
+        let ready = c
+            .list_pty_agents(Some(ws.clone()))
+            .await
+            .expect("list_pty_agents")
+            .into_iter()
+            .find(|a| a.terminal_id == child)
+            .is_some_and(|a| {
+                a.status.controllable
+                    && a.status.model.as_deref() == Some("gpt-5.6-luna")
+                    && a.state == PtyAgentState::Idle
+            });
+        if ready {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    while rx.try_recv().is_ok() {}
+    type_line(&c, &child, "auto-settle").await;
+    let auto_events = events_until(&mut rx, IO, |e| {
+        change_of(e, &child).is_some_and(|ch| ch.state == PtyAgentState::Idle)
+    })
+    .await;
+    let auto_notified = auto_events.iter().any(|e| {
+        matches!(
+            e,
+            RuntimeEvent::UiRequested {
+                request: hyprlayer_core::models::UiRequest::Notify { terminal_id, .. }
+            } if terminal_id.as_deref() == Some(child.as_str())
+        )
+    });
+    let auto_states: Vec<String> = states(
+        &auto_events
+            .iter()
+            .filter_map(|e| change_of(e, &child))
+            .collect::<Vec<_>>(),
+    );
+    let spawner_stdin = launch_log(&sandbox, &spawner_term).join("stdin.log");
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let auto_asked_spawner = lines(&spawner_stdin)
+        .iter()
+        .any(|l| l.contains("is asking") || l.contains("permission prompt"));
+
+    type_line(&c, &child, "child-late-handover").await;
+    let handover_events = events_until(&mut rx, IO, |e| {
+        change_of(e, &child).is_some_and(|ch| ch.state == PtyAgentState::AwaitingPermission)
+    })
+    .await;
+    let handover_notified = handover_events.iter().any(|e| {
+        matches!(
+            e,
+            RuntimeEvent::UiRequested {
+                request: hyprlayer_core::models::UiRequest::Notify { terminal_id, .. }
+            } if terminal_id.as_deref() == Some(child.as_str())
+        )
+    });
+    let spawner_heard_ask = eventually(IO, || {
+        lines(&spawner_stdin)
+            .iter()
+            .any(|l| l.contains("answer_prompt (prompt_id"))
+    })
+    .await;
+    let prompt_id = lines(&spawner_stdin).iter().rev().find_map(|l| {
+        let after = l.split("answer_prompt (prompt_id ").nth(1)?;
+        after.split(')').next().map(str::to_string)
+    });
+    if let Some(pid) = &prompt_id {
+        let _ = mcp
+            .call(
+                "answer_prompt",
+                json!({ "terminal_id": child, "prompt_id": pid, "option": 1 }),
+            )
+            .await;
+    }
+    let after_answer = changes_until(&mut rx, &child, |c| c.state == PtyAgentState::Idle).await;
+    let after_reply = after_answer.last().and_then(|c| c.last_reply.clone());
+    drop(mcp);
+    type_line(&c, &child, "exit").await;
+    type_line(&c, &spawner_term, "exit").await;
+    wait_for_exit(&mut spawner_events, IO).await;
+    j.guard(
+        "auto-settle sends neither UiRequest::Notify nor a spawner ask notice; late handover sends both and answer_prompt settles it",
+        auto_states == ["working", "idle"]
+            && !auto_notified
+            && !auto_asked_spawner
+            && handover_notified
+            && spawner_heard_ask
+            && prompt_id.is_some()
+            && after_reply.as_deref() == Some("done: lead-answered"),
+        json!({
+            "autoStates": auto_states,
+            "autoNotified": auto_notified,
+            "autoAskedSpawner": auto_asked_spawner,
+            "handoverNotified": handover_notified,
+            "spawnerHeardAsk": spawner_heard_ask,
+            "hasPromptId": prompt_id.is_some(),
+            "afterReply": after_reply,
+        }),
+    );
+
+    j.step("shutdown");
+    let stopped = server.shutdown(&c).await;
+    j.guard(
+        "shutdown stops the server cleanly",
+        stopped.status.success() && !stopped.still_listening,
+        json!({ "exit": stopped.status.code(), "listening": stopped.still_listening }),
+    );
+    j.finish();
+}

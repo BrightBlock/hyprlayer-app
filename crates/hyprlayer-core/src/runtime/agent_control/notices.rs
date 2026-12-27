@@ -1203,6 +1203,50 @@ async fn hearer(rt: &HyprlayerRuntime, spawner: AgentCaller) -> AgentCaller {
     }
 }
 
+pub(crate) fn on_pty_ask(
+    rt: &HyprlayerRuntime,
+    terminal_id: &str,
+    tool: Option<(String, Option<String>)>,
+) {
+    let Some(link) = rt.agent_links.get(terminal_id) else {
+        return;
+    };
+    let Some(now) = rt.pty_agents.snapshot(terminal_id) else {
+        return;
+    };
+    if !asking(now.agent.state) {
+        return;
+    }
+    let Some(handle) = rt.handle.upgrade() else {
+        return;
+    };
+    let place = rt.child_notices.line_up(terminal_id);
+    let (terminal_id, spawner) = (terminal_id.to_string(), link.parent);
+    tokio::spawn(async move {
+        let spawner = hearer(&handle, spawner).await;
+        let label = now
+            .agent
+            .title
+            .clone()
+            .unwrap_or_else(|| now.agent.engine_id.clone());
+        let (body, guard) = pty_ask(&now, tool).await;
+        if !guard.still_valid(&handle).await {
+            return;
+        }
+        let Ok(workstream) = handle.workstreams().find(&now.agent.workstream_id).await else {
+            return;
+        };
+        let text = notice(&label, "terminal", &terminal_id, &body);
+        handle.agent_control().notify_spawner_guarded(
+            spawner,
+            workstream.project_path,
+            text,
+            Some(guard),
+            Some(place),
+        );
+    });
+}
+
 /// A PTY child's hook signal, folded already: a new ask, or a `Stop` ending its turn.
 pub(crate) fn on_pty_signal(
     rt: &HyprlayerRuntime,
@@ -1217,6 +1261,14 @@ pub(crate) fn on_pty_signal(
         return;
     };
     let asked = !asking(before) && asking(now.agent.state);
+    if asked {
+        let tool = signal
+            .tool_name
+            .clone()
+            .map(|name| (name, signal.tool_target.clone()));
+        on_pty_ask(rt, terminal_id, tool);
+        return;
+    }
     let ended = signal.event == "Stop"
         && before != PtyAgentState::Idle
         && now.agent.state == PtyAgentState::Idle;
@@ -1224,7 +1276,7 @@ pub(crate) fn on_pty_signal(
         rt.child_notices
             .awaited(terminal_id, link.parent.id(), ChildTurn::Count(now.turn))
     };
-    if !(asked || ended) || (ended && awaited()) {
+    if !ended || awaited() {
         return;
     }
     let Some(handle) = rt.handle.upgrade() else {
@@ -1232,10 +1284,6 @@ pub(crate) fn on_pty_signal(
     };
     let place = rt.child_notices.line_up(terminal_id);
     let (terminal_id, spawner) = (terminal_id.to_string(), link.parent);
-    let tool = signal
-        .tool_name
-        .clone()
-        .map(|name| (name, signal.tool_target.clone()));
     tokio::spawn(async move {
         let spawner = hearer(&handle, spawner).await;
         let label = now
@@ -1243,22 +1291,19 @@ pub(crate) fn on_pty_signal(
             .title
             .clone()
             .unwrap_or_else(|| now.agent.engine_id.clone());
-        let (body, guard) = match asked {
-            true => pty_ask(&now, tool).await,
-            false => (
-                turn_end(
-                    now.agent
-                        .last_reply
-                        .as_deref()
-                        .filter(|_| !now.agent.last_reply_stale),
-                ),
-                NoticeGuard::PtyIdle {
-                    terminal_id: terminal_id.clone(),
-                    spawner_id: spawner.id().to_string(),
-                    turn: now.turn,
-                },
+        let (body, guard) = (
+            turn_end(
+                now.agent
+                    .last_reply
+                    .as_deref()
+                    .filter(|_| !now.agent.last_reply_stale),
             ),
-        };
+            NoticeGuard::PtyIdle {
+                terminal_id: terminal_id.clone(),
+                spawner_id: spawner.id().to_string(),
+                turn: now.turn,
+            },
+        );
         if !guard.still_valid(&handle).await {
             return;
         }

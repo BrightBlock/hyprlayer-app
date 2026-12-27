@@ -1,0 +1,61 @@
+{
+  "scenario": "codex_auto_review_chat",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "events": [
+              "init",
+              "userMessage:auto-review-turn",
+              "toolUse",
+              "toolResult",
+              "assistantText:codex auto-reviewed",
+              "contextWindow",
+              "usage",
+              "turnDone"
+            ],
+            "sawAsk": false,
+            "sawLifecycleAsk": false
+          },
+          "guard": "auto-reviewed turn completes with no PermissionAsk and no AwaitingPermission lifecycle",
+          "ok": true
+        }
+      ],
+      "step": "codex chat: auto-reviewed approval settled by codex never asks"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "asked": true,
+            "finished": [
+              "permissionResolved",
+              "toolResult",
+              "assistantText:codex handed over and approved",
+              "usage",
+              "turnDone"
+            ],
+            "lifecycleAsked": true
+          },
+          "guard": "late handover raises PermissionAsk and AwaitingPermission, then finishes after approval",
+          "ok": true
+        }
+      ],
+      "step": "codex chat: late handover raises PermissionAsk and completes once answered"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "exit": 0,
+            "listening": false
+          },
+          "guard": "shutdown stops the server cleanly",
+          "ok": true
+        }
+      ],
+      "step": "shutdown"
+    }
+  ]
+}

@@ -792,6 +792,39 @@ while IFS= read -r line; do
         '{"timestamp":"2026-11-12T00:00:03.000Z","ordinal":3,"type":"event_msg","payload":{"type":"thread_settings_applied","thread_id":"codex-hooked-thread","thread_settings":{"model":"gpt-5.6-sol","reasoning_effort":"high","approval_policy":"on-request","collaboration_mode":{"mode":"plan","settings":{"model":"gpt-5.6-sol","reasoning_effort":"high"}}}}}' \
         >> "$dir/rollout.jsonl"
       hook Stop "$(ev Stop ',"model":"gpt-5.6-sol","permission_mode":"default","transcript_path":"'"$dir"'/rollout.jsonl","last_assistant_message":"done: plan"')" ;;
+    auto-settle)
+      rollout_json=$(printf '%s/rollout.jsonl' "$dir" | sed 's/\\/\\\\/g')
+      printf '%s\n' \
+        '{"timestamp":"2026-11-12T00:00:04.000Z","ordinal":4,"type":"turn_context","payload":{"turn_id":"turn-auto-1","model":"gpt-5.6-luna","effort":"low","approval_policy":"on-request","approvals_reviewer":"auto_review"}}' \
+        >> "$dir/rollout.jsonl"
+      printf '\033[2J\033[H\342\200\272 '
+      hook UserPromptSubmit "$(ev UserPromptSubmit ',"prompt":"auto-settle","transcript_path":"'"$rollout_json"'"')"
+      hook PreToolUse "$(ev PreToolUse ',"tool_name":"Bash","tool_input":{"command":"rm -rf build"},"transcript_path":"'"$rollout_json"'"')"
+      hook PermissionRequest "$(ev PermissionRequest ',"tool_name":"Bash","tool_input":{"command":"rm -rf build"},"transcript_path":"'"$rollout_json"'"')"
+      sleep 0.3
+      hook PostToolUse "$(ev PostToolUse ',"tool_name":"Bash","tool_input":{"command":"rm -rf build"},"transcript_path":"'"$rollout_json"'"')"
+      hook Stop "$(ev Stop ',"transcript_path":"'"$rollout_json"'","last_assistant_message":"done: auto-settled"')" ;;
+    auto-handover-review)
+      rollout_json=$(printf '%s/rollout.jsonl' "$dir" | sed 's/\\/\\\\/g')
+      printf '\033[2J\033[H\342\200\272 '
+      hook UserPromptSubmit "$(ev UserPromptSubmit ',"prompt":"auto-handover","transcript_path":"'"$rollout_json"'"')"
+      hook PreToolUse "$(ev PreToolUse ',"tool_name":"Bash","tool_input":{"command":"rm -rf build"},"transcript_path":"'"$rollout_json"'"')"
+      hook PermissionRequest "$(ev PermissionRequest ',"tool_name":"Bash","tool_input":{"command":"rm -rf build"},"transcript_path":"'"$rollout_json"'"')" ;;
+    auto-handover-dialog)
+      printf '\033[2J\033[H\n  Approve command?\n  rm -rf build\n\n\342\200\272 1. Yes, proceed\n  2. No\n\n  enter confirm \302\267 esc cancel\n' ;;
+    approve-clear)
+      rollout_json=$(printf '%s/rollout.jsonl' "$dir" | sed 's/\\/\\\\/g')
+      printf '\033[2J\033[H\342\200\272 '
+      hook PostToolUse "$(ev PostToolUse ',"tool_name":"Bash","tool_input":{"command":"rm -rf build"},"transcript_path":"'"$rollout_json"'"')"
+      hook Stop "$(ev Stop ',"transcript_path":"'"$rollout_json"'","last_assistant_message":"done: handed-over"')" ;;
+    reviewer-user)
+      rollout_json=$(printf '%s/rollout.jsonl' "$dir" | sed 's/\\/\\\\/g')
+      printf '%s\n' \
+        '{"timestamp":"2026-11-12T00:00:05.000Z","ordinal":5,"type":"event_msg","payload":{"type":"thread_settings_applied","thread_id":"codex-hooked-thread","thread_settings":{"model":"gpt-5.6-luna","approval_policy":"on-request","approvals_reviewer":"user"}}}' \
+        >> "$dir/rollout.jsonl"
+      hook UserPromptSubmit "$(ev UserPromptSubmit ',"prompt":"user-ask","transcript_path":"'"$rollout_json"'"')"
+      hook PreToolUse "$(ev PreToolUse ',"tool_name":"Bash","tool_input":{"command":"rm -rf build"},"transcript_path":"'"$rollout_json"'"')"
+      hook PermissionRequest "$(ev PermissionRequest ',"tool_name":"Bash","tool_input":{"command":"rm -rf build"},"transcript_path":"'"$rollout_json"'"')" ;;
     exit)
       hook SessionEnd "$(ev SessionEnd ',"reason":"exit"')"
       exit 0 ;;
