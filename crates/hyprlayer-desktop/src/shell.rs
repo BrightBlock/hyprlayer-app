@@ -74,7 +74,7 @@ fn os_repeats() -> Option<bool> {
     unsafe {
         let event: *mut AnyObject = msg_send![NSApp.as_ref()?, currentEvent];
         let event = event.as_ref()?;
-        let kind: usize = msg_send![event, r#type];
+        let kind: usize = msg_send![event, type];
         (kind == KEY_DOWN).then(|| msg_send![event, isARepeat])
     }
 }
