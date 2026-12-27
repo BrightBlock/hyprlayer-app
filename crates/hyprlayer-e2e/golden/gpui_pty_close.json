@@ -45,6 +45,19 @@
       "guards": [
         {
           "evidence": {
+            "clear": true,
+            "ended": true
+          },
+          "guard": "the terminal's last row ends above the bar",
+          "ok": true
+        }
+      ],
+      "step": "the stopped agent's Restart bar sits under its terminal, over none of its rows"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "closed": true,
             "dropped": true
           },

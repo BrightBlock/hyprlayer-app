@@ -75,6 +75,27 @@
       "guards": [
         {
           "evidence": {
+            "account": {
+              "onHover": true,
+              "opened": true,
+              "over": 0
+            },
+            "settings": {
+              "onHover": true,
+              "opened": true,
+              "over": 0
+            }
+          },
+          "guard": "Settings and the account button each show a tooltip on a hover, and none over their open menu",
+          "ok": true
+        }
+      ],
+      "step": "a menu opened before its button's tooltip shows stays clear of it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "chordCloses": true,
             "chordOpens": true,
             "escape": true

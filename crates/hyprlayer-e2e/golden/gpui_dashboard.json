@@ -461,6 +461,51 @@
       "guards": [
         {
           "evidence": {
+            "asked": true,
+            "detail": {
+              "text": "demo · Web Search · First line\n\nsecond line"
+            },
+            "named": true,
+            "sameHeight": true
+          },
+          "guard": "the card is as tall as it was with a one-line detail",
+          "ok": true
+        }
+      ],
+      "step": "a request of several lines keeps its card one line tall"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "crowded": true,
+            "first": true,
+            "last": true
+          },
+          "guard": "the first row is a full row tall, and so is the last once Up wraps to it",
+          "ok": true
+        }
+      ],
+      "step": "with more workstreams and agents than fit, the palette keeps its rows' height and scrolls"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "fits": true,
+            "greetingWhole": true,
+            "lastRow": true
+          },
+          "guard": "the palette ends above the window's edge with its last row in reach, and the greeting grows as much as the button beside it",
+          "ok": true
+        }
+      ],
+      "step": "at 1180 wide and the largest text the palette fits the window and the greeting is whole"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "emptyHint": "Nothing running.",
             "noDocs": true,
             "status": "All quiet. No agents running"

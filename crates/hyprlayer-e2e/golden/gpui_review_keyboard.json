@@ -380,6 +380,15 @@
           },
           "guard": "Enter goes back to a comment that was left before its file ever loaded",
           "ok": true
+        },
+        {
+          "evidence": {
+            "landed": true,
+            "waits": true,
+            "whole": true
+          },
+          "guard": "a long draft shows down to its buttons while its file loads",
+          "ok": true
         }
       ],
       "step": "Enter or e on a draft opens its box while its big file still loads"

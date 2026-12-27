@@ -28,6 +28,8 @@ use crate::format;
 use crate::keymap::format_chord;
 use crate::navigation::toast::keep_clear;
 
+const INPUT_BASIS: f32 = 120.0;
+
 impl Render for Composer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens(cx);
@@ -335,7 +337,9 @@ impl Render for Composer {
                 .text_color(mode_ink)
                 .cursor_pointer()
                 .hover(|s| s.opacity(0.8))
-                .tooltip(move |window, cx| mode_tooltip(stage, harness, window, cx))
+                .when(self.open != Popup::Mode, |el| {
+                    el.tooltip(move |window, cx| mode_tooltip(stage, harness, window, cx))
+                })
                 .child(icon(mode_icon(self.stage), Size::Md)),
         );
         let mode = self.menu_popover(Popup::Mode, menu_tile(mode_tile), Anchor::BottomLeft, cx);
@@ -372,7 +376,9 @@ impl Render for Composer {
         let attach_tile = tracked(
             "composer:attach",
             ghost("composer:attach")
-                .tooltip(|window, cx| Tooltip::new("Attach context").build(window, cx))
+                .when(self.open != Popup::Attach, |el| {
+                    el.tooltip(|window, cx| Tooltip::new("Attach context").build(window, cx))
+                })
                 .child(icon(Key::Add, Size::Md)),
         );
         let attach = self.menu_popover(
@@ -530,7 +536,9 @@ impl Render for Composer {
                         .child(
                             div()
                                 .flex()
+                                .flex_wrap()
                                 .items_end()
+                                .justify_end()
                                 .gap(zpx(4.))
                                 .pr(zpx(4.))
                                 .child(div().flex_shrink_0().pb(zpx(4.)).pl(zpx(4.)).child(mode))
@@ -539,6 +547,7 @@ impl Render for Composer {
                                     div()
                                         .relative()
                                         .flex_1()
+                                        .flex_basis(zpx(INPUT_BASIS))
                                         .min_w_0()
                                         .px(zpx(2.))
                                         .py(zpx(2.))
@@ -548,8 +557,11 @@ impl Render for Composer {
                                 .child(
                                     div()
                                         .flex_shrink_0()
+                                        .max_w_full()
                                         .flex()
+                                        .flex_wrap()
                                         .items_center()
+                                        .justify_end()
                                         .gap(zpx(4.))
                                         .pb(zpx(4.))
                                         .when_some(pending_arg, |el, arg| {
