@@ -418,7 +418,7 @@ spawner (`session_spawner`'s `hearer`, through leads.rs `lead_heir`).
 | `SendOk` | `send` returned `Ok` → `Waiter::told` → `NoticeGuard::told` → `ChildNotices::tell_turn`, raising `Told::newest` |
 | `SendFail` | `send` (or `revive_with`'s `revive_spawner`) returned an error → `keep_or_drop`: `is_stale`, then `keep_notice` → `held::keep_for_relaunch`, then `told` |
 | `Relaunch` | held.rs `resend` on the Lead's next launch, or `recover_late_hold` when one is already live |
-| `Restart` | `HyprlayerRuntime::shutdown`, runtime/mod.rs:774 (tasks stopped, sessions killed); `ChildNotices` is memory |
+| `Restart` | `HyprlayerRuntime::shutdown`, runtime/mod.rs (tasks stopped, sessions killed); `ChildNotices` is memory. Before it, `land_stops` lets the worker finish its queue and `hand_on_all` has each `Waiter` make its `last_try`, so within the deadline a session's notice is sent, or held as in `SendFail`. The model may lose any of them (`byRestart`), as a crash does |
 
 `ChildRelays.tla`:
 

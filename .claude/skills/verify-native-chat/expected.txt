@@ -365,3 +365,15 @@ FAIL FailedStart-main.FailureShown  # the same row, settled to idle
 PASS FailedStart-main.PromptOnce
 PASS FailedStart-main.TakenOnce
 PASS FailedStart-main.NeverAlone
+PASS StopMark.TypeOK
+PASS StopMark.StopRemembered
+PASS StopMark.NoFalseReminder
+PASS StopMark.HookAnswered
+PASS StopMark-command.TypeOK
+FAIL StopMark-command.StopRemembered  # a command claude answers itself (/context) ends the stop
+PASS StopMark-command.NoFalseReminder
+PASS StopMark-command.HookAnswered
+PASS StopMark-notice.TypeOK
+FAIL StopMark-notice.StopRemembered  # hyprlayer's own notice ends the stop
+PASS StopMark-notice.NoFalseReminder
+PASS StopMark-notice.HookAnswered

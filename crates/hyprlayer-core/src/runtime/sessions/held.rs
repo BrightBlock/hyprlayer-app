@@ -66,6 +66,16 @@ pub(crate) async fn keep_for_relaunch(
     text: &str,
     author: ClientRef,
 ) {
+    let nonce = keep_across_restart(rt, session_id, text, author).await;
+    recover_late_hold(rt, session_id, &nonce).await;
+}
+
+pub(crate) async fn keep_across_restart(
+    rt: &HyprlayerRuntime,
+    session_id: &str,
+    text: &str,
+    author: ClientRef,
+) -> String {
     let nonce = uuid::Uuid::new_v4().to_string();
     let kept = Hold {
         nonce: &nonce,
@@ -76,7 +86,7 @@ pub(crate) async fn keep_for_relaunch(
         sender: None,
     };
     hold(rt, session_id, kept).await;
-    recover_late_hold(rt, session_id, &nonce).await;
+    nonce
 }
 
 pub(crate) async fn has_notices(rt: &HyprlayerRuntime, session_id: &str) -> bool {
