@@ -18,6 +18,7 @@ use crate::slash;
 use crate::store::{Session, SessionLogEntry, utc_date};
 
 use super::goal_loop::Watch;
+use super::held::is_notice;
 use super::service::{AppTurn, blocking};
 
 const CONCURRENT_WAKES: usize = 2;
@@ -189,6 +190,13 @@ pub(super) fn is_a_goals(session: &Session, handed_over: &HashSet<String>) -> bo
         || matches!(&session.goal, Some(goal) if goal.status == GoalStatus::Running)
 }
 
+pub(super) async fn stays_stopped(rt: &HyprlayerRuntime, session: &Session) -> Result<bool> {
+    let log = rt.sessions().log(&session.id).await?;
+    let (db, sid) = (rt.db.clone(), session.id.clone());
+    let stops = blocking(move || db.session_stops(&sid)).await?;
+    Ok(stop_stands(session.harness, &log) || stop_unanswered(log, stops))
+}
+
 async fn check(
     rt: &HyprlayerRuntime,
     id: &str,
@@ -214,11 +222,10 @@ async fn check(
     }
     let was_stopped = stop_stands(session.harness, &log);
     let (db, sid) = (rt.db.clone(), id.to_string());
-    let (stops, holds) =
-        blocking(move || Ok((db.session_stops(&sid)?, !db.held_messages(&sid)?.is_empty())))
-            .await?;
+    let (stops, held) =
+        blocking(move || Ok((db.session_stops(&sid)?, db.held_messages(&sid)?))).await?;
     let carry_on = !stop_unanswered(log, stops);
-    if !carry_on && !holds {
+    if !carry_on && held.iter().all(is_notice) {
         tracing::info!("session {id}: not woken: its turn was stopped");
         return Ok(Checked::Stopped(id.to_string()));
     }

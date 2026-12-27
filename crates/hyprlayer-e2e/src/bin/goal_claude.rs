@@ -374,6 +374,7 @@ impl Session {
         if self.tripped {
             return self.result("error_max_budget_usd", true, 1, TRIP);
         }
+        echoed(line);
         if self.ctl("lifecycle") {
             lifecycle(line, "started");
         }
@@ -534,6 +535,7 @@ impl Session {
             }
         }
         if self.ctl("queue-crash") {
+            echoed(&next);
             std::process::exit(1);
         }
         if self.ctl("queue-drop") {
@@ -695,6 +697,15 @@ fn unchecked(line: &str) -> bool {
     };
     let after = rest.trim_start_matches([' ', '\t']);
     after.len() < rest.len() && after.starts_with("[ ]")
+}
+
+fn echoed(line: &str) {
+    if std::env::args().any(|arg| arg == "--replay-user-messages") {
+        let line = line.trim_start().trim_start_matches('{');
+        emit(&format!(
+            r#"{{"isReplay":true,"origin":{{"kind":"human"}},{line}"#
+        ));
+    }
 }
 
 /// The last `"uuid":"…"` in `line`, as sed's greedy match finds it; empty when none.

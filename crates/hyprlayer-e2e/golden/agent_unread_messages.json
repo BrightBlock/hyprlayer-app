@@ -157,6 +157,26 @@
         {
           "evidence": {
             "reads": 0,
+            "revived": false
+          },
+          "guard": "it stays down, as its stopped turn does",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "reads": 1
+          },
+          "guard": "it reads the report once it is resumed",
+          "ok": true
+        }
+      ],
+      "step": "a report the server's stop overtakes leaves a spawner whose turn a person stopped alone"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "reads": 0,
             "revived": false,
             "stopped": true
           },

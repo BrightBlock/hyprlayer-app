@@ -11,7 +11,7 @@ use crate::runtime::agent_control::notices::is_stale_notice;
 use crate::store::HeldMessage;
 
 use super::service::blocking;
-use super::wake::{client_environment, is_a_goals};
+use super::wake::{client_environment, is_a_goals, stays_stopped};
 
 const EXCERPT_CHARS: usize = 200;
 
@@ -127,7 +127,7 @@ pub(crate) async fn send_notices(rt: &HyprlayerRuntime, session_id: &str) -> boo
 }
 
 /// What hyprlayer itself said, with no sender to tell if it is lost.
-fn is_notice(held: &HeldMessage) -> bool {
+pub(super) fn is_notice(held: &HeldMessage) -> bool {
     held.sender.is_none() && held.author.as_ref() == Some(&notice_author())
 }
 
@@ -339,21 +339,24 @@ pub(crate) async fn sweep_after_restart(runtime: &Weak<HyprlayerRuntime>, goals:
         return;
     };
     for id in ids {
-        let session = rt.sessions().get(&id).await.ok().flatten();
-        let is_a_goals = (session.as_ref()).is_some_and(|session| is_a_goals(session, goals));
-        if is_a_goals || rt.sessions().is_live(&id).await {
-            continue;
-        }
-        let waiting = waiting(&rt, &id).await;
-        if waiting.message || waiting.notice {
-            match rt.agent_control().revive_for_held(&id).await {
-                Ok(()) => continue,
-                Err(e) => tracing::info!("session {id}: not resumed for what it holds: {e}"),
+        let relaunchable = match rt.sessions().get(&id).await {
+            Ok(Some(session)) => {
+                if is_a_goals(&session, goals) || rt.sessions().is_live(&id).await {
+                    continue;
+                }
+                let waiting = waiting(&rt, &id).await;
+                let stopped = stays_stopped(&rt, &session).await.unwrap_or(true);
+                if waiting.message || (waiting.notice && !stopped) {
+                    match rt.agent_control().revive_for_held(&id).await {
+                        Ok(()) => continue,
+                        Err(e) => {
+                            tracing::info!("session {id}: not resumed for what it holds: {e}")
+                        }
+                    }
+                }
+                session.lead || (session.archived_at.is_none() && waiting.notice)
             }
-        }
-        let relaunchable = match session {
-            Some(s) => s.lead || (s.archived_at.is_none() && waiting.notice),
-            None => false,
+            _ => false,
         };
         report_undelivered(
             &rt,

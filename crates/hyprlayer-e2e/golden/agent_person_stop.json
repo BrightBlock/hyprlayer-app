@@ -148,9 +148,10 @@
           "evidence": {
             "prompt": "reminded [from hyprlayer]",
             "reported": true,
+            "revived": false,
             "wakes": 0
           },
-          "guard": "the idle lead is resumed for the report, which keeps the stop",
+          "guard": "the stopped lead stays down, and is given the report once resumed, which keeps the stop",
           "ok": true
         },
         {

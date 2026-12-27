@@ -296,25 +296,28 @@ async fn agent_person_stop() {
 
     j.step("a child whose stop lands as the server stops is still reported, and a stopped lead not told to carry on");
     cut(&mut j, &c, &sandbox, &lead, "E2E_CUT_3").await;
-    let (server, idle) =
-        stop_as_a_stop_lands(&mut j, &sandbox, server, &lead, &helper, &reported, 5).await;
+    let server = stop_as_a_stop_lands(&mut j, &sandbox, server, &lead, &helper).await;
     let c = server.client();
+    tokio::time::sleep(QUIET).await;
+    let revived = live(&c, &lead).await;
+    resume(&c, &lead).await;
+    let idle = arrives(&c, &lead, &reported, 5, IO).await;
     let prompt = hooked(&sandbox, &lead, 8).await.unwrap_or_default();
     settled(&c, &lead).await;
     let told = wakes(&c, &lead).await.len();
     j.guard(
-        "the idle lead is resumed for the report, which keeps the stop",
-        idle && prompt == format!("reminded {notice}") && told == 0,
-        json!({ "reported": idle, "prompt": prompt, "wakes": told }),
+        "the stopped lead stays down, and is given the report once resumed, which keeps the stop",
+        !revived && idle && prompt == format!("reminded {notice}") && told == 0,
+        json!({ "revived": revived, "reported": idle, "prompt": prompt, "wakes": told }),
     );
     resume(&c, &helper).await;
     goal_stub::control_for(&sandbox, &lead, "slow", "");
     let working = workings(&c, &lead).await;
     say(&mut j, &c, &lead, "E2E_BUSY").await;
     logs(&c, &lead, working + 1, is_working).await;
-    let (server, busy) =
-        stop_as_a_stop_lands(&mut j, &sandbox, server, &lead, &helper, &reported, 6).await;
+    let server = stop_as_a_stop_lands(&mut j, &sandbox, server, &lead, &helper).await;
     let c = server.client();
+    let busy = arrives(&c, &lead, &reported, 6, IO).await;
     arrives(&c, &lead, WAKE, 1, IO).await;
     let woken = wakes(&c, &lead).await.pop().unwrap_or_default();
     j.guard(
@@ -596,7 +599,42 @@ async fn unread_messages_are_read_later() {
         json!({ "reads": after, "shown": shown }),
     );
 
+    j.step(
+        "a report the server's stop overtakes leaves a spawner whose turn a person stopped alone",
+    );
+    settled(&c, &lead).await;
+    let before = heard(&sandbox, &lead, &report);
+    let turn = goal_stub::turns(&sandbox, &lead) + 1;
+    goal_stub::control_for(&sandbox, &lead, "slow", &turn.to_string());
+    let working = workings(&c, &lead).await;
+    let done = turns(&c, &lead).await;
+    say(&mut j, &c, &lead, "E2E_STOP_THIS").await;
+    logs(&c, &lead, working + 1, is_working).await;
+    c.interrupt_session(lead.clone())
+        .await
+        .expect("interrupt_session");
+    turns_done(&c, &lead, done + 1).await;
+    resume(&c, &helper).await;
+    let server = restart_as_a_stop_lands(&mut j, &sandbox, server, &helper, |_| {}).await;
+    let c = server.client();
+    tokio::time::sleep(QUIET).await;
+    let revived = live(&c, &lead).await;
+    let reads = heard(&sandbox, &lead, &report) - before;
+    j.guard(
+        "it stays down, as its stopped turn does",
+        !revived && reads == 0,
+        json!({ "revived": revived, "reads": reads }),
+    );
+    resume(&c, &lead).await;
+    let reads = hears(&sandbox, &lead, &report, before + 1).await - before;
+    j.guard(
+        "it reads the report once it is resumed",
+        reads == 1,
+        json!({ "reads": reads }),
+    );
+
     j.step("a report the server's stop overtakes leaves a spawner a person stopped alone");
+    settled(&c, &lead).await;
     let before = heard(&sandbox, &lead, &report);
     j.call(
         &c,
@@ -904,16 +942,12 @@ async fn stop_as_a_stop_lands(
     server: Server,
     lead: &str,
     helper: &str,
-    reported: &str,
-    count: usize,
-) -> (Server, bool) {
+) -> Server {
     goal_stub::control_for(sandbox, lead, "slow", "");
-    let server = restart_as_a_stop_lands(j, sandbox, server, helper, |sandbox| {
+    restart_as_a_stop_lands(j, sandbox, server, helper, |sandbox| {
         goal_stub::control_for(sandbox, lead, "slow", "0")
     })
-    .await;
-    let arrived = arrives(&server.client(), lead, reported, count, IO).await;
-    (server, arrived)
+    .await
 }
 
 async fn wakes(c: &RpcClient, id: &str) -> Vec<String> {
