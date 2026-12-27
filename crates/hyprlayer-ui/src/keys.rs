@@ -7,6 +7,7 @@ const FIRST_REPEAT: Duration = Duration::from_millis(1100);
 // WHY: X11 repeats a key as release and press, and GPUI joins only the pairs that arrive together.
 const BOUNCE: Duration = Duration::from_millis(40);
 const PAUSE: Duration = Duration::from_secs(1);
+const BURST: Duration = Duration::from_millis(250);
 
 struct Press {
     key: Keystroke,
@@ -17,7 +18,8 @@ struct Press {
 }
 
 struct Typing {
-    at: Instant,
+    until: Instant,
+    last: Option<(Instant, String)>,
     after: Option<String>,
 }
 
@@ -70,22 +72,33 @@ impl Keys {
 
     fn strays(&mut self, event: &KeystrokeEvent, now: Instant) -> bool {
         let within = |name| event.context_stack.iter().any(|c| c.contains(name));
-        let running = self
-            .typing
-            .take()
-            .filter(|t| now.duration_since(t.at) < PAUSE);
+        let running = self.typing.take().filter(|t| now < t.until);
         if !is_typing(&event.keystroke, event.input_preference) {
             return false;
         }
         let boxed = within("Input");
-        let strays = !boxed
-            && within(self.page)
-            && running.is_some_and(|t| t.after.as_ref() != Some(&event.keystroke.key));
-        self.typing = (boxed || strays).then_some(Typing {
-            at: now,
-            after: None,
-        });
-        strays
+        let key = &event.keystroke.key;
+        let last = Some((now, key.clone()));
+        if boxed {
+            self.typing = Some(Typing {
+                until: now + PAUSE,
+                last,
+                after: None,
+            });
+            return false;
+        }
+        self.typing = running
+            .filter(|t| within(self.page) && t.after.as_ref() != Some(key))
+            .map(|t| {
+                let flows = (t.last.as_ref())
+                    .is_none_or(|(at, k)| k != key && now.duration_since(*at) < BURST);
+                Typing {
+                    until: if flows { now + PAUSE } else { t.until },
+                    last,
+                    after: None,
+                }
+            });
+        self.typing.is_some()
     }
 }
 
@@ -157,7 +170,8 @@ pub fn forget(cx: &mut App) {
 pub fn hold_typing(cx: &mut App) {
     with(cx, |keys, now| {
         keys.typing = Some(Typing {
-            at: now,
+            until: now + PAUSE,
+            last: keys.press.as_ref().map(|p| (p.at, p.key.key.clone())),
             after: keys.press.as_ref().map(|p| p.key.key.clone()),
         });
     });

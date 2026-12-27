@@ -885,6 +885,51 @@ fn gpui_review_keyboard() {
             && read(&io, &client, &ws).viewed.len() == before,
         json!({ "selected": review(&d)["selected"] }),
     );
+    let steady: Vec<Value> = (0..8)
+        .map(|_| {
+            shell.advance_clock(Duration::from_millis(100));
+            review(&presses(&mut shell, &["j"]))["selected"].clone()
+        })
+        .collect();
+    j.guard(
+        "steady presses of j move again within about a second",
+        steady[0] == "a/logo.bin" && steady[7] == BIG,
+        json!({ "first": steady[0], "last": steady[7] }),
+    );
+
+    j.step("a review can't go out ahead of a comment that is still on its way");
+    press(&mut shell, "home");
+    shell.wait(SETTLE, |d| shows(d, README));
+    shell.link().stalled.store(true, Relaxed);
+    presses(&mut shell, &["down", "c"]);
+    shell.type_text("Sent while it loads.");
+    presses(&mut shell, &["mod+enter", "escape", "s", "alt+up"]);
+    shell.type_text("Second round");
+    let submit = review(&presses(&mut shell, &["mod+enter"]))["submit"].clone();
+    shell.link().stalled.store(false, Relaxed);
+    let (posted, d) = shell.wait(SETTLE, |d| review(d)["composers"] == json!([]));
+    let held = review(&d)["submit"]["verdict"].clone();
+    let rounds = read(&io, &client, &ws).rounds.len();
+    press(&mut shell, "mod+enter");
+    let (sent, _) = shell.wait(SETTLE, |d| review(d)["submit"].is_null());
+    let after = read(&io, &client, &ws);
+    let comment = by_body(&after, "Sent while it loads.");
+    j.alias(
+        comment.as_ref().map(|c| c.id.clone()).unwrap_or_default(),
+        "$SLOW",
+    );
+    j.guard(
+        "the submit box says why it waits, and the round takes the comment once it is posted",
+        submit["sending"] == false
+            && posted
+            && held == "comment"
+            && rounds == 1
+            && sent
+            && after.rounds.len() == 2
+            && comment.is_some_and(|c| c.state == ReviewCommentState::Saved),
+        json!({ "waiting": submit["waiting"], "rounds": [rounds, after.rounds.len()] }),
+    );
+    press(&mut shell, "escape");
 
     j.step("Ship asks for its own press of Enter, and only while every check is clear");
     read(&io, &client, &ws)

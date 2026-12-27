@@ -54,7 +54,10 @@ impl ReviewTab {
         if model::undelivered(review) {
             return Did::Refused("Your last round isn't delivered yet");
         }
-        let verdict = model::default_verdict(model::unsent(review), self.agent_working(cx));
+        let verdict = model::default_verdict(
+            model::unsent(review) + self.unposted(cx),
+            self.agent_working(cx),
+        );
         if let Some(mut kept) = self.kept.take() {
             if !kept.chosen {
                 kept.verdict = verdict;
@@ -134,12 +137,13 @@ impl ReviewTab {
     pub(super) fn send_submit(&mut self, cx: &mut Context<Self>) {
         let unsent = self.data(cx).map_or(0, model::unsent);
         let busy = self.agent_working(cx);
+        let waiting = self.unposted(cx) > 0;
         let Some(s) = self.submit.as_mut() else {
             return;
         };
         let summary = s.summary.read(cx).value().trim().to_string();
         let blocked = s.verdict == ReviewVerdict::RequestChanges && busy;
-        if s.sending || blocked || model::needs_summary(unsent, s.verdict, &summary) {
+        if s.sending || waiting || blocked || model::needs_summary(unsent, s.verdict, &summary) {
             return;
         }
         s.sending = true;
@@ -195,6 +199,7 @@ impl Submit {
             "summary": summary,
             "needsSummary": model::needs_summary(unsent, self.verdict, &summary),
             "sending": self.sending,
+            "waiting": tab.waiting(cx),
             "error": self.error.as_ref().map(|e| e.code.clone()),
         })
     }
@@ -211,6 +216,7 @@ impl Submit {
         let summary = self.summary.read(cx).value().to_string();
         let needs = model::needs_summary(unsent, self.verdict, &summary);
         let blocked = self.verdict == ReviewVerdict::RequestChanges && busy;
+        let waiting = tab.waiting(cx);
         let options = [
             (
                 ReviewVerdict::Comment,
@@ -372,6 +378,16 @@ impl Submit {
                         ),
                 ))
                 .child(div().flex().flex_col().gap(zpx(4.)).children(radios))
+                .children(waiting.clone().map(|why| {
+                    tracked(
+                        "review-submit-waiting",
+                        div()
+                            .relative()
+                            .typed(Type::Body)
+                            .text_color(t.ink_2)
+                            .child(why),
+                    )
+                }))
                 .children(self.error.as_ref().map(|e| {
                     div()
                         .typed(Type::Body)
@@ -405,7 +421,7 @@ impl Submit {
                                     .label(primary)
                                     .loading(self.sending)
                                     .on_click(act(weak, |tab, _, cx| tab.send_submit(cx))),
-                                needs || blocked || self.sending,
+                                needs || blocked || waiting.is_some() || self.sending,
                                 cx,
                             ),
                         )),

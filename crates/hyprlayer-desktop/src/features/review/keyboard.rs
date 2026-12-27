@@ -28,7 +28,6 @@ const COAST: Duration = Duration::from_millis(90);
 const QUICK: Duration = Duration::from_millis(150);
 const GAP: Pixels = px(12.);
 const ROW: Pixels = px(28.);
-const NO_COMMENTS: &str = "This file can't take comments";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Area {
@@ -1150,7 +1149,7 @@ impl ReviewTab {
             return Did::Acted;
         }
         if self.no_diff(cx) {
-            return Did::Refused(NO_COMMENTS);
+            return Did::Refused(self.no_diff_why());
         }
         let Some((side, line)) = self.host(cx) else {
             return Did::Refused("This line can't take a comment");
@@ -1158,6 +1157,13 @@ impl ReviewTab {
         self.enter_diff(cx);
         self.compose_line(side, line, window, cx);
         Did::Acted
+    }
+
+    fn no_diff_why(&self) -> &'static str {
+        match self.pane.as_ref().and_then(|p| p.sides.as_ref()) {
+            Some(Err(_)) => "This file couldn't be read",
+            _ => "This file can't take comments",
+        }
     }
 
     pub(super) fn pending(&self, cx: &App) -> Option<Compose> {
@@ -1182,6 +1188,7 @@ impl ReviewTab {
                 .map(|side| (side, 1))
                 .find(|(side, line)| diff.takes_comment(*side, *line))
         });
+        let why = self.no_diff_why();
         match (host, self.loading(cx)) {
             (Some(host), _) => {
                 let (tab, window) = (cx.weak_entity(), self.keys.window);
@@ -1197,7 +1204,7 @@ impl ReviewTab {
                     c.queued = false;
                     c.error = Some(UiError {
                         code: "review_file_takes_no_comments".into(),
-                        message: NO_COMMENTS.into(),
+                        message: why.into(),
                         remedy: None,
                     });
                 }
@@ -1217,6 +1224,10 @@ impl ReviewTab {
         else {
             return;
         };
+        let compose = Compose::Line { path, side, line };
+        if self.composers.get(&compose).is_some_and(|c| c.sending) {
+            return;
+        }
         let Some(mut moved) = self.composers.remove(pending) else {
             return;
         };
@@ -1224,12 +1235,12 @@ impl ReviewTab {
         let send = std::mem::take(&mut moved.queued);
         moved.error = None;
         moved.anchor = self.line_text(side, line, cx);
-        let compose = Compose::Line { path, side, line };
-        match self.composers.get(&compose) {
+        match self.composers.get_mut(&compose) {
             None => {
                 self.composers.insert(compose.clone(), moved);
             }
             Some(kept) => {
+                kept.sent |= moved.sent;
                 let (old, new) = (kept.input.read(cx).value(), moved.input.read(cx).value());
                 let text = [old.trim_end(), new.trim_start()]
                     .into_iter()

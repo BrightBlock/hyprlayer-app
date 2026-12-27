@@ -286,6 +286,7 @@ struct Composer {
     /// A new thread's line text, as the server re-anchors by it.
     anchor: String,
     initial: String,
+    sent: bool,
     sending: bool,
     queued: bool,
     error: Option<UiError>,
@@ -293,6 +294,10 @@ struct Composer {
 }
 
 impl Composer {
+    fn unposted(&self, cx: &App) -> bool {
+        self.sent && (self.sending || !self.untouched(cx))
+    }
+
     fn untouched(&self, cx: &App) -> bool {
         let text = self.input.read(cx).value();
         text.trim().is_empty() || *text == *self.initial
@@ -1291,10 +1296,71 @@ impl ReviewTab {
             }
         }
         self.settle(cx);
+        self.release_gone(cx);
         if let Some(pending) = pending {
             self.resolve_pending(pending, cx);
         }
         cx.notify();
+    }
+
+    fn path_of(&self, compose: &Compose, cx: &App) -> Option<String> {
+        let review = self.data(cx)?;
+        let path = match compose {
+            Compose::Line { path, .. } | Compose::Pending(path) => path,
+            Compose::Reply(id) | Compose::Edit(id) => {
+                &review.comments.iter().find(|c| c.id == *id)?.path
+            }
+            Compose::Note(id) => &review.notes.iter().find(|n| n.id == *id)?.path,
+        };
+        (review.files.files.iter())
+            .any(|f| f.path == *path)
+            .then(|| path.clone())
+    }
+
+    fn release_gone(&mut self, cx: &mut Context<Self>) {
+        if self.data(cx).is_none() {
+            return;
+        }
+        let gone: Vec<Compose> = (self.composers.iter())
+            .filter(|(compose, c)| c.sent && !c.sending && self.path_of(compose, cx).is_none())
+            .map(|(compose, _)| compose.clone())
+            .collect();
+        for compose in &gone {
+            if let Some(c) = self.composers.get_mut(compose) {
+                c.sent = false;
+                c.queued = false;
+            }
+        }
+        if !gone.is_empty() {
+            self.note(
+                "A comment you sent wasn't posted: its file or thread left the review".into(),
+                cx,
+            );
+        }
+    }
+
+    fn unposted(&self, cx: &App) -> usize {
+        (self.composers.values()).filter(|c| c.unposted(cx)).count()
+    }
+
+    fn waiting(&self, cx: &App) -> Option<String> {
+        let shown = self.pane.as_ref().map(|p| &p.path);
+        self.composers
+            .iter()
+            .filter(|(_, c)| c.unposted(cx))
+            .map(|(compose, c)| {
+                let path = self.path_of(compose, cx);
+                let moving = c.sending || (c.queued && path.as_ref() == shown);
+                let on = path.map_or_else(String::new, |p| format!(" on {}", model::basename(&p)));
+                (moving, on)
+            })
+            .min()
+            .map(|(moving, on)| match moving {
+                true => format!("Your comment{on} is still being posted"),
+                false => {
+                    format!("Your comment{on} isn't posted. Go back to it to send or discard it.")
+                }
+            })
     }
 
     fn set_mode(&mut self, mode: DiffMode, cx: &mut Context<Self>) {
@@ -1454,6 +1520,7 @@ impl ReviewTab {
                 input,
                 anchor,
                 initial,
+                sent: false,
                 sending: false,
                 queued: false,
                 error: None,
@@ -1575,16 +1642,18 @@ impl ReviewTab {
 
     /// Sends a composer's text; it closes, and its text clears, only once the send lands.
     fn send_composer(&mut self, compose: &Compose, cx: &mut Context<Self>) {
-        let Some(composer) = self.composers.get(compose) else {
+        let Some(composer) = self.composers.get_mut(compose) else {
             return;
         };
         let body = composer.input.read(cx).value().trim().to_string();
         if body.is_empty() || composer.sending {
             return;
         }
+        composer.sent = true;
         if let Compose::Pending(_) = compose {
             return self.queue_pending(compose, cx);
         }
+        let anchor_text = composer.anchor.clone();
         let ws = self.ws.clone();
         let request = match compose {
             Compose::Line { path, side, line } => Some(AddReviewCommentRequest {
@@ -1592,7 +1661,7 @@ impl ReviewTab {
                 path: path.clone(),
                 side: model::review_side(*side),
                 line: *line,
-                anchor_text: composer.anchor.clone(),
+                anchor_text,
                 body: body.clone(),
                 parent_id: None,
                 reply_to_note_id: None,
@@ -1643,7 +1712,7 @@ impl ReviewTab {
                         c.sending = false;
                         c.error = Some(e);
                     }
-                    cx.notify();
+                    this.place(cx);
                 }
             }
         };

@@ -325,9 +325,33 @@
           },
           "guard": "c on a file that takes no comment runs none of the letters typed after it",
           "ok": true
+        },
+        {
+          "evidence": {
+            "first": "a/logo.bin",
+            "last": "big/lines.txt"
+          },
+          "guard": "steady presses of j move again within about a second",
+          "ok": true
         }
       ],
       "step": "c opens its box while the diff still loads, and n waits for that file"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "rounds": [
+              1,
+              2
+            ],
+            "waiting": "Your comment on calc.rs is still being posted"
+          },
+          "guard": "the submit box says why it waits, and the round takes the comment once it is posted",
+          "ok": true
+        }
+      ],
+      "step": "a review can't go out ahead of a comment that is still on its way"
     },
     {
       "guards": [
