@@ -67,6 +67,13 @@ pub fn patch_glance(rows: &mut [ActiveSession], event: &RuntimeEvent) -> bool {
     changed
 }
 
+pub fn agent_title(id: &str, cx: &App) -> Option<String> {
+    let services = cx.try_global::<Services>()?;
+    let sessions = services.sessions.read(cx).last().into_iter().flatten();
+    let ptys = services.ptys.read(cx).last().into_iter().flatten();
+    crate::format::title_in(sessions, ptys, id)
+}
+
 impl Services {
     pub fn new(
         connection: Entity<Connection>,

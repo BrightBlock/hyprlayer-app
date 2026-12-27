@@ -1050,6 +1050,7 @@ impl LeadDockView {
         };
         self.dock.restart_pending = true;
         cx.notify();
+        let path = project.clone();
         self.services.call(
             move |c| async move {
                 if !c.server_features().lead_restart {
@@ -1065,6 +1066,26 @@ impl LeadDockView {
             move |this: &mut Self, result, cx| {
                 this.dock.restart_pending = false;
                 this.leads.update(cx, |q, cx| q.invalidate(cx));
+                let ws = this.lead_for(&path, cx).and_then(|l| l.workstream_id);
+                match &result {
+                    Ok(true) => this.dock.clear_note(ws.as_deref()),
+                    Err(e) => {
+                        if let Some(ws) = ws {
+                            let body = match &e.remedy {
+                                Some(remedy) => format!("{} {remedy}", e.message),
+                                None => e.message.clone(),
+                            };
+                            this.dock.notes.insert(
+                                ws,
+                                Note {
+                                    title: "Lead couldn't relaunch".into(),
+                                    body,
+                                },
+                            );
+                        }
+                    }
+                    Ok(false) => {}
+                }
                 let _ = this.nav.update(cx, |n, cx| match result {
                     Ok(true) => n.note("Lead restarted", cx),
                     Ok(false) => n.note("The Lead restarts once its turn ends", cx),

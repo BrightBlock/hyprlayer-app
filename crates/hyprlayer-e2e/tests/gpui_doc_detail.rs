@@ -815,6 +815,194 @@ fn gpui_doc_detail() {
         json!({ "selected": library(&d)["selected"] }),
     );
 
+    j.step("renaming an open doc updates its path, including a case-only rename");
+    let parent = path.parent().expect("doc parent dir");
+    let stem = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .expect("doc file name");
+    let cased_name = stem.to_ascii_uppercase().replace(".MD", ".md");
+    let cased_path = parent.join(&cased_name);
+    std::fs::rename(&path, &cased_path).expect("case-only rename");
+    let cased_id = cased_path.to_string_lossy().into_owned();
+    j.alias(&cased_id, "$CASED_DOC");
+    let (cased, d_cased) = shell.wait(SETTLE, |d| {
+        showing(d, &cased_id)
+            && detail(d)["relPath"]
+                .as_str()
+                .is_some_and(|rel| rel.ends_with(&cased_name))
+    });
+    let moved_name = "renamed-while-open.md";
+    let moved_path = parent.join(moved_name);
+    std::fs::rename(&cased_path, &moved_path).expect("full rename");
+    let moved_id = moved_path.to_string_lossy().into_owned();
+    j.alias(&moved_id, "$MOVED_DOC");
+    let (moved, d_moved) = shell.wait(SETTLE, |d| {
+        showing(d, &moved_id)
+            && detail(d)["relPath"]
+                .as_str()
+                .is_some_and(|rel| rel.ends_with(moved_name))
+            && related(d, "linked-doc")["kind"] == json!("doc")
+    });
+    j.guard(
+        "both the case-only rename and the full rename update the open doc's id, relative path, and related links",
+        cased
+            && moved
+            && library(&d_moved)["selected"] == json!(moved_id)
+            && related(&d_moved, "linked-doc")["kind"] == json!("doc"),
+        json!({
+            "casedId": detail(&d_cased)["id"],
+            "casedRel": detail(&d_cased)["relPath"],
+            "movedId": detail(&d_moved)["id"],
+            "movedRel": detail(&d_moved)["relPath"],
+            "relatedResolved": related(&d_moved, "linked-doc")["kind"],
+        }),
+    );
+
+    j.step(
+        "deleting a doc never follows an older identical copy, and writes never follow a rename",
+    );
+    let copy_text = self::linked("Identical copy");
+    let older_copy = shared.join("notes/older-identical-copy.md");
+    let older_copy_id = older_copy.to_string_lossy().into_owned();
+    j.alias(&older_copy_id, "$OLDER_COPY");
+    std::fs::write(&older_copy, &copy_text).expect("write older copy");
+    let (older_indexed, _) = shell.wait(SETTLE, |d| !row(d, &older_copy_id).is_null());
+    let ephemeral = shared.join("notes/ephemeral-copy.md");
+    let ephemeral_id = ephemeral.to_string_lossy().into_owned();
+    j.alias(&ephemeral_id, "$EPHEMERAL");
+    std::fs::write(&ephemeral, &copy_text).expect("write ephemeral copy");
+    let ephemeral_row = format!("library-row:{ephemeral_id}");
+    shell.wait(SETTLE, |d| painted(d, &ephemeral_row));
+    shell.click(&ephemeral_row);
+    shell.wait(SETTLE, |d| showing(d, &ephemeral_id));
+    std::fs::remove_file(&ephemeral).expect("delete ephemeral copy");
+    let (dropped, _) = shell.wait(SETTLE, |d| row(d, &ephemeral_id).is_null());
+    shell.fill("fm-project", "overwritten");
+    shell.wait(SETTLE, |d| detail(d)["dirty"] == json!(true));
+    shell.click("doc-rail-save");
+    let (settled, d_deleted) = shell.wait(SETTLE, |d| {
+        detail(d)["saving"] == json!(false)
+            && (detail(d)["error"]["code"].is_string() || detail(d)["dirty"] == json!(false))
+    });
+    let older_after = read(&older_copy);
+    j.guard(
+        "deleting a doc with an older identical copy refuses to save and leaves the older copy untouched",
+        older_indexed
+            && dropped
+            && settled
+            && detail(&d_deleted)["id"] == json!(ephemeral_id)
+            && detail(&d_deleted)["error"]["code"] == json!("doc_not_found")
+            && older_after == copy_text,
+        json!({
+            "id": detail(&d_deleted)["id"],
+            "error": detail(&d_deleted)["error"]["code"],
+            "olderUnchanged": older_after == copy_text,
+        }),
+    );
+
+    let fresh_text = self::linked("Dirty rename");
+    let fresh = shared.join("notes/dirty-rename.md");
+    let fresh_id = fresh.to_string_lossy().into_owned();
+    j.alias(&fresh_id, "$FRESH");
+    std::fs::write(&fresh, &fresh_text).expect("write fresh doc");
+    let fresh_row = format!("library-row:{fresh_id}");
+    shell.wait(SETTLE, |d| painted(d, &fresh_row));
+    shell.click(&fresh_row);
+    let (prompted, _) = shell.wait(SETTLE, |d| painted(d, "doc-unsaved"));
+    if prompted {
+        shell.click("doc-unsaved-discard");
+    }
+    shell.wait(SETTLE, |d| showing(d, &fresh_id));
+    shell.fill("fm-project", "dirty-write");
+    shell.wait(SETTLE, |d| detail(d)["dirty"] == json!(true));
+    let fresh_moved = shared.join("notes/dirty-rename-moved.md");
+    let fresh_moved_id = fresh_moved.to_string_lossy().into_owned();
+    j.alias(&fresh_moved_id, "$FRESH_MOVED");
+    std::fs::rename(&fresh, &fresh_moved).expect("rename dirty doc");
+    shell.wait(SETTLE, |d| {
+        row(d, &fresh_id).is_null() && !row(d, &fresh_moved_id).is_null()
+    });
+    shell.click("doc-rail-save");
+    let (save_settled, d_write) = shell.wait(SETTLE, |d| {
+        detail(d)["saving"] == json!(false)
+            && (detail(d)["error"]["code"].is_string() || detail(d)["dirty"] == json!(false))
+    });
+    let fresh_moved_after = read(&fresh_moved);
+    j.guard(
+        "saving a dirty tab under its old id after a rename is refused and leaves the renamed file untouched",
+        save_settled
+            && detail(&d_write)["error"]["code"] == json!("doc_not_found")
+            && fresh_moved_after == fresh_text,
+        json!({
+            "error": detail(&d_write)["error"]["code"],
+            "renamedUnchanged": fresh_moved_after == fresh_text,
+        }),
+    );
+
+    let dup_text = self::linked("Template copy");
+    let dup_src = shared.join("notes/template-src.md");
+    let dup_src_id = dup_src.to_string_lossy().into_owned();
+    j.alias(&dup_src_id, "$DUP_SRC");
+    std::fs::write(&dup_src, &dup_text).expect("write template src");
+    let dup_src_row = format!("library-row:{dup_src_id}");
+    shell.wait(SETTLE, |d| painted(d, &dup_src_row));
+    shell.click(&dup_src_row);
+    let (prompted, _) = shell.wait(SETTLE, |d| painted(d, "doc-unsaved"));
+    if prompted {
+        shell.click("doc-unsaved-discard");
+    }
+    shell.wait(SETTLE, |d| showing(d, &dup_src_id));
+    std::fs::remove_file(&dup_src).expect("remove template src");
+    let dup_a = shared.join("notes/template-copy-a.md");
+    let dup_b = shared.join("notes/template-copy-b.md");
+    let dup_a_id = dup_a.to_string_lossy().into_owned();
+    let dup_b_id = dup_b.to_string_lossy().into_owned();
+    std::fs::write(&dup_a, &dup_text).expect("write dup a");
+    std::fs::write(&dup_b, &dup_text).expect("write dup b");
+    shell.wait(SETTLE, |d| {
+        row(d, &dup_src_id).is_null()
+            && !row(d, &dup_a_id).is_null()
+            && !row(d, &dup_b_id).is_null()
+    });
+    let ambiguous_get = io.handle().block_on(client.get_doc(dup_src_id.clone()));
+    j.guard(
+        "when multiple newly appeared identical copies match a removed doc, none is followed",
+        ambiguous_get.is_err(),
+        json!({ "followed": ambiguous_get.is_ok() }),
+    );
+
+    let big_head = "---\ntitle: Big doc\ntype: note\nstatus: active\n---\n\n";
+    let big_fill = "log line that every export shares\n".repeat(2100);
+    let big_a = shared.join("notes/big-a.md");
+    let big_b = shared.join("notes/big-b.md");
+    let big_a_id = big_a.to_string_lossy().into_owned();
+    let big_b_id = big_b.to_string_lossy().into_owned();
+    std::fs::write(&big_a, format!("{big_head}{big_fill}TAIL 1111\n")).expect("write big a");
+    shell.wait(SETTLE, |d| !row(d, &big_a_id).is_null());
+    std::fs::remove_file(&big_a).expect("remove big a");
+    shell.wait(SETTLE, |d| row(d, &big_a_id).is_null());
+    std::fs::write(&big_b, format!("{big_head}{big_fill}TAIL 2222\n")).expect("write big b");
+    shell.wait(SETTLE, |d| !row(d, &big_b_id).is_null());
+    let big_follow = io.handle().block_on(client.get_doc(big_a_id));
+
+    let empty_a = shared.join("notes/empty-one.md");
+    let empty_b = shared.join("notes/empty-two.md");
+    let empty_a_id = empty_a.to_string_lossy().into_owned();
+    let empty_b_id = empty_b.to_string_lossy().into_owned();
+    std::fs::write(&empty_a, "").expect("write empty a");
+    shell.wait(SETTLE, |d| !row(d, &empty_a_id).is_null());
+    std::fs::remove_file(&empty_a).expect("remove empty a");
+    shell.wait(SETTLE, |d| row(d, &empty_a_id).is_null());
+    std::fs::write(&empty_b, "").expect("write empty b");
+    shell.wait(SETTLE, |d| !row(d, &empty_b_id).is_null());
+    let empty_follow = io.handle().block_on(client.get_doc(empty_a_id));
+    j.guard(
+        "a doc differing past 64 KiB and an empty file are never followed as renames",
+        big_follow.is_err() && empty_follow.is_err(),
+        json!({ "bigFollowed": big_follow.is_ok(), "emptyFollowed": empty_follow.is_ok() }),
+    );
+
     shell.quit();
     drop(server);
     j.finish();

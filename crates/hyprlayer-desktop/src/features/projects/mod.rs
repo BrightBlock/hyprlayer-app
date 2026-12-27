@@ -44,7 +44,7 @@ use crate::keymap::Dismiss;
 use crate::list::changed_span;
 use crate::navigation::{Drawer, NavEvent, Navigation, Route};
 use crate::query::{Query, fetch};
-use crate::services::Services;
+use crate::services::{Services, agent_title};
 
 pub(crate) mod add;
 pub mod browse;
@@ -1668,6 +1668,7 @@ impl Navigation {
             self.workstream(id, cx)
                 .is_some_and(|w| w.item.project_path == path)
         });
+        let on_board = last.is_none();
         let route = match last {
             Some(id) => Route::workstream(path, &id),
             None => Route::project(path),
@@ -1679,7 +1680,9 @@ impl Navigation {
         if docked {
             self.fold_panel(false, cx);
         }
-        cx.emit(NavEvent::ProjectClicked(path.to_string()));
+        if on_board {
+            cx.emit(NavEvent::ProjectClicked(path.to_string()));
+        }
     }
 
     pub fn open_lead(&mut self, path: &str, cx: &mut Context<Self>) {
@@ -1760,7 +1763,7 @@ impl Navigation {
                                     &e.id,
                                 )
                         })
-                        .and_then(dashboard::fleet::entry_ask)
+                        .and_then(|e| dashboard::fleet::entry_ask(e, &|id| agent_title(id, cx)))
                 })
         };
         let hooked = || {

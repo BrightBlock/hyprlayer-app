@@ -279,6 +279,7 @@
       "guards": [
         {
           "evidence": {
+            "chipState": "Not delivered, waiting for you",
             "live": 0,
             "newLaunches": 0,
             "queued": [

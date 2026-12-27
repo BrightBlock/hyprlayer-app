@@ -348,23 +348,37 @@
             "table": {
               "$NOW_AGY": {
                 "brand": "Antigravity",
-                "now": "Running 1 shell command, reading 1 file…"
+                "now": "Running 1 shell command, reading 1 file…",
+                "state": "Working"
               },
               "$NOW_ASK": {
                 "brand": "Claude",
-                "now": "Fetch · https://e2e.invalid/first second line"
+                "now": "Fetch · https://e2e.invalid/first second line",
+                "state": "Needs you"
+              },
+              "$NOW_BG": {
+                "brand": "Claude",
+                "now": null,
+                "state": "Background"
               },
               "$NOW_CHAT": {
                 "brand": "Claude",
-                "now": "Running 4 shell commands, reading 1 file…"
+                "now": "Running 4 shell commands, reading 1 file…",
+                "state": "Working"
+              },
+              "$NOW_Q": {
+                "brand": "Claude",
+                "now": "Which database? Use the primary",
+                "state": "Needs you"
               },
               "$NOW_TERMINAL": {
                 "brand": "Claude",
-                "now": "Running 2 shell commands, searching for 1 pattern, calling quarterly_planning_and_forecasting, calling engineering_incident_history_archive…"
+                "now": "Running 2 shell commands, searching for 1 pattern, calling quarterly_planning_and_forecasting, calling engineering_incident_history_archive…",
+                "state": "Working"
               }
             }
           },
-          "guard": "each row counts its turn's actions in the chat's words, the open question stays, and Antigravity shows its mark",
+          "guard": "each row counts its turn's actions in the chat's words, open questions show their text, background tasks read Background, and Antigravity shows its mark",
           "ok": true
         }
       ],

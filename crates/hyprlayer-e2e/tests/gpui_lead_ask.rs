@@ -879,6 +879,42 @@ fn gpui_lead_ask() {
         json!({ "state": d["session"]["state"], "ask": d["session"]["pendingPermission"] }),
     );
 
+    j.step("when the Lead cannot relaunch, the dock shows why");
+    let broken = sandbox.root.join("missing-claude-binary");
+    io.handle()
+        .block_on(client.set_binary_override(
+            hyprlayer_core::process::binaries::BinaryKind::Claude,
+            Some(broken.display().to_string()),
+        ))
+        .expect("set_binary_override");
+    shell.nav({
+        let project = project.clone();
+        move |nav, _, cx| nav.open_lead(&project, cx)
+    });
+    shell.wait(SETTLE, |d| painted(d, "lead-dock-expand"));
+    shell.click("lead-dock-expand");
+    shell.wait(SETTLE, |d| painted(d, "lead-dock-panel-restart"));
+    shell.click("lead-dock-panel-restart");
+    let (shown, d) = shell.wait(SETTLE, |d| {
+        painted(d, "lead-note") && lead(d)["note"]["title"] == json!("Lead couldn't relaunch")
+    });
+    let reason = lead(&d)["note"]["body"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    io.handle()
+        .block_on(
+            client.set_binary_override(hyprlayer_core::process::binaries::BinaryKind::Claude, None),
+        )
+        .expect("clear_binary_override");
+    j.guard(
+        "the dock's note strip shows the relaunch failure reason",
+        shown && !reason.is_empty(),
+        json!({ "title": lead(&d)["note"]["title"], "hasBody": !reason.is_empty() }),
+    );
+    shell.click("lead-dock-minimize");
+    shell.wait(SETTLE, |d| phase(d) == "closed");
+
     j.step("a Lead that no longer runs restores from its log after a relaunch, and leaves focus in the ask bar");
     // A restart settles the idle Lead's row to idle with no harness behind it.
     let mut restarted = None;

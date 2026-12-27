@@ -247,9 +247,10 @@
       "guards": [
         {
           "evidence": {
+            "noticeCount": 1,
             "phase": "behind"
           },
-          "guard": "the desktop holds it: behind, and none of it shown",
+          "guard": "the desktop holds it: behind, counting one new turn, and none of it shown",
           "ok": true
         },
         {
@@ -1118,12 +1119,13 @@
       "guards": [
         {
           "evidence": {
+            "askGroup": "Running 1 shell command… (1 rows)",
             "openAsksElsewhere": 1,
             "queued": 1,
             "sidebar": "Wants to run sleep 8",
             "stillAsks": true
           },
-          "guard": "it waits here while the ask is open, and the harness is not sent it",
+          "guard": "it waits here while the ask is open, the pending shell group reads running, and the harness is not sent it",
           "ok": true
         },
         {
@@ -1132,11 +1134,12 @@
               "E2E_NOW never mind the ask",
               "E2E_HEARD_NOW"
             ],
+            "deniedRows": 0,
             "interruptedRows": 0,
             "openAsksElsewhere": 0,
             "sidebar": "hyprlayer/steer-work-$SUFFIX"
           },
-          "guard": "the message is answered once, and the ask is gone here, in the sidebar and on another device",
+          "guard": "the message is answered once, the withdrawn ask does not read denied, and it is gone everywhere",
           "ok": true
         },
         {
@@ -1187,11 +1190,10 @@
               "assistant",
               "user",
               "group",
-              "permission",
               "user",
               "assistant"
             ],
-            "rows": 15,
+            "rows": 14,
             "window": {
               "start": 0
             }
@@ -1268,7 +1270,6 @@
               "assistant",
               "user",
               "group",
-              "permission",
               "user",
               "assistant",
               "user",
@@ -1276,7 +1277,7 @@
               "user",
               "assistant"
             ],
-            "rows": 19,
+            "rows": 18,
             "window": {
               "start": 0
             }
@@ -1391,7 +1392,6 @@
               "assistant",
               "user",
               "group",
-              "permission",
               "user",
               "assistant",
               "user",
@@ -1403,7 +1403,7 @@
               "user",
               "assistant"
             ],
-            "rows": 23,
+            "rows": 22,
             "window": {
               "start": 0
             }
@@ -1486,7 +1486,6 @@
               "assistant",
               "user",
               "group",
-              "permission",
               "user",
               "assistant",
               "user",
@@ -1500,7 +1499,7 @@
               "user",
               "group"
             ],
-            "rows": 25,
+            "rows": 24,
             "window": {
               "start": 0
             }
@@ -1584,7 +1583,6 @@
               "assistant",
               "user",
               "group",
-              "permission",
               "user",
               "assistant",
               "user",
@@ -1600,7 +1598,7 @@
               "user",
               "group"
             ],
-            "rows": 27,
+            "rows": 26,
             "window": {
               "start": 0
             }
@@ -1684,7 +1682,6 @@
               "assistant",
               "user",
               "group",
-              "permission",
               "user",
               "assistant",
               "user",
@@ -1700,7 +1697,7 @@
               "user",
               "group"
             ],
-            "rows": 27,
+            "rows": 26,
             "window": {
               "start": 0
             }

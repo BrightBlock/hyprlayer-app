@@ -17,6 +17,7 @@ use super::render::FRESH;
 use super::{Transcript, harness_label};
 use crate::format::relative_time;
 use crate::plan_doc;
+use crate::services::agent_title;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum SyncKind {
@@ -87,6 +88,7 @@ impl Transcript {
             .as_ref()
             .map(|spawned| subagents::lines(entry, spawned));
         let sends_now = model.sends_now(cx);
+        let titles = |id: &str| agent_title(id, cx);
         let ctx = rows::Ctx {
             self_id: Some(model.self_id()),
             // `busy={working}`: a pending ask stops the spinners.
@@ -95,6 +97,7 @@ impl Transcript {
                 harness: entry.harness,
                 mcp_servers: &entry.view.mcp_servers,
                 cwd: Some(&self.cwd),
+                titles: Some(&titles),
             },
             harness_label: harness_label(entry.harness),
             auth_open: store::open_auth_prompt(&entry.view)
@@ -129,6 +132,10 @@ impl Transcript {
             .iter()
             .filter_map(|it| match &it.kind {
                 ItemKind::User {
+                    created_at: Some(at),
+                    ..
+                }
+                | ItemKind::Received {
                     created_at: Some(at),
                     ..
                 } => Some((it.id.clone(), *at)),
@@ -224,6 +231,7 @@ impl Transcript {
             harness,
             mcp_servers: &mcp_servers,
             cwd: Some(&cwd),
+            titles: None,
         };
         let rows = std::mem::take(&mut self.built.rows);
         for row in &rows {
@@ -300,6 +308,14 @@ impl Transcript {
                         self.sync_raw(&format!("{id}#skill"), skill, cx);
                     }
                     if let Some(result) = &tool.result {
+                        self.sync_plain(&format!("{id}#result"), output_text(result), cx);
+                    }
+                }
+            }
+            Body::Sent(sent) => {
+                if self.open.contains(id) {
+                    self.sync_keep_breaks(&format!("{id}#text"), &sent.text, cx);
+                    if let Some(result) = &sent.result {
                         self.sync_plain(&format!("{id}#result"), output_text(result), cx);
                     }
                 }

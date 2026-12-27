@@ -598,7 +598,7 @@ impl Tour {
                 task::agent_spawned(b, lead_view.as_ref(), &workstreams, tour_ws.as_deref())
             });
         run.done |= match signal {
-            Some(Signal::LeadOpened) => run.clicked || (!started_on_board && on_board),
+            Some(Signal::LeadOpened) => on_board && (run.clicked || !started_on_board),
             Some(Signal::LeadMessageSent) => run.sent,
             Some(Signal::LeadExpanded) => run.saw_collapsed && lead_expanded,
             Some(Signal::AgentSpawned) => spawned.is_some(),

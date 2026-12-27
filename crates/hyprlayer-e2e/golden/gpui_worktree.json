@@ -126,8 +126,11 @@
           "ok": true
         },
         {
-          "evidence": {},
-          "guard": "Reload takes the disk's text",
+          "evidence": {
+            "fileTabs": 1,
+            "key": "src/keep.rs"
+          },
+          "guard": "Reload takes the disk's text and keeps the file tab's key",
           "ok": true
         }
       ],

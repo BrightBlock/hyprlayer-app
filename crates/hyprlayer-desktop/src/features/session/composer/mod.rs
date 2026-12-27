@@ -552,6 +552,12 @@ impl Composer {
             "activity": self.activity(cx),
             "background": self.background(cx).iter().map(|(t, _)| &t.label).collect::<Vec<_>>(),
         });
+        if let (Some(count), Some(fields)) = (
+            notice.as_ref().and_then(Notice::count),
+            dump.as_object_mut(),
+        ) {
+            fields.insert("noticeCount".into(), count.into());
+        }
         if let (Popup::Mode, Some(fields)) = (self.open, dump.as_object_mut()) {
             let at = MODES[self.mode_at()].as_str();
             fields.insert("modeCursor".into(), format!("composer:mode:{at}").into());

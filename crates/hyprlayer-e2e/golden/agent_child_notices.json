@@ -187,6 +187,18 @@
         }
       ],
       "step": "a report that the Lead's message was not delivered, whose send fails the same way, waits for its next launch"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "spuriousNotifies": []
+          },
+          "guard": "no Lead couldn't relaunch notice is emitted after the user ends the Lead",
+          "ok": true
+        }
+      ],
+      "step": "ending the Lead yourself emits no relaunch-failed notice when its children finish turns"
     }
   ]
 }

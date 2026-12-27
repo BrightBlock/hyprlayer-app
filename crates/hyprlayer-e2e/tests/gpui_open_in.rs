@@ -885,6 +885,30 @@ fn gpui_open_in() {
             "saved": rewritten,
         }),
     );
+    let docs_id = "settings:harness:claude:chrome:docs";
+    let before_docs = legacy.dump()["effects"].as_array().map_or(0, Vec::len);
+    let opened_harnesses =
+        legacy.click("settings-nav:harnesses") && legacy.wait(SETTLE, |d| painted(d, docs_id)).0;
+    let clicked_docs = opened_harnesses && legacy.click(docs_id);
+    let (docs_opened, d_docs) = legacy.wait(SETTLE, |d| {
+        d["effects"]
+            .as_array()
+            .is_some_and(|e| e.len() > before_docs)
+    });
+    let docs_effect = d_docs["effects"]
+        .as_array()
+        .and_then(|e| e.last())
+        .cloned()
+        .unwrap_or(Value::Null);
+    let docs_ok = clicked_docs
+        && docs_opened
+        && docs_effect["op"] == json!("openUrl")
+        && docs_effect["browser"] == json!(chromium);
+    j.guard(
+        "Docs links in Settings open in the chosen browser",
+        docs_ok,
+        verdict(docs_ok, docs_effect),
+    );
     legacy.quit();
 
     let (second_saved, second_id) = legacy_second_browser_value();
@@ -950,25 +974,115 @@ fn gpui_open_in() {
     let unmatched_selected = d["shell"]["settings"]["page"]["browser"]
         .as_str()
         .map(str::to_string);
+    let unmatched_label = d["shell"]["settings"]["page"]["browserLabel"]
+        .as_str()
+        .map(str::to_string);
     let unmatched_kept = saved_browser(&unmatched_state).as_deref() == Some(unmatched_saved);
     let unmatched_ok = opened
         && shown
         && unmatched_selected.as_deref() == Some(unmatched_saved)
+        && unmatched_label.as_deref() == Some("Google Chrome (not installed)")
         && unmatched_kept
         && unmatched_effect == json!({ "op": "openUrl", "url": URL, "browser": unmatched_saved });
     j.guard(
-        "an unmatched legacy value never guesses Google Chrome Beta, stays on disk, and still opens links as before",
+        "an unmatched legacy value shows a readable label instead of a raw path, stays on disk, and still opens links as before",
         unmatched_ok,
         verdict(
             unmatched_ok,
             json!({
                 "selected": unmatched_selected,
+                "label": unmatched_label,
                 "keptOnDisk": unmatched_kept,
                 "effect": unmatched_effect,
             }),
         ),
     );
     unmatched.quit();
+
+    let missing_state = sandbox
+        .root
+        .join("lu-detect/config/native-client-state.json");
+    write(
+        &missing_state,
+        &json!({ "browser": unmatched_saved }).to_string(),
+    );
+    let mut detected_missing = Shell::open_as(&io, &sandbox, "lu-detect", |c| Config {
+        browsers: Editors::Detect(Registry::default()),
+        ..c
+    });
+    detected_missing.resize(1400.0, 860.0);
+    let opened_missing = open_general_settings(&mut detected_missing);
+    let (marked_missing, d_missing) = detected_missing.wait(SETTLE, |d| {
+        d["shell"]["settings"]["page"]["browserLabel"] == json!("Google Chrome (not installed)")
+    });
+    j.guard(
+        "after real browser detection finishes, a removed browser shows (not installed)",
+        opened_missing && marked_missing,
+        json!({ "label": d_missing["shell"]["settings"]["page"]["browserLabel"] }),
+    );
+    detected_missing.quit();
+
+    let helium_root = sandbox.root.join("helium-detect");
+    let helium_registry = {
+        #[cfg(target_os = "macos")]
+        {
+            let apps = helium_root.join("apps");
+            let plist = apps.join("Helium.app/Contents/Info.plist");
+            write(
+                &plist,
+                "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>net.imput.helium</string></dict></plist>",
+            );
+            Registry {
+                app_dirs: vec![apps],
+                ..Registry::default()
+            }
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let install = helium_root.join("install");
+            write(&install.join("Helium\\helium.exe"), "");
+            Registry {
+                install_roots: vec![install],
+                ..Registry::default()
+            }
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            let bin = helium_root.join("bin");
+            let exe = bin.join("helium");
+            write(&exe, "#!/bin/sh\n");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                let _ = std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755));
+            }
+            Registry {
+                path: vec![bin],
+                ..Registry::default()
+            }
+        }
+    };
+    let helium_found = hyprlayer_client::editors::detect_browsers(&helium_registry)
+        .iter()
+        .any(|b| b.id == "helium" && b.name == "Helium");
+    let file_manager_ok = !hyprlayer_client::editors::open_in_file_manager_label().is_empty()
+        && !hyprlayer_client::editors::reveal_in_file_manager_label().is_empty();
+    let utf8_label_ok = hyprlayer_client::editors::browser_label("éabc") == "éabc (not installed)"
+        && hyprlayer_client::editors::browser_label("é.app") == "é (not installed)"
+        && hyprlayer_client::editors::browser_label(
+            r"C:\Users\me\AppData\Local\Chromium\Application\chrome.exe",
+        ) == "Chromium (not installed)"
+        && hyprlayer_client::editors::browser_label(
+            r"C:\Users\me\AppData\Local\imput\Helium\Application\chrome.exe",
+        ) == "Helium (not installed)"
+        && hyprlayer_client::editors::browser_label(
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        ) == "Google Chrome (not installed)";
+    j.guard(
+        "Helium is offered as a detected browser",
+        helium_found && file_manager_ok && utf8_label_ok,
+        json!({ "heliumFound": helium_found, "utf8LabelOk": utf8_label_ok }),
+    );
 
     drop(server);
     j.finish();

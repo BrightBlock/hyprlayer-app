@@ -658,10 +658,12 @@ fn gpui_dashboard() {
     // The registry knows no ask, so the card shows the branch until a tab opens the session.
     let branch_line = card["detail"].clone();
     j.guard(
-        "the status, its card and its pin pulse in the attention tone",
+        "the status, its card and its pin pulse in the attention tone, and the Live now badge counts workstreams",
         waiting
             && h["status"]["tone"] == json!("attention")
             && h["status"]["pulse"] == json!(true)
+            && d["shell"]["dashboard"]["liveBadge"] == json!("1 workstream")
+            && d["shell"]["dashboard"]["runningPill"].is_null()
             && card["id"] == json!(beta)
             && card["sessionId"] == json!(session)
             && card["pulse"] == json!(true)
@@ -669,6 +671,8 @@ fn gpui_dashboard() {
             && painted(&d, &format!("dashboard:pin:{beta}")),
         json!({
             "status": h["status"],
+            "liveBadge": d["shell"]["dashboard"]["liveBadge"],
+            "runningPill": d["shell"]["dashboard"]["runningPill"],
             "card": { "activity": card["activity"], "badge": card["badge"], "tone": card["tone"] },
             "pin": { "label": h["pins"][0]["label"], "border": h["pins"][0]["border"] },
         }),
