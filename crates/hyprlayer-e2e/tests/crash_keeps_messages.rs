@@ -1,3 +1,5 @@
+#![cfg(unix)] // windows: a harness is in a kill-on-close job, so none outlives its server or ignores its end
+
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
