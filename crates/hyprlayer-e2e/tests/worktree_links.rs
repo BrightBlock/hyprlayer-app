@@ -1,11 +1,9 @@
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 
 use hyprlayer_core::WorktreeMode;
-use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
+use hyprlayer_e2e::flows::{claude_removes, create_workstream, onboard_and_import};
 use hyprlayer_e2e::symlinks::folder_link;
-use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, json, server_binary, text};
+use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, json, text};
 
 const IGNORED: &str = "*.log\nnode_modules/\nvendor/\n/cache\n/.env\n";
 const SETTINGS: &str = "[worktree]\ncopy = [\".env\"]\n";
@@ -334,24 +332,6 @@ fn link_hook(target: &Path) -> String {
     format!(
         "#!/bin/sh\n{link} > /dev/null && touch \"$(git rev-parse --git-common-dir)/../hook-ran\"\n"
     )
-}
-
-fn claude_removes(sandbox: &Sandbox, worktree: &Path) {
-    let mut hook = std::process::Command::new(server_binary())
-        .args(["hook", "claude", "WorktreeRemove"])
-        .env_clear()
-        .envs(sandbox.server_env())
-        .current_dir(&sandbox.home)
-        .stdin(Stdio::piped())
-        .spawn()
-        .expect("run the hook");
-    let payload = json!({ "worktree_path": worktree }).to_string();
-    hook.stdin
-        .take()
-        .expect("the hook's stdin")
-        .write_all(payload.as_bytes())
-        .expect("send the payload");
-    assert!(hook.wait().expect("wait for the hook").success());
 }
 
 fn read_only(path: &Path) {

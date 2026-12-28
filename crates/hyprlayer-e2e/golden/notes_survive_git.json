@@ -1,0 +1,335 @@
+{
+  "scenario": "notes_survive_git",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "right": true
+          },
+          "guard": "the project's links have the guards Windows junctions need, and no others",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "right": true
+          },
+          "guard": "the workstream's links have the guards Windows junctions need, and no others",
+          "ok": true
+        }
+      ],
+      "step": "link the notes into a project and a workstream"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "lost": []
+          },
+          "guard": "`add -A`, `reset --hard` in the checkout",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "lost": []
+          },
+          "guard": "`add -A`, `commit --allow-empty --quiet -m x`, `reset --hard HEAD~1` in the checkout",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "lost": []
+          },
+          "guard": "`add -A`, `commit --allow-empty --quiet -m x`, `checkout --detach HEAD~1`, `checkout -`, `reset --hard HEAD~1` in the checkout",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "lost": []
+          },
+          "guard": "`add -f thoughts`, `reset --hard` in the checkout",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "lost": []
+          },
+          "guard": "`stash --include-untracked`, `stash drop` in the checkout",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "lost": []
+          },
+          "guard": "`stash --all`, `stash drop` in the checkout",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "lost": []
+          },
+          "guard": "`clean -fdx` in the checkout",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "lost": []
+          },
+          "guard": "`clean -fdX` in the checkout",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "lost": []
+          },
+          "guard": "`clean -ffdx` in the checkout",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "lost": []
+          },
+          "guard": "`clean -ffdX` in the checkout",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "lost": []
+          },
+          "guard": "`add -f .`, `reset --hard` in thoughts",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "lost": []
+          },
+          "guard": "`add -f .`, `commit --allow-empty --quiet -m x`, `rm -rqf .`, `reset --hard HEAD~1` in thoughts",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "lost": []
+          },
+          "guard": "`stash --all`, `stash drop` in thoughts",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "lost": []
+          },
+          "guard": "`clean -ffdx` in thoughts",
+          "ok": true
+        }
+      ],
+      "step": "run git's commands in the project"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "lost": []
+          },
+          "guard": "`add -A`, `reset --hard` in the checkout",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "lost": []
+          },
+          "guard": "`add -A`, `commit --allow-empty --quiet -m x`, `reset --hard HEAD~1` in the checkout",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "lost": []
+          },
+          "guard": "`add -A`, `commit --allow-empty --quiet -m x`, `checkout --detach HEAD~1`, `checkout -`, `reset --hard HEAD~1` in the checkout",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "lost": []
+          },
+          "guard": "`add -f thoughts`, `reset --hard` in the checkout",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "lost": []
+          },
+          "guard": "`stash --include-untracked`, `stash drop` in the checkout",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "lost": []
+          },
+          "guard": "`stash --all`, `stash drop` in the checkout",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "lost": []
+          },
+          "guard": "`clean -fdx` in the checkout",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "lost": []
+          },
+          "guard": "`clean -fdX` in the checkout",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "lost": []
+          },
+          "guard": "`clean -ffdx` in the checkout",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "lost": []
+          },
+          "guard": "`clean -ffdX` in the checkout",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "lost": []
+          },
+          "guard": "`add -f .`, `reset --hard` in thoughts",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "lost": []
+          },
+          "guard": "`add -f .`, `commit --allow-empty --quiet -m x`, `rm -rqf .`, `reset --hard HEAD~1` in thoughts",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "lost": []
+          },
+          "guard": "`stash --all`, `stash drop` in thoughts",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "lost": []
+          },
+          "guard": "`clean -ffdx` in thoughts",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "lost": []
+          },
+          "guard": "`add -f thoughts/shared/top.md`, `reset --hard` in the checkout",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "lost": []
+          },
+          "guard": "`clean -ffdx thoughts/shared` in the checkout",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "lost": []
+          },
+          "guard": "`clean -ffdx shared` in thoughts",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "lost": []
+          },
+          "guard": "`add -A`, `reset --hard` in thoughts/shared",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "lost": []
+          },
+          "guard": "`add -f .`, `reset --hard` in thoughts/shared",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "lost": []
+          },
+          "guard": "`clean -ffdx` in thoughts/shared",
+          "ok": true
+        }
+      ],
+      "step": "run git's commands in the workstream"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "changed": [
+              [],
+              []
+            ],
+            "found": []
+          },
+          "guard": "its changes and its file search hold no notes",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "committed": true,
+            "error": null
+          },
+          "guard": "a sync from the project commits a new note",
+          "ok": true
+        }
+      ],
+      "step": "read the workstream in Hyprlayer and sync the notes"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "back": true,
+            "lost": [],
+            "quiet": true
+          },
+          "guard": "its links and their guards are back, and every note is there",
+          "ok": true
+        }
+      ],
+      "step": "archive the workstream and restore it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "listed": 1,
+            "lost": []
+          },
+          "guard": "git no longer lists it and every note is there",
+          "ok": true
+        }
+      ],
+      "step": "remove the worktree from the project"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "remedy": "Leave that file there: it keeps Git away from your notes. Run the sync from the project's folder instead."
+          },
+          "guard": "nobody is told to delete it",
+          "ok": true
+        }
+      ],
+      "step": "a sync that meets the lock which protects notes"
+    }
+  ]
+}

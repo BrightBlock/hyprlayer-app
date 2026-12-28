@@ -1,0 +1,36 @@
+{
+  "scenario": "notes_links",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "code": "notes_in_the_way",
+            "file_kept": true,
+            "remedy": "Move its files somewhere safe, then repair the thoughts links."
+          },
+          "guard": "the repair is refused and the files stay",
+          "ok": true
+        }
+      ],
+      "step": "repair links when a folder of the person's own files is where one belongs"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "links": [
+              true,
+              true,
+              true
+            ],
+            "repaired": true
+          },
+          "guard": "the empty folder is replaced by the link",
+          "ok": true
+        }
+      ],
+      "step": "repair again once the files are moved out"
+    }
+  ]
+}
