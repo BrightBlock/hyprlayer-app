@@ -666,7 +666,7 @@ impl AgentControlService<'_> {
             permission_mode,
             attached_docs,
             title,
-            harness: _,
+            harness,
         } = request;
         let child = PtyChild {
             workstream_id: workstream_id.clone(),
@@ -690,7 +690,7 @@ impl AgentControlService<'_> {
                     workstream_id,
                     stage,
                     prompt,
-                    harness: None,
+                    harness,
                     model,
                     effort,
                     permission_mode,
@@ -702,33 +702,36 @@ impl AgentControlService<'_> {
         Ok(SpawnedAgent::Session { session })
     }
 
-    /// The engine a spawn reroutes to; a pinned harness, or a model only the caller's harness takes, keeps it a session.
     async fn action_engine(
         &self,
         identity: &AgentIdentity,
         request: &SpawnSessionRequest,
     ) -> Option<String> {
-        if request.harness.is_some() {
-            return None;
-        }
-        let engine_id = self
+        let default_engine = self
             .runtime
             .settings
             .get()
             .await
             .multiplexer
             .action_engine()?;
+        let engine_id = match request.harness {
+            Some(Harness::Claude) => "claude-code".to_string(),
+            Some(Harness::Codex) => "codex".to_string(),
+            Some(Harness::Antigravity) => ANTIGRAVITY_ENGINE.to_string(),
+            Some(Harness::Opencode) => "opencode".to_string(),
+            None => default_engine,
+        };
         if request.stage.is_some_and(|s| !carries_stage(&engine_id, s)) {
             return None;
         }
-        let harness = engines::harness_of(&engine_id);
-        if (request.model.is_some() || request.effort.is_some()) && harness != identity.harness {
+        let engine_harness = engines::harness_of(&engine_id)
+            .or_else(|| (engine_id == ANTIGRAVITY_ENGINE).then_some(Harness::Antigravity));
+        let target_harness = request.harness.or(identity.harness);
+        if (request.model.is_some() || request.effort.is_some()) && engine_harness != target_harness
+        {
             return None;
         }
-        if harness.is_none()
-            && engine_id != ANTIGRAVITY_ENGINE
-            && self.check_unhooked_input(identity, false).await.is_err()
-        {
+        if engine_harness.is_none() && self.check_unhooked_input(identity, false).await.is_err() {
             return None;
         }
         Some(engine_id)

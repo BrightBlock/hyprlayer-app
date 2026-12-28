@@ -438,27 +438,40 @@ async fn agent_spawn_in_cli() {
     })
     .await;
 
-    j.step("a pinned harness keeps a session");
-    let pinned = parsed(
+    j.step("a named harness follows the app-actions setting");
+    update_settings(&mut j, &c, |s| {
+        s.multiplexer.default_engine_id = "codex".into()
+    })
+    .await;
+    let named_cli = parsed(
         &mcp.call(
             "spawn_agent",
             json!({ "prompt": "E2E_PINNED", "harness": "claude", "model": "sonnet" }),
         )
         .await,
     );
+    let named_id = named_cli["terminalId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    j.alias(&named_id, "$NAMED_CLI");
+    let named_argv = launch_log(&sandbox, &named_id).join("argv");
+    let _ = eventually(IO, || named_argv.is_file()).await;
+    let named_model = flag_value(&lines(&named_argv), "--model");
     j.guard(
-        "the caller's harness choice outranks the engine",
-        pinned["sessionId"].is_string() && pinned.get("terminalId").is_none(),
-        json!({ "hasSessionId": pinned["sessionId"].is_string(), "hasTerminalId": pinned.get("terminalId").is_some() }),
+        "with actions in a CLI, naming harness opens that provider's PTY engine with its model",
+        named_cli["engineId"] == "claude-code"
+            && named_cli.get("sessionId").is_none()
+            && named_model.as_deref() == Some("sonnet"),
+        json!({ "engineId": named_cli["engineId"], "hasSessionId": named_cli.get("sessionId").is_some(), "model": named_model }),
     );
-    let model = session_model(&sandbox, &pinned).await;
-    j.guard(
-        "a session spawn that names a model launches it over the default",
-        model.as_deref() == Some("sonnet"),
-        json!({ "model": model }),
-    );
+    let _ = c.terminal_close(named_id).await;
+    update_settings(&mut j, &c, |s| {
+        s.multiplexer.default_engine_id = "claude-code".into()
+    })
+    .await;
 
-    j.step("with app actions in a chat, spawns stay sessions");
+    j.step("with app actions in a chat, spawns stay sessions unless terminal_engine is named");
     update_settings(&mut j, &c, |s| s.multiplexer.actions_in_cli = false).await;
     let chat = parsed(
         &mcp.call("spawn_agent", json!({ "prompt": "E2E_CHAT" }))
@@ -475,6 +488,39 @@ async fn agent_spawn_in_cli() {
         model.as_deref() == Some("haiku"),
         json!({ "model": model }),
     );
+    let named_chat = parsed(
+        &mcp.call(
+            "spawn_agent",
+            json!({ "prompt": "E2E_NAMED_CHAT", "harness": "claude", "model": "sonnet" }),
+        )
+        .await,
+    );
+    let named_chat_model = session_model(&sandbox, &named_chat).await;
+    j.guard(
+        "naming harness with actions in a chat opens a composer session with that model",
+        named_chat["sessionId"].is_string()
+            && named_chat.get("terminalId").is_none()
+            && named_chat_model.as_deref() == Some("sonnet"),
+        json!({ "hasSessionId": named_chat["sessionId"].is_string(), "hasTerminalId": named_chat.get("terminalId").is_some(), "model": named_chat_model }),
+    );
+    let forced_pty = parsed(
+        &mcp.call(
+            "spawn_agent",
+            json!({ "prompt": "E2E_FORCED_PTY", "terminal_engine": "claude-code" }),
+        )
+        .await,
+    );
+    let forced_id = forced_pty["terminalId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    j.alias(&forced_id, "$FORCED_PTY");
+    j.guard(
+        "terminal_engine still forces a PTY agent when actions are in a chat",
+        forced_pty["engineId"] == "claude-code" && forced_pty.get("sessionId").is_none(),
+        json!({ "engineId": forced_pty["engineId"], "hasSessionId": forced_pty.get("sessionId").is_some() }),
+    );
+    let _ = c.terminal_close(forced_id).await;
 
     j.step("an archived workstream's agents never start again, across a server restart");
     let relaunch = c

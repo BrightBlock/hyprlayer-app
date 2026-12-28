@@ -304,21 +304,15 @@
       "guards": [
         {
           "evidence": {
-            "hasSessionId": true,
-            "hasTerminalId": false
-          },
-          "guard": "the caller's harness choice outranks the engine",
-          "ok": true
-        },
-        {
-          "evidence": {
+            "engineId": "claude-code",
+            "hasSessionId": false,
             "model": "sonnet"
           },
-          "guard": "a session spawn that names a model launches it over the default",
+          "guard": "with actions in a CLI, naming harness opens that provider's PTY engine with its model",
           "ok": true
         }
       ],
-      "step": "a pinned harness keeps a session"
+      "step": "a named harness follows the app-actions setting"
     },
     {
       "guards": [
@@ -336,9 +330,26 @@
           },
           "guard": "a session spawn that names no model launches the configured default",
           "ok": true
+        },
+        {
+          "evidence": {
+            "hasSessionId": true,
+            "hasTerminalId": false,
+            "model": "sonnet"
+          },
+          "guard": "naming harness with actions in a chat opens a composer session with that model",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "engineId": "claude-code",
+            "hasSessionId": false
+          },
+          "guard": "terminal_engine still forces a PTY agent when actions are in a chat",
+          "ok": true
         }
       ],
-      "step": "with app actions in a chat, spawns stay sessions"
+      "step": "with app actions in a chat, spawns stay sessions unless terminal_engine is named"
     },
     {
       "guards": [
