@@ -52,7 +52,7 @@ FAIL delivered_on_show-crash DeliveredWasRead
 FAIL held_only-crash NeverLost
 FAIL lead_approves-handover OnlyWhatMayGo
 FAIL lead_approves-handover NoEarlyStart
-FAIL lead_approves-handover Bounded
+FAIL lead_approves-talk Bounded
 FAIL no_cap-talk Bounded
 FAIL no_claim-crash ReadOnce
 FAIL no_gate-talk OnlyWhatMayGo
