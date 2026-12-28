@@ -53,6 +53,7 @@ pub fn hold_label(hold: MergeHold) -> &'static str {
         MergeHold::Offline => "Held: offline",
         MergeHold::DiskFull => "Held: disk full",
         MergeHold::OtherServer => "Held: other server",
+        MergeHold::NoRemote => "Held: no matching remote",
     }
 }
 

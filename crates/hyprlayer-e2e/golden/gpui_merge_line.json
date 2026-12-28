@@ -161,20 +161,22 @@
         {
           "evidence": {
             "ccChangedMidClick": true,
+            "ccChangedUnderOpenMenu": true,
             "ccResumedAndRan": true,
             "ccShown": true,
             "detailMultilineFit": true,
             "nothingRanBeforeApprove": true,
+            "openMenuApprovedNothing": true,
             "outdatedRefreshed": true,
             "ranLines": [
-              "next1",
-              "next2",
-              "next3"
+              "last1",
+              "last2",
+              "last3"
             ],
             "releaseApprovedNothing": true,
             "staleSeeded": true
           },
-          "guard": "check_changed shows full multi-line command, guards Resume between press and release, refreshes on outdated approval, and runs approved command",
+          "guard": "check_changed shows full multi-line command, guards Resume and open menu between changes, refreshes on outdated approval, and runs approved command",
           "ok": true
         }
       ],

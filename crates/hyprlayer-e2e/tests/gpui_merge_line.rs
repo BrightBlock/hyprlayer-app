@@ -1529,6 +1529,11 @@ fn gpui_merge_line() {
     } else {
         "echo next1 >> \"$HL_PROJECT_PATH/../check-changed-ran.log\"\necho next2 >> \"$HL_PROJECT_PATH/../check-changed-ran.log\"\necho next3 >> \"$HL_PROJECT_PATH/../check-changed-ran.log\""
     };
+    let cmd3 = if cfg!(windows) {
+        "Add-Content \"$env:HL_PROJECT_PATH/../check-changed-ran.log\" last1\nAdd-Content \"$env:HL_PROJECT_PATH/../check-changed-ran.log\" last2\nAdd-Content \"$env:HL_PROJECT_PATH/../check-changed-ran.log\" last3"
+    } else {
+        "echo last1 >> \"$HL_PROJECT_PATH/../check-changed-ran.log\"\necho last2 >> \"$HL_PROJECT_PATH/../check-changed-ran.log\"\necho last3 >> \"$HL_PROJECT_PATH/../check-changed-ran.log\""
+    };
     gh.settings(Some(cmd1));
     io.handle()
         .block_on(client.join_merge_line(ws[3].id.clone(), MergePlace::Back, None))
@@ -1619,7 +1624,35 @@ fn gpui_merge_line() {
             && !ran_log.exists()
     });
 
-    shell.click(&resume_btn);
+    shell.right_click(&format!("card:{}", ws[3].id));
+    shell.wait(SETTLE, |d| painted(d, "menu:merge-resume"));
+    gh.settings(Some(cmd3));
+    let _ = io.handle().block_on(client.resume_merge_line(
+        project.clone(),
+        "main".to_string(),
+        Some(MergeApproval(tok2.clone())),
+    ));
+    let (cc_changed_under_open_menu, d_cc3) = shell.wait(Duration::from_secs(30), |d| {
+        d["shell"]["board"]["mergeLine"]["stopDetail"] == json!(cmd3)
+            && d["shell"]["board"]["mergeLine"]["stopApproval"]
+                .as_str()
+                .is_some_and(|t| !t.is_empty() && t != tok2)
+    });
+    let tok3 = d_cc3["shell"]["board"]["mergeLine"]["stopApproval"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    shell.click("menu:merge-resume");
+    shell.next_frames(4);
+    std::thread::sleep(Duration::from_millis(200));
+    let open_menu_approved_nothing = shell.dump()["shell"]["board"]["mergeLine"]["stopDetail"]
+        == json!(cmd3)
+        && shell.dump()["shell"]["board"]["mergeLine"]["stopApproval"] == json!(tok3)
+        && !ran_log.exists();
+
+    shell.right_click(&format!("card:{}", ws[3].id));
+    shell.wait(SETTLE, |d| painted(d, "menu:merge-resume"));
+    shell.click("menu:merge-resume");
     let (cc_resumed_and_ran, _) = shell.wait(Duration::from_secs(60), |d| {
         !painted(d, &resume_btn) && painted(d, &format!("card-merge-ok:{}", ws[3].id))
     });
@@ -1628,7 +1661,7 @@ fn gpui_merge_line() {
         .lines()
         .map(|l| l.trim().to_string())
         .collect();
-    let ran_exact_cmd2 = ran_lines == ["next1", "next2", "next3"];
+    let ran_exact_cmd3 = ran_lines == ["last1", "last2", "last3"];
     io.handle()
         .block_on(client.set_scripts(
             project.clone(),
@@ -1639,7 +1672,7 @@ fn gpui_merge_line() {
         ))
         .expect("restore live check");
     j.guard(
-        "check_changed shows full multi-line command, guards Resume between press and release, refreshes on outdated approval, and runs approved command",
+        "check_changed shows full multi-line command, guards Resume and open menu between changes, refreshes on outdated approval, and runs approved command",
         cc_shown
             && detail_multiline_fit
             && nothing_ran_before_approve
@@ -1647,8 +1680,10 @@ fn gpui_merge_line() {
             && release_approved_nothing
             && stale_seeded
             && outdated_refreshed
+            && cc_changed_under_open_menu
+            && open_menu_approved_nothing
             && cc_resumed_and_ran
-            && ran_exact_cmd2,
+            && ran_exact_cmd3,
         json!({
             "ccShown": cc_shown,
             "detailMultilineFit": detail_multiline_fit,
@@ -1657,6 +1692,8 @@ fn gpui_merge_line() {
             "releaseApprovedNothing": release_approved_nothing,
             "staleSeeded": stale_seeded,
             "outdatedRefreshed": outdated_refreshed,
+            "ccChangedUnderOpenMenu": cc_changed_under_open_menu,
+            "openMenuApprovedNothing": open_menu_approved_nothing,
             "ccResumedAndRan": cc_resumed_and_ran,
             "ranLines": ran_lines,
         }),
@@ -1744,7 +1781,7 @@ fn gpui_merge_line() {
         n.changes = None;
         n.go(Route::project(&proj_away), cx);
     });
-    let (github_queue_fell_back, _) = shell.wait(Duration::from_secs(10), |_| {
+    let (github_queue_fell_back, _) = shell.wait(SETTLE, |_| {
         fake_gh::merges(&gh.state)
             .iter()
             .any(|m| m == "#418 --squash main")
@@ -2010,7 +2047,9 @@ fn gpui_merge_line() {
         && painted(&d_held, &format!("sidebar-chip:{}:FAILED", ws[3].id))
         && held_keeps_merge_1
         && waits_for_base_chip
-        && waits_in_merge_filter;
+        && waits_in_merge_filter
+        && hyprlayer_desktop::state::merge_line::hold_label(MergeHold::NoRemote)
+            == "Held: no matching remote";
 
     let checking_target_line = sample_unshown_states_line(
         &project,
