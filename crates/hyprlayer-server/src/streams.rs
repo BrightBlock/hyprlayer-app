@@ -1072,7 +1072,6 @@ pub(crate) async fn prepare_stream(
                 }
             };
             let stream_id = server.streams().next_id();
-            sessions.note_mode_asked(&session, permission_mode).await;
             sessions
                 .launch(LaunchSessionParams {
                     session: session.clone(),
