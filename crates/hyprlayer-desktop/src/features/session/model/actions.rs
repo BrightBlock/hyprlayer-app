@@ -251,7 +251,10 @@ impl SessionModel {
     /// Stop's escalation check, which `HOLD_STOP_CHECKS` keeps from running on its own.
     #[cfg(feature = "test-support")]
     pub fn stop_due(&mut self, cx: &mut Context<Self>) {
-        self.step(cx, store::stop_check);
+        self.step(cx, |e, ctx| match e.stop_unsettled {
+            Some(stop) => store::stop_check(e, stop, ctx),
+            None => Vec::new(),
+        });
     }
 
     pub fn kill(&mut self, cx: &mut Context<Self>) {

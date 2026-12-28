@@ -241,7 +241,7 @@ pub struct SessionEntry {
     pub draft: bool,
     /// Set by Stop until the user sends again: what comes back meanwhile is theirs to edit.
     pub stopped: bool,
-    pub stop_unsettled: bool,
+    pub stop_unsettled: Option<f64>,
     pub pull: Pull,
     /// TS's `reloads`: a whole re-read after a rewind is running.
     pub reloading: bool,
@@ -464,7 +464,7 @@ pub enum Effect {
     /// The declines go out first, in order; `check` re-checks the turn after `STOP_ESCALATION`.
     Interrupt {
         declines: Vec<Decline>,
-        check: bool,
+        check: Option<f64>,
     },
     /// `for_stop`: Stop's escalation, which leaves the session revivable by its agents.
     Kill {

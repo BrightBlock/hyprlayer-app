@@ -166,10 +166,12 @@ pub fn apply_event(
         .note_time(event, synced.and_then(|i| i.created_at).unwrap_or(ctx.now));
     mode_fields(entry, event);
     entry.hold = hold_after(entry.hold, event);
-    entry.stop_unsettled &= !matches!(
+    if matches!(
         event,
         SessionEvent::TurnDone { .. } | SessionEvent::Exited { .. }
-    );
+    ) {
+        entry.stop_unsettled = None;
+    }
     if let SessionEvent::UserMessage {
         client_message_id: Some(id),
         ..

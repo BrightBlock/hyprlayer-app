@@ -32,6 +32,7 @@ while IFS= read -r line; do
     *'"subtype":"initialize"'*) continue ;;
   esac
   printf '{"type":"system","subtype":"init","session_id":"%s","model":"claude-e2e","tools":[]}\n' "$sid"
+  case "$line" in *E2E_LEFTOVER*) (sleep 60 &) ;; esac
   case "$line" in
     *E2E_LONG*)
       n=0
@@ -236,7 +237,7 @@ async fn streaming_attach() {
 
     j.step("a session killed or rewound as it writes leaves no pieces behind");
     let mut left = Vec::new();
-    for (how, says) in [("killed", "E2E_LONG"), ("rewound", "E2E_FAST")] {
+    for (how, says) in [("killed", "E2E_LONG E2E_LEFTOVER"), ("rewound", "E2E_FAST")] {
         let asked = format!("{says} until {how}");
         let (events, seen) = long_reply(&client, &id, &asked, 40).await;
         let saved = eventually(IO, || kept_pieces(&db, &id) > 0).await;
