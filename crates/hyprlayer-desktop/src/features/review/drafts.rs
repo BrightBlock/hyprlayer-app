@@ -1,13 +1,18 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
+use gpui::{Context, Entity, Subscription};
+use hyprlayer_models::WorkstreamStatus;
+use hyprlayer_server::rpc::WorkstreamView;
+use serde::{Deserialize, Deserializer, Serialize};
 
 use super::model::Compose;
+use crate::connection::Connection;
 use crate::features::session::drafts::key;
 use crate::features::session::saved::Saved;
 use crate::io::Io;
+use crate::query::Query;
 
 const FILE: &str = "native-review-drafts.json";
 const SAVE_DEBOUNCE: Duration = Duration::from_millis(500);
@@ -21,10 +26,49 @@ pub struct Draft {
     pub sent_as: Option<Compose>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct SavedReview {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub composers: Vec<Draft>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub summary: String,
+}
+
+impl SavedReview {
+    pub fn is_empty(&self) -> bool {
+        self.composers.is_empty() && self.summary.trim().is_empty()
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum StoredReview {
+    Full {
+        #[serde(default)]
+        composers: Vec<Draft>,
+        #[serde(default)]
+        summary: String,
+    },
+    Legacy(Vec<Draft>),
+}
+
+impl<'de> Deserialize<'de> for SavedReview {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        match StoredReview::deserialize(deserializer)? {
+            StoredReview::Full { composers, summary } => Ok(Self { composers, summary }),
+            StoredReview::Legacy(composers) => Ok(Self {
+                composers,
+                summary: String::new(),
+            }),
+        }
+    }
+}
+
 pub struct Drafts {
     host: String,
-    by_review: BTreeMap<String, Vec<Draft>>,
-    file: Saved<BTreeMap<String, Vec<Draft>>>,
+    by_review: BTreeMap<String, SavedReview>,
+    file: Saved<BTreeMap<String, SavedReview>>,
+    _workstreams: Option<Subscription>,
 }
 
 impl Drafts {
@@ -34,24 +78,66 @@ impl Drafts {
             host: host.into(),
             by_review,
             file,
+            _workstreams: None,
         }
     }
 
-    pub fn get(&self, workstream: &str) -> Vec<Draft> {
+    pub fn watch(
+        &mut self,
+        workstreams: Entity<Query<(), Vec<WorkstreamView>>>,
+        connection: Entity<Connection>,
+        cx: &mut Context<Self>,
+    ) {
+        self._workstreams = Some(cx.observe(&workstreams, move |this, ws, cx| {
+            let Some(list) = ws.read(cx).current(cx) else {
+                return;
+            };
+            let active: HashSet<&str> = list
+                .iter()
+                .filter(|w| w.item.status == WorkstreamStatus::Active)
+                .map(|w| w.item.id.as_str())
+                .collect();
+            let host = connection.read(cx).target().profile_id();
+            this.prune(&host, &active);
+        }));
+    }
+
+    pub fn get(&self, workstream: &str) -> SavedReview {
         self.by_review
             .get(&key(&self.host, workstream))
             .cloned()
             .unwrap_or_default()
     }
 
-    pub fn set(&mut self, workstream: &str, drafts: Vec<Draft>) {
-        let key = key(&self.host, workstream);
-        let changed = match drafts.is_empty() {
-            true => self.by_review.remove(&key).is_some(),
-            false => self.by_review.insert(key, drafts.clone()).as_ref() != Some(&drafts),
-        };
-        if changed {
+    pub fn set(&mut self, workstream: &str, saved: SavedReview) {
+        if self.apply(workstream, saved) {
             self.file.save(self.by_review.clone());
+        }
+    }
+
+    pub fn set_now(&mut self, workstream: &str, saved: SavedReview) {
+        if self.apply(workstream, saved) {
+            self.file.save_now(self.by_review.clone());
+        } else {
+            self.file.flush();
+        }
+    }
+
+    fn apply(&mut self, workstream: &str, saved: SavedReview) -> bool {
+        let key = key(&self.host, workstream);
+        match saved.is_empty() {
+            true => self.by_review.remove(&key).is_some(),
+            false => self.by_review.insert(key, saved.clone()).as_ref() != Some(&saved),
+        }
+    }
+
+    fn prune(&mut self, host: &str, active: &HashSet<&str>) {
+        let prefix = format!("{host}/");
+        let before = self.by_review.len();
+        self.by_review
+            .retain(|k, _| k.strip_prefix(&prefix).is_none_or(|ws| active.contains(ws)));
+        if self.by_review.len() != before {
+            self.file.save_now(self.by_review.clone());
         }
     }
 

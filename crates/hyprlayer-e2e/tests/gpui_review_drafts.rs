@@ -446,6 +446,121 @@ fn gpui_review_drafts() {
         json!({ "landed": landed, "failed": failed, "moved": moved, "texts": texts(&d), "server": on_server }),
     );
 
+    j.step("a failed draft on a changed line at the same number as an identical posted comment survives relaunch");
+    write(&elsewhere_tree, A, &body("a", Some("first anchor")));
+    shell.wait(SETTLE, |d| shows(d, A));
+    let posted_same = draft(&mut shell, "diff-add:m:6", "line:m:6", "Same body");
+    send(&mut shell);
+    let (posted_ok, _) = shell.wait(SETTLE, |d| composer(d, "Same body").is_none());
+    write(&elsewhere_tree, A, &body("a", Some("second anchor")));
+    let _ = shell.wait(SETTLE, |d| {
+        review(d)["pane"]["diff"]["painted"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|r| r.to_string().contains("second anchor")))
+    });
+    let drafted_same = draft(&mut shell, "diff-add:m:6", "line:m:6", "Same body");
+    shell.link().cut(true);
+    send(&mut shell);
+    let (failed_same, _) = shell.wait(SETTLE, |d| {
+        composer(d, "Same body").is_some_and(|c| c["sending"] == false && !c["error"].is_null())
+    });
+    shell.link().cut(false);
+    let mut shell = shell.relaunch(&io, &sandbox);
+    let opened = open_review(&mut shell, &other);
+    let (kept_same, d) = shell.wait(SETTLE, |d| composer(d, "Same body").is_some());
+    j.guard(
+        "the failed draft is kept because its anchor text differs from the posted comment on that line",
+        posted_same && posted_ok && drafted_same && failed_same && opened && kept_same,
+        json!({ "texts": texts(&d) }),
+    );
+
+    j.step("the submit box summary survives relaunch and clears once submitted");
+    let opened_submit =
+        shell.click("review-submit") && shell.wait(SETTLE, |d| painted(d, "review-summary")).0;
+    shell.type_text("Hold for follow-up");
+    let (typed_summary, _) = shell.wait(SETTLE, |d| {
+        review(d)["submit"]["summary"] == "Hold for follow-up"
+    });
+    let mut shell = shell.relaunch(&io, &sandbox);
+    let opened = open_review(&mut shell, &other);
+    let reopened_submit = shell.click("review-submit")
+        && shell
+            .wait(SETTLE, |d| {
+                review(d)["submit"]["summary"] == "Hold for follow-up"
+            })
+            .0;
+    let submitted = shell.click("review-verdict:comment")
+        && shell.click("review-submit-send")
+        && shell.wait(SETTLE, |d| review(d)["submit"].is_null()).0;
+    let mut shell = shell.relaunch(&io, &sandbox);
+    let opened_after = open_review(&mut shell, &other);
+    let cleared_submit = shell.click("review-submit")
+        && shell
+            .wait(SETTLE, |d| review(d)["submit"]["summary"] == "")
+            .0;
+    shell.click("review-submit-cancel");
+    j.guard(
+        "the summary text returns in the submit box after relaunch and is cleared after submit",
+        opened_submit
+            && typed_summary
+            && opened
+            && reopened_submit
+            && submitted
+            && opened_after
+            && cleared_submit,
+        json!({ "restored": reopened_submit, "cleared": cleared_submit }),
+    );
+
+    j.step("a kill right after sending a draft does not offer that draft again");
+    let typed_fast = draft(&mut shell, "diff-add:m:3", "line:m:3", "Sent before kill");
+    send(&mut shell);
+    let (sent_fast, _) = shell.wait(SETTLE, |d| composer(d, "Sent before kill").is_none());
+    let mut shell = shell.reopen(&io, &sandbox);
+    let opened = open_review(&mut shell, &other);
+    let d = shell.dump();
+    j.guard(
+        "reopening without quit handlers does not bring back the draft that just sent",
+        typed_fast && sent_fast && opened && composer(&d, "Sent before kill").is_none(),
+        json!({ "texts": texts(&d) }),
+    );
+
+    j.step("archiving a workstream removes its saved review drafts");
+    let drafts_file = shell.config_dir.join("native-review-drafts.json");
+    let had_other = std::fs::read_to_string(&drafts_file)
+        .map(|raw| raw.contains(&other))
+        .unwrap_or(false);
+    io.handle()
+        .block_on(client.archive_workstream(other.clone(), true))
+        .expect("archive workstream");
+    let (pruned, _) = shell.wait(SETTLE, |_| {
+        std::fs::read_to_string(&drafts_file)
+            .map(|raw| !raw.contains(&other))
+            .unwrap_or(true)
+    });
+    j.guard(
+        "the archived workstream's drafts are removed from the drafts file",
+        had_other && pruned,
+        json!({ "hadBefore": had_other, "removedAfter": pruned }),
+    );
+
+    j.step("damaged review and chat draft files are set aside instead of silently replaced");
+    let shell = shell.reopen_after(&io, &sandbox, |dir| {
+        std::fs::write(dir.join("native-review-drafts.json"), "{damaged review")
+            .expect("damage review drafts");
+        std::fs::write(dir.join("native-drafts.json"), "{damaged chat")
+            .expect("damage chat drafts");
+    });
+    let aside_review =
+        std::fs::read_to_string(shell.config_dir.join("native-review-drafts.damaged.json")).ok();
+    let aside_chat =
+        std::fs::read_to_string(shell.config_dir.join("native-drafts.damaged.json")).ok();
+    j.guard(
+        "both damaged draft files are moved aside with their contents intact",
+        aside_review.as_deref() == Some("{damaged review")
+            && aside_chat.as_deref() == Some("{damaged chat"),
+        json!({ "reviewAside": aside_review, "chatAside": aside_chat }),
+    );
+
     shell.quit();
     drop(server);
     j.finish();

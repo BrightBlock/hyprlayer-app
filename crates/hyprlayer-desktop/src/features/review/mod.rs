@@ -47,7 +47,7 @@ use hyprlayer_core::runtime::library::Document;
 use hyprlayer_core::runtime::reviews::{
     AddReviewCommentRequest, ReviewComment, ReviewView, SetReviewFileViewedRequest,
 };
-use hyprlayer_models::review::ReviewSide;
+use hyprlayer_models::review::{ReviewSide, ReviewVerdict};
 use hyprlayer_models::{Session, Stage, Workstream, WorktreeMode};
 use hyprlayer_proto::WireError;
 use hyprlayer_ui::diff::{DiffView, Side};
@@ -69,7 +69,7 @@ use crate::plan_doc::{self, PlanDoc};
 use crate::query::{Query, fetch};
 use crate::state::DiffMode;
 
-use drafts::{Draft, Drafts};
+use drafts::{Draft, Drafts, SavedReview};
 use keyboard::{Area, Did, Keyboard};
 use model::{Compose, Group, GroupBy, GroupKind, Item, Placement, Thread};
 use slots::Slot;
@@ -97,7 +97,15 @@ pub fn register_lifecycle(
         let services = services.clone();
         cx.new(|_| keys::PlanKeys::new(services))
     };
-    let drafts = cx.new(|_| Drafts::load(config_dir, host, io.clone()));
+    let drafts = cx.new(|cx| {
+        let mut drafts = Drafts::load(config_dir, host, io.clone());
+        drafts.watch(
+            services.workstreams.clone(),
+            services.connection.clone(),
+            cx,
+        );
+        drafts
+    });
     let quitting = drafts.clone();
     cx.on_app_quit(move |cx| {
         quitting.read(cx).flush();
@@ -1273,8 +1281,11 @@ impl ReviewTab {
 
     /// Recomputes where every note, thread and line composer goes, and hands the diff its blocks.
     fn place(&mut self, cx: &mut Context<Self>) {
-        self.drop_posted(cx);
-        self.save_drafts(cx);
+        if self.drop_posted(cx) {
+            self.save_drafts_now(cx);
+        } else {
+            self.save_drafts(cx);
+        }
         let no_diff = self.no_diff(cx);
         let lines = self.shown_diff(cx).map(|d| {
             let diff = d.read(cx).diff();
@@ -1604,20 +1615,21 @@ impl ReviewTab {
         let Some(store) = cx.try_global::<Review>().map(|r| r.drafts.clone()) else {
             return;
         };
-        for draft in store.read(cx).get(&self.ws) {
+        let saved = store.read(cx).get(&self.ws);
+        for draft in saved.composers {
             let composer = Composer {
                 maybe_posted: draft.sent_as,
                 ..self.composer(draft.anchor, draft.initial, draft.text, window, cx)
             };
             self.composers.insert(draft.compose, composer);
         }
+        if !saved.summary.trim().is_empty() {
+            self.kept = Some(self.make_submit(ReviewVerdict::Comment, saved.summary, window, cx));
+        }
     }
 
-    fn save_drafts(&self, cx: &mut Context<Self>) {
-        let Some(store) = cx.try_global::<Review>().map(|r| r.drafts.clone()) else {
-            return;
-        };
-        let drafts = (self.composers.iter())
+    fn saved_drafts(&self, cx: &App) -> SavedReview {
+        let composers = (self.composers.iter())
             .filter(|(_, c)| !c.untouched(cx))
             .map(|(compose, c)| Draft {
                 compose: compose.clone(),
@@ -1627,17 +1639,43 @@ impl ReviewTab {
                 sent_as: c.sent_as.clone().or_else(|| c.maybe_posted.clone()),
             })
             .collect();
-        store.update(cx, |s, _| s.set(&self.ws, drafts));
+        let summary = self
+            .submit
+            .as_ref()
+            .or(self.kept.as_ref())
+            .map(|s| s.summary(cx))
+            .filter(|text| !text.trim().is_empty())
+            .unwrap_or_default();
+        SavedReview { composers, summary }
     }
 
-    fn drop_posted(&mut self, cx: &App) {
-        let Some(review) = self.data(cx) else {
+    fn save_drafts(&self, cx: &mut Context<Self>) {
+        let Some(store) = cx.try_global::<Review>().map(|r| r.drafts.clone()) else {
             return;
         };
+        let saved = self.saved_drafts(cx);
+        store.update(cx, |s, _| s.set(&self.ws, saved));
+    }
+
+    fn save_drafts_now(&self, cx: &mut Context<Self>) {
+        let Some(store) = cx.try_global::<Review>().map(|r| r.drafts.clone()) else {
+            return;
+        };
+        let saved = self.saved_drafts(cx);
+        store.update(cx, |s, _| s.set_now(&self.ws, saved));
+    }
+
+    fn drop_posted(&mut self, cx: &App) -> bool {
+        let Some(review) = self.data(cx) else {
+            return false;
+        };
+        let before = self.composers.len();
         self.composers.retain(|_, c| {
-            (c.maybe_posted.take())
-                .is_none_or(|at| !model::posted(review, &at, c.input.read(cx).value().trim()))
+            (c.maybe_posted.take()).is_none_or(|at| {
+                !model::posted(review, &at, &c.anchor, c.input.read(cx).value().trim())
+            })
         });
+        self.composers.len() != before
     }
 
     fn follow_lines(&mut self, cx: &App) {
@@ -1782,6 +1820,7 @@ impl ReviewTab {
             return;
         }
         self.composers.remove(compose);
+        self.save_drafts_now(cx);
         self.place(cx);
     }
 
@@ -1820,7 +1859,7 @@ impl ReviewTab {
             return;
         }
         composer.sent_as = Some(compose.clone());
-        self.save_drafts(cx);
+        self.save_drafts_now(cx);
         if let Compose::Pending(_) = compose {
             return self.queue_pending(compose, cx);
         }
@@ -1878,6 +1917,7 @@ impl ReviewTab {
             match result {
                 Ok(()) => {
                     this.composers.remove(&key);
+                    this.save_drafts_now(cx);
                     this.reread(cx);
                     this.place(cx);
                 }
@@ -1986,7 +2026,7 @@ impl ReviewTab {
                         this.fail(&e, cx);
                     }
                     this.composers.remove(&Compose::Edit(comment));
-                    this.save_drafts(cx);
+                    this.save_drafts_now(cx);
                     this.reread(cx);
                 }
             },
