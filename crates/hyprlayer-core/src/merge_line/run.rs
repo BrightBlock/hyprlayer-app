@@ -2,7 +2,9 @@ use std::collections::HashMap;
 
 use hyprlayer_models::{MergeApproval, MergeBlock, MergeMethod, MergeRefusal, MergeStop};
 
-use super::{Ask, Entry, Group, Line, Note, Owe, Phase, Status, Stop, WentOut, refused};
+use super::{
+    Ask, Check, Entry, Group, Line, Note, Owe, Phase, Shown, Status, Stop, WentOut, refused,
+};
 use crate::error::Result;
 use crate::pr::{MergeCommit, PrState};
 
@@ -316,21 +318,34 @@ impl Line {
             .collect()
     }
 
-    pub fn begin(&mut self, group: Group) -> bool {
-        let ids: Vec<&str> = group
+    pub fn still_picks(
+        &self,
+        picks: &[(String, u32, MergeMethod)],
+        seen: &HashMap<u32, Seen>,
+        most: usize,
+    ) -> bool {
+        let now = self.candidates(seen, most);
+        let same = |(e, (id, pr, method)): (&Entry, &(String, u32, MergeMethod))| {
+            e.workstream_id == *id && e.pr == *pr && e.method == *method
+        };
+        picks.last().is_some_and(|(last, ..)| {
+            now.len() >= picks.len()
+                && now.iter().zip(picks).all(same)
+                && self
+                    .entries
+                    .iter()
+                    .take_while(|e| e.workstream_id != *last)
+                    .all(|e| seen.contains_key(&e.pr))
+        })
+    }
+
+    pub fn begin(&mut self, group: Group, seen: &HashMap<u32, Seen>, most: usize) -> bool {
+        let picks: Vec<(String, u32, MergeMethod)> = group
             .steps
             .iter()
-            .map(|s| s.workstream_id.as_str())
+            .map(|s| (s.workstream_id.clone(), s.pr, s.method))
             .collect();
-        let still: Vec<&str> = self
-            .entries
-            .iter()
-            .filter(|e| e.status == Status::Waiting)
-            .map(|e| e.workstream_id.as_str())
-            .filter(|id| ids.contains(id))
-            .collect();
-        let may = still == ids
-            && !ids.is_empty()
+        let may = self.still_picks(&picks, seen, most)
             && self.group.is_none()
             && self.ask.is_none()
             && self.stop.is_none()
@@ -399,11 +414,63 @@ impl Line {
             reason,
             detail: detail.into(),
             since: now,
+            shown: None,
         });
     }
 
-    pub fn resume(&mut self) {
+    pub fn resume(&mut self, approval: Option<&MergeApproval>) -> Result<()> {
+        self.approves(approval)?;
         self.stop = None;
+        Ok(())
+    }
+
+    pub fn approves(&self, approval: Option<&MergeApproval>) -> Result<Option<&str>> {
+        match self.stop.as_ref().and_then(|stop| stop.shown.as_ref()) {
+            Some(shown) if approval == Some(&shown.approval) => Ok(Some(&shown.command)),
+            Some(_) => Err(refused(
+                MergeRefusal::ApprovalOutdated,
+                "The check command changed since you read it. Look at it again.",
+            )),
+            None => Ok(None),
+        }
+    }
+
+    pub fn use_check(&mut self, check: &Check, work: bool, now: f64) {
+        let stopped_for_it = self.stop.as_ref().is_some_and(|stop| stop.shown.is_some());
+        match &check.changed {
+            Some(command) if work && self.stop.is_none() => {
+                let detail = match command.is_empty() {
+                    true => "The check command was removed.",
+                    false => command,
+                };
+                self.stop(MergeStop::CheckChanged, detail, now);
+                if let Some(stop) = &mut self.stop {
+                    stop.shown = Some(Shown {
+                        command: command.clone(),
+                        approval: MergeApproval(uuid::Uuid::new_v4().to_string()),
+                    });
+                }
+            }
+            None if stopped_for_it => self.stop = None,
+            _ => {}
+        }
+        if self.ask.is_none()
+            && self
+                .group
+                .as_ref()
+                .is_some_and(|g| g.check != check.approved)
+        {
+            self.group = None;
+        }
+    }
+
+    pub fn needs_check(&self, seen: &HashMap<u32, Seen>) -> bool {
+        self.group.is_some() || self.owe != Owe::Nothing || !self.candidates(seen, 1).is_empty()
+    }
+
+    pub fn cut_test_off(&mut self) {
+        self.group
+            .take_if(|group| matches!(group.phase, Phase::Testing { .. }));
     }
 
     pub fn approve(&mut self, approval: &MergeApproval) -> Result<()> {
@@ -442,24 +509,25 @@ impl Line {
         if self.ask.is_some() || !self.may_go(bypass) {
             return None;
         }
-        let step = self.group_mut(group)?.steps.first()?.clone();
-        let e = self
-            .entry(&step.workstream_id)
+        let group = self.group_mut(group)?;
+        let (step, checked) = (group.steps.first()?.clone(), group.check.is_some());
+        self.entry(&step.workstream_id)
             .filter(|e| e.base_ref == self.target && self.below(e).is_none())?;
-        let method = e.method;
+        let method = step.method;
         let ask = Ask {
             workstream_id: step.workstream_id,
             pr: step.pr,
             head: step.head,
             tree: step.tree,
             since: now,
+            checked,
             leaves: false,
         };
         self.ask = Some(ask.clone());
         Some(Asked { ask, method })
     }
 
-    pub fn settle(&mut self, landing: Landing, checks: bool, now: f64) {
+    pub fn settle(&mut self, landing: Landing, now: f64) {
         let Some(ask) = self.ask.clone() else {
             return;
         };
@@ -468,7 +536,7 @@ impl Line {
                 self.landed(&ask.workstream_id, now);
                 self.ask = None;
                 let commit = commit.filter(|commit| commit.tree == ask.tree);
-                self.after_merge(&ask, commit, checks, now);
+                self.after_merge(&ask, commit, now);
             }
             Landing::Merged(_, base) => {
                 self.landed(&ask.workstream_id, now);
@@ -513,14 +581,14 @@ impl Line {
         }
     }
 
-    fn after_merge(&mut self, ask: &Ask, commit: Option<MergeCommit>, checks: bool, now: f64) {
+    fn after_merge(&mut self, ask: &Ask, commit: Option<MergeCommit>, now: f64) {
         let first = |group: &Group| group.steps.first().is_some_and(|s| s.pr == ask.pr);
         let ran = self
             .group
             .as_ref()
             .is_some_and(|group| first(group) && group.steps[0].ran);
         self.owe = match &commit {
-            _ if !checks => Owe::Nothing,
+            _ if !ask.checked => Owe::Nothing,
             None => Owe::CheckNow { since: now },
             Some(_) if ran => Owe::Nothing,
             Some(_) => Owe::CheckIfLeftOver,

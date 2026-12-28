@@ -1,4 +1,4 @@
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use super::Db;
 use crate::error::{CoreError, Result};
@@ -25,6 +25,29 @@ fn read(conn: &Connection, project_path: &str) -> Result<Vec<Line>> {
 impl Db {
     pub fn merge_lines(&self, project_path: &str) -> Result<Vec<Line>> {
         self.with_core(|conn| read(conn, project_path))
+    }
+
+    pub fn approved_check(&self, project_path: &str) -> Result<Option<String>> {
+        self.with(|conn| {
+            conn.query_row(
+                "SELECT command FROM merge_checks WHERE project_path = ?1",
+                params![project_path],
+                |r| r.get(0),
+            )
+            .optional()
+        })
+    }
+
+    pub fn approve_check(&self, project_path: &str, command: &str) -> Result<()> {
+        self.with(|conn| {
+            conn.execute(
+                "INSERT INTO merge_checks (project_path, command)
+                 SELECT path, ?2 FROM projects WHERE path = ?1
+                 ON CONFLICT(project_path) DO UPDATE SET command = excluded.command",
+                params![project_path, command],
+            )
+            .map(drop)
+        })
     }
 
     pub fn merge_line_projects(&self) -> Result<Vec<String>> {

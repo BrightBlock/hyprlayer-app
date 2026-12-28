@@ -7,12 +7,14 @@ use hyprlayer_models::{
 use serde::{Deserialize, Serialize};
 
 use crate::error::{CoreError, Result};
+use crate::pr::Repository;
 
 pub use run::{Asked, Landing, Ready, Seen};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Line {
     pub project_path: String,
+    pub repo: Repository,
     pub target: String,
     pub entries: Vec<Entry>,
     pub out: Vec<Entry>,
@@ -116,6 +118,7 @@ pub enum Status {
 pub struct Group {
     pub id: String,
     pub onto: String,
+    pub check: Option<String>,
     pub steps: Vec<Step>,
     pub phase: Phase,
 }
@@ -125,6 +128,7 @@ pub struct Step {
     pub workstream_id: String,
     pub pr: u32,
     pub head: String,
+    pub method: MergeMethod,
     pub tree: String,
     pub ran: bool,
     pub strange: bool,
@@ -150,6 +154,7 @@ pub struct Ask {
     pub head: String,
     pub tree: String,
     pub since: f64,
+    pub checked: bool,
     #[serde(default)]
     pub leaves: bool,
 }
@@ -159,6 +164,30 @@ pub struct Stop {
     pub reason: MergeStop,
     pub detail: String,
     pub since: f64,
+    pub shown: Option<Shown>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Shown {
+    pub command: String,
+    pub approval: MergeApproval,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Check {
+    pub approved: Option<String>,
+    pub changed: Option<String>,
+}
+
+impl Check {
+    pub fn new(approved: Option<String>, file: Option<String>) -> Self {
+        let command = |c: Option<String>| c.filter(|c| !c.trim().is_empty());
+        let (approved, file) = (command(approved), command(file));
+        Check {
+            changed: (approved != file).then(|| file.unwrap_or_default()),
+            approved,
+        }
+    }
 }
 
 pub fn refused(refusal: MergeRefusal, detail: impl Into<String>) -> CoreError {
@@ -190,7 +219,8 @@ impl Group {
             .map(|s| format!("{}@{}", s.pr, s.head))
             .collect();
         MergeApproval(format!(
-            "{}:{}",
+            "{}:{}:{}",
+            self.id,
             self.steps.last().map_or("", |s| &s.tree),
             heads.join(",")
         ))
@@ -237,9 +267,10 @@ impl Room {
 }
 
 impl Line {
-    pub fn new(project_path: &str, target: &str) -> Self {
+    pub fn new(project_path: &str, repo: Repository, target: &str) -> Self {
         Line {
             project_path: project_path.to_string(),
+            repo,
             target: target.to_string(),
             entries: Vec::new(),
             out: Vec::new(),
@@ -249,6 +280,10 @@ impl Line {
             hold: None,
             owe: Owe::Nothing,
         }
+    }
+
+    pub fn takes(&self, repo: &Repository) -> bool {
+        self.repo == *repo || (self.watched().is_empty() && self.ask.is_none())
     }
 
     pub fn is_empty(&self) -> bool {
@@ -356,6 +391,12 @@ impl Line {
     pub fn put(&mut self, mut entry: Entry, place: &MergePlace) -> Result<()> {
         if self.merging(&entry.workstream_id) {
             return Err(refused(MergeRefusal::Merging, "It is merging now."));
+        }
+        if self
+            .entry(&entry.workstream_id)
+            .is_some_and(|known| known.method != entry.method)
+        {
+            self.void_group_of(std::slice::from_ref(&entry.workstream_id));
         }
         if self.in_group(&entry.workstream_id) {
             return Err(refused(

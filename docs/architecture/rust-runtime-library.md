@@ -665,11 +665,13 @@ session carries a `GoalBrief` in `Session.goal`; an ended goal is read with `get
 
 `list(&str)` by project, `preview(&str)`, `join(&str, MergePlace, Option<MergeMethod>,
 StartedBy)`, `move_entry(&str, MergePlace)` and `take_out(&str)` by workstream,
-`approve(project, target, MergeApproval)`, `resume(project, target)`, `method(&str)` and
+`approve(project, target, MergeApproval)`, `resume(project, target, Option<MergeApproval>)`,
+`method(&str)` and
 `set_method(&str, MergeMethod)`.
 
 A merge line holds the pull requests of one project that wait to merge into one target
-branch. `store/merge_lines.rs` keeps each as one JSON row, and every change is one
+branch of one repository. The repository comes from the first pull request's address, every `gh` call names it,
+and one from another repository is refused as `merge_other_repository`. `store/merge_lines.rs` keeps each as one JSON row, and every change is one
 transaction followed by a `MergeLineChanged`. `merge_line/` holds the transitions as pure
 functions; `runtime/merge_line/runner.rs` has the one task that drives a line, from the first
 join until nothing is left in it. `verify-merge-line` models it.
@@ -681,7 +683,8 @@ by default, or per entry). It does so in a checkout of its own under
 There it runs the project's check command (`check` beside the other scripts) on the whole. A failure is
 narrowed down by running ever closer prefixes; the entry that breaks the group goes out
 with the end of the output. The check has `HL_WORKTREE_PATH`, `HL_BRANCH` (the target) and
-`HL_PROJECT_PATH`, gets the files `worktree.copy` names, has no setup script run for it, and may take an hour.
+`HL_PROJECT_PATH`, gets the untracked files `worktree.copy` names (a tracked one is always the version under test), has no setup script run for it, and may take an hour.
+When it ends, so does everything still in its session (on Windows, its job).
 Without a check command, a clean combination and the pull requests' own checks decide.
 
 A group that passed merges by itself when the project's Lead runs in bypass and every commit
@@ -697,14 +700,23 @@ commit's tree, merges nothing more, and runs the check on the target as it now i
 on by itself; if it fails the line stops as `target_fails`. Only GitHub's own merge queue closes that
 moment, and a target that uses one is refused as `merge_github_queue`.
 
+Two more gaps are of the same kind. Somebody can change a pull request's base in the seconds between the
+last look and the merge; GitHub has no pin for that either, and the line stops afterwards as `target_changed`.
+And two hosts with a clone each can run a line for the same repository: neither sees the other's lock, so each sees the
+other's merges as pushes to the target, and tests again.
+
+**Only the user decides what the check runs.** `.hyprlayer/settings.toml` is a tracked file, so a merged pull
+request or an agent can change it. The server keeps the command the user approved per project (`merge_checks`):
+`set_scripts` approves what it saves. While the file holds another command, or none, the line stops as
+`check_changed` with the new command as its detail; nothing runs or merges. `resume` takes the `approval` that stop
+carries and approves that command only. A group remembers the check it passed with, and is tested again if that changes.
+
 A branch rule that a pull request must be up to date before it merges leaves room for one at
 a time: after each merge the next is `behind` until its branch has the target merged in.
 
 An entry that went out comes back at the end once its head changes, or, when GitHub was what
 blocked it, once the reason is gone. When GitHub doesn't say why it refused, the runner also
-tries again after an hour, then after ever longer waits up to 32 hours. `.hyprlayer/settings.toml`
-is a tracked file, so the check
-command is trusted as far as the project's checkout is, as the other scripts are.
+tries again after an hour, then after ever longer waits up to 32 hours.
 
 ### `AttachmentService`
 

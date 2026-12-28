@@ -492,6 +492,10 @@ const MIGRATIONS: &[&str] = &[
         line         TEXT NOT NULL,
         PRIMARY KEY (project_path, target)
     );
+    CREATE TABLE merge_checks (
+        project_path TEXT PRIMARY KEY REFERENCES projects(path) ON DELETE CASCADE,
+        command      TEXT NOT NULL
+    );
     ",
 ];
 

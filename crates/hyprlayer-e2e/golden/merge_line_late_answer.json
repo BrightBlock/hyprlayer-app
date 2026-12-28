@@ -1,0 +1,20 @@
+{
+  "scenario": "merge_line_late_answer",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "asked": 1,
+            "merges": [
+              "#1 --squash main"
+            ]
+          },
+          "guard": "the line waits from when the answer was lost, so it asks only once",
+          "ok": true
+        }
+      ],
+      "step": "gh runs out of time, and GitHub finishes the merge a little later"
+    }
+  ]
+}

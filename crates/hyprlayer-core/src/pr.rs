@@ -783,21 +783,42 @@ fn another_host_cannot_help(e: &CoreError) -> bool {
     crate::runtime::pr_watcher::is_rate_limited(&text) || gh_found_no_github_remote(&text)
 }
 
-async fn ask_each_remote(
-    gh: &Path,
-    worktree: &Path,
-    query: &str,
-    vars: &[(&str, String)],
-    remotes: &[GitHubRemote],
-    overlay: &[(String, String)],
-) -> Result<(String, usize)> {
-    let mut attempt = 0;
-    loop {
-        match graphql(gh, worktree, query, vars, target(remotes, attempt), overlay).await {
-            Err(e) if attempt + 1 < remotes.len() && !another_host_cannot_help(&e) => {
-                attempt += 1;
-            }
-            out => return out.map(|out| (out, attempt)),
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Repository {
+    pub host: String,
+    pub owner: String,
+    pub name: String,
+}
+
+impl std::fmt::Display for Repository {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}/{}", self.host, self.owner, self.name)
+    }
+}
+
+impl Repository {
+    pub fn of_pr(url: &str) -> Result<Self> {
+        let mut parts = url
+            .split_once("://")
+            .map_or("", |(_, rest)| rest)
+            .split('/');
+        match (parts.next(), parts.next(), parts.next(), parts.next()) {
+            (Some(host), Some(owner), Some(name), Some("pull")) => Ok(Repository {
+                host: host.to_ascii_lowercase(),
+                owner: owner.to_string(),
+                name: name.to_string(),
+            }),
+            _ => Err(CoreError::OutputParse {
+                program: "gh".into(),
+                detail: format!("{url} is not a pull request's address"),
+            }),
+        }
+    }
+
+    fn target(&self) -> Target<'_> {
+        Target {
+            host: Some(&self.host),
+            repo: Some((&self.owner, &self.name)),
         }
     }
 }
@@ -882,12 +903,12 @@ struct RawFacts {
 pub async fn merge_facts(
     gh: &Path,
     dir: &Path,
+    repo: &Repository,
     number: u32,
     overlay: &[(String, String)],
 ) -> Result<(Option<MergeFacts>, Option<Quota>)> {
-    let remotes = crate::gitops::lookup_remotes(dir);
     let vars = [("-F", format!("number={number}"))];
-    let (out, _) = ask_each_remote(gh, dir, MERGE_FACTS, &vars, &remotes, overlay).await?;
+    let out = graphql(gh, dir, MERGE_FACTS, &vars, repo.target(), overlay).await?;
     let data: MergeFactsData = graphql_data(&out)?;
     let viewer = data.viewer.login;
     let facts = data
@@ -917,23 +938,14 @@ const PUSHES_READ: usize = 100;
 pub async fn pushes(
     gh: &Path,
     dir: &Path,
-    pr_url: &str,
+    repo: &Repository,
     head_ref: &str,
     overlay: &[(String, String)],
 ) -> Result<Vec<Push>> {
-    let unreadable = || CoreError::OutputParse {
-        program: "gh api".into(),
-        detail: format!("{pr_url} is not a pull request's address"),
-    };
-    let (host, path) = pr_url
-        .split_once("://")
-        .and_then(|(_, rest)| rest.split_once('/'))
-        .ok_or_else(unreadable)?;
-    let (repo, _) = path.split_once("/pull/").ok_or_else(unreadable)?;
     let out = Exec::new(gh)
         .cwd(dir)
-        .args(["api", "--method", "GET", "--hostname", host])
-        .arg(format!("repos/{repo}/activity"))
+        .args(["api", "--method", "GET", "--hostname", &repo.host])
+        .arg(format!("repos/{}/{}/activity", repo.owner, repo.name))
         .arg("-f")
         .arg(format!("ref=refs/heads/{head_ref}"))
         .arg("-F")
@@ -966,6 +978,19 @@ pub fn pushed_only_by(login: &str, pushes: &[Push], head: &str, trusted: Option<
     })
 }
 
+pub async fn open_pr_of(
+    gh: &Path,
+    dir: &Path,
+    repo: &Repository,
+    branch: &str,
+    overlay: &[(String, String)],
+) -> Result<Option<PrStatus>> {
+    let vars = [("-f", format!("branch={branch}"))];
+    let out = graphql(gh, dir, BY_BRANCH, &vars, repo.target(), overlay).await?;
+    let (pr, _) = pr_for_branch(&out, branch, None)?;
+    Ok(pr.map(parse_pr).filter(|pr| pr.state == PrState::Open))
+}
+
 pub async fn pr_status(
     gh: &Path,
     worktree: &Path,
@@ -980,7 +1005,16 @@ pub async fn pr_status(
         (BY_BRANCH, [("-f", format!("branch={pr_ref}"))])
     };
     let remotes = crate::gitops::lookup_remotes(worktree);
-    let (out, attempt) = ask_each_remote(gh, worktree, query, &vars, &remotes, overlay).await?;
+    let mut attempt = 0;
+    let out = loop {
+        let asked = target(&remotes, attempt);
+        match graphql(gh, worktree, query, &vars, asked, overlay).await {
+            Err(e) if attempt + 1 < remotes.len() && !another_host_cannot_help(&e) => {
+                attempt += 1;
+            }
+            out => break out?,
+        }
+    };
     let asked = target(&remotes, attempt);
     let (first, mut quota) = if by_number {
         pr_by_number(&out)?
@@ -1177,17 +1211,37 @@ pub async fn merge_pr(
 pub async fn merge_pinned(
     gh: &Path,
     dir: &Path,
-    pr_url: &str,
+    repo: &Repository,
+    number: u32,
     method: MergeMethod,
     head: &str,
     overlay: &[(String, String)],
 ) -> Result<()> {
     Exec::new(gh)
         .cwd(dir)
-        .args(["pr", "merge", pr_url, merge_flag(method)])
-        .args(["--match-head-commit", head])
+        .args(["pr", "merge", &number.to_string(), merge_flag(method)])
+        .args(["--match-head-commit", head, "--repo", &repo.to_string()])
         .envs(overlay.iter().cloned())
         .timeout(Duration::from_secs(60))
+        .run()
+        .await?;
+    Ok(())
+}
+
+pub async fn retarget(
+    gh: &Path,
+    dir: &Path,
+    repo: &Repository,
+    number: u32,
+    base: &str,
+    overlay: &[(String, String)],
+) -> Result<()> {
+    Exec::new(gh)
+        .cwd(dir)
+        .args(["pr", "edit", &number.to_string(), "--base", base])
+        .args(["--repo", &repo.to_string()])
+        .envs(overlay.iter().cloned())
+        .timeout(Duration::from_secs(30))
         .run()
         .await?;
     Ok(())

@@ -318,7 +318,7 @@ hyprlayer_proto::commands! {
     MoveMergeEntry: move_merge_entry(workstream_id: String, place: MergePlace) -> MergeLine;
     TakeOutMergeEntry: take_out_merge_entry(workstream_id: String) -> MergeLine;
     ApproveMergeGroup: approve_merge_group(project_path: String, target: String, approval: MergeApproval) -> MergeLine;
-    ResumeMergeLine: resume_merge_line(project_path: String, target: String) -> MergeLine;
+    ResumeMergeLine: resume_merge_line(project_path: String, target: String, approval: Option<MergeApproval>) -> MergeLine;
 
     SendUserMessage: send_user_message(session_id: String, text: String, attached_docs: Vec<String>, prompt_name: Option<String>, client_message_id: Option<String>, base_rev: Option<u64>) -> ();
     SendChatMessage: send_chat_message(session_id: String, text: String, attached_docs: Vec<String>, prompt_name: Option<String>, client_message_id: Option<String>, base_rev: Option<u64>) -> Option<String>;

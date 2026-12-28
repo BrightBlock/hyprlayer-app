@@ -1,0 +1,26 @@
+{
+  "scenario": "merge_line_own_files",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "one": "needs_ok",
+            "stopped": null
+          },
+          "guard": "the check reads the pull request's own version, and still gets the untracked file",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "ended": true,
+            "started": true
+          },
+          "guard": "a process the check left in the background ended with it",
+          "ok": true
+        }
+      ],
+      "step": "the project copies a file into new worktrees that the pull request changes"
+    }
+  ]
+}

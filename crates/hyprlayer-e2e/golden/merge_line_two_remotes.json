@@ -1,0 +1,30 @@
+{
+  "scenario": "merge_line_two_remotes",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "lower": "needs_ok",
+            "wrong": false
+          },
+          "guard": "they are checked on their own repository's main",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "asked": 3,
+            "elsewhere": "",
+            "merges": [
+              "#1 --squash main",
+              "#2 --squash main"
+            ]
+          },
+          "guard": "every write names the repository they were read from, and nothing merged elsewhere",
+          "ok": true
+        }
+      ],
+      "step": "the first remote is on a host that doesn't answer; the pull requests are on the second"
+    }
+  ]
+}

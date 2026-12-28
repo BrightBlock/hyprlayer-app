@@ -9,10 +9,10 @@ description: Model-check the merge line with TLA+. It is the server's queue that
 branch. It has the line's rows, the runner that tests and merges the front of it, GitHub, the
 people and agents who change things meanwhile, and server crashes.
 
-The model matches the code at commit `f78ba0ce138b29704e3ce0268d83f6411d3f9a86`. To see what changed since:
+The model matches the code at commit `27bc82ff30f249368fcf951199b7755dce63079c`. To see what changed since:
 
 ```sh
-git diff f78ba0ce138b29704e3ce0268d83f6411d3f9a86..HEAD -- crates/hyprlayer-core/src/merge_line crates/hyprlayer-core/src/runtime/merge_line \
+git diff 27bc82ff30f249368fcf951199b7755dce63079c..HEAD -- crates/hyprlayer-core/src/merge_line crates/hyprlayer-core/src/runtime/merge_line \
   crates/hyprlayer-core/src/store/merge_lines.rs
 ```
 
@@ -29,6 +29,10 @@ git diff f78ba0ce138b29704e3ce0268d83f6411d3f9a86..HEAD -- crates/hyprlayer-core
 | `RightOneOut` | An entry goes out as failing only if the ones before it pass without it and fail with it. | Good work is sent back, and the bad one stays. |
 | `TakenOutStaysOut` | Once a take-out is accepted, the line doesn't merge that entry. | You stop a merge and it happens anyway. |
 | `TargetTried` | The line isn't left empty with a target it made and the check never ran on. | The target breaks and nobody knows. |
+| `TestsTheFront` | The group tested is the front of the line at the moment it is saved, each with the method it has then. | An entry put next is overtaken, or a method is tested that nobody asked for. |
+| `MergesAsChosen` | A pull request merges by the method chosen for it. | You asked for a rebase and got a squash. |
+| `OnlyApprovedRuns` | A check command runs only after the user approved it. | A merged pull request or an agent decides what runs on the machine. |
+| `CheckedAsApproved` | A merge is asked for only if its group was tested with the command the user approves now, and the file still holds it. | Work merges on a check that was swapped or taken away. |
 | `NeverStuck` | Again and again the line reaches a point where nothing is left for the server to do. | An entry waits for ever. |
 | `TypeOK` | The variables stay in their domains, and a group is always the front of the line. | None, it only guards the model. |
 
@@ -61,6 +65,8 @@ one exception: the finding below.
 | `current-stack` | three stacked on each other, where one may conflict once the one below is squashed, with one act, one push and one change at GitHub |
 | `current-crash` | two stacked; two crashes, a lost request, a push and a change at GitHub |
 | `current-race` | the target may also move between the last look and the merge, and that push may break it |
+| `current-method` | three entries; two acts, one of which may change how an entry merges |
+| `current-check` | two entries; the settings file changed twice, never approved or approved before, with two acts and a crash |
 | `current-live_*` | `NeverStuck`, with two entries, or three in a stack |
 
 Every other design breaks one step, and must keep failing its rule:
@@ -81,6 +87,13 @@ Every other design breaks one step, and must keep failing its rule:
 | `any_push` | in bypass, merges a stranger's commits without the OK | `OkWhereNeeded` |
 | `no_last_run` | lets go of an empty line whose last group was cut short | `TargetTried` |
 | `no_unblock` | brings a refused entry back only when its head changes | `NeverStuck` |
+| `late_method` | saves what was combined without looking at the methods again, and merges by the method the entry has later | `TestedAsMerged` |
+| `begin_blind` | saves what was combined if only its own members kept their order | `TestsTheFront` |
+| `keep_group` | keeps a tested group when a method in it changes | `MergesAsChosen` |
+| `trust_file` | runs whatever command the settings file holds | `OnlyApprovedRuns` |
+| `resume_any` | starting again approves the command in the file, not the one shown | `OnlyApprovedRuns` |
+| `old_check` | keeps a group that was tested with another command | `CheckedAsApproved` |
+| `stuck_test` | leaves the group as being tested when a full disk ends the test | `NeverStuck` |
 | `lost_wake` | lets go of an empty line without asking whether somebody joined | `NeverStuck` |
 
 ## Known finding: the target can move at the last moment
@@ -101,29 +114,35 @@ GitHub, or a section under the registry's lock.
 |---|---|
 | `Start`, `Exit` | the registry holds at most one runner per line and a flag that somebody joined; it also takes a lock file in the repository's common git folder, which the system frees when the process dies |
 | `TopGone`, `WatchGone` | drops a pull request that was merged or closed at GitHub |
-| `TopPlan` | fetches the target and the heads, combines the front entries in the server's own worktree, and saves the group. A stacked entry that conflicts only because the one below is squashed ends the group before it. Once the one below has merged, it keeps its place and is passed over until its head changes |
+| `TopCombine`, `Begin` | fetches the target and the heads and combines the front entries. Then, in one transaction, saves the group if the line's front and its methods are still what was combined, and starts over if not. A stacked entry that conflicts only because the one below is squashed ends the group before it. Once the one below has merged, it keeps its place and is passed over until its head changes |
 | `TopTarget` | runs the check on the target alone: at once after a merge gave another tree than expected, and when a group was cut short and nothing in line would test the target |
+| `CheckChanged`, `CheckSettled`, `TopOldCheck` | in the transaction after each look: stops the line when the file's command isn't the approved one, starts it when they agree again, and voids a group tested with another command |
+| `EditCheck`, `SaveCheck` | somebody changes the settings file; the user saves the command in the settings |
+| `TestTrouble` | a full disk or a lost connection ends the test, and the group starts over |
 | `TestStep`, `Blame` | runs the check on the group, then on ever closer prefixes; the target alone is tested only when the first entry is the one left |
 | `TopStale` | throws a group away when the target or a head isn't what was tested |
 | `TopGo` | the last look, and `gh pr edit --base` for a stacked one whose base has merged |
 | `Save` | one transaction: read the group and the go again, then save the merge about to be asked for, with the tree it must give |
-| `Ask`, `Land`, `Refuse`, `Lose` | `gh pr merge <number> --<method> --match-head-commit <head>` |
+| `Ask`, `Land`, `Refuse`, `Lose` | `gh pr merge <number> --<method> --match-head-commit <head> --repo <repository>` |
 | `Settle` | waits until no request of ours can land, then reads the pull request and its merge commit's tree; gh's own answer never counts as merged |
 | `WatchBack` | puts a fixed entry back at the end, a refused one when GitHub's reason is gone, and a held one once its base is back; a stacked entry that kept its place waits there again |
-| `Join`, `Move`, `TakeOut`, `Approve`, `StartAgain` | the RPCs, one transaction each |
+| `Join`, `Move`, `ChangeMethod`, `TakeOut`, `Approve`, `StartAgain` | the RPCs, one transaction each |
 | `Archive` | archiving, and changing or detaching the pull request |
 
 | Action | Code (at the sync commit) |
 |---|---|
 | `Start`, `Leaving`, `Exit` | `runner.rs` `MergeRunners::kick`, `ends`, `Runner::lock`, `drive` |
 | `TopGone`, `TopStale`, `WatchBack`, `WatchGone` | `run.rs` `Line::observe`, `block`, `bring_back`, called from `Runner::look` |
-| `TopPlan` | `Runner::plan`, `combine.rs` `Git::combine`, `Line::candidates`, `begin`, `keep_conflicted` |
+| `TopCombine`, `Begin` | `Runner::plan`, `combine.rs` `Git::combine`, `Line::candidates`, `still_picks`, `begin`, `keep_conflicted` |
+| `CheckChanged`, `CheckSettled`, `TopOldCheck` | `Line::use_check`, called from `Runner::look` and `merge` |
+| `SaveCheck` | `MergeLineService::save_check` |
+| `TestTrouble` | `Runner::hold`, `Line::cut_test_off` |
 | `TopTarget` | `Runner::check_target` |
 | `TestStep`, `Blame`, `TestCancelled` | `Runner::test`, `run_check`, `still_wanted`, `Line::ran`, `passed`, `blame` |
 | `TopGo`, `Save` | `Runner::retarget`, `go`, `merge`, `Line::may_go`, `ask` |
 | `Ask` | `pr.rs` `merge_pinned` |
 | `Settle` | `Runner::settle`, `Line::settle`, `after_merge` |
-| `Join`, `Move`, `TakeOut`, `Approve`, `StartAgain`, `Archive` | `MergeLineService`, `Line::put`, `take_out`, `approve`, `resume`, `leave` |
+| `Join`, `Move`, `ChangeMethod`, `TakeOut`, `Approve`, `StartAgain`, `Archive` | `MergeLineService`, `Line::put`, `take_out`, `approve`, `approves`, `resume`, `leave` |
 
 ## What the model leaves out
 
@@ -131,7 +150,17 @@ GitHub, or a section under the registry's lock.
   drive at once. Two computers with a clone each can't see each other's lock. For them the
   last look, the pinned head and the tree check are what is left.
 - `Settle` waits for the request to end. After a crash the engine kills the old gh and gives
-  GitHub 30 seconds to finish what it had received. The wait is an assumption about GitHub.
+  GitHub 30 seconds to finish what it had received, counted from when the answer was lost or from
+  the restart. The wait is an assumption about GitHub.
+- The engine reads the settings file just before the transaction that saves a merge. A change between
+  the two is seen on the next look.
+- The approval of a shown command names one stop, so a second press can't approve the next command.
+  The model has one press per stop.
+- `current-check` leaves `TargetTried` out: a target merged with no check was never tried by one.
+- Which repository the line reads and writes, and what files the check finds in its checkout, are not in
+  the model. The `merge_line_two_remotes` and `merge_line_own_files` scenarios cover them.
+- The engine moves a stacked entry onto the target in the look, before it counts as ready. The model does it
+  at the last look. `merge_line_trouble` covers a line that is stopped, or shows a changed check, meanwhile.
 - GitHub's answers are never stale, and the tree combined here is the tree GitHub makes.
 - The check always gives the same answer for the same tree.
 - A passing group counts every step on the way to it as tested, though the check ran only on the whole.

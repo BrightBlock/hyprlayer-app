@@ -163,6 +163,10 @@ pub const PUSH_FIRST: &str = "PUSH_FIRST";
 pub const HANG_AFTER: &str = "HANG_AFTER";
 pub const DROP_AFTER: &str = "DROP_AFTER";
 pub const REFUSE: &str = "REFUSE";
+pub const LAND_LATE: &str = "LAND_LATE";
+pub const LATE_MERGE: &str = "late_merge";
+pub const ELSEWHERE: &str = "merged_elsewhere.log";
+pub const UPSTREAM_REMOTE: &str = "https://ghe.invalid/other/demo.git";
 pub const MERGES: &str = "merges.log";
 
 pub fn github(sandbox: &mut Sandbox, dir: &Path, repo: &Path) -> PathBuf {
@@ -176,6 +180,17 @@ pub fn github(sandbox: &mut Sandbox, dir: &Path, repo: &Path) -> PathBuf {
     sandbox.git(repo, &["remote", "add", "origin", GITHUB_REMOTE]);
     sandbox.git(repo, &["fetch", "--quiet", "origin"]);
     std::fs::write(dir.join(GITHUB), &target).expect("name the bare repository");
+    bare
+}
+
+pub fn upstream(sandbox: &mut Sandbox, dir: &Path, repo: &Path) -> PathBuf {
+    let bare = dir.join("upstream.git");
+    let (source, target) = (repo.display().to_string(), bare.display().to_string());
+    sandbox.git(dir, &["clone", "--quiet", "--bare", &source, &target]);
+    sandbox.set_env("GIT_CONFIG_COUNT", "2");
+    sandbox.set_env("GIT_CONFIG_KEY_1", format!("url.{target}.insteadOf"));
+    sandbox.set_env("GIT_CONFIG_VALUE_1", UPSTREAM_REMOTE);
+    sandbox.git(repo, &["remote", "add", "upstream", UPSTREAM_REMOTE]);
     bare
 }
 

@@ -218,7 +218,11 @@ impl ScriptService<'_> {
         if let Some(update) = set {
             let repo = PathBuf::from(&project_path);
             let to_write = update.clone();
-            blocking(move || repo_settings::set_scripts(&repo, &to_write)).await?;
+            let merge_lines = self.runtime.merge_lines();
+            let write = blocking(move || repo_settings::set_scripts(&repo, &to_write));
+            merge_lines
+                .save_check(&project_path, update.check.clone(), write)
+                .await?;
             return Ok(update);
         }
         self.read_settings(&project_path).await

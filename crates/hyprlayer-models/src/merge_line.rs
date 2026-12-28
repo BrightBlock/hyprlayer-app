@@ -16,6 +16,7 @@ vocabulary!(MergeStop, unknown reads as TargetChanged, {
     TargetFails = "target_fails",
     CheckBroken = "check_broken",
     GithubQueue = "github_queue",
+    CheckChanged = "check_changed",
 });
 
 vocabulary!(MergeBlock, unknown reads as Refused, {
@@ -38,6 +39,7 @@ vocabulary!(MergeRefusal, unknown reads as NotOpen, {
     ApprovalOutdated = "approval_outdated",
     GithubQueue = "github_queue",
     UserOnly = "user_only",
+    OtherRepository = "other_repository",
 });
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -159,6 +161,8 @@ pub enum MergeLineState {
         stop: MergeStop,
         detail: String,
         since: f64,
+        #[serde(default)]
+        approval: Option<MergeApproval>,
     },
     #[serde(other)]
     Unknown,

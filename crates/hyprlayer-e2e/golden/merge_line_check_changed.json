@@ -1,0 +1,92 @@
+{
+  "scenario": "merge_line_check_changed",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "ran": [],
+            "stop": "check_changed",
+            "unseen": "merge_approval_outdated"
+          },
+          "guard": "the line stops and shows it, runs nothing, and only an OK for what it shows goes on",
+          "ok": true
+        }
+      ],
+      "step": "the settings file holds a check nobody approved here"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "merges": [],
+            "ran": [
+              "first"
+            ],
+            "stop": "check_changed"
+          },
+          "guard": "nothing merges, and the new command is shown and hasn't run",
+          "ok": true
+        }
+      ],
+      "step": "somebody changes it after the group passed, and the user says OK to the group"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "ran": [
+              "first"
+            ],
+            "stop": "check_changed",
+            "twice": "merge_approval_outdated"
+          },
+          "guard": "the line stops again for the third, and the same approval doesn't count twice",
+          "ok": true
+        }
+      ],
+      "step": "it changes once more before the user approves the one they were shown"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "detail": "The check command was removed.",
+            "ran": [
+              "first"
+            ]
+          },
+          "guard": "that stops it too; once approved, the group passes with no check",
+          "ok": true
+        }
+      ],
+      "step": "then somebody takes the check away"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "merged": 0,
+            "ran": [
+              "first",
+              "second"
+            ],
+            "stale": "merge_approval_outdated"
+          },
+          "guard": "saving approves it; the group that passed without it is checked again and needs a new OK",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "merges": [
+              "#1 --squash main"
+            ]
+          },
+          "guard": "then it merges",
+          "ok": true
+        }
+      ],
+      "step": "the user saves a check in the settings"
+    }
+  ]
+}

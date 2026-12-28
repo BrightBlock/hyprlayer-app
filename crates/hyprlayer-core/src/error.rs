@@ -27,13 +27,14 @@ fn merge_code(refusal: MergeRefusal) -> &'static str {
         MergeRefusal::ApprovalOutdated => "merge_approval_outdated",
         MergeRefusal::GithubQueue => "merge_github_queue",
         MergeRefusal::UserOnly => "merge_user_only",
+        MergeRefusal::OtherRepository => "merge_other_repository",
     }
 }
 
 fn merge_remedy(refusal: MergeRefusal) -> Option<String> {
     match refusal {
         MergeRefusal::BaseNotInLine => Some("Put the pull request it sits on in line first."),
-        MergeRefusal::ApprovalOutdated => Some("Look at the group again, then merge it."),
+        MergeRefusal::ApprovalOutdated => Some("Look at the line again."),
         MergeRefusal::GithubQueue => Some("Merge it through GitHub's own queue."),
         MergeRefusal::UserOnly => Some("Ask the user to put it in line."),
         _ => None,
