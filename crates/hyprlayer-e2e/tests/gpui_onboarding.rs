@@ -199,10 +199,22 @@ impl StandInSetupCli {
             .expect("cli config dir")
             .join("agent-backups")
             .join("2026-12-27T00-00-00Z");
+        std::fs::write(
+            state_dir.join("version.txt"),
+            format!("hyprlayer {version}\n"),
+        )
+        .expect("write version.txt");
         let script = format!(
             "#!/bin/sh\n\
-             if [ \"$1\" = '--version' ]; then echo 'hyprlayer {version}'; exit 0; fi\n\
+             if [ \"$1\" = '--version' ]; then cat '{dir}/version.txt'; exit 0; fi\n\
              echo \"$*\" >> '{dir}/calls.log'\n\
+             if [ \"$1\" = 'self-update' ]; then\n\
+               if [ -f '{dir}/upgrade-to' ]; then\n\
+                 cp '{dir}/upgrade-to' '{dir}/version.txt'\n\
+                 echo 'updated'\n\
+                 exit 0\n\
+               fi\n\
+             fi\n\
              case \"$1 $2\" in\n\
                'ai status')\n\
                  if [ -f '{dir}/fail-status' ]; then\n\
@@ -276,7 +288,6 @@ impl StandInSetupCli {
                  ;;\n\
              esac\n\
              exec '{real}' \"$@\"\n",
-            version = version,
             dir = state_dir.display(),
             backup = backup_root.display(),
             real = sandbox.hyprlayer.display(),
@@ -949,6 +960,7 @@ fn gpui_onboarding() {
             painted(d, "setup")
                 && setup(d)["state"]["loading"] == json!(false)
                 && setup(d)["state"]["linking"] == json!(false)
+                && setup(d)["state"]["methods"].is_array()
         });
         sh8.link().hide_features(&["setup_status"]);
         let calls_file = standin.state_dir.join("calls.log");
@@ -1224,6 +1236,106 @@ fn gpui_onboarding() {
         );
         sh10.quit();
         drop(srv10);
+    }
+
+    j.step("CLI 1.6.6 update offer: optional leaves Next on beside conflicts, required holds Next, and updating upgrades the CLI");
+    {
+        let mut s11 = Sandbox::new();
+        std::fs::remove_file(s11.cli_config()).expect("remove CLI config");
+        s11.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
+        let agents_dir = s11.home.join(".claude").join("agents");
+        std::fs::create_dir_all(&agents_dir).expect("agents dir");
+        let conflict_file = agents_dir.join("adjudicator.md");
+        std::fs::write(&conflict_file, b"user-adjudicator\n").expect("write conflict file");
+
+        let cli_old = StandInSetupCli::stage(&s11, "1.6.5");
+        std::fs::write(cli_old.state_dir.join("upgrade-to"), "hyprlayer 1.6.6\n")
+            .expect("write upgrade-to");
+        std::fs::create_dir_all(s11.root.join("absent")).expect("absent dir");
+        let live_cli = s11.root.join("absent").join("hyprlayer");
+        std::fs::copy(&cli_old.bin, &live_cli).expect("copy 1.6.5 cli");
+        cli_old.write_status(
+            "status",
+            &["codex"],
+            json!([
+                {
+                    "path": "~/.claude/agents/adjudicator.md",
+                    "kind": "file",
+                    "kept": false,
+                    "affects": ["claude"]
+                }
+            ]),
+        );
+        let upgraded_script = format!(
+            "#!/bin/sh\nif [ \"$1\" = '--version' ]; then echo 'hyprlayer 1.6.6'; exit 0; fi\nexec '{}' \"$@\"\n",
+            cli_old.bin.display()
+        );
+        let cli_new_bin = s11.write_script(&s11.root.join("cli-166"), &upgraded_script);
+        let real_git = s11.git.clone();
+        let _pm11 = StandInPackageManager::stage(&mut s11, &cli_new_bin, &real_git);
+        set_override_in_settings(&s11, "hyprlayer", &live_cli);
+
+        let srv11 = io.handle().block_on(Server::start(&s11));
+        let mut sh11 = Shell::open_fresh(&io, &s11);
+        let (optional_offer, d_opt) = sh11.wait(SETTLE, |d| {
+            step(d) == 1
+                && setup(d)["state"]["cli"]["update"]["version"] == json!("1.6.6")
+                && setup(d)["state"]["cli"]["update"]["required"] == json!(false)
+                && painted(d, &format!("setup-install:{PM_ID}"))
+        });
+        let optional_next_on = setup(&d_opt)["canContinue"] == json!(true);
+        let conflict_waits_for_cli = !painted(&d_opt, "setup-conflict-apply");
+
+        sh11.link()
+            .replace_text("\"required\":false", "\"required\":true ");
+        let mut sh11 = sh11.reopen(&io, &s11);
+        let (required_offer, d_req) = sh11.wait(SETTLE, |d| {
+            step(d) == 1
+                && setup(d)["state"]["cli"]["update"]["version"] == json!("1.6.6")
+                && setup(d)["state"]["cli"]["update"]["required"] == json!(true)
+                && painted(d, &format!("setup-install:{PM_ID}"))
+        });
+        let required_blocks_next = setup(&d_req)["canContinue"] == json!(false);
+
+        sh11.link().clear_replace_text();
+        #[cfg(not(target_os = "linux"))]
+        let upgraded = {
+            sh11.click(&format!("setup-install:{PM_ID}"));
+            let (done_up, _) = sh11.wait(AGENTS, |d| {
+                setup(d)["state"]["cli"]["version"] == json!("1.6.6")
+                    && setup(d)["state"]["cli"]["update"].is_null()
+                    && setup(d)["canContinue"] == json!(true)
+            });
+            done_up
+        };
+        #[cfg(target_os = "linux")]
+        let upgraded = {
+            sh11.click(&format!("setup-install:{PM_ID}"));
+            let (done_up, _) = sh11.wait(AGENTS, |d| {
+                setup(d)["state"]["terminal"].is_object()
+                    && setup(d)["state"]["terminalExited"] == json!(true)
+            });
+            done_up
+        };
+        j.guard(
+            "optional CLI 1.6.6 offer keeps Next on with conflict gated, required holds Next, and updating upgrades to 1.6.6",
+            optional_offer
+                && optional_next_on
+                && conflict_waits_for_cli
+                && required_offer
+                && required_blocks_next
+                && upgraded,
+            json!({
+                "optionalOffer": optional_offer,
+                "optionalNextOn": optional_next_on,
+                "conflictWaitsForCli": conflict_waits_for_cli,
+                "requiredOffer": required_offer,
+                "requiredBlocksNext": required_blocks_next,
+                "upgraded": upgraded,
+            }),
+        );
+        sh11.quit();
+        drop(srv11);
     }
 
     j.finish();
@@ -1954,9 +2066,14 @@ mod capture {
             };
             sh.wait(SETTLE, |d| painted(d, "setup-update-server"));
             sh.save_pair(&out_dir, "17-update-the-server");
+            sh.set_theme(ThemeMode::Dark);
             sh.click("setup-update-server");
             sh.wait(SETTLE, |d| painted(d, "hosts-update-confirm"));
-            sh.save_pair(&out_dir, "17b-update-server-confirm");
+            sh.save(&out_dir, "17b-update-server-confirm-dark");
+            sh.set_theme(ThemeMode::Light);
+            sh.click("setup-update-server");
+            sh.wait(SETTLE, |d| painted(d, "hosts-update-confirm"));
+            sh.save(&out_dir, "17b-update-server-confirm-light");
             sh.click("hosts-update-confirm");
             sh.wait(SETTLE, |d| setup(d)["updateServer"]["error"].is_string());
             sh.save_pair(&out_dir, "17c-update-server-error");
@@ -2005,6 +2122,86 @@ mod capture {
             });
             sh.save_pair(&out_dir, "16b-thoughts-non-git");
             drop(sh);
+            drop(srv);
+
+            let mut sb = Sandbox::new();
+            std::fs::remove_file(sb.cli_config()).expect("remove CLI config");
+            sb.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
+            let agents_dir = sb.home.join(".claude").join("agents");
+            std::fs::create_dir_all(&agents_dir).expect("agents dir");
+            std::fs::write(agents_dir.join("adjudicator.md"), b"user-1\n").expect("write 1");
+            let cli_old = StandInSetupCli::stage(&sb, "1.6.5");
+            cli_old.write_status(
+                "status",
+                &["codex"],
+                json!([
+                    { "path": "~/.claude/agents/adjudicator.md", "kind": "file", "kept": false, "affects": ["claude"] }
+                ]),
+            );
+            let real_git = sb.git.clone();
+            let _pm = StandInPackageManager::stage(&mut sb, &cli_old.bin, &real_git);
+            set_override_in_settings(&sb, "hyprlayer", &cli_old.bin);
+            let srv = io.handle().block_on(Server::start(&sb));
+            let mut sh = HeadlessShell::open(io, &sb, "cap12", 1280.0, 800.0);
+            sh.wait(SETTLE, |d| {
+                step(d) == 1
+                    && setup(d)["state"]["cli"]["update"]["version"] == json!("1.6.6")
+                    && painted(d, &format!("setup-install:{PM_ID}"))
+            });
+            sh.save_pair(&out_dir, "02b-clis-update-optional");
+            drop(sh);
+
+            let proxy_dir = sb.root.join("cap12-req");
+            let proxy = Proxy::start(io.handle(), &proxy_dir, sb.socket());
+            proxy.replace_text("\"required\":false", "\"required\":true ");
+            let dir = sb.root.join("capture-cap12-req");
+            let paths = AppPaths {
+                config: dir.join("config"),
+                data: dir.join("data"),
+                log: dir.join("logs"),
+            };
+            let config = Config {
+                setup_gate: true,
+                ..Config::new(
+                    "ai.brightblock.hyprlayer.e2e".into(),
+                    paths,
+                    Some(Target::LocalProfile(proxy_dir)),
+                )
+                .expect("prepare cap12-req profile")
+            };
+            let mut cx = HeadlessAppContext::with_platform(
+                headless_text_system(),
+                std::sync::Arc::new(hyprlayer_ui::art::Assets),
+                gpui_platform::current_headless_renderer,
+            );
+            cx.allow_parking();
+            cx.update(shell::init);
+            let mut desktop = None;
+            let io_c = io.clone();
+            let window = cx
+                .open_window(size(px(1280.0), px(800.0)), |window, cx| {
+                    let view = cx.new(|cx| Desktop::new(config, io_c, window, cx));
+                    desktop = Some(view.clone());
+                    cx.new(|cx| Root::new(view, window, cx))
+                })
+                .expect("open headless window");
+            cx.simulate_window_scale_factor_change(window.into(), 2.0);
+            cx.run_until_parked();
+            let mut sh_req = HeadlessShell {
+                cx,
+                window,
+                desktop: desktop.expect("desktop root"),
+                _proxy: proxy,
+                width: 1280.0,
+                height: 800.0,
+            };
+            sh_req.wait(SETTLE, |d| {
+                step(d) == 1
+                    && setup(d)["state"]["cli"]["update"]["required"] == json!(true)
+                    && setup(d)["canContinue"] == json!(false)
+            });
+            sh_req.save_pair(&out_dir, "02c-clis-update-required");
+            drop(sh_req);
             drop(srv);
         }
     }

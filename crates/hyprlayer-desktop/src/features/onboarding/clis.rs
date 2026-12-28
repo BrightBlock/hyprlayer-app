@@ -1358,7 +1358,7 @@ impl Onboarding {
                 )
                 .children(rows)
                 .children(resolve_err)
-                .child(
+                .child(if can_resolve {
                     div()
                         .flex()
                         .items_center()
@@ -1395,30 +1395,31 @@ impl Onboarding {
                                 ),
                         ))
                         .child(div().flex_1())
-                        .child(if can_resolve {
-                            tracked(
+                        .child(tracked(
+                            "setup-conflict-apply",
+                            button(
                                 "setup-conflict-apply",
-                                button(
-                                    "setup-conflict-apply",
-                                    true,
-                                    !self.clis.resolving,
-                                    Ground::Panel,
-                                    t,
-                                )
-                                .h(zpx(30.0))
-                                .py_0()
-                                .on_click(cx.listener(|this, _, _, cx| this.apply_conflicts(cx)))
-                                .child("Apply"),
+                                true,
+                                !self.clis.resolving,
+                                Ground::Panel,
+                                t,
                             )
-                            .into_any_element()
-                        } else {
-                            div()
-                                .typed(Type::Ui)
-                                .text_color(t.ink_dim)
-                                .child("Update the Hyprlayer CLI to settle conflicts")
-                                .into_any_element()
-                        }),
-                ),
+                            .h(zpx(30.0))
+                            .py_0()
+                            .on_click(cx.listener(|this, _, _, cx| this.apply_conflicts(cx)))
+                            .child("Apply"),
+                        ))
+                } else {
+                    div()
+                        .flex()
+                        .items_center()
+                        .border_t_1()
+                        .border_color(t.edge_2)
+                        .py(zpx(10.0))
+                        .typed(Type::Ui)
+                        .text_color(t.ink_dim)
+                        .child("Update the Hyprlayer CLI above to settle conflicts")
+                }),
         )
     }
 
