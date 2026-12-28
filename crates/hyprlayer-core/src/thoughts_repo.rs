@@ -3,6 +3,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::error::{CoreError, Result};
+use crate::gitops::git_err;
+use crate::index::fold;
 use crate::process::Exec;
 use crate::repos::{RepoPathStatus, classify_repo_path, commit_empty_initial};
 
@@ -102,6 +104,7 @@ pub fn refuse_missing(root: &Path, to_create: &[PathBuf]) -> Result<()> {
     let missing: Vec<PathBuf> = to_create
         .iter()
         .filter_map(|folder| topmost_missing(root, folder).transpose())
+        .map(|missing| missing.map(|folder| folded(&folder)))
         .collect::<Result<_>>()?;
     if missing.is_empty() {
         return Ok(());
@@ -114,14 +117,23 @@ pub fn refuse_missing(root: &Path, to_create: &[PathBuf]) -> Result<()> {
         .filter_map(|note| note.new_file().path_bytes())
         .map(|note| PathBuf::from(String::from_utf8_lossy(note).into_owned()))
         .filter_map(|note| {
-            let folder = missing.iter().find(|folder| is_under(&note, folder))?;
+            let spelled = folded(&note);
+            let folder = missing.iter().find(|folder| spelled.starts_with(folder))?;
             Some((note, folder))
         })
         .collect();
     if expected.is_empty() {
         return Ok(());
     }
-    let index = repo.index().map_err(unreadable)?;
+    let index = repo.index().map_err(|e| match git_err("git2 index", e) {
+        CoreError::SparseIndexUnsupported => CoreError::NotesSparseIndex {
+            path: root.to_path_buf(),
+        },
+        e => CoreError::NotesUnreadable {
+            path: root.to_path_buf(),
+            reason: e.to_string(),
+        },
+    })?;
     let is_lost = |note: &Path| !root.join(note).exists() && !left_out(&index, note);
     match expected.iter().find(|(note, _)| is_lost(note)) {
         None => Ok(()),
@@ -180,9 +192,8 @@ fn cant_read(folder: &Path, e: &std::io::Error) -> CoreError {
 }
 
 // WHY: a folder that is gone can't be asked how its disk spelled it.
-fn is_under(note: &Path, folder: &Path) -> bool {
-    let lower = |path: &Path| PathBuf::from(path.to_string_lossy().to_lowercase());
-    lower(note).starts_with(lower(folder))
+fn folded(path: &Path) -> PathBuf {
+    path.iter().map(fold).collect()
 }
 
 fn left_out(index: &git2::Index, note: &Path) -> bool {
@@ -223,7 +234,10 @@ pub async fn scaffold(
         .filter(|dir| holds_nothing(dir).unwrap_or(true))
         .map(|dir| dir.join(KEEP))
         .collect();
-    refuse_missing(root, &to_fill)?;
+    let notes = root.to_path_buf();
+    tokio::task::spawn_blocking(move || refuse_missing(&notes, &to_fill))
+        .await
+        .map_err(|e| CoreError::Io(std::io::Error::other(e)))??;
 
     if status == RepoPathStatus::NonGit {
         let root_str = root.to_str().ok_or_else(|| CoreError::OutputParse {

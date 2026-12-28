@@ -370,11 +370,14 @@ pub enum CoreError {
     #[error("{} should be a link to your notes, but files of yours are there.", .path.display())]
     NotesInTheWay { path: PathBuf },
 
-    #[error("The notes in {} are missing, so nothing was created.", .root.join(.folder).display())]
+    #[error("The notes in {} are missing, so nothing was created.", .root.join(.folder).components().collect::<PathBuf>().display())]
     NotesMissing { root: PathBuf, folder: String },
 
     #[error("{} can't be read, so nothing was created: {reason}.", .path.display())]
     NotesUnreadable { path: PathBuf, reason: String },
+
+    #[error("The notes repository in {} uses a sparse index, which Hyprlayer can't read, so nothing was created.", .path.display())]
+    NotesSparseIndex { path: PathBuf },
 
     #[error("{path} is not a git repository")]
     NotAGitRepo { path: String },
@@ -763,8 +766,9 @@ impl CoreError {
             CoreError::WorktreeDirty(_) => Some(
                 "Commit or discard the changes in the worktree first, or archive with 'discard changes'.".into(),
             ),
-            CoreError::SparseIndexUnsupported => Some(
-                "Run `git sparse-checkout reapply --no-sparse-index` in the checkout. It keeps the sparse checkout and turns off only the sparse index.".into(),
+            // WHY: `sparse-checkout reapply` also turns it off, but deletes ignored files outside the checkout.
+            CoreError::SparseIndexUnsupported | CoreError::NotesSparseIndex { .. } => Some(
+                "Run `git config --worktree index.sparse false` there, then `git update-index --force-write-index`, and try again.".into(),
             ),
             CoreError::CheckoutDirty { .. } => Some(
                 "Commit or discard the changes in the project checkout first, or start this workstream in a dedicated worktree instead.".into(),
@@ -1192,6 +1196,7 @@ impl CoreError {
             CoreError::NotesInTheWay { .. } => "notes_in_the_way",
             CoreError::NotesMissing { .. } => "notes_missing",
             CoreError::NotesUnreadable { .. } => "notes_unreadable",
+            CoreError::NotesSparseIndex { .. } => "notes_sparse_index",
             CoreError::NotAGitRepo { .. } => "not_a_git_repo",
             CoreError::DocConflict => "doc_conflict",
             CoreError::DocNotIndexed { .. } => "doc_not_found",

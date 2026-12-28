@@ -1774,16 +1774,10 @@ impl WorkstreamService<'_> {
                 None,
             )
         } else {
-            let (at, home) = (effective.clone(), self.runtime.environment.home_dir.clone());
-            let checked = blocking(move || thoughts_links::refuse_missing_notes(&at, &home)).await;
-            let cli_init = match checked {
-                Ok(()) => {
-                    HyprCli::new(&self.runtime.binaries)
-                        .thoughts_init(&worktree_path, &mapped, effective.profile_name.as_deref())
-                        .await
-                }
-                Err(e) => Err(e),
-            };
+            let cli_init = self
+                .runtime
+                .init_notes(&worktree_path, &effective, &mapped)
+                .await;
             let provision = match cli_init {
                 Ok(_) => self
                     .runtime
@@ -1804,9 +1798,9 @@ impl WorkstreamService<'_> {
                         .link_notes(&worktree_path, &effective)
                         .await
                         .or_else(|e| match e {
-                            CoreError::NotesMissing { .. } | CoreError::NotesUnreadable { .. } => {
-                                Ok(LinkStatus::Broken)
-                            }
+                            CoreError::NotesMissing { .. }
+                            | CoreError::NotesUnreadable { .. }
+                            | CoreError::NotesSparseIndex { .. } => Ok(LinkStatus::Broken),
                             e => Err(e),
                         })
                         .and_then(|link| {

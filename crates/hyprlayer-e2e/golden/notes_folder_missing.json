@@ -47,6 +47,13 @@
           },
           "guard": "the document is refused and makes nothing",
           "ok": true
+        },
+        {
+          "evidence": {
+            "left_alone": true
+          },
+          "guard": "picking the same notes repo again relinks the workstreams and makes nothing",
+          "ok": true
         }
       ],
       "step": "repair the links and write a document while the folder is away"

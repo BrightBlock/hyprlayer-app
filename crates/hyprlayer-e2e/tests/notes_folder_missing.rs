@@ -103,6 +103,20 @@ async fn notes_folder_missing() {
         json!({ "refused": refusal(refused, &native("repos/demo")), "left_alone": left_alone }),
     );
 
+    let same = Request::InitThoughtsRepo {
+        user: "e2e".into(),
+        source: ThoughtsSource::Disk {
+            path: notes.display().to_string(),
+        },
+    };
+    j.call(&client, same).await.expect("init_thoughts_repo");
+    let left_alone = still_missing(&demo) && to_record() == missing;
+    j.guard(
+        "picking the same notes repo again relinks the workstreams and makes nothing",
+        left_alone,
+        json!({ "left_alone": left_alone }),
+    );
+
     j.step("set the notes repo up again while every project's folder is gone");
     let all_away = sandbox.home.join("all-away");
     std::fs::rename(&repos, &all_away).expect("move every project's notes away");
