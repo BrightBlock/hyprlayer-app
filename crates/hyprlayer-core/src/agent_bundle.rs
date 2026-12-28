@@ -69,6 +69,15 @@ pub fn is_current(status: &AiStatus) -> bool {
     desired.is_some() && status.assets_version.as_deref() == desired
 }
 
+pub fn was_never_installed(status: &AiStatus) -> bool {
+    status.assets_version.is_none()
+        && status.agents_installed_sha.is_none()
+        && status.conflicts.is_empty()
+        && status.edited.as_ref().is_some_and(Vec::is_empty)
+        && !status.providers.iter().any(|provider| provider.linked)
+        && !status.platforms.iter().any(|platform| platform.installed)
+}
+
 pub fn is_manageable_pair(status: &AiStatus) -> bool {
     status.installed
         && status.agent_tool.as_deref() == Some(MANAGEABLE_AGENT_TOOL)
@@ -180,6 +189,7 @@ fn find_conflicts(status: &AiStatus, home: &Path) -> Vec<AiConflict> {
 fn in_the_way(store: &Path, shipped: &Path, filled: &Path) -> Vec<AgentConflict> {
     match std::fs::symlink_metadata(filled) {
         Err(_) => Vec::new(),
+        Ok(meta) if !meta.is_dir() && link_targets_store(filled, store) => Vec::new(),
         Ok(meta) if !meta.is_dir() => vec![conflict_at(filled, &meta)],
         Ok(_) => std::fs::read_dir(shipped)
             .into_iter()

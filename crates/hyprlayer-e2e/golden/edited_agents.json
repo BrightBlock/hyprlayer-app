@@ -130,6 +130,20 @@
             "error": "agent_files_edited",
             "names_them": true
           },
+          "guard": "reinstalling anyway: the error names the files, and the CLI only reads",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "args": [
+              "ai",
+              "status",
+              "--json",
+              "--read-only"
+            ],
+            "error": "agent_files_edited",
+            "names_them": true
+          },
           "guard": "replacing them with only one named: the error names the files, and the CLI only reads",
           "ok": true
         }
@@ -190,6 +204,62 @@
         }
       ],
       "step": "a CLI that doesn't report edits"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "args": 20,
+            "errors": [
+              "agent_files_unchecked",
+              "agent_files_unchecked",
+              "agent_files_unchecked",
+              "agent_files_unchecked",
+              "agent_files_unchecked"
+            ]
+          },
+          "guard": "it leaves the list out: nothing that could replace one goes ahead",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "args": 20,
+            "errors": [
+              "agent_files_unchecked",
+              "agent_files_unchecked",
+              "agent_files_unchecked",
+              "agent_files_unchecked",
+              "agent_files_unchecked"
+            ]
+          },
+          "guard": "its answer isn't readable: nothing that could replace one goes ahead",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "has_the_reason": true
+          },
+          "guard": "the status says it couldn't tell, instead of not linked",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "args": [
+              "ai",
+              "status",
+              "--json",
+              "--read-only",
+              "ai",
+              "reinstall",
+              "--force"
+            ],
+            "reinstalled": true
+          },
+          "guard": "the person can still say to reinstall anyway",
+          "ok": true
+        }
+      ],
+      "step": "the CLI can't say whether files were edited"
     },
     {
       "guards": [

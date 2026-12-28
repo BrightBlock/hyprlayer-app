@@ -25,6 +25,7 @@ pub struct SetupStatus {
     pub git: ToolStatus,
     pub agents: Vec<AgentStatus>,
     pub agent_files_current: bool,
+    pub agents_error: Option<String>,
     pub lead: LeadStatus,
     pub thoughts: ThoughtsStatus,
     pub has_projects: bool,
@@ -191,7 +192,10 @@ impl SetupService<'_> {
             binaries.status(BinaryKind::Antigravity),
             binaries.status(BinaryKind::OpenCode),
         );
-        let links = self.ai_status(&cli).await;
+        let (links, agents_error) = match self.ai_status(&cli).await {
+            Ok(links) => (links, None),
+            Err(e) => (None, Some(e.to_string())),
+        };
         let conflicts = self.conflicts_in(links.clone()).await;
         let has_projects = !self.runtime.db.list_projects()?.is_empty();
         let lead = self.runtime.settings.get().await.agent_control.lead();
@@ -239,6 +243,7 @@ impl SetupService<'_> {
             },
             agents,
             agent_files_current: links.as_ref().is_some_and(agent_bundle::is_current),
+            agents_error,
             lead,
             thoughts: self.thoughts().await?,
             has_projects,
@@ -246,17 +251,17 @@ impl SetupService<'_> {
     }
 
     // WHY: asking a CLI older than 1.6.6 with no config of its own downloads and links the agent files.
-    async fn ai_status(&self, cli: &BinaryStatus) -> Option<AiStatus> {
+    async fn ai_status(&self, cli: &BinaryStatus) -> Result<Option<AiStatus>> {
         let only_reads = cli.is_at_least(SETUP_CLI)
             || (cli.state == BinaryState::Ok && self.runtime.config.exists());
         if !only_reads {
-            return None;
+            return Ok(None);
         }
         HyprCli::new(&self.runtime.binaries)
             .ai_status(self.home())
             .await
             .inspect_err(|e| tracing::warn!("setup can't tell which agents are linked: {e}"))
-            .ok()
+            .map(Some)
     }
 
     pub(crate) async fn refuse_unseen_edits(&self, seen: &[String]) -> Result<()> {
@@ -264,11 +269,13 @@ impl SetupService<'_> {
         if !cli.is_at_least(SETUP_CLI) {
             return Ok(());
         }
-        let links = self.ai_status(&cli).await.unwrap_or_default();
+        let unchecked = |detail: String| CoreError::AgentFilesUnchecked { detail };
+        let links = self.ai_status(&cli).await;
         let unseen: Vec<String> = links
-            .edited
+            .map_err(|e| unchecked(e.to_string()))?
+            .and_then(|links| links.edited)
+            .ok_or_else(|| unchecked("The CLI doesn't say.".into()))?
             .into_iter()
-            .flatten()
             .map(|file| file.path)
             .filter(|path| !seen.contains(path))
             .collect();
@@ -290,7 +297,7 @@ impl SetupService<'_> {
 
     pub(crate) async fn unsettled_conflicts(&self) -> Vec<AgentConflict> {
         let cli = self.runtime.binaries.status(BinaryKind::Hyprlayer).await;
-        let links = self.ai_status(&cli).await;
+        let links = self.ai_status(&cli).await.unwrap_or_default();
         self.conflicts_in(links)
             .await
             .into_iter()

@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use hyprlayer_core::process::binaries::BinaryKind;
 use hyprlayer_core::runtime::projects::ThoughtsSource;
+use hyprlayer_e2e::symlinks::symlink;
 use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, eventually, json, text};
 use hyprlayer_server::client::RpcClient;
 
@@ -30,7 +31,7 @@ impl StandInCli {
             "#!/bin/sh\n[ \"$1\" = --version ] && {{ echo 'hyprlayer {version}'; exit 0; }}\n\
              for arg in \"$@\"; do echo \"$arg\" >> '{log}'; done\n\
              echo \"$1 $2: ${{HYPRLAYER_SKIP_AGENT_CHECK:-unset}}\" >> '{checks}'\ncase \"$1 $2\" in\n\
-             \"ai status\") cat '{status}' ;;\n\
+             \"ai status\") case \"$*\" in *--read-only*) ;; *) [ -f '{installs}' ] && mv '{installs}' '{status}' ;; esac; cat '{status}' ;;\n\
              \"ai resolve\") [ -f '{resolve}' ] && cat '{resolve}' || {{ cat '{refusal}' >&2; exit 1; }} ;;\n\
              \"ai reinstall\") [ -f '{reinstall}' ] && {{ echo 'Saved 2 edited agent files' >&2; exit 0; }}\n\
              echo 'files are in the way' >&2; exit 1 ;;\n\"self-update \") touch '{updating}'; while [ -f '{updating}' ]; do sleep 0.1; done ;;\n*) echo 'not in this stand-in' >&2; exit 1 ;;\nesac\n",
@@ -40,6 +41,7 @@ impl StandInCli {
             resolve = own("resolve.json"),
             reinstall = own("reinstall.json"),
             refusal = own("refusal"),
+            installs = own("installs.json"),
             updating = own("updating"),
         );
         let run = sandbox.write_script(&dir.join("hyprlayer"), &script);
@@ -89,6 +91,7 @@ impl StandInCli {
         );
         status["providers"] = json!(providers);
         status["conflicts"] = conflicts;
+        status["edited"] = json!([]);
         self.answers("status", status);
     }
 
@@ -292,7 +295,27 @@ async fn setup_status() {
         json!({ "linked": linked }),
     );
 
-    j.step("the CLI is updated and the agents are installed one by one");
+    j.step("the CLI is upgraded in a terminal, where it was");
+    let script = sandbox
+        .read(&old.run.with_extension(""))
+        .expect("the CLI's script");
+    let upgraded = script.replace(
+        &format!("echo 'hyprlayer {BEFORE_SETUP}'"),
+        &format!("echo 'hyprlayer {WITH_SETUP}'"),
+    );
+    sandbox.restage_script(&old.run, &upgraded);
+    let status = j
+        .call(&client, Request::GetSetupStatus {})
+        .await
+        .expect("get_setup_status");
+    let version = text(&status, "/cli/binary/version");
+    j.guard(
+        "the next status has the new version, with no restart",
+        version == WITH_SETUP,
+        json!({ "version": version }),
+    );
+
+    j.step("the agents are installed one by one");
     let cli = StandInCli::stage(&sandbox, WITH_SETUP);
     cli.links(&HARNESSES, json!([]));
     pin(&mut j, &client, BinaryKind::Hyprlayer, &cli.run).await;
@@ -462,6 +485,10 @@ async fn agent_conflicts() {
         std::fs::write(dir.join("SKILL.md"), "My own skill.\n").expect("write the person's skill");
     }
     sandbox.pin_cli(&old.run);
+    let ours = old.store.join(BEFORE_SETUP).join("codex").join("agents");
+    std::fs::create_dir_all(&ours).expect("create our Codex agents");
+    std::fs::create_dir_all(sandbox.home.join(".codex")).expect("create .codex");
+    symlink(&ours, sandbox.home.join(".codex").join("agents")).expect("link the whole folder");
     let theirs = || [".claude", ".agents"].map(|folder| files_under(&sandbox.home.join(folder)));
     let before = theirs();
     let mut j = Journey::new("agent_conflicts", &sandbox);
@@ -582,8 +609,12 @@ async fn edited_agents() {
     let added = skill.join("notes.md").display().to_string();
     let shared = ["codex", "opencode", "antigravity"];
     cli.links(&shared, json!([]));
-    let without_the_key = sandbox.read_json(&cli.dir.join("status.json"));
-    let mut status = without_the_key.clone();
+    let mut status = sandbox.read_json(&cli.dir.join("status.json"));
+    let mut without_the_key = status.clone();
+    without_the_key
+        .as_object_mut()
+        .expect("a status")
+        .remove("edited");
     status["edited"] = json!([
         { "path": herald, "affects": ["claude"] },
         { "path": added, "affects": shared },
@@ -650,6 +681,7 @@ async fn edited_agents() {
                 backup: true,
             },
         ),
+        ("reinstalling anyway", Request::ReinstallAgentsAnyway {}),
         (
             "replacing them with only one named",
             Request::ReplaceEditedAgents {
@@ -734,6 +766,66 @@ async fn edited_agents() {
         json!({ "edited": edited }),
     );
 
+    j.step("the CLI can't say whether files were edited");
+    let banner = "a shell shim prints this first";
+    let answers = [
+        (
+            "it leaves the list out",
+            sandbox.read(&cli.dir.join("status.json")),
+        ),
+        ("its answer isn't readable", Some(banner.to_string())),
+    ];
+    for (how, answer) in answers {
+        let answer = answer.expect("the CLI's answer");
+        std::fs::write(cli.dir.join("status.json"), answer).expect("write the CLI's answer");
+        cli.take_args();
+        let mut codes = Vec::new();
+        for request in [
+            Request::UpdateAgentBundle {},
+            Request::RepairAgentBundle {},
+            Request::InstallAgentBundleVersion { version: None },
+            Request::ReplaceEditedAgents { seen: vec![] },
+            Request::ResolveAgentConflicts {
+                replace: vec![],
+                keep: vec![],
+                backup: true,
+            },
+        ] {
+            codes.push(j.call(&client, request).await.err().map(|e| e.code));
+        }
+        let args = cli.take_args();
+        j.guard(
+            &format!("{how}: nothing that could replace one goes ahead"),
+            codes
+                .iter()
+                .all(|code| code.as_deref() == Some("agent_files_unchecked"))
+                && args == read_only.repeat(codes.len()),
+            json!({ "errors": codes, "args": args.len() }),
+        );
+    }
+    let status = j
+        .call(&client, Request::GetSetupStatus {})
+        .await
+        .expect("get_setup_status");
+    let said = text(&status, "/agentsError");
+    j.guard(
+        "the status says it couldn't tell, instead of not linked",
+        said.contains(banner),
+        json!({ "has_the_reason": said.contains(banner) }),
+    );
+    cli.take_args();
+    let reinstalled = j
+        .call(&client, Request::ReinstallAgentsAnyway {})
+        .await
+        .map(|install| install["ok"] == true);
+    let args = cli.take_args();
+    j.guard(
+        "the person can still say to reinstall anyway",
+        reinstalled.as_ref().is_ok_and(|ok| *ok)
+            && args[read_only.len()..] == ["ai", "reinstall", "--force"],
+        json!({ "reinstalled": reinstalled.ok(), "args": args }),
+    );
+
     j.step("the CLI says nothing is linked and gives no reason");
     cli.links(&[], json!([]));
     let mut unexplained = sandbox.read_json(&cli.dir.join("status.json"));
@@ -752,6 +844,76 @@ async fn edited_agents() {
         current == [true, false, false],
         json!({ "this_version": current[0], "older": current[1], "never": current[2] }),
     );
+
+    j.finish();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn first_run_on_a_released_desktop() {
+    let sandbox = Sandbox::new();
+    let cli = StandInCli::stage(&sandbox, WITH_SETUP);
+    cli.links(&HARNESSES, json!([]));
+    let installed = sandbox.read_json(&cli.dir.join("status.json"));
+    cli.links(&[], json!([]));
+    let mut never = sandbox.read_json(&cli.dir.join("status.json"));
+    never["assetsVersion"] = Value::Null;
+    cli.answers("status", never.clone());
+    cli.answers("installs", installed.clone());
+    sandbox.pin_cli(&cli.run);
+    let mut j = Journey::new("first_run_on_a_released_desktop", &sandbox);
+    let server = Server::start(&sandbox).await;
+    let client = server.client();
+    let read_only = ["ai", "status", "--json", "--read-only"];
+    let installing = ["ai", "status", "--json"];
+
+    j.step("the agent files were never installed");
+    let got = setup(&mut j, &client).await;
+    let args = cli.take_args();
+    j.guard(
+        "setup's own status only reads",
+        got["agents"]["claude"]["linked"] == false && args == read_only,
+        json!({ "args": args }),
+    );
+    let status = j
+        .call(&client, Request::GetAiStatus {})
+        .await
+        .expect("get_ai_status");
+    let args = cli.take_args();
+    j.guard(
+        "the call a released desktop makes installs them, as it always has",
+        status["installed"] == true && args == [&read_only[..], &installing[..]].concat(),
+        json!({ "installed": status["installed"], "args": args }),
+    );
+
+    j.step("the agent files are there, in any state");
+    let mut unlinked = never.clone();
+    unlinked["assetsVersion"] = json!(WITH_SETUP);
+    let mut linked = never.clone();
+    linked["providers"][0]["linked"] = json!(true);
+    let mut edited = never.clone();
+    edited["edited"] = json!([{ "path": "herald.md", "affects": ["claude"] }]);
+    let mut blocked = never;
+    blocked["conflicts"] = json!([{ "path": "ship.md", "provider": "claude", "affects": ["claude"], "kind": "file", "kept": false }]);
+    for (what, status) in [
+        ("installed", installed),
+        ("installed but not linked", unlinked),
+        ("linked without a config", linked),
+        ("maybe edited", edited),
+        ("blocked by a conflict", blocked),
+    ] {
+        cli.answers("installs", status.clone());
+        cli.answers("status", status);
+        let mut args = Vec::new();
+        for request in [Request::GetAiStatus {}, Request::AgentHarnessCounts {}] {
+            j.call(&client, request).await.expect("read the status");
+            args.extend(cli.take_args());
+        }
+        j.guard(
+            &format!("{what}: it only reads"),
+            args == read_only.repeat(2),
+            json!({ "args": args }),
+        );
+    }
 
     j.finish();
 }

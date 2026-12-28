@@ -386,24 +386,26 @@ impl BinaryResolver {
     }
 
     pub async fn needs_command(&self, kind: BinaryKind) -> bool {
-        self.released_path(kind).await.is_some() && !self.runs_in_a_new_terminal(kind)
+        self.released_path(kind).await.is_some() && self.misses_in_a_new_terminal(kind)
     }
 
-    fn runs_in_a_new_terminal(&self, kind: BinaryKind) -> bool {
-        let path = self.machine_path.as_ref().and_then(|read| read());
-        let first = which::which_in_all(kind.command_name(), path, &self.cwd)
+    fn misses_in_a_new_terminal(&self, kind: BinaryKind) -> bool {
+        let Some(path) = self.machine_path.as_ref().and_then(|read| read()) else {
+            return false;
+        };
+        let first = which::which_in_all(kind.command_name(), Some(path), &self.cwd)
             .ok()
             .and_then(|mut hits| hits.next());
-        first.is_some_and(|hit| {
+        first.is_none_or(|hit| {
             let beside = |name: &str| hit.with_file_name(name).is_file();
-            !is_our_codex_command(&hit)
-                || (beside("codex") && kind.released_files().iter().any(|name| beside(name)))
+            is_our_codex_command(&hit)
+                && !(beside("codex") && kind.released_files().iter().any(|name| beside(name)))
         })
     }
 
     pub async fn add_command(&self, kind: BinaryKind) -> Result<()> {
         let released = match self.released_path(kind).await {
-            Some(path) if !self.runs_in_a_new_terminal(kind) => path,
+            Some(path) if self.misses_in_a_new_terminal(kind) => path,
             _ => return Ok(()),
         };
         let name = released.file_name().unwrap_or_default().to_string_lossy();
@@ -413,7 +415,7 @@ impl BinaryResolver {
                 std::fs::write(file, text)?;
             }
         }
-        if self.runs_in_a_new_terminal(kind) {
+        if !self.misses_in_a_new_terminal(kind) {
             return Ok(());
         }
         Err(crate::CoreError::ToolHasNoCommand {
@@ -455,7 +457,7 @@ impl BinaryResolver {
     pub async fn status(&self, kind: BinaryKind) -> BinaryStatus {
         let cached = self.cache.read().await.get(&kind).cloned();
         if let Some(hit) = cached
-            && self.still_holds(kind, &hit).await
+            && hit.file == self.fingerprint(kind).await
         {
             return hit.status;
         }
@@ -480,14 +482,6 @@ impl BinaryResolver {
         let status = self.probe(kind).await;
         let version = status.version.as_deref().and_then(parse_semver);
         status.path.map(|path| (PathBuf::from(path), version))
-    }
-
-    async fn still_holds(&self, kind: BinaryKind, hit: &Probed) -> bool {
-        match &hit.file {
-            None => self.fingerprint(kind).await.is_none(),
-            Some(_) if kind.optional() => hit.file == self.fingerprint(kind).await,
-            Some(_) => true,
-        }
     }
 
     pub async fn status_all(&self) -> Vec<BinaryStatus> {

@@ -364,6 +364,7 @@ impl SettingsService<'_> {
         };
         let status = binaries.status(kind).await;
         match (&status.version, ran) {
+            (Some(_), Err(e)) if status.state != BinaryState::Ok => Err(e),
             (Some(_), _) => {
                 binaries.add_command(kind).await?;
                 if only_unnamed {

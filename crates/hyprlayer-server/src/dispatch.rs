@@ -3320,6 +3320,10 @@ impl Dispatch for Server {
         self.runtime.agents().replace_edited(&seen).await.wire()
     }
 
+    async fn reinstall_agents_anyway(&self) -> Result<BundleInstall, WireError> {
+        self.runtime.agents().reinstall_anyway().await.wire()
+    }
+
     async fn check_thoughts_location(
         &self,
         path: String,

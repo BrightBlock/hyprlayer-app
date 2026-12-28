@@ -400,7 +400,7 @@ real server without a webview.
 `mcp_servers(Option<String>)`, `skills(Option<String>)`,
 `harness_counts()`, `export(AgentFile, AgentOverlay)`, `bundle_status()`, `update_bundle()`,
 `bundle_versions()`, `repair_bundle()`, `replace_edited(&[String])`,
-`install_bundle_version(Option<String>)`.
+`reinstall_anyway()`, `install_bundle_version(Option<String>)`.
 
 The `Option<String>` in most positions is a project path; `None` means the
 user-global scope. `harness_counts()` counts each `ai status` platform's `agents/`
@@ -417,6 +417,11 @@ installed agent file may have been edited, because each would replace it.
 the files the person was shown. The CLI saves a copy first. Older CLIs than
 1.6.6 don't report edits.
 
+When a CLI from 1.6.6 on can't say what was edited, those calls fail with
+`AgentFilesUnchecked` instead of going ahead. `reinstall_anyway()` is the
+person's deliberate way past that, and it still refuses with `AgentFilesEdited`
+when the check works and lists files.
+
 ### `SetupService`
 
 `status()`, `check_thoughts_location(&str)`,
@@ -425,6 +430,9 @@ the files the person was shown. The CLI saves a copy first. Older CLIs than
 While the CLI is being updated, `status()`, `resolve_agent_conflicts()` and the
 calls above that link agent files fail with `CliUpdating` after two seconds. Read
 again on `BinariesChanged`. Installs wait for the update instead.
+
+`agents_error` is set when the CLI was asked about the agents and couldn't
+answer. `linked`, `conflicts` and `edited` say nothing then.
 
 `status()` says in one `SetupStatus` which tools are found, which agents are
 linked, what the Lead needs and whether the thoughts folder can be used. It only
