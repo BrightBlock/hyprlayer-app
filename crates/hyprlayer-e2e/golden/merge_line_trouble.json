@@ -26,6 +26,13 @@
         },
         {
           "evidence": {
+            "state": "stopped"
+          },
+          "guard": "started again with another check in the file, it says so and doesn't wait in silence",
+          "ok": true
+        },
+        {
+          "evidence": {
             "edits": 1,
             "upper": "needs_ok"
           },

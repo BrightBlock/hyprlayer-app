@@ -469,8 +469,12 @@ impl Runner {
         for pr in line.watched() {
             facts.insert(pr, service.facts(&self.project, &line.repo, pr).await?);
         }
-        let quiet = line.stop.is_some() || check.changed.is_some();
-        for e in line.entries.iter().filter(|e| e.was_on.is_some() && !quiet) {
+        let stopped = line.stop.is_some();
+        for e in line
+            .entries
+            .iter()
+            .filter(|e| e.was_on.is_some() && !stopped)
+        {
             let elsewhere = facts.get(&e.pr).is_some_and(|f| {
                 f.status.state == PrState::Open && f.status.base_ref_name != self.target
             });

@@ -1580,7 +1580,18 @@ async fn merge_line_trouble() {
         json!({ "stop": line["state"]["stop"], "quiet": quiet }),
     );
     std::fs::remove_file(gh.beside("broken")).expect("mend the check");
+    gh.settings(Some("exit 0"), &[]);
     look_again(&c, &project).await;
+    let line = until(&c, &project, |line| {
+        line["state"]["stop"] == json!("check_changed")
+    })
+    .await;
+    j.guard(
+        "started again with another check in the file, it says so and doesn't wait in silence",
+        line["state"]["stop"] == json!("check_changed"),
+        json!({ "state": line["state"]["kind"] }),
+    );
+    let _ = resume(&c, &project, &line).await;
     let line = until(&c, &project, |line| !token(line).is_empty()).await;
     j.guard(
         "started again, it moves the upper one onto main and checks it",
