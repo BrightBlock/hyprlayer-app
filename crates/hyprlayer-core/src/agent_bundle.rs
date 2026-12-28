@@ -25,31 +25,6 @@ pub fn parse_master_sha(body: &str) -> Option<String> {
     })
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum BundleSource {
-    ReleaseAsset,
-    Fallback,
-    Unknown,
-}
-
-pub fn reinstall_source(stdout: &str) -> BundleSource {
-    if stdout.contains("trying the next source") {
-        return BundleSource::Fallback;
-    }
-    stdout
-        .lines()
-        .find(|line| line.trim_start().starts_with("Downloaded "))
-        .map(|line| {
-            if line.contains("release asset") {
-                BundleSource::ReleaseAsset
-            } else {
-                BundleSource::Fallback
-            }
-        })
-        .unwrap_or(BundleSource::Unknown)
-}
-
 pub fn is_stale(installed: Option<&str>, wanted: &str) -> bool {
     installed != Some(wanted)
 }

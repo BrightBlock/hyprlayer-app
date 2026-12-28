@@ -5,8 +5,10 @@
 (the agent-bundle SHA probe is read-only against GitHub — not a new exception) ·
 amended 2026-08-24 (version pinning classifies `ai reinstall`'s install source from its
 stdout — not a new exception) · amended 2026-08-24 (freshness is a version comparison on a
-1.6.0 CLI; the SHA probe narrows to older binaries) · amended 2026-08-30 (the SHA probe
-now runs in `hyprlayer-core` — ADR-0008 moved the bundle network calls out of the shell)
+1.6.0 CLI; the SHA probe narrows to older binaries) · amended 2026-08-30 (the SHA probe now runs in `hyprlayer-core` — ADR-0008 moved the
+bundle network calls out of the shell) · amended 2026-12-27 (CLI 1.6.5+ dropped the
+fallback chain and exits non-zero when a release asset is unavailable, so
+`reinstall_source` and `BundleSource` are retired)
 
 ## Decision
 

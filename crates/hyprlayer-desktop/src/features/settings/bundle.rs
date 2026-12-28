@@ -16,7 +16,6 @@ use gpui_component::tooltip::Tooltip;
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::editors::EditorTarget;
 use hyprlayer_client::hosts::Target;
-use hyprlayer_core::agent_bundle::BundleSource;
 use hyprlayer_core::hyprcli::{AiStatus, AiVersionEntry, AiVersions, CliUpdateCheck};
 use hyprlayer_core::process::binaries::{BinaryKind, BinaryStatus};
 use hyprlayer_core::runtime::agents::{BundleInstall, BundleReport, BundleStatus};
@@ -1028,7 +1027,7 @@ impl HyprlayerCard {
             .filter(|_| quiet)
             .map(|(target, r)| match r {
                 Err(e) => error_note(e, cx).into_any_element(),
-                Ok(r) => render_notice(update_notice(r, target), cx),
+                Ok(_) => render_notice(update_notice(target), cx),
             });
         let span = [layout_note, installing, list_note, install, update]
             .into_iter()
@@ -1145,80 +1144,39 @@ fn render_notice(notice: OutcomeNotice, cx: &App) -> AnyElement {
     if notice.tone == "ok" {
         return text(notice.text, t.ok).mt(zpx(8.0)).into_any_element();
     }
-    let (tone, ink) = match notice.tone {
-        "bad" => (Some(t.bad), t.bad_ink),
-        "warn" => (Some(t.warn), t.warn_ink),
-        _ => (None, t.ink_dim),
-    };
-    panel(tone, cx)
-        .child(text(notice.text, ink))
+    panel(Some(t.bad), cx)
+        .child(text(notice.text, t.bad_ink))
         .children(notice.output.and_then(|o| cli_output(o, cx)))
         .into_any_element()
 }
 
 fn install_notice(r: &BundleInstall, unpinned: bool) -> OutcomeNotice {
-    match r.source {
-        _ if !r.ok => OutcomeNotice {
+    if !r.ok {
+        return OutcomeNotice {
             tone: "bad",
             text: format!(
                 "The reinstall failed{}. The CLI did not confirm a complete Claude and Codex link set; any personal path collision was left untouched.",
                 exit(r.exit_code)
             ),
             output: Some(cli_failure_text(&r.stdout, &r.stderr)),
+        };
+    }
+    OutcomeNotice {
+        tone: "ok",
+        text: if unpinned {
+            "Pin cleared — the bundle now tracks the CLI again.".into()
+        } else {
+            "Claude and Codex linked to the published bundle.".into()
         },
-        BundleSource::Fallback if unpinned => OutcomeNotice {
-            tone: "neutral",
-            text: "The pin was cleared. No release publishes a bundle for this CLI\u{2019}s own version, so it linked Claude and Codex to the repository\u{2019}s current bundle instead.".into(),
-            output: Some(r.stdout.clone()),
-        },
-        BundleSource::Fallback => OutcomeNotice {
-            tone: "warn",
-            text: "That version has no published bundle pair, so the CLI linked Claude and Codex to the repository fallback instead. What is active no longer matches the version shown.".into(),
-            output: Some(r.stdout.clone()),
-        },
-        BundleSource::Unknown if unpinned => OutcomeNotice {
-            tone: "neutral",
-            text: "The reinstall finished, but its output did not say which source it used. Its own words:".into(),
-            output: Some(r.stdout.clone()),
-        },
-        BundleSource::Unknown => OutcomeNotice {
-            tone: "warn",
-            text: "The reinstall finished, but its output did not confirm the published release asset was used, so treat the installed files as unverified.".into(),
-            output: Some(r.stdout.clone()),
-        },
-        BundleSource::ReleaseAsset => OutcomeNotice {
-            tone: "ok",
-            text: if unpinned {
-                "Pin cleared — the bundle now tracks the CLI again.".into()
-            } else {
-                "Claude and Codex linked to the published bundle.".into()
-            },
-            output: None,
-        },
+        output: None,
     }
 }
 
-fn update_notice(r: &BundleReport, target: &str) -> OutcomeNotice {
-    match r.source {
-        BundleSource::ReleaseAsset => OutcomeNotice {
-            tone: "ok",
-            text: format!(
-                "Updated to {target} — Claude and Codex now point to the published bundle."
-            ),
-            output: None,
-        },
-        BundleSource::Fallback => OutcomeNotice {
-            tone: "warn",
-            text: format!("Claude and Codex were linked to a fallback bundle instead of {target}."),
-            output: Some(r.stdout.clone()),
-        },
-        BundleSource::Unknown => OutcomeNotice {
-            tone: "warn",
-            text: format!(
-                "Claude and Codex were relinked, but the CLI did not confirm {target} as the source."
-            ),
-            output: Some(r.stdout.clone()),
-        },
+fn update_notice(target: &str) -> OutcomeNotice {
+    OutcomeNotice {
+        tone: "ok",
+        text: format!("Updated to {target} — Claude and Codex now point to the published bundle."),
+        output: None,
     }
 }
 
@@ -1626,7 +1584,7 @@ impl HyprlayerCard {
             "update": self.update.as_ref().map(|(target, r)| json!({
                 "target": target,
                 "outcome": outcome(r),
-                "notice": r.as_ref().ok().map(|r| update_notice(r, target).summary()),
+                "notice": r.as_ref().ok().map(|_| update_notice(target).summary()),
             })),
             "bundle": view.map(|v| json!({
                 "layout": v.layout,
