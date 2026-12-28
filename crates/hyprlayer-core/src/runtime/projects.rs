@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use hyprlayer_models::RuntimeEvent;
 use hyprlayer_models::project::{CreateStep, StepStatus};
@@ -65,6 +66,17 @@ fn exec_stderr(err: &CoreError) -> String {
 // A failed rollback is the difference between "try again" and "every retry now
 // dies on repo_exists", so it has to reach the caller attached to whatever error
 // triggered the rollback.
+const REGISTER_CLI_WAIT: Duration = Duration::from_secs(60);
+const REGISTER_CLI_WAIT_ENV: &str = "HYPRLAYER_CLI_REGISTER_WAIT_SECS";
+
+fn register_cli_wait(env: &crate::env::RuntimeEnvironment) -> Duration {
+    env.var(REGISTER_CLI_WAIT_ENV)
+        .and_then(|v| v.to_string_lossy().trim().parse::<u64>().ok())
+        .filter(|&secs| secs > 0)
+        .map(Duration::from_secs)
+        .map_or(REGISTER_CLI_WAIT, |cap| REGISTER_CLI_WAIT.min(cap))
+}
+
 async fn rollback_dir(path: &Path, err: CoreError) -> CoreError {
     tracing::warn!("rolling back {} after: {err}", path.display());
     let owned = path.to_path_buf();
@@ -620,6 +632,21 @@ impl ProjectService<'_> {
         kind: ProjectSource,
         owned: bool,
     ) -> Result<ProjectView> {
+        let _cli_hold = match self
+            .runtime
+            .binaries
+            .enter_cli_command_for(register_cli_wait(&self.runtime.environment))
+            .await
+        {
+            Ok(hold) => hold,
+            Err(e) => {
+                return Err(if owned {
+                    rollback_dir(repo, e).await
+                } else {
+                    e
+                });
+            }
+        };
         if let Err(e) = HyprCli::new(&self.runtime.binaries)
             .thoughts_init(repo, thoughts.dir.unwrap_or(name), thoughts.profile)
             .await
@@ -1237,18 +1264,13 @@ impl ProjectService<'_> {
         };
         // The sidebar hides main once it holds a Lead, so the Lead's main goes with the project.
         let mut blocking_count = active.len();
+        let mut lead_main_id = None;
         if let Some(main) = active.iter().find(|w| w.lead) {
             let sessions = self.runtime.sessions().list(&main.id).await?;
             if sessions.iter().any(|s| s.lead && s.archived_at.is_none()) {
                 blocking_count -= 1;
                 if blocking_count == 0 {
-                    self.runtime
-                        .workstreams()
-                        .archive(ArchiveWorkstreamRequest {
-                            id: main.id.clone(),
-                            skip_scripts: true,
-                        })
-                        .await?;
+                    lead_main_id = Some(main.id.clone());
                 }
             }
         }
@@ -1258,13 +1280,35 @@ impl ProjectService<'_> {
             });
         }
 
+        let git_backed = self.source_of(path).await.is_git();
+        // WHY: enter the CLI gate before archiving, purging, or deleting anything so an active
+        // CLI update fails this removal cleanly instead of silently skipping `thoughts_uninit`.
+        let _cli_hold = if git_backed && repo.is_dir() {
+            Some(
+                self.runtime
+                    .binaries
+                    .enter_cli_command(std::time::Duration::from_secs(60))
+                    .await?,
+            )
+        } else {
+            None
+        };
+
+        if let Some(main_id) = lead_main_id {
+            self.runtime
+                .workstreams()
+                .archive(ArchiveWorkstreamRequest {
+                    id: main_id,
+                    skip_scripts: true,
+                })
+                .await?;
+        }
+
         // Before the files go: a git archive is purged from inside the repo.
         self.runtime
             .workstreams()
             .purge_project_archives(path)
             .await?;
-
-        let git_backed = self.source_of(path).await.is_git();
 
         if git_backed && repo.is_dir() {
             let _ = HyprCli::new(&self.runtime.binaries)

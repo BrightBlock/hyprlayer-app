@@ -42,7 +42,7 @@ pub(super) fn stopping() -> bool {
     RUNS.stop.borrow().is_some()
 }
 
-pub(super) fn stop_watch() -> watch::Receiver<Option<Instant>> {
+pub(crate) fn stop_watch() -> watch::Receiver<Option<Instant>> {
     RUNS.stop.subscribe()
 }
 
