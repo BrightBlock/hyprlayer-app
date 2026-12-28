@@ -1,3 +1,4 @@
+FAIL any_push-github OkWhereNeeded
 FAIL blame_last-find RightOneOut
 FAIL blind_ok-github OkWhereNeeded
 PASS current-crash TypeOK
@@ -9,6 +10,7 @@ PASS current-crash BaseFirst
 PASS current-crash OneRunner
 PASS current-crash RightOneOut
 PASS current-crash TakenOutStaysOut
+PASS current-crash TargetTried
 PASS current-find TypeOK
 PASS current-find TestedAsMerged
 PASS current-find StopsAfterUntested
@@ -18,6 +20,7 @@ PASS current-find BaseFirst
 PASS current-find OneRunner
 PASS current-find RightOneOut
 PASS current-find TakenOutStaysOut
+PASS current-find TargetTried
 PASS current-github TypeOK
 PASS current-github TestedAsMerged
 PASS current-github StopsAfterUntested
@@ -27,6 +30,7 @@ PASS current-github BaseFirst
 PASS current-github OneRunner
 PASS current-github RightOneOut
 PASS current-github TakenOutStaysOut
+PASS current-github TargetTried
 PASS current-live_crash TypeOK
 PASS current-live_crash NeverStuck
 PASS current-live_flaws TypeOK
@@ -35,6 +39,10 @@ PASS current-live_people TypeOK
 PASS current-live_people NeverStuck
 PASS current-live_race TypeOK
 PASS current-live_race NeverStuck
+PASS current-live_stack TypeOK
+PASS current-live_stack NeverStuck
+PASS current-live_unblock TypeOK
+PASS current-live_unblock NeverStuck
 PASS current-people TypeOK
 PASS current-people TestedAsMerged
 PASS current-people StopsAfterUntested
@@ -44,6 +52,7 @@ PASS current-people BaseFirst
 PASS current-people OneRunner
 PASS current-people RightOneOut
 PASS current-people TakenOutStaysOut
+PASS current-people TargetTried
 PASS current-race TypeOK
 FAIL current-race TestedAsMerged
 PASS current-race StopsAfterUntested
@@ -53,6 +62,7 @@ PASS current-race BaseFirst
 PASS current-race OneRunner
 PASS current-race RightOneOut
 PASS current-race TakenOutStaysOut
+PASS current-race TargetTried
 PASS current-stack TypeOK
 PASS current-stack TestedAsMerged
 PASS current-stack StopsAfterUntested
@@ -62,14 +72,18 @@ PASS current-stack BaseFirst
 PASS current-stack OneRunner
 PASS current-stack RightOneOut
 PASS current-stack TakenOutStaysOut
+PASS current-stack TargetTried
 FAIL free_order-people BaseFirst
 PASS lost_wake-live TypeOK
 FAIL lost_wake-live NeverStuck
+FAIL no_last_run-people TargetTried
 FAIL no_lock-crash OneRunner
 FAIL no_look-github TestedAsMerged
 FAIL no_pin-github TestedAsMerged
 FAIL no_retarget-stack TestedAsMerged
 FAIL no_settle-crash MergedOnce
+PASS no_unblock-live TypeOK
+FAIL no_unblock-live NeverStuck
 FAIL no_verify-race StopsAfterUntested
 FAIL save_blind-people TakenOutStaysOut
 FAIL void_named-stack TakenOutStaysOut
