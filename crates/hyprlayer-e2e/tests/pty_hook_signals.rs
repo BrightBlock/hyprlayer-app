@@ -1762,8 +1762,11 @@ async fn codex_auto_review_asks() {
     );
 
     j.step("embedded codex: late handover to the person raises awaiting_permission");
+    let hooks = launch_log(&sandbox, &term).join("hooks.log");
+    let asked = count(&hooks, "PermissionRequest");
     type_line(&c, &term, "auto-handover-review").await;
-    let during_review = changes_within(&mut rx, &term, Duration::from_millis(600)).await;
+    let asks = eventually(IO, || count(&hooks, "PermissionRequest") > asked).await;
+    let during_review = changes_within(&mut rx, &term, Duration::from_secs(1)).await;
     let review_states = states(&during_review);
     type_line(&c, &term, "auto-handover-dialog").await;
     let seen = changes_until(&mut rx, &term, |c| {
@@ -1776,7 +1779,7 @@ async fn codex_auto_review_asks() {
     let cleared_states = states(&cleared);
     j.guard(
         "stays working while reviewing, enters awaiting_permission once the dialog shows, and returns to idle once approved",
-        review_states == ["working"]
+        asks && review_states == ["working"]
             && handover_states == ["awaiting_permission"]
             && cleared_states == ["working", "idle"],
         json!({ "review": review_states, "handover": handover_states, "cleared": cleared_states }),

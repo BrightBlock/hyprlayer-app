@@ -849,7 +849,7 @@ async fn start_goal(j: &mut Journey, c: &RpcClient, session: &str, alias: &str) 
                         source_ref: None,
                         source_phase: None,
                         checks: vec![GoalCheck::Command {
-                            command: "true".into(),
+                            command: "exit 0".into(),
                             timeout_secs: 60,
                             label: None,
                             cwd: None,

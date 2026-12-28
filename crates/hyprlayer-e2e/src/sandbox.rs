@@ -267,6 +267,9 @@ impl Sandbox {
     /// rest is what Winsock, `cmd` and git need from an otherwise empty environment.
     #[cfg(windows)]
     fn windows_env(&self) -> Vec<(&'static str, OsString)> {
+        // WHY: Git's MSYS programs all share the `/tmp` of the first one running, so it must outlive its sandbox.
+        let temp = std::env::temp_dir().join("hl-msys-tmp");
+        std::fs::create_dir_all(&temp).expect("create the shared temp dir");
         let mut env = vec![
             ("USERPROFILE", self.home.clone().into()),
             ("APPDATA", self.home.join("AppData").join("Roaming").into()),
@@ -275,8 +278,8 @@ impl Sandbox {
                 self.home.join("AppData").join("Local").into(),
             ),
             ("USERNAME", "e2e".into()),
-            ("TEMP", self.tmp.clone().into()),
-            ("TMP", self.tmp.clone().into()),
+            ("TEMP", temp.clone().into()),
+            ("TMP", temp.into()),
         ];
         for key in ["SystemRoot", "SystemDrive", "windir", "ComSpec", "PATHEXT"] {
             if let Some(value) = std::env::var_os(key) {
