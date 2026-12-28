@@ -524,6 +524,10 @@ impl LibraryService<'_> {
                 path: abs.display().to_string(),
             });
         }
+        if let BackendConfig::Git(_) = &effective.backend {
+            let (root, folders) = (root.clone(), [dir.clone()]);
+            blocking(move || crate::thoughts_repo::refuse_missing(&root, &folders)).await?;
+        }
         tokio::fs::create_dir_all(&dir)
             .await
             .map_err(|e| io_context("create doc dir", e))?;

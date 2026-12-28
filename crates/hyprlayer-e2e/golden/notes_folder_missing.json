@@ -1,0 +1,93 @@
+{
+  "scenario": "notes_folder_missing",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "left_alone": true,
+            "links": "broken"
+          },
+          "guard": "the new workstream is made without its links, and the folder stays missing",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "left_alone": true,
+            "links": "broken"
+          },
+          "guard": "the restored workstream is back without its links, and the folder stays missing",
+          "ok": true
+        }
+      ],
+      "step": "the project's notes folder is moved away, then workstreams are created and restored"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "left_alone": true,
+            "refused": {
+              "code": "notes_missing",
+              "names_folder": true,
+              "remedy": "Reconnect the drive they are on, or run `git restore -- \"repos/demo\"` in the notes repository. If you deleted them on purpose, commit that there. Then try again."
+            }
+          },
+          "guard": "the repair says which notes are missing and makes nothing",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "left_alone": true,
+            "refused": {
+              "code": "notes_missing",
+              "names_folder": true,
+              "remedy": "Reconnect the drive they are on, or run `git restore -- \"repos/demo\"` in the notes repository. If you deleted them on purpose, commit that there. Then try again."
+            }
+          },
+          "guard": "the document is refused and makes nothing",
+          "ok": true
+        }
+      ],
+      "step": "repair the links and write a document while the folder is away"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "left_alone": true,
+            "refused": {
+              "code": "notes_missing",
+              "names_folder": true,
+              "remedy": "Reconnect the drive they are on, or run `git restore -- \"repos\"` in the notes repository. If you deleted them on purpose, commit that there. Then try again."
+            }
+          },
+          "guard": "the setup is refused and the folder stays empty",
+          "ok": true
+        }
+      ],
+      "step": "set the notes repo up again while every project's folder is gone"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "clean": true,
+            "links": "ok",
+            "notes": [
+              "2026-01-01-synced.md"
+            ]
+          },
+          "guard": "the links lead to the notes, and Git has nothing to record",
+          "ok": true
+        },
+        {
+          "evidence": {},
+          "guard": "a document is written again",
+          "ok": true
+        }
+      ],
+      "step": "bring the folders back and repair"
+    }
+  ]
+}

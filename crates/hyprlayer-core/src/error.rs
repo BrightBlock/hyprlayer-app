@@ -370,6 +370,12 @@ pub enum CoreError {
     #[error("{} should be a link to your notes, but files of yours are there.", .path.display())]
     NotesInTheWay { path: PathBuf },
 
+    #[error("The notes in {} are missing, so nothing was created.", .root.join(.folder).display())]
+    NotesMissing { root: PathBuf, folder: String },
+
+    #[error("{} can't be read, so nothing was created: {reason}.", .path.display())]
+    NotesUnreadable { path: PathBuf, reason: String },
+
     #[error("{path} is not a git repository")]
     NotAGitRepo { path: String },
 
@@ -736,6 +742,13 @@ impl CoreError {
             CoreError::NotesUnprotected(why) => Some(why.remedy()),
             CoreError::NotesInTheWay { .. } => {
                 Some("Move its files somewhere safe, then repair the thoughts links.".into())
+            }
+            CoreError::NotesMissing { folder, .. } => Some(format!(
+                "Reconnect the drive they are on, or run `git restore -- \"{folder}\"` in the notes \
+                 repository. If you deleted them on purpose, commit that there. Then try again."
+            )),
+            CoreError::NotesUnreadable { .. } => {
+                Some("Check its drive and permissions, then try again.".into())
             }
             CoreError::Exec { program, stderr_tail, .. } if program == "hyprlayer" => {
                 thoughts_sync_remedy(stderr_tail)
@@ -1177,6 +1190,8 @@ impl CoreError {
             CoreError::WorkstreamWorktreeMissing { .. } => "worktree_missing",
             CoreError::NotesUnprotected(_) => "notes_unprotected",
             CoreError::NotesInTheWay { .. } => "notes_in_the_way",
+            CoreError::NotesMissing { .. } => "notes_missing",
+            CoreError::NotesUnreadable { .. } => "notes_unreadable",
             CoreError::NotAGitRepo { .. } => "not_a_git_repo",
             CoreError::DocConflict => "doc_conflict",
             CoreError::DocNotIndexed { .. } => "doc_not_found",
