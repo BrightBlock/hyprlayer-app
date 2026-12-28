@@ -14,6 +14,7 @@ use tokio::time::Instant;
 use super::blocking;
 use super::combine::{Combined, Git, Made, Pick};
 use crate::error::{CoreError, Result};
+use crate::gitops::GitHubRemote;
 use crate::merge_line::{
     Ask, Asked, Entry, Group, Hold, Landing, Line, Owe, Phase, Ready, Seen, Status, Step, WentOut,
 };
@@ -110,6 +111,7 @@ impl MergeRunners {
             project: key.0.clone(),
             target: key.1.clone(),
             wake: wake.clone(),
+            remote: Default::default(),
         };
         let task = TrackedTask::spawn(async move |stop| {
             let _registration = registration;
@@ -193,6 +195,7 @@ enum Turn {
 enum Trouble {
     Passing(CoreError),
     Broken(CoreError),
+    NoRemote(Repository),
 }
 
 impl From<CoreError> for Trouble {
@@ -242,6 +245,13 @@ struct Runner {
     project: String,
     target: String,
     wake: Arc<Notify>,
+    remote: tokio::sync::Mutex<Option<Found>>,
+}
+
+struct Found {
+    repo: Repository,
+    among: Vec<GitHubRemote>,
+    name: Option<String>,
 }
 
 pub(super) fn checkout(rt: &HyprlayerRuntime, project: &str, target: &str) -> PathBuf {
@@ -296,6 +306,11 @@ impl Runner {
                 Ok(Turn::Again) => None,
                 Ok(Turn::Wait(wait)) => Some(wait),
                 Err(Trouble::Passing(e)) => Some(self.hold(&e).await),
+                Err(Trouble::NoRemote(repo)) => {
+                    let detail = format!("None of this project's remotes is {repo}.");
+                    self.held(MergeHold::NoRemote, detail, RETRY).await;
+                    Some(RETRY)
+                }
                 Err(Trouble::Broken(e)) => {
                     self.stop(MergeStop::CheckBroken, e.to_string()).await;
                     None
@@ -464,6 +479,7 @@ impl Runner {
             return Ok(None);
         };
         let service = self.rt.merge_lines();
+        let remote = self.remote(&line.repo).await?;
         let check = service.check(&self.project).await?;
         let mut facts: HashMap<u32, MergeFacts> = HashMap::new();
         for pr in line.watched() {
@@ -478,7 +494,7 @@ impl Runner {
             let elsewhere = facts.get(&e.pr).is_some_and(|f| {
                 f.status.state == PrState::Open && f.status.base_ref_name != self.target
             });
-            if elsewhere {
+            if elsewhere && service.check(&self.project).await?.changed.is_none() {
                 self.retarget(&line.repo, e).await?;
                 facts.insert(e.pr, service.facts(&self.project, &line.repo, e.pr).await?);
             }
@@ -505,14 +521,16 @@ impl Runner {
                 missing.push(s.head.clone());
             }
         }
-        let onto = git
-            .fetch(&self.remote(&line.repo), &self.target, &missing)
-            .await?;
+        let onto = git.fetch(&remote, &self.target, &missing).await?;
         let queue = facts
             .values()
             .any(|f| f.github_queue && f.status.base_ref_name == self.target);
         let (known, at, target) = (seen.clone(), onto.clone(), self.target.clone());
-        let approved = check.approved.clone();
+        let (_holding, now) = service.hold_check(&self.project).await?;
+        if now.approved != check.approved {
+            return Ok(None);
+        }
+        let (check, approved) = (now, check.approved);
         let line = self
             .change(move |line| {
                 let now = now_ms();
@@ -545,9 +563,47 @@ impl Runner {
         }))
     }
 
-    fn remote(&self, repo: &Repository) -> String {
-        gitops::remote_for(std::path::Path::new(&self.project), repo)
-            .unwrap_or_else(|| "origin".to_string())
+    async fn remote(&self, repo: &Repository) -> Outcome<String> {
+        let project = PathBuf::from(&self.project);
+        let among = blocking(move || Ok(gitops::every_github_remote(&project))).await?;
+        let path = format!("{}/{}", repo.owner, repo.name);
+        let same = |remote: &&GitHubRemote| remote.path.eq_ignore_ascii_case(&path);
+        let here = among.iter().find(|r| same(r) && r.host == repo.host);
+        if let Some(remote) = here.or_else(|| among.iter().find(same)) {
+            return Ok(remote.name.clone());
+        }
+        let mut found = self.remote.lock().await;
+        let known = found
+            .take()
+            .filter(|found| found.repo == *repo && found.among == among);
+        let name = match known {
+            Some(known) => known.name,
+            None => self.renamed(repo, &path, &among).await?,
+        };
+        *found = Some(Found {
+            repo: repo.clone(),
+            among,
+            name: name.clone(),
+        });
+        name.ok_or_else(|| Trouble::NoRemote(repo.clone()))
+    }
+
+    async fn renamed(
+        &self,
+        repo: &Repository,
+        path: &str,
+        among: &[GitHubRemote],
+    ) -> Result<Option<String>> {
+        let gh = self.rt.binaries.require(BinaryKind::Gh).await?;
+        let overlay = self.rt.child_env().await;
+        let dir = PathBuf::from(&self.project);
+        for remote in among.iter().filter(|remote| remote.host == repo.host) {
+            let name = pr::current_name(&gh, &dir, remote, &overlay).await?;
+            if name.is_some_and(|name| name.eq_ignore_ascii_case(path)) {
+                return Ok(Some(remote.name.clone()));
+            }
+        }
+        Ok(None)
     }
 
     async fn retarget(&self, repo: &Repository, e: &Entry) -> Result<()> {
@@ -659,7 +715,8 @@ impl Runner {
     async fn test(&self, group: &str, made: &[Made], look: &Look) -> Outcome<Turn> {
         let Some(command) = look.check.clone() else {
             let id = group.to_string();
-            self.change(move |line| line.passed(&id, now_ms())).await?;
+            self.under_check(None, move |line| line.passed(&id, now_ms()))
+                .await?;
             return Ok(Turn::Again);
         };
         let size = made.len();
@@ -681,7 +738,7 @@ impl Runner {
                 Verdict::Passed => {
                     good = Some(probe);
                     let (id, all) = (group.to_string(), probe == size);
-                    self.change(move |line| {
+                    self.under_check(Some(&command), move |line| {
                         line.ran(&id, probe);
                         if all {
                             line.passed(&id, now_ms());
@@ -697,7 +754,8 @@ impl Runner {
                     why = tail;
                 }
                 Verdict::Broken(detail) => {
-                    self.stop(MergeStop::CheckBroken, detail).await;
+                    self.stop_under(&command, MergeStop::CheckBroken, detail)
+                        .await?;
                     return Ok(Turn::Again);
                 }
                 Verdict::Cancelled => {
@@ -713,11 +771,13 @@ impl Runner {
             }
         }
         if bad == 0 {
-            self.stop(MergeStop::TargetFails, why).await;
+            self.stop_under(&command, MergeStop::TargetFails, why)
+                .await?;
             return Ok(Turn::Again);
         }
         let id = group.to_string();
-        self.change(move |line| {
+        let name = one_line(&command);
+        self.under_check(Some(&command), move |line| {
             let at = line
                 .group
                 .as_ref()
@@ -727,16 +787,42 @@ impl Runner {
                     facts: String::new(),
                 });
             if let Some(at) = at {
-                line.blame(&id, bad - 1, &one_line(&command), &why, at, now_ms());
+                line.blame(&id, bad - 1, &name, &why, at, now_ms());
             }
         })
         .await?;
         Ok(Turn::Again)
     }
 
+    async fn under_check<T: Send + 'static>(
+        &self,
+        command: Option<&str>,
+        edit: impl FnOnce(&mut Line) -> T + Send + 'static,
+    ) -> Result<Option<T>> {
+        let service = self.rt.merge_lines();
+        let (_holding, check) = service.hold_check(&self.project).await?;
+        match check.changed.is_none() && check.approved.as_deref() == command {
+            true => self.change(edit).await,
+            false => {
+                self.change(Line::cut_test_off).await?;
+                Ok(None)
+            }
+        }
+    }
+
+    async fn stop_under(&self, command: &str, reason: MergeStop, detail: String) -> Result<()> {
+        tracing::warn!("merge line {} stops: {detail}", self.target);
+        self.under_check(Some(command), move |line| {
+            line.stop(reason, detail, now_ms());
+        })
+        .await
+        .map(drop)
+    }
+
     async fn check_target(&self, look: &Look) -> Outcome<Turn> {
         let Some(command) = &look.check else {
-            self.change(|line| line.owe = Owe::Nothing).await?;
+            self.under_check(None, |line| line.owe = Owe::Nothing)
+                .await?;
             return Ok(Turn::Again);
         };
         self.change(|line| {
@@ -747,10 +833,17 @@ impl Runner {
         .await?;
         match self.run_check(command, &look.onto, None).await? {
             Verdict::Passed => {
-                self.change(|line| line.owe = Owe::Nothing).await?;
+                self.under_check(Some(command), |line| line.owe = Owe::Nothing)
+                    .await?;
             }
-            Verdict::Failed(tail) => self.stop(MergeStop::TargetFails, tail).await,
-            Verdict::Broken(detail) => self.stop(MergeStop::CheckBroken, detail).await,
+            Verdict::Failed(tail) => {
+                self.stop_under(command, MergeStop::TargetFails, tail)
+                    .await?;
+            }
+            Verdict::Broken(detail) => {
+                self.stop_under(command, MergeStop::CheckBroken, detail)
+                    .await?;
+            }
             Verdict::Cancelled => {}
         }
         Ok(Turn::Again)
@@ -881,7 +974,8 @@ impl Runner {
         let gh = self.rt.binaries.require(BinaryKind::Gh).await?;
         let overlay = self.rt.child_env().await;
         let id = group.to_string();
-        let check = self.rt.merge_lines().check(&self.project).await?;
+        let service = self.rt.merge_lines();
+        let (holding, check) = service.hold_check(&self.project).await?;
         let asked = self
             .change(move |line| {
                 line.use_check(&check, true, now_ms());
@@ -890,6 +984,7 @@ impl Runner {
             })
             .await?
             .flatten();
+        drop(holding);
         let Some((repo, Asked { ask, method })) = asked else {
             return Ok(Turn::Wait(SOON));
         };

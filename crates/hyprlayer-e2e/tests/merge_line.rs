@@ -1404,7 +1404,8 @@ async fn merge_line_check_changed() {
             .map(|line| line.trim().to_string())
             .collect()
     };
-    let (first, second, third) = (logs("first"), logs("second"), logs("third"));
+    let (first, second, third, fourth) =
+        (logs("first"), logs("second"), logs("third"), logs("fourth"));
     let server = Server::start(&sandbox).await;
     let c = server.client();
     let project = onboard_and_import(&mut j, &c, &sandbox, &gh.repo).await;
@@ -1447,25 +1448,34 @@ async fn merge_line_check_changed() {
 
     j.step("it changes once more before the user approves the one they were shown");
     gh.settings(Some(&third), &[]);
-    let _ = resume(&c, &project, &changed).await;
-    let again = until(&c, &project, |line| {
+    let early = resume(&c, &project, &changed).await.map(|_| "accepted");
+    let newer = until(&c, &project, |line| {
         stopped(line) && line["state"]["detail"] != json!(second)
     })
     .await;
     let twice = resume(&c, &project, &changed).await;
+    gh.settings(Some(&fourth), &[]);
+    nudge(&c, &one).await;
+    let again = until(&c, &project, |line| {
+        line["state"]["detail"] == json!(fourth)
+    })
+    .await;
     j.guard(
-        "the line stops again for the third, and the same approval doesn't count twice",
-        again["state"]["detail"] == json!(third)
+        "an approval counts only for the command in the file, and the stopped line shows the newest",
+        early == Err("merge_approval_outdated".into())
+            && again["state"]["detail"] == json!(fourth)
+            && newer["state"]["approval"] != changed["state"]["approval"]
+            && again["state"]["approval"] != newer["state"]["approval"]
             && twice == Err("merge_approval_outdated".into())
             && ran() == ["first"],
-        json!({ "stop": again["state"]["stop"], "twice": twice.err(), "ran": ran() }),
+        json!({ "early": early.err(), "shows": again["state"]["detail"], "twice": twice.err(), "ran": ran() }),
     );
 
     j.step("then somebody takes the check away");
     gh.settings(None, &[]);
-    let _ = resume(&c, &project, &again).await;
+    nudge(&c, &one).await;
     let gone = until(&c, &project, |line| {
-        stopped(line) && line["state"]["detail"] != json!(third)
+        stopped(line) && line["state"]["detail"] != json!(fourth)
     })
     .await;
     let _ = resume(&c, &project, &gone).await;
@@ -1587,9 +1597,9 @@ async fn merge_line_trouble() {
     })
     .await;
     j.guard(
-        "started again with another check in the file, it says so and doesn't wait in silence",
-        line["state"]["stop"] == json!("check_changed"),
-        json!({ "state": line["state"]["kind"] }),
+        "started again with another check in the file, it says so before it writes to GitHub",
+        line["state"]["stop"] == json!("check_changed") && gh.asked("pr edit").is_empty(),
+        json!({ "state": line["state"]["kind"], "edits": gh.asked("pr edit").len() }),
     );
     let _ = resume(&c, &project, &line).await;
     let line = until(&c, &project, |line| !token(line).is_empty()).await;
@@ -1629,5 +1639,259 @@ async fn merge_line_late_answer() {
         json!({ "asked": gh.asked("pr merge").len(), "merges": fake_gh::merges(&gh.state) }),
     );
     server.shutdown(&c).await;
+    j.finish();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn merge_line_renamed_repo() {
+    let mut sandbox = Sandbox::new();
+    let gh = stage(&mut sandbox, &[("README.md", "# demo\n")]);
+    let theirs = fake_gh::upstream(&mut sandbox, &gh.state, &gh.repo);
+    let mut j = Journey::new("merge_line_renamed_repo", &sandbox);
+    gh.push(&sandbox, "one", "main", &[("one", "work\n")]);
+    let work = gh.aside(&sandbox, &[("elsewhere", "")]);
+    let bare = gh.bare.display().to_string();
+    sandbox.git(&theirs, &["fetch", "--quiet", &bare, "aside"]);
+    let main = format!("{work}:refs/heads/main");
+    sandbox.git(&theirs, &["push", "--quiet", ".", &main]);
+    let (other, old) = (
+        "https://github.invalid/other/demo.git",
+        "https://github.invalid/old/demo.git",
+    );
+    sandbox.set_env("GIT_CONFIG_COUNT", "2");
+    sandbox.set_env("GIT_CONFIG_VALUE_0", old);
+    sandbox.set_env("GIT_CONFIG_VALUE_1", other);
+    let remote = |name: &str, url: &str| {
+        sandbox.git(&gh.repo, &["remote", "set-url", name, url]);
+    };
+    remote("upstream", other);
+    remote("origin", "https://github.invalid/another/demo.git");
+    let pr = FakePr {
+        host: "github.invalid",
+        ..ready(1)
+    };
+    open_pr(&gh.state, "one", pr);
+    let renamed = json!({ "old/demo": "e2e/demo" }).to_string();
+    std::fs::write(gh.state.join(fake_gh::RENAMED), renamed).expect("rename the repository");
+    let check = match cfg!(windows) {
+        true => {
+            "Add-Content \"$env:HL_PROJECT_PATH/../checks.log\" run\nif (Test-Path elsewhere) { exit 1 }"
+        }
+        false => "echo run >> \"$HL_PROJECT_PATH/../checks.log\"\ntest ! -f elsewhere",
+    };
+    let server = Server::start(&sandbox).await;
+    let c = server.client();
+    let project = onboard_and_import(&mut j, &c, &sandbox, &gh.repo).await;
+    set_check(&mut j, &c, &project, Some(check)).await;
+    let names_asked = || {
+        gh.asked("api graphql")
+            .iter()
+            .filter(|call| call.contains("nameWithOwner"))
+            .count()
+    };
+
+    j.step("no remote of the project is the pull request's repository");
+    let one = workstream(&mut j, &c, &project, "one").await;
+    join(&mut j, &c, &one, MergePlace::Back).await;
+    let line = until(&c, &project, |line| {
+        line["state"]["kind"] != json!("running")
+    })
+    .await;
+    for _ in 0..3 {
+        nudge(&c, &one).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    j.guard(
+        "the line waits and says why, runs nothing, and asks GitHub for each name once",
+        line["state"]["hold"] == json!("no_remote")
+            && text(&line, "/state/detail").contains("github.invalid/e2e/demo")
+            && gh.checks() == 0
+            && names_asked() == 2,
+        json!({ "state": line["state"]["hold"], "detail": line["state"]["detail"],
+            "checks": gh.checks(), "asked": names_asked() }),
+    );
+
+    j.step("a remote with the repository's old name is added");
+    remote("origin", old);
+    nudge(&c, &one).await;
+    let line = until(&c, &project, |line| !token(line).is_empty()).await;
+    for _ in 0..2 {
+        look_again(&c, &project).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    let asked = names_asked();
+    let _ = approve(&c, &project, &token(&line)).await;
+    let line = until(&c, &project, |line| kind(line, "one") == "merged").await;
+    j.guard(
+        "the line finds it, checks on its main and merges there",
+        kind(&line, "one") == "merged"
+            && gh.checks() == 1
+            && asked == 4
+            && gh.on_main(&sandbox).contains(&"one".to_string()),
+        json!({ "checks": gh.checks(), "asked": asked, "merges": fake_gh::merges(&gh.state) }),
+    );
+    server.shutdown(&c).await;
+    j.finish();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn merge_line_linked_copy() {
+    let mut sandbox = Sandbox::new();
+    let gh = stage(&mut sandbox, &[("README.md", "# demo\n")]);
+    let mut j = Journey::new("merge_line_linked_copy", &sandbox);
+    let outside = gh.beside("outside");
+    std::fs::create_dir_all(&outside).expect("create a folder outside");
+    for file in ["file", "in-folder"] {
+        std::fs::write(outside.join(file), "mine\n").expect("write a file outside");
+    }
+    let git = |args: &[&str]| sandbox.git(&gh.repo, args);
+    git(&["checkout", "--quiet", "--detach", "main"]);
+    for (name, to) in [
+        ("LOCAL.env", outside.join("file")),
+        ("SECRETS", outside.clone()),
+    ] {
+        let text = gh.beside("link-text");
+        std::fs::write(&text, to.display().to_string()).expect("write the link's text");
+        let blob = git(&[
+            "hash-object",
+            "-w",
+            "--no-filters",
+            &text.display().to_string(),
+        ]);
+        let entry = format!("120000,{blob},{name}");
+        git(&["update-index", "--add", "--cacheinfo", &entry]);
+    }
+    git(&["commit", "--quiet", "--message", "Links out"]);
+    git(&["push", "--quiet", "origin", "HEAD:refs/heads/one"]);
+    git(&["branch", "one"]);
+    git(&["checkout", "--quiet", "--force", "main"]);
+    open_pr(&gh.state, "one", ready(1));
+    std::fs::create_dir_all(gh.repo.join("secrets")).expect("create a folder");
+    for file in ["local.env", "plain.env", "secrets/in-folder"] {
+        std::fs::write(gh.repo.join(file), "copied\n").expect("write an untracked file");
+    }
+    let check = match cfg!(windows) {
+        true => "if (-not (Test-Path plain.env)) { exit 1 }",
+        false => "test -f plain.env",
+    };
+    let server = Server::start(&sandbox).await;
+    let c = server.client();
+    let project = onboard_and_import(&mut j, &c, &sandbox, &gh.repo).await;
+    set_check(&mut j, &c, &project, Some(check)).await;
+
+    j.step("a pull request adds links named like the files the project copies, in capitals");
+    let one = workstream(&mut j, &c, &project, "one").await;
+    gh.settings(Some(check), &["local.env", "plain.env", "secrets"]);
+    join(&mut j, &c, &one, MergePlace::Back).await;
+    let line = until(&c, &project, |line| {
+        stopped(line) || !token(line).is_empty()
+    })
+    .await;
+    let kept = ["file", "in-folder"]
+        .map(|file| std::fs::read_to_string(outside.join(file)).is_ok_and(|text| text == "mine\n"));
+    j.guard(
+        "nothing outside the checkout is written, and the other file is still copied",
+        kept == [true, true] && kind(&line, "one") == "needs_ok",
+        json!({ "kept": kept, "one": kind(&line, "one") }),
+    );
+    server.shutdown(&c).await;
+    j.finish();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn merge_line_check_replaced() {
+    let mut sandbox = Sandbox::new();
+    let gh = stage(&mut sandbox, &[("README.md", "# demo\n")]);
+    let mut j = Journey::new("merge_line_check_replaced", &sandbox);
+    gh.push(&sandbox, "one", "main", &[("one", "work\n")]);
+    open_pr(&gh.state, "one", ready(1));
+    let held = match cfg!(windows) {
+        true => {
+            "$at = \"$env:HL_PROJECT_PATH/..\"\nAdd-Content \"$at/ran.log\" first\nwhile (Test-Path \"$at/hold\") { Start-Sleep -Milliseconds 100 }"
+        }
+        false => {
+            "at=\"$HL_PROJECT_PATH/..\"\necho first >> \"$at/ran.log\"\nwhile [ -f \"$at/hold\" ]; do sleep 0.1; done"
+        }
+    };
+    let second = match cfg!(windows) {
+        true => "Add-Content \"$env:HL_PROJECT_PATH/../ran.log\" second",
+        false => "echo second >> \"$HL_PROJECT_PATH/../ran.log\"",
+    };
+    let ran = || -> Vec<String> {
+        std::fs::read_to_string(gh.beside("ran.log"))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| line.trim().to_string())
+            .collect()
+    };
+    let server = Server::start(&sandbox).await;
+    let c = server.client();
+    let project = onboard_and_import(&mut j, &c, &sandbox, &gh.repo).await;
+    set_check(&mut j, &c, &project, Some(held)).await;
+    let one = workstream(&mut j, &c, &project, "one").await;
+    join(&mut j, &c, &one, MergePlace::Back).await;
+    let line = until(&c, &project, |line| !token(line).is_empty()).await;
+
+    j.step("main is owed a check, and the user saves another command while it runs");
+    std::fs::write(gh.beside("hold"), "").expect("hold the check");
+    let push = gh.aside(&sandbox, &[("aside", "work\n")]);
+    std::fs::write(gh.state.join(fake_gh::PUSH_FIRST), push).expect("push before the merge");
+    approve(&c, &project, &token(&line)).await.expect("approve");
+    let started = eventually(MERGES, || ran().len() == 2).await;
+    set_check(&mut j, &c, &project, Some(second)).await;
+    std::fs::remove_file(gh.beside("hold")).expect("let the check end");
+    let again = eventually(IO, || ran().len() == 3).await;
+    j.guard(
+        "main passed the old one, so the new one still checks it",
+        started && again && ran() == ["first", "first", "second"],
+        json!({ "ran": ran() }),
+    );
+    server.shutdown(&c).await;
+    j.finish();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn merge_line_shutdown() {
+    let mut sandbox = Sandbox::new();
+    let gh = stage(&mut sandbox, &[("README.md", "# demo\n")]);
+    let mut j = Journey::new("merge_line_shutdown", &sandbox);
+    gh.push(&sandbox, "one", "main", &[("one", "work\n")]);
+    open_pr(&gh.state, "one", ready(1));
+    let check = match cfg!(windows) {
+        true => {
+            "$p = Start-Process powershell -ArgumentList '-NoProfile','-Command','Start-Sleep 300' -PassThru -WindowStyle Hidden\n\"$PID $($p.Id) $($p.Id)\" | Set-Content \"$env:HL_PROJECT_PATH/../pids\"\nStart-Sleep 300"
+        }
+        false => {
+            "sleep 300 &\nown=$(sh -c 'set -m; sleep 300 >/dev/null 2>&1 & echo $!' 2>/dev/null)\necho \"$$ $! $own\" > \"$HL_PROJECT_PATH/../pids\"\nwait"
+        }
+    };
+    let pids = || -> Vec<u32> {
+        std::fs::read_to_string(gh.beside("pids"))
+            .unwrap_or_default()
+            .split_whitespace()
+            .filter_map(|pid| pid.parse().ok())
+            .collect()
+    };
+    let server = Server::start(&sandbox).await;
+    let c = server.client();
+    let project = onboard_and_import(&mut j, &c, &sandbox, &gh.repo).await;
+    set_check(&mut j, &c, &project, Some(check)).await;
+    let one = workstream(&mut j, &c, &project, "one").await;
+    join(&mut j, &c, &one, MergePlace::Back).await;
+
+    j.step("the server shuts down while a check runs");
+    let running = eventually(MERGES, || pids().len() == 3).await;
+    server.shutdown(&c).await;
+    eventually(Duration::from_secs(5), || !pids().iter().any(|&p| alive(p))).await;
+    let left: Vec<bool> = pids().iter().map(|&pid| alive(pid)).collect();
+    pids()
+        .iter()
+        .filter(|&&pid| alive(pid))
+        .for_each(|&pid| force_kill(pid));
+    j.guard(
+        "the check, what it left in the background and what leads its own group all end",
+        running && left == [false, false, false],
+        json!({ "running": running, "left": left }),
+    );
     j.finish();
 }

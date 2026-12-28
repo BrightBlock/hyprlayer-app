@@ -47,6 +47,7 @@ pub struct FakePr {
     pub head: Option<&'static str>,
     pub author: &'static str,
     pub github_queue: bool,
+    pub host: &'static str,
 }
 
 impl FakePr {
@@ -65,6 +66,7 @@ impl FakePr {
             head: None,
             author: OWNER,
             github_queue: false,
+            host: "github.com",
         }
     }
 }
@@ -79,7 +81,7 @@ pub fn set_pr(dir: &Path, reference: &str, pr: &FakePr) {
         });
     let node = json!({
         "number": pr.number,
-        "url": format!("https://github.com/e2e/demo/pull/{}", pr.number),
+        "url": format!("https://{}/e2e/demo/pull/{}", pr.host, pr.number),
         "title": pr.title.map_or_else(|| format!("E2E #{}", pr.number), str::to_string),
         "state": pr.state,
         "reviewDecision": pr.review_decision,
@@ -166,6 +168,7 @@ pub const REFUSE: &str = "REFUSE";
 pub const LAND_LATE: &str = "LAND_LATE";
 pub const LATE_MERGE: &str = "late_merge";
 pub const ELSEWHERE: &str = "merged_elsewhere.log";
+pub const RENAMED: &str = "renamed.json";
 pub const UPSTREAM_REMOTE: &str = "https://ghe.invalid/other/demo.git";
 pub const MERGES: &str = "merges.log";
 

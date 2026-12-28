@@ -273,6 +273,7 @@ impl Exec {
 
         let mut child = self.spawn_child(Mode::Unfed)?;
         let mut group = GroupGuard::new(&child, self.fate)?;
+        group.whole_session = self.ends_with_child;
         let mut pipes = Pipes::new(&mut child, ring_bytes);
         let deadline = tokio::time::sleep(self.timeout);
         tokio::pin!(deadline);
@@ -745,6 +746,7 @@ fn discard_rest(mut pipe: impl tokio::io::AsyncRead + Unpin + Send + 'static) {
 // with a killed server, and a disarmed guard clears that first to leave a finished run's processes alone.
 struct GroupGuard {
     record: RunRecord,
+    whole_session: bool,
     #[cfg(unix)]
     pgid: Option<u32>,
     #[cfg(windows)]
@@ -758,6 +760,7 @@ impl GroupGuard {
         {
             Ok(Self {
                 record,
+                whole_session: false,
                 pgid: child.id(),
             })
         }
@@ -776,7 +779,11 @@ impl GroupGuard {
                 .ok_or_else(|| std::io::Error::other("child already reaped"))
                 .and_then(job::resume_process);
             match resumed {
-                Ok(()) => Ok(Self { record, job }),
+                Ok(()) => Ok(Self {
+                    record,
+                    whole_session: false,
+                    job,
+                }),
                 Err(e) => {
                     if let Some(job) = &job {
                         job.terminate();
@@ -788,7 +795,10 @@ impl GroupGuard {
         #[cfg(not(any(unix, windows)))]
         {
             let _ = fate;
-            Ok(Self { record })
+            Ok(Self {
+                record,
+                whole_session: false,
+            })
         }
     }
 
@@ -878,6 +888,10 @@ async fn left_unreaped(_: Option<u32>) {
 
 impl Drop for GroupGuard {
     fn drop(&mut self) {
+        #[cfg(unix)]
+        if let Some(leader) = self.pgid.filter(|_| self.whole_session) {
+            sessions::kill_session(leader);
+        }
         self.kill();
         self.record.release();
     }

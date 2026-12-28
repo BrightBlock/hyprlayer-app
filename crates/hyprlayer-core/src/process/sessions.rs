@@ -339,6 +339,19 @@ const SESSION_PASSES: usize = 3;
 // while it is being ended, so the session is read again until it is empty.
 #[cfg(unix)]
 pub(crate) fn end_session(leader: u32) {
+    each_pass(leader, end_each);
+}
+
+#[cfg(unix)]
+pub(crate) fn kill_session(leader: u32) {
+    each_pass(leader, |left| {
+        left.iter()
+            .for_each(|&member| sys::signal(member, sys::Signal::Kill));
+    });
+}
+
+#[cfg(unix)]
+fn each_pass(leader: u32, end: impl Fn(&[Identity])) {
     for _ in 0..SESSION_PASSES {
         let left: Vec<Identity> = sys::in_sessions(|| vec![leader])
             .into_iter()
@@ -347,7 +360,7 @@ pub(crate) fn end_session(leader: u32) {
         if left.is_empty() {
             return;
         }
-        end_each(&left);
+        end(&left);
     }
 }
 

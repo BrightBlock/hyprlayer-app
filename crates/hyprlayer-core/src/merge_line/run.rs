@@ -418,15 +418,9 @@ impl Line {
         });
     }
 
-    pub fn resume(&mut self, approval: Option<&MergeApproval>) -> Result<()> {
-        self.approves(approval)?;
-        self.stop = None;
-        Ok(())
-    }
-
-    pub fn approves(&self, approval: Option<&MergeApproval>) -> Result<Option<&str>> {
+    pub fn approves(&self, approval: Option<&MergeApproval>) -> Result<Option<String>> {
         match self.stop.as_ref().and_then(|stop| stop.shown.as_ref()) {
-            Some(shown) if approval == Some(&shown.approval) => Ok(Some(&shown.command)),
+            Some(shown) if approval == Some(&shown.approval) => Ok(Some(shown.command.clone())),
             Some(_) => Err(refused(
                 MergeRefusal::ApprovalOutdated,
                 "The check command changed since you read it. Look at it again.",
@@ -436,22 +430,13 @@ impl Line {
     }
 
     pub fn use_check(&mut self, check: &Check, work: bool, now: f64) {
-        let stopped_for_it = self.stop.as_ref().is_some_and(|stop| stop.shown.is_some());
-        match &check.changed {
-            Some(command) if work && self.stop.is_none() => {
-                let detail = match command.is_empty() {
-                    true => "The check command was removed.",
-                    false => command,
-                };
-                self.stop(MergeStop::CheckChanged, detail, now);
-                if let Some(stop) = &mut self.stop {
-                    stop.shown = Some(Shown {
-                        command: command.clone(),
-                        approval: MergeApproval(uuid::Uuid::new_v4().to_string()),
-                    });
-                }
+        let shown = self.stop.as_ref().and_then(|stop| stop.shown.as_ref());
+        match (&check.changed, shown) {
+            (None, Some(_)) => self.stop = None,
+            (Some(command), Some(shown)) if *command != shown.command => {
+                self.show_check(command, now);
             }
-            None if stopped_for_it => self.stop = None,
+            (Some(command), None) if work && self.stop.is_none() => self.show_check(command, now),
             _ => {}
         }
         if self.ask.is_none()
@@ -464,8 +449,28 @@ impl Line {
         }
     }
 
+    fn show_check(&mut self, command: &str, now: f64) {
+        let detail = match command.is_empty() {
+            true => "The check command was removed.",
+            false => command,
+        };
+        self.stop(MergeStop::CheckChanged, detail, now);
+        if let Some(stop) = &mut self.stop {
+            stop.shown = Some(Shown {
+                command: command.to_string(),
+                approval: MergeApproval(uuid::Uuid::new_v4().to_string()),
+            });
+        }
+    }
+
     pub fn needs_check(&self, seen: &HashMap<u32, Seen>) -> bool {
-        self.group.is_some() || self.owe != Owe::Nothing || !self.candidates(seen, 1).is_empty()
+        self.group.is_some()
+            || self.owe != Owe::Nothing
+            || !self.candidates(seen, 1).is_empty()
+            || self
+                .entries
+                .iter()
+                .any(|e| e.was_on.is_some() && e.base_ref != self.target)
     }
 
     pub fn cut_test_off(&mut self) {

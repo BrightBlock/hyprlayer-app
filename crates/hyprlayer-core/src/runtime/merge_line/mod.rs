@@ -272,39 +272,46 @@ impl MergeLineService<'_> {
         target: &str,
         approval: Option<MergeApproval>,
     ) -> Result<MergeLine> {
-        let (db, path, target) = (
-            self.runtime.db.clone(),
-            project_path.to_string(),
-            target.to_string(),
-        );
-        let (named, given) = (target.clone(), approval.clone());
-        blocking(move || {
-            let lines = db.merge_lines(&path)?;
-            let line = lines.iter().find(|line| line.target == named);
-            let command = line.map(|line| line.approves(given.as_ref())).transpose()?;
-            match command.flatten() {
-                Some(command) => db.approve_check(&path, command),
-                None => Ok(()),
-            }
-        })
-        .await?;
-        self.edit(project_path, move |lines| {
-            if let Some(line) = lines.iter_mut().find(|line| line.target == target) {
-                line.resume(approval.as_ref())?;
-            }
-            Ok(target)
-        })
-        .await
+        let (holding, check) = self.hold_check(project_path).await?;
+        let named = target.to_string();
+        let approves = move |lines: &mut Vec<Line>| {
+            let Some(line) = lines.iter_mut().find(|line| line.target == named) else {
+                return Ok(Ok(None));
+            };
+            line.use_check(&check, false, now_ms());
+            Ok(line.approves(approval.as_ref()))
+        };
+        let command = self.change(project_path, approves).await??;
+        let named = target.to_string();
+        let start = move |lines: &mut Vec<Line>| {
+            lines
+                .iter_mut()
+                .filter(|line| line.target == named)
+                .for_each(|line| line.stop = None);
+            Ok(())
+        };
+        self.change_approving(project_path, command, start).await?;
+        drop(holding);
+        self.kicked(project_path, target.to_string()).await
     }
 
-    pub(crate) async fn check(&self, project_path: &str) -> Result<Check> {
-        let _saving = self.runtime.merge_runners.check.lock().await;
+    // WHY: held across a read of the check and what is saved because of it, so no save gets between.
+    pub(crate) async fn hold_check(
+        &self,
+        project_path: &str,
+    ) -> Result<(tokio::sync::MutexGuard<'_, ()>, Check)> {
+        let holding = self.runtime.merge_runners.check.lock().await;
         let (db, path) = (self.runtime.db.clone(), project_path.to_string());
-        blocking(move || {
+        let check = blocking(move || {
             let file = repo_settings::read(Path::new(&path))?.scripts.check;
             Ok(Check::new(db.approved_check(&path)?, file))
         })
-        .await
+        .await?;
+        Ok((holding, check))
+    }
+
+    pub(crate) async fn check(&self, project_path: &str) -> Result<Check> {
+        Ok(self.hold_check(project_path).await?.1)
     }
 
     pub(crate) async fn save_check(
@@ -461,6 +468,10 @@ impl MergeLineService<'_> {
         edit: impl FnOnce(&mut Vec<Line>) -> Result<String> + Send + 'static,
     ) -> Result<MergeLine> {
         let target = self.change(project_path, edit).await?;
+        self.kicked(project_path, target).await
+    }
+
+    async fn kicked(&self, project_path: &str, target: String) -> Result<MergeLine> {
         self.kick(project_path, &target);
         let line = self
             .list(project_path)
@@ -475,11 +486,21 @@ impl MergeLineService<'_> {
         project_path: &str,
         edit: impl FnOnce(&mut Vec<Line>) -> Result<T> + Send + 'static,
     ) -> Result<T> {
+        self.change_approving(project_path, None, edit).await
+    }
+
+    async fn change_approving<T: Send + 'static>(
+        &self,
+        project_path: &str,
+        check: Option<String>,
+        edit: impl FnOnce(&mut Vec<Line>) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
         if self.runtime.coordinator.is_stopped() {
             return Err(CoreError::RuntimeStopped);
         }
         let (db, path) = (self.runtime.db.clone(), project_path.to_string());
-        let (out, changed) = blocking(move || db.edit_merge_lines(&path, edit)).await?;
+        let (out, changed) =
+            blocking(move || db.edit_merge_lines(&path, check.as_deref(), edit)).await?;
         for target in changed {
             let _ = self.runtime.events.send(RuntimeEvent::MergeLineChanged {
                 project_path: project_path.to_string(),

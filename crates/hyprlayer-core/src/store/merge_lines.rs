@@ -22,6 +22,16 @@ fn read(conn: &Connection, project_path: &str) -> Result<Vec<Line>> {
         .collect()
 }
 
+fn approve(conn: &Connection, project_path: &str, command: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO merge_checks (project_path, command)
+         SELECT path, ?2 FROM projects WHERE path = ?1
+         ON CONFLICT(project_path) DO UPDATE SET command = excluded.command",
+        params![project_path, command],
+    )
+    .map(drop)
+}
+
 impl Db {
     pub fn merge_lines(&self, project_path: &str) -> Result<Vec<Line>> {
         self.with_core(|conn| read(conn, project_path))
@@ -39,15 +49,7 @@ impl Db {
     }
 
     pub fn approve_check(&self, project_path: &str, command: &str) -> Result<()> {
-        self.with(|conn| {
-            conn.execute(
-                "INSERT INTO merge_checks (project_path, command)
-                 SELECT path, ?2 FROM projects WHERE path = ?1
-                 ON CONFLICT(project_path) DO UPDATE SET command = excluded.command",
-                params![project_path, command],
-            )
-            .map(drop)
-        })
+        self.with(|conn| approve(conn, project_path, command))
     }
 
     pub fn merge_line_projects(&self) -> Result<Vec<String>> {
@@ -61,6 +63,7 @@ impl Db {
     pub fn edit_merge_lines<T>(
         &self,
         project_path: &str,
+        approved_check: Option<&str>,
         edit: impl FnOnce(&mut Vec<Line>) -> Result<T>,
     ) -> Result<(T, Vec<String>)> {
         self.with_core(|conn| {
@@ -68,6 +71,9 @@ impl Db {
             let before = read(&tx, project_path)?;
             let mut lines = before.clone();
             let out = edit(&mut lines)?;
+            if let Some(command) = approved_check {
+                approve(&tx, project_path, command)?;
+            }
             let changed: Vec<&Line> = lines.iter().filter(|line| !before.contains(line)).collect();
             for line in &changed {
                 if line.is_empty() {

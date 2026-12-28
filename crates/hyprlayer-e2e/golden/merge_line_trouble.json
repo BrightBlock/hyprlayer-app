@@ -26,9 +26,10 @@
         },
         {
           "evidence": {
+            "edits": 0,
             "state": "stopped"
           },
-          "guard": "started again with another check in the file, it says so and doesn't wait in silence",
+          "guard": "started again with another check in the file, it says so before it writes to GitHub",
           "ok": true
         },
         {

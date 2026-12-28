@@ -43,12 +43,21 @@ impl Into<'_> {
         {
             return Ok(false);
         }
+        // WHY: names can ignore case, so a tracked link can sit here under another spelling.
+        let inside = || rel.ancestors().filter(|path| !path.as_os_str().is_empty());
+        if self.kept.is_some() && inside().any(|path| leads_elsewhere(&self.worktree.join(path))) {
+            return Ok(false);
+        }
         let dst = self.worktree.join(rel);
         if let Some(parent) = dst.parent() {
             std::fs::create_dir_all(parent)?;
         }
         std::fs::copy(src, dst).map(|_| true)
     }
+}
+
+fn leads_elsewhere(path: &Path) -> bool {
+    path.is_symlink() || super::thoughts_links::is_junction(path)
 }
 
 fn copy_tree(repo: &Path, into: Into, dir_rel: &Path, report: &mut SeedReport) {
