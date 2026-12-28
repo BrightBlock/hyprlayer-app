@@ -31,6 +31,8 @@ mod library_mail;
 mod liveness;
 mod long_session_open;
 mod mid_turn_messages;
+mod notes_junctions;
+mod notes_links;
 mod onboarding_input;
 mod opencode_driver_smoke;
 mod opencode_key_edited_outside;

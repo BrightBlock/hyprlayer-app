@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use crate::error::{CoreError, Result};
 use crate::process::Exec;
+use crate::worktree::notes_guard;
 
 pub const SYNC_TIMEOUT: Duration = Duration::from_secs(300);
 const GIT_TIMEOUT: Duration = Duration::from_secs(60);
@@ -261,6 +262,9 @@ impl Unsettled {
     // index lock's removal cannot lose a commit.
     fn remedy(&self) -> String {
         match self {
+            Unsettled::IndexLock(lock) if notes_guard::is_guard_lock(lock) => {
+                notes_guard::LEAVE_LOCK.into()
+            }
             Unsettled::IndexLock(_) => {
                 "If no git is running there, delete that file, then sync again.".into()
             }

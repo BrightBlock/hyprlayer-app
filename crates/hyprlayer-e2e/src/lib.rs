@@ -14,6 +14,7 @@ pub mod fake_gh;
 pub mod flows;
 pub mod goal_stub;
 mod journey;
+mod keeper;
 pub mod link;
 pub mod mid_turn;
 pub mod plans;

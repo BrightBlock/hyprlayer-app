@@ -491,6 +491,20 @@ pub fn current_branch(repo_path: &Path) -> Option<String> {
     head.shorthand().map(|s| s.to_string())
 }
 
+pub(crate) fn worktree_paths(repo_path: &Path) -> Vec<PathBuf> {
+    let listed = open_repo(repo_path)
+        .ok()
+        .and_then(|repo| repo.worktrees().ok().map(|names| (repo, names)));
+    listed.map_or_else(Vec::new, |(repo, names)| {
+        names
+            .iter()
+            .flatten()
+            .filter_map(|name| repo.find_worktree(name).ok())
+            .map(|worktree| worktree.path().to_path_buf())
+            .collect()
+    })
+}
+
 /// Linked worktrees on a branch, other than `repo_path` itself.
 pub fn branch_worktrees(repo_path: &Path) -> Result<Vec<(String, PathBuf)>> {
     let repo = open_repo(repo_path)?;

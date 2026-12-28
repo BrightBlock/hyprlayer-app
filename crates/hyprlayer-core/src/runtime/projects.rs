@@ -657,6 +657,7 @@ impl ProjectService<'_> {
         }
 
         self.runtime.config.invalidate().await;
+        self.runtime.notes_due();
         self.runtime.rebuild_thoughts_index().await;
 
         self.find(&path).await?.ok_or_else(|| {
@@ -1449,6 +1450,7 @@ impl ProjectService<'_> {
             )
             .await?;
         self.runtime.config.invalidate().await;
+        self.runtime.notes_due();
         Ok(SyncThoughtsResult { output })
     }
 
@@ -1549,19 +1551,27 @@ impl ProjectService<'_> {
             &effective,
             &self.runtime.environment.home_dir,
         );
-        let links_ok = broken.is_empty();
+        let exposed = self.runtime.exposed_notes(path);
+        self.runtime.notes_due();
+        let links_ok = broken.is_empty() && exposed.is_none();
         checks.push(BackendHealthCheck {
             id: "thoughts.symlinks".into(),
             label: "Repository thoughts/ links".into(),
             status: pass_if(links_ok),
-            detail: Some(if links_ok {
-                repo_thoughts.display().to_string()
-            } else {
-                format!("broken or stale: thoughts/{}", broken.join(", thoughts/"))
+            detail: Some(match &exposed {
+                _ if !broken.is_empty() => {
+                    format!("broken or stale: thoughts/{}", broken.join(", thoughts/"))
+                }
+                Some((why, _)) => why.clone(),
+                None => repo_thoughts.display().to_string(),
             }),
-            remedy: (!links_ok).then(|| {
-                "Run `hyprlayer thoughts init` in the repository to recreate the links.".into()
-            }),
+            remedy: match exposed {
+                _ if !broken.is_empty() => Some(
+                    "Run `hyprlayer thoughts init` in the repository to recreate the links.".into(),
+                ),
+                Some((_, remedy)) => remedy,
+                None => None,
+            },
         });
 
         checks
@@ -1687,6 +1697,7 @@ impl ProjectService<'_> {
             self.runtime.config.invalidate().await;
         }
 
+        self.runtime.notes_due();
         self.runtime.rebuild_thoughts_index().await;
 
         self.bootstrap().await
@@ -1735,11 +1746,7 @@ impl ProjectService<'_> {
                 &self.runtime.environment.home_dir,
             )
             .is_empty()
-                && let Err(e) = thoughts_links::provision_thoughts(
-                    path,
-                    &effective,
-                    &self.runtime.environment.home_dir,
-                )
+                && let Err(e) = self.runtime.link_notes(path, &effective).await
             {
                 tracing::warn!("manual relink at {path_str} failed: {e}");
             }

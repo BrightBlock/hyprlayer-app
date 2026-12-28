@@ -11,6 +11,7 @@ use crate::error::{CoreError, Result};
 use crate::process::Exec;
 use crate::process::binaries::BinaryResolver;
 
+use super::notes_guard;
 use super::thoughts_links::{LinkStatus, remove_existing_link};
 
 const MOVE_RETRY_BACKOFFS: [Duration; 3] = [
@@ -312,6 +313,7 @@ impl WorktreeManager {
                     if dirty > 0 {
                         return Err(CoreError::CheckoutDirty { count: dirty });
                     }
+                    notes_guard::allow(&spec.project_repo, branch)?;
                     git_in(git, &spec.project_repo, &["checkout", branch], &overlay)
                         .timeout(Duration::from_secs(60))
                         .run()
@@ -560,7 +562,13 @@ impl WorktreeManager {
             ),
             false => (&["clean", "-d", "-f", "-X"], "-e"),
         };
-        let keep: Vec<String> = keep.iter().map(|pat| format!("!{pat}")).collect();
+        let notes = cfg!(windows).then_some(notes_guard::OUTER_RULE);
+        let keep: Vec<String> = keep
+            .iter()
+            .map(String::as_str)
+            .chain(notes)
+            .map(|pat| format!("!{pat}"))
+            .collect();
         let args: Vec<&str> = command
             .iter()
             .copied()
@@ -743,7 +751,7 @@ fn about(path: &Path, e: CoreError) -> CoreError {
     CoreError::Io(std::io::Error::other(format!("{path}: {e}")))
 }
 
-fn unfollowed(path: &Path) -> Result<Option<std::fs::Metadata>> {
+pub(super) fn unfollowed(path: &Path) -> Result<Option<std::fs::Metadata>> {
     match std::fs::symlink_metadata(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         meta => Ok(Some(meta?)),
@@ -776,7 +784,7 @@ fn hold_parents(root: &Path, path: &Path) -> Result<Vec<std::fs::File>> {
         .collect()
 }
 
-fn hold(dir: &Path) -> Result<std::fs::File> {
+pub(super) fn hold(dir: &Path) -> Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     // WHY: opens a link itself, and while the handle is open nothing can swap the folder for a link.
@@ -1082,6 +1090,7 @@ pub async fn pull_base(
 
     let merge_ref = crate::gitops::open_repo(worktree)
         .map_or_else(|_| base.to_string(), |repo| update_ref(&repo, base));
+    notes_guard::allow(worktree, &merge_ref)?;
 
     let out = git_in(
         git,
@@ -1140,6 +1149,7 @@ pub async fn pull_upstream(
     {
         tracing::warn!("fetching {remote}/{branch} failed; merging the local {refname}: {e}");
     }
+    notes_guard::allow(worktree, &refname)?;
 
     let out = git_in(
         git,

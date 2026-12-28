@@ -1,15 +1,17 @@
 //! Setup that scenarios share once another scenario has already put it under
 //! guard; calls are still recorded in the transcript.
 
+use std::io::Write;
 use std::path::Path;
+use std::process::Stdio;
 
 use hyprlayer_core::WorktreeMode;
 use hyprlayer_core::runtime::projects::ThoughtsSource;
 use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::rpc::Request;
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use crate::{Journey, Sandbox, text};
+use crate::{Journey, Sandbox, server_binary, text};
 
 /// Onboards a fresh profile the way the desktop's onboarding screen does, then
 /// imports `repo`. Returns the registered project path.
@@ -83,4 +85,22 @@ pub async fn create_workstream(
         j.alias(&slug, format!("{stem}-$SUFFIX"));
     }
     view
+}
+
+pub fn claude_removes(sandbox: &Sandbox, worktree: &Path) {
+    let mut hook = std::process::Command::new(server_binary())
+        .args(["hook", "claude", "WorktreeRemove"])
+        .env_clear()
+        .envs(sandbox.server_env())
+        .current_dir(&sandbox.home)
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("run the hook");
+    let payload = json!({ "worktree_path": worktree }).to_string();
+    hook.stdin
+        .take()
+        .expect("the hook's stdin")
+        .write_all(payload.as_bytes())
+        .expect("send the payload");
+    assert!(hook.wait().expect("wait for the hook").success());
 }

@@ -200,6 +200,7 @@ impl RemoteHost {
         if let Some(script) = &with_password {
             run_args.extend(["sh", "-c", script]);
         }
+        sandbox.container_ends_with_test(&name);
         docker(&run_args);
         let mut started = Started(Some(name.clone()));
         let port = docker(&["port", &name, "22/tcp"])
@@ -469,11 +470,6 @@ fn linux_server(build: Build, platform: Platform) -> PathBuf {
     let cargo = format!("hyprlayer-e2e-cargo{suffix}:/usr/local/cargo/registry");
     // cargo trusts mtimes, so a target shared across worktrees reuses another branch's build.
     let volume = format!("hyprlayer-e2e-target{suffix}-{}", volume_key(workspace));
-    // Best effort: a failed sweep leaves old volumes, never fails the build.
-    let _ = Command::new("bash")
-        .arg(workspace.join("scripts/sweep-target-volumes.sh"))
-        .arg(&volume)
-        .status();
     let target =
         format!("type=volume,src={volume},dst=/target,volume-label=hyprlayer.per-checkout=1");
     let out_volume = format!("{}:/out", out.display());

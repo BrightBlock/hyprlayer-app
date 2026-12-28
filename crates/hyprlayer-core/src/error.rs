@@ -1,7 +1,8 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::runtime::projects::MAX_PROJECT_ICON_MEGAPIXELS;
 use crate::scripts::ScriptKind;
+use crate::worktree::notes_guard;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CoreError {
@@ -363,6 +364,12 @@ pub enum CoreError {
     #[error("The worktree for this workstream is missing ({path}).")]
     WorkstreamWorktreeMissing { path: String },
 
+    #[error(transparent)]
+    NotesUnprotected(#[from] notes_guard::Unprotected),
+
+    #[error("{} should be a link to your notes, but files of yours are there.", .path.display())]
+    NotesInTheWay { path: PathBuf },
+
     #[error("{path} is not a git repository")]
     NotAGitRepo { path: String },
 
@@ -579,15 +586,18 @@ fn thoughts_sync_remedy(stderr: &str) -> Option<String> {
     let locked = ["index is locked", "index.lock"]
         .iter()
         .any(|m| stderr.contains(m));
+    let lock = stderr
+        .split_once("Unable to create '")
+        .and_then(|(_, rest)| rest.split_once("': File exists"))
+        .map(|(lock, _)| lock);
     match () {
+        _ if lock.is_some_and(|lock| notes_guard::is_guard_lock(Path::new(lock))) => {
+            Some(notes_guard::LEAVE_LOCK.into())
+        }
         _ if locked => Some(format!(
             "Git's index lock{} in the thoughts repo is held, by a git still running there or one \
              that stopped early. If no git is running there, delete that file, then sync again.",
-            stderr
-                .split_once("Unable to create '")
-                .and_then(|(_, rest)| rest.split_once("': File exists"))
-                .map(|(lock, _)| format!(" at {lock}"))
-                .unwrap_or_default()
+            lock.map(|lock| format!(" at {lock}")).unwrap_or_default()
         )),
         _ if missing_git_identity(stderr).is_some() => Some(
             "In a terminal, run `git config --global user.name \"Your Name\"` and \
@@ -722,6 +732,10 @@ impl CoreError {
             }
             CoreError::WorkstreamWorktreeMissing { .. } => {
                 Some("The worktree may have been deleted; archive this workstream.".into())
+            }
+            CoreError::NotesUnprotected(why) => Some(why.remedy()),
+            CoreError::NotesInTheWay { .. } => {
+                Some("Move its files somewhere safe, then repair the thoughts links.".into())
             }
             CoreError::Exec { program, stderr_tail, .. } if program == "hyprlayer" => {
                 thoughts_sync_remedy(stderr_tail)
@@ -1161,6 +1175,8 @@ impl CoreError {
             CoreError::WorkstreamRestoreTargetInvalid { .. } => "restore_target_invalid",
             CoreError::WorkstreamFolderNoThoughts => "folder_no_thoughts",
             CoreError::WorkstreamWorktreeMissing { .. } => "worktree_missing",
+            CoreError::NotesUnprotected(_) => "notes_unprotected",
+            CoreError::NotesInTheWay { .. } => "notes_in_the_way",
             CoreError::NotAGitRepo { .. } => "not_a_git_repo",
             CoreError::DocConflict => "doc_conflict",
             CoreError::DocNotIndexed { .. } => "doc_not_found",

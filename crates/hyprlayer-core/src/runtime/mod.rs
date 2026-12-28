@@ -13,6 +13,7 @@ pub mod image_scale;
 pub(crate) mod lead_dirs;
 pub mod library;
 pub mod migrations;
+mod notes;
 mod operation_locks;
 pub mod ports;
 pub mod pr_watcher;
@@ -114,6 +115,7 @@ struct Watchers {
     pr_cache: PrCache,
     pr_kick: Arc<PrKick>,
     pr_budget: Arc<PrBudget>,
+    notes: Arc<notes::NotesWatch>,
 }
 
 pub struct HyprlayerRuntime {
@@ -389,6 +391,7 @@ impl HyprlayerRuntime {
                     pr_cache: Arc::default(),
                     pr_kick: Arc::default(),
                     pr_budget: Arc::default(),
+                    notes: Arc::default(),
                 },
                 focused: Arc::new(AtomicBool::new(true)),
                 indexed_docs: AtomicU32::new(u32::MAX),
@@ -490,6 +493,7 @@ impl HyprlayerRuntime {
                     tracing::info!("{} changed; reloading it", path.display());
                     config_poll.config.invalidate().await;
                     let _ = config_poll.events.send(RuntimeEvent::ConfigChanged);
+                    config_poll.notes_due();
                 }
                 if changed || config_poll.index_stale.load(Ordering::Relaxed) {
                     config_poll.rebuild_thoughts_index().await;
@@ -625,7 +629,7 @@ impl HyprlayerRuntime {
                     };
                     let workstreams = runtime.workstreams();
                     tokio::select! {
-                        _ = workstreams.fetch_active_remotes(&mut history, regained) => {}
+                        _ = workstreams.fetch_active_remotes(&mut history, regained) => runtime.notes_due(),
                         _ = stop.notified() => return,
                     }
                     last_fetch = Instant::now();
@@ -637,6 +641,8 @@ impl HyprlayerRuntime {
                 }
             }
         });
+
+        let notes_task = notes::spawn_worker(self);
 
         let host = self.host.clone();
         let host_task = TrackedTask::spawn(async move |stop| {
@@ -668,6 +674,7 @@ impl HyprlayerRuntime {
             restart_task,
             rescan_task,
             fetch_task,
+            notes_task,
         ]);
 
         Ok(())

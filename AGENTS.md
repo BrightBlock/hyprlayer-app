@@ -46,7 +46,7 @@ suite with the GPUI tier here. Each leg logs to `target/e2e-<platform>.log`, its
 `target/e2e/platforms/<platform>/`, and the summary gives each platform's pass, fail or skip and its golden comparison
 (one golden set: the harness scrubs Windows paths to match). `--skip-platform <p>` leaves a leg out and reports it
 skipped, never passed; an unreachable host, or reports that did not all come back, fails its leg. Every leg takes
-`--no-fail-fast` unless the args set it or `--max-fail`. `E2E_HOST=local` runs only this host's legs. The Windows leg first prunes its per-checkout dirs there whose worktree is gone or that sat idle for 3 days, lists any unknown entry beside them, and refuses to start under 40 GB free; `cargo xtask e2e prune-windows [--list]` runs or lists that prune by hand. `cargo xtask e2e list` prints the choice without running it. Both reuse a server built once per main
+`--no-fail-fast` unless the args set it or `--max-fail`. `E2E_HOST=local` runs only this host's legs. The Windows leg first prunes its per-checkout dirs there whose worktree is archived or that sat idle for 3 days, lists any unknown entry beside them, and refuses to start under 40 GB free; `cargo xtask e2e prune-windows [--list]` runs or lists that prune by hand. `cargo xtask e2e list` prints the choice without running it. Both reuse a server built once per main
 commit in `${XDG_CACHE_HOME:-~/.cache}/hyprlayer-e2e/server/` unless the branch changes the server's crates.
 After merging main into a branch, rerun only the compile gate and the scenarios the conflicts touched. Live checks
 (verify-hyprlayer) drive only what the builder didn't capture; validators reuse the builder's parity captures.
@@ -68,6 +68,23 @@ of their unit names, which `split-debuginfo=unpacked` leaves behind on each rebu
 build holds the dir or a recorded step (its build or its test run) holds `hl-prune.active`, and an unreadable
 `hl-prune.json` stops it until that file is removed. A cargo or nextest typed by hand, outside xtask, holds no
 `hl-prune.active`, so a prune can remove what it is running.
+
+**What cleans up when.** `cargo xtask sweep --list` shows what would go now, and why.
+- *A test ends, passes, fails or is killed:* its sandbox, its server and its container go. A `sandbox_keeper` process per
+  sandbox does it for a killed test, and ends only what that test registered with it. `HYPRLAYER_E2E_KEEP=1` keeps the sandbox.
+- *A run ends:* its copied servers go, on Windows its homes and temp files too, and in a throwaway copy (under a temp
+  folder or `.claude/worktrees`) its build output.
+- *Then the run sweeps the host it ran on,* and only for work that is finished. Build output of this repo goes once it sat
+  idle: 1 hour in a throwaway copy, 12 hours in a worktree or `lead-scratch`. Docker target volumes labelled
+  `hyprlayer.per-checkout` go a day after they were made when their worktree is archived, else after 7 days.
+- *Always kept:* sources, reports, logs, hand-written files in `target/`, a build that a process or container uses or cargo
+  has locked, a build with a file of another user in it, a build nothing proves is this repo's, and every build in a main
+  checkout (its own `.git` folder, outside `lead-scratch`). No build goes while Docker runs but does not answer.
+- *Only these sweep:* `cargo xtask e2e` (`affected`, `full`, `containers`, `smoke`) and `cargo xtask gate` when they end, and
+  `cargo xtask sweep` by hand. No lint, build, test or script does. The Windows leg prunes its own dirs instead, before it starts.
+- Each removal is printed with its size and kept in `${XDG_CACHE_HOME:-~/.cache}/hyprlayer-e2e/sweep.log`.
+  `HYPRLAYER_SWEEP=list` only prints what would go and `off` removes nothing, for every command above, `prune-target` and
+  `prune-windows`, on all three hosts. A test's own sandbox still goes: `HYPRLAYER_E2E_KEEP=1` keeps it.
 
 **The test hosts.** Remote work goes to the Linux and Windows test hosts named in the untracked
 `~/.config/hyprlayer-dev/hosts.env` (copy `scripts/hosts.env.example`; `scripts/hosts.sh` loads it, and the environment wins).

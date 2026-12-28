@@ -3,6 +3,7 @@
 use crate::cmd::Cmd;
 use crate::version::{Version, version_line};
 use anyhow::{Result, bail};
+use std::collections::BTreeSet;
 use std::path::Path;
 
 pub type Stamps = std::collections::BTreeMap<String, Option<(std::time::SystemTime, u64)>>;
@@ -162,4 +163,30 @@ pub fn server_state(root: &Path) -> Result<ServerState> {
         );
     }
     Ok(ServerState::Unchanged)
+}
+
+// WHY: hyprlayer archives a worktree by moving it to `<repo>/archived-contexts/<same name>`. A clone lists only its own
+// worktrees, so a name missing from this list proves nothing about another checkout.
+pub fn archived_worktrees(root: &Path) -> BTreeSet<String> {
+    let listed = match root.join(".git").exists() {
+        true => git(root)
+            .args(["worktree", "list", "--porcelain"])
+            .read()
+            .unwrap_or_default(),
+        false => String::new(),
+    };
+    let paths: Vec<&Path> = listed
+        .lines()
+        .filter_map(|l| l.strip_prefix("worktree "))
+        .map(Path::new)
+        .collect();
+    let archive = paths.first().map(|main| main.join("archived-contexts"));
+    let names = |archived: bool| -> BTreeSet<String> {
+        paths
+            .iter()
+            .filter(|p| archive.as_ref().is_some_and(|dir| p.starts_with(dir)) == archived)
+            .filter_map(|p| Some(p.file_name()?.to_string_lossy().into_owned()))
+            .collect()
+    };
+    &names(true) - &names(false)
 }
