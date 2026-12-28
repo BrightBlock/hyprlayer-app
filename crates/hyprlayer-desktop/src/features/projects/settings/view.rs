@@ -80,7 +80,7 @@ const ROWS: [Row; 4] = [
         pill: "Before merge",
         pill_icon: None,
         placeholder: "# test the combined tree before merging\ncargo test",
-        runs_in: "Runs in the project checkout",
+        runs_in: "Runs in the server's combined checkout",
     },
 ];
 
@@ -707,14 +707,16 @@ impl ProjectSettings {
                         .text_color(t.ink_dim.opacity(0.7))
                         .child(icon(Key::Terminal, Size::Xs))
                         .child(row.runs_in)
-                        .child(
-                            div()
-                                .ml_auto()
-                                .flex()
-                                .font_family(fonts::MONO)
-                                .child("working dir: ")
-                                .child(div().text_color(t.ink_dim).child("./")),
-                        ),
+                        .when(kind != ScriptSlot::Check, |el| {
+                            el.child(
+                                div()
+                                    .ml_auto()
+                                    .flex()
+                                    .font_family(fonts::MONO)
+                                    .child("working dir: ")
+                                    .child(div().text_color(t.ink_dim).child("./")),
+                            )
+                        }),
                 ),
         )
     }
@@ -780,13 +782,10 @@ impl ProjectSettings {
                     )
                 }))
                 .child(hyprlayer_ui::card::rows(
-                    [hyprlayer_ui::card::row(
-                        "Default merge method",
-                        Some("Used when a pull request joins the merge line."),
-                        control,
-                        cx,
-                    )
-                    .into_any_element()],
+                    [
+                        hyprlayer_ui::card::row("Default merge method", None, control, cx)
+                            .into_any_element(),
+                    ],
                     cx,
                 )),
         )
@@ -815,15 +814,28 @@ impl ProjectSettings {
                     }),
             )
         });
-        let lead = "Commands that run automatically in ";
-        let strong = "every workstream";
-        let copy = StyledText::new(format!("{lead}{strong}.")).with_highlights([(
-            lead.len()..lead.len() + strong.len(),
-            HighlightStyle {
-                color: Some(t.ink),
-                ..Default::default()
-            },
-        )]);
+        let has_check = s.editors.iter().any(|(k, _)| *k == ScriptSlot::Check);
+        let copy = if has_check {
+            let lead = "Commands that run automatically for ";
+            let strong = "this project and its workstreams";
+            StyledText::new(format!("{lead}{strong}.")).with_highlights([(
+                lead.len()..lead.len() + strong.len(),
+                HighlightStyle {
+                    color: Some(t.ink),
+                    ..Default::default()
+                },
+            )])
+        } else {
+            let lead = "Commands that run automatically in ";
+            let strong = "every workstream";
+            StyledText::new(format!("{lead}{strong}.")).with_highlights([(
+                lead.len()..lead.len() + strong.len(),
+                HighlightStyle {
+                    color: Some(t.ink),
+                    ..Default::default()
+                },
+            )])
+        };
         section("psettings-scripts")
             .child(
                 div()

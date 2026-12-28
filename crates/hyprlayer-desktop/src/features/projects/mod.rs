@@ -708,11 +708,12 @@ impl Sidebar {
             .then(|| nav.row_ask(workstream, cx))
             .flatten();
         let ml = self.services.merge_lines.read(cx);
-        let entry = ml
+        let matched = ml
             .enabled(cx)
-            .then(|| ml.entry_for(project, workstream, cx).map(|m| m.entry))
+            .then(|| ml.entry_for(project, workstream, cx))
             .flatten();
-        resolve_sidebar_status(activity, ask, entry).map(|(badge, ask)| row::Status { badge, ask })
+        resolve_sidebar_status(activity, ask, matched)
+            .map(|(badge, ask)| row::Status { badge, ask })
     }
 
     pub(crate) fn render_panel(

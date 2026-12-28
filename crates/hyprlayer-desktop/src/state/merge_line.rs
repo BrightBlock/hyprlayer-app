@@ -56,12 +56,12 @@ pub fn hold_label(hold: MergeHold) -> &'static str {
     }
 }
 
-pub fn stop_label(stop: MergeStop) -> &'static str {
+pub fn stop_label(stop: MergeStop, target: &str) -> String {
     match stop {
-        MergeStop::TargetChanged => "Target changed",
-        MergeStop::TargetFails => "Target fails",
-        MergeStop::CheckBroken => "Check broken",
-        MergeStop::GithubQueue => "GitHub queue",
+        MergeStop::TargetChanged => format!("{target} changed"),
+        MergeStop::TargetFails => format!("{target} fails its check"),
+        MergeStop::CheckBroken => "Check can't run".to_string(),
+        MergeStop::GithubQueue => "GitHub's queue is on".to_string(),
     }
 }
 
@@ -247,7 +247,7 @@ pub fn merge_foot(matched: EntryMatch<'_>, waiting_card: bool, now_ms: f64) -> M
             }
             MergeLineState::Stopped { stop, .. } => {
                 return MergeCardFoot {
-                    text: stop_label(*stop).to_string(),
+                    text: stop_label(*stop, &line.target),
                     tone: MergeCardTone::Bad,
                     right: MergeCardRight::Resume {
                         project_path: line.project_path.clone(),
@@ -513,29 +513,52 @@ impl SidebarBadge {
     }
 }
 
+fn waiting_place_for(line: &MergeLine, entry_idx: usize) -> u32 {
+    line.in_line
+        .iter()
+        .take(entry_idx + 1)
+        .filter(|e| {
+            !matches!(
+                e.state,
+                MergeEntryState::Checking { .. }
+                    | MergeEntryState::NeedsOk { .. }
+                    | MergeEntryState::Merging { .. }
+            )
+        })
+        .count() as u32
+}
+
 pub fn resolve_sidebar_status(
     activity: Option<Activity>,
     ask: Option<String>,
-    entry: Option<&MergeEntry>,
+    matched: Option<EntryMatch<'_>>,
 ) -> Option<(SidebarBadge, Option<String>)> {
     if activity == Some(Activity::NeedsYou) {
         return Some((SidebarBadge::NeedsYou, ask));
     }
-    if let Some(entry) = entry
-        && matches!(entry.state, MergeEntryState::NeedsOk { .. })
+    if let Some(m) = matched
+        && m.in_line
+        && matches!(m.entry.state, MergeEntryState::NeedsOk { .. })
     {
         return Some((SidebarBadge::NeedsYou, Some("Merge".to_string())));
+    }
+    if let Some(m) = matched
+        && m.in_line
+        && m.entry_idx == 0
+        && matches!(m.line.state, MergeLineState::Stopped { .. })
+    {
+        return Some((SidebarBadge::NeedsYou, Some("Resume".to_string())));
     }
     if activity == Some(Activity::Error) {
         return Some((SidebarBadge::Failed, None));
     }
-    if let Some(entry) = entry
+    if let Some(m) = matched
         && matches!(
-            entry.state,
+            m.entry.state,
             MergeEntryState::Failed { .. } | MergeEntryState::Conflict { .. }
         )
     {
-        return if activity == Some(Activity::Working) || entry.agent_fixing_since.is_some() {
+        return if activity == Some(Activity::Working) || m.entry.agent_fixing_since.is_some() {
             Some((SidebarBadge::Working, None))
         } else {
             Some((SidebarBadge::Failed, None))
@@ -544,9 +567,15 @@ pub fn resolve_sidebar_status(
     if activity == Some(Activity::Working) {
         return Some((SidebarBadge::Working, None));
     }
-    if let Some(entry) = entry {
-        match entry.state {
+    if let Some(m) = matched
+        && m.in_line
+    {
+        match m.entry.state {
             MergeEntryState::Waiting { place } => {
+                return Some((SidebarBadge::Merge(SidebarMergeChip::Waiting(place)), None));
+            }
+            MergeEntryState::WaitsForBase { .. } => {
+                let place = waiting_place_for(m.line, m.entry_idx);
                 return Some((SidebarBadge::Merge(SidebarMergeChip::Waiting(place)), None));
             }
             MergeEntryState::Checking { .. } => {

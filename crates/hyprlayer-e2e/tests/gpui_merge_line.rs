@@ -906,7 +906,10 @@ fn gpui_merge_line() {
     open_pr(&gh.state, "order-history", ready_pr(417, "main"));
     shell.click(&format!("card-merge-ok:{}", ws[2].id));
     let resume_btn = format!("card-merge-resume:{}", ws[3].id);
-    let (live_stopped, _) = shell.wait(Duration::from_secs(60), |d| painted(d, &resume_btn));
+    let (live_stopped, d_stopped) = shell.wait(Duration::from_secs(60), |d| {
+        painted(d, &resume_btn) && painted(d, &format!("sidebar-chip:{}:NEEDS YOU", ws[3].id))
+    });
+    let stopped_asks_resume = sidebar_line(&d_stopped, &ws[3].id).as_deref() == Some("Resume");
     gh.remove_from_main(&sandbox, "bad");
     shell.click(&resume_btn);
     let (live_resumed, _) = shell.wait(Duration::from_secs(60), |d| {
@@ -914,10 +917,11 @@ fn gpui_merge_line() {
     });
     j.guard(
         "live Failed, Blocked, Stopped, and Resume all work against the real engine",
-        live_failed_and_blocked && ws2_ready && live_stopped && live_resumed,
+        live_failed_and_blocked && ws2_ready && live_stopped && stopped_asks_resume && live_resumed,
         json!({
             "failedAndBlocked": live_failed_and_blocked,
             "stopped": live_stopped,
+            "stoppedAsksResume": stopped_asks_resume,
             "resumed": live_resumed,
         }),
     );
@@ -1028,8 +1032,21 @@ fn gpui_merge_line() {
             actions: Vec::new(),
         }),
     );
-    let held_rendered = painted(&shell.dump(), &format!("card:{}", ws[0].id))
-        && painted(&shell.dump(), &format!("sidebar-chip:{}:FAILED", ws[3].id));
+    let d_held = shell.dump();
+    let held_keeps_merge_1 = painted(&d_held, &format!("sidebar-chip:{}:MERGE 1", ws[0].id));
+    let waits_for_base_chip = painted(&d_held, &format!("sidebar-chip:{}:MERGE 2", ws[1].id));
+    shell.click("projects-filter");
+    shell.wait(SETTLE, |d| painted(d, "menu:filter:merge"));
+    shell.click("menu:filter:merge");
+    let (_, d_held_filt) = shell.wait(SETTLE, |d| painted(d, "projects-filter-bar"));
+    let waits_in_merge_filter = painted(&d_held_filt, &format!("workstreams:{}", ws[1].id));
+    shell.click("projects-filter-clear");
+    shell.wait(SETTLE, |d| !painted(d, "projects-filter-bar"));
+    let held_rendered = painted(&d_held, &format!("card:{}", ws[0].id))
+        && painted(&d_held, &format!("sidebar-chip:{}:FAILED", ws[3].id))
+        && held_keeps_merge_1
+        && waits_for_base_chip
+        && waits_in_merge_filter;
 
     let checking_target_line = sample_unshown_states_line(
         &project,
@@ -1075,7 +1092,8 @@ mod capture {
 
     use gpui::{
         AppContext as _, Entity, HeadlessAppContext, Modifiers, MouseButton, MouseDownEvent,
-        MouseMoveEvent, MouseUpEvent, PlatformInput, WindowHandle, point, px, size,
+        MouseMoveEvent, MouseUpEvent, PlatformInput, ScrollDelta, ScrollEvent, WindowHandle, point,
+        px, size,
     };
     use gpui_component::Root;
     use hyprlayer_client::hosts::Target;
@@ -1264,7 +1282,7 @@ mod capture {
             self.dump();
         }
 
-        fn save(&mut self, out: &Path, name: &str) {
+        fn save(&mut self, out: &Path, name: &str) -> image::RgbaImage {
             self.cx.advance_clock(Duration::from_millis(200));
             self.dump();
             let image = self
@@ -1272,15 +1290,40 @@ mod capture {
                 .capture_screenshot(self.window.into())
                 .expect("render offscreen screenshot");
             save_png(&image, &out.join(format!("{name}.png")));
+            image
         }
 
-        fn save_pair(&mut self, out: &Path, stem: &str) {
+        fn save_pair(&mut self, out: &Path, stem: &str) -> (image::RgbaImage, image::RgbaImage) {
             self.set_theme(ThemeMode::Dark);
-            self.save(out, &format!("{stem}-dark"));
+            let dark = self.save(out, &format!("{stem}-dark"));
             self.set_theme(ThemeMode::Light);
-            self.save(out, &format!("{stem}-light"));
+            let light = self.save(out, &format!("{stem}-light"));
             self.set_theme(ThemeMode::Dark);
+            (dark, light)
         }
+    }
+
+    fn save_zoomed_crop(
+        img: &image::RgbaImage,
+        x: u32,
+        y: u32,
+        w: u32,
+        h: u32,
+        scale: u32,
+        path: &Path,
+    ) {
+        let x = x.min(img.width().saturating_sub(1));
+        let y = y.min(img.height().saturating_sub(1));
+        let w = w.min(img.width() - x);
+        let h = h.min(img.height() - y);
+        let cropped = image::imageops::crop_imm(img, x, y, w, h).to_image();
+        let zoomed = image::imageops::resize(
+            &cropped,
+            w * scale,
+            h * scale,
+            image::imageops::FilterType::Nearest,
+        );
+        save_png(&zoomed, path);
     }
 
     pub fn run(io: &Io) {
@@ -1362,7 +1405,28 @@ mod capture {
             pressed_button: None,
             modifiers: Modifiers::default(),
         })]);
-        shell.save_pair(&out, "board-main");
+        let (main_dark, main_light) = shell.save_pair(&out, "board-main");
+        let review_card = shell.bounds(&format!("card:{}", ws[0].id));
+        let crop_x = ((f32::from(review_card.origin.x) - 24.0).max(0.0) * 2.0) as u32;
+        let crop_y = ((f32::from(review_card.origin.y) - 8.0).max(0.0) * 2.0) as u32;
+        save_zoomed_crop(
+            &main_dark,
+            crop_x,
+            crop_y,
+            160,
+            700,
+            2,
+            &out.join("board-line-closeup-dark.png"),
+        );
+        save_zoomed_crop(
+            &main_light,
+            crop_x,
+            crop_y,
+            160,
+            700,
+            2,
+            &out.join("board-line-closeup-light.png"),
+        );
 
         shell.right_click(&format!("card:{}", ws[3].id));
         shell.wait(SETTLE, |d| painted(d, "menu:merge-next"));
@@ -1448,7 +1512,19 @@ mod capture {
         shell.wait(SETTLE, |d| {
             painted(d, &format!("card-merge-ok:{}", ws[0].id))
         });
-        shell.save_pair(&out, "board-needs-ok");
+        let (ok_dark, _) = shell.save_pair(&out, "board-needs-ok");
+        let wait_card = shell.bounds(&format!("card:{}", ws[0].id));
+        let ok_x = ((f32::from(wait_card.origin.x) - 24.0).max(0.0) * 2.0) as u32;
+        let ok_y = ((f32::from(wait_card.origin.y) - 8.0).max(0.0) * 2.0) as u32;
+        save_zoomed_crop(
+            &ok_dark,
+            ok_x,
+            ok_y,
+            160,
+            420,
+            2,
+            &out.join("board-needs-ok-closeup-dark.png"),
+        );
 
         shell.set_state(Some(make_state(sample_unshown_states_line(
             &project,
@@ -1517,6 +1593,16 @@ mod capture {
             painted(d, "psettings-script:check") && painted(d, "psettings-nav:merge")
         });
         shell.save_pair(&out, "project-settings-scripts");
+        let scripts_b = shell.bounds("psettings-scripts");
+        shell.dispatch([PlatformInput::Scroll(ScrollEvent {
+            position: point(
+                scripts_b.origin.x + scripts_b.size.width * 0.5,
+                scripts_b.origin.y + px(200.0),
+            ),
+            delta: ScrollDelta::Pixels(point(px(0.0), px(-300.0))),
+            ..Default::default()
+        })]);
+        shell.save_pair(&out, "project-settings-scripts-check");
         shell.click("psettings-nav:merge");
         shell.wait(SETTLE, |d| painted(d, "psettings-merge"));
         shell.save_pair(&out, "project-settings-merge");

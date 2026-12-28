@@ -93,7 +93,8 @@
           "evidence": {
             "failedAndBlocked": true,
             "resumed": true,
-            "stopped": true
+            "stopped": true,
+            "stoppedAsksResume": true
           },
           "guard": "live Failed, Blocked, Stopped, and Resume all work against the real engine",
           "ok": true
