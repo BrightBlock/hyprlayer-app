@@ -466,7 +466,7 @@ pub struct ClaudeDriver {
     /// The process's cumulative `total_cost_usd` as of its last `result`.
     cost_so_far: Arc<StdMutex<Option<f64>>>,
     budget_cap: Option<f64>,
-    killer: Killer,
+    killer: crate::process::TreeKiller,
     claude_config_dir: Option<PathBuf>,
     home_dir: Option<PathBuf>,
     cwd: PathBuf,
@@ -644,7 +644,7 @@ impl ClaudeDriver {
             }
         })?;
 
-        let pid = child.id();
+        let killer = child.killer();
         let stdin = child.take_stdin().expect("stdin piped");
         let stdout = child.take_stdout().expect("stdout piped");
         let stderr = child.take_stderr().expect("stderr piped");
@@ -692,7 +692,7 @@ impl ClaudeDriver {
                 inbox,
                 cost_so_far,
                 budget_cap: config.max_budget_usd,
-                killer: Killer { pid },
+                killer,
                 claude_config_dir: config.claude_config_dir,
                 home_dir: config.home_dir,
                 cwd: config.cwd,
@@ -1973,29 +1973,3 @@ fn parse_transcript_user_uuids(jsonl: &str) -> Vec<String> {
 }
 
 const INTERRUPT_MARKER: &str = "[Request interrupted by user";
-
-struct Killer {
-    pid: Option<u32>,
-}
-
-impl Killer {
-    fn kill(&self) {
-        let Some(pid) = self.pid else { return };
-        #[cfg(unix)]
-        {
-            unsafe {
-                libc::kill(-(pid as i32), libc::SIGTERM);
-            }
-        }
-        #[cfg(windows)]
-        {
-            let _ = std::process::Command::new("taskkill")
-                .args(["/PID", &pid.to_string(), "/T", "/F"])
-                .creation_flags(0x0800_0000)
-                .output();
-        }
-    }
-}
-
-#[cfg(windows)]
-use std::os::windows::process::CommandExt as _;

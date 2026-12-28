@@ -118,7 +118,7 @@ pub struct CodexDriver {
     link: Arc<Link>,
     stderr_ring: Arc<StdMutex<Vec<String>>>,
     kill_flag: Arc<KillFlag>,
-    killer: Killer,
+    killer: crate::process::TreeKiller,
     paginated: bool,
     lead_write_roots: Option<Vec<PathBuf>>,
 }
@@ -161,7 +161,7 @@ impl CodexDriver {
             }
         })?;
 
-        let pid = child.id();
+        let killer = child.killer();
         let stdin = child.take_stdin().expect("stdin piped");
         let stdout = child.take_stdout().expect("stdout piped");
         let stderr = child.take_stderr().expect("stderr piped");
@@ -200,7 +200,7 @@ impl CodexDriver {
             link,
             stderr_ring,
             kill_flag,
-            killer: Killer { pid },
+            killer,
             paginated: false,
             lead_write_roots: config.lead.as_ref().map(|lead| lead.writable.clone()),
         };
@@ -1330,29 +1330,3 @@ fn auto_decline(link: &Link, id: &Value, method: &str) {
     };
     link.write(json!({ "id": id, "result": result }));
 }
-
-struct Killer {
-    pid: Option<u32>,
-}
-
-impl Killer {
-    fn kill(&self) {
-        let Some(pid) = self.pid else { return };
-        #[cfg(unix)]
-        {
-            unsafe {
-                libc::kill(-(pid as i32), libc::SIGTERM);
-            }
-        }
-        #[cfg(windows)]
-        {
-            let _ = std::process::Command::new("taskkill")
-                .args(["/PID", &pid.to_string(), "/T", "/F"])
-                .creation_flags(0x0800_0000)
-                .output();
-        }
-    }
-}
-
-#[cfg(windows)]
-use std::os::windows::process::CommandExt as _;

@@ -54,7 +54,7 @@ pub struct AgyDriver {
     kill_flag: Arc<KillFlag>,
     pending: PendingReplies,
     state: Arc<StdMutex<Translator>>,
-    killer: Killer,
+    killer: crate::process::TreeKiller,
 }
 
 impl AgyDriver {
@@ -99,7 +99,7 @@ impl AgyDriver {
             }
         };
 
-        let pid = child.id();
+        let killer = child.killer();
         let stdin = child.take_stdin().expect("stdin piped");
         let stdout = child.take_stdout().expect("stdout piped");
         let stderr = child.take_stderr().expect("stderr piped");
@@ -145,7 +145,7 @@ impl AgyDriver {
             kill_flag,
             pending,
             state,
-            killer: Killer { pid },
+            killer,
         };
 
         let (session_id, model) = match driver.handshake(&config).await {
@@ -859,31 +859,3 @@ fn send_events(events: &broadcast::Sender<SessionEvent>, out: Vec<SessionEvent>)
         let _ = events.send(event);
     }
 }
-
-struct Killer {
-    pid: Option<u32>,
-}
-
-impl Killer {
-    fn kill(&self) {
-        let Some(pid) = self.pid else { return };
-        #[cfg(unix)]
-        {
-            // SAFETY: child was spawned in its own process group (`process_group(0)`),
-            // so signalling `-pid` delivers SIGTERM to the child process group.
-            unsafe {
-                libc::kill(-(pid as i32), libc::SIGTERM);
-            }
-        }
-        #[cfg(windows)]
-        {
-            let _ = std::process::Command::new("taskkill")
-                .args(["/PID", &pid.to_string(), "/T", "/F"])
-                .creation_flags(0x0800_0000)
-                .output();
-        }
-    }
-}
-
-#[cfg(windows)]
-use std::os::windows::process::CommandExt as _;

@@ -952,7 +952,36 @@ pub async fn wait_until(mut done: impl FnMut() -> bool, limit: std::time::Durati
 pub struct SupervisedChild {
     child: tokio::process::Child,
     #[cfg(windows)]
-    job: Option<job::JobObject>,
+    job: Option<Arc<job::JobObject>>,
+}
+
+pub struct TreeKiller {
+    pub pid: Option<u32>,
+    #[cfg(windows)]
+    job: Option<Arc<job::JobObject>>,
+}
+
+impl TreeKiller {
+    pub fn kill(&self) {
+        let Some(pid) = self.pid else { return };
+        // SAFETY: the child leads its own process group, so only what it started gets the signal.
+        #[cfg(unix)]
+        unsafe {
+            libc::kill(-(pid as i32), libc::SIGTERM);
+        }
+        #[cfg(windows)]
+        match &self.job {
+            // WHY: `taskkill /T` follows parent ids, so it misses what an exited process started.
+            Some(job) => job.terminate(),
+            None => {
+                use std::os::windows::process::CommandExt as _;
+                let _ = std::process::Command::new("taskkill")
+                    .args(["/PID", &pid.to_string(), "/T", "/F"])
+                    .creation_flags(0x0800_0000)
+                    .output();
+            }
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -995,14 +1024,16 @@ impl SupervisedChild {
         Ok(status)
     }
 
-    pub fn kill_blocking(&self) {
-        let Some(pid) = self.child.id() else { return };
-        #[cfg(unix)]
-        unsafe {
-            libc::kill(-(pid as i32), libc::SIGTERM);
+    pub fn killer(&self) -> TreeKiller {
+        TreeKiller {
+            pid: self.child.id(),
+            #[cfg(windows)]
+            job: self.job.clone(),
         }
-        #[cfg(windows)]
-        let _ = pid;
+    }
+
+    pub fn kill_blocking(&self) {
+        self.killer().kill();
     }
 }
 
@@ -1061,12 +1092,17 @@ pub fn spawn_supervised(cmd: &mut tokio::process::Command) -> std::io::Result<Su
             }
         };
         let child = cmd.spawn()?;
-        if let Some(j) = &job
-            && let Err(e) = j.adopt(&child)
-        {
-            tracing::warn!("could not join child to job, tree may outlive us: {e}");
-        }
-        Ok(SupervisedChild { child, job })
+        let job = job.filter(|job| {
+            job.adopt(&child)
+                .inspect_err(|e| {
+                    tracing::warn!("could not join child to job, tree may outlive us: {e}")
+                })
+                .is_ok()
+        });
+        Ok(SupervisedChild {
+            child,
+            job: job.map(Arc::new),
+        })
     }
 
     #[cfg(not(windows))]
