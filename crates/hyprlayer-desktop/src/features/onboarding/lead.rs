@@ -134,7 +134,7 @@ impl Onboarding {
                 .flex()
                 .flex_col()
                 .gap(zpx(12.0))
-                .child(div().flex().gap(zpx(8.0)).children(cards))
+                .child(div().grid().grid_cols(2).gap(zpx(8.0)).children(cards))
                 .children(notice)
                 .children(install_err)
                 .children(save_err)
@@ -163,13 +163,14 @@ impl Onboarding {
         let selected = found && self.lead.selected == Some(harness);
         let installing = self.lead.installing == Some(harness);
         let card_id = format!("setup-lead:{}", harness.as_str());
+        let box_id = format!("setup-lead-card:{}", harness.as_str());
 
         if found {
             let ver = bare_version(agent.and_then(|a| a.binary.version.as_deref()));
             let el = div()
                 .id(SharedString::from(card_id.clone()))
                 .relative()
-                .flex_1()
+                .w_full()
                 .min_w_0()
                 .h(zpx(60.0))
                 .flex()
@@ -207,7 +208,7 @@ impl Onboarding {
                 )
                 .child(div().flex_1())
                 .child(div().typed(Type::Meta).text_color(t.ink_dim).child(ver));
-            return div().flex_1().min_w_0().child(tracked(card_id, el));
+            return tracked(box_id, div().w_full().min_w_0().child(tracked(card_id, el)));
         }
 
         let has_installer =
@@ -264,8 +265,8 @@ impl Onboarding {
             .into_any_element()
         };
 
-        div()
-            .flex_1()
+        let missing_el = div()
+            .w_full()
             .min_w_0()
             .h(zpx(60.0))
             .px(zpx(14.0))
@@ -291,7 +292,8 @@ impl Onboarding {
                     .child(tool_name(kind)),
             )
             .child(div().flex_1())
-            .child(action)
+            .child(action);
+        tracked(box_id, div().w_full().min_w_0().child(missing_el))
     }
 
     fn render_lead_notice(

@@ -337,8 +337,10 @@ fn gpui_onboarding() {
     let io = Io::start();
 
     #[cfg(feature = "render-capture")]
-    if std::env::var("HYPRLAYER_CAPTURE_ONBOARDING").as_deref() == Ok("only") {
-        capture::run(&io);
+    if let Ok(mode) = std::env::var("HYPRLAYER_CAPTURE_ONBOARDING")
+        && matches!(mode.as_str(), "only" | "lead")
+    {
+        capture::run(&io, mode == "lead");
         return;
     }
 
@@ -432,9 +434,13 @@ fn gpui_onboarding() {
     let (lead_step, d) = shell.wait(SETTLE, |d| {
         step(d) == 2 && setup(d)["canContinue"] == json!(true)
     });
+    let equal_lead_cards = shell
+        .bounds_of("setup-lead-card:claude")
+        .zip(shell.bounds_of("setup-lead-card:codex"))
+        .is_some_and(|(a, b)| (f32::from(a.size.width) - f32::from(b.size.width)).abs() < 1.0);
     j.guard(
         "Lead Engineer preselects Claude Code and enables Next",
-        lead_step && setup(&d)["state"]["selected"] == json!("claude"),
+        lead_step && setup(&d)["state"]["selected"] == json!("claude") && equal_lead_cards,
         json!({ "selected": setup(&d)["state"]["selected"] }),
     );
     shell.click("setup-next");
@@ -1061,7 +1067,7 @@ fn gpui_onboarding() {
 
     #[cfg(feature = "render-capture")]
     if std::env::var_os("HYPRLAYER_CAPTURE_ONBOARDING").is_some() {
-        capture::run(&io);
+        capture::run(&io, false);
     }
 }
 
@@ -1276,6 +1282,24 @@ mod capture {
             }
         }
 
+        fn assert_equal_lead_cards(&mut self, label: &str) {
+            self.dump();
+            let a = self
+                .cx
+                .update(|cx| Tracker::find(cx, "setup-lead-card:claude"))
+                .expect("claude lead card bounds");
+            let b = self
+                .cx
+                .update(|cx| Tracker::find(cx, "setup-lead-card:codex"))
+                .expect("codex lead card bounds");
+            let wa = f32::from(a.size.width);
+            let wb = f32::from(b.size.width);
+            assert!(
+                (wa - wb).abs() < 1.0,
+                "{label}: lead card widths differ ({wa} vs {wb})"
+            );
+        }
+
         fn save(&mut self, out_dir: &Path, name: &str) {
             self.dump();
             let image = self
@@ -1294,7 +1318,7 @@ mod capture {
         }
     }
 
-    pub fn run(io: &Io) {
+    pub fn run(io: &Io, lead_only: bool) {
         let out_dir =
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/e2e/onboarding-screens");
         std::fs::create_dir_all(&out_dir).expect("create onboarding-screens dir");
@@ -1323,8 +1347,10 @@ mod capture {
             });
             sh.click("setup-agent:claude");
             sh.wait(SETTLE, |d| setup(d)["state"]["ticked"] == json!(["claude"]));
-            sh.assert_layout_fits("clis-missing-1280x800", true);
-            sh.save_pair(&out_dir, "01-clis-missing");
+            if !lead_only {
+                sh.assert_layout_fits("clis-missing-1280x800", true);
+                sh.save_pair(&out_dir, "01-clis-missing");
+            }
 
             sh.click(&format!("setup-install:{PM_ID}"));
             sh.wait(AGENTS, |d| {
@@ -1332,148 +1358,164 @@ mod capture {
                     && setup(d)["state"]["git"]["state"] == json!("Ok")
                     && setup(d)["done"]["clis"] == json!(true)
             });
-            sh.save_pair(&out_dir, "02-clis-installed");
+            if !lead_only {
+                sh.save_pair(&out_dir, "02-clis-installed");
+            }
 
             sh.click("setup-next");
             sh.wait(SETTLE, |d| {
                 step(d) == 2 && setup(d)["state"]["selected"] == json!("claude")
             });
-            sh.assert_layout_fits("lead-1280x820", true);
+            sh.assert_layout_fits("lead-1280x800", true);
+            sh.assert_equal_lead_cards("11-lead-claude-ready");
             sh.save_pair(&out_dir, "11-lead-claude-ready");
 
             sh.click("setup-next");
             sh.wait(SETTLE, |d| {
                 step(d) == 3 && setup(d)["state"]["user"] != json!("")
             });
-            sh.assert_layout_fits("thoughts-1280x820", true);
-            sh.save_pair(&out_dir, "15-thoughts-create");
+            if !lead_only {
+                sh.assert_layout_fits("thoughts-1280x800", true);
+                sh.save_pair(&out_dir, "15-thoughts-create");
 
-            sh.set_zoom(4);
-            sh.assert_layout_fits("thoughts-max-zoom", false);
-            sh.save_pair(&out_dir, "22-thoughts-max-zoom");
-            sh.set_zoom(0);
+                sh.set_zoom(4);
+                sh.assert_layout_fits("thoughts-max-zoom", false);
+                sh.save_pair(&out_dir, "22-thoughts-max-zoom");
+                sh.set_zoom(0);
+            }
 
             {
                 let mut sh_sm = HeadlessShell::open(io, &sb, "cap1-sm", 1180.0, 620.0);
                 sh_sm.wait(SETTLE, |d| {
                     step(d) == 3 && setup(d)["state"]["user"] != json!("")
                 });
-                sh_sm.assert_layout_fits("thoughts-1180x620", true);
-                sh_sm.save_pair(&out_dir, "20-thoughts-smallest-1180x620");
+                if !lead_only {
+                    sh_sm.assert_layout_fits("thoughts-1180x620", true);
+                    sh_sm.save_pair(&out_dir, "20-thoughts-smallest-1180x620");
+                }
                 sh_sm.click("setup-back");
                 sh_sm.wait(SETTLE, |d| {
                     step(d) == 2 && setup(d)["state"]["selected"] == json!("claude")
                 });
                 sh_sm.assert_layout_fits("lead-1180x620", true);
+                sh_sm.assert_equal_lead_cards("19-lead-smallest-1180x620");
                 sh_sm.save_pair(&out_dir, "19-lead-smallest-1180x620");
             }
 
-            sh.click("setup-submit");
-            sh.wait(SETTLE, |d| d["setup"].is_null());
+            if !lead_only {
+                sh.click("setup-submit");
+                sh.wait(SETTLE, |d| d["setup"].is_null());
 
-            let nav = sh.cx.read_entity(&sh.desktop, |d, _| d.navigation.clone());
-            sh.cx.update_entity(&nav, |n, cx| {
-                n.go(hyprlayer_desktop::navigation::Route::Settings, cx);
-            });
-            sh.wait(SETTLE, |d| painted(d, "settings:general:rerun-setup"));
-            sh.click("settings:general:rerun-setup");
-            sh.wait(SETTLE, |d| {
-                step(d) == 1 && setup(d)["canContinue"] == json!(true)
-            });
-            sh.click("setup-next");
-            sh.wait(SETTLE, |d| step(d) == 2);
-            sh.click("setup-next");
-            sh.wait(SETTLE, |d| {
-                step(d) == 3 && setup(d)["state"]["configured"] == json!(true)
-            });
-            sh.save_pair(&out_dir, "16-thoughts-already-configured");
+                let nav = sh.cx.read_entity(&sh.desktop, |d, _| d.navigation.clone());
+                sh.cx.update_entity(&nav, |n, cx| {
+                    n.go(hyprlayer_desktop::navigation::Route::Settings, cx);
+                });
+                sh.wait(SETTLE, |d| painted(d, "settings:general:rerun-setup"));
+                sh.click("settings:general:rerun-setup");
+                sh.wait(SETTLE, |d| {
+                    step(d) == 1 && setup(d)["canContinue"] == json!(true)
+                });
+                sh.click("setup-next");
+                sh.wait(SETTLE, |d| step(d) == 2);
+                sh.click("setup-next");
+                sh.wait(SETTLE, |d| {
+                    step(d) == 3 && setup(d)["state"]["configured"] == json!(true)
+                });
+                sh.save_pair(&out_dir, "16-thoughts-already-configured");
+            }
             drop(sh);
             drop(srv);
         }
 
-        {
-            let mut sb = Sandbox::new();
-            std::fs::remove_file(sb.cli_config()).expect("remove CLI config");
-            sb.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
-            let cli = StandInSetupCli::stage(&sb, "1.6.6");
-            cli.write_status(
-                "status",
-                &["claude", "codex", "opencode", "antigravity"],
-                json!([]),
-            );
-            cli.write_status(
-                "linked-status",
-                &["claude", "codex", "opencode", "antigravity"],
-                json!([]),
-            );
-            let real_git = sb.git.clone();
-            let pm = StandInPackageManager::stage(&mut sb, &cli.bin, &real_git);
-            std::fs::write(&pm.git_fail_once, "1").expect("arm git fail");
-            std::fs::write(&pm.codex_always_fail, "1").expect("arm codex fail");
-            set_override_in_settings(&sb, "hyprlayer", &sb.root.join("absent").join("hyprlayer"));
-            set_override_in_settings(&sb, "git", &sb.root.join("absent").join("git"));
+        if !lead_only {
+            {
+                let mut sb = Sandbox::new();
+                std::fs::remove_file(sb.cli_config()).expect("remove CLI config");
+                sb.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
+                let cli = StandInSetupCli::stage(&sb, "1.6.6");
+                cli.write_status(
+                    "status",
+                    &["claude", "codex", "opencode", "antigravity"],
+                    json!([]),
+                );
+                cli.write_status(
+                    "linked-status",
+                    &["claude", "codex", "opencode", "antigravity"],
+                    json!([]),
+                );
+                let real_git = sb.git.clone();
+                let pm = StandInPackageManager::stage(&mut sb, &cli.bin, &real_git);
+                std::fs::write(&pm.git_fail_once, "1").expect("arm git fail");
+                std::fs::write(&pm.codex_always_fail, "1").expect("arm codex fail");
+                set_override_in_settings(
+                    &sb,
+                    "hyprlayer",
+                    &sb.root.join("absent").join("hyprlayer"),
+                );
+                set_override_in_settings(&sb, "git", &sb.root.join("absent").join("git"));
 
-            let srv = io.handle().block_on(Server::start(&sb));
-            let mut sh = HeadlessShell::open(io, &sb, "cap2", 1280.0, 820.0);
-            sh.wait(SETTLE, |d| {
-                step(d) == 1 && painted(d, &format!("setup-install:{PM_ID}"))
-            });
-            sh.click("setup-agent:codex");
-            sh.wait(SETTLE, |d| setup(d)["state"]["ticked"] == json!(["codex"]));
-            sh.click(&format!("setup-install:{PM_ID}"));
-            sh.wait(AGENTS, |d| {
-                setup(d)["state"]["installing"] == json!(false) && painted(d, "setup-install-retry")
-            });
-            sh.save_pair(&out_dir, "03-clis-git-failed");
+                let srv = io.handle().block_on(Server::start(&sb));
+                let mut sh = HeadlessShell::open(io, &sb, "cap2", 1280.0, 820.0);
+                sh.wait(SETTLE, |d| {
+                    step(d) == 1 && painted(d, &format!("setup-install:{PM_ID}"))
+                });
+                sh.click("setup-agent:codex");
+                sh.wait(SETTLE, |d| setup(d)["state"]["ticked"] == json!(["codex"]));
+                sh.click(&format!("setup-install:{PM_ID}"));
+                sh.wait(AGENTS, |d| {
+                    setup(d)["state"]["installing"] == json!(false)
+                        && painted(d, "setup-install-retry")
+                });
+                sh.save_pair(&out_dir, "03-clis-git-failed");
 
-            sh.click("setup-install-retry");
-            sh.wait(AGENTS, |d| {
-                setup(d)["state"]["installing"] == json!(false)
-                    && setup(d)["state"]["git"]["state"] == json!("Ok")
-                    && setup(d)["canContinue"] == json!(true)
-            });
-            sh.save_pair(&out_dir, "04-clis-agent-failed");
-            drop(sh);
-            drop(srv);
-        }
+                sh.click("setup-install-retry");
+                sh.wait(AGENTS, |d| {
+                    setup(d)["state"]["installing"] == json!(false)
+                        && setup(d)["state"]["git"]["state"] == json!("Ok")
+                        && setup(d)["canContinue"] == json!(true)
+                });
+                sh.save_pair(&out_dir, "04-clis-agent-failed");
+                drop(sh);
+                drop(srv);
+            }
 
-        {
-            let sb = Sandbox::new();
-            std::fs::remove_file(sb.cli_config()).expect("remove CLI config");
-            sb.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
-            let cli = StandInSetupCli::stage(&sb, "1.6.6");
-            cli.write_status("status", &[], json!([]));
-            std::fs::write(cli.state_dir.join("fail-link"), "1").expect("arm fail-link");
-            set_override_in_settings(&sb, "hyprlayer", &cli.bin);
+            {
+                let sb = Sandbox::new();
+                std::fs::remove_file(sb.cli_config()).expect("remove CLI config");
+                sb.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
+                let cli = StandInSetupCli::stage(&sb, "1.6.6");
+                cli.write_status("status", &[], json!([]));
+                std::fs::write(cli.state_dir.join("fail-link"), "1").expect("arm fail-link");
+                set_override_in_settings(&sb, "hyprlayer", &cli.bin);
 
-            let srv = io.handle().block_on(Server::start(&sb));
-            let mut sh = HeadlessShell::open(io, &sb, "cap3", 1280.0, 820.0);
-            sh.wait(AGENTS, |d| {
-                step(d) == 1
-                    && setup(d)["state"]["linkError"].is_string()
-                    && painted(d, "setup-link-retry")
-            });
-            sh.save_pair(&out_dir, "05-clis-link-failed");
-            drop(sh);
-            drop(srv);
-        }
+                let srv = io.handle().block_on(Server::start(&sb));
+                let mut sh = HeadlessShell::open(io, &sb, "cap3", 1280.0, 820.0);
+                sh.wait(AGENTS, |d| {
+                    step(d) == 1
+                        && setup(d)["state"]["linkError"].is_string()
+                        && painted(d, "setup-link-retry")
+                });
+                sh.save_pair(&out_dir, "05-clis-link-failed");
+                drop(sh);
+                drop(srv);
+            }
 
-        {
-            let sb = Sandbox::new();
-            std::fs::remove_file(sb.cli_config()).expect("remove CLI config");
-            sb.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
-            let agents_dir = sb.home.join(".claude").join("agents");
-            let skills_dir = sb.home.join(".claude").join("skills");
-            std::fs::create_dir_all(&agents_dir).expect("agents dir");
-            std::fs::create_dir_all(&skills_dir).expect("skills dir");
-            let file1 = agents_dir.join("adjudicator.md");
-            let file2 = skills_dir.join("create_plan");
-            std::fs::write(&file1, b"user-1\n").expect("write 1");
-            std::fs::write(&file2, b"user-2\n").expect("write 2");
+            {
+                let sb = Sandbox::new();
+                std::fs::remove_file(sb.cli_config()).expect("remove CLI config");
+                sb.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
+                let agents_dir = sb.home.join(".claude").join("agents");
+                let skills_dir = sb.home.join(".claude").join("skills");
+                std::fs::create_dir_all(&agents_dir).expect("agents dir");
+                std::fs::create_dir_all(&skills_dir).expect("skills dir");
+                let file1 = agents_dir.join("adjudicator.md");
+                let file2 = skills_dir.join("create_plan");
+                std::fs::write(&file1, b"user-1\n").expect("write 1");
+                std::fs::write(&file2, b"user-2\n").expect("write 2");
 
-            let cli = StandInSetupCli::stage(&sb, "1.6.6");
-            std::fs::write(cli.state_dir.join("has-conflicts"), "1").expect("mark conflicts");
-            cli.write_status(
+                let cli = StandInSetupCli::stage(&sb, "1.6.6");
+                std::fs::write(cli.state_dir.join("has-conflicts"), "1").expect("mark conflicts");
+                cli.write_status(
                 "status",
                 &["codex"],
                 json!([
@@ -1482,88 +1524,89 @@ mod capture {
                     { "path": "~/.agents", "kind": "link", "kept": false, "affects": ["opencode", "antigravity"] }
                 ]),
             );
-            cli.write_status(
-                "resolved-status",
-                &["claude", "codex", "opencode", "antigravity"],
-                json!([]),
-            );
-            set_override_in_settings(&sb, "hyprlayer", &cli.bin);
+                cli.write_status(
+                    "resolved-status",
+                    &["claude", "codex", "opencode", "antigravity"],
+                    json!([]),
+                );
+                set_override_in_settings(&sb, "hyprlayer", &cli.bin);
 
-            let srv = io.handle().block_on(Server::start(&sb));
-            let mut sh = HeadlessShell::open(io, &sb, "cap4", 1280.0, 900.0);
-            sh.wait(SETTLE, |d| {
-                step(d) == 1 && painted(d, "setup-conflict-apply")
-            });
-            sh.save_pair(&out_dir, "06-clis-conflicts");
+                let srv = io.handle().block_on(Server::start(&sb));
+                let mut sh = HeadlessShell::open(io, &sb, "cap4", 1280.0, 900.0);
+                sh.wait(SETTLE, |d| {
+                    step(d) == 1 && painted(d, "setup-conflict-apply")
+                });
+                sh.save_pair(&out_dir, "06-clis-conflicts");
+
+                {
+                    let mut sh_sm = HeadlessShell::open(io, &sb, "cap4-sm", 1180.0, 620.0);
+                    sh_sm.wait(SETTLE, |d| {
+                        step(d) == 1
+                            && setup(d)["state"]["conflicts"]
+                                .as_array()
+                                .is_some_and(|c| c.len() == 3)
+                    });
+                    sh_sm.assert_layout_fits("clis-conflicts-1180x620", false);
+                    sh_sm.save_pair(&out_dir, "18-clis-smallest-1180x620");
+                }
+                sh.set_zoom(4);
+                sh.assert_layout_fits("clis-conflicts-max-zoom", false);
+                sh.save_pair(&out_dir, "21-clis-max-zoom");
+                sh.set_zoom(0);
+
+                sh.click("setup-conflict-keep:2");
+                sh.wait(SETTLE, |d| {
+                    setup(d)["state"]["conflicts"][2]["choice"] == json!("keep")
+                });
+                sh.click("setup-conflict-apply");
+                sh.wait(SETTLE, |d| painted(d, "setup-show-backup"));
+                sh.save_pair(&out_dir, "07-clis-conflicts-resolved");
+                drop(sh);
+                drop(srv);
+            }
 
             {
-                let mut sh_sm = HeadlessShell::open(io, &sb, "cap4-sm", 1180.0, 620.0);
-                sh_sm.wait(SETTLE, |d| {
-                    step(d) == 1
-                        && setup(d)["state"]["conflicts"]
-                            .as_array()
-                            .is_some_and(|c| c.len() == 3)
-                });
-                sh_sm.assert_layout_fits("clis-conflicts-1180x620", false);
-                sh_sm.save_pair(&out_dir, "18-clis-smallest-1180x620");
-            }
-            sh.set_zoom(4);
-            sh.assert_layout_fits("clis-conflicts-max-zoom", false);
-            sh.save_pair(&out_dir, "21-clis-max-zoom");
-            sh.set_zoom(0);
-
-            sh.click("setup-conflict-keep:2");
-            sh.wait(SETTLE, |d| {
-                setup(d)["state"]["conflicts"][2]["choice"] == json!("keep")
-            });
-            sh.click("setup-conflict-apply");
-            sh.wait(SETTLE, |d| painted(d, "setup-show-backup"));
-            sh.save_pair(&out_dir, "07-clis-conflicts-resolved");
-            drop(sh);
-            drop(srv);
-        }
-
-        {
-            let sb = Sandbox::new();
-            std::fs::remove_file(sb.cli_config()).expect("remove CLI config");
-            sb.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
-            let cli = StandInSetupCli::stage(&sb, "1.6.6");
-            std::fs::write(cli.state_dir.join("fail-status"), "1").expect("arm fail-status");
-            cli.write_status_with(
+                let sb = Sandbox::new();
+                std::fs::remove_file(sb.cli_config()).expect("remove CLI config");
+                sb.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
+                let cli = StandInSetupCli::stage(&sb, "1.6.6");
+                std::fs::write(cli.state_dir.join("fail-status"), "1").expect("arm fail-status");
+                cli.write_status_with(
                 "status",
                 &[],
                 json!([]),
                 Some(json!([{ "path": "~/.claude/skills/create_plan/SKILL.md", "affects": ["claude"] }])),
             );
-            set_override_in_settings(&sb, "hyprlayer", &cli.bin);
+                set_override_in_settings(&sb, "hyprlayer", &cli.bin);
 
-            let srv = io.handle().block_on(Server::start(&sb));
-            let mut sh = HeadlessShell::open(io, &sb, "cap5", 1280.0, 820.0);
-            sh.wait(SETTLE, |d| painted(d, "setup-agents-error-retry"));
-            sh.save_pair(&out_dir, "08-clis-agents-error");
+                let srv = io.handle().block_on(Server::start(&sb));
+                let mut sh = HeadlessShell::open(io, &sb, "cap5", 1280.0, 820.0);
+                sh.wait(SETTLE, |d| painted(d, "setup-agents-error-retry"));
+                sh.save_pair(&out_dir, "08-clis-agents-error");
 
-            std::fs::remove_file(cli.state_dir.join("fail-status")).expect("clear fail-status");
-            sh.click("setup-agents-error-retry");
-            sh.wait(SETTLE, |d| painted(d, "setup-replace-edited"));
-            sh.save_pair(&out_dir, "09-clis-edited-files");
-            drop(sh);
-            drop(srv);
-        }
+                std::fs::remove_file(cli.state_dir.join("fail-status")).expect("clear fail-status");
+                sh.click("setup-agents-error-retry");
+                sh.wait(SETTLE, |d| painted(d, "setup-replace-edited"));
+                sh.save_pair(&out_dir, "09-clis-edited-files");
+                drop(sh);
+                drop(srv);
+            }
 
-        {
-            let sb = Sandbox::new();
-            std::fs::remove_file(sb.cli_config()).expect("remove CLI config");
-            sb.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
-            let cli = StandInSetupCli::stage(&sb, "1.6.6");
-            cli.write_status_with("status", &[], json!([]), None);
-            set_override_in_settings(&sb, "hyprlayer", &cli.bin);
+            {
+                let sb = Sandbox::new();
+                std::fs::remove_file(sb.cli_config()).expect("remove CLI config");
+                sb.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
+                let cli = StandInSetupCli::stage(&sb, "1.6.6");
+                cli.write_status_with("status", &[], json!([]), None);
+                set_override_in_settings(&sb, "hyprlayer", &cli.bin);
 
-            let srv = io.handle().block_on(Server::start(&sb));
-            let mut sh = HeadlessShell::open(io, &sb, "cap6", 1280.0, 820.0);
-            sh.wait(AGENTS, |d| painted(d, "setup-reinstall-anyway"));
-            sh.save_pair(&out_dir, "10-clis-unchecked");
-            drop(sh);
-            drop(srv);
+                let srv = io.handle().block_on(Server::start(&sb));
+                let mut sh = HeadlessShell::open(io, &sb, "cap6", 1280.0, 820.0);
+                sh.wait(AGENTS, |d| painted(d, "setup-reinstall-anyway"));
+                sh.save_pair(&out_dir, "10-clis-unchecked");
+                drop(sh);
+                drop(srv);
+            }
         }
 
         {
@@ -1579,10 +1622,11 @@ mod capture {
             sb.stage_tool("codex", "#!/bin/sh\necho 'codex-cli 0.160.0'\n");
 
             let srv = io.handle().block_on(Server::start(&sb));
-            let mut sh = HeadlessShell::open(io, &sb, "cap7", 1280.0, 820.0);
+            let mut sh = HeadlessShell::open(io, &sb, "cap7", 1280.0, 800.0);
             sh.wait(SETTLE, |d| {
                 step(d) == 2 && setup(d)["state"]["need"]["kind"] == json!("update")
             });
+            sh.assert_equal_lead_cards("12-lead-codex-too-old");
             sh.save_pair(&out_dir, "12-lead-codex-too-old");
             drop(sh);
             drop(srv);
@@ -1600,7 +1644,7 @@ mod capture {
             set_override_in_settings(&sb, "hyprlayer", &cli.bin);
 
             let srv = io.handle().block_on(Server::start(&sb));
-            let mut sh = HeadlessShell::open(io, &sb, "cap8", 1280.0, 820.0);
+            let mut sh = HeadlessShell::open(io, &sb, "cap8", 1280.0, 800.0);
             sh.wait(SETTLE, |d| {
                 step(d) == 1 && setup(d)["canContinue"] == json!(true)
             });
@@ -1608,6 +1652,7 @@ mod capture {
             sh.wait(SETTLE, |d| {
                 step(d) == 2 && setup(d)["state"]["showSkip"] == json!(true)
             });
+            sh.assert_equal_lead_cards("13-lead-no-agent");
             sh.save_pair(&out_dir, "13-lead-no-agent");
             drop(sh);
             drop(srv);
@@ -1643,7 +1688,7 @@ mod capture {
             set_override_in_settings(&sb, "hyprlayer", &cli.bin);
 
             let srv = io.handle().block_on(Server::start(&sb));
-            let mut sh = HeadlessShell::open(io, &sb, "cap9", 1280.0, 820.0);
+            let mut sh = HeadlessShell::open(io, &sb, "cap9", 1280.0, 800.0);
             sh.wait(SETTLE, |d| painted(d, "rail-home"));
             let desktop = sh.desktop.clone();
             let _ = sh.cx.update_window(sh.window.into(), |_, window, cx| {
@@ -1656,12 +1701,13 @@ mod capture {
                     && setup(d)["done"]["clis"] == json!(true)
                     && setup(d)["done"]["thoughts"] == json!(true)
             });
+            sh.assert_equal_lead_cards("14-lead-open-hyprlayer");
             sh.save_pair(&out_dir, "14-lead-open-hyprlayer");
             drop(sh);
             drop(srv);
         }
 
-        {
+        if !lead_only {
             let sb = Sandbox::new();
             std::fs::remove_file(sb.cli_config()).expect("remove CLI config");
             let cli = StandInSetupCli::stage(&sb, "1.6.6");
