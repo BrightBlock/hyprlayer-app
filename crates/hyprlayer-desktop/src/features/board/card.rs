@@ -43,8 +43,7 @@ use crate::navigation::Navigation;
 use crate::plan_doc;
 use crate::query::{Query, fetch};
 use crate::state::merge_line::{
-    EntryMatch, LineSegment, can_drag_card, entry_needs_ok, find_entry, merge_foot,
-    rpc_preview_join,
+    EntryMatch, LineSegment, can_drag_card, entry_needs_ok, merge_foot, rpc_preview_join,
 };
 
 type PlanProgress = (u64, usize, Option<(usize, usize)>);
@@ -313,7 +312,7 @@ impl BoardView {
                 .filter(|w| {
                     frame.column(w) == Column::Review
                         && pr_number(w).is_some()
-                        && find_entry(&frame.merge_lines, &w.item.id).is_none_or(|m| !m.in_line)
+                        && frame.merge_entry_for(w).is_none_or(|m| !m.in_line)
                 })
                 .map(|w| w.item.id.as_str())
                 .collect()
@@ -417,10 +416,7 @@ impl BoardView {
         let key = format!("card:{id}");
         let archiving = self.props.archiving.contains(&id);
         let live = frame.live_of(&id);
-        let merge_entry = frame
-            .merge_enabled
-            .then(|| find_entry(&frame.merge_lines, &id))
-            .flatten();
+        let merge_entry = frame.merge_entry_for(w);
         let needs_merge_ok = merge_entry.is_some_and(|m| m.in_line && entry_needs_ok(m.entry));
         let waiting = needs_merge_ok
             || ask.is_some()

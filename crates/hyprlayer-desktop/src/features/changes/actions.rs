@@ -178,6 +178,12 @@ impl ChangesPanel {
                     },
                     move |result, cx| {
                         let _ = panel.update(cx, |this, cx| {
+                            if let Err(err) = &result
+                                && err.code == "merge_github_queue"
+                            {
+                                this.merge_direct(method, cx);
+                                return;
+                            }
                             this.calls.merge = match result {
                                 Ok(_) => Call::Done(()),
                                 Err(e) => Call::Failed(e),
@@ -200,6 +206,24 @@ impl ChangesPanel {
                 }
             },
             window,
+            cx,
+        );
+    }
+
+    fn merge_direct(&mut self, method: MergeMethod, cx: &mut Context<Self>) {
+        let ws = self.workstream.clone();
+        crate::services::call_on(
+            &self.services.connection,
+            &self.services.io,
+            move |c| async move { c.merge_workstream_pr(ws, method).await },
+            |this, result, cx| {
+                let ok = result.is_ok();
+                this.calls.merge = result.map_or_else(Call::Failed, Call::Done);
+                if ok {
+                    this.reread_git(true, cx);
+                }
+                cx.notify();
+            },
             cx,
         );
     }

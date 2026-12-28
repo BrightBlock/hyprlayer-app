@@ -15,7 +15,7 @@ use hyprlayer_models::{
 use hyprlayer_ui::elevation;
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
-use hyprlayer_ui::scale::zpx;
+use hyprlayer_ui::scale::{BASE_REM, zpx};
 use hyprlayer_ui::theme::{Tokens, tokens};
 use hyprlayer_ui::track::{menu_item, menu_row, sized_menu, tracked};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -145,12 +145,14 @@ pub(super) fn render_merge_foot(
             let (project_path, target, approval) =
                 (project_path.clone(), target.clone(), approval.clone());
             let key = format!("card-merge-ok:{workstream_id}");
+            let element_id =
+                SharedString::from(format!("card-merge-ok:{workstream_id}:{}", approval.0));
             let ship = t.ship;
             Some(
                 tracked(
-                    key.clone(),
+                    key,
                     div()
-                        .id(SharedString::from(key))
+                        .id(element_id)
                         .ml_auto()
                         .flex_none()
                         .relative()
@@ -302,6 +304,7 @@ pub(super) struct ActiveDrag {
     pub slots: Vec<DragSlot>,
     pub hovered_slot: Option<usize>,
     pub original_index: Option<usize>,
+    pub started_in_line: bool,
 }
 
 #[derive(Default)]
@@ -362,8 +365,7 @@ impl ReviewGeometry {
         slots: &[DragSlot],
     ) -> Option<usize> {
         let col = self.review_bounds.get()?;
-        let pad = px(120.0);
-        if pointer.x < col.left() - pad || pointer.x > col.right() + pad {
+        if !col.contains(&pointer) {
             return None;
         }
         let bounds = self.card_bounds.borrow();
@@ -383,10 +385,18 @@ impl ReviewGeometry {
     }
 }
 
-pub(super) fn moved_past_threshold(origin: Point<Pixels>, pos: Point<Pixels>) -> bool {
+fn zoom_scale(window: &Window) -> f32 {
+    f32::from(window.rem_size()) / BASE_REM
+}
+
+pub(super) fn moved_past_threshold(
+    origin: Point<Pixels>,
+    pos: Point<Pixels>,
+    window: &Window,
+) -> bool {
     let dx = f32::from(pos.x - origin.x);
     let dy = f32::from(pos.y - origin.y);
-    dx.hypot(dy) >= DRAG_THRESHOLD
+    dx.hypot(dy) > DRAG_THRESHOLD * zoom_scale(window)
 }
 
 pub(super) fn render_lifted_card(

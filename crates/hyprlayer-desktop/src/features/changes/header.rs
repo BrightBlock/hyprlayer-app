@@ -290,7 +290,12 @@ impl ChangesPanel {
     }
 
     pub(super) fn merge_rules(&self, pr: &PrStatus, cx: &App) -> merge::Merge {
-        merge::merge(pr, self.automerge(cx), self.calls.merge.running())
+        merge::merge(
+            pr,
+            self.automerge(cx),
+            self.calls.merge.running(),
+            self.merge_line_enabled(cx),
+        )
     }
 
     /// `PrStatusBar`.
@@ -554,19 +559,24 @@ impl ChangesPanel {
                 let mut items: Vec<AnyElement> = Vec::new();
                 if let Some((project, target, approval, label)) = approve.clone() {
                     let weak = weak.clone();
+                    let approve_id = format!("changes-pr-merge:approve:{}", approval.0);
                     items.push(
-                        menu_item("changes-pr-merge:approve", label, false, false, None, cx)
-                            .on_click(move |_, _, cx| {
-                                let _ = weak.update(cx, |p, cx| {
-                                    p.approve_in_merge_line(
-                                        project.clone(),
-                                        target.clone(),
-                                        approval.clone(),
-                                        cx,
-                                    );
-                                });
-                            })
-                            .into_any_element(),
+                        tracked(
+                            "changes-pr-merge:approve",
+                            menu_item(approve_id, label, false, false, None, cx).on_click(
+                                move |_, _, cx| {
+                                    let _ = weak.update(cx, |p, cx| {
+                                        p.approve_in_merge_line(
+                                            project.clone(),
+                                            target.clone(),
+                                            approval.clone(),
+                                            cx,
+                                        );
+                                    });
+                                },
+                            ),
+                        )
+                        .into_any_element(),
                     );
                 }
                 if can_next {

@@ -42,11 +42,31 @@
       "guards": [
         {
           "evidence": {
+            "midDragTakeOut": true,
+            "obsAttachOnly": true,
+            "outsideCancels": true,
+            "slip5NotLifted": true,
+            "slip5Opened": true,
+            "slip6NoJoin": true
+          },
+          "guard": "observed PR omits Detach, 6px slip does not join, 5px slip opens card, outside drops cancel, and mid-drag take-out stays out",
+          "ok": true
+        }
+      ],
+      "step": "regressions 1, 2, 4, 5: observed PR menu, slip clicks, drop outside Review, and mid-drag take-out"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "autoLabel": "Merge",
+            "autoWordingOk": true,
+            "behindCanJoin": true,
             "inLineMenu": true,
             "joinedLabel": "4th to merge",
             "takenOut": true
           },
-          "guard": "plain click opens workstream and live Merge button joins, shows 4th to merge, and takes out",
+          "guard": "plain click opens workstream, automerge wording/behind-base join work, and live Merge joins and takes out",
           "ok": true
         }
       ],
@@ -101,6 +121,22 @@
         }
       ],
       "step": "live engine: Failed check, Blocked review, Stopped on broken target, and live Resume"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "approvalTokGuarded": true,
+            "githubQueueFellBack": true,
+            "otherRefusalNoFallback": true,
+            "questionBeatsMerged": true,
+            "staleMergedInReview": true
+          },
+          "guard": "waiting question beats Merged, stale Merged PR stays in Review, OK release ignores new approval, and GithubQueue alone falls back",
+          "ok": true
+        }
+      ],
+      "step": "regressions 3, 6, 9: waiting question beats Merged, stale Merged PR ignored, OK button checks approval token, GithubQueue falls back only for github_queue"
     },
     {
       "guards": [

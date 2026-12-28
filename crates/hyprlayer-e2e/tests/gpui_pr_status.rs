@@ -321,7 +321,7 @@ fn gpui_pr_status() {
         json!({ "bar": bar(&d), "sent": sent }),
     );
 
-    j.step("with automerge on, running checks queue an Auto-merge");
+    j.step("with merge_line on and automerge on, running checks keep Merge wording instead of Auto-merge");
     publish(
         &mut j,
         &io,
@@ -331,12 +331,20 @@ fn gpui_pr_status() {
         &branch,
         pr(vec![run("IN_PROGRESS", None)], ""),
     );
-    let (queued, d) = shell.wait(SETTLE, |d| bar(d)["merge"]["queues"] == true);
+    let (queued, d) = shell.wait(SETTLE, |d| {
+        bar(d)["merge"]["can"] == true && bar(d)["merge"]["label"] == "Merge"
+    });
+    let reason_no_github = !bar(&d)["merge"]["reason"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("GitHub");
     j.guard(
-        "the button reads Auto-merge and is enabled, with no reason line",
+        "with merge_line on, the button reads Merge (not Auto-merge) with merge-line wording",
         queued
             && bar(&d)["merge"]["can"] == true
-            && bar(&d)["merge"]["label"] == "Auto-merge"
+            && bar(&d)["merge"]["queues"] == false
+            && bar(&d)["merge"]["label"] == "Merge"
+            && reason_no_github
             && !painted(&d, "changes-pr-merge-reason"),
         json!({ "bar": bar(&d) }),
     );
@@ -396,6 +404,41 @@ fn gpui_pr_status() {
             );
         });
     });
+
+    j.step("with merge_line off and automerge on, running checks queue an Auto-merge and Behind disables Merge");
+    publish(
+        &mut j,
+        &io,
+        &client,
+        &gh,
+        &ws,
+        &branch,
+        pr(vec![run("IN_PROGRESS", None)], ""),
+    );
+    let (off_queued, d_off_q) = shell.wait(SETTLE, |d| bar(d)["merge"]["queues"] == true);
+    publish(
+        &mut j,
+        &io,
+        &client,
+        &gh,
+        &ws,
+        &branch,
+        FakePr {
+            merge_state: "BEHIND",
+            ..pr(passing.clone(), "")
+        },
+    );
+    let (behind_blocked, _) = shell.wait(SETTLE, |d| {
+        bar(d)["merge"]["can"] == false
+            && bar(d)["merge"]["reason"]
+                .as_str()
+                .is_some_and(|r| r.contains("behind"))
+    });
+    j.guard(
+        "with merge_line off, Auto-merge and Behind keep today's rules",
+        off_queued && bar(&d_off_q)["merge"]["label"] == "Auto-merge" && behind_blocked,
+        json!({ "offLabel": bar(&d_off_q)["merge"]["label"], "behindBlocked": behind_blocked }),
+    );
 
     j.step("a merge gh refuses shows its error until dismissed");
     publish(
