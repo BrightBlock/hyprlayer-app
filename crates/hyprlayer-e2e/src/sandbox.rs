@@ -399,6 +399,12 @@ impl Sandbox {
         #[cfg(windows)]
         let run = {
             set_aside(run);
+            // WHY: a real upgrade brings a file with a time of its own, and a link to the shim keeps the old one.
+            let shim = crate::journey::target_and_profile().1.join("sh_stub.exe");
+            hyprlayer_core::process::copy_executable(&shim, run)
+                .and_then(|()| std::fs::File::options().write(true).open(run))
+                .and_then(|exe| exe.set_modified(std::time::SystemTime::now()))
+                .unwrap_or_else(|e| panic!("stage the next {}: {e}", run.display()));
             self.shim_script(&path)
         };
         run

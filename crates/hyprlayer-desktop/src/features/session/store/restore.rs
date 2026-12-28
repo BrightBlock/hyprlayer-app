@@ -91,7 +91,7 @@ pub fn fold_log(
 pub fn fold_onto(entry: &SessionEntry, read: &Read, self_id: Option<&str>) -> Option<Folded> {
     let before = entry.applied_seq;
     let mut view = entry.view.clone();
-    // An attach seeds a live turn's text again, and a dead turn's never reaches the log.
+    // WHY: an attach seeds a live turn's text again, and the log holds a dead turn's as far as it was saved.
     view.retain_items(|it| {
         !matches!(&it.kind, ItemKind::Assistant { streaming: true, parent_id, .. } if !truthy(parent_id))
     });

@@ -36,7 +36,11 @@ pub fn clear_control(sandbox: &Sandbox, name: &str) {
 }
 
 pub fn set_control(sandbox: &Sandbox, name: &str) {
+    write_control(sandbox, name, "");
+}
+
+pub fn write_control(sandbox: &Sandbox, name: &str, contents: &str) {
     let dir = sandbox.root.join("codex-control");
     std::fs::create_dir_all(&dir).expect("create the control dir");
-    std::fs::write(dir.join(name), "").expect("write a control");
+    std::fs::write(dir.join(name), contents).expect("write a control");
 }

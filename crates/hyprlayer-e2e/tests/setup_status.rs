@@ -31,7 +31,7 @@ impl StandInCli {
             "#!/bin/sh\n[ \"$1\" = --version ] && {{ echo 'hyprlayer {version}'; exit 0; }}\n\
              for arg in \"$@\"; do echo \"$arg\" >> '{log}'; done\n\
              echo \"$1 $2: ${{HYPRLAYER_SKIP_AGENT_CHECK:-unset}}\" >> '{checks}'\ncase \"$1 $2\" in\n\
-             \"ai status\") case \"$*\" in *--read-only*) ;; *) [ -f '{installs}' ] && mv '{installs}' '{status}' ;; esac; cat '{status}' ;;\n\
+             \"ai status\") case \"$*\" in *--read-only*) ;; *) [ -f '{installs}' ] && {{ echo one >> '{runs}'; [ -d '{half}' ] && {{ cp -R '{half}'/. '{home}'; mv '{started}' '{status}'; sleep 2; cp -R '{rest}'/. '{home}'; }}; mv '{installs}' '{status}'; }} ;; esac; cat '{status}' ;;\n\
              \"ai resolve\") [ -f '{resolve}' ] && cat '{resolve}' || {{ cat '{refusal}' >&2; exit 1; }} ;;\n\
              \"ai reinstall\") [ -f '{reinstall}' ] && {{ echo 'Saved 2 edited agent files' >&2; exit 0; }}\n\
              echo 'files are in the way' >&2; exit 1 ;;\n\"self-update \") touch '{updating}'; while [ -f '{updating}' ]; do sleep 0.1; done ;;\n*) echo 'not in this stand-in' >&2; exit 1 ;;\nesac\n",
@@ -42,6 +42,11 @@ impl StandInCli {
             reinstall = own("reinstall.json"),
             refusal = own("refusal"),
             installs = own("installs.json"),
+            started = own("started.json"),
+            runs = own("install-runs"),
+            half = own("half"),
+            rest = own("rest"),
+            home = sandbox.home.display(),
             updating = own("updating"),
         );
         let run = sandbox.write_script(&dir.join("hyprlayer"), &script);
@@ -440,16 +445,23 @@ async fn setup_status() {
     );
 
     j.step("the thoughts folder, then the config, can't be read");
-    std::fs::rename(&thoughts, sandbox.home.join("moved")).expect("move the thoughts folder");
-    let moved = setup(&mut j, &client).await["thoughts"].clone();
+    let config = sandbox
+        .read(&sandbox.cli_config())
+        .expect("the CLI's config");
+    let [here, gone] =
+        [thoughts, sandbox.home.join("gone")].map(|folder| json!(folder).to_string());
+    assert!(config.contains(&here), "the config names the folder");
+    std::fs::write(sandbox.cli_config(), config.replace(&here, &gone))
+        .expect("name a folder that is gone");
+    let gone = setup(&mut j, &client).await["thoughts"].clone();
     std::fs::write(sandbox.cli_config(), "{ not json").expect("break the CLI config");
     let broken = setup(&mut j, &client).await["thoughts"]["state"].clone();
     j.guard(
         "each says so instead of passing for not set up",
-        moved["state"] == "unreachable"
-            && moved["why"] == json!({ "kind": "notFound" })
+        gone["state"] == "unreachable"
+            && gone["why"] == json!({ "kind": "notFound" })
             && broken == "configError",
-        json!({ "moved": moved, "broken": broken }),
+        json!({ "gone": gone, "broken": broken }),
     );
 
     j.finish();
@@ -879,11 +891,45 @@ async fn first_run_on_a_released_desktop() {
         .await
         .expect("get_ai_status");
     let args = cli.take_args();
+    let count = |word: &str| args.iter().filter(|arg| *arg == word).count();
     j.guard(
         "the call a released desktop makes installs them, as it always has",
-        status["installed"] == true && args == [&read_only[..], &installing[..]].concat(),
+        status["installed"] == true
+            && args.ends_with(&installing.map(String::from))
+            && count("status") - count("--read-only") == 1,
         json!({ "installed": status["installed"], "args": args }),
     );
+
+    j.step("a released desktop asks both of its questions at once, and the install takes a while");
+    cli.answers("status", never.clone());
+    cli.answers("installs", installed.clone());
+    let mut started = never.clone();
+    started["platforms"][0]["installed"] = json!(true);
+    started["providers"][0]["linked"] = json!(true);
+    cli.answers("started", started);
+    for (part, file) in [
+        ("half", ".claude/agents/herald.md"),
+        ("rest", ".codex/agents/herald.toml"),
+    ] {
+        let file = file
+            .split('/')
+            .fold(cli.dir.join(part), |at, name| at.join(name));
+        std::fs::create_dir_all(file.parent().expect("its dir")).expect("create its dir");
+        std::fs::write(file, "Ours.\n").expect("write what the install brings");
+    }
+    let runs = cli.dir.join("install-runs");
+    let _ = std::fs::remove_file(&runs);
+    let (status, counts) = tokio::join!(client.get_ai_status(), client.agent_harness_counts());
+    let linked = status.expect("get_ai_status").installed;
+    let counts = counts.expect("agent_harness_counts");
+    let counted = counts.iter().filter(|count| count.agents == 1).count();
+    let ran = sandbox.read(&runs).unwrap_or_default().lines().count();
+    j.guard(
+        "one install runs, and both answers are from after it",
+        ran == 1 && linked && counted == 2,
+        json!({ "installs": ran, "all_linked": linked, "agents_counted": counted }),
+    );
+    cli.take_args();
 
     j.step("the agent files are there, in any state");
     let mut unlinked = never.clone();
