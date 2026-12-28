@@ -184,17 +184,21 @@ async fn opencode_resume() {
 
     j.step("stopped work stays stopped when a background command ends");
     let stub_file = |name: &str| sandbox.app_data.join("opencode/opencode-stub").join(name);
-    let notes = || {
+    let told = |text: &str| {
         std::fs::read_to_string(stub_file(&format!("sessions/{opened}.json")))
             .unwrap_or_default()
-            .matches("do not start or go on with the stopped work")
+            .matches(text)
             .count()
     };
-    let without_job = notes();
-    stub_delays(&sandbox, json!({ "reply": 2000, "job": true }));
+    let notes = || told("do not start or go on with the stopped work");
+    stub_delays(&sandbox, json!({ "reply": 2000 }));
     let cut_short = "A turn stopped with a command in the background.";
     send(&mut j, &client, &id, cut_short).await;
     sent(&mut events, cut_short).await;
+    // WHY: the driver asks for the last stop's jobs, and posts its note, before it posts this message.
+    eventually(IO, || told(cut_short) > 0).await;
+    let without_job = notes();
+    stub_delays(&sandbox, json!({ "reply": 2000, "job": true }));
     tokio::time::sleep(Duration::from_millis(200)).await;
     client
         .interrupt_session(id.clone())
