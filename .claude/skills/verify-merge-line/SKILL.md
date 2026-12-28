@@ -55,7 +55,7 @@ a minute. `check.sh 'current-*'` runs only the configs that match and compares n
 `OUT=dir` keeps the logs.
 
 Each config is `MergeLine-<design>-<actors>.cfg`. The `current` design must pass every rule, with
-one exception: the finding below.
+one exception: the first finding below.
 
 | Config | What happens in it |
 |---|---|
@@ -107,6 +107,12 @@ between the runner's last fetch and GitHub's merge gives a tree nobody tested. T
 right after, from the merge commit's tree. It then merges nothing more and runs the check on the
 target as it now is. If that passes, the line goes on by itself; if it fails, it stops
 (`StopsAfterUntested`).
+
+## Known finding: without a check command, the line goes on after such a push
+
+`StopsAfterUntested` fails in `current-target` when added there. A project with no check command has
+nothing to run on a target that moved at the last moment, so the line owes it nothing and merges the next
+group once that combines cleanly and its own checks pass.
 
 ## The steps
 
@@ -160,9 +166,9 @@ GitHub, or a section under the registry's lock.
   is seen on the next look.
 - The approval of a shown command names one stop, so a second press can't approve the next command.
   The model has one press per stop.
-- `current-check` and `current-target` leave `TargetTried` out, and `current-target` also
-  `StopsAfterUntested`: a project without a check has nothing to try a target with. `current-target` leaves
-  `TestedAsMerged` out for the known finding.
+- `current-check` and `current-target` leave `TargetTried` out: a project without a check
+  has nothing to try a target with. `current-target` also leaves out `TestedAsMerged` and
+  `StopsAfterUntested`, for the two findings above.
 - Which repository the line reads and writes, and what files the check finds in its checkout, are not in
   the model. The `merge_line_two_remotes`, `merge_line_renamed_repo`, `merge_line_own_files` and
   `merge_line_linked_copy` scenarios cover them.
