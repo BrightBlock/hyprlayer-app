@@ -961,6 +961,7 @@ impl BoardView {
             "blank": blank.then(|| self.blank_dump(project, cx)),
             "picker": self.picker_dump(project),
             "table": self.table_dump(project, &frame, cx),
+            "tableDetail": self.table_detail_dump(project, &frame, cx),
         })
     }
 }

@@ -65,6 +65,7 @@ pub(super) struct Ws<'a> {
     pub(super) id: &'a str,
     pub(super) title: &'a str,
     pub(super) branch: &'a str,
+    pub(super) lead: bool,
 }
 
 /// What the table reads its rows from.
@@ -155,7 +156,7 @@ pub(super) fn workstream_rows(inputs: &Inputs<'_>) -> Vec<TableRow> {
 }
 
 fn ws_name<'a>(ws: &'a Ws<'a>) -> &'a str {
-    if ws.title.is_empty() {
+    if ws.lead || ws.title.is_empty() {
         ws.branch
     } else {
         ws.title

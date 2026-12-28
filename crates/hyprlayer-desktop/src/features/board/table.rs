@@ -456,10 +456,16 @@ impl Trigger {
     }
 }
 
+fn detail_branch(row: &TableRow) -> Option<&str> {
+    (!row.branch.is_empty() && row.branch != row.workstream).then_some(row.branch.as_str())
+}
+
 impl BoardView {
     fn table_rows(&self, project: &str, frame: &BoardFrame, cx: &App) -> Vec<TableRow> {
         let settings = self.services.app_settings(cx);
-        let lead = self.lead_for(project, cx).and_then(|l| l.session_id);
+        let lead = self.lead_for(project, cx);
+        let lead_session = lead.as_ref().and_then(|l| l.session_id.as_deref());
+        let lead_workstream = lead.as_ref().and_then(|l| l.workstream_id.as_deref());
         let ptys = (self.services.ptys.read(cx).last()).map_or(&[][..], Vec::as_slice);
         let sessions = (self.services.sessions.read(cx).last()).map_or(&[][..], Vec::as_slice);
         let list = match self.props.table_rows {
@@ -471,12 +477,13 @@ impl BoardView {
                 id: &w.item.id,
                 title: &w.item.title,
                 branch: &w.item.branch,
+                lead: w.item.lead || lead_workstream == Some(w.item.id.as_str()),
             })
             .collect();
         let inputs = Inputs {
             workstreams: &workstreams,
             live: &frame.live,
-            lead_session: lead.as_deref(),
+            lead_session,
             ptys,
             sessions,
             settings: settings.as_ref(),
@@ -494,6 +501,7 @@ impl BoardView {
                 let brand = row.agent.as_ref().and_then(|a| a.brand);
                 let shown = json!({
                     "state": row.state.label(),
+                    "workstream": row.workstream,
                     "now": row.now(),
                     "brand": brand.map(|b| format!("{b:?}")),
                 });
@@ -501,6 +509,27 @@ impl BoardView {
             })
             .collect::<Map<_, _>>()
             .into()
+    }
+
+    pub(super) fn table_detail_dump(&self, project: &str, frame: &BoardFrame, cx: &App) -> Value {
+        if self.props.details_hidden {
+            return Value::Null;
+        }
+        let rows = self.table_rows(project, frame, cx);
+        let selected = selected_index(
+            rows.iter().map(|r| r.key.as_str()),
+            self.table_selected.as_deref(),
+        );
+        selected
+            .and_then(|i| rows.get(i))
+            .map(|row| {
+                json!({
+                    "key": row.key,
+                    "workstream": row.workstream,
+                    "branch": detail_branch(row),
+                })
+            })
+            .unwrap_or(Value::Null)
     }
 
     pub(super) fn render_table(
@@ -648,13 +677,13 @@ impl BoardView {
             .flex_wrap()
             .gap_x(zpx(6.0))
             .child(row.workstream.clone())
-            .child(
+            .children(detail_branch(row).map(|branch| {
                 mono(div())
                     .min_w_0()
                     .truncate()
                     .text_color(t.ink_4)
-                    .child(row.branch.clone()),
-            );
+                    .child(branch.to_string())
+            }));
         let close = cx.listener(|board, event: &ClickEvent, _, cx| {
             board.set_details_hidden(true, Trigger::of("close button", event), cx)
         });

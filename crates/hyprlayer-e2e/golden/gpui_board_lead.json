@@ -349,32 +349,38 @@
               "$NOW_AGY": {
                 "brand": "Antigravity",
                 "now": "Running 1 shell command, reading 1 file…",
-                "state": "Working"
+                "state": "Working",
+                "workstream": "Now terminal"
               },
               "$NOW_ASK": {
                 "brand": "Claude",
                 "now": "Fetch · https://e2e.invalid/first second line",
-                "state": "Needs you"
+                "state": "Needs you",
+                "workstream": "Now ask"
               },
               "$NOW_BG": {
                 "brand": "Claude",
                 "now": null,
-                "state": "Background"
+                "state": "Background",
+                "workstream": "Now background"
               },
               "$NOW_CHAT": {
                 "brand": "Claude",
                 "now": "Running 4 shell commands, reading 1 file…",
-                "state": "Working"
+                "state": "Working",
+                "workstream": "Now chat"
               },
               "$NOW_Q": {
                 "brand": "Claude",
                 "now": "Which database? Use the primary",
-                "state": "Needs you"
+                "state": "Needs you",
+                "workstream": "Now question"
               },
               "$NOW_TERMINAL": {
                 "brand": "Claude",
                 "now": "Running 2 shell commands, searching for 1 pattern, calling quarterly_planning_and_forecasting, calling engineering_incident_history_archive…",
-                "state": "Working"
+                "state": "Working",
+                "workstream": "Now terminal"
               }
             }
           },
@@ -517,12 +523,15 @@
         {
           "evidence": {
             "askingVisible": true,
-            "helperNamed": true,
+            "chatWorkstream": "Now chat",
+            "detailBranch": null,
+            "detailWorkstream": "main",
+            "helperWorkstream": "main",
             "leadInAgents": false,
             "leadInWorkstreams": false,
             "leadStillOut": true
           },
-          "guard": "neither view lists the Lead, Agents keeps the Lead-workstream helper, and the dock and sidebar show the Lead asking",
+          "guard": "neither view lists the Lead, Agents shows the Lead-workstream helper by branch in the table and Detail, and the dock and sidebar show the Lead asking",
           "ok": true
         }
       ],

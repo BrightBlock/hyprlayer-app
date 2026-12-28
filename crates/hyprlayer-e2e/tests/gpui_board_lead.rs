@@ -1646,7 +1646,18 @@ fn gpui_board_lead() {
     });
     let lead_in_agents = painted(&d_agents, &format!("table-row:{tools_lead_session}"))
         || !table_row(&d_agents, &tools_lead_session).is_null();
-    let helper_named = painted(&d_agents, &format!("table-workstream:{helper}"));
+    let helper_workstream = table_row(&d_agents, &helper)["workstream"].clone();
+    let chat_workstream = table_row(&d_agents, &chat)["workstream"].clone();
+    if !painted(&shell.dump(), "table-detail-close") {
+        shell.click("table-details");
+        shell.wait(SETTLE, |d| painted(d, "table-detail-close"));
+    }
+    shell.click(&format!("table-row:{helper}"));
+    let (detail_shown, d_detail) = shell.wait(SETTLE, |d| {
+        d["shell"]["board"]["tableDetail"]["key"] == json!(helper)
+    });
+    let detail_workstream = d_detail["shell"]["board"]["tableDetail"]["workstream"].clone();
+    let detail_branch = d_detail["shell"]["board"]["tableDetail"]["branch"].clone();
     shell.click("table-rows-workstreams");
     let (ws_shown, d_ws) = shell.wait(SETTLE, |d| painted(d, &format!("table-row:{chat_ws}")));
     let lead_in_ws = painted(&d_ws, &format!("table-row:{tools_lead_ws}"))
@@ -1675,11 +1686,15 @@ fn gpui_board_lead() {
     goal_stub::clear(&sandbox, "ask-question");
     let _ = io.handle().block_on(client.kill_session(helper));
     j.guard(
-        "neither view lists the Lead, Agents keeps the Lead-workstream helper, and the dock and sidebar show the Lead asking",
+        "neither view lists the Lead, Agents shows the Lead-workstream helper by branch in the table and Detail, and the dock and sidebar show the Lead asking",
         helper_settled
             && agents_shown
             && !lead_in_agents
-            && helper_named
+            && helper_workstream == json!("main")
+            && chat_workstream == json!("Now chat")
+            && detail_shown
+            && detail_workstream == json!("main")
+            && detail_branch.is_null()
             && ws_shown
             && !lead_in_ws
             && ask_sent
@@ -1687,7 +1702,10 @@ fn gpui_board_lead() {
             && lead_still_out,
         json!({
             "leadInAgents": lead_in_agents,
-            "helperNamed": helper_named,
+            "helperWorkstream": helper_workstream,
+            "chatWorkstream": chat_workstream,
+            "detailWorkstream": detail_workstream,
+            "detailBranch": detail_branch,
             "leadInWorkstreams": lead_in_ws,
             "askingVisible": asking_visible,
             "leadStillOut": lead_still_out,
