@@ -77,6 +77,8 @@ pub fn agent_title(id: &str, cx: &App) -> Option<String> {
 }
 
 impl Services {
+    // WHY: Services holds the app's top-level Entity handles; Desktop::new wires them once.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         connection: Entity<Connection>,
         io: Io,

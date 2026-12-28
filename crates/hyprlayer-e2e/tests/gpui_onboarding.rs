@@ -1704,7 +1704,10 @@ fn gpui_onboarding() {
         std::fs::create_dir_all(&remote_notes).expect("create remote-notes");
         let staged_git = s14.write_script(
             &remote_bin.join("git"),
-            &format!("#!/bin/sh\nexec '{}' \"$@\"\n", s14.git.display()),
+            &format!(
+                "#!/bin/sh\nexec '{}' \"$@\"\n",
+                s14.git.display().to_string().replace('\\', "/")
+            ),
         );
         let git_entry = staged_git
             .file_name()
@@ -3062,7 +3065,10 @@ mod capture {
                 std::fs::create_dir_all(&remote_notes).expect("create remote-notes");
                 sb.write_script(
                     &remote_bin.join("git"),
-                    &format!("#!/bin/sh\nexec '{}' \"$@\"\n", sb.git.display()),
+                    &format!(
+                        "#!/bin/sh\nexec '{}' \"$@\"\n",
+                        sb.git.display().to_string().replace('\\', "/")
+                    ),
                 );
                 set_override_in_settings(&sb, "hyprlayer", &cli.bin);
                 set_override_in_settings(&sb, "git", &sb.root.join("absent").join("git"));
