@@ -59,6 +59,22 @@
       "guards": [
         {
           "evidence": {
+            "leadPanelCancelled": true,
+            "scrollDuringDrag": true,
+            "scrolledDrop": true,
+            "scrolledHover": true,
+            "titleBarCancelled": true
+          },
+          "guard": "scrolled drop works, title bar 73px above cancels, scroll during drag agrees with drop, and open Lead panel cancels",
+          "ok": true
+        }
+      ],
+      "step": "recheck 1, 3, 4: scrolled Review drop + title bar cancel, scroll during drag agrees with drop, and open Lead panel cancels drag"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "autoLabel": "Merge",
             "autoWordingOk": true,
             "behindCanJoin": true,
@@ -127,12 +143,14 @@
         {
           "evidence": {
             "approvalTokGuarded": true,
+            "closedPrNotMerged": true,
             "githubQueueFellBack": true,
             "otherRefusalNoFallback": true,
             "questionBeatsMerged": true,
-            "staleMergedInReview": true
+            "staleMergedInReview": true,
+            "switchedBranchImplementing": true
           },
-          "guard": "waiting question beats Merged, stale Merged PR stays in Review, OK release ignores new approval, and GithubQueue alone falls back",
+          "guard": "waiting question beats Merged, stale/no-PR/closed-PR Merged entries ignored, OK release ignores new approval, and GithubQueue falls back even after navigating away",
           "ok": true
         }
       ],

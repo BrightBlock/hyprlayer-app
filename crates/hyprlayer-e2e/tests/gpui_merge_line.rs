@@ -3,8 +3,8 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AppContext as _, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    PlatformInput, Point, point, px,
+    AppContext as _, Focusable as _, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent, point, px,
 };
 use hyprlayer_core::models::{
     MergeApproval, MergeBlock, MergeEntry, MergeEntryState, MergeGroup, MergeHold,
@@ -166,6 +166,7 @@ struct Ws {
     id: String,
     title: String,
     pr: u32,
+    worktree: PathBuf,
 }
 
 fn create_branch_ws(
@@ -192,6 +193,7 @@ fn create_branch_ws(
         ))
         .expect("create_workstream");
     let id = text(&created, "/item/id");
+    let worktree = PathBuf::from(text(&created, "/item/worktreePath"));
     if attach {
         io.handle()
             .block_on(j.call(
@@ -211,6 +213,7 @@ fn create_branch_ws(
         id,
         title: title.to_string(),
         pr,
+        worktree,
     }
 }
 
@@ -855,6 +858,229 @@ fn gpui_merge_line() {
         }),
     );
 
+    j.step("recheck 1, 3, 4: scrolled Review drop + title bar cancel, scroll during drag agrees with drop, and open Lead panel cancels drag");
+    io.handle().block_on(async {
+        for idx in [0, 1, 5] {
+            let _ = client
+                .join_merge_line(ws[idx].id.clone(), MergePlace::Back, None)
+                .await;
+        }
+        let _ = client
+            .move_merge_entry(ws[0].id.clone(), MergePlace::Next)
+            .await;
+        let _ = client
+            .move_merge_entry(
+                ws[1].id.clone(),
+                MergePlace::After {
+                    workstream_id: ws[0].id.clone(),
+                },
+            )
+            .await;
+        let _ = client
+            .move_merge_entry(
+                ws[2].id.clone(),
+                MergePlace::After {
+                    workstream_id: ws[1].id.clone(),
+                },
+            )
+            .await;
+        let _ = client
+            .move_merge_entry(
+                ws[3].id.clone(),
+                MergePlace::After {
+                    workstream_id: ws[2].id.clone(),
+                },
+            )
+            .await;
+        let _ = client
+            .move_merge_entry(
+                ws[4].id.clone(),
+                MergePlace::After {
+                    workstream_id: ws[3].id.clone(),
+                },
+            )
+            .await;
+        let _ = client
+            .move_merge_entry(ws[5].id.clone(), MergePlace::Back)
+            .await;
+    });
+    let six_order = json!([ws[0].id, ws[1].id, ws[2].id, ws[3].id, ws[4].id, ws[5].id]);
+    shell.wait(SETTLE, |d| {
+        d["shell"]["board"]["mergeLine"]["inLine"] == six_order
+    });
+    shell.resize(1440.0, 620.0);
+    shell.next_frames(4);
+
+    let ws0_pt = center_of(&mut shell, &format!("card:{}", ws[0].id));
+    let ws2_pt = center_of(&mut shell, &format!("card:{}", ws[2].id));
+    begin_drag(&mut shell, ws0_pt, ws2_pt);
+    let slot_before_scroll = shell.dump()["shell"]["board"]["mergeLine"]["hoveredSlot"].as_u64();
+    let rev_center = center_of(&mut shell, "column:review");
+    dispatch_pointer(
+        &mut shell,
+        [PlatformInput::Scroll(ScrollEvent {
+            position: rev_center,
+            delta: ScrollDelta::Pixels(point(px(0.0), px(-180.0))),
+            ..Default::default()
+        })],
+    );
+    shell.next_frames(4);
+    let slot_after_scroll = shell.dump()["shell"]["board"]["mergeLine"]["hoveredSlot"].as_u64();
+    release_drag(&mut shell, ws2_pt);
+    shell.wait(SETTLE, |d| {
+        d["shell"]["board"]["mergeLine"]["pending"] == false
+    });
+    let landed_after_scroll = shell.dump()["shell"]["board"]["mergeLine"]["inLine"]
+        .as_array()
+        .and_then(|arr| arr.iter().position(|v| v == &json!(ws[0].id)))
+        .map(|i| i as u64);
+    let scroll_during_drag_agrees = slot_after_scroll.is_some()
+        && slot_after_scroll != slot_before_scroll
+        && slot_after_scroll == landed_after_scroll;
+    io.handle()
+        .block_on(client.move_merge_entry(ws[0].id.clone(), MergePlace::Next))
+        .expect("restore ws0 first");
+    shell.wait(SETTLE, |d| {
+        d["shell"]["board"]["mergeLine"]["inLine"] == six_order
+    });
+
+    let rev_center = center_of(&mut shell, "column:review");
+    for _ in 0..3 {
+        dispatch_pointer(
+            &mut shell,
+            [PlatformInput::Scroll(ScrollEvent {
+                position: rev_center,
+                delta: ScrollDelta::Pixels(point(px(0.0), px(-300.0))),
+                ..Default::default()
+            })],
+        );
+    }
+    shell.next_frames(4);
+    let ws5_pt = center_of(&mut shell, &format!("card:{}", ws[5].id));
+    let ws4_b = shell
+        .bounds_of(&format!("card:{}", ws[4].id))
+        .expect("ws4 bounds scrolled");
+    let above_ws4 = point(
+        ws4_b.origin.x + ws4_b.size.width * 0.5,
+        ws4_b.origin.y + px(8.0),
+    );
+    begin_drag(&mut shell, ws5_pt, above_ws4);
+    let scrolled_hover_ok = shell.dump()["shell"]["board"]["mergeLine"]["hoveredSlot"] == json!(4);
+    release_drag(&mut shell, above_ws4);
+    let (scrolled_drop_ok, _) = shell.wait(Duration::from_secs(5), |d| {
+        d["shell"]["board"]["mergeLine"]["pending"] == false
+            && d["shell"]["board"]["mergeLine"]["inLine"]
+                == json!([ws[0].id, ws[1].id, ws[2].id, ws[3].id, ws[5].id, ws[4].id])
+    });
+
+    let before_title_drop = shell.dump()["shell"]["board"]["mergeLine"]["inLine"].clone();
+    let ws5_pt = center_of(&mut shell, &format!("card:{}", ws[5].id));
+    let ws4_b = shell
+        .bounds_of(&format!("card:{}", ws[4].id))
+        .expect("ws4 bounds for title drop");
+    let over_ws4 = point(
+        ws4_b.origin.x + ws4_b.size.width * 0.5,
+        ws4_b.origin.y + px(8.0),
+    );
+    let rev_b_scrolled = shell.bounds_of("column:review").expect("review bounds");
+    let title_bar_73 = point(
+        rev_b_scrolled.origin.x + rev_b_scrolled.size.width * 0.5,
+        (rev_b_scrolled.origin.y - px(73.0)).max(px(4.0)),
+    );
+    begin_drag(&mut shell, ws5_pt, over_ws4);
+    dispatch_pointer(
+        &mut shell,
+        [PlatformInput::MouseMove(MouseMoveEvent {
+            position: title_bar_73,
+            pressed_button: Some(MouseButton::Left),
+            modifiers: Modifiers::default(),
+        })],
+    );
+    let title_bar_cleared = shell.dump()["shell"]["board"]["mergeLine"]["hoveredSlot"].is_null();
+    release_drag(&mut shell, title_bar_73);
+    shell.next_frames(4);
+    let title_bar_cancelled = title_bar_cleared
+        && shell.dump()["shell"]["board"]["mergeLine"]["inLine"] == before_title_drop;
+
+    shell.resize(1440.0, 900.0);
+    io.handle().block_on(async {
+        for idx in [0, 1, 5] {
+            let _ = client.take_out_merge_entry(ws[idx].id.clone()).await;
+        }
+    });
+    shell.wait(SETTLE, |d| {
+        d["shell"]["board"]["mergeLine"]["inLine"] == json!([ws[2].id, ws[3].id, ws[4].id])
+    });
+
+    shell.nav(|n, window, cx| {
+        if let Some(a) = n.lead_ask(cx) {
+            a.read(cx).input.read(cx).focus_handle(cx).focus(window, cx);
+        }
+    });
+    shell.type_text("E2E_LEAD");
+    shell.key("enter");
+    shell.wait(Duration::from_secs(30), |d| {
+        d["shell"]["lead"]["dock"] == "open" && painted(d, "lead-dock-panel")
+    });
+    shell.click("lead-dock-minimize");
+    shell.wait(SETTLE, |d| {
+        d["shell"]["lead"]["dock"] == "closed" && painted(d, &format!("card:{}", ws[3].id))
+    });
+    let ws3_pt = center_of(&mut shell, &format!("card:{}", ws[3].id));
+    let ws2_b = shell
+        .bounds_of(&format!("card:{}", ws[2].id))
+        .expect("ws2 bounds for lead overlay");
+    let over_ws2 = point(
+        ws2_b.origin.x + ws2_b.size.width * 0.5,
+        ws2_b.origin.y + px(8.0),
+    );
+    begin_drag(&mut shell, ws3_pt, over_ws2);
+    shell.chord("lead.open");
+    shell.wait(SETTLE, |d| {
+        d["shell"]["lead"]["dock"] == "open" && painted(d, "lead-dock-panel")
+    });
+    let over_lead = point(over_ws2.x + px(2.0), over_ws2.y + px(2.0));
+    dispatch_pointer(
+        &mut shell,
+        [PlatformInput::MouseMove(MouseMoveEvent {
+            position: over_lead,
+            pressed_button: Some(MouseButton::Left),
+            modifiers: Modifiers::default(),
+        })],
+    );
+    let lead_cleared = shell.dump()["shell"]["board"]["mergeLine"]["hoveredSlot"].is_null();
+    release_drag(&mut shell, over_lead);
+    shell.next_frames(4);
+    let lead_panel_cancelled = lead_cleared
+        && shell.dump()["shell"]["board"]["mergeLine"]["inLine"]
+            == json!([ws[2].id, ws[3].id, ws[4].id]);
+    if !lead_panel_cancelled {
+        let _ = io
+            .handle()
+            .block_on(client.move_merge_entry(ws[2].id.clone(), MergePlace::Next));
+    }
+    shell.click("lead-dock-minimize");
+    shell.wait(SETTLE, |d| {
+        d["shell"]["lead"]["dock"] == "closed"
+            && d["shell"]["board"]["mergeLine"]["inLine"] == json!([ws[2].id, ws[3].id, ws[4].id])
+    });
+
+    j.guard(
+        "scrolled drop works, title bar 73px above cancels, scroll during drag agrees with drop, and open Lead panel cancels",
+        scrolled_hover_ok
+            && scrolled_drop_ok
+            && title_bar_cancelled
+            && scroll_during_drag_agrees
+            && lead_panel_cancelled,
+        json!({
+            "scrolledHover": scrolled_hover_ok,
+            "scrolledDrop": scrolled_drop_ok,
+            "titleBarCancelled": title_bar_cancelled,
+            "scrollDuringDrag": scroll_during_drag_agrees,
+            "leadPanelCancelled": lead_panel_cancelled,
+        }),
+    );
+
     j.step("live engine: plain click opens workstream, Merge joins the line, shows place pill, and Take out removes it");
     io.handle().block_on(async {
         let mut settings = client.get_app_settings().await.expect("get_app_settings");
@@ -1217,36 +1443,91 @@ fn gpui_merge_line() {
     });
     shell.click("changes-pr-merge");
     shell.wait(SETTLE, |d| painted(d, "changes-pr-merge:squash"));
+    let proj_away = project.clone();
     shell.click("changes-pr-merge:squash");
-    let (github_queue_fell_back, _) = shell.wait(Duration::from_secs(10), |d| {
-        painted(d, "changes-pr-archive")
-            && fake_gh::merges(&gh.state)
-                .iter()
-                .any(|m| m == "#418 --squash main")
+    shell.nav(move |n, _, cx| {
+        n.changes = None;
+        n.go(Route::project(&proj_away), cx);
     });
-    let proj_back = project.clone();
-    shell.nav(move |n, _, cx| n.go(Route::project(&proj_back), cx));
+    let (github_queue_fell_back, _) = shell.wait(Duration::from_secs(10), |_| {
+        fake_gh::merges(&gh.state)
+            .iter()
+            .any(|m| m == "#418 --squash main")
+    });
     shell.wait(SETTLE, |d| painted(d, &format!("card:{}", ws[4].id)));
+
+    io.handle().block_on(async {
+        client
+            .detach_workstream_pr(ws[0].id.clone())
+            .await
+            .expect("detach ws0 pr");
+    });
+    sandbox.git(&ws[0].worktree, &["switch", "-c", "next-work"]);
+    std::fs::write(ws[0].worktree.join("next.txt"), "new work\n").expect("write next.txt");
+    sandbox.git(&ws[0].worktree, &["add", "next.txt"]);
+    sandbox.git(
+        &ws[0].worktree,
+        &["commit", "--quiet", "--message", "Next work"],
+    );
+    let _ = io
+        .handle()
+        .block_on(client.workstream_pr_status(ws[0].id.clone()));
+
+    io.handle().block_on(async {
+        client
+            .detach_workstream_pr(ws[2].id.clone())
+            .await
+            .expect("detach ws2 pr");
+    });
+    open_pr(&gh.state, "guest-checkout", FakePr::new(419, "CLOSED"));
+    let _ = io
+        .handle()
+        .block_on(client.workstream_pr_status(ws[2].id.clone()));
+    shell.nav(|n, _, cx| n.services.workstreams.update(cx, |q, cx| q.invalidate(cx)));
+    shell.next_frames(4);
 
     let now_r = now_ms();
     let mut stale_merged_line = sample_needs_ok_line(&project, &ws, now_r);
-    stale_merged_line.out.push(MergeEntry {
-        workstream_id: ws[4].id.clone(),
-        title: ws[4].title.clone(),
-        pr_number: 400,
-        pr_url: "https://github.com/e2e/demo/pull/400".to_string(),
-        method: MergeMethod::Squash,
-        state: MergeEntryState::Merged {
-            at: now_r - 60_000.0,
-        },
-        group_id: None,
-        stacked_on: None,
-        places: MergePlaces::default(),
-        agent_fixing_since: None,
-    });
     stale_merged_line
         .in_line
-        .retain(|e| e.workstream_id != ws[4].id);
+        .retain(|e| e.workstream_id != ws[4].id && e.workstream_id != ws[2].id);
+    for (idx, pr_num) in [(4usize, 400u32), (0, 412), (2, 420)] {
+        stale_merged_line.out.push(MergeEntry {
+            workstream_id: ws[idx].id.clone(),
+            title: ws[idx].title.clone(),
+            pr_number: pr_num,
+            pr_url: format!("https://github.com/e2e/demo/pull/{pr_num}"),
+            method: MergeMethod::Squash,
+            state: MergeEntryState::Merged {
+                at: now_r - 60_000.0,
+            },
+            group_id: None,
+            stacked_on: None,
+            places: MergePlaces::default(),
+            agent_fixing_since: None,
+        });
+    }
+    let mut no_pr_merged_line = stale_merged_line.clone();
+    no_pr_merged_line
+        .in_line
+        .retain(|e| e.workstream_id != ws[0].id);
+    seed_merge_state(
+        &mut shell,
+        Some(TestMergeState {
+            enabled: true,
+            lines: HashMap::from([(project.clone(), vec![no_pr_merged_line])]),
+            previews: HashMap::new(),
+            methods: HashMap::from([(project.clone(), MergeMethod::Squash)]),
+            refuse_next: None,
+            actions: Vec::new(),
+        }),
+    );
+    let d_no_pr = shell.dump();
+    let switched_branch_implementing = column(&d_no_pr, "implementing").contains(&ws[0].id)
+        && !column(&d_no_pr, "merged").contains(&ws[0].id);
+    let closed_pr_not_merged = !column(&d_no_pr, "merged").contains(&ws[2].id);
+    let stale_merged_stayed_review = column(&d_no_pr, "review").contains(&ws[4].id);
+
     seed_merge_state(
         &mut shell,
         Some(TestMergeState {
@@ -1258,7 +1539,6 @@ fn gpui_merge_line() {
             actions: Vec::new(),
         }),
     );
-    let stale_merged_stayed_review = column(&shell.dump(), "review").contains(&ws[4].id);
 
     let ok_pt = center_of(&mut shell, &format!("card-merge-ok:{}", ws[0].id));
     dispatch_pointer(
@@ -1296,15 +1576,19 @@ fn gpui_merge_line() {
     let approval_tok_guarded =
         shell.nav(|n, _, cx| n.services.merge_lines.read(cx).test_actions().is_empty());
     j.guard(
-        "waiting question beats Merged, stale Merged PR stays in Review, OK release ignores new approval, and GithubQueue alone falls back",
+        "waiting question beats Merged, stale/no-PR/closed-PR Merged entries ignored, OK release ignores new approval, and GithubQueue falls back even after navigating away",
         question_beats_merged
             && stale_merged_stayed_review
+            && switched_branch_implementing
+            && closed_pr_not_merged
             && approval_tok_guarded
             && other_refusal_no_fallback
             && github_queue_fell_back,
         json!({
             "questionBeatsMerged": question_beats_merged,
             "staleMergedInReview": stale_merged_stayed_review,
+            "switchedBranchImplementing": switched_branch_implementing,
+            "closedPrNotMerged": closed_pr_not_merged,
             "approvalTokGuarded": approval_tok_guarded,
             "otherRefusalNoFallback": other_refusal_no_fallback,
             "githubQueueFellBack": github_queue_fell_back,

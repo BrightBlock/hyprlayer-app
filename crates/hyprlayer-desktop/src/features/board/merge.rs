@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, Bounds, Context, Div, FontWeight, Hsla, InteractiveElement as _,
+    AnyElement, App, Bounds, Context, Div, FontWeight, Hitbox, Hsla, InteractiveElement as _,
     IntoElement as _, MouseButton, ParentElement as _, Pixels, Point, SharedString, Size,
     StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div, px,
 };
@@ -305,6 +305,7 @@ pub(super) struct ActiveDrag {
     pub hovered_slot: Option<usize>,
     pub original_index: Option<usize>,
     pub started_in_line: bool,
+    pub last_scroll_y: Pixels,
 }
 
 #[derive(Default)]
@@ -349,6 +350,7 @@ impl BoardDrag {
 pub(super) struct ReviewGeometry {
     pub board_origin: Rc<Cell<Point<Pixels>>>,
     pub review_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    pub review_hitbox: Rc<RefCell<Option<Hitbox>>>,
     pub card_bounds: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
     pub review_order: Rc<RefCell<Vec<String>>>,
 }
@@ -358,14 +360,29 @@ impl ReviewGeometry {
         self.card_bounds.borrow_mut().clear();
     }
 
+    pub(super) fn shift_cards(&self, dy: Pixels) {
+        for bounds in self.card_bounds.borrow_mut().values_mut() {
+            bounds.origin.y += dy;
+        }
+    }
+
     pub(super) fn hit_slot(
         &self,
         pointer: Point<Pixels>,
         dragged_id: &str,
         slots: &[DragSlot],
+        window: &Window,
     ) -> Option<usize> {
         let col = self.review_bounds.get()?;
         if !col.contains(&pointer) {
+            return None;
+        }
+        let unoccluded = self
+            .review_hitbox
+            .borrow()
+            .as_ref()
+            .is_some_and(|h| h.is_hovered_at(pointer, window));
+        if !unoccluded {
             return None;
         }
         let bounds = self.card_bounds.borrow();

@@ -166,6 +166,13 @@ impl ChangesPanel {
                 .view(cx)
                 .map_or_else(String::new, |v| v.item.title.clone());
             let pr_number = self.known(cx).map_or(0, |p| p.number);
+            let ws_direct = ws.clone();
+            let (connection, io, nav, workstreams) = (
+                self.services.connection.clone(),
+                self.services.io.clone(),
+                self.services.nav.clone(),
+                self.workstreams.clone(),
+            );
             let panel = cx.weak_entity();
             services.merge_lines.update(cx, |ml, cx| {
                 ml.join(
@@ -177,19 +184,54 @@ impl ChangesPanel {
                         method: Some(method),
                     },
                     move |result, cx| {
-                        let _ = panel.update(cx, |this, cx| {
-                            if let Err(err) = &result
-                                && err.code == "merge_github_queue"
+                        if let Err(err) = &result
+                            && err.code == "merge_github_queue"
+                        {
+                            if panel
+                                .update(cx, |this, cx| this.merge_direct(method, cx))
+                                .is_err()
                             {
-                                this.merge_direct(method, cx);
-                                return;
+                                let Some(client) = connection.read(cx).client() else {
+                                    let _ = nav.update(cx, |n, cx| {
+                                        n.fail(&UiError::disconnected(), cx);
+                                    });
+                                    return;
+                                };
+                                let handle = io.handle().clone();
+                                cx.spawn(async move |cx| {
+                                    let res = handle
+                                        .spawn(async move {
+                                            client.merge_workstream_pr(ws_direct, method).await
+                                        })
+                                        .await;
+                                    cx.update(|cx| match res {
+                                        Ok(Ok(())) => {
+                                            workstreams.update(cx, |q, cx| q.invalidate(cx));
+                                        }
+                                        Ok(Err(err)) => {
+                                            let ui = UiError::from(err);
+                                            let _ = nav.update(cx, |n, cx| n.fail(&ui, cx));
+                                        }
+                                        Err(_) => {}
+                                    });
+                                })
+                                .detach();
                             }
-                            this.calls.merge = match result {
-                                Ok(_) => Call::Done(()),
-                                Err(e) => Call::Failed(e),
-                            };
-                            cx.notify();
-                        });
+                            return;
+                        }
+                        if panel
+                            .update(cx, |this, cx| {
+                                this.calls.merge = match result {
+                                    Ok(_) => Call::Done(()),
+                                    Err(ref e) => Call::Failed(e.clone()),
+                                };
+                                cx.notify();
+                            })
+                            .is_err()
+                            && let Err(err) = result
+                        {
+                            let _ = nav.update(cx, |n, cx| n.fail(&err, cx));
+                        }
                     },
                     cx,
                 );
