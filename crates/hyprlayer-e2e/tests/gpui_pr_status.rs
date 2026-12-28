@@ -9,6 +9,7 @@ use std::time::Duration;
 use hyprlayer_core::pipeline::{self, ActionPromptBodies};
 use hyprlayer_core::{Harness, Stage};
 use hyprlayer_desktop::io::Io;
+use hyprlayer_desktop::state::merge_line::TestMergeState;
 use hyprlayer_e2e::agent_stub::{
     PTY_CLAUDE, delivered, install, launch_log, lines, set_engine, update_settings,
 };
@@ -339,6 +340,62 @@ fn gpui_pr_status() {
             && !painted(&d, "changes-pr-merge-reason"),
         json!({ "bar": bar(&d) }),
     );
+
+    j.step("with merge_line on, Squash puts the PR in line and Take out of line removes it");
+    publish(
+        &mut j,
+        &io,
+        &client,
+        &gh,
+        &ws,
+        &branch,
+        pr(passing.clone(), ""),
+    );
+    let (ready_live, _) = shell.wait(SETTLE, |d| {
+        bar(d)["merge"]["can"] == true && bar(d)["merge"]["label"] == "Merge"
+    });
+    shell.click("changes-pr-merge");
+    let (live_menu, d_live_menu) = shell.wait(SETTLE, |d| painted(d, "changes-pr-merge:squash"));
+    let live_methods: Vec<&str> = ["squash", "merge", "rebase"]
+        .into_iter()
+        .filter(|m| painted(&d_live_menu, &format!("changes-pr-merge:{m}")))
+        .collect();
+    shell.click("changes-pr-merge:squash");
+    let (in_line, d_in_line) = shell.wait(SETTLE, |d| {
+        bar(d)["merge"]["inLine"].is_string() && bar(d)["merge"]["label"] == "Next to merge"
+    });
+    shell.click("changes-pr-merge");
+    let (has_take_out, _) = shell.wait(SETTLE, |d| painted(d, "changes-pr-merge:take-out"));
+    shell.click("changes-pr-merge:take-out");
+    let (taken_out, _) = shell.wait(SETTLE, |d| {
+        bar(d)["merge"]["inLine"].is_null() && bar(d)["merge"]["label"] == "Merge"
+    });
+    j.guard(
+        "Squash joins the live merge line as Next to merge, and Take out of line restores Merge",
+        ready_live
+            && live_menu
+            && live_methods == ["squash", "merge", "rebase"]
+            && in_line
+            && has_take_out
+            && taken_out,
+        json!({
+            "methods": live_methods,
+            "inLine": bar(&d_in_line)["merge"]["inLine"],
+            "takenOut": taken_out,
+        }),
+    );
+
+    shell.nav(|n, _, cx| {
+        n.services.merge_lines.update(cx, |ml, cx| {
+            ml.set_test_state(
+                Some(TestMergeState {
+                    enabled: false,
+                    ..Default::default()
+                }),
+                cx,
+            );
+        });
+    });
 
     j.step("a merge gh refuses shows its error until dismissed");
     publish(

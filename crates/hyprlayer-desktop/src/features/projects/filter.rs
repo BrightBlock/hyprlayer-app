@@ -56,15 +56,15 @@ impl FilterState {
     }
 
     fn matches(self, badge: SidebarBadge) -> bool {
-        match (self, badge) {
+        matches!(
+            (self, badge),
             (Self::NeedsYou, SidebarBadge::NeedsYou)
-            | (Self::Error, SidebarBadge::Failed)
-            | (Self::Review, SidebarBadge::Finished)
-            | (Self::Working, SidebarBadge::Working)
-            | (Self::Merge, SidebarBadge::Merge(_))
-            | (Self::Background, SidebarBadge::Background) => true,
-            _ => false,
-        }
+                | (Self::Error, SidebarBadge::Failed)
+                | (Self::Review, SidebarBadge::Finished)
+                | (Self::Working, SidebarBadge::Working)
+                | (Self::Merge, SidebarBadge::Merge(_))
+                | (Self::Background, SidebarBadge::Background)
+        )
     }
 
     fn tone(self, t: Tokens) -> row::Tone {

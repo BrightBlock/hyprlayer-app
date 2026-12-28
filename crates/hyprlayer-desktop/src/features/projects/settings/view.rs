@@ -188,6 +188,7 @@ fn pill(label: &str, glyph: Option<Key>, tone: Tone, cx: &App) -> Div {
 pub(super) enum Page {
     #[default]
     Scripts,
+    Merge,
     Lead,
     Files,
     Branches,
@@ -199,6 +200,7 @@ impl Page {
     pub fn id(self) -> &'static str {
         match self {
             Page::Lead => "lead",
+            Page::Merge => "merge",
             Page::Files => "files",
             Page::Branches => "branches",
             Page::Icon => "icon",
@@ -210,6 +212,7 @@ impl Page {
     fn label(self) -> &'static str {
         match self {
             Page::Lead => "Lead Engineer",
+            Page::Merge => "Merge",
             Page::Files => "Worktree files",
             Page::Branches => "Branch types",
             Page::Icon => "Icon",
@@ -219,10 +222,11 @@ impl Page {
     }
 }
 
-pub(super) fn pages(git: bool, icons: bool) -> Vec<Page> {
+pub(super) fn pages(git: bool, icons: bool, merge_line: bool) -> Vec<Page> {
     let git_only = [Page::Lead, Page::Files, Page::Branches];
     [Page::Scripts]
         .into_iter()
+        .chain([Page::Merge].into_iter().filter(|_| git && merge_line))
         .chain(git_only.into_iter().filter(|_| git))
         .chain([Page::Icon].into_iter().filter(|_| icons))
         .chain([Page::Health])
@@ -717,7 +721,6 @@ impl ProjectSettings {
 
     fn render_merge_method(&self, cx: &App) -> Option<Div> {
         let card = self.merge_method.as_ref()?;
-        let t = tokens(cx);
         let current = card.read.ready().copied().unwrap_or(MergeMethod::Squash);
         let value = match current {
             MergeMethod::Squash => "squash",
@@ -742,60 +745,50 @@ impl ProjectSettings {
                         "rebase" => MergeMethod::Rebase,
                         _ => return,
                     };
-                    let _ = this.update(cx, |this, cx| this.set_merge_method(next, window, cx));
+                    let _ = this.update(cx, |this, cx| this.save_merge_method(next, window, cx));
                 }
             }),
             Ground::Panel,
             cx,
         );
         Some(
-            tracked(
-                "psettings-merge",
-                div()
-                    .relative()
-                    .mt(zpx(24.0))
-                    .pt(zpx(20.0))
-                    .border_t_1()
-                    .border_color(t.edge)
-                    .flex()
-                    .flex_col(),
-            )
-            .child(section_heading("Merge line", cx))
-            .child(card_copy(
-                "How pull requests merge when they reach the front of the line.",
-                cx,
-            ))
-            .when(matches!(card.read, super::Load::Loading), |el| {
-                el.child(spinner(Size::Md, cx))
-            })
-            .children(
-                card.read
-                    .error()
-                    .map(|e| self.note("psettings-merge-error", e, None, cx)),
-            )
-            .children(card.save.error().map(|e| {
-                self.note(
-                    "psettings-merge-save-error",
-                    e,
-                    Some(self.on(|this, _, cx| {
-                        if let Some(card) = this.merge_method.as_mut() {
-                            card.save = super::Save::Idle;
-                        }
-                        cx.notify();
-                    })),
+            section("psettings-merge")
+                .child(section_heading("Merge", cx))
+                .child(card_copy(
+                    "How pull requests merge when they reach the front of the line.",
                     cx,
+                ))
+                .when(matches!(card.read, super::Load::Loading), |el| {
+                    el.child(spinner(Size::Md, cx))
+                })
+                .children(
+                    card.read
+                        .error()
+                        .map(|e| self.note("psettings-merge-error", e, None, cx)),
                 )
-            }))
-            .child(hyprlayer_ui::card::rows(
-                [hyprlayer_ui::card::row(
-                    "Default merge method",
-                    Some("Used when a pull request joins the merge line."),
-                    control,
+                .children(card.save.error().map(|e| {
+                    self.note(
+                        "psettings-merge-save-error",
+                        e,
+                        Some(self.on(|this, _, cx| {
+                            if let Some(card) = this.merge_method.as_mut() {
+                                card.save = super::Save::Idle;
+                            }
+                            cx.notify();
+                        })),
+                        cx,
+                    )
+                }))
+                .child(hyprlayer_ui::card::rows(
+                    [hyprlayer_ui::card::row(
+                        "Default merge method",
+                        Some("Used when a pull request joins the merge line."),
+                        control,
+                        cx,
+                    )
+                    .into_any_element()],
                     cx,
-                )
-                .into_any_element()],
-                cx,
-            )),
+                )),
         )
     }
 
@@ -863,7 +856,6 @@ impl ProjectSettings {
                     .enumerate()
                     .filter_map(|(i, r)| self.render_script(i, r.kind, cx)),
             )
-            .children(self.render_merge_method(cx))
     }
 
     fn render_check(&self, check: &BackendHealthCheck, cx: &App) -> Stateful<Div> {
@@ -992,6 +984,7 @@ impl ProjectSettings {
     fn render_page(&self, page: Page, window: &Window, cx: &App) -> Option<Div> {
         match page {
             Page::Lead => Some(self.render_lead(cx)),
+            Page::Merge => self.render_merge_method(cx),
             Page::Files => self.render_files(window, cx),
             Page::Branches => self.render_types(cx),
             Page::Icon => Some(self.render_icon(cx)),

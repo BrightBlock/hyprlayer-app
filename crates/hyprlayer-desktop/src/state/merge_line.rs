@@ -52,16 +52,16 @@ pub fn hold_label(hold: MergeHold) -> &'static str {
         MergeHold::RateLimited => "Held: rate limited",
         MergeHold::Offline => "Held: offline",
         MergeHold::DiskFull => "Held: disk full",
-        MergeHold::OtherServer => "Held: another server",
+        MergeHold::OtherServer => "Held: other server",
     }
 }
 
 pub fn stop_label(stop: MergeStop) -> &'static str {
     match stop {
-        MergeStop::TargetChanged => "Stopped: target changed",
-        MergeStop::TargetFails => "Stopped: target fails",
-        MergeStop::CheckBroken => "Stopped: check broken",
-        MergeStop::GithubQueue => "Stopped: GitHub queue",
+        MergeStop::TargetChanged => "Target changed",
+        MergeStop::TargetFails => "Target fails",
+        MergeStop::CheckBroken => "Check broken",
+        MergeStop::GithubQueue => "GitHub queue",
     }
 }
 
@@ -226,15 +226,18 @@ pub fn line_segments(
         .collect()
 }
 
-pub fn merge_foot(
-    matched: EntryMatch<'_>,
-    waiting_card: bool,
-    now_ms: f64,
-) -> MergeCardFoot {
+pub fn merge_foot(matched: EntryMatch<'_>, waiting_card: bool, now_ms: f64) -> MergeCardFoot {
     let (line, entry) = (matched.line, matched.entry);
     let is_first_in_line = matched.in_line && matched.entry_idx == 0;
     if is_first_in_line {
         match &line.state {
+            MergeLineState::CheckingTarget { .. } => {
+                return MergeCardFoot {
+                    text: format!("Checking {} again", line.target),
+                    tone: MergeCardTone::Dim,
+                    right: MergeCardRight::Pr(entry.pr_number),
+                };
+            }
             MergeLineState::Held { hold, .. } => {
                 return MergeCardFoot {
                     text: hold_label(*hold).to_string(),
@@ -409,9 +412,8 @@ pub fn can_drag_card(
         Some(m) if m.in_line => {
             !entry_under_test(m.entry) && (m.entry.places.next || !m.entry.places.after.is_empty())
         }
-        _ => preview.is_some_and(|p| {
-            p.refusal.is_none() && (p.places.next || !p.places.after.is_empty())
-        }),
+        _ => preview
+            .is_some_and(|p| p.refusal.is_none() && (p.places.next || !p.places.after.is_empty())),
     }
 }
 
@@ -574,11 +576,21 @@ pub struct TestMergeState {
     pub actions: Vec<Value>,
 }
 
+type LineQuerySlot = (Entity<Query<String, Vec<MergeLine>>>, Subscription);
+
+pub struct JoinRequest {
+    pub workstream_id: String,
+    pub title: String,
+    pub pr_number: u32,
+    pub place: MergePlace,
+    pub method: Option<MergeMethod>,
+}
+
 pub struct MergeLines {
     connection: Entity<Connection>,
     io: Io,
     bootstrap: Entity<Query<(), BootstrapResult>>,
-    queries: HashMap<String, (Entity<Query<String, Vec<MergeLine>>>, Subscription)>,
+    queries: HashMap<String, LineQuerySlot>,
     #[cfg(feature = "test-support")]
     test_state: Option<TestMergeState>,
     _subscriptions: Vec<Subscription>,
@@ -675,7 +687,7 @@ pub async fn rpc_take_out(
 
 pub async fn rpc_approve(
     client: Arc<RpcClient>,
-    project_path: String,
+    project: String,
     target: String,
     approval: MergeApproval,
 ) -> Result<MergeLine, WireError> {
@@ -683,9 +695,7 @@ pub async fn rpc_approve(
         return Err(unavailable());
     }
     // server-compat: gated on merge_line
-    client
-        .approve_merge_group(project_path, target, approval)
-        .await
+    client.approve_merge_group(project, target, approval).await
 }
 
 pub async fn rpc_resume(
@@ -810,6 +820,9 @@ impl MergeLines {
             cx.notify();
             return;
         }
+        if !self.queries.contains_key(&line.project_path) {
+            self.sync_projects(cx);
+        }
         if let Some((query, _)) = self.queries.get(&line.project_path) {
             let mut next = query.read(cx).last().cloned().unwrap_or_default();
             if let Some(existing) = next.iter_mut().find(|l| l.target == line.target) {
@@ -824,14 +837,17 @@ impl MergeLines {
 
     pub fn join(
         &mut self,
-        workstream_id: String,
-        title: String,
-        pr_number: u32,
-        place: MergePlace,
-        method: Option<MergeMethod>,
+        req: JoinRequest,
         done: impl FnOnce(Result<MergeLine, UiError>, &mut App) + 'static,
         cx: &mut Context<Self>,
     ) {
+        let JoinRequest {
+            workstream_id,
+            title,
+            pr_number,
+            place,
+            method,
+        } = req;
         #[cfg(feature = "test-support")]
         {
             let payload = json!({
@@ -855,11 +871,7 @@ impl MergeLines {
             }
         }
         let _ = (title, pr_number);
-        self.run_mutation(
-            move |c| rpc_join(c, workstream_id, place, method),
-            done,
-            cx,
-        );
+        self.run_mutation(move |c| rpc_join(c, workstream_id, place, method), done, cx);
     }
 
     pub fn move_entry(
@@ -1079,10 +1091,12 @@ impl MergeLines {
 
     #[cfg(feature = "test-support")]
     pub fn test_method(&self, project: &str) -> Option<MergeMethod> {
-        self.test_state
-            .as_ref()
-            .filter(|t| t.enabled)
-            .map(|t| t.methods.get(project).copied().unwrap_or(MergeMethod::Squash))
+        self.test_state.as_ref().filter(|t| t.enabled).map(|t| {
+            t.methods
+                .get(project)
+                .copied()
+                .unwrap_or(MergeMethod::Squash)
+        })
     }
 
     #[cfg(feature = "test-support")]
@@ -1182,7 +1196,11 @@ fn join_in_test_state(
         .flat_map(|v| v.iter_mut())
         .find(|l| l.target == target)?;
     line.out.retain(|e| e.workstream_id != workstream_id);
-    if !line.in_line.iter().any(|e| e.workstream_id == workstream_id) {
+    if !line
+        .in_line
+        .iter()
+        .any(|e| e.workstream_id == workstream_id)
+    {
         line.in_line.push(MergeEntry {
             workstream_id: workstream_id.to_string(),
             title: title.to_string(),
@@ -1201,11 +1219,7 @@ fn join_in_test_state(
 }
 
 #[cfg(feature = "test-support")]
-pub fn move_in_test_line(
-    line: &mut MergeLine,
-    workstream_id: &str,
-    place: &MergePlace,
-) -> bool {
+pub fn move_in_test_line(line: &mut MergeLine, workstream_id: &str, place: &MergePlace) -> bool {
     let Some(idx) = line
         .in_line
         .iter()
@@ -1221,7 +1235,9 @@ pub fn move_in_test_line(
             .iter()
             .position(|e| !entry_under_test(e) && !entry_needs_ok(e))
             .unwrap_or(line.in_line.len()),
-        MergePlace::After { workstream_id: after } => line
+        MergePlace::After {
+            workstream_id: after,
+        } => line
             .in_line
             .iter()
             .position(|e| e.workstream_id == *after)

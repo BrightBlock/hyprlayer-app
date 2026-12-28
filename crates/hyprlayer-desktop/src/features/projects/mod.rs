@@ -702,8 +702,7 @@ impl Sidebar {
             .enabled(cx)
             .then(|| ml.entry_for(project, workstream, cx).map(|m| m.entry))
             .flatten();
-        resolve_sidebar_status(activity, ask, entry)
-            .map(|(badge, ask)| row::Status { badge, ask })
+        resolve_sidebar_status(activity, ask, entry).map(|(badge, ask)| row::Status { badge, ask })
     }
 
     pub(crate) fn render_panel(
@@ -1058,7 +1057,9 @@ impl Sidebar {
         let key = format!("projects-lead:{path}");
         let nav = self.nav.clone();
         let seat = self.lead_for(&path, cx).and_then(|l| l.workstream_id);
-        let status = seat.as_deref().and_then(|ws| self.status_for(&path, ws, cx));
+        let status = seat
+            .as_deref()
+            .and_then(|ws| self.status_for(&path, ws, cx));
         let branch = seat
             .and_then(|ws| self.services.workstream(&ws, cx))
             .map(|w| place(&w))

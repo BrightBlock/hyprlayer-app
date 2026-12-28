@@ -15,12 +15,12 @@ use gpui::{
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::error::AppError;
+use hyprlayer_core::CoreError;
 use hyprlayer_core::branch_prefix::{BranchPrefix, PrefixSource};
 use hyprlayer_core::pr::MergeMethod;
 use hyprlayer_core::repo_settings::ScriptSettings;
 use hyprlayer_core::runtime::projects::{BackendHealth, ProjectInspection};
 use hyprlayer_core::settings::LeadRuleScope;
-use hyprlayer_core::CoreError;
 use hyprlayer_models::{Harness, LeadView};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::rpc::ResolvedBranchPrefixes;
@@ -419,7 +419,7 @@ impl ProjectSettings {
             return;
         }
         self.call(
-            |c, path| rpc_get_method(c, path),
+            rpc_get_method,
             |this, result, _, cx| {
                 if let Some(card) = this.merge_method.as_mut() {
                     card.read = result.into();
@@ -431,7 +431,7 @@ impl ProjectSettings {
         );
     }
 
-    pub(super) fn set_merge_method(
+    pub(super) fn save_merge_method(
         &mut self,
         method: MergeMethod,
         window: &mut Window,
@@ -929,7 +929,11 @@ impl ProjectSettings {
 
     /// The selected section, or the first when a plain folder has no such section.
     fn pages(&self, cx: &App) -> Vec<view::Page> {
-        view::pages(self.is_git_backed(), self.icons_available(cx))
+        view::pages(
+            self.is_git_backed(),
+            self.icons_available(cx),
+            self.merge_line_enabled(cx),
+        )
     }
 
     fn current_page(&self, cx: &App) -> view::Page {

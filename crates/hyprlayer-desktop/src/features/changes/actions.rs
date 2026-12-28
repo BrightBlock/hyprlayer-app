@@ -169,11 +169,13 @@ impl ChangesPanel {
             let panel = cx.weak_entity();
             services.merge_lines.update(cx, |ml, cx| {
                 ml.join(
-                    ws,
-                    title,
-                    pr_number,
-                    MergePlace::Back,
-                    Some(method),
+                    crate::state::merge_line::JoinRequest {
+                        workstream_id: ws,
+                        title,
+                        pr_number,
+                        place: MergePlace::Back,
+                        method: Some(method),
+                    },
                     move |result, cx| {
                         let _ = panel.update(cx, |this, cx| {
                             this.calls.merge = match result {
@@ -261,7 +263,7 @@ impl ChangesPanel {
         });
     }
 
-    pub(super) fn approve_merge_group(
+    pub(super) fn approve_in_merge_line(
         &mut self,
         project_path: String,
         target: String,

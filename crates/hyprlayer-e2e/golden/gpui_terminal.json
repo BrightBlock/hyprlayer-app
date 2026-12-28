@@ -619,7 +619,8 @@
           "evidence": {
             "closed": true,
             "dialog": true,
-            "menu": true
+            "menu": true,
+            "merge": true
           },
           "guard": "Configure closes the menu and opens this project's settings, Scripts shown",
           "ok": true

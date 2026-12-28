@@ -43,7 +43,7 @@ use crate::navigation::Navigation;
 use crate::query::Query;
 use crate::services::{Services, agent_title};
 use crate::state::merge_line::{
-    LineRole, LineSegment, MergeCardFoot, entry_needs_ok, entry_role, entry_takes_bar, find_entry,
+    LineRole, LineSegment, entry_needs_ok, entry_role, entry_takes_bar, find_entry,
     legal_drop_slots, line_segments, review_sort_key, waiting_sort_key,
 };
 use crate::state::{BoardView as BoardMode, TableRows};
@@ -768,18 +768,13 @@ impl BoardView {
         }
     }
 
-    pub(super) fn begin_drag_candidate(
-        &mut self,
-        workstream_id: String,
-        title: String,
-        branch: String,
-        pr_number: u32,
-        foot: Option<MergeCardFoot>,
-        column_dot: Hsla,
-        has_bar: bool,
-        origin: Point<Pixels>,
-    ) {
-        let bounds = self.geometry.card_bounds.borrow().get(&workstream_id).copied();
+    fn begin_drag_candidate(&mut self, seed: merge::DragSeed, origin: Point<Pixels>) {
+        let bounds = self
+            .geometry
+            .card_bounds
+            .borrow()
+            .get(&seed.workstream_id)
+            .copied();
         let (grab_offset, card_size) = bounds.map_or_else(
             || {
                 (
@@ -790,13 +785,13 @@ impl BoardView {
             |b| (origin - b.origin, b.size),
         );
         self.drag = merge::BoardDrag::Pending(merge::DragCandidate {
-            workstream_id,
-            title,
-            branch,
-            pr_number,
-            foot,
-            column_dot,
-            has_bar,
+            workstream_id: seed.workstream_id,
+            title: seed.title,
+            branch: seed.branch,
+            pr_number: seed.pr_number,
+            foot: seed.foot,
+            column_dot: seed.column_dot,
+            has_bar: seed.has_bar,
             origin,
             grab_offset,
             card_size,
@@ -893,6 +888,10 @@ impl BoardView {
             return;
         };
         self.suppress_click = true;
+        let weak = cx.weak_entity();
+        cx.defer(move |cx| {
+            let _ = weak.update(cx, |this, _| this.suppress_click = false);
+        });
         let Some(slot_idx) = drag.hovered_slot else {
             cx.notify();
             return;
@@ -925,9 +924,9 @@ impl BoardView {
             drag.pr_number,
         ));
         if in_line {
-            self.move_merge_entry(drag.workstream_id, slot.place, cx);
+            self.queue_move(drag.workstream_id, slot.place, cx);
         } else {
-            self.join_merge_line(
+            self.queue_join(
                 drag.workstream_id,
                 drag.title,
                 drag.pr_number,
@@ -938,7 +937,7 @@ impl BoardView {
         cx.notify();
     }
 
-    pub(super) fn join_merge_line(
+    pub(super) fn queue_join(
         &mut self,
         id: String,
         title: String,
@@ -949,11 +948,13 @@ impl BoardView {
         let (board, nav) = (cx.weak_entity(), self.nav.clone());
         self.services.merge_lines.update(cx, |ml, cx| {
             ml.join(
-                id,
-                title,
-                pr_number,
-                place,
-                None,
+                crate::state::merge_line::JoinRequest {
+                    workstream_id: id,
+                    title,
+                    pr_number,
+                    place,
+                    method: None,
+                },
                 move |result, cx| {
                     let _ = board.update(cx, |b, cx| {
                         b.pending_move = None;
@@ -968,12 +969,7 @@ impl BoardView {
         });
     }
 
-    pub(super) fn move_merge_entry(
-        &mut self,
-        id: String,
-        place: MergePlace,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn queue_move(&mut self, id: String, place: MergePlace, cx: &mut Context<Self>) {
         let (board, nav) = (cx.weak_entity(), self.nav.clone());
         self.services.merge_lines.update(cx, |ml, cx| {
             ml.move_entry(
@@ -993,7 +989,7 @@ impl BoardView {
         });
     }
 
-    pub(super) fn take_out_merge_entry(&mut self, id: String, cx: &mut Context<Self>) {
+    pub(super) fn queue_take_out(&mut self, id: String, cx: &mut Context<Self>) {
         let nav = self.nav.clone();
         self.services.merge_lines.update(cx, |ml, cx| {
             ml.take_out(
@@ -1008,7 +1004,7 @@ impl BoardView {
         });
     }
 
-    pub(super) fn approve_merge_group(
+    pub(super) fn queue_approve(
         &mut self,
         project_path: String,
         target: String,
@@ -1031,7 +1027,7 @@ impl BoardView {
         });
     }
 
-    pub(super) fn resume_merge_line(
+    pub(super) fn queue_resume(
         &mut self,
         project_path: String,
         target: String,
@@ -1226,32 +1222,30 @@ impl BoardView {
                     .iter()
                     .filter(|p| dragged_id != Some(p.view.item.id.as_str()))
                     .collect();
-                let line_inputs: Vec<(Option<&str>, Option<LineRole>)> = if frame.merge_enabled
-                    && matches!(column, Column::Review | Column::Waiting)
-                {
-                    visible_cards
-                        .iter()
-                        .map(|p| {
-                            find_entry(&frame.merge_lines, &p.view.item.id)
-                                .filter(|m| entry_takes_bar(m.entry, m.in_line))
-                                .map(|m| {
-                                    (
-                                        Some(m.line.target.as_str()),
-                                        Some(entry_role(m.line, m.entry)),
-                                    )
-                                })
-                                .unwrap_or((None, None))
-                        })
-                        .collect()
-                } else {
-                    vec![(None, None); visible_cards.len()]
-                };
+                let line_inputs: Vec<(Option<&str>, Option<LineRole>)> =
+                    if frame.merge_enabled && matches!(column, Column::Review | Column::Waiting) {
+                        visible_cards
+                            .iter()
+                            .map(|p| {
+                                find_entry(&frame.merge_lines, &p.view.item.id)
+                                    .filter(|m| entry_takes_bar(m.entry, m.in_line))
+                                    .map(|m| {
+                                        (
+                                            Some(m.line.target.as_str()),
+                                            Some(entry_role(m.line, m.entry)),
+                                        )
+                                    })
+                                    .unwrap_or((None, None))
+                            })
+                            .collect()
+                    } else {
+                        vec![(None, None); visible_cards.len()]
+                    };
                 let segments: Vec<Option<LineSegment>> = line_segments(&line_inputs, gap_index);
                 let has_line = segments.iter().any(Option::is_some) || gap_index.is_some();
                 let mut rendered_cards: Vec<AnyElement> =
                     Vec::with_capacity(visible_cards.len() + usize::from(gap_index.is_some()));
-                for (idx, (placed, seg)) in visible_cards.iter().zip(segments.into_iter()).enumerate()
-                {
+                for (idx, (placed, seg)) in visible_cards.iter().zip(segments).enumerate() {
                     if gap_index == Some(idx) {
                         rendered_cards.push(merge::render_drag_gap(gap_height, &t));
                     }
@@ -1306,7 +1300,8 @@ impl BoardView {
                             .text_color(column.count(t))
                             .child(count.to_string()),
                     );
-                let review_bounds = (column == Column::Review).then(|| self.geometry.review_bounds.clone());
+                let review_bounds =
+                    (column == Column::Review).then(|| self.geometry.review_bounds.clone());
                 let list = div()
                     .id(SharedString::from(format!("column-list:{}", column.key())))
                     .relative()
@@ -1320,12 +1315,9 @@ impl BoardView {
                     })
                     .overflow_y_scroll()
                     .children(review_bounds.map(|slot| {
-                        canvas(
-                            move |bounds, _, _| slot.set(Some(bounds)),
-                            |_, _, _, _| {},
-                        )
-                        .absolute()
-                        .inset_0()
+                        canvas(move |bounds, _, _| slot.set(Some(bounds)), |_, _, _, _| {})
+                            .absolute()
+                            .inset_0()
                     }))
                     .when(column == Column::Waiting, |list| {
                         list.children(lead.as_ref().map(|w| self.render_lead_card(w, cx)))
@@ -1454,6 +1446,7 @@ impl BoardView {
             "table": self.table_dump(project, &frame, cx),
             "mergeLine": {
                 "enabled": frame.merge_enabled,
+                "pending": self.pending_move.is_some(),
                 "dragging": self.drag.dragged_id(),
                 "hoveredSlot": self.drag.hovered_visual_index(),
                 "inLine": frame.merge_lines.iter().flat_map(|l| l.in_line.iter().map(|e| e.workstream_id.clone())).collect::<Vec<_>>(),

@@ -1,0 +1,122 @@
+{
+  "scenario": "gpui_merge_line",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "inLine1": [
+              "$WS_2"
+            ],
+            "inLine2": [
+              "$WS_2",
+              "$WS_3"
+            ]
+          },
+          "guard": "live join_merge_line and MergeLineChanged update Review order and MERGE 1 / MERGE 2 chips",
+          "ok": true
+        }
+      ],
+      "step": "live engine: right-click joins the line, announces MergeLineChanged, and updates board order and sidebar MERGE chips"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "dragJoinedLive": true,
+            "dragMovedLive": true,
+            "escCancelled": true,
+            "midDragOk": true,
+            "movedNext": true,
+            "stackedDragRefused": true,
+            "stackedNoNext": true,
+            "takenOutLive": true
+          },
+          "guard": "live menu move, stacked preview/refusal, Escape cancel, drag move, drag join, and take out all work",
+          "ok": true
+        }
+      ],
+      "step": "live engine: right-click Merge next, drag reorder, stacked PR refusal, Escape cancel, and drag join all persist"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "inLineMenu": true,
+            "joinedLabel": "4th to merge",
+            "takenOut": true
+          },
+          "guard": "plain click opens workstream and live Merge button joins, shows 4th to merge, and takes out",
+          "ok": true
+        }
+      ],
+      "step": "live engine: plain click opens workstream, Merge joins the line, shows place pill, and Take out removes it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "hasCheck": true,
+            "mergeTab": true,
+            "persisted": "rebase"
+          },
+          "guard": "Check script renders and Default merge method saves to the live server",
+          "ok": true
+        }
+      ],
+      "step": "live engine: Project Settings shows Check script and reads/saves Default merge method"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "enabled": false,
+            "hasFilter": false,
+            "hasJoin": false
+          },
+          "guard": "feature off hides merge menu items and MERGE filter",
+          "ok": true
+        }
+      ],
+      "step": "with merge_line off, the board, menu, and sidebar filter stay unchanged"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "checkingChip": true,
+            "chkDragIgnored": true,
+            "chkOnlyTakeOut": true,
+            "fixingWorking": true,
+            "mergeFilter": true,
+            "refusedToast": true
+          },
+          "guard": "Checking/Failed chips, checking menu/drag lock, MERGE filter, and refused move rollback all work",
+          "ok": true
+        }
+      ],
+      "step": "injected states: Checking group, Failed fixing, MERGE filter, checking drag lock, and server refusal"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "approved": true,
+            "conflictFailed": true,
+            "hasResume": true,
+            "oneButton": true,
+            "resumed": true,
+            "sidebarAsksMerge": true,
+            "waiting": [
+              "$WS_0",
+              "$WS_1"
+            ]
+          },
+          "guard": "NeedsOk approves to Merging, CheckingTarget renders, and Stopped shows Resume and FAILED chip",
+          "ok": true
+        }
+      ],
+      "step": "injected states: NeedsOk in Waiting with Merge both, Merging, CheckingTarget, Held, and Stopped with Resume"
+    }
+  ]
+}

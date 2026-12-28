@@ -169,7 +169,7 @@ pub(super) fn render_merge_foot(
                         .on_click(move |_, _, cx| {
                             cx.stop_propagation();
                             let _ = board.update(cx, |b, cx| {
-                                b.approve_merge_group(
+                                b.queue_approve(
                                     project_path.clone(),
                                     target.clone(),
                                     approval.clone(),
@@ -214,7 +214,7 @@ pub(super) fn render_merge_foot(
                         .on_click(move |_, _, cx| {
                             cx.stop_propagation();
                             let _ = board.update(cx, |b, cx| {
-                                b.resume_merge_line(project_path.clone(), target.clone(), cx);
+                                b.queue_resume(project_path.clone(), target.clone(), cx);
                             });
                         })
                         .child("Resume"),
@@ -241,6 +241,7 @@ pub(super) fn render_drag_gap(height: Pixels, t: &Tokens) -> AnyElement {
         "merge-drag-gap",
         div()
             .relative()
+            .flex_none()
             .w_full()
             .h(height)
             .rounded(zpx(5.0))
@@ -262,6 +263,16 @@ pub(super) fn render_drag_gap(height: Pixels, t: &Tokens) -> AnyElement {
             ),
     )
     .into_any_element()
+}
+
+pub(super) struct DragSeed {
+    pub workstream_id: String,
+    pub title: String,
+    pub branch: String,
+    pub pr_number: u32,
+    pub foot: Option<MergeCardFoot>,
+    pub column_dot: Hsla,
+    pub has_bar: bool,
 }
 
 pub(super) struct DragCandidate {
@@ -507,25 +518,27 @@ impl MenuContext {
         all_titles: HashMap<String, String>,
     ) -> Self {
         let matched = crate::state::merge_line::find_entry(lines, workstream_id);
-        let in_line = matched.filter(|m| m.in_line).map(|EntryMatch {
-            line,
-            entry,
-            entry_idx,
-            ..
-        }| InLineMenu {
-            target: line.target.clone(),
-            line_stopped: matches!(line.state, MergeLineState::Stopped { .. }),
-            is_first: entry_idx == 0,
-            under_test: entry_under_test(entry),
-            needs_ok: entry_needs_ok(entry),
-            merging_or_merged: matches!(
-                entry.state,
-                MergeEntryState::Merging { .. } | MergeEntryState::Merged { .. }
-            ),
-            places_next: entry.places.next,
-            places_after: entry.places.after.clone(),
-            current_after: current_after_id(line, workstream_id).map(str::to_string),
-        });
+        let in_line = matched.filter(|m| m.in_line).map(
+            |EntryMatch {
+                 line,
+                 entry,
+                 entry_idx,
+                 ..
+             }| InLineMenu {
+                target: line.target.clone(),
+                line_stopped: matches!(line.state, MergeLineState::Stopped { .. }),
+                is_first: entry_idx == 0,
+                under_test: entry_under_test(entry),
+                needs_ok: entry_needs_ok(entry),
+                merging_or_merged: matches!(
+                    entry.state,
+                    MergeEntryState::Merging { .. } | MergeEntryState::Merged { .. }
+                ),
+                places_next: entry.places.next,
+                places_after: entry.places.after.clone(),
+                current_after: current_after_id(line, workstream_id).map(str::to_string),
+            },
+        );
         Self {
             workstream_id: workstream_id.to_string(),
             title: title.to_string(),
@@ -568,20 +581,20 @@ pub(super) fn append_merge_menu_items(
             menu = menu.item(
                 menu_item("menu:merge-resume", "Resume merge line").on_click(move |_, _, cx| {
                     let _ = board.update(cx, |b, cx| {
-                        b.resume_merge_line(project.clone(), target.clone(), cx);
+                        b.queue_resume(project.clone(), target.clone(), cx);
                     });
                 }),
             );
         }
         if show_next {
             let (board, id) = (board.clone(), id.clone());
-            menu = menu.item(
-                menu_item("menu:merge-next", "Merge next").on_click(move |_, _, cx| {
+            menu = menu.item(menu_item("menu:merge-next", "Merge next").on_click(
+                move |_, _, cx| {
                     let _ = board.update(cx, |b, cx| {
-                        b.move_merge_entry(id.clone(), MergePlace::Next, cx);
+                        b.queue_move(id.clone(), MergePlace::Next, cx);
                     });
-                }),
-            );
+                },
+            ));
         }
         if show_after {
             let (board, id, after_ids, current) = (
@@ -621,7 +634,7 @@ pub(super) fn append_merge_menu_items(
                             .on_click(move |_, _, cx| {
                                 if !ticked {
                                     let _ = board.update(cx, |b, cx| {
-                                        b.move_merge_entry(
+                                        b.queue_move(
                                             id.clone(),
                                             MergePlace::After {
                                                 workstream_id: after.clone(),
@@ -639,7 +652,7 @@ pub(super) fn append_merge_menu_items(
             let (board, id) = (board.clone(), id.clone());
             menu = menu.item(
                 menu_item("menu:merge-take-out", "Take out of line").on_click(move |_, _, cx| {
-                    let _ = board.update(cx, |b, cx| b.take_out_merge_entry(id.clone(), cx));
+                    let _ = board.update(cx, |b, cx| b.queue_take_out(id.clone(), cx));
                 }),
             );
         }
@@ -656,7 +669,7 @@ pub(super) fn append_merge_menu_items(
         menu = menu.item(
             menu_item("menu:merge-join", "Merge").on_click(move |_, _, cx| {
                 let _ = board.update(cx, |b, cx| {
-                    b.join_merge_line(id.clone(), title.clone(), pr_number, MergePlace::Back, cx);
+                    b.queue_join(id.clone(), title.clone(), pr_number, MergePlace::Back, cx);
                 });
             }),
         );
@@ -666,29 +679,26 @@ pub(super) fn append_merge_menu_items(
         menu = menu.item(
             menu_item("menu:merge-next", "Merge next").on_click(move |_, _, cx| {
                 let _ = board.update(cx, |b, cx| {
-                    b.join_merge_line(id.clone(), title.clone(), pr_number, MergePlace::Next, cx);
+                    b.queue_join(id.clone(), title.clone(), pr_number, MergePlace::Next, cx);
                 });
             }),
         );
     }
     if !preview.places.after.is_empty() {
-        let (board, id, title, after_ids) = (board.clone(), id.clone(), title, preview.places.after);
+        let (board, id, title, after_ids) =
+            (board.clone(), id.clone(), title, preview.places.after);
         menu = menu.submenu("Merge after", window, cx, move |sub, window, _| {
             after_ids
                 .iter()
                 .fold(sized_menu(sub, window), |sub, after_id| {
                     let label = label_for(after_id);
-                    let (board, id, title, after) = (
-                        board.clone(),
-                        id.clone(),
-                        title.clone(),
-                        after_id.clone(),
-                    );
+                    let (board, id, title, after) =
+                        (board.clone(), id.clone(), title.clone(), after_id.clone());
                     sub.item(
                         menu_item(format!("menu:merge-after:{after_id}"), label).on_click(
                             move |_, _, cx| {
                                 let _ = board.update(cx, |b, cx| {
-                                    b.join_merge_line(
+                                    b.queue_join(
                                         id.clone(),
                                         title.clone(),
                                         pr_number,
@@ -766,6 +776,10 @@ pub(super) fn optimistic_apply_move(
     next
 }
 
-pub(super) fn approve_error_toast(nav: &WeakEntity<crate::navigation::Navigation>, err: &crate::error::UiError, cx: &mut App) {
+pub(super) fn approve_error_toast(
+    nav: &WeakEntity<crate::navigation::Navigation>,
+    err: &crate::error::UiError,
+    cx: &mut App,
+) {
     let _ = nav.update(cx, |n, cx| n.fail(err, cx));
 }

@@ -558,7 +558,7 @@ impl ChangesPanel {
                         menu_item("changes-pr-merge:approve", label, false, false, None, cx)
                             .on_click(move |_, _, cx| {
                                 let _ = weak.update(cx, |p, cx| {
-                                    p.approve_merge_group(
+                                    p.approve_in_merge_line(
                                         project.clone(),
                                         target.clone(),
                                         approval.clone(),
@@ -572,13 +572,20 @@ impl ChangesPanel {
                 if can_next {
                     let weak = weak.clone();
                     items.push(
-                        menu_item("changes-pr-merge:next", "Merge next", false, false, None, cx)
-                            .on_click(move |_, _, cx| {
-                                let _ = weak.update(cx, |p, cx| {
-                                    p.move_in_merge_line(MergePlace::Next, cx);
-                                });
-                            })
-                            .into_any_element(),
+                        menu_item(
+                            "changes-pr-merge:next",
+                            "Merge next",
+                            false,
+                            false,
+                            None,
+                            cx,
+                        )
+                        .on_click(move |_, _, cx| {
+                            let _ = weak.update(cx, |p, cx| {
+                                p.move_in_merge_line(MergePlace::Next, cx);
+                            });
+                        })
+                        .into_any_element(),
                     );
                 }
                 if can_take_out {

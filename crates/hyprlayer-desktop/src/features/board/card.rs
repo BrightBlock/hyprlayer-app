@@ -16,9 +16,7 @@ use hyprlayer_core::pr::{ChecksState, PrState as LookupState, PrStatus, ReviewDe
 use hyprlayer_core::runtime::library::Document;
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_models::workstream::PrState;
-use hyprlayer_models::{
-    Harness, MergeJoinPreview, ProjectSource, SessionState, WorktreeMode,
-};
+use hyprlayer_models::{Harness, MergeJoinPreview, ProjectSource, SessionState, WorktreeMode};
 use hyprlayer_server::rpc::WorkstreamView;
 use hyprlayer_ui::badge::{Tone, badge};
 use hyprlayer_ui::dot;
@@ -344,10 +342,12 @@ impl BoardView {
             if column == Column::Review && attached && !self.cards.prs.contains_key(&id) {
                 let (query, changed) = pr_query(&self.services, &id, cx);
                 let observed = cx.observe(&query, |_, _, cx| cx.notify());
-                self.cards.prs.insert(id.clone(), (query, changed, observed));
+                self.cards
+                    .prs
+                    .insert(id.clone(), (query, changed, observed));
             }
             if wanted_previews.contains(id.as_str()) && !self.cards.previews.contains_key(&id) {
-                self.want_join_preview(&id, cx);
+                self.want_join_preview(project, &id, cx);
             }
             let Some(path) = plan.filter(|_| column == Column::Implementing) else {
                 continue;
@@ -362,7 +362,7 @@ impl BoardView {
         }
     }
 
-    pub(super) fn want_join_preview(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub(super) fn want_join_preview(&mut self, project: &str, id: &str, cx: &mut Context<Self>) {
         if self.cards.previews.contains_key(id) || !self.services.merge_lines.read(cx).enabled(cx) {
             return;
         }
@@ -370,7 +370,7 @@ impl BoardView {
         let query = self.services.scoped_query(
             id.to_string(),
             &[Topic::MergeLine, Topic::Workstreams],
-            events::for_workstream(id.to_string()),
+            events::for_project(project.to_string()),
             read,
             cx,
         );
@@ -471,13 +471,15 @@ impl BoardView {
                     MouseButton::Left,
                     cx.listener(move |this, e: &gpui::MouseDownEvent, _, _| {
                         this.begin_drag_candidate(
-                            id.clone(),
-                            title.clone(),
-                            branch.clone(),
-                            drag_pr,
-                            drag_foot.clone(),
-                            dot,
-                            has_bar,
+                            merge::DragSeed {
+                                workstream_id: id.clone(),
+                                title: title.clone(),
+                                branch: branch.clone(),
+                                pr_number: drag_pr,
+                                foot: drag_foot.clone(),
+                                column_dot: dot,
+                                has_bar,
+                            },
                             e.position,
                         );
                     }),
@@ -542,8 +544,8 @@ impl BoardView {
                 if this.carried_plan(&id, cx).is_some() {
                     this.want_plan_keys(&id, cx);
                 }
-                if wants_preview {
-                    this.want_join_preview(&id, cx);
+                if wants_preview && let Some(project) = this.props.project.clone() {
+                    this.want_join_preview(&project, &id, cx);
                 }
             });
             card.on_mouse_down(MouseButton::Right, want)
