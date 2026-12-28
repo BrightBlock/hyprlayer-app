@@ -16,20 +16,26 @@ use hyprlayer_ui::input::focus_ring;
 const SETTLE: Duration = Duration::from_secs(30);
 const AGENTS: Duration = Duration::from_secs(120);
 
-#[cfg(target_os = "macos")]
+#[cfg(not(windows))]
 const PM_NAME: &str = "brew";
-#[cfg(target_os = "macos")]
+#[cfg(not(windows))]
 const PM_ID: &str = "homebrew";
-
-#[cfg(target_os = "linux")]
-const PM_NAME: &str = "yay";
-#[cfg(target_os = "linux")]
-const PM_ID: &str = "yay";
 
 #[cfg(windows)]
 const PM_NAME: &str = "winget";
 #[cfg(windows)]
 const PM_ID: &str = "winget";
+
+fn sh_path(path: &Path) -> String {
+    path.display().to_string().replace('\\', "/")
+}
+
+fn absent_path(sandbox: &Sandbox, name: &str) -> PathBuf {
+    sandbox
+        .root
+        .join("absent")
+        .join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
+}
 
 fn setup(d: &Value) -> &Value {
     &d["setup"]
@@ -101,6 +107,15 @@ struct StandInPackageManager {
 
 impl StandInPackageManager {
     fn stage(sandbox: &mut Sandbox, cli_source: &Path, git_source: &Path) -> Self {
+        Self::stage_named(sandbox, PM_NAME, cli_source, git_source)
+    }
+
+    fn stage_named(
+        sandbox: &mut Sandbox,
+        pm_name: &str,
+        cli_source: &Path,
+        git_source: &Path,
+    ) -> Self {
         let pm_bin = sandbox.root.join("pm-bin");
         let shelf = sandbox.root.join("shelf");
         let absent = sandbox.root.join("absent");
@@ -112,8 +127,12 @@ impl StandInPackageManager {
         std::fs::create_dir_all(&absent).expect("absent");
 
         sandbox.write_script(
+            &shelf.join("hyprlayer"),
+            &format!("#!/bin/sh\nexec '{}' \"$@\"\n", sh_path(cli_source)),
+        );
+        sandbox.write_script(
             &shelf.join("git"),
-            &format!("#!/bin/sh\nexec '{}' \"$@\"\n", git_source.display()),
+            &format!("#!/bin/sh\nexec '{}' \"$@\"\n", sh_path(git_source)),
         );
         sandbox.write_script(
             &shelf.join("claude"),
@@ -124,47 +143,50 @@ impl StandInPackageManager {
             "#!/bin/sh\necho 'codex-cli 0.180.0'\n",
         );
         sandbox.write_script(&shelf.join("opencode"), "#!/bin/sh\necho '2.4.0'\n");
-        sandbox.write_script(&shelf.join("agy"), "#!/bin/sh\necho '1.6.5'\n");
+        sandbox.write_script(&shelf.join("antigravity"), "#!/bin/sh\necho '1.6.5'\n");
 
-        let cp = sandbox.sh().with_file_name("cp");
         let script = format!(
             "#!/bin/sh\n\
              echo \"$*\" >> '{log}'\n\
+             install_one() {{\n\
+               cp '{shelf}/'\"$1\" '{absent}/'\"$1\"\n\
+               [ -f '{shelf}/'\"$1.shell\" ] && cp '{shelf}/'\"$1.shell\" '{absent}/'\"$1.shell\"\n\
+               [ -f '{shelf}/'\"$1.exe\" ] && cp '{shelf}/'\"$1.exe\" '{absent}/'\"$1.exe\"\n\
+               return 0\n\
+             }}\n\
              case \"$*\" in\n\
                --version) echo '1.0.0'; exit 0 ;;\n\
-               *hyprlayer*|*Hyprlayer*) '{cp}' '{cli}' '{absent}/hyprlayer' ; exit 0 ;;\n\
+               *hyprlayer*|*Hyprlayer*) install_one hyprlayer ; exit 0 ;;\n\
                *git*|*Git*)\n\
                  if [ -f '{git_fail}' ]; then\n\
                    rm -f '{git_fail}'\n\
                    echo 'permission declined' >&2\n\
                    exit 1\n\
                  fi\n\
-                 '{cp}' '{shelf}/git'* '{absent}/'\n\
+                 install_one git\n\
                  exit 0\n\
                  ;;\n\
-               *claude*|*Claude*) '{cp}' '{shelf}/claude'* '{absent}/' ; exit 0 ;;\n\
+               *claude*|*Claude*) install_one claude ; exit 0 ;;\n\
                *codex*|*Codex*)\n\
                  if [ -f '{codex_fail}' ]; then\n\
                    echo 'download failed' >&2\n\
                    exit 1\n\
                  fi\n\
-                 '{cp}' '{shelf}/codex'* '{absent}/'\n\
+                 install_one codex\n\
                  exit 0\n\
                  ;;\n\
-               *opencode*|*OpenCode*) '{cp}' '{shelf}/opencode'* '{absent}/' ; exit 0 ;;\n\
-               *antigravity*|*Antigravity*) '{cp}' '{shelf}/agy'* '{absent}/' ; exit 0 ;;\n\
+               *opencode*|*OpenCode*) install_one opencode ; exit 0 ;;\n\
+               *antigravity*|*Antigravity*) install_one antigravity ; exit 0 ;;\n\
              esac\n\
              exit 0\n",
-            log = log.display(),
-            cp = cp.display(),
-            cli = cli_source.display(),
-            absent = absent.display(),
-            shelf = shelf.display(),
-            git_fail = git_fail_once.display(),
-            codex_fail = codex_always_fail.display(),
+            log = sh_path(&log),
+            absent = sh_path(&absent),
+            shelf = sh_path(&shelf),
+            git_fail = sh_path(&git_fail_once),
+            codex_fail = sh_path(&codex_always_fail),
         );
-        sandbox.write_script(&pm_bin.join(PM_NAME), &script);
-        sandbox.write_script(&sandbox.root.join("bin").join(PM_NAME), &script);
+        sandbox.write_script(&pm_bin.join(pm_name), &script);
+        sandbox.write_script(&sandbox.root.join("bin").join(pm_name), &script);
         install_isolated_shell(sandbox, &[&pm_bin, &sandbox.root.join("bin")]);
 
         Self {
@@ -264,19 +286,21 @@ impl StandInSetupCli {
                    real_p=\"$p\"\n\
                    case \"$real_p\" in '~/'*) real_p=\"$HOME/${{real_p#\\~/}}\" ;; esac\n\
                    name=$(basename \"$real_p\")\n\
+                   json_p=$(printf '%s' \"$p\" | tr '\\\\' '/')\n\
                    if [ \"$backup\" = 1 ] && [ -e \"$real_p\" ]; then\n\
                      cp -R \"$real_p\" '{backup}/'\"$name\"\n\
                      rm -rf \"$real_p\"\n\
-                     entry='{{\"path\":\"'\"$p\"'\",\"backup\":\"{backup}/'\"$name\"'\"}}'\n\
+                     entry='{{\"path\":\"'\"$json_p\"'\",\"backup\":\"{backup}/'\"$name\"'\"}}'\n\
                    else\n\
                      rm -rf \"$real_p\"\n\
-                     entry='{{\"path\":\"'\"$p\"'\",\"backup\":null}}'\n\
+                     entry='{{\"path\":\"'\"$json_p\"'\",\"backup\":null}}'\n\
                    fi\n\
                    if [ -n \"$rep_json\" ]; then rep_json=\"$rep_json,$entry\"; else rep_json=\"$entry\"; fi\n\
                  done\n\
                  keep_json=''\n\
                  for p in $keeps; do\n\
-                   entry='\"'\"$p\"'\"'\n\
+                   json_p=$(printf '%s' \"$p\" | tr '\\\\' '/')\n\
+                   entry='\"'\"$json_p\"'\"'\n\
                    if [ -n \"$keep_json\" ]; then keep_json=\"$keep_json,$entry\"; else keep_json=\"$entry\"; fi\n\
                  done\n\
                  rm -f '{dir}/has-conflicts'\n\
@@ -288,9 +312,9 @@ impl StandInSetupCli {
                  ;;\n\
              esac\n\
              exec '{real}' \"$@\"\n",
-            dir = state_dir.display(),
-            backup = backup_root.display(),
-            real = sandbox.hyprlayer.display(),
+            dir = sh_path(&state_dir),
+            backup = sh_path(&backup_root),
+            real = sh_path(&sandbox.hyprlayer),
         );
         let bin = sandbox.write_script(&bin, &script);
         Self { bin, state_dir }
@@ -371,8 +395,8 @@ fn gpui_onboarding() {
     let real_git = sandbox.git.clone();
     let pm = StandInPackageManager::stage(&mut sandbox, &standin_cli.bin, &real_git);
 
-    let absent_cli = sandbox.root.join("absent").join("hyprlayer");
-    let absent_git = sandbox.root.join("absent").join("git");
+    let absent_cli = absent_path(&sandbox, "hyprlayer");
+    let absent_git = absent_path(&sandbox, "git");
     set_override_in_settings(&sandbox, "hyprlayer", &absent_cli);
     set_override_in_settings(&sandbox, "git", &absent_git);
 
@@ -413,15 +437,23 @@ fn gpui_onboarding() {
         json!({ "handled": searched, "tour": d["tour"]["active"] }),
     );
 
-    shell.click("setup-agent:claude");
-    let (ticked, _) = shell.wait(SETTLE, |d| setup(d)["state"]["ticked"] == json!(["claude"]));
-    shell.click(&format!("setup-install:{PM_ID}"));
-    let (installed, d) = shell.wait(AGENTS, |d| {
-        setup(d)["state"]["cli"]["state"] == json!("Ok")
-            && setup(d)["state"]["git"]["state"] == json!("Ok")
-            && setup(d)["canContinue"] == json!(true)
-            && setup(d)["done"]["clis"] == json!(true)
-    });
+    let (ticked, _) = if shown {
+        shell.click("setup-agent:claude");
+        shell.wait(SETTLE, |d| setup(d)["state"]["ticked"] == json!(["claude"]))
+    } else {
+        (false, shell.dump())
+    };
+    let (installed, d) = if ticked {
+        shell.click(&format!("setup-install:{PM_ID}"));
+        shell.wait(AGENTS, |d| {
+            setup(d)["state"]["cli"]["state"] == json!("Ok")
+                && setup(d)["state"]["git"]["state"] == json!("Ok")
+                && setup(d)["canContinue"] == json!(true)
+                && setup(d)["done"]["clis"] == json!(true)
+        })
+    } else {
+        (false, shell.dump())
+    };
     let agents = setup(&d)["state"]["agents"]
         .as_array()
         .cloned()
@@ -441,10 +473,14 @@ fn gpui_onboarding() {
     );
 
     j.step("Next reaches Lead Engineer, then Thoughts, and Set up finishes setup");
-    shell.click("setup-next");
-    let (lead_step, d) = shell.wait(SETTLE, |d| {
-        step(d) == 2 && setup(d)["canContinue"] == json!(true)
-    });
+    let (lead_step, d) = if installed {
+        shell.click("setup-next");
+        shell.wait(SETTLE, |d| {
+            step(d) == 2 && setup(d)["canContinue"] == json!(true)
+        })
+    } else {
+        (false, shell.dump())
+    };
     let equal_lead_cards = shell
         .bounds_of("setup-lead-card:claude")
         .zip(shell.bounds_of("setup-lead-card:codex"))
@@ -454,12 +490,16 @@ fn gpui_onboarding() {
         lead_step && setup(&d)["state"]["selected"] == json!("claude") && equal_lead_cards,
         json!({ "selected": setup(&d)["state"]["selected"] }),
     );
-    shell.click("setup-next");
-    let (thoughts_step, d) = shell.wait(SETTLE, |d| {
-        step(d) == 3
-            && setup(d)["state"]["mode"] == json!("create")
-            && setup(d)["state"]["user"] != json!("")
-    });
+    let (thoughts_step, d) = if lead_step {
+        shell.click("setup-next");
+        shell.wait(SETTLE, |d| {
+            step(d) == 3
+                && setup(d)["state"]["mode"] == json!("create")
+                && setup(d)["state"]["user"] != json!("")
+        })
+    } else {
+        (false, shell.dump())
+    };
     let ring = shell.cx.read(|cx| focus_ring("e.g. alice", cx));
     let user = io
         .handle()
@@ -474,8 +514,12 @@ fn gpui_onboarding() {
             && !cli.exists(),
         json!({ "mode": setup(&d)["state"]["mode"], "ring": ring }),
     );
-    shell.click("setup-submit");
-    let (closed, d) = shell.wait(SETTLE, |d| d["setup"].is_null());
+    let (closed, d) = if thoughts_step {
+        shell.click("setup-submit");
+        shell.wait(SETTLE, |d| d["setup"].is_null())
+    } else {
+        (false, shell.dump())
+    };
     let final_status: SetupStatus = serde_json::from_value(
         io.handle()
             .block_on(j.call(&client, Request::GetSetupStatus {}))
@@ -499,27 +543,45 @@ fn gpui_onboarding() {
     );
 
     j.step("Re-run setup on a finished profile opens at CLIs and reaches Thoughts with Keep current setup");
-    shell.nav(|n, _, cx| n.go(hyprlayer_desktop::navigation::Route::Settings, cx));
-    let (btn, _) = shell.wait(SETTLE, |d| painted(d, "settings:general:rerun-setup"));
-    shell.click("settings:general:rerun-setup");
-    let (rerun_clis, _) = shell.wait(SETTLE, |d| {
-        step(d) == 1 && setup(d)["canContinue"] == json!(true)
-    });
-    shell.click("setup-next");
-    let (rerun_lead, _) = shell.wait(SETTLE, |d| {
-        step(d) == 2 && setup(d)["canContinue"] == json!(true)
-    });
-    shell.click("setup-next");
-    let (rerun_thoughts, d) = shell.wait(SETTLE, |d| {
-        step(d) == 3 && setup(d)["state"]["configured"] == json!(true)
-    });
+    let (btn, _) = if closed {
+        shell.nav(|n, _, cx| n.go(hyprlayer_desktop::navigation::Route::Settings, cx));
+        shell.wait(SETTLE, |d| painted(d, "settings:general:rerun-setup"))
+    } else {
+        (false, shell.dump())
+    };
+    let (rerun_clis, _) = if btn {
+        shell.click("settings:general:rerun-setup");
+        shell.wait(SETTLE, |d| {
+            step(d) == 1 && setup(d)["canContinue"] == json!(true)
+        })
+    } else {
+        (false, shell.dump())
+    };
+    let (rerun_lead, _) = if rerun_clis {
+        shell.click("setup-next");
+        shell.wait(SETTLE, |d| {
+            step(d) == 2 && setup(d)["canContinue"] == json!(true)
+        })
+    } else {
+        (false, shell.dump())
+    };
+    let (rerun_thoughts, d) = if rerun_lead {
+        shell.click("setup-next");
+        shell.wait(SETTLE, |d| {
+            step(d) == 3 && setup(d)["state"]["configured"] == json!(true)
+        })
+    } else {
+        (false, shell.dump())
+    };
     j.guard(
         "Re-run walks CLIs -> Lead -> Thoughts and offers Keep current setup",
         btn && rerun_clis && rerun_lead && rerun_thoughts && painted(&d, "setup-skip"),
         json!({ "step": step(&d), "configured": setup(&d)["state"]["configured"] }),
     );
-    shell.click("setup-skip");
-    shell.wait(SETTLE, |d| d["setup"].is_null());
+    if rerun_thoughts {
+        shell.click("setup-skip");
+        shell.wait(SETTLE, |d| d["setup"].is_null());
+    }
     shell.quit();
     drop(server);
     let _ = pm.ran();
@@ -545,65 +607,122 @@ fn gpui_onboarding() {
         let pm2 = StandInPackageManager::stage(&mut s2, &standin.bin, &real_git);
         std::fs::write(&pm2.git_fail_once, "1").expect("arm git failure");
         std::fs::write(&pm2.codex_always_fail, "1").expect("arm codex failure");
-        set_override_in_settings(&s2, "hyprlayer", &s2.root.join("absent").join("hyprlayer"));
-        set_override_in_settings(&s2, "git", &s2.root.join("absent").join("git"));
+        set_override_in_settings(&s2, "hyprlayer", &absent_path(&s2, "hyprlayer"));
+        set_override_in_settings(&s2, "git", &absent_path(&s2, "git"));
 
         let srv2 = io.handle().block_on(Server::start(&s2));
         let mut sh2 = Shell::open_fresh(&io, &s2);
-        sh2.wait(SETTLE, |d| {
+        let (pm_ready, _) = sh2.wait(SETTLE, |d| {
             step(d) == 1 && painted(d, &format!("setup-install:{PM_ID}"))
         });
-        sh2.click("setup-agent:codex");
-        sh2.wait(SETTLE, |d| setup(d)["state"]["ticked"] == json!(["codex"]));
-        sh2.click(&format!("setup-install:{PM_ID}"));
-
-        #[cfg(not(target_os = "linux"))]
-        {
-            let (failed, d) = sh2.wait(AGENTS, |d| {
+        let (codex_ticked, _) = if pm_ready {
+            sh2.click("setup-agent:codex");
+            sh2.wait(SETTLE, |d| setup(d)["state"]["ticked"] == json!(["codex"]))
+        } else {
+            (false, sh2.dump())
+        };
+        let (failed, d) = if codex_ticked {
+            sh2.click(&format!("setup-install:{PM_ID}"));
+            sh2.wait(AGENTS, |d| {
                 setup(d)["state"]["installing"] == json!(false)
                     && setup(d)["state"]["cli"]["state"] == json!("Ok")
                     && setup(d)["state"]["git"]["state"] == json!("Missing")
                     && painted(d, "setup-install-retry")
-            });
-            let before_retry = pm2.ran().len();
+            })
+        } else {
+            (false, sh2.dump())
+        };
+        let before_retry = pm2.ran().len();
+        let (retried, d2) = if failed {
             sh2.click("setup-install-retry");
-            let (retried, d2) = sh2.wait(AGENTS, |d| {
+            sh2.wait(AGENTS, |d| {
                 setup(d)["state"]["installing"] == json!(false)
                     && setup(d)["state"]["git"]["state"] == json!("Ok")
                     && setup(d)["canContinue"] == json!(true)
-            });
-            let after_runs: Vec<String> = pm2.ran().into_iter().skip(before_retry).collect();
-            let cli_not_rerun = !after_runs
+            })
+        } else {
+            (false, sh2.dump())
+        };
+        let after_runs: Vec<String> = pm2.ran().into_iter().skip(before_retry).collect();
+        let cli_not_rerun = retried
+            && !after_runs
                 .iter()
                 .any(|line| line.to_lowercase().contains("hyprlayer"));
-            let codex_still_failed = setup(&d2)["state"]["failures"]
-                .as_array()
-                .is_some_and(|f| f.iter().any(|x| x["kind"] == "codex"));
-            j.guard(
-                "failed Git blocks Next, Try again skips already-installed CLI, and failed Codex leaves Next on",
-                failed
-                    && setup(&d)["canContinue"] == json!(false)
-                    && retried
-                    && cli_not_rerun
-                    && codex_still_failed
-                    && setup(&d2)["canContinue"] == json!(true),
-                json!({ "cliNotRerun": cli_not_rerun, "codexFailed": codex_still_failed }),
-            );
-        }
-        #[cfg(target_os = "linux")]
-        {
-            let (term, d) = sh2.wait(AGENTS, |d| {
-                setup(d)["state"]["terminal"].is_object()
-                    && setup(d)["state"]["terminalExited"] == json!(true)
-            });
-            j.guard(
-                "on Linux in-terminal installs run inside the embedded terminal box",
-                term && setup(&d)["state"]["cli"]["state"] == json!("Ok"),
-                json!({ "terminalExited": setup(&d)["state"]["terminalExited"] }),
-            );
-        }
+        let codex_still_failed = setup(&d2)["state"]["failures"]
+            .as_array()
+            .is_some_and(|f| f.iter().any(|x| x["kind"] == "codex"));
         sh2.quit();
         drop(srv2);
+
+        // windows: yay in-terminal installs only exist in Linux's package manager list
+        #[cfg(target_os = "linux")]
+        let yay_terminal_ok = {
+            let mut s_yay = Sandbox::new();
+            std::fs::remove_file(s_yay.cli_config()).expect("remove CLI config");
+            let standin_yay = StandInSetupCli::stage(&s_yay, "1.6.6");
+            standin_yay.write_status(
+                "status",
+                &["claude", "codex", "opencode", "antigravity"],
+                json!([]),
+            );
+            standin_yay.write_status(
+                "linked-status",
+                &["claude", "codex", "opencode", "antigravity"],
+                json!([]),
+            );
+            let real_git_yay = s_yay.git.clone();
+            let pm_yay = StandInPackageManager::stage_named(
+                &mut s_yay,
+                "yay",
+                &standin_yay.bin,
+                &real_git_yay,
+            );
+            set_override_in_settings(&s_yay, "hyprlayer", &absent_path(&s_yay, "hyprlayer"));
+            set_override_in_settings(&s_yay, "git", &absent_path(&s_yay, "git"));
+
+            let srv_yay = io.handle().block_on(Server::start(&s_yay));
+            let mut sh_yay = Shell::open_fresh(&io, &s_yay);
+            let (yay_ready, _) =
+                sh_yay.wait(SETTLE, |d| step(d) == 1 && painted(d, "setup-install:yay"));
+            let (term_done, _) = if yay_ready {
+                sh_yay.click("setup-install:yay");
+                sh_yay.wait(AGENTS, |d| {
+                    setup(d)["state"]["terminal"].is_object()
+                        && setup(d)["state"]["terminalExited"] == json!(true)
+                })
+            } else {
+                (false, sh_yay.dump())
+            };
+            let (next_on, _) = if term_done {
+                sh_yay.wait(SETTLE, |d| {
+                    setup(d)["state"]["cli"]["state"] == json!("Ok")
+                        && setup(d)["state"]["git"]["state"] == json!("Ok")
+                        && setup(d)["canContinue"] == json!(true)
+                })
+            } else {
+                (false, sh_yay.dump())
+            };
+            let ran = pm_yay.ran();
+            let ran_both = ran.iter().any(|l| l.contains("hyprlayer"))
+                && ran.iter().any(|l| l.contains("git"));
+            sh_yay.quit();
+            drop(srv_yay);
+            yay_ready && term_done && next_on && ran_both
+        };
+        #[cfg(not(target_os = "linux"))]
+        let yay_terminal_ok = true;
+
+        j.guard(
+            "failed Git blocks Next, Try again skips already-installed CLI, and failed Codex leaves Next on",
+            failed
+                && setup(&d)["canContinue"] == json!(false)
+                && retried
+                && cli_not_rerun
+                && codex_still_failed
+                && setup(&d2)["canContinue"] == json!(true)
+                && yay_terminal_ok,
+            json!({ "cliNotRerun": cli_not_rerun, "codexFailed": codex_still_failed }),
+        );
     }
 
     j.step("only Git missing blocks Next with no Skip, then PATH appearance and Locate each enable Next");
@@ -618,7 +737,8 @@ fn gpui_onboarding() {
             json!([]),
         );
         set_override_in_settings(&s3, "hyprlayer", &standin.bin);
-        let missing_git = s3.root.join("absent").join("git");
+        let missing_git_stem = s3.root.join("absent").join("git");
+        let missing_git = absent_path(&s3, "git");
         set_override_in_settings(&s3, "git", &missing_git);
 
         let srv3 = io.handle().block_on(Server::start(&s3));
@@ -657,8 +777,8 @@ fn gpui_onboarding() {
         });
         std::fs::create_dir_all(s3.root.join("absent")).expect("create absent dir");
         s3.write_script(
-            &missing_git,
-            &format!("#!/bin/sh\nexec '{}' \"$@\"\n", s3.git.display()),
+            &missing_git_stem,
+            &format!("#!/bin/sh\nexec '{}' \"$@\"\n", sh_path(&s3.git)),
         );
         let win = sh3.window;
         let _ = sh3.cx.update_window(win.into(), |_, window, cx| {
@@ -822,29 +942,45 @@ fn gpui_onboarding() {
         });
         let untouched_before = bytes(&file1).as_deref() == Some(sentinel1)
             && bytes(&file2).as_deref() == Some(sentinel2);
-        sh6.click("setup-conflict-keep:2");
-        let (kept_selected, _) = sh6.wait(SETTLE, |d| {
-            setup(d)["state"]["conflicts"][2]["choice"] == json!("keep")
-        });
-        sh6.click("setup-conflict-apply");
-        let (needs_reinstall, d_err) = sh6.wait(SETTLE, |d| {
-            painted(d, "setup-conflict-reinstall")
-                && setup(d)["state"]["conflicts"][2]["choice"] == json!("keep")
-        });
+        let (kept_selected, _) = if shown {
+            sh6.click("setup-conflict-keep:2");
+            sh6.wait(SETTLE, |d| {
+                setup(d)["state"]["conflicts"][2]["choice"] == json!("keep")
+            })
+        } else {
+            (false, sh6.dump())
+        };
+        let (needs_reinstall, d_err) = if kept_selected {
+            sh6.click("setup-conflict-apply");
+            sh6.wait(SETTLE, |d| {
+                painted(d, "setup-conflict-reinstall")
+                    && setup(d)["state"]["conflicts"][2]["choice"] == json!("keep")
+            })
+        } else {
+            (false, sh6.dump())
+        };
         std::fs::remove_file(standin.state_dir.join("need-reinstall")).expect("disarm reinstall");
-        sh6.click("setup-conflict-reinstall");
-        let (repaired, _) = sh6.wait(SETTLE, |d| {
-            !painted(d, "setup-conflict-reinstall")
-                && setup(d)["state"]["conflicts"][0]["choice"] == json!("keep")
-                && setup(d)["state"]["conflicts"][1]["choice"] == json!("replace")
-                && setup(d)["state"]["conflicts"][2]["choice"] == json!("keep")
-        });
-        sh6.click("setup-conflict-apply");
-        let (resolved, d2) = sh6.wait(SETTLE, |d| {
-            setup(d)["done"]["clis"] == json!(true)
-                && setup(d)["state"]["backupNotice"]["count"] == json!(1)
-                && painted(d, "setup-show-backup")
-        });
+        let (repaired, _) = if needs_reinstall {
+            sh6.click("setup-conflict-reinstall");
+            sh6.wait(SETTLE, |d| {
+                !painted(d, "setup-conflict-reinstall")
+                    && setup(d)["state"]["conflicts"][0]["choice"] == json!("keep")
+                    && setup(d)["state"]["conflicts"][1]["choice"] == json!("replace")
+                    && setup(d)["state"]["conflicts"][2]["choice"] == json!("keep")
+            })
+        } else {
+            (false, sh6.dump())
+        };
+        let (resolved, d2) = if repaired {
+            sh6.click("setup-conflict-apply");
+            sh6.wait(SETTLE, |d| {
+                setup(d)["done"]["clis"] == json!(true)
+                    && setup(d)["state"]["backupNotice"]["count"] == json!(1)
+                    && painted(d, "setup-show-backup")
+            })
+        } else {
+            (false, sh6.dump())
+        };
         let backup_file = s6
             .cli_config()
             .parent()
@@ -855,9 +991,13 @@ fn gpui_onboarding() {
         let backup_ok = bytes(&backup_file).as_deref() == Some(sentinel1);
         let kept_ok = bytes(&file2).as_deref() == Some(sentinel2);
         let mut sh6 = sh6.reopen(&io, &s6);
-        let (still_done, _) = sh6.wait(SETTLE, |d| {
-            setup(d)["done"]["clis"] == json!(true) && step(d) == 2
-        });
+        let (still_done, _) = if resolved {
+            sh6.wait(SETTLE, |d| {
+                setup(d)["done"]["clis"] == json!(true) && step(d) == 2
+            })
+        } else {
+            (false, sh6.dump())
+        };
         j.guard(
             "conflicts stay untouched before Apply, link defaults to Keep mine, reinstall error keeps choices, backup holds original bytes, and CLIs stays done after restart",
             shown
@@ -1251,9 +1391,6 @@ fn gpui_onboarding() {
         let cli_old = StandInSetupCli::stage(&s11, "1.6.5");
         std::fs::write(cli_old.state_dir.join("upgrade-to"), "hyprlayer 1.6.6\n")
             .expect("write upgrade-to");
-        std::fs::create_dir_all(s11.root.join("absent")).expect("absent dir");
-        let live_cli = s11.root.join("absent").join("hyprlayer");
-        std::fs::copy(&cli_old.bin, &live_cli).expect("copy 1.6.5 cli");
         cli_old.write_status(
             "status",
             &["codex"],
@@ -1266,56 +1403,71 @@ fn gpui_onboarding() {
                 }
             ]),
         );
-        let upgraded_script = format!(
-            "#!/bin/sh\nif [ \"$1\" = '--version' ]; then echo 'hyprlayer 1.6.6'; exit 0; fi\nexec '{}' \"$@\"\n",
-            cli_old.bin.display()
-        );
-        let cli_new_bin = s11.write_script(&s11.root.join("cli-166"), &upgraded_script);
         let real_git = s11.git.clone();
-        let _pm11 = StandInPackageManager::stage(&mut s11, &cli_new_bin, &real_git);
-        set_override_in_settings(&s11, "hyprlayer", &live_cli);
+        let _pm11 = StandInPackageManager::stage(&mut s11, &cli_old.bin, &real_git);
+        set_override_in_settings(&s11, "hyprlayer", &cli_old.bin);
 
         let srv11 = io.handle().block_on(Server::start(&s11));
         let mut sh11 = Shell::open_fresh(&io, &s11);
-        let (optional_offer, d_opt) = sh11.wait(SETTLE, |d| {
+        let (init_offer, d_init) = sh11.wait(SETTLE, |d| {
             step(d) == 1
                 && setup(d)["state"]["cli"]["update"]["version"] == json!("1.6.6")
-                && setup(d)["state"]["cli"]["update"]["required"] == json!(false)
                 && painted(d, &format!("setup-install:{PM_ID}"))
         });
-        let optional_next_on = setup(&d_opt)["canContinue"] == json!(true);
-        let conflict_waits_for_cli = !painted(&d_opt, "setup-conflict-apply");
-
-        sh11.link()
-            .replace_text("\"required\":false", "\"required\":true ");
-        let mut sh11 = sh11.reopen(&io, &s11);
-        let (required_offer, d_req) = sh11.wait(SETTLE, |d| {
-            step(d) == 1
-                && setup(d)["state"]["cli"]["update"]["version"] == json!("1.6.6")
-                && setup(d)["state"]["cli"]["update"]["required"] == json!(true)
-                && painted(d, &format!("setup-install:{PM_ID}"))
-        });
-        let required_blocks_next = setup(&d_req)["canContinue"] == json!(false);
+        let native_required = setup(&d_init)["state"]["cli"]["update"]["required"] == json!(true);
+        let (
+            optional_offer,
+            optional_next_on,
+            conflict_waits_for_cli,
+            required_offer,
+            required_blocks_next,
+            mut sh11,
+        ) = if !init_offer {
+            (false, false, false, false, false, sh11)
+        } else if native_required {
+            let req_blocks = setup(&d_init)["canContinue"] == json!(false);
+            sh11.link().replace_text(
+                "\"version\":\"1.6.6\",\"required\":true",
+                "\"version\":\"1.6.6\",\"required\":false",
+            );
+            let mut sh11 = sh11.reopen(&io, &s11);
+            let (opt_offer, d_opt) = sh11.wait(SETTLE, |d| {
+                step(d) == 1
+                    && setup(d)["state"]["cli"]["update"]["version"] == json!("1.6.6")
+                    && setup(d)["state"]["cli"]["update"]["required"] == json!(false)
+                    && painted(d, &format!("setup-install:{PM_ID}"))
+            });
+            let opt_next = setup(&d_opt)["canContinue"] == json!(true);
+            let waits = !painted(&d_opt, "setup-conflict-apply");
+            (opt_offer, opt_next, waits, init_offer, req_blocks, sh11)
+        } else {
+            let opt_next = setup(&d_init)["canContinue"] == json!(true);
+            let waits = !painted(&d_init, "setup-conflict-apply");
+            sh11.link().replace_text(
+                "\"version\":\"1.6.6\",\"required\":false",
+                "\"version\":\"1.6.6\",\"required\":true",
+            );
+            let mut sh11 = sh11.reopen(&io, &s11);
+            let (req_offer, d_req) = sh11.wait(SETTLE, |d| {
+                step(d) == 1
+                    && setup(d)["state"]["cli"]["update"]["version"] == json!("1.6.6")
+                    && setup(d)["state"]["cli"]["update"]["required"] == json!(true)
+                    && painted(d, &format!("setup-install:{PM_ID}"))
+            });
+            let req_blocks = setup(&d_req)["canContinue"] == json!(false);
+            (init_offer, opt_next, waits, req_offer, req_blocks, sh11)
+        };
 
         sh11.link().clear_replace_text();
-        #[cfg(not(target_os = "linux"))]
-        let upgraded = {
+        let (upgraded, _) = if init_offer {
             sh11.click(&format!("setup-install:{PM_ID}"));
-            let (done_up, _) = sh11.wait(AGENTS, |d| {
+            sh11.wait(AGENTS, |d| {
                 setup(d)["state"]["cli"]["version"] == json!("1.6.6")
                     && setup(d)["state"]["cli"]["update"].is_null()
                     && setup(d)["canContinue"] == json!(true)
-            });
-            done_up
-        };
-        #[cfg(target_os = "linux")]
-        let upgraded = {
-            sh11.click(&format!("setup-install:{PM_ID}"));
-            let (done_up, _) = sh11.wait(AGENTS, |d| {
-                setup(d)["state"]["terminal"].is_object()
-                    && setup(d)["state"]["terminalExited"] == json!(true)
-            });
-            done_up
+            })
+        } else {
+            (false, sh11.dump())
         };
         j.guard(
             "optional CLI 1.6.6 offer keeps Next on with conflict gated, required holds Next, and updating upgrades to 1.6.6",
@@ -1367,8 +1519,8 @@ mod capture {
     use hyprlayer_ui::track::Tracker;
 
     use super::{
-        AGENTS, PM_ID, SETTLE, StandInPackageManager, StandInSetupCli, set_override_in_settings,
-        setup, step,
+        AGENTS, PM_ID, SETTLE, StandInPackageManager, StandInSetupCli, absent_path,
+        set_override_in_settings, setup, step,
     };
 
     fn headless_text_system() -> std::sync::Arc<dyn gpui::PlatformTextSystem> {
@@ -1612,8 +1764,8 @@ mod capture {
             );
             let real_git = sb.git.clone();
             let _pm = StandInPackageManager::stage(&mut sb, &cli.bin, &real_git);
-            set_override_in_settings(&sb, "hyprlayer", &sb.root.join("absent").join("hyprlayer"));
-            set_override_in_settings(&sb, "git", &sb.root.join("absent").join("git"));
+            set_override_in_settings(&sb, "hyprlayer", &absent_path(&sb, "hyprlayer"));
+            set_override_in_settings(&sb, "git", &absent_path(&sb, "git"));
 
             let srv = io.handle().block_on(Server::start(&sb));
             let mut sh = HeadlessShell::open(io, &sb, "cap1", 1280.0, 800.0);
@@ -1724,12 +1876,8 @@ mod capture {
                 let pm = StandInPackageManager::stage(&mut sb, &cli.bin, &real_git);
                 std::fs::write(&pm.git_fail_once, "1").expect("arm git fail");
                 std::fs::write(&pm.codex_always_fail, "1").expect("arm codex fail");
-                set_override_in_settings(
-                    &sb,
-                    "hyprlayer",
-                    &sb.root.join("absent").join("hyprlayer"),
-                );
-                set_override_in_settings(&sb, "git", &sb.root.join("absent").join("git"));
+                set_override_in_settings(&sb, "hyprlayer", &absent_path(&sb, "hyprlayer"));
+                set_override_in_settings(&sb, "git", &absent_path(&sb, "git"));
 
                 let srv = io.handle().block_on(Server::start(&sb));
                 let mut sh = HeadlessShell::open(io, &sb, "cap2", 1280.0, 820.0);
