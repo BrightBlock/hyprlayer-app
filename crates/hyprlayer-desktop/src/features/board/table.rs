@@ -462,7 +462,11 @@ impl BoardView {
         let lead = self.lead_for(project, cx).and_then(|l| l.session_id);
         let ptys = (self.services.ptys.read(cx).last()).map_or(&[][..], Vec::as_slice);
         let sessions = (self.services.sessions.read(cx).last()).map_or(&[][..], Vec::as_slice);
-        let workstreams: Vec<Ws<'_>> = (frame.all.iter())
+        let list = match self.props.table_rows {
+            TableRows::Agents => &frame.all,
+            TableRows::Workstreams => &frame.shown,
+        };
+        let workstreams: Vec<Ws<'_>> = (list.iter())
             .map(|w| Ws {
                 id: &w.item.id,
                 title: &w.item.title,
@@ -572,9 +576,7 @@ impl BoardView {
                         )
                         .child(tracked_with(
                             || format!("table-workstream:{}", r.key),
-                            free_text_cell(r.workstream.clone())
-                                .text_color(t.ink)
-                                .when(r.lead, |el| el.font_weight(FontWeight::SEMIBOLD)),
+                            free_text_cell(r.workstream.clone()).text_color(t.ink),
                         ))
                         .when(columns.agent, |el| {
                             el.child(tracked_with(

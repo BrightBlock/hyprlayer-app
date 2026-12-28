@@ -15,8 +15,8 @@ pub(crate) mod ship;
 mod ui;
 
 pub use aside::{
-    PlanAsideKey, aside, aside_lead_project, checks, dump, follow_plan, panel, plan_available,
-    resize, shows, toggle,
+    PlanAsideKey, aside, aside_lead_project, checks, dump, follow_plan, is_lead_tab, panel,
+    plan_available, resize, shows, toggle,
 };
 
 use std::cell::Cell;

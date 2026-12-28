@@ -480,6 +480,53 @@
         }
       ],
       "step": "after a refused codex Lead is replaced by a Claude Lead that answers, the sidebar Lead row follows the Claude Lead"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "collapsedAfter": false,
+            "collapsedBefore": false,
+            "contained": true,
+            "noTasks": true,
+            "scrolledHost": true
+          },
+          "guard": "the Lead's tab omits TASKS, ignores session.togglePlan, clips inside the aside, and scrolls to Host",
+          "ok": true
+        }
+      ],
+      "step": "the Lead's tab shows no task list, ignores toggle-tasks, and bounds its panel at a short height"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "changesClear": true,
+            "filesClear": true,
+            "folded": true,
+            "unfolded": true
+          },
+          "guard": "Changes and Files stay above tasks:header at 1180x620, and session.togglePlan still folds and unfolds",
+          "ok": true
+        }
+      ],
+      "step": "a non-Lead session keeps its expanded task list at a short height with no panel content over the task header"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "askingVisible": true,
+            "helperNamed": true,
+            "leadInAgents": false,
+            "leadInWorkstreams": false,
+            "leadStillOut": true
+          },
+          "guard": "neither view lists the Lead, Agents keeps the Lead-workstream helper, and the dock and sidebar show the Lead asking",
+          "ok": true
+        }
+      ],
+      "step": "the Agents table omits the Lead in both views, keeps a helper agent in the Lead's workstream, and shows when the Lead asks"
     }
   ]
 }

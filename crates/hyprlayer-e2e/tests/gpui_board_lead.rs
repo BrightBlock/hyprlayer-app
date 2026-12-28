@@ -1392,5 +1392,307 @@ fn gpui_board_lead() {
         }),
     );
 
+    j.step(
+        "the Lead's tab shows no task list, ignores toggle-tasks, and bounds its panel at a short height",
+    );
+    let tools_lead_session = io
+        .handle()
+        .block_on(client.list_leads())
+        .expect("list_leads")
+        .into_iter()
+        .find(|l| l.project_path == tools)
+        .and_then(|l| l.session_id)
+        .expect("tools lead session");
+    j.alias(&tools_lead_session, "$TOOLS_LEAD_SESSION");
+    let many_tasks = |count: usize| -> String {
+        let todos: Vec<Value> = (1..=count)
+            .map(|i| {
+                let status = if i <= count - 3 {
+                    "completed"
+                } else if i == count - 2 {
+                    "in_progress"
+                } else {
+                    "pending"
+                };
+                json!({
+                    "content": format!("Task {i} for layout check"),
+                    "status": status,
+                    "activeForm": format!("Working on task {i}"),
+                })
+            })
+            .collect();
+        tool_call(0, "TodoWrite", json!({ "todos": todos }))
+    };
+    for i in 1..=6 {
+        let _ = io.handle().block_on(client.add_lead_queue_item(
+            tools.clone(),
+            format!("Queued layout {i}"),
+            format!("Summary for queued layout {i}"),
+        ));
+    }
+    goal_stub::control_for(&sandbox, &tools_lead_session, "script", &many_tasks(12));
+    let lead_task_sent = io
+        .handle()
+        .block_on(client.send_user_message(
+            tools_lead_session.clone(),
+            "E2E_LEAD_TASKS".into(),
+            Vec::new(),
+            None,
+            None,
+            None,
+        ))
+        .is_ok();
+    shell.resize(1180.0, 620.0);
+    shell.nav(|nav, _, cx| {
+        nav.go(
+            hyprlayer_desktop::navigation::Route::workstream(&tools, &tools_lead_ws),
+            cx,
+        );
+        nav.select_agent_tab(&tools_lead_ws, &tools_lead_session, "Lead Engineer", cx);
+    });
+    let (lead_ready, _) = shell.wait(SETTLE, |d| {
+        d["session"]["id"] == tools_lead_session.as_str()
+            && d["session"]["tasks"]
+                .as_array()
+                .is_some_and(|t| t.len() == 12)
+            && painted(d, "lead-panel-queue")
+    });
+    shell.next_frames(4);
+    let d_lead = shell.dump();
+    let lead_no_tasks = !painted(&d_lead, "tasks:panel") && !painted(&d_lead, "tasks:header");
+    let collapsed_before = d_lead["session"]["tasksCollapsed"].as_bool();
+    shell.click("composer:input");
+    shell.chord("session.togglePlan");
+    shell.next_frames(2);
+    let collapsed_after = shell.dump()["session"]["tasksCollapsed"].as_bool();
+    let aside_bounds = shell.bounds_of("changes");
+    let lead_sections = [
+        "lead-panel-queue",
+        "lead-panel-running",
+        "lead-panel-stats",
+        "lead-panel-host",
+        "lead-host",
+    ];
+    let lead_contained = aside_bounds.is_some_and(|aside| {
+        lead_sections
+            .iter()
+            .filter_map(|id| shell.bounds_of(id))
+            .all(|b| f32::from(b.bottom()) <= f32::from(aside.bottom()) + 0.5)
+    });
+    let scrolled_host = aside_bounds.is_some_and(|aside| {
+        let mid = gpui::Point::new(
+            gpui::px((f32::from(aside.left()) + f32::from(aside.right())) * 0.5),
+            gpui::px((f32::from(aside.top()) + f32::from(aside.bottom())) * 0.5),
+        );
+        for _ in 0..8 {
+            shell.scroll(mid, -6.0);
+        }
+        shell.bounds_of("lead-host").is_some_and(|b| {
+            f32::from(b.top()) >= f32::from(aside.top()) - 0.5
+                && f32::from(b.bottom()) <= f32::from(aside.bottom()) + 0.5
+        })
+    });
+    j.guard(
+        "the Lead's tab omits TASKS, ignores session.togglePlan, clips inside the aside, and scrolls to Host",
+        lead_task_sent
+            && lead_ready
+            && lead_no_tasks
+            && collapsed_before == Some(false)
+            && collapsed_after == Some(false)
+            && lead_contained
+            && scrolled_host,
+        json!({
+            "noTasks": lead_no_tasks,
+            "collapsedBefore": collapsed_before,
+            "collapsedAfter": collapsed_after,
+            "contained": lead_contained,
+            "scrolledHost": scrolled_host,
+        }),
+    );
+    goal_stub::control_for(&sandbox, &tools_lead_session, "script", "");
+
+    j.step("a non-Lead session keeps its expanded task list at a short height with no panel content over the task header");
+    let board_view = io
+        .handle()
+        .block_on(client.list_workstreams(project.clone(), false))
+        .expect("list_workstreams")
+        .into_iter()
+        .find(|w| w.item.id == board)
+        .expect("board workstream");
+    let board_wt = std::path::PathBuf::from(&board_view.item.worktree_path);
+    for i in 0..20 {
+        std::fs::write(board_wt.join(format!("extra_{i:02}.txt")), format!("{i}\n"))
+            .expect("write extra file");
+    }
+    let worker_session = start(&io, &mut j, &client, &board, Stage::Implement);
+    j.alias(&worker_session, "$BOARD_TASKS_SESSION");
+    let worker_idle = self::listed(&mut shell, &worker_session, false);
+    goal_stub::control_for(&sandbox, &worker_session, "script", &many_tasks(12));
+    let worker_sent = io
+        .handle()
+        .block_on(client.send_user_message(
+            worker_session.clone(),
+            "E2E_BOARD_TASKS".into(),
+            Vec::new(),
+            None,
+            None,
+            None,
+        ))
+        .is_ok();
+    shell.nav(|nav, _, cx| {
+        nav.go(
+            hyprlayer_desktop::navigation::Route::workstream(&project, &board),
+            cx,
+        );
+        nav.select_agent_tab(&board, &worker_session, "Worker", cx);
+    });
+    let (worker_ready, _) = shell.wait(SETTLE, |d| {
+        d["session"]["id"] == worker_session.as_str()
+            && painted(d, "tasks:panel")
+            && painted(d, "tasks:header")
+            && painted(d, "tasks:row:0")
+            && d["shell"]["changes"]["unstaged"]
+                .as_array()
+                .is_some_and(|u| u.len() >= 20)
+    });
+    let upper_clear = |shell: &mut Shell| -> bool {
+        let d = shell.dump();
+        let Some(header) = shell.bounds_of("tasks:header") else {
+            return false;
+        };
+        let ids: Vec<String> = d["painted"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .filter(|id| {
+                id != "changes"
+                    && id != "changes-resize"
+                    && (id.starts_with("changes-")
+                        || id.starts_with("change:")
+                        || id.starts_with("change-dir:")
+                        || id.starts_with("files-"))
+            })
+            .collect();
+        !ids.is_empty()
+            && ids.iter().all(|id| {
+                shell
+                    .bounds_of(id)
+                    .is_some_and(|b| f32::from(b.bottom()) <= f32::from(header.top()) + 0.5)
+            })
+    };
+    let changes_clear = upper_clear(&mut shell);
+    let files_clicked = shell.click("changes-pane:files");
+    let (files_loaded, _) = shell.wait(SETTLE, |d| painted(d, "files-file:extra_00.txt"));
+    let files_clear = upper_clear(&mut shell);
+    shell.click("composer:input");
+    shell.chord("session.togglePlan");
+    let (worker_folded, _) = shell.wait(SETTLE, |d| {
+        d["session"]["tasksCollapsed"] == json!(true) && !painted(d, "tasks:row:0")
+    });
+    shell.chord("session.togglePlan");
+    let (worker_unfolded, _) = shell.wait(SETTLE, |d| {
+        d["session"]["tasksCollapsed"] == json!(false) && painted(d, "tasks:row:0")
+    });
+    j.guard(
+        "Changes and Files stay above tasks:header at 1180x620, and session.togglePlan still folds and unfolds",
+        worker_idle
+            && worker_sent
+            && worker_ready
+            && changes_clear
+            && files_clicked
+            && files_loaded
+            && files_clear
+            && worker_folded
+            && worker_unfolded,
+        json!({
+            "changesClear": changes_clear,
+            "filesClear": files_clear,
+            "folded": worker_folded,
+            "unfolded": worker_unfolded,
+        }),
+    );
+    goal_stub::control_for(&sandbox, &worker_session, "script", "");
+
+    j.step(
+        "the Agents table omits the Lead in both views, keeps a helper agent in the Lead's workstream, and shows when the Lead asks",
+    );
+    let helper = start(&io, &mut j, &client, &tools_lead_ws, Stage::General);
+    j.alias(&helper, "$LEAD_HELPER");
+    let helper_settled = self::listed(&mut shell, &helper, false);
+    io.handle()
+        .block_on(j.call(
+            &client,
+            Request::SetSessionTitle {
+                session_id: helper.clone(),
+                title: Some("Lead helper".into()),
+            },
+        ))
+        .expect("set helper title");
+    shell.nav(|nav, _, cx| {
+        nav.sessions.update(cx, |q, cx| q.invalidate(cx));
+        nav.go(hyprlayer_desktop::navigation::Route::project(&tools), cx);
+    });
+    if painted(&shell.dump(), "lead-dock-minimize") {
+        shell.click("lead-dock-minimize");
+        shell.wait(SETTLE, |d| lead(d)["dock"] == "closed");
+    }
+    shell.wait(SETTLE, |d| painted(d, "board-view-table"));
+    shell.click("board-view-table");
+    shell.wait(SETTLE, |d| painted(d, "table-rows-agents"));
+    shell.click("table-rows-agents");
+    let (agents_shown, d_agents) = shell.wait(SETTLE, |d| {
+        painted(d, &format!("table-row:{helper}")) && painted(d, &format!("table-row:{chat}"))
+    });
+    let lead_in_agents = painted(&d_agents, &format!("table-row:{tools_lead_session}"))
+        || !table_row(&d_agents, &tools_lead_session).is_null();
+    let helper_named = painted(&d_agents, &format!("table-workstream:{helper}"));
+    shell.click("table-rows-workstreams");
+    let (ws_shown, d_ws) = shell.wait(SETTLE, |d| painted(d, &format!("table-row:{chat_ws}")));
+    let lead_in_ws = painted(&d_ws, &format!("table-row:{tools_lead_ws}"))
+        || !table_row(&d_ws, &tools_lead_ws).is_null();
+
+    goal_stub::control_for(&sandbox, &tools_lead_session, "ask-question", "");
+    let ask_sent = io
+        .handle()
+        .block_on(client.send_user_message(
+            tools_lead_session.clone(),
+            "E2E_TABLE_LEAD_ASK".into(),
+            Vec::new(),
+            None,
+            None,
+            None,
+        ))
+        .is_ok();
+    let (asking_visible, d_asking) = shell.wait(SETTLE, |d| {
+        lead(d)["question"].is_string()
+            && d["shell"]["rowActivity"][tools_lead_ws.as_str()] == json!("needs-you")
+            && painted(d, "lead-dock")
+    });
+    let lead_still_out = !painted(&d_asking, &format!("table-row:{tools_lead_ws}"))
+        && table_row(&d_asking, &tools_lead_ws).is_null()
+        && table_row(&d_asking, &tools_lead_session).is_null();
+    goal_stub::clear(&sandbox, "ask-question");
+    let _ = io.handle().block_on(client.kill_session(helper));
+    j.guard(
+        "neither view lists the Lead, Agents keeps the Lead-workstream helper, and the dock and sidebar show the Lead asking",
+        helper_settled
+            && agents_shown
+            && !lead_in_agents
+            && helper_named
+            && ws_shown
+            && !lead_in_ws
+            && ask_sent
+            && asking_visible
+            && lead_still_out,
+        json!({
+            "leadInAgents": lead_in_agents,
+            "helperNamed": helper_named,
+            "leadInWorkstreams": lead_in_ws,
+            "askingVisible": asking_visible,
+            "leadStillOut": lead_still_out,
+        }),
+    );
+
     j.finish();
 }

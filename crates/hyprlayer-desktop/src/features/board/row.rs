@@ -84,7 +84,6 @@ pub(super) struct TableRow {
     pub(super) workstream_id: String,
     pub(super) workstream: String,
     pub(super) branch: String,
-    pub(super) lead: bool,
     pub(super) state: RowState,
     pub(super) agent: Option<RowAgent>,
     /// The session to open, when the agent is one.
@@ -117,45 +116,34 @@ impl TableRow {
     }
 }
 
-const LEAD_TITLE: &str = "Lead Engineer";
-
-/// One row per live agent: the Lead's first, then each workstream's sessions, newest first, and
-/// its hooked terminals.
 pub(super) fn agent_rows(inputs: &Inputs<'_>) -> Vec<TableRow> {
-    let mut rows: Vec<TableRow> = inputs
+    inputs
         .workstreams
         .iter()
         .flat_map(|ws| agents_in(inputs, ws))
-        .collect();
-    rows.sort_by_key(|r| !r.lead);
-    rows
+        .collect()
 }
 
-/// One row per workstream, showing its most urgent agent, the Lead's first.
 pub(super) fn workstream_rows(inputs: &Inputs<'_>) -> Vec<TableRow> {
-    let mut rows: Vec<TableRow> = inputs
+    inputs
         .workstreams
         .iter()
         .map(|ws| {
             let agents = agents_in(inputs, ws);
             let others = agents.len().saturating_sub(1);
-            let lead = agents.iter().any(|a| a.lead);
             agents
                 .into_iter()
                 .min_by_key(|a| a.state)
                 .map(|pick| TableRow {
                     key: ws.id.to_string(),
                     others,
-                    lead,
-                    workstream: pick_title(lead, ws),
                     ..pick
                 })
                 .unwrap_or_else(|| TableRow {
                     key: ws.id.to_string(),
                     workstream_id: ws.id.to_string(),
-                    workstream: ws.title.to_string(),
+                    workstream: ws_name(ws).to_string(),
                     branch: ws.branch.to_string(),
-                    lead: false,
                     state: RowState::Idle,
                     agent: None,
                     session: None,
@@ -163,15 +151,14 @@ pub(super) fn workstream_rows(inputs: &Inputs<'_>) -> Vec<TableRow> {
                     question: None,
                 })
         })
-        .collect();
-    rows.sort_by_key(|r| !r.lead);
-    rows
+        .collect()
 }
 
-fn pick_title(lead: bool, ws: &Ws<'_>) -> String {
-    match lead {
-        true => LEAD_TITLE.to_string(),
-        false => ws.title.to_string(),
+fn ws_name<'a>(ws: &'a Ws<'a>) -> &'a str {
+    if ws.title.is_empty() {
+        ws.branch
+    } else {
+        ws.title
     }
 }
 
@@ -179,7 +166,11 @@ fn agents_in(inputs: &Inputs<'_>, ws: &Ws<'_>) -> Vec<TableRow> {
     let live = inputs.live.get(ws.id);
     let titles = |id: &str| title_in(inputs.sessions, inputs.ptys, id);
     let mut sessions: Vec<&ActiveSession> = (inputs.sessions.iter())
-        .filter(|a| a.session.workstream_id == ws.id)
+        .filter(|a| {
+            a.session.workstream_id == ws.id
+                && !a.session.lead
+                && inputs.lead_session != Some(a.session.id.as_str())
+        })
         .collect();
     sessions.sort_by(|a, b| b.session.started_at.total_cmp(&a.session.started_at));
     let sessions = sessions.into_iter().map(|a| {
@@ -202,14 +193,12 @@ fn agents_in(inputs: &Inputs<'_>, ws: &Ws<'_>) -> Vec<TableRow> {
         .chain(ptys)
         .map(|(source, id, picked, activity)| {
             let state = RowState::of(activity);
-            let lead = inputs.lead_session == Some(id);
             let session = matches!(source, Source::Session(_)).then(|| id.to_string());
             TableRow {
                 key: id.to_string(),
                 workstream_id: ws.id.to_string(),
-                workstream: pick_title(lead, ws),
+                workstream: ws_name(ws).to_string(),
                 branch: ws.branch.to_string(),
-                lead,
                 state,
                 agent: Some(RowAgent::of(source, inputs.settings, &titles)),
                 session,
