@@ -64,6 +64,8 @@ pub struct Sandbox {
     run: PathBuf,
     extra_env: Vec<(&'static str, OsString)>,
     keeper: Keeper,
+    #[cfg(windows)]
+    _tmp_holder: Option<std::process::Child>,
 }
 
 impl Sandbox {
@@ -95,6 +97,8 @@ impl Sandbox {
             git,
             hyprlayer,
             keeper,
+            #[cfg(windows)]
+            _tmp_holder: None,
         };
         for dir in [
             &sandbox.home,
@@ -117,7 +121,7 @@ impl Sandbox {
         // `git.exe` is a shim that finds its install beside it, so git's own dir goes on PATH
         // (`path_var`), and `hyprlayer` there is the wrapper.
         #[cfg(windows)]
-        let sandbox = sandbox.isolate_cli();
+        let sandbox = sandbox.hold_tmp().isolate_cli();
         let cli_config = sandbox.cli_config();
         let cli_dir = cli_config.parent().expect("CLI config dir");
         std::fs::create_dir_all(cli_dir).expect("create the CLI config dir");
@@ -155,6 +159,29 @@ impl Sandbox {
             &["init", "--quiet", "--initial-branch", "main"],
         );
         sandbox
+    }
+
+    // WHY: Git's MSYS programs all share the `/tmp` of the first one running, so it must outlive every sandbox.
+    // Setting TEMP is not enough: portable-pty gives a PTY agent the registry's, under this sandbox's USERPROFILE.
+    #[cfg(windows)]
+    fn hold_tmp(mut self) -> Self {
+        use std::io::{BufRead, BufReader};
+        use std::process::Stdio;
+
+        let mut holder = Command::new(self.sh())
+            .args(["-c", "echo held; read -r _"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("start the shell that holds /tmp");
+        let mut held = String::new();
+        BufReader::new(holder.stdout.as_mut().expect("stdout piped"))
+            .read_line(&mut held)
+            .expect("hear from the shell that holds /tmp");
+        assert_eq!(held.trim_end(), "held");
+        self._tmp_holder = Some(holder);
+        self
     }
 
     /// Replaces the CLI with `bin/sandbox_cli.rs`, which cargo builds beside the test binaries.
@@ -267,9 +294,6 @@ impl Sandbox {
     /// rest is what Winsock, `cmd` and git need from an otherwise empty environment.
     #[cfg(windows)]
     fn windows_env(&self) -> Vec<(&'static str, OsString)> {
-        // WHY: Git's MSYS programs all share the `/tmp` of the first one running, so it must outlive its sandbox.
-        let temp = std::env::temp_dir().join("hl-msys-tmp");
-        std::fs::create_dir_all(&temp).expect("create the shared temp dir");
         let mut env = vec![
             ("USERPROFILE", self.home.clone().into()),
             ("APPDATA", self.home.join("AppData").join("Roaming").into()),
@@ -278,8 +302,8 @@ impl Sandbox {
                 self.home.join("AppData").join("Local").into(),
             ),
             ("USERNAME", "e2e".into()),
-            ("TEMP", temp.clone().into()),
-            ("TMP", temp.into()),
+            ("TEMP", self.tmp.clone().into()),
+            ("TMP", self.tmp.clone().into()),
         ];
         for key in ["SystemRoot", "SystemDrive", "windir", "ComSpec", "PATHEXT"] {
             if let Some(value) = std::env::var_os(key) {

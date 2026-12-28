@@ -347,7 +347,7 @@ pub mod codex_command {
                 ("PATH", path),
                 ("PATHEXT", ".COM;.EXE;.BAT;.CMD".into()),
                 ("USERPROFILE", self.sandbox.home.clone().into()),
-                ("TEMP", std::env::temp_dir().into()),
+                ("TEMP", self.sandbox.root.clone().into()),
             ];
             let ended = command
                 .env_clear()
