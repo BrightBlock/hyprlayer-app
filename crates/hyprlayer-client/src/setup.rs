@@ -493,13 +493,25 @@ fn manual_rows_for(
 ) -> Vec<ManualRow> {
     let methods = methods_for(kind, cli_methods, tool_methods, can_install_tools);
     if methods.is_empty() && kind == BinaryKind::Git && !can_install_tools {
-        return fallback_git_manual(cli_methods);
+        let fallback = fallback_git_manual(cli_methods);
+        if !fallback.is_empty() {
+            return fallback;
+        }
     }
     let primary = methods
         .iter()
         .find(|m| m.available)
         .or_else(|| methods.first());
     let Some(primary) = primary else {
+        if matches!(kind, BinaryKind::Hyprlayer | BinaryKind::Git) {
+            return vec![ManualRow {
+                kind,
+                label: tool_name(kind).into(),
+                command: String::new(),
+                method_id: CliInstallMethodId::Homebrew,
+                locate: true,
+            }];
+        }
         return Vec::new();
     };
     let command = if kind == BinaryKind::Hyprlayer && update_cli {
