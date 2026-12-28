@@ -1027,6 +1027,7 @@ impl ActorState {
         }
 
         self.settle_arrivals(arrivals).await;
+        let mid_turn = self.in_turn || self.unopened.is_some() || !self.in_flight.text.is_empty();
         let sid = self.session_id.clone();
         let db = self.db.clone();
         let (removed, removed_stops) =
@@ -1087,7 +1088,7 @@ impl ActorState {
             }
         }
 
-        self.rewound_mid_turn = true;
+        self.rewound_mid_turn = mid_turn;
         let before = self.take_breakdown().await;
         self.context.rewound(before, live_rewound, self.seq - 1);
         self.reseed_glance().await;
@@ -1228,7 +1229,7 @@ impl ActorState {
     }
 
     async fn handle_event(&mut self, event: SessionEvent, from: Option<LaunchId>) {
-        self.rewound_mid_turn &= !starts_anew(&event);
+        self.rewound_mid_turn &= !ends_or_starts(&event);
         if self.rewound_mid_turn && speaks(&event) {
             return;
         }
@@ -2161,10 +2162,13 @@ fn speaks(event: &SessionEvent) -> bool {
     opens_turn(event) || matches!(event, SessionEvent::PartialText { .. })
 }
 
-fn starts_anew(event: &SessionEvent) -> bool {
+fn ends_or_starts(event: &SessionEvent) -> bool {
     matches!(
         event,
-        SessionEvent::Init { .. } | SessionEvent::UserMessage { .. } | SessionEvent::Exited { .. }
+        SessionEvent::Init { .. }
+            | SessionEvent::UserMessage { .. }
+            | SessionEvent::TurnDone { .. }
+            | SessionEvent::Exited { .. }
     )
 }
 

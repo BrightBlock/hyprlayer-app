@@ -406,6 +406,11 @@ With finding 37's log position, the nine models take 80 min there, at 916a71046.
 The send now configs, at the commit that added them: `SessionTurns-now` 3.18 M,
 `-nowagent` 2.48 M, `CodexTurns-now` 591.7 k, `-nowagent` 628.0 k,
 `OpenCodeTurns-now` 41.8 M, `-nowgap` 5.33 M.
+With findings 38 to 43, on that host with 16 workers: `OpenCodeTurns` 1 h 24 min and 977.5 M,
+`-moved` 3 min and 54.3 M, `-now` 50.3 M, `-commandmoved` 47.9 M, `-death` 37.8 M, `-command` 34.3 M,
+`-stop` 30.1 M, `-twogaps` 15.5 M, `-three` 13.3 M, `-gap` 9.15 M, `-nowgap` 6.20 M. The main config,
+`-death` and `-twogaps` ran before finding 42; with no `/command` its wake is the same step, and the
+other configs without one kept their exact counts.
 `AgyTurns` checks 92.90 M distinct states (411.7 M
 generated) in 5 min 42 s and `-stops` 322.8 M in 23 min 38 s, with 10 workers and a 7g heap (29.54 M
 and 51.8 M before another client could end or restart the session; `AgyTurns` had 20.21 M
@@ -891,7 +896,7 @@ the subagent's (`Ask.owner`); OpenCode answers 404 to a reply under another.
 43. **Fixed (reproduced by `streaming_attach`): `CutReply.LetGoStays`: a rewind while the agent wrote brought part of the removed reply back.**
     A rewind cuts the log while the harness still runs. What it had sent, and what it sent until the kill, filled the
     text in flight again, and its exit stored that behind the rewind (finding 40's own doing). The actor now
-    reads what was sent before it cuts, and drops the harness's words until it exits, or starts another turn.
+    reads what was sent before it cuts, and drops the harness's words until that turn ends, the harness exits, or it starts another turn.
 
 When one of these is fixed in the code, change the model to match, run
 `check.sh`, and change that rule's line in `expected.txt` to `PASS`.
@@ -1204,8 +1209,8 @@ sets or clears `Stop.stands`, or counts as a new instruction.
 | `SaveDue`, `Save` | the actor's `save_due` timer (`REPLY_SAVED_EVERY`) → `save_reply_piece` → `Db::save_reply_piece`, store/partial_replies.rs. A failed write leaves `saved` where it was, so the next piece holds that text too |
 | `Ends`, `TurnEnds` | the main thread's `AssistantText`, or `TurnDone`: `row_mutation_for`'s `ends_reply` → `apply_row_mutation` drops the pieces in the event's own transaction |
 | `HarnessExits` | `handle_event` on `Exited` with the server up: the text in flight is stored as an `AssistantText`, then the exit |
-| `RewindsMidReply` | `ActorState::rewind` with a harness: `settle_arrivals`, then the cut, then `rewound_mid_turn`. The harness is killed next (`kill_and_await_exit`) unless it rewound live |
-| `StartsAnew` | `starts_anew`: an `Init` or a `UserMessage` ends `rewound_mid_turn`; until then `handle_event` drops what `speaks` |
+| `RewindsMidReply` | `ActorState::rewind` with a harness: `settle_arrivals`, then the cut, then `rewound_mid_turn` if a turn was open or text in flight. The harness is killed next (`kill_and_await_exit`) unless it rewound live |
+| `StartsAnew` | `ends_or_starts`: an `Init`, a `UserMessage` or the removed turn's `TurnDone` ends `rewound_mid_turn`; until then `handle_event` drops what `speaks` |
 | `Rewinds` | `cut_session_events_from`, store/sessions.rs. A deleted session's pieces go with its row (`ON DELETE CASCADE`) |
 | `Killed` | SIGKILL, a crash or a power cut: SQLite keeps whole transactions |
 | `Stops`, `StoppedExit`, `StopSaves` | `HyprlayerRuntime`'s shutdown: `kill_all_blocking`, then `SessionActors::save_replies` → `Control::SaveReply`, which reads the ingress dry first; an `Exited` that comes while `server_stopping` only saves |

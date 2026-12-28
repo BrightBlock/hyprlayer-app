@@ -111,7 +111,7 @@ RewindsMidReply ==
   /\ letGo' = letGo \cup {reply}
   /\ UNCHANGED <<server, harness, reply, sent, log, deaths, held, owed>>
 
-\* An `Init` or a message, behind everything the removed turn wrote.
+\* The removed turn's end, an `Init` or a message, behind everything that turn wrote.
 StartsAnew ==
   /\ server = "up" /\ harness /\ rewound /\ queued = 0
   /\ rewound' = FALSE
