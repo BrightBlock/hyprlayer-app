@@ -1560,9 +1560,15 @@ impl HyprlayerCard {
         };
         let loading = status.is_none() && error.is_none() && setup.is_none();
         let body: AnyElement = if has_edited {
-            badge("Edited files", Tone::Warn, cx).into_any_element()
+            div()
+                .flex()
+                .child(badge("Edited files", Tone::Warn, cx))
+                .into_any_element()
         } else if !unsettled.is_empty() {
-            badge(plural(unsettled.len(), "conflict"), Tone::Warn, cx).into_any_element()
+            div()
+                .flex()
+                .child(badge(plural(unsettled.len(), "conflict"), Tone::Warn, cx))
+                .into_any_element()
         } else {
             match status {
                 _ if loading => text("Ensuring Claude Code and Codex agent links…", t.ink_dim)
