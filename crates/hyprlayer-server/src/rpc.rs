@@ -362,6 +362,7 @@ hyprlayer_proto::commands! {
     ListLeadThreads: list_lead_threads(project_path: String) -> Vec<LeadThreadBrief>;
     GetLeadThread: get_lead_thread(thread_id: String) -> LeadThread;
     AllowLeadThread: allow_lead_thread(thread_id: String, allowed: bool) -> LeadThreadBrief;
+    ClearLeadThread: clear_lead_thread(thread_id: String) -> ();
     HostStats: host_stats() -> HostStats;
 
     ImportAttachment: import_attachment(workstream_id: String, src_path: String) -> String;

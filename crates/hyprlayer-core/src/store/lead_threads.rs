@@ -883,6 +883,30 @@ impl Db {
         })
     }
 
+    pub(crate) fn clear_lead_thread(&self, id: &str) -> Result<StoredThread> {
+        self.with_core(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            let current = get_thread(&tx, id)?.ok_or_else(|| invalid("that thread is gone"))?;
+            if current.waiting > 0 {
+                return Err(invalid("a thread waiting for you can't be cleared"));
+            }
+            if current.handover == Some(LeadHandoverState::Accepted) || current.working {
+                return Err(invalid("a handover in progress can't be cleared"));
+            }
+            let max_seq: i64 = tx.query_row(
+                "SELECT COALESCE(MAX(seq), 0) FROM lead_messages WHERE thread_id = ?1",
+                [id],
+                |row| row.get(0),
+            )?;
+            tx.execute(
+                "UPDATE lead_threads SET cleared_seq = ?2 WHERE id = ?1",
+                params![id, max_seq],
+            )?;
+            tx.commit()?;
+            Ok(current)
+        })
+    }
+
     pub(crate) fn lead_projects(&self) -> Result<Vec<(String, String, bool)>> {
         self.with(|conn| {
             conn.prepare(
@@ -909,6 +933,18 @@ impl Db {
         self.with(|conn| {
             let mut stmt = conn.prepare(&format!(
                 "{THREAD} WHERE ?1 IN (t.project_a, t.project_b) ORDER BY updated DESC"
+            ))?;
+            stmt.query_map([project], thread)?.collect()
+        })
+    }
+
+    pub(crate) fn visible_lead_threads(&self, project: &str) -> Result<Vec<StoredThread>> {
+        self.with(|conn| {
+            let mut stmt = conn.prepare(&format!(
+                "{THREAD} WHERE ?1 IN (t.project_a, t.project_b)
+                 AND (t.cleared_seq IS NULL
+                      OR COALESCE((SELECT MAX(m.seq) FROM lead_messages m WHERE m.thread_id = t.id), 0) > t.cleared_seq)
+                 ORDER BY updated DESC"
             ))?;
             stmt.query_map([project], thread)?.collect()
         })

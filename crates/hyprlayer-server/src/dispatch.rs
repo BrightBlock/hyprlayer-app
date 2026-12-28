@@ -3902,6 +3902,14 @@ impl Dispatch for Server {
             .wire()
     }
 
+    async fn clear_lead_thread(&self, thread_id: String) -> Result<(), WireError> {
+        self.runtime
+            .agent_control()
+            .clear_lead_thread(&thread_id)
+            .await
+            .wire()
+    }
+
     async fn host_stats(&self) -> Result<HostStats, WireError> {
         self.runtime
             .host_stats()

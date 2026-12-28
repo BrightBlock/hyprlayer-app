@@ -351,8 +351,15 @@ impl AgentControlService<'_> {
     pub async fn lead_threads(&self, project: &str) -> Result<Vec<LeadThreadBrief>> {
         let labels = self.lead_labels().await?;
         let (db, project) = (self.runtime.db.clone(), project.to_string());
-        let threads = blocking(move || db.lead_threads(&project)).await?;
+        let threads = blocking(move || db.visible_lead_threads(&project)).await?;
         Ok(threads.iter().map(|t| brief(t, &labels, true)).collect())
+    }
+
+    pub async fn clear_lead_thread(&self, thread_id: &str) -> Result<()> {
+        let (db, id) = (self.runtime.db.clone(), thread_id.to_string());
+        let thread = blocking(move || db.clear_lead_thread(&id)).await?;
+        self.announce_thread(&thread.id, thread.projects.to_vec());
+        Ok(())
     }
 
     pub async fn lead_reviews(&self) -> Result<Vec<LeadReview>> {

@@ -73,6 +73,10 @@ pub(super) fn plain(text: &str) -> String {
     text.replace('`', "")
 }
 
+fn can_clear(thread: &LeadThreadBrief) -> bool {
+    thread.waiting == 0 && thread.handover != Some(LeadHandoverState::Accepted) && !thread.working
+}
+
 fn brief_line(thread: &LeadThreadBrief) -> String {
     let when = at_time(thread.updated_at);
     let state = match thread.handover {
@@ -196,6 +200,10 @@ impl LeadThreads {
             .map_or(&[], Vec::as_slice)
     }
 
+    pub(super) fn has_waiting(&self, project: &str, cx: &App) -> bool {
+        self.list(project, cx).iter().any(|t| t.waiting > 0)
+    }
+
     pub(super) fn reading(&self, project: &str) -> Option<&str> {
         (self.page.as_ref())
             .filter(|page| page.project == project)
@@ -256,6 +264,30 @@ impl LeadThreads {
             page.seen = messages.len();
             page.scroll.scroll_to_bottom();
         }
+        cx.notify();
+    }
+
+    fn clear(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.page.as_ref().is_some_and(|p| p.id == id) {
+            self.page = None;
+        }
+        let thread_id = id.to_string();
+        self.services.call(
+            move |c| async move {
+                if !c.server_features().lead_thread_clear {
+                    return Ok(());
+                }
+                // server-compat: gated on lead_thread_clear
+                c.clear_lead_thread(thread_id).await
+            },
+            |this: &mut Self, result, cx| {
+                if let Err(e) = result {
+                    let _ = this.nav.update(cx, |n, cx| n.fail(&e, cx));
+                }
+                cx.notify();
+            },
+            cx,
+        );
         cx.notify();
     }
 
@@ -638,6 +670,12 @@ impl LeadDockView {
         let t = tokens(cx);
         let threads = self.threads.read(cx);
         let reading = threads.reading(project);
+        let server_can_clear = self
+            .services
+            .connection
+            .read(cx)
+            .client()
+            .is_some_and(|c| c.server_features().lead_thread_clear);
         (threads.list(project, cx).iter())
             .map(|thread| {
                 let [a, b] = &thread.parties;
@@ -652,6 +690,27 @@ impl LeadDockView {
                     thread.id.clone(),
                 );
                 let selected = reading == Some(thread.id.as_str());
+                let clear_btn = (server_can_clear && can_clear(thread)).then(|| {
+                    let clear_key = format!("lead-thread-clear:{}", thread.id);
+                    let (threads, id) = (self.threads.downgrade(), thread.id.clone());
+                    tracked(
+                        clear_key.clone(),
+                        div()
+                            .id(SharedString::from(clear_key))
+                            .relative()
+                            .flex_none()
+                            .text_color(t.ink_4)
+                            .cursor_pointer()
+                            .tab_index(0)
+                            .hover(move |s| s.text_color(t.ink))
+                            .focus_visible(move |s| s.text_color(t.ink))
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                let _ = threads.update(cx, |threads, cx| threads.clear(&id, cx));
+                            })
+                            .child(icon(Key::Close, Size::Xs)),
+                    )
+                });
                 tracked(
                     key.clone(),
                     div()
@@ -705,7 +764,8 @@ impl LeadDockView {
                                         })
                                         .child(brief_line(thread)),
                                 ),
-                        ),
+                        )
+                        .children(clear_btn),
                 )
                 .into_any_element()
             })

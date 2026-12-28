@@ -18,6 +18,8 @@ pub struct Dock {
     #[serde(skip)]
     pub expanded: BTreeSet<String>,
     pub width: f32,
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub collapsed_sections: BTreeSet<String>,
 }
 
 impl Default for Dock {
@@ -25,6 +27,7 @@ impl Default for Dock {
         Self {
             expanded: BTreeSet::new(),
             width: WIDTH_DEFAULT,
+            collapsed_sections: BTreeSet::new(),
         }
     }
 }
@@ -48,6 +51,16 @@ impl Dock {
             self.expanded.insert(project.to_string());
         } else {
             self.expanded.remove(project);
+        }
+    }
+
+    pub fn is_collapsed(&self, section: &str) -> bool {
+        self.collapsed_sections.contains(section)
+    }
+
+    pub fn toggle_section(&mut self, section: &str) {
+        if !self.collapsed_sections.remove(section) {
+            self.collapsed_sections.insert(section.to_string());
         }
     }
 }

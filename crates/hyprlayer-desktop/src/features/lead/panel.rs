@@ -7,8 +7,8 @@ use gpui::{
 };
 use hyprlayer_core::Stage;
 use hyprlayer_core::runtime::sessions::ActiveSession;
-use hyprlayer_models::LeadView;
 use hyprlayer_models::workstream::PrState;
+use hyprlayer_models::{LeadView, PtyAgentState, SessionState};
 use hyprlayer_server::rpc::WorkstreamView;
 use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
@@ -63,34 +63,13 @@ fn pr_number(view: &WorkstreamView) -> Option<u32> {
         .or(view.item.pr_number)
 }
 
-/// `Section`: a 36 pt heading with an optional count, and a rule below unless it comes last.
-fn section(
+struct Section<'a> {
     id: &'static str,
-    title: &str,
+    key: &'static str,
+    title: &'a str,
     count: Option<String>,
     last: bool,
-    body: impl IntoElement,
-    t: Tokens,
-) -> gpui::Div {
-    tracked(
-        id,
-        div()
-            .relative()
-            .flex_none()
-            .when(!last, |el| el.border_b_1().border_color(t.edge))
-            .child(
-                div()
-                    .h(zpx(36.0))
-                    .flex()
-                    .items_center()
-                    .gap(zpx(8.0))
-                    .px(zpx(12.0))
-                    .text_color(t.ink_dim)
-                    .child(div().typed(Type::Label).child(title.to_uppercase()))
-                    .children(count.map(|c| div().ml_auto().typed(Type::Meta).child(c))),
-            )
-            .child(body),
-    )
+    waiting: bool,
 }
 
 fn empty(text: &'static str, t: Tokens) -> impl IntoElement {
@@ -291,6 +270,91 @@ impl LeadDockView {
             .collect()
     }
 
+    fn toggle_section(&mut self, section: &'static str, cx: &mut Context<Self>) {
+        self.props.lead_state.toggle_section(section);
+        let _ = self.nav.update(cx, |n, _| {
+            n.state.lead.toggle_section(section);
+            n.save();
+        });
+        cx.notify();
+    }
+
+    fn section(
+        &self,
+        spec: Section<'_>,
+        body: impl IntoElement,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let t = tokens(cx);
+        let open = !self.props.lead_state.is_collapsed(spec.key);
+        let toggle_id = format!("{}-toggle", spec.id);
+        let attention = !open && spec.waiting;
+        let key = spec.key;
+        let heading = div()
+            .id(SharedString::from(toggle_id.clone()))
+            .relative()
+            .h(zpx(36.0))
+            .flex()
+            .items_center()
+            .gap(zpx(8.0))
+            .px(zpx(12.0))
+            .cursor_pointer()
+            .tab_index(0)
+            .text_color(t.ink_dim)
+            .hover(move |s| s.text_color(t.ink))
+            .focus_visible(move |s| s.bg(t.panel_2).text_color(t.ink))
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_section(key, cx)))
+            .child(
+                div()
+                    .w(zpx(12.0))
+                    .flex_none()
+                    .flex()
+                    .justify_center()
+                    .child(icon(
+                        if open {
+                            Key::ChevronDown
+                        } else {
+                            Key::ChevronRight
+                        },
+                        Size::Xs,
+                    )),
+            )
+            .child(div().typed(Type::Label).child(spec.title.to_uppercase()))
+            .child(
+                div()
+                    .ml_auto()
+                    .flex()
+                    .items_center()
+                    .gap(zpx(6.0))
+                    .children(attention.then(|| {
+                        tracked(
+                            format!("{}-waiting", spec.id),
+                            div()
+                                .relative()
+                                .size(zpx(7.0))
+                                .flex_none()
+                                .rounded_full()
+                                .bg(t.warn),
+                        )
+                    }))
+                    .children(spec.count.map(|c| {
+                        div()
+                            .typed(Type::Meta)
+                            .when(attention, |el| el.text_color(t.tints.q_label))
+                            .child(c)
+                    })),
+            );
+        tracked(
+            spec.id,
+            div()
+                .relative()
+                .flex_none()
+                .when(!spec.last, |el| el.border_b_1().border_color(t.edge))
+                .child(tracked(toggle_id, heading))
+                .when(open, |el| el.child(body)),
+        )
+    }
+
     pub(crate) fn render_lead_panel(
         &self,
         project: &str,
@@ -324,6 +388,7 @@ impl LeadDockView {
         ];
         let host = self.host_stats(cx);
         let threads = self.thread_rows(project, cx);
+        let threads_waiting = self.threads.read(cx).has_waiting(project, cx);
         let queue = self.queue_list(project, cx);
         let sessions = self
             .services
@@ -332,6 +397,29 @@ impl LeadDockView {
             .last()
             .cloned()
             .unwrap_or_default();
+        let ptys = self
+            .services
+            .ptys
+            .read(cx)
+            .last()
+            .cloned()
+            .unwrap_or_default();
+        let running_waiting = driving.iter().any(|w| {
+            sessions.iter().any(|a| {
+                a.session.workstream_id == w.item.id
+                    && matches!(
+                        a.session.state,
+                        SessionState::AwaitingPermission | SessionState::AwaitingQuestion
+                    )
+            }) || ptys.iter().any(|p| {
+                p.hooked
+                    && p.workstream_id == w.item.id
+                    && matches!(
+                        p.state,
+                        PtyAgentState::AwaitingPermission | PtyAgentState::AwaitingQuestion
+                    )
+            })
+        });
         let running = if driving.is_empty() {
             empty("No workstreams running", t).into_any_element()
         } else {
@@ -344,13 +432,17 @@ impl LeadDockView {
                 Some(cpu) => host_meters(&stats, cpu, cx),
                 None => stat_list(host_rows(&stats).into_iter().collect(), t).into_any_element(),
             };
-            section(
-                "lead-host",
-                "Host",
-                Some(format!("{} cores", stats.cpus)),
-                true,
+            self.section(
+                Section {
+                    id: "lead-host",
+                    key: "host",
+                    title: "Host",
+                    count: Some(format!("{} cores", stats.cpus)),
+                    last: true,
+                    waiting: false,
+                },
                 body,
-                t,
+                cx,
             )
         });
         let stats_last = host_section.is_none();
@@ -361,34 +453,46 @@ impl LeadDockView {
             .flex()
             .flex_col()
             .overflow_y_scroll()
-            .child(section(
-                "lead-panel-queue",
-                "Queue",
-                Some(queued.to_string()),
-                false,
+            .child(self.section(
+                Section {
+                    id: "lead-panel-queue",
+                    key: "queue",
+                    title: "Queue",
+                    count: Some(queued.to_string()),
+                    last: false,
+                    waiting: false,
+                },
                 queue,
-                t,
+                cx,
             ))
             .child(anchor(
                 "lead-panel-running",
-                section(
-                    "lead-panel-running",
-                    "Running",
-                    Some(driving.len().to_string()),
-                    false,
+                self.section(
+                    Section {
+                        id: "lead-panel-running",
+                        key: "running",
+                        title: "Running",
+                        count: Some(driving.len().to_string()),
+                        last: false,
+                        waiting: running_waiting,
+                    },
                     running,
-                    t,
+                    cx,
                 ),
                 cx,
             ))
             .children((!threads.is_empty()).then(|| {
-                section(
-                    "lead-panel-threads",
-                    "With other projects",
-                    Some(threads.len().to_string()),
-                    false,
+                self.section(
+                    Section {
+                        id: "lead-panel-threads",
+                        key: "threads",
+                        title: "With other projects",
+                        count: Some(threads.len().to_string()),
+                        last: false,
+                        waiting: threads_waiting,
+                    },
                     div().children(threads),
-                    t,
+                    cx,
                 )
             }))
             .child(tracked(
@@ -398,13 +502,17 @@ impl LeadDockView {
                     div()
                         .relative()
                         .flex_none()
-                        .child(section(
-                            "lead-panel-stats",
-                            "Stats",
-                            None,
-                            stats_last,
+                        .child(self.section(
+                            Section {
+                                id: "lead-panel-stats",
+                                key: "stats",
+                                title: "Stats",
+                                count: None,
+                                last: stats_last,
+                                waiting: false,
+                            },
                             stat_list(stat_rows, t),
-                            t,
+                            cx,
                         ))
                         .children(host_section),
                     cx,

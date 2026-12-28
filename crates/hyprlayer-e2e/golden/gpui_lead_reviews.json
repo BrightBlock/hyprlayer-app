@@ -226,6 +226,50 @@
       "guards": [
         {
           "evidence": {
+            "collapsed": [
+              "queue",
+              "stats",
+              "threads"
+            ],
+            "expandedAgain": true,
+            "reopenedCollapsed": [
+              "queue",
+              "stats",
+              "threads"
+            ],
+            "waitingNoX": true,
+            "waitingRefused": true
+          },
+          "guard": "a waiting thread refuses clear, collapsing hides rows while showing the waiting marker, and the collapsed state survives a restart",
+          "ok": true
+        }
+      ],
+      "step": "Lead panel sections collapse across restarts and keep showing a waiting request"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "backFromMine": true,
+            "backFromOther": true,
+            "clearedGone": true,
+            "fromOtherCleared": true,
+            "inFlightNoX": true,
+            "inFlightRefused": true,
+            "listedOk": true,
+            "readOk": true,
+            "stillAllowed": true
+          },
+          "guard": "an accepted handover can't be cleared, clearing hides a settled thread while keeping allowed/read_lead_thread/list_leads, and a reply in either direction brings it back",
+          "ok": true
+        }
+      ],
+      "step": "clearing a settled thread hides it, keeps its allowance and history, and a new message either way brings it back"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "reads": true,
             "row": true,
             "switch": false

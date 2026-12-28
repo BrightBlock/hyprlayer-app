@@ -89,7 +89,8 @@ pub(crate) fn access(request: &Request) -> Access {
         }
         Request::ListLeadReviews {}
         | Request::ListLeadThreads { .. }
-        | Request::GetLeadThread { .. } => Access::Excluded("the review list is the user's"),
+        | Request::GetLeadThread { .. }
+        | Request::ClearLeadThread { .. } => Access::Excluded("the review list is the user's"),
         Request::HostStats {} => Access::Excluded("host load is the user's view"),
         Request::LeadWriteScope {} | Request::LeadMemory { .. } => Access::Read(Scope::Caller),
         Request::CommitWorkstream { workstream_id, .. } => {

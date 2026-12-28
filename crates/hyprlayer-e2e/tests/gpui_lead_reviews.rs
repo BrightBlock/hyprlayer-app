@@ -457,10 +457,202 @@ fn gpui_lead_reviews() {
         json!({ "fits": fits }),
     );
 
-    j.step("once the other project is removed, the thread still reads, with nothing left to allow");
-    drop((a, b));
     shell.chord("view.zoomReset");
     shell.resize(1440.0, 940.0);
+
+    j.step("Lead panel sections collapse across restarts and keep showing a waiting request");
+    if painted(&shell.dump(), "lead-review-card:hide") {
+        shell.click("lead-review-card:hide");
+    }
+    let waiting_clear_refused = io
+        .handle()
+        .block_on(c.clear_lead_thread(thread.clone()))
+        .err()
+        .is_some_and(|e| e.message.contains("waiting for you"));
+    let waiting_no_x = !painted(&shell.dump(), &format!("lead-thread-clear:{thread}"));
+    shell.click("lead-panel-threads-toggle");
+    shell.click("lead-panel-queue-toggle");
+    shell.click("lead-panel-stats-toggle");
+    let (collapsed, d_col) = shell.wait(SETTLE, |d| {
+        !painted(d, &thread_row)
+            && painted(d, "lead-panel-threads-waiting")
+            && d["shell"]["lead"]["collapsedSections"] == json!(["queue", "stats", "threads"])
+    });
+    let mut shell = shell.reopen(&io, &sandbox);
+    shell.resize(1440.0, 940.0);
+    let shop_rail = format!("projects:{shop}");
+    shell.wait(SETTLE, |d| painted(d, &shop_rail));
+    shell.click(&shop_rail);
+    shell.wait(SETTLE, |d| painted(d, "lead-dock-expand"));
+    shell.click("lead-dock-expand");
+    let (reopened_collapsed, d_reopen) = shell.wait(SETTLE, |d| {
+        d["shell"]["lead"]["dock"] == json!("open")
+            && painted(d, "lead-panel-threads-waiting")
+            && !painted(d, &thread_row)
+            && d["shell"]["lead"]["collapsedSections"] == json!(["queue", "stats", "threads"])
+    });
+    shell.click("lead-panel-threads-toggle");
+    let (expanded_again, _) = shell.wait(SETTLE, |d| {
+        painted(d, &thread_row) && !painted(d, "lead-panel-threads-waiting")
+    });
+    j.guard(
+        "a waiting thread refuses clear, collapsing hides rows while showing the waiting marker, and the collapsed state survives a restart",
+        waiting_clear_refused
+            && waiting_no_x
+            && collapsed
+            && reopened_collapsed
+            && expanded_again,
+        json!({
+            "waitingRefused": waiting_clear_refused,
+            "waitingNoX": waiting_no_x,
+            "collapsed": d_col["shell"]["lead"]["collapsedSections"],
+            "reopenedCollapsed": d_reopen["shell"]["lead"]["collapsedSections"],
+            "expandedAgain": expanded_again,
+        }),
+    );
+
+    j.step("clearing a settled thread hides it, keeps its allowance and history, and a new message either way brings it back");
+    let (clearable, in_flight) = io.handle().block_on(async {
+        let first = parsed(
+            &a.call(
+                "message_lead",
+                json!({
+                    "project": "orders-api",
+                    "summary": "Check batch export limits",
+                    "text": "What is the max batch size?",
+                }),
+            )
+            .await,
+        );
+        let clearable_id = text(&first, "/threadId");
+        let first_msg = text(&first, "/id");
+        c.decide_lead_review(
+            first_msg.clone(),
+            hyprlayer_core::models::LeadReviewDecision::ApproveThread,
+            None,
+        )
+        .await
+        .expect("approve clearable thread");
+        arrives(&c, &maker, &first_msg, SETTLE).await;
+
+        let ho = parsed(
+            &a.call(
+                "hand_over",
+                json!({
+                    "project": "orders-api",
+                    "title": "Backfill order currencies",
+                    "summary": "Populate currency on legacy rows.",
+                }),
+            )
+            .await,
+        );
+        let ho_id = text(&ho, "/id");
+        let ho_thread = text(&ho, "/threadId");
+        c.decide_lead_review(
+            ho_id.clone(),
+            hyprlayer_core::models::LeadReviewDecision::Approve,
+            None,
+        )
+        .await
+        .expect("approve handover");
+        arrives(&c, &maker, &ho_id, SETTLE).await;
+        b.call(
+            "update_handover",
+            json!({ "id": ho_id, "update": "accepted" }),
+        )
+        .await;
+        (clearable_id, ho_thread)
+    });
+    j.alias(&clearable, "$CLEARABLE");
+    j.alias(&in_flight, "$IN_FLIGHT");
+    let clearable_row = format!("lead-thread-row:{clearable}");
+    let clearable_btn = format!("lead-thread-clear:{clearable}");
+    let in_flight_row = format!("lead-thread-row:{in_flight}");
+    let in_flight_btn = format!("lead-thread-clear:{in_flight}");
+    let (both_shown, d_both) = shell.wait(SETTLE, |d| {
+        painted(d, &clearable_row) && painted(d, &clearable_btn) && painted(d, &in_flight_row)
+    });
+    let in_flight_no_x = !painted(&d_both, &in_flight_btn);
+    let in_flight_refused = io
+        .handle()
+        .block_on(c.clear_lead_thread(in_flight.clone()))
+        .err()
+        .is_some_and(|e| e.message.contains("handover in progress"));
+    let cleared_click = shell.click(&clearable_btn);
+    let (cleared_gone, _) = shell.wait(SETTLE, |d| !painted(d, &clearable_row));
+    let (still_allowed, read_ok, listed_ok) = io.handle().block_on(async {
+        let fetched = c
+            .get_lead_thread(clearable.clone())
+            .await
+            .expect("get_lead_thread");
+        let read_reply = parsed(
+            &a.call("read_lead_thread", json!({ "thread_id": clearable }))
+                .await,
+        );
+        let peers = parsed(&a.call("list_leads", json!({})).await);
+        let in_peers = peers.as_array().is_some_and(|list| {
+            list.iter().any(|peer| {
+                peer["threads"]
+                    .as_array()
+                    .is_some_and(|ts| ts.iter().any(|t| t["id"] == json!(clearable)))
+            })
+        });
+        (
+            fetched.brief.allowed,
+            read_reply["brief"]["id"] == json!(clearable),
+            in_peers,
+        )
+    });
+    let from_other = parsed(&io.handle().block_on(b.call(
+        "message_lead",
+        json!({ "thread_id": clearable, "summary": "Batch size is 500." }),
+    )));
+    let from_other_cleared = matches!(from_other["state"].as_str(), Some("sending" | "delivered"));
+    let (back_from_other, _) = shell.wait(SETTLE, |d| {
+        painted(d, &clearable_row) && painted(d, &clearable_btn)
+    });
+    let cleared_again = shell.click(&clearable_btn);
+    let (gone_again, _) = shell.wait(SETTLE, |d| !painted(d, &clearable_row));
+    let from_mine = parsed(&io.handle().block_on(a.call(
+        "message_lead",
+        json!({ "thread_id": clearable, "summary": "Thanks, using 500." }),
+    )));
+    let from_mine_id = text(&from_mine, "/id");
+    let from_mine_sent = io
+        .handle()
+        .block_on(arrives(&c, &maker, &from_mine_id, SETTLE));
+    let (back_from_mine, _) = shell.wait(SETTLE, |d| painted(d, &clearable_row));
+    j.guard(
+        "an accepted handover can't be cleared, clearing hides a settled thread while keeping allowed/read_lead_thread/list_leads, and a reply in either direction brings it back",
+        both_shown
+            && in_flight_no_x
+            && in_flight_refused
+            && cleared_click
+            && cleared_gone
+            && still_allowed
+            && read_ok
+            && listed_ok
+            && from_other_cleared
+            && back_from_other
+            && cleared_again
+            && gone_again
+            && from_mine_sent
+            && back_from_mine,
+        json!({
+            "inFlightNoX": in_flight_no_x,
+            "inFlightRefused": in_flight_refused,
+            "clearedGone": cleared_gone,
+            "stillAllowed": still_allowed,
+            "readOk": read_ok,
+            "listedOk": listed_ok,
+            "fromOtherCleared": from_other_cleared,
+            "backFromOther": back_from_other,
+            "backFromMine": back_from_mine,
+        }),
+    );
+
+    j.step("once the other project is removed, the thread still reads, with nothing left to allow");
+    drop((a, b));
     io.handle()
         .block_on(c.remove_project(orders.clone(), false))
         .expect("remove_project");
