@@ -1358,6 +1358,18 @@ impl Db {
         })
     }
 
+    pub fn shows_message(&self, session_id: &str, client_message_id: &str) -> Result<bool> {
+        self.with(|conn| {
+            conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM session_events
+                                WHERE session_id = ?1 AND kind = 'userMessage'
+                                  AND json_extract(payload, '$.clientMessageId') = ?2)",
+                params![session_id, client_message_id],
+                |row| row.get(0),
+            )
+        })
+    }
+
     pub fn count_user_messages(&self, session_id: &str) -> Result<usize> {
         self.with(|conn| {
             let n: i64 = conn.query_row(

@@ -30,7 +30,7 @@ VARIABLES
   live, procs, exits, inTurn, stored,
   \* the desktop
   vLive, streaming, vOpen, clicked, chip, sends,
-  \* held_messages: agent messages recorded until their echo, resent once, and those whose sender is told
+  \* held_messages: agent messages recorded until claude has read them, resent once, and those whose sender is told
   held, resent, toldSet,
   \* bookkeeping
   accepted, failed, delivered, interrupts, droppedStop,
@@ -97,6 +97,10 @@ EchoOrHold(m) ==
   IF Idle \/ lifecycle = "no"
     THEN /\ dBusy' = TRUE /\ waiting' = waiting /\ bus' = Append(bus, <<"echo", m>>)
     ELSE /\ dBusy' = dBusy /\ waiting' = waiting \cup {m} /\ bus' = bus
+
+\* Inbox.shown_unread, for the messages the server holds: echoed as they were written, and not read.
+ShownUnread == {m \in held \ (waiting \cup dropped) : ~InSeq(<<"read", m>>, bus)}
+Reads(S) == SetToSeq({<<"read", m>> : m \in S})
 
 \* write_line succeeds while write_loop's receiver lives; a dead process loses the line.
 WriteOk(line) ==
@@ -262,11 +266,15 @@ Interrupt ==
   \* the line carries the messages written before it, which the stop is for
   /\ WriteOk(<<"interrupt", {pipe[i][2] : i \in {j \in 1..Len(pipe) : pipe[j][1] = "msg"}}>>)
   /\ interrupts' = interrupts + 1
+  \* Inbox::read_by_stop: a message on show is the turn the stop cuts, read or not. `failed` only
+  \* settles it for `Kept`: its sender hears no more than of any cut turn. A notice of hyprlayer's
+  \* own has no sender and stays held.
+  /\ bus' = bus \o Reads(ShownUnread \cap toldSet) /\ failed' = failed \cup (ShownUnread \cap toldSet)
   \* the composer's Stop, or another's
   /\ stopped' \in {stopped, TRUE} /\ UNCHANGED <<dropped, resendDue, resolves, checking, checkProc, restarts>>
   /\ UNCHANGED <<heldVars, alive, busy, turn, queue, cOpen, cRun, asked, out, dBusy, lifecycle, waiting, eofSeen,
-                 gone, pending, bus, live, procs, exits, inTurn, stored, viewVars,
-                 accepted, failed, delivered, droppedStop>>
+                 gone, pending, live, procs, exits, inTurn, stored, viewVars,
+                 accepted, delivered, droppedStop>>
 
 (* ---- claude ---- *)
 
@@ -413,7 +421,10 @@ ClaudeExit ==
 
 DriverRead ==
   /\ out /= <<>> /\ Head(out)[1] /= "context"
-  /\ LET line == Head(out) IN
+  /\ LET line == Head(out)
+         \* Inbox::read_by: with no frame of ours yet, claude's next output says it read what it was given
+         guessed == IF lifecycle = "no" THEN Reads(ShownUnread) ELSE <<>>
+     IN
      /\ out' = Tail(out)
      /\ CASE line[1] = "init" ->
                \* a first line that is no frame of ours: claude is up, in a turn it opened itself
@@ -421,22 +432,24 @@ DriverRead ==
                /\ IF lifecycle = "boot"
                     THEN /\ lifecycle' = "no" /\ waiting' = {}
                          /\ bus' = bus \o SetToSeq({<<"echo", w>> : w \in waiting}) \o <<<<"init">>>>
-                    ELSE lifecycle' = lifecycle /\ waiting' = waiting /\ bus' = Append(bus, <<"init">>)
+                    ELSE lifecycle' = lifecycle /\ waiting' = waiting
+                         /\ bus' = bus \o guessed \o <<<<"init">>>>
           [] line[1] = "started" ->
                \* Inbox::frame: our own message's frame. If claude's first line, Inbox::answers
                \* writes what waited for it.
                /\ dBusy' = TRUE /\ lifecycle' = "yes"
-               /\ IF line[2] \in waiting
-                    THEN waiting' = waiting \ {line[2]} /\ bus' = Append(bus, <<"echo", line[2]>>)
-                    ELSE waiting' = waiting /\ bus' = bus
+               /\ waiting' = waiting \ {line[2]}
+               /\ bus' = bus \o (IF line[2] \in waiting THEN <<<<"echo", line[2]>>>> ELSE <<>>)
+                             \o Reads({line[2]} \cap Agent)
                /\ pending' = pending
           [] line[1] = "result" ->
-               dBusy' = FALSE /\ bus' = Append(bus, <<"turnDone">>) /\ gone' = {}
+               dBusy' = FALSE /\ bus' = bus \o guessed \o <<<<"turnDone">>>> /\ gone' = {}
                /\ UNCHANGED <<waiting, pending>>
           [] line[1] \in {"usage", "compact"} ->
-               bus' = Append(bus, line) /\ UNCHANGED <<dBusy, waiting, pending>>
+               bus' = bus \o (IF line[1] = "usage" THEN guessed ELSE <<>>) \o <<line>>
+               /\ UNCHANGED <<dBusy, waiting, pending>>
           [] line[1] = "ask" ->
-               pending' = pending \cup {line[2]} /\ bus' = Append(bus, <<"ask", line[2]>>)
+               pending' = pending \cup {line[2]} /\ bus' = bus \o guessed \o <<<<"ask", line[2]>>>>
                /\ UNCHANGED <<dBusy, waiting>>
           [] line[1] = "cancel" ->
                \* ParsedLine::ControlCancel: an ask still in pending_permissions leaves it, resolved
@@ -541,9 +554,9 @@ Relay ==
                  [] ev[1] = "exited" -> handBack({"delivered", "unechoed"})
                  \* a relaunch hands nothing back: its exit did, and what was sent since is the new process's
                  [] OTHER -> chip
-     \* the relay releases a held message on its echo; after an exit it tells the senders it can
-     \* (the model's exits are all crashes, never a detach) and keeps the rest for the next relaunch
-     /\ held' = CASE ev[1] = "echo" -> held \ {ev[2]}
+     \* the relay releases a held message once claude has read it; after an exit it tells the senders it
+     \* can (the model's exits are all crashes, never a detach) and keeps the rest for the next relaunch
+     /\ held' = CASE ev[1] = "read" -> held \ {ev[2]}
                  [] ev[1] = "exited" -> held \ toldSet
                  [] OTHER -> held
      /\ failed' = IF ev[1] = "exited" THEN failed \cup (held \cap toldSet) ELSE failed
@@ -681,14 +694,16 @@ OnItsWay(m) ==
   \/ InSeq(<<"echo", m>>, bus)
 
 \* Accepted (send returned Ok) and then: taken in by claude, still on its way, back in the
-\* composer's queue, reported failed, or at least in the transcript.
+\* composer's queue, reported failed, or, for the composer's, at least in the transcript. An agent's
+\* message counts by its transcript row only where claude opens a turn itself before its first frame of
+\* ours, whose output `read_by` takes for a reading.
 Kept(m) ==
   \/ m \notin accepted
   \/ delivered[m] > 0
   \/ OnItsWay(m)
   \/ m \in Composer /\ chip[m] /= "none"
   \/ m \in failed
-  \/ m \in stored
+  \/ m \in stored /\ (m \in Composer \/ SelfOpens)
   \* recorded in held_messages for the next relaunch: a live, quiet session has already taken it in
   \/ m \in held /\ ~(Quiet /\ live)
 

@@ -871,6 +871,7 @@ impl HyprlayerRuntime {
 
     // WHY: a turn that ends here is not woken after the restart, so its spawner hears of it now or never.
     async fn land_stops(&self, by: std::time::Instant, deadline: std::time::Instant) -> usize {
+        self.child_notices.server_stops();
         let _ = tokio::time::timeout_at(by.into(), self.session_actors.stops_landed()).await;
         let worker = self.notice_worker.lock().await.take();
         let forced = shutdown::stop_tasks(worker.into_iter().collect(), deadline).await;
