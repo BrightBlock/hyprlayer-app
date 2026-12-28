@@ -257,6 +257,223 @@ async fn worktree_links() {
     j.finish();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn worktree_seed_links() {
+    let sandbox = Sandbox::new();
+    let settings = r#"[worktree]
+copy = [
+  "local.env",
+  "secrets",
+  "nested/sub/deep.env",
+  "tracked.env",
+  "case.env",
+  "hooked",
+  "plain.env",
+  "plain.*",
+  "nested_ok",
+  "from-link.env",
+  "*.local",
+]
+"#;
+    let repo = sandbox.fixture_repo(
+        "demo",
+        &[
+            ("README.md", "# demo\n"),
+            (".hyprlayer/settings.toml", settings),
+        ],
+    );
+    let outside = sandbox.home.join("outside");
+    for file in ["file", "in-folder", "deep.env", "case-file", "hooked-file"] {
+        write(&outside.join(file), "mine\n");
+    }
+    write(&outside.join("source.env"), "from-link\n");
+    let thoughts_outside = outside.join("thoughts-target");
+    std::fs::create_dir_all(&thoughts_outside).expect("create a thoughts target outside");
+
+    let git = |args: &[&str]| sandbox.git(&repo, args);
+    git(&["checkout", "--quiet", "-b", "linked"]);
+    let link_text = sandbox.home.join("link-text");
+    for (name, to) in [
+        ("local.env", outside.join("file")),
+        ("secrets", outside.clone()),
+        ("nested/sub", outside.clone()),
+        ("CASE.env", outside.join("case-file")),
+    ] {
+        write(&link_text, &to.display().to_string());
+        let blob = git(&[
+            "hash-object",
+            "-w",
+            "--no-filters",
+            &link_text.display().to_string(),
+        ]);
+        let entry = format!("120000,{blob},{name}");
+        git(&["update-index", "--add", "--cacheinfo", &entry]);
+    }
+    write(&repo.join("tracked.env"), "tracked\n");
+    git(&["add", "tracked.env"]);
+    git(&[
+        "commit",
+        "--quiet",
+        "--message",
+        "Add links and tracked file",
+    ]);
+
+    git(&["checkout", "--quiet", "-b", "linked-thoughts", "main"]);
+    write(&link_text, &thoughts_outside.display().to_string());
+    let blob = git(&[
+        "hash-object",
+        "-w",
+        "--no-filters",
+        &link_text.display().to_string(),
+    ]);
+    git(&[
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        &format!("120000,{blob},thoughts"),
+    ]);
+    git(&["commit", "--quiet", "--message", "Link thoughts outside"]);
+    git(&["checkout", "--quiet", "--force", "main"]);
+
+    for file in [
+        "local.env",
+        "secrets/in-folder",
+        "nested/sub/deep.env",
+        "tracked.env",
+        "case.env",
+        "hooked/hooked-file",
+        "plain.env",
+        "nested_ok/a/b.env",
+        "glob.local",
+    ] {
+        write(&repo.join(file), "copied\n");
+    }
+    hyprlayer_e2e::symlinks::symlink(outside.join("source.env"), repo.join("from-link.env"))
+        .expect("link a source file");
+
+    let hook = repo.join(".git/hooks/post-checkout");
+    std::fs::create_dir_all(hook.parent().expect("the hooks folder")).expect("make it");
+    hyprlayer_core::process::write_executable(&hook, link_hook(&outside)).expect("write the hook");
+
+    let mut j = Journey::new("worktree_seed_links", &sandbox);
+    let server = Server::start(&sandbox).await;
+    let client = server.client();
+    let project = onboard_and_import(&mut j, &client, &sandbox, &repo).await;
+
+    j.step("create a workstream on a branch with links and a tracked file where copies go");
+    let view = j
+        .call(
+            &client,
+            Request::CreateWorkstream {
+                project_path: project.clone(),
+                title: "Seed links".into(),
+                base: None,
+                mode: WorktreeMode::Existing,
+                branch: Some("linked".into()),
+                branch_prefix: None,
+            },
+        )
+        .await
+        .expect("create_workstream");
+    let worktree = PathBuf::from(text(&view, "/item/worktreePath"));
+    let kept = ["file", "in-folder", "deep.env", "case-file", "hooked-file"]
+        .map(|file| std::fs::read_to_string(outside.join(file)).is_ok_and(|s| s == "mine\n"));
+    let tracked_kept =
+        std::fs::read_to_string(worktree.join("tracked.env")).is_ok_and(|s| s == "tracked\n");
+    let normal_copied = [
+        ("plain.env", "copied\n"),
+        ("nested_ok/a/b.env", "copied\n"),
+        ("glob.local", "copied\n"),
+        ("from-link.env", "from-link\n"),
+    ]
+    .map(|(path, want)| std::fs::read_to_string(worktree.join(path)).is_ok_and(|s| s == want));
+    let mut error_entries: Vec<String> = view["seed"]["errors"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e["entry"].as_str().map(|s| s.replace('\\', "/")))
+        .filter(|entry| entry != "case.env")
+        .collect();
+    error_entries.sort();
+    let wanted_errors = [
+        "hooked/hooked-file",
+        "local.env",
+        "nested/sub/deep.env",
+        "secrets/in-folder",
+        "tracked.env",
+    ];
+    let has_reasons = view["seed"]["errors"].as_array().is_some_and(|errors| {
+        errors
+            .iter()
+            .all(|e| !e["message"].as_str().unwrap_or("").is_empty())
+    });
+    j.guard(
+        "nothing outside the worktree is written and tracked files stay intact",
+        kept == [true; 5] && tracked_kept,
+        json!({ "outside_kept": kept, "tracked_kept": tracked_kept }),
+    );
+    j.guard(
+        "skipped files are reported in seed.errors and safe files still copy",
+        error_entries == wanted_errors && has_reasons && normal_copied == [true; 4],
+        json!({
+            "error_entries": error_entries,
+            "has_reasons": has_reasons,
+            "normal_copied": normal_copied,
+        }),
+    );
+
+    j.step("create a workstream on a branch whose thoughts path links outside");
+    std::fs::remove_file(&hook).expect("remove the hook");
+    let linked_thoughts = j
+        .call(
+            &client,
+            Request::CreateWorkstream {
+                project_path: project.clone(),
+                title: "Linked thoughts".into(),
+                base: None,
+                mode: WorktreeMode::Existing,
+                branch: Some("linked-thoughts".into()),
+                branch_prefix: None,
+            },
+        )
+        .await;
+    let thoughts_outside_empty = std::fs::read_dir(&thoughts_outside)
+        .map(|mut d| d.next().is_none())
+        .unwrap_or(false);
+    j.guard(
+        "creating a workstream refuses a thoughts link and writes nothing behind it",
+        linked_thoughts.is_err() && thoughts_outside_empty,
+        json!({
+            "refused": linked_thoughts.is_err(),
+            "thoughts_outside_empty": thoughts_outside_empty,
+            "entries": sandbox.listing(&thoughts_outside),
+        }),
+    );
+
+    j.step("repair thoughts links when thoughts itself links outside");
+    let ws_id = text(&view, "/item/id");
+    std::fs::remove_dir_all(worktree.join("thoughts")).expect("remove thoughts dir");
+    folder_link(&thoughts_outside, worktree.join("thoughts")).expect("link thoughts outside");
+    let reprovision = j
+        .call(&client, Request::ReprovisionWorkstream { id: ws_id })
+        .await;
+    let thoughts_outside_still_empty = std::fs::read_dir(&thoughts_outside)
+        .map(|mut d| d.next().is_none())
+        .unwrap_or(false);
+    j.guard(
+        "repairing thoughts refuses a thoughts link and writes nothing behind it",
+        reprovision.is_err() && thoughts_outside_still_empty,
+        json!({
+            "refused": reprovision.is_err(),
+            "thoughts_outside_empty": thoughts_outside_still_empty,
+            "entries": sandbox.listing(&thoughts_outside),
+        }),
+    );
+
+    server.shutdown(&client).await;
+    j.finish();
+}
+
 async fn fails_to_create(
     j: &mut Journey,
     client: &hyprlayer_server::client::RpcClient,
