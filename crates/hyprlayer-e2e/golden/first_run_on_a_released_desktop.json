@@ -38,6 +38,20 @@
       "guards": [
         {
           "evidence": {
+            "agents_counted": 2,
+            "all_linked": true,
+            "installs": 1
+          },
+          "guard": "one install runs, and both answers are from after it",
+          "ok": true
+        }
+      ],
+      "step": "a released desktop asks both of its questions at once, and the install takes a while"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "args": [
               "ai",
               "status",

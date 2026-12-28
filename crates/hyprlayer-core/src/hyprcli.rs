@@ -384,7 +384,10 @@ impl<'a> HyprCli<'a> {
     }
 
     // WHY: released desktops show this status on a first run and count on asking for it to install the files.
+    // They ask twice at once, and the second answer must not come from a half-finished install. The lock is
+    // taken before the CLI gate, and nothing that holds the gate calls this.
     pub async fn ai_status_after_first_install(&self, cwd: &Path) -> Result<AiStatus> {
+        let _one_at_a_time = self.resolver.lock_first_agent_install().await;
         let cli = self.resolver.status(BinaryKind::Hyprlayer).await;
         let only_reads = cli.is_at_least(SETUP_CLI);
         let status = self.read_ai_status(cwd, only_reads).await?;
