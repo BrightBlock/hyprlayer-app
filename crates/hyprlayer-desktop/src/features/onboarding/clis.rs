@@ -5,7 +5,8 @@ use gpui::{
 };
 use hyprlayer_client::setup::{
     self, ConflictAction, InstallItem, agent_has_installer, cli_ready_for_linking,
-    default_conflict_action, harness_kind, install_plan, tool_link, tool_name, unsettled_conflicts,
+    default_conflict_action, edited_agent_paths, harness_kind, install_plan, tool_link, tool_name,
+    unsettled_conflicts,
 };
 use hyprlayer_core::agent_bundle::{AgentConflict, ConflictKind};
 use hyprlayer_core::hyprcli::SETUP_CLI;
@@ -45,6 +46,20 @@ fn conflict_icon(kind: ConflictKind) -> Key {
         ConflictKind::Link => Key::LinkDoc,
         ConflictKind::File => Key::File,
     }
+}
+
+fn display_conflict_path(path: &str) -> String {
+    let Some(home) = std::env::home_dir() else {
+        return path.to_string();
+    };
+    let home_str = home.to_string_lossy();
+    let trimmed = home_str.trim_end_matches(['/', '\\']);
+    if let Some(rest) = path.strip_prefix(trimmed)
+        && (rest.is_empty() || rest.starts_with('/') || rest.starts_with('\\'))
+    {
+        return format!("~{rest}");
+    }
+    path.to_string()
 }
 
 impl Onboarding {
@@ -129,7 +144,9 @@ impl Onboarding {
         let conflicts = unsettled_conflicts(&status);
         let has_bottom_box = !conflicts.is_empty()
             || self.clis.backup_notice.is_some()
+            || status.agents_error.is_some()
             || self.clis.link_error.is_some()
+            || self.clis.unchecked_error.is_some()
             || !self.clis.edited_paths.is_empty()
             || self.clis.terminal.is_some()
             || self
@@ -199,13 +216,15 @@ impl Onboarding {
                     .typed(Type::UiSm)
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(t.ink_dim)
-                    .pt(zpx(14.0))
-                    .pb(zpx(8.0))
+                    .pt(zpx(10.0))
+                    .pb(zpx(6.0))
                     .child("AI agents"),
             )
             .children(agent_rows)
             .children(agent_errors)
             .children(self.render_terminal_section(t, cx))
+            .children(self.render_agents_error(&status, t, cx))
+            .children(self.render_unchecked_error(t, cx))
             .children(self.render_link_error(t, cx))
             .children(self.render_edited_box(t, cx))
             .children(self.render_conflicts_box(&conflicts, &status, t, cx))
@@ -225,7 +244,7 @@ impl Onboarding {
             body: div()
                 .flex()
                 .flex_col()
-                .gap(zpx(12.0))
+                .gap(zpx(10.0))
                 .child(main_card)
                 .children(manual_card)
                 .into_any_element(),
@@ -248,8 +267,8 @@ impl Onboarding {
             .flex_wrap()
             .items_center()
             .gap(zpx(12.0))
-            .min_h(zpx(34.0))
-            .pb(zpx(14.0));
+            .min_h(zpx(32.0))
+            .pb(zpx(10.0));
 
         if installing {
             let label = self
@@ -450,7 +469,7 @@ impl Onboarding {
             .flex()
             .items_center()
             .gap(zpx(12.0))
-            .min_h(zpx(42.0))
+            .min_h(zpx(36.0))
             .border_t_1()
             .border_color(t.edge_2)
             .child(indicator)
@@ -580,51 +599,53 @@ impl Onboarding {
                 ))
                 .into_any_element()
         } else {
-            let link_badge: Option<AnyElement> = if !cli_ready_for_linking(status) {
-                None
-            } else if conflict_count > 0 {
-                Some(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(zpx(4.0))
-                        .typed(Type::Ui)
-                        .text_color(t.warn_ink)
-                        .child(icon(Key::Warning, IconSize::Sm))
-                        .child(plural(conflict_count, "conflict"))
-                        .into_any_element(),
-                )
-            } else if agent.linked {
-                Some(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(zpx(6.0))
-                        .typed(Type::Ui)
-                        .text_color(t.ink_2)
-                        .child(
-                            div()
-                                .text_color(t.ink_dim)
-                                .child(icon(Key::LinkDoc, IconSize::Sm)),
-                        )
-                        .child("Linked")
-                        .into_any_element(),
-                )
-            } else if self.clis.linking {
-                Some(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(zpx(6.0))
-                        .typed(Type::Ui)
-                        .text_color(t.ink_dim)
-                        .child(spinner(t))
-                        .child("Linking…")
-                        .into_any_element(),
-                )
-            } else {
-                None
-            };
+            let has_edited = !edited_agent_paths(status).is_empty();
+            let link_badge: Option<AnyElement> =
+                if !cli_ready_for_linking(status) || status.agents_error.is_some() || has_edited {
+                    None
+                } else if conflict_count > 0 {
+                    Some(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(zpx(4.0))
+                            .typed(Type::Ui)
+                            .text_color(t.warn_ink)
+                            .child(icon(Key::Warning, IconSize::Sm))
+                            .child(plural(conflict_count, "conflict"))
+                            .into_any_element(),
+                    )
+                } else if agent.linked {
+                    Some(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(zpx(6.0))
+                            .typed(Type::Ui)
+                            .text_color(t.ink_2)
+                            .child(
+                                div()
+                                    .text_color(t.ink_dim)
+                                    .child(icon(Key::LinkDoc, IconSize::Sm)),
+                            )
+                            .child("Linked")
+                            .into_any_element(),
+                    )
+                } else if self.clis.linking {
+                    Some(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(zpx(6.0))
+                            .typed(Type::Ui)
+                            .text_color(t.ink_dim)
+                            .child(spinner(t))
+                            .child("Linking…")
+                            .into_any_element(),
+                    )
+                } else {
+                    None
+                };
             div()
                 .flex()
                 .items_center()
@@ -646,7 +667,7 @@ impl Onboarding {
             .flex()
             .items_center()
             .gap(zpx(12.0))
-            .min_h(zpx(40.0))
+            .min_h(zpx(36.0))
             .border_t_1()
             .border_color(t.edge_2)
             .when(checkable && !installing, |el| {
@@ -835,6 +856,91 @@ impl Onboarding {
                         )),
                     )
                 }),
+        )
+    }
+
+    fn render_agents_error(
+        &self,
+        status: &SetupStatus,
+        t: Tokens,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let message = status.agents_error.as_ref()?;
+        let err = crate::error::UiError {
+            code: "agents_error".into(),
+            message: message.clone(),
+            remedy: None,
+        };
+        Some(
+            div()
+                .mt(zpx(8.0))
+                .flex()
+                .flex_col()
+                .gap(zpx(8.0))
+                .child(error_note(&err, None, t))
+                .child(
+                    div().flex().child(tracked(
+                        "setup-agents-error-retry",
+                        button("setup-agents-error-retry", false, true, Ground::Panel, t)
+                            .h(zpx(28.0))
+                            .py_0()
+                            .typed(Type::Ui)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.refresh_status(window, cx);
+                            }))
+                            .child("Try again"),
+                    )),
+                ),
+        )
+    }
+
+    fn render_unchecked_error(&self, t: Tokens, cx: &mut Context<Self>) -> Option<Div> {
+        let err = self.clis.unchecked_error.as_ref()?;
+        Some(
+            div()
+                .mt(zpx(8.0))
+                .flex()
+                .flex_col()
+                .gap(zpx(8.0))
+                .child(error_note(err, None, t))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(zpx(8.0))
+                        .child(tracked(
+                            "setup-unchecked-retry",
+                            button(
+                                "setup-unchecked-retry",
+                                false,
+                                !self.clis.linking,
+                                Ground::Panel,
+                                t,
+                            )
+                            .h(zpx(28.0))
+                            .py_0()
+                            .typed(Type::Ui)
+                            .on_click(cx.listener(|this, _, _, cx| this.retry_link(cx)))
+                            .child("Try again"),
+                        ))
+                        .child(tracked(
+                            "setup-reinstall-anyway",
+                            button(
+                                "setup-reinstall-anyway",
+                                false,
+                                !self.clis.linking,
+                                Ground::Panel,
+                                t,
+                            )
+                            .h(zpx(28.0))
+                            .py_0()
+                            .typed(Type::Ui)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.confirm_reinstall_agents_anyway(cx);
+                            }))
+                            .child("Reinstall anyway"),
+                        )),
+                ),
         )
     }
 
@@ -1087,7 +1193,7 @@ impl Onboarding {
                         .typed(Type::Meta)
                         .text_color(t.ink_2)
                         .truncate()
-                        .child(path),
+                        .child(display_conflict_path(&path)),
                 )
                 .child(
                     div()
@@ -1328,7 +1434,8 @@ impl Onboarding {
                 .border_1()
                 .border_color(t.edge)
                 .bg(t.panel_2)
-                .p(zpx(8.0))
+                .px(zpx(10.0))
+                .py(zpx(6.0))
                 .child(
                     div()
                         .flex_1()
@@ -1354,7 +1461,7 @@ impl Onboarding {
                 .child(tracked(
                     copy_id.clone(),
                     button(SharedString::from(copy_id), false, true, Ground::Panel, t)
-                        .h(zpx(30.0))
+                        .h(zpx(28.0))
                         .py_0()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.copy_command(kind, method_id, cmd.clone(), cx);
@@ -1372,7 +1479,7 @@ impl Onboarding {
                             Ground::Panel,
                             t,
                         )
-                        .h(zpx(30.0))
+                        .h(zpx(28.0))
                         .py_0()
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.locate_tool(kind, window, cx);
@@ -1387,7 +1494,7 @@ impl Onboarding {
                 })
         });
         card(t)
-            .gap(zpx(12.0))
+            .gap(zpx(8.0))
             .child(
                 div()
                     .typed(Type::Body)
@@ -1395,7 +1502,7 @@ impl Onboarding {
                     .text_color(t.ink)
                     .child("Or set it up yourself"),
             )
-            .child(div().flex().flex_col().gap(zpx(8.0)).children(items))
+            .child(div().flex().flex_col().gap(zpx(6.0)).children(items))
             .children(self.clis.locate_error.clone().map(|e| {
                 div()
                     .typed(Type::Ui)

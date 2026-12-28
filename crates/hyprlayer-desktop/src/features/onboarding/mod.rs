@@ -90,6 +90,7 @@ pub(super) struct ClisState {
     pub(super) linking: bool,
     pub(super) auto_linked: bool,
     pub(super) link_error: Option<LinkFailure>,
+    pub(super) unchecked_error: Option<UiError>,
     pub(super) edited_paths: Vec<String>,
     pub(super) replacing_edited: bool,
     pub(super) conflict_choices: HashMap<String, ConflictAction>,
@@ -491,11 +492,19 @@ impl Onboarding {
                 .entry(conflict.path.clone())
                 .or_insert_with(|| default_conflict_action(&conflict));
         }
+        let edited = edited_agent_paths(&status);
+        if !edited.is_empty() {
+            self.clis.edited_paths = edited;
+            self.clis.link_error = None;
+        } else if status.agents_error.is_none() {
+            self.clis.edited_paths.clear();
+        }
         if has_unsettled_conflicts(&status) {
             self.clis.link_error = None;
         }
         if all_agents_linked(&status) {
             self.clis.link_error = None;
+            self.clis.unchecked_error = None;
             self.clis.edited_paths.clear();
         }
         if !self.lead.picked_by_user {
@@ -1109,6 +1118,8 @@ impl Onboarding {
             return;
         };
         if !cli_ready_for_linking(status)
+            || status.agents_error.is_some()
+            || !edited_agent_paths(status).is_empty()
             || all_agents_linked(status)
             || has_unsettled_conflicts(status)
             || self.clis.installing()
@@ -1136,6 +1147,10 @@ impl Onboarding {
                         this.record_edited_paths(&e);
                         this.refresh_status_after_link(None, cx);
                     }
+                    Err(e) if e.code == "agent_files_unchecked" => {
+                        this.clis.unchecked_error = Some(e);
+                        this.refresh_status_after_link(None, cx);
+                    }
                     Err(e) => {
                         this.refresh_status_after_link(
                             Some(LinkFailure {
@@ -1161,6 +1176,7 @@ impl Onboarding {
         }
         self.clis.linking = true;
         self.clis.link_error = None;
+        self.clis.unchecked_error = None;
         self.clis.resolve_error = None;
         self.clis.resolve_needs_reinstall = false;
         self.services.call(
@@ -1172,6 +1188,68 @@ impl Onboarding {
                         this.refresh_status_after_link(None, cx);
                     }
                     Ok(install) if !install.conflicts.is_empty() => {
+                        this.refresh_status_after_link(None, cx);
+                    }
+                    Ok(install) => {
+                        let output = combined_output(&install.stdout, &install.stderr);
+                        this.refresh_status_after_link(
+                            Some(LinkFailure {
+                                message: "Hyprlayer couldn't link your agents.".into(),
+                                detail: None,
+                                output,
+                                show_output: false,
+                            }),
+                            cx,
+                        );
+                    }
+                    Err(e) if e.code == "cli_updating" => {
+                        this.cli_updating = true;
+                    }
+                    Err(e) if e.code == "agent_files_edited" => {
+                        this.record_edited_paths(&e);
+                        this.refresh_status_after_link(None, cx);
+                    }
+                    Err(e) if e.code == "agent_files_unchecked" => {
+                        this.clis.unchecked_error = Some(e);
+                        this.refresh_status_after_link(None, cx);
+                    }
+                    Err(e) => {
+                        this.refresh_status_after_link(
+                            Some(LinkFailure {
+                                message: "Hyprlayer couldn't link your agents.".into(),
+                                detail: Some(e.message),
+                                output: e.remedy,
+                                show_output: false,
+                            }),
+                            cx,
+                        );
+                    }
+                }
+                cx.notify();
+            },
+            cx,
+        );
+        cx.notify();
+    }
+
+    pub(super) fn confirm_reinstall_agents_anyway(&mut self, cx: &mut Context<Self>) {
+        if self.clis.linking {
+            return;
+        }
+        self.clis.linking = true;
+        self.clis.link_error = None;
+        self.clis.unchecked_error = None;
+        self.clis.resolve_error = None;
+        self.clis.resolve_needs_reinstall = false;
+        self.services.call(
+            |c| async move {
+                // server-compat: gated on setup_status
+                c.reinstall_agents_anyway().await
+            },
+            |this: &mut Self, result, cx| {
+                this.clis.linking = false;
+                match result {
+                    Ok(install) if install.ok || !install.conflicts.is_empty() => {
                         this.refresh_status_after_link(None, cx);
                     }
                     Ok(install) => {
@@ -1262,6 +1340,9 @@ impl Onboarding {
                     Err(e) if e.code == "agent_files_edited" => {
                         this.record_edited_paths(&e);
                     }
+                    Err(e) if e.code == "agent_files_unchecked" => {
+                        this.clis.unchecked_error = Some(e);
+                    }
                     Err(e) => {
                         this.clis.resolve_error = Some(e);
                     }
@@ -1300,6 +1381,13 @@ impl Onboarding {
                                 .conflict_choices
                                 .entry(conflict.path.clone())
                                 .or_insert_with(|| default_conflict_action(&conflict));
+                        }
+                        let edited = edited_agent_paths(&status);
+                        if !edited.is_empty() {
+                            this.clis.edited_paths = edited;
+                            this.clis.link_error = None;
+                        } else if status.agents_error.is_none() {
+                            this.clis.edited_paths.clear();
                         }
                         if has_unsettled_conflicts(&status) || all_agents_linked(&status) {
                             this.clis.link_error = None;
@@ -1403,6 +1491,9 @@ impl Onboarding {
                     Err(e) if e.code == "agent_files_edited" => {
                         this.record_edited_paths(&e);
                         this.clis.resolve_error = Some(e);
+                    }
+                    Err(e) if e.code == "agent_files_unchecked" => {
+                        this.clis.unchecked_error = Some(e);
                     }
                     Err(e) if e.code == "agent_files_need_reinstall" => {
                         this.clis.resolve_needs_reinstall = true;
@@ -1915,6 +2006,8 @@ impl Onboarding {
                     "kind": f.kind.command_name(),
                     "message": f.message,
                 })).collect::<Vec<_>>(),
+                "agentsError": self.status.as_ref().and_then(|s| s.agents_error.as_deref()),
+                "uncheckedError": self.clis.unchecked_error.as_ref().map(|e| &e.message),
                 "linkError": self.clis.link_error.as_ref().map(|e| &e.message),
                 "editedPaths": self.clis.edited_paths,
                 "conflicts": self.status.as_ref().map(|s| unsettled_conflicts(s).into_iter().map(|c| json!({

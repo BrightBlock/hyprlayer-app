@@ -5,13 +5,13 @@
       "guards": [
         {
           "evidence": {
-            "installed": false
+            "cli": "Missing"
           },
           "guard": "the picker shows, with Next disabled",
           "ok": true
         }
       ],
-      "step": "with no CLI found, the CLI step offers installers and a manual route"
+      "step": "with no CLI found, the CLIs step offers installers and a manual route"
     },
     {
       "guards": [
@@ -27,7 +27,7 @@
         },
         {
           "evidence": {
-            "step": 2
+            "step": 1
           },
           "guard": "nothing was written, and the step is kept",
           "ok": true

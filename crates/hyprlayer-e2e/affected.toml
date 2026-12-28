@@ -126,6 +126,8 @@
 "crates/hyprlayer-client/src/supervisor.rs" = ["@window"]
 "crates/hyprlayer-client/src/ssh/*" = ["@window"]
 "crates/hyprlayer-client/src/session/*" = ["@window"]
+"crates/hyprlayer-client/src/setup.rs" = ["gpui_dashboard", "gpui_discover", "gpui_onboarding", "gpui_settings", "gpui_setup_offline"]
+"crates/hyprlayer-client/src/developer_mode.rs" = ["gpui_onboarding"]
 "crates/hyprlayer-client/src/attachments.rs" = ["@workstream_page", "gpui_lead_ask"]
 "crates/hyprlayer-client/src/terminal/*" = ["gpui_agent_tab", "gpui_terminal", "shared_terminal_screen"]
 "crates/hyprlayer-core/src/terminal/frames.rs" = ["gpui_terminal", "shared_terminal_screen", "shared_terminal_size"]

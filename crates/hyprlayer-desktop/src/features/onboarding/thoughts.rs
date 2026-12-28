@@ -335,7 +335,7 @@ impl Onboarding {
                             .id(SharedString::from(key))
                             .relative()
                             .flex_1()
-                            .min_w_0()
+                            .min_w(zpx(176.0))
                             .h(zpx(44.0))
                             .flex()
                             .items_center()
@@ -425,7 +425,7 @@ impl Onboarding {
                     .flex()
                     .flex_col()
                     .gap(zpx(12.0))
-                    .child(div().flex().gap(zpx(8.0)).children(cards))
+                    .child(div().flex().flex_wrap().gap(zpx(8.0)).children(cards))
                     .child(form_card)
                     .into_any_element()
             }

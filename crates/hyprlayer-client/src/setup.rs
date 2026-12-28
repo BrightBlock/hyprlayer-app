@@ -203,9 +203,11 @@ pub fn has_unsettled_conflicts(status: &SetupStatus) -> bool {
 }
 
 pub fn all_agents_linked(status: &SetupStatus) -> bool {
-    !status.agents.is_empty()
+    status.agents_error.is_none()
+        && !status.agents.is_empty()
         && status.agents.iter().all(|agent| agent.linked)
         && !has_unsettled_conflicts(status)
+        && edited_agent_paths(status).is_empty()
 }
 
 pub fn step_done(step: SetupStep, status: &SetupStatus) -> bool {
@@ -513,6 +515,7 @@ fn manual_rows_for(
         locate: true,
     }];
     if kind == BinaryKind::Git
+        && !primary.available
         && primary.id != CliInstallMethodId::AppleTools
         && let Some(apple) = methods
             .iter()

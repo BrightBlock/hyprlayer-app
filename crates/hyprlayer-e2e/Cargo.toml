@@ -37,14 +37,19 @@ hyprlayer-ui = { path = "../hyprlayer-ui", optional = true }
 [features]
 # The GPUI tier. Off by default so the server's release gate never builds GPUI.
 gpui = ["dep:gpui", "dep:gpui-component", "dep:gpui_platform", "dep:hyprlayer-desktop", "hyprlayer-desktop/test-support", "dep:hyprlayer-ui", "hyprlayer-ui/drive-bridge"]
+render-capture = ["gpui", "hyprlayer-desktop/render-capture"]
 
 [dev-dependencies]
 ghostty-vt.workspace = true
+image = { version = "0.25", default-features = false, features = ["png"] }
 vt100 = "0.16"
 dirs = "5"
 uuid = { version = "1.23.3", features = ["v4"] }
 which = "7"
 log = { version = "0.4", features = ["std"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+gpui_apple = { package = "gpui-pre-apple", version = "=0.3.16", features = ["font-kit"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-registry = "0.6"

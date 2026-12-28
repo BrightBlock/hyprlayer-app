@@ -116,7 +116,7 @@ pub(super) fn card(t: Tokens) -> Div {
         .border_color(t.edge)
         .bg(t.panel.opacity(0.9))
         .px(zpx(20.0))
-        .py(zpx(18.0))
+        .py(zpx(14.0))
         .flex()
         .flex_col()
 }
@@ -382,7 +382,7 @@ impl Onboarding {
             .flex_col()
             .child(
                 div()
-                    .mb(zpx(16.0))
+                    .mb(zpx(12.0))
                     .typed(Type::Display)
                     .text_color(t.ink)
                     .child(shell.title),
@@ -391,7 +391,7 @@ impl Onboarding {
             .when(has_footer, |el| {
                 el.child(
                     div()
-                        .mt(zpx(26.0))
+                        .mt(zpx(16.0))
                         .flex()
                         .items_center()
                         .gap(zpx(10.0))
@@ -562,8 +562,8 @@ impl Render for Onboarding {
                                 .my_auto()
                                 .w(zpx(760.0))
                                 .max_w_full()
-                                .px(zpx(96.0))
-                                .py(zpx(40.0))
+                                .px(gpui::px(96.0))
+                                .py(zpx(20.0))
                                 .child(content),
                         ),
                 ),

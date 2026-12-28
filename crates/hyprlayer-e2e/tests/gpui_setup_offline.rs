@@ -1,9 +1,7 @@
-//! Setup and the tour with the server down: each action writes nothing, says why and keeps its
-//! step, then carries on once the server is back. Needs `--features gpui`.
-
 use std::time::Duration;
 
-use gpui::Entity;
+use gpui::{AppContext as _, Entity};
+use hyprlayer_core::process::binaries::BinaryKind;
 use hyprlayer_desktop::desktop::Setup;
 use hyprlayer_desktop::features::onboarding::Onboarding;
 use hyprlayer_desktop::io::Io;
@@ -12,7 +10,6 @@ use hyprlayer_e2e::{Journey, Sandbox, Server, Value, json};
 
 const SETTLE: Duration = Duration::from_secs(30);
 const AGENTS: Duration = Duration::from_secs(120);
-/// The connection's own pacing brings it back.
 const RECONNECT: Duration = Duration::from_secs(60);
 
 fn setup(d: &Value) -> &Value {
@@ -53,6 +50,7 @@ fn notice(d: &Value) -> &Value {
 fn gpui_setup_offline() {
     let io = Io::start();
     let sandbox = Sandbox::new();
+    sandbox.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
     let mut j = Journey::new("gpui_setup_offline", &sandbox);
     let cli = sandbox.cli_config();
     let held = cli.with_extension("json.held");
@@ -62,27 +60,23 @@ fn gpui_setup_offline() {
     let mut server = io.handle().block_on(Server::start(&sandbox));
     let mut shell = Shell::open_fresh(&io, &sandbox);
 
-    j.step("with no CLI found, the CLI step offers installers and a manual route");
-    let (named, _) = shell.wait(SETTLE, |d| {
-        step(d) == 1 && setup(d)["canContinue"] == json!(true)
-    });
-    shell.click("setup-next");
+    j.step("with no CLI found, the CLIs step offers installers and a manual route");
     let (picker, d) = shell.wait(SETTLE, |d| {
-        step(d) == 2
-            && setup(d)["state"]["installed"] == json!(false)
+        step(d) == 1
+            && setup(d)["state"]["loading"] == json!(false)
+            && setup(d)["state"]["cli"]["state"] == json!("Missing")
             && setup(d)["state"]["methods"].is_array()
     });
     j.guard(
         "the picker shows, with Next disabled",
-        named && picker && setup(&d)["canContinue"] == json!(false) && painted(&d, "setup-locate"),
-        json!({ "installed": setup(&d)["state"]["installed"] }),
+        picker && setup(&d)["canContinue"] == json!(false) && painted(&d, "setup-locate:hyprlayer"),
+        json!({ "cli": setup(&d)["state"]["cli"]["state"] }),
     );
 
     j.step("with the server down, Install, Locate and Re-detect write nothing and say why");
     let pins = std::fs::read(&settings).ok();
     io.handle().block_on(server.kill());
     let (lost, d) = shell.wait(SETTLE, |d| state(d) == "lost");
-    // An in-terminal method would wait for a client and run its install line on reconnect.
     let install = setup(&d)["state"]["methods"]
         .as_array()
         .into_iter()
@@ -94,7 +88,9 @@ fn gpui_setup_offline() {
         Some(id) => {
             shell.click(id);
             let (failed, _) = shell.wait(SETTLE, |d| {
-                setup(d)["state"]["installError"].is_string()
+                setup(d)["state"]["failures"]
+                    .as_array()
+                    .is_some_and(|f| !f.is_empty())
                     || setup(d)["state"]["terminal"]["view"]["error"].is_string()
             });
             failed
@@ -113,20 +109,25 @@ fn gpui_setup_offline() {
         .join("hyprlayer")
         .display()
         .to_string();
-    shell
-        .cx
-        .update(|cx| w.update(cx, |w, cx| w.set_override(target, cx)));
+    shell.cx.update(|cx| {
+        w.update(cx, |w, cx| {
+            w.set_override(BinaryKind::Hyprlayer, target, cx)
+        })
+    });
     let (refused, d) = shell.wait(SETTLE, |d| setup(d)["state"]["locateError"].is_string());
     j.guard(
         "a located path is refused with the reason",
-        refused && painted(&d, "setup-locate"),
+        refused && painted(&d, "setup-locate:hyprlayer"),
         json!({}),
     );
-    shell.cx.update(|cx| w.update(cx, |w, cx| w.redetect(cx)));
+    let window = shell.window;
+    let _ = shell.cx.update_window(window.into(), |_, window, cx| {
+        w.update(cx, |w, cx| w.redetect(window, cx));
+    });
     let d = shell.dump();
     j.guard(
         "nothing was written, and the step is kept",
-        std::fs::read(&settings).ok() == pins && step(&d) == 2 && !cli.exists(),
+        std::fs::read(&settings).ok() == pins && step(&d) == 1 && !cli.exists(),
         json!({ "step": step(&d) }),
     );
 
@@ -135,18 +136,20 @@ fn gpui_setup_offline() {
     std::fs::rename(&held, &cli).expect("put the CLI config back");
     drop(server);
     let mut server = io.handle().block_on(Server::start(&sandbox));
-    let (found, _) = shell.wait(RECONNECT, |d| {
-        state(d) == "connected" && setup(d)["state"]["installed"] == json!(true)
+    let (found, _) = shell.wait(AGENTS, |d| {
+        state(d) == "connected"
+            && setup(d)["state"]["cli"]["state"] == json!("Ok")
+            && setup(d)["canContinue"] == json!(true)
     });
     shell.click("setup-next");
-    let (agents, _) = shell.wait(AGENTS, |d| {
-        step(d) == 3 && setup(d)["state"]["installed"] == json!(true)
+    let (lead, _) = shell.wait(SETTLE, |d| {
+        step(d) == 2 && setup(d)["canContinue"] == json!(true)
     });
     shell.click("setup-next");
     let (thoughts, _) = shell.wait(SETTLE, |d| {
-        step(d) == 4 && setup(d)["state"]["canSubmit"] == json!(true)
+        step(d) == 3 && setup(d)["state"]["canSubmit"] == json!(true)
     });
-    j.guard("setup carries on", found && agents && thoughts, json!({}));
+    j.guard("setup carries on", found && lead && thoughts, json!({}));
 
     j.step("with the server down, Set up says why and keeps the step");
     let before = std::fs::read(&cli).ok();
@@ -156,7 +159,7 @@ fn gpui_setup_offline() {
     let (failed, d) = shell.wait(SETTLE, |d| setup(d)["state"]["error"].is_string());
     j.guard(
         "the error shows with the wizard still at the thoughts step",
-        failed && step(&d) == 4 && setup(&d)["state"]["busy"] == json!(false),
+        failed && step(&d) == 3 && setup(&d)["state"]["busy"] == json!(false),
         json!({ "error": setup(&d)["state"]["error"] }),
     );
     j.guard(
@@ -165,7 +168,9 @@ fn gpui_setup_offline() {
         json!({}),
     );
 
-    j.step("with the server back, Set up finishes, and first run waits for a project until Help starts it");
+    j.step(
+        "with the server back, Set up finishes, and first run waits for a project until Help starts it",
+    );
     drop(server);
     let mut server = io.handle().block_on(Server::start(&sandbox));
     shell.wait(RECONNECT, |d| state(d) == "connected");
