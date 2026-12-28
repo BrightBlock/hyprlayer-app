@@ -95,6 +95,8 @@ struct Turn {
     /// Held messages the composer is taking back, and those OpenCode cancelled for it.
     withdrawing: HashSet<String>,
     withdrawn: HashSet<String>,
+    /// A wake came while the composer was taking a message back.
+    wake_held: bool,
     recalled: HashSet<String>,
     returned: HashSet<String>,
     shells: HashMap<String, bool>,
@@ -404,12 +406,7 @@ impl Core {
         let Some(id) = self.adopt(item) else {
             return;
         };
-        let taken_back = [
-            &self.turn.stop_targets,
-            &self.turn.recalled,
-            &self.turn.withdrawing,
-        ];
-        if taken_back.iter().any(|ids| ids.contains(&id)) {
+        if !self.left_to_run(&id) {
             self.post(Post::CancelInbox { id });
         }
     }
@@ -589,23 +586,40 @@ impl Core {
         !self.turn.open && self.turn.shown_since_end && self.turn.done_owed.is_none()
     }
 
-    fn left_to_run(&self, sent: &Undelivered) -> bool {
-        !self.turn.stop_targets.contains(&sent.id) && !self.turn.recalled.contains(&sent.id)
+    fn left_to_run(&self, id: &str) -> bool {
+        let withdrawing = [
+            &self.turn.stop_targets,
+            &self.turn.recalled,
+            &self.turn.withdrawing,
+        ];
+        !withdrawing.iter().any(|ids| ids.contains(id))
     }
 
-    fn wakes(&self, item: &str) -> bool {
-        (self.turn.undelivered.iter())
-            .any(|sent| sent.inbox_id.as_deref() == Some(item) && self.left_to_run(sent))
+    // WHY: the run a wake starts reads all that waits, a message being taken back too.
+    fn wakes(&mut self, item: &str) -> bool {
+        self.turn.wake_held |= !self.turn.withdrawing.is_empty();
+        !self.turn.wake_held
+            && (self.turn.undelivered.iter())
+                .any(|sent| sent.inbox_id.as_deref() == Some(item) && self.left_to_run(&sent.id))
+    }
+
+    fn taken_back(&mut self, id: &str) -> bool {
+        self.turn.withdrawing.remove(id);
+        // WHY: `executing` may stand for a run that has ended, whose late events are still to be read.
+        if self.turn.withdrawing.is_empty() && std::mem::take(&mut self.turn.wake_held) {
+            self.post(Post::Wake);
+        }
+        self.turn.withdrawn.remove(id)
     }
 
     // WHY: a message a second run also left unread is handed back, so a run that keeps failing is not
     // woken forever, and one a stop is withdrawing is left to the stop.
     fn wake_parked(&mut self) {
         let parked: Vec<(String, bool)> = (self.turn.undelivered.iter())
-            .filter(|sent| self.left_to_run(sent))
+            .filter(|sent| self.left_to_run(&sent.id))
             .map(|sent| (sent.id.clone(), sent.echo.is_some()))
             .collect();
-        let mut wake = false;
+        let mut wake = !self.turn.withdrawing.is_empty();
         for (id, held) in parked {
             if !self.turn.admitted.contains(&id) || self.turn.woken.insert(id.clone()) {
                 wake = true;
@@ -1956,9 +1970,7 @@ impl AgentDriver for OpenCodeDriver {
                 }
                 tokio::time::sleep(Duration::from_millis(25)).await;
             }
-            let mut core = lock(&self.core);
-            core.turn.withdrawing.remove(&id);
-            Ok(core.turn.withdrawn.remove(&id))
+            Ok(lock(&self.core).taken_back(&id))
         })
     }
 

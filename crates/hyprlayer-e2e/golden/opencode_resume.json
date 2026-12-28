@@ -376,6 +376,37 @@
       "guards": [
         {
           "evidence": {
+            "runs": [
+              {
+                "heard": [
+                  "reply",
+                  "end: completed"
+                ],
+                "leftWaiting": 0,
+                "takenBack": true
+              },
+              {
+                "heard": [
+                  "reply",
+                  "sent: Waits, kept.",
+                  "reply",
+                  "end: completed"
+                ],
+                "leftWaiting": 0,
+                "takenBack": false
+              }
+            ]
+          },
+          "guard": "it is taken back or read, never both and never neither, and the message before it is read",
+          "ok": true
+        }
+      ],
+      "step": "a waiting message taken back as its run fails is not read, and is read if OpenCode keeps it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "expectedConflicts": [
               0,
               0,

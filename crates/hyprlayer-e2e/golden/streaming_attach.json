@@ -173,6 +173,54 @@
           },
           "guard": "each takes its saved pieces with it, and only the killed one keeps the reply",
           "ok": true
+        }
+      ],
+      "step": "a session killed or rewound as it writes leaves no pieces behind"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "rewinds": [
+              [
+                "a turn starts after",
+                [
+                  true,
+                  [
+                    "Later words.",
+                    "turnDone"
+                  ]
+                ]
+              ],
+              [
+                "a silent turn goes on",
+                [
+                  true,
+                  [
+                    "turnDone"
+                  ]
+                ]
+              ],
+              [
+                "refused in a silent turn",
+                [
+                  false,
+                  []
+                ]
+              ],
+              [
+                "the turn goes on",
+                [
+                  true,
+                  [
+                    "turnDone"
+                  ]
+                ]
+              ]
+            ]
+          },
+          "guard": "the chat has the later turn's words and none of a removed turn's",
+          "ok": true
         },
         {
           "evidence": {
@@ -182,7 +230,7 @@
           "ok": true
         }
       ],
-      "step": "a session killed or rewound as it writes leaves no pieces behind"
+      "step": "a rewind codex carries out drops the rest of the turn it removed, and no later turn's words"
     }
   ]
 }
