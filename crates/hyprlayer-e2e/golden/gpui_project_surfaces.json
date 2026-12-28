@@ -336,6 +336,182 @@
       "guards": [
         {
           "evidence": {
+            "chromeStill": true,
+            "ghost": true,
+            "initial": [
+              "$SANDBOX/home/code/demo",
+              "$FOLDER",
+              "$SANDBOX/home/code/tools",
+              "$SANDBOX/home/code/cache"
+            ],
+            "midOrder": [
+              "$FOLDER",
+              "$SANDBOX/home/code/tools",
+              "$SANDBOX/home/code/demo",
+              "$SANDBOX/home/code/cache"
+            ],
+            "tooltips": []
+          },
+          "guard": "while dragging a project tile down, the others make room, the ghost shows, tooltips hide, and rail chrome stays put",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "announced": true,
+            "savedServer": [
+              "$FOLDER",
+              "$SANDBOX/home/code/tools",
+              "$SANDBOX/home/code/demo",
+              "$SANDBOX/home/code/cache"
+            ],
+            "stalledOrder": [
+              "$FOLDER",
+              "$SANDBOX/home/code/tools",
+              "$SANDBOX/home/code/demo",
+              "$SANDBOX/home/code/cache"
+            ]
+          },
+          "guard": "dropping keeps the new order on screen while saving, persists it on the server, and announces ProjectsChanged",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "menuOpen": true,
+            "route": {
+              "page": "board",
+              "project": "$SANDBOX/home/code/tools",
+              "workstream": null
+            }
+          },
+          "guard": "a plain click still opens the project and right-click still opens its menu",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "afterRelaunch": [
+              "$FOLDER",
+              "$SANDBOX/home/code/tools",
+              "$SANDBOX/home/code/demo",
+              "$SANDBOX/home/code/cache"
+            ],
+            "afterRestartScreen": [
+              "$FOLDER",
+              "$SANDBOX/home/code/tools",
+              "$SANDBOX/home/code/demo",
+              "$SANDBOX/home/code/cache"
+            ],
+            "afterRestartServer": [
+              "$FOLDER",
+              "$SANDBOX/home/code/tools",
+              "$SANDBOX/home/code/demo",
+              "$SANDBOX/home/code/cache"
+            ]
+          },
+          "guard": "the reordered rail survives both an app relaunch and a server restart",
+          "ok": true
+        }
+      ],
+      "step": "dragging a rail project tile makes room, saves the order, and survives restarts"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "afterEscape": [
+              "$FOLDER",
+              "$SANDBOX/home/code/tools",
+              "$SANDBOX/home/code/demo",
+              "$SANDBOX/home/code/cache"
+            ],
+            "afterOutside": [
+              "$FOLDER",
+              "$SANDBOX/home/code/tools",
+              "$SANDBOX/home/code/demo",
+              "$SANDBOX/home/code/cache"
+            ],
+            "midEscape": [
+              "$SANDBOX/home/code/cache",
+              "$FOLDER",
+              "$SANDBOX/home/code/tools",
+              "$SANDBOX/home/code/demo"
+            ],
+            "outsideMid": [
+              "$FOLDER",
+              "$SANDBOX/home/code/tools",
+              "$SANDBOX/home/code/demo",
+              "$SANDBOX/home/code/cache"
+            ],
+            "server": [
+              "$FOLDER",
+              "$SANDBOX/home/code/tools",
+              "$SANDBOX/home/code/demo",
+              "$SANDBOX/home/code/cache"
+            ]
+          },
+          "guard": "Escape and dropping outside the rail both put the tile back without changing the server order",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "afterFail": [
+              "$FOLDER",
+              "$SANDBOX/home/code/tools",
+              "$SANDBOX/home/code/demo",
+              "$SANDBOX/home/code/cache"
+            ],
+            "toast": "Not connected to the Hyprlayer server.",
+            "toastBad": true
+          },
+          "guard": "a failed reorder save reverts to the old order and shows an error toast",
+          "ok": true
+        }
+      ],
+      "step": "Escape, dropping outside the rail, and a failed save each keep the old order"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "dragCancelled": true,
+            "fiveScreen": [
+              "$SANDBOX/home/code/cache",
+              "$FOLDER",
+              "$SANDBOX/home/code/tools",
+              "$SANDBOX/home/code/demo",
+              "$EXTRA_FOLDER"
+            ],
+            "fourScreen": [
+              "$SANDBOX/home/code/cache",
+              "$FOLDER",
+              "$SANDBOX/home/code/tools",
+              "$SANDBOX/home/code/demo"
+            ],
+            "fourServer": [
+              "$SANDBOX/home/code/cache",
+              "$FOLDER",
+              "$SANDBOX/home/code/tools",
+              "$SANDBOX/home/code/demo"
+            ]
+          },
+          "guard": "a project added during a drag is kept without duplication, and removing the dragged project cancels cleanly",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "lastBeforeVisible": false,
+            "lastDuringVisible": true,
+            "thirdIndexAfter": 13
+          },
+          "guard": "dragging near the bottom edge of an overflowing rail scrolls down and lands past the visible fold",
+          "ok": true
+        }
+      ],
+      "step": "adding or removing a project mid-drag keeps every tile once, and edge-drag scrolls"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "available": false,
             "avatars": [
               "project-avatar-badge:$SANDBOX/home/code/cache:HC:blue",

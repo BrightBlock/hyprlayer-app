@@ -1349,7 +1349,9 @@ impl ProjectService<'_> {
     pub async fn reorder(&self, paths: Vec<String>) -> Result<()> {
         ensure_running(self.runtime)?;
         let db = self.runtime.db.clone();
-        blocking(move || db.reorder_projects(&paths)).await
+        blocking(move || db.reorder_projects(&paths)).await?;
+        let _ = self.runtime.events.send(RuntimeEvent::ProjectsChanged);
+        Ok(())
     }
 
     pub async fn profiles(&self) -> Result<Vec<ThoughtsProfile>> {
