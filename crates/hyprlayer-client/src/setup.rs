@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use hyprlayer_core::Harness;
 use hyprlayer_core::agent_bundle::{AgentConflict, ConflictKind};
+use hyprlayer_core::hyprcli::SETUP_CLI;
 use hyprlayer_core::process::binaries::{BinaryKind, BinaryState};
 use hyprlayer_core::runtime::agent_control::inject::CODEX_LEAD_MIN;
 use hyprlayer_core::runtime::settings_service::{
@@ -184,8 +185,13 @@ pub fn required_clis_ready(status: &SetupStatus) -> bool {
         && !status.cli.update.as_ref().is_some_and(|u| u.required)
 }
 
+pub fn agent_files_known(status: &SetupStatus) -> bool {
+    status.cli.binary.is_at_least(SETUP_CLI)
+}
+
 pub fn cli_ready_for_linking(status: &SetupStatus) -> bool {
     status.cli.binary.state == BinaryState::Ok
+        && agent_files_known(status)
         && !status.cli.update.as_ref().is_some_and(|u| u.required)
 }
 
@@ -215,7 +221,9 @@ pub fn all_agents_linked(status: &SetupStatus) -> bool {
 pub fn step_done(step: SetupStep, status: &SetupStatus) -> bool {
     match step {
         SetupStep::Clis => {
-            required_clis_ready(status) && all_agents_linked(status) && any_agent_found(status)
+            required_clis_ready(status)
+                && any_agent_found(status)
+                && (!agent_files_known(status) || all_agents_linked(status))
         }
         SetupStep::Lead => status.lead.chosen && status.lead.needs.is_none(),
         SetupStep::Thoughts => matches!(status.thoughts, ThoughtsStatus::Ready { .. }),

@@ -405,6 +405,7 @@ pub(super) struct HyprlayerCard {
     conflict_choices: HashMap<String, ConflictAction>,
     backup_before_replace: bool,
     edited_paths: Vec<String>,
+    edited_changed: bool,
     unchecked_error: Option<UiError>,
     resolve_error: Option<UiError>,
     resolve_needs_reinstall: bool,
@@ -466,6 +467,7 @@ impl HyprlayerCard {
             conflict_choices: HashMap::new(),
             backup_before_replace: true,
             edited_paths: Vec::new(),
+            edited_changed: false,
             unchecked_error: None,
             resolve_error: None,
             resolve_needs_reinstall: false,
@@ -524,6 +526,7 @@ impl HyprlayerCard {
             self.cli_updating = false;
             if status.agents_error.is_some() {
                 self.edited_paths.clear();
+                self.edited_changed = false;
             } else {
                 for conflict in unsettled_conflicts(&status) {
                     self.conflict_choices
@@ -535,6 +538,7 @@ impl HyprlayerCard {
                     self.edited_paths = edited;
                 } else {
                     self.edited_paths.clear();
+                    self.edited_changed = false;
                 }
                 if all_agents_linked(&status) {
                     self.unchecked_error = None;
@@ -597,13 +601,17 @@ impl HyprlayerCard {
         );
     }
 
-    fn record_edited_paths(&mut self, err: &UiError, cx: &App) {
-        let mut paths = self
-            .current_setup_status(cx)
-            .map(edited_agent_paths)
-            .unwrap_or_default();
+    fn record_edited_paths(&mut self, err: &UiError, seen: &[String], cx: &App) {
+        let mut paths = parse_edited_from_message(&err.message);
         if paths.is_empty() {
-            paths = parse_edited_from_message(&err.message);
+            paths = self
+                .current_setup_status(cx)
+                .map(edited_agent_paths)
+                .unwrap_or_default();
+        } else {
+            paths.extend(seen.iter().cloned());
+            paths.sort();
+            paths.dedup();
         }
         self.edited_paths = paths;
     }
@@ -645,7 +653,10 @@ impl HyprlayerCard {
             |c| async move { c.repair_agent_bundle().await },
             |this, r, cx| match r {
                 Err(e) if e.code == "cli_updating" => this.cli_updating = true,
-                Err(e) if e.code == "agent_files_edited" => this.record_edited_paths(&e, cx),
+                Err(e) if e.code == "agent_files_edited" => {
+                    this.edited_changed = false;
+                    this.record_edited_paths(&e, &[], cx);
+                }
                 Err(e) if e.code == "agent_files_unchecked" => this.unchecked_error = Some(e),
                 other => this.repair = Some(other),
             },
@@ -693,7 +704,8 @@ impl HyprlayerCard {
                 Ok(resolution) => this.record_resolution_backup(&resolution),
                 Err(e) if e.code == "cli_updating" => this.cli_updating = true,
                 Err(e) if e.code == "agent_files_edited" => {
-                    this.record_edited_paths(&e, cx);
+                    this.edited_changed = false;
+                    this.record_edited_paths(&e, &[], cx);
                     this.resolve_error = Some(e);
                 }
                 Err(e) if e.code == "agent_files_unchecked" => this.unchecked_error = Some(e),
@@ -733,7 +745,7 @@ impl HyprlayerCard {
                     Ok(resolution) => this.record_resolution_backup(&resolution),
                     Err(e) if e.code == "cli_updating" => this.cli_updating = true,
                     Err(e) if e.code == "agent_files_edited" => {
-                        this.record_edited_paths(&e, cx);
+                        this.record_edited_paths(&e, &[], cx);
                         this.resolve_error = Some(e);
                     }
                     Err(e) if e.code == "agent_files_unchecked" => this.unchecked_error = Some(e),
@@ -754,7 +766,9 @@ impl HyprlayerCard {
             return;
         }
         let seen = self.edited_paths.clone();
+        let seen_for_err = seen.clone();
         self.repair = None;
+        self.edited_changed = false;
         self.resolve_error = None;
         self.resolve_needs_reinstall = false;
         self.run(
@@ -763,13 +777,17 @@ impl HyprlayerCard {
                 // server-compat: gated on setup_status
                 c.replace_edited_agents(seen).await
             },
-            |this, r, cx| match r {
+            move |this, r, cx| match r {
                 Ok(install) if install.ok || !install.conflicts.is_empty() => {
                     this.edited_paths.clear();
+                    this.edited_changed = false;
                 }
                 Ok(install) => this.repair = Some(Ok(install)),
                 Err(e) if e.code == "cli_updating" => this.cli_updating = true,
-                Err(e) if e.code == "agent_files_edited" => this.record_edited_paths(&e, cx),
+                Err(e) if e.code == "agent_files_edited" => {
+                    this.edited_changed = true;
+                    this.record_edited_paths(&e, &seen_for_err, cx);
+                }
                 Err(e) if e.code == "agent_files_unchecked" => this.unchecked_error = Some(e),
                 Err(e) => this.resolve_error = Some(e),
             },
@@ -795,7 +813,10 @@ impl HyprlayerCard {
                 Ok(install) if install.ok || !install.conflicts.is_empty() => {}
                 Ok(install) => this.repair = Some(Ok(install)),
                 Err(e) if e.code == "cli_updating" => this.cli_updating = true,
-                Err(e) if e.code == "agent_files_edited" => this.record_edited_paths(&e, cx),
+                Err(e) if e.code == "agent_files_edited" => {
+                    this.edited_changed = false;
+                    this.record_edited_paths(&e, &[], cx);
+                }
                 Err(e) => this.resolve_error = Some(e),
             },
             cx,
@@ -814,7 +835,7 @@ impl HyprlayerCard {
             move |c| async move { c.install_agent_bundle_version(version).await },
             move |this, r, cx| match r {
                 Err(e) if e.code == "cli_updating" => this.cli_updating = true,
-                Err(e) if e.code == "agent_files_edited" => this.record_edited_paths(&e, cx),
+                Err(e) if e.code == "agent_files_edited" => this.record_edited_paths(&e, &[], cx),
                 Err(e) if e.code == "agent_files_unchecked" => this.unchecked_error = Some(e),
                 other => {
                     if matches!(&other, Ok(o) if o.ok) {
@@ -838,7 +859,7 @@ impl HyprlayerCard {
             |c| async move { c.update_agent_bundle().await },
             move |this, r, cx| match r {
                 Err(e) if e.code == "cli_updating" => this.cli_updating = true,
-                Err(e) if e.code == "agent_files_edited" => this.record_edited_paths(&e, cx),
+                Err(e) if e.code == "agent_files_edited" => this.record_edited_paths(&e, &[], cx),
                 Err(e) if e.code == "agent_files_unchecked" => this.unchecked_error = Some(e),
                 other => this.update = Some((target, other)),
             },
@@ -1070,6 +1091,14 @@ impl HyprlayerCard {
                                 .child("Agent files may have been edited"),
                         ),
                 )
+                .when(self.edited_changed, |el| {
+                    el.child(
+                        div()
+                            .typed(Type::Ui)
+                            .text_color(t.warn_ink)
+                            .child("The list of edited files changed before replacing. Review the updated list and try again."),
+                    )
+                })
                 .child(div().flex().flex_col().gap(zpx(4.0)).children(paths))
                 .child(
                     div()
@@ -1497,6 +1526,108 @@ impl HyprlayerCard {
         )
     }
 
+    fn render_legacy_moved_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let resolved = match &self.repair {
+            Some(Ok(r)) if r.ok => r.resolved.as_ref().filter(|c| !c.is_empty())?,
+            _ => return None,
+        };
+        let t = tokens(cx);
+        let local = self.is_local_server(cx);
+        let moved = &resolved.backed_up;
+        let replaced = &resolved.replaced;
+        let headline = if !moved.is_empty() {
+            format!(
+                "Moved {} aside as .bak- copies",
+                plural(moved.len(), "edited file")
+            )
+        } else {
+            format!(
+                "Replaced {} matching the bundle",
+                plural(replaced.len(), "file")
+            )
+        };
+        let primary_paths = if !moved.is_empty() { moved } else { replaced };
+        let folder = moved.first().map(|p| {
+            let path = PathBuf::from(p);
+            path.parent().map(PathBuf::from).unwrap_or(path)
+        });
+        let rows = primary_paths.iter().map(|path| {
+            div()
+                .typed(Type::Meta)
+                .text_color(t.ink_2)
+                .truncate()
+                .child(display_conflict_path(path))
+        });
+        Some(
+            tracked(
+                "settings:general:repair:moved",
+                div()
+                    .mt(zpx(8.0))
+                    .rounded(zpx(5.0))
+                    .border_1()
+                    .border_color(t.edge)
+                    .px(zpx(12.0))
+                    .py(zpx(8.0))
+                    .flex()
+                    .flex_col()
+                    .gap(zpx(6.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(zpx(10.0))
+                            .child(div().text_color(t.ok).child(icon(Key::Check, Size::Sm)))
+                            .child(
+                                div()
+                                    .typed(Type::Body)
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(t.ink)
+                                    .child(headline),
+                            )
+                            .child(div().flex_1())
+                            .children(folder.map(|folder| {
+                                if local {
+                                    ui::icon_label_button(
+                                        "settings:general:show-moved-backup",
+                                        Some(Key::Folder),
+                                        "Show backup",
+                                        false,
+                                        Self::act(
+                                            move |this, cx| {
+                                                this.attempt(
+                                                    Effect::Reveal {
+                                                        path: folder.clone(),
+                                                    },
+                                                    cx,
+                                                );
+                                            },
+                                            cx,
+                                        ),
+                                        cx,
+                                    )
+                                    .into_any_element()
+                                } else {
+                                    div()
+                                        .typed(Type::Meta)
+                                        .text_color(t.ink_dim)
+                                        .truncate()
+                                        .child(folder.display().to_string())
+                                        .into_any_element()
+                                }
+                            })),
+                    )
+                    .child(div().flex().flex_col().gap(zpx(2.0)).children(rows))
+                    .when(!moved.is_empty() && !replaced.is_empty(), |el| {
+                        el.child(div().typed(Type::UiSm).text_color(t.ink_dim).child(format!(
+                            "Also replaced {} matching the bundle.",
+                            plural(replaced.len(), "file")
+                        )))
+                    }),
+            )
+            .into_any_element(),
+        )
+    }
+
     fn targets_row(
         &self,
         status: Option<&AiStatus>,
@@ -1702,6 +1833,7 @@ impl HyprlayerCard {
             .then(|| self.render_backup_notice(cx))
             .flatten();
         let kept_box = self.render_kept_box(&kept, unsettled.is_empty(), cx);
+        let legacy_moved = self.render_legacy_moved_notice(cx);
         let resolve_fallback = (unsettled.is_empty() && kept.is_empty())
             .then(|| {
                 self.render_resolve_error(cx)
@@ -1713,6 +1845,7 @@ impl HyprlayerCard {
             self.render_edited_box(cx),
             conflicts_box,
             backup_notice,
+            legacy_moved,
             kept_box,
             resolve_fallback,
             error.map(|e| ui::error_note(STATUS_ERROR, e, None, cx).into_any_element()),
@@ -2416,6 +2549,45 @@ impl HyprlayerCard {
             .filter(|s| s.installed)
             .map(|s| self.bundle_view(s, cx));
         let settings = self.ctx.settings.read(cx);
+        let bundle_json = view.map(|v| {
+            json!({
+                "layout": v.layout,
+                "choice": self.choice,
+                "value": v.value,
+                "pending": v.pending,
+                "behind": v.behind,
+                "pinned": v.pinned,
+                "drift": v.drift,
+                "sha": v.sha,
+                "lastChecked": v.last_checked,
+                "versions": v.choices.iter().map(|c| json!({ "value": c.value, "label": c.label, "disabled": c.disabled })).collect::<Vec<_>>(),
+            })
+        });
+        let config_row = json!({
+            "copied": self.copied.is_some(),
+            "editing": self.editing,
+            "picked": self.picked,
+            "failed": self.failed,
+        });
+        let install_json = self.install.as_ref().map(|(version, r)| {
+            json!({
+                "version": version,
+                "outcome": outcome(r),
+                "notice": r.as_ref().ok().map(|r| install_notice(r, version.is_none()).summary()),
+            })
+        });
+        let update_json = self.update.as_ref().map(|(target, r)| {
+            json!({
+                "target": target,
+                "outcome": outcome(r),
+                "notice": r.as_ref().ok().map(|_| update_notice(target).summary()),
+            })
+        });
+        let repair_moved = self
+            .repair
+            .as_ref()
+            .and_then(|r| r.as_ref().ok())
+            .and_then(|r| r.resolved.as_ref());
         json!({
             "config": settings.bootstrap.read(cx).last().map(|b| &b.config),
             "aiStatus": status.last(),
@@ -2423,6 +2595,8 @@ impl HyprlayerCard {
             "cliUpdating": self.is_cli_updating(cx),
             "agentsError": setup.and_then(|s| s.agents_error.as_deref()),
             "editedPaths": self.edited_paths,
+            "editedChanged": self.edited_changed,
+            "repairMoved": repair_moved,
             "conflicts": setup.map(|s| unsettled_conflicts(s).into_iter().map(|c| json!({
                 "path": c.path,
                 "kind": c.kind,
@@ -2450,36 +2624,12 @@ impl HyprlayerCard {
             "versionsRequested": self.versions.is_some(),
             "versionsError": self.versions.as_ref().and_then(|q| q.read(cx).error()).map(|e| &e.message),
             "running": self.running,
-            "configRow": {
-                "copied": self.copied.is_some(),
-                "editing": self.editing,
-                "picked": self.picked,
-                "failed": self.failed,
-            },
+            "configRow": config_row,
             "cli": self.cli.as_ref().map(outcome),
             "repair": self.repair.as_ref().map(outcome),
-            "install": self.install.as_ref().map(|(version, r)| json!({
-                "version": version,
-                "outcome": outcome(r),
-                "notice": r.as_ref().ok().map(|r| install_notice(r, version.is_none()).summary()),
-            })),
-            "update": self.update.as_ref().map(|(target, r)| json!({
-                "target": target,
-                "outcome": outcome(r),
-                "notice": r.as_ref().ok().map(|_| update_notice(target).summary()),
-            })),
-            "bundle": view.map(|v| json!({
-                "layout": v.layout,
-                "choice": self.choice,
-                "value": v.value,
-                "pending": v.pending,
-                "behind": v.behind,
-                "pinned": v.pinned,
-                "drift": v.drift,
-                "sha": v.sha,
-                "lastChecked": v.last_checked,
-                "versions": v.choices.iter().map(|c| json!({ "value": c.value, "label": c.label, "disabled": c.disabled })).collect::<Vec<_>>(),
-            })),
+            "install": install_json,
+            "update": update_json,
+            "bundle": bundle_json,
         })
     }
 }

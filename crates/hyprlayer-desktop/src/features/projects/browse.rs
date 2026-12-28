@@ -598,22 +598,31 @@ fn open_kind(
             cx.subscribe_in(
                 &connection,
                 window,
-                |p: &mut Picker, _, notice: &Notice, window, cx| match notice {
-                    Notice::Connected | Notice::EventsMissed => {
-                        if p.error.is_some() || p.listed.is_none() {
-                            p.asked = None;
-                            p.follow(window, cx);
+                |p: &mut Picker, _, notice: &Notice, window, cx| {
+                    let current_dir = {
+                        let v = p.value(cx);
+                        if v.is_empty() { None } else { split(&v).0 }
+                    };
+                    let stale = p.listed.as_ref().is_none_or(|(asked, l)| {
+                        *asked != current_dir && Some(l.path.as_str()) != current_dir.as_deref()
+                    });
+                    match notice {
+                        Notice::Connected | Notice::EventsMissed => {
+                            if p.error.is_some() || stale {
+                                p.asked = None;
+                                p.follow(window, cx);
+                            }
                         }
-                    }
-                    Notice::Lost => {
-                        p.seq += 1;
-                        if p.listed.is_none() {
-                            p.asked = None;
-                            p.error = Some(UiError::disconnected());
-                            cx.notify();
+                        Notice::Lost => {
+                            p.seq += 1;
+                            if stale {
+                                p.asked = None;
+                                p.error = Some(UiError::disconnected());
+                                cx.notify();
+                            }
                         }
+                        Notice::Runtime(_) => {}
                     }
-                    Notice::Runtime(_) => {}
                 },
             ),
         ];

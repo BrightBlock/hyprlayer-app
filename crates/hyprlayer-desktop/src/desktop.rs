@@ -67,8 +67,7 @@ pub struct Desktop {
     pub setup_status: Entity<Query<(), Option<SetupStatus>>>,
     pub tour: Entity<Tour>,
     pub setup: Setup,
-    /// Closed once this launch, it doesn't open on its own again (`onboardingState.ts`).
-    setup_dismissed: bool,
+    setup_gate_decided: bool,
     setup_gate: bool,
     services: Services,
     /// The OS appearance, which `system` follows.
@@ -325,7 +324,7 @@ impl Desktop {
             setup_status,
             tour,
             setup: Setup::Hidden,
-            setup_dismissed: false,
+            setup_gate_decided: false,
             setup_gate,
             services,
             renders: 0,
@@ -374,7 +373,7 @@ impl Desktop {
     }
 
     fn follow_setup_gate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.setup_gate || self.setup_dismissed || !matches!(self.setup, Setup::Hidden) {
+        if !self.setup_gate || self.setup_gate_decided || !matches!(self.setup, Setup::Hidden) {
             return;
         }
         let Some(boot) = self.bootstrap.read(cx).current(cx) else {
@@ -393,16 +392,26 @@ impl Desktop {
             .map(|c| c.server_features().setup_status);
         let status_query = self.setup_status.read(cx);
         let status = match supports {
-            None => AutoOpenStatus::Unavailable,
+            None => return,
             Some(false) => AutoOpenStatus::Unsupported,
             Some(true) if status_query.error().is_some() => AutoOpenStatus::Unavailable,
             Some(true) => match status_query.current(cx) {
                 Some(Some(status)) => AutoOpenStatus::Ready(status),
                 Some(None) => AutoOpenStatus::Unsupported,
-                None => AutoOpenStatus::Unavailable,
+                None => {
+                    if (config == AutoOpenConfig::Ready && has_projects)
+                        || config == AutoOpenConfig::Error
+                    {
+                        AutoOpenStatus::Unavailable
+                    } else {
+                        return;
+                    }
+                }
             },
         };
-        if should_auto_open(config, has_projects, status) {
+        let open = should_auto_open(config, has_projects, status);
+        self.setup_gate_decided = true;
+        if open && self.modals(window, cx) == 0 {
             self.open_setup(SetupStart::Unfinished, window, cx);
         }
     }
@@ -413,6 +422,7 @@ impl Desktop {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.setup_gate_decided = true;
         let (services, bootstrap, hosts, nav) = (
             self.services.clone(),
             self.bootstrap.clone(),
@@ -434,7 +444,7 @@ impl Desktop {
     /// Every way out lands on Home, as `Onboarding.tsx` navigates to `/`.
     fn close_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.setup = Setup::Hidden;
-        self.setup_dismissed = true;
+        self.setup_gate_decided = true;
         self.setup_status.update(cx, |q, cx| q.invalidate(cx));
         self.navigation.update(cx, |n, cx| n.go(Route::Home, cx));
         // The wizard held focus; without it the shell's chords and Help reach nothing.

@@ -1520,12 +1520,34 @@ fn gpui_onboarding() {
                 && d["shell"]["dashboard"]["home"]["setup"] == json!(false)
                 && d["shell"]["dashboard"]["home"]["panels"].is_object()
         });
+        sh12.link().hide_features(&[]);
+        let mut sh12 = sh12.reopen(&io, &s12);
+        sh12.wait(SETTLE, |d| {
+            d["setup"].is_null() && d["shell"]["dashboard"]["home"]["panels"].is_object()
+        });
+        io.handle().block_on(async {
+            let boot = client12.get_bootstrap().await.expect("bootstrap projects");
+            for project in boot.projects {
+                client12
+                    .remove_project(project.path, false)
+                    .await
+                    .expect("remove last project");
+            }
+        });
+        let (stays_closed_mid_session, _) = sh12.wait(SETTLE, |d| {
+            d["setup"].is_null()
+                && painted(d, "firstrun")
+                && d["shell"]["dashboard"]["firstRun"]["setupSteps"]
+                    .as_array()
+                    .is_some_and(|steps| steps.contains(&json!("CLIs")))
+        });
         j.guard(
-            "config + project keeps setup closed, keeps Home panels, and lists CLIs when Git is missing",
-            home_keeps_panels && older_with_project_closed,
+            "config + project keeps setup closed, removing last project never opens setup mid-session, and Home lists CLIs",
+            home_keeps_panels && stays_closed_mid_session && older_with_project_closed,
             json!({
                 "setup": d12["shell"]["dashboard"]["home"]["setup"],
                 "setupSteps": d12["shell"]["dashboard"]["home"]["setupSteps"],
+                "staysClosedMidSession": stays_closed_mid_session,
                 "olderWithProjectClosed": older_with_project_closed,
             }),
         );
@@ -1645,9 +1667,28 @@ fn gpui_onboarding() {
                 && painted(d, "settings:general:replace-edited")
                 && !painted(d, "settings:general:repair")
         });
+        standin.write_status_with(
+            "status",
+            &[],
+            json!([]),
+            Some(json!([
+                { "path": "~/.claude/skills/create_plan/SKILL.md", "affects": ["claude"] },
+                { "path": "~/.claude/agents/adjudicator.md", "affects": ["claude"] }
+            ])),
+        );
+        sh13.click("settings:general:replace-edited");
+        let (edited_changed_shown, _) = sh13.wait(AGENTS, |d| {
+            card(d)["editedChanged"] == json!(true)
+                && card(d)["editedPaths"]
+                    .as_array()
+                    .is_some_and(|p| p.len() == 2)
+                && painted(d, "settings:general:replace-edited")
+        });
         sh13.click("settings:general:replace-edited");
         let (edited_replaced, _) = sh13.wait(AGENTS, |d| {
-            card(d)["editedPaths"] == json!([]) && card(d)["running"].is_null()
+            card(d)["editedPaths"] == json!([])
+                && card(d)["editedChanged"] == json!(false)
+                && card(d)["running"].is_null()
         });
 
         std::fs::write(standin.state_dir.join("fail-status"), "1").expect("arm fail-status");
@@ -1659,7 +1700,7 @@ fn gpui_onboarding() {
                 && painted(d, "settings:general:agents-retry")
         });
         j.guard(
-            "Settings settles conflicts, replaces kept and edited files, and handles agentsError",
+            "Settings settles conflicts, replaces kept and edited files, flags changed edited list, and handles agentsError",
             conflicts_shown
                 && kept_shown
                 && kept_bytes_intact
@@ -1667,6 +1708,7 @@ fn gpui_onboarding() {
                 && kept_replaced
                 && second_backed_up
                 && edited_shown
+                && edited_changed_shown
                 && edited_replaced
                 && agents_err_shown,
             json!({
@@ -1677,6 +1719,7 @@ fn gpui_onboarding() {
                 "keptReplaced": kept_replaced,
                 "secondBackedUp": second_backed_up,
                 "editedShown": edited_shown,
+                "editedChangedShown": edited_changed_shown,
                 "editedReplaced": edited_replaced,
                 "agentsErrShown": agents_err_shown,
             }),
@@ -1773,18 +1816,20 @@ fn gpui_onboarding() {
         let (on_thoughts, _) = sh14.wait(SETTLE, |d| {
             step(d) == 3 && painted(d, "setup-browse") && setup(d)["state"]["probed"] == json!(true)
         });
-        remote_proxy.cut(true);
         sh14.click("setup-browse");
-        let (browse_dropped, _) = sh14.wait(SETTLE, |d| {
-            painted(d, "browse") && !painted(d, "browse:remote-notes")
-        });
-        remote_proxy.cut(false);
         let (folder_opened, _) = sh14.wait(SETTLE, |d| {
             painted(d, "browse") && painted(d, "browse:remote-notes")
         });
+        remote_proxy.cut(true);
         sh14.click("browse:remote-notes");
-        sh14.wait(SETTLE, |d| {
-            painted(d, "browse") && !painted(d, "browse:remote-notes")
+        let (browse_dropped, _) = sh14.wait(SETTLE, |d| {
+            painted(d, "browse") && painted(d, "browse-error")
+        });
+        remote_proxy.cut(false);
+        let (browse_recovered, _) = sh14.wait(SETTLE, |d| {
+            painted(d, "browse")
+                && !painted(d, "browse-error")
+                && !painted(d, "browse:remote-notes")
         });
         sh14.click("browse-choose");
         let (folder_picked, d_folder) = sh14.wait(SETTLE, |d| {
@@ -1801,14 +1846,15 @@ fn gpui_onboarding() {
                 && file_listed
                 && git_located
                 && on_thoughts
-                && browse_dropped
                 && folder_opened
+                && browse_dropped
+                && browse_recovered
                 && folder_picked,
             json!({
                 "server": setup(&d_remote)["server"],
                 "remote": setup(&d_remote)["remote"],
                 "gitLocated": git_located,
-                "browseRecovered": browse_dropped && folder_opened,
+                "browseRecovered": browse_dropped && browse_recovered,
                 "folderPicked": setup(&d_folder)["state"]["create"]
                     .as_str()
                     .is_some_and(|p| p.ends_with("remote-notes")),
@@ -1858,6 +1904,8 @@ fn gpui_onboarding() {
 
         let srv15 = io.handle().block_on(Server::start(&s15));
         let mut sh15 = Shell::open_fresh(&io, &s15);
+        sh15.wait(SETTLE, |d| step(d) == 2 && painted(d, "setup-back"));
+        sh15.click("setup-back");
         let (optional_offer, d_opt) = sh15.wait(SETTLE, |d| {
             step(d) == 1
                 && setup(d)["state"]["cli"]["update"]["version"] == json!("1.6.6")
@@ -1967,12 +2015,13 @@ fn gpui_onboarding() {
                 );
             });
         });
-        let (linked_on_165, _) = sh16.wait(AGENTS, |d| {
+        let (calm_on_165, _) = sh16.wait(AGENTS, |d| {
             step(d) == 1
                 && setup(d)["state"]["cli"]["version"] == json!("1.6.5")
-                && setup(d)["state"]["agents"][0]["linked"] == json!(true)
+                && setup(d)["canContinue"] == json!(true)
                 && painted(d, &format!("setup-install:{PM_ID}"))
         });
+        let no_ai_calls_on_165 = !cli16.calls().iter().any(|line| line.starts_with("ai "));
 
         #[cfg(not(target_os = "linux"))]
         let (noop_failed, exit1_failed, retried_and_relinked) = {
@@ -2019,21 +2068,23 @@ fn gpui_onboarding() {
                 .iter()
                 .filter(|line| line.starts_with("ai reinstall"))
                 .count();
-            (noop_ok, fail_ok, retry_ok && reinstall_calls >= 2)
+            (noop_ok, fail_ok, retry_ok && reinstall_calls >= 1)
         };
         #[cfg(target_os = "linux")]
         let (noop_failed, exit1_failed, retried_and_relinked) = (true, true, true);
 
         j.guard(
-            "required update auto-opens setup, zero-exit old version and failed update offer Try again, and retrying to 1.6.6 re-links",
+            "required update auto-opens setup, zero-exit old version and failed update offer Try again, and retrying to 1.6.6 links agents",
             required_opens_setup
-                && linked_on_165
+                && calm_on_165
+                && no_ai_calls_on_165
                 && noop_failed
                 && exit1_failed
                 && retried_and_relinked,
             json!({
                 "requiredOpensSetup": required_opens_setup,
-                "linkedOn165": linked_on_165,
+                "calmOn165": calm_on_165,
+                "noAiCallsOn165": no_ai_calls_on_165,
                 "noopFailed": noop_failed,
                 "exit1Failed": exit1_failed,
                 "retriedAndRelinked": retried_and_relinked,
@@ -2041,6 +2092,91 @@ fn gpui_onboarding() {
         );
         sh16.quit();
         drop(srv16);
+    }
+
+    j.step("launching on real CLI 1.6.5 preserves edited agent files and keeps Home and Next calm");
+    {
+        let s17 = Sandbox::new();
+        let _thoughts = write_ready_thoughts_config(&s17);
+        s17.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
+        set_lead_harness_in_settings(&s17, Some("claude"));
+
+        let srv17 = io.handle().block_on(Server::start(&s17));
+        let client17 = srv17.client();
+        io.handle().block_on(async {
+            client17
+                .update_agent_bundle()
+                .await
+                .expect("link agent bundle with real 1.6.5 CLI");
+        });
+        let agents_dir = s17.home.join(".claude").join("agents");
+        let agent_file = std::fs::read_dir(&agents_dir)
+            .expect("read ~/.claude/agents")
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .find(|p| p.extension().and_then(|e| e.to_str()) == Some("md"))
+            .expect("at least one linked agent markdown file");
+        let marker = "\n<!-- personal edit 1.6.5 -->\n";
+        let mut edited_body = std::fs::read_to_string(&agent_file).expect("read agent file");
+        edited_body.push_str(marker);
+        std::fs::write(&agent_file, &edited_body).expect("write personal edit");
+
+        let mut sh17 = Shell::open_fresh(&io, &s17);
+        let setup_q = sh17
+            .cx
+            .read(|cx| sh17.desktop.read(cx).setup_status.clone());
+        let deadline = std::time::Instant::now() + AGENTS;
+        while std::time::Instant::now() < deadline {
+            sh17.dump();
+            if sh17
+                .cx
+                .read(|cx| setup_q.read(cx).settled() && setup_q.read(cx).last().is_some())
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let d_home = sh17.dump();
+        let home_calm = d_home["setup"].is_null()
+            && painted(&d_home, "firstrun")
+            && d_home["shell"]["dashboard"]["firstRun"]["finishSetup"] == json!(false)
+            && d_home["shell"]["dashboard"]["firstRun"]["setupSteps"] == json!([]);
+        let edit_survived_launch =
+            std::fs::read_to_string(&agent_file).is_ok_and(|content| content.contains(marker));
+
+        let desktop17 = sh17.desktop.clone();
+        let _ = sh17.cx.update_window(sh17.window.into(), |_, window, cx| {
+            desktop17.update(cx, |d, cx| {
+                d.open_setup(
+                    hyprlayer_client::setup::SetupStart::At(SetupStep::Clis),
+                    window,
+                    cx,
+                );
+            });
+        });
+        let (wizard_calm, d_wiz) = sh17.wait(SETTLE, |d| {
+            step(d) == 1
+                && setup(d)["state"]["loading"] == json!(false)
+                && setup(d)["canContinue"] == json!(true)
+                && setup(d)["state"]["agentsError"].is_null()
+                && setup(d)["state"]["conflicts"] == json!([])
+        });
+        let edit_survived_wizard =
+            std::fs::read_to_string(&agent_file).is_ok_and(|content| content.contains(marker));
+
+        j.guard(
+            "real 1.6.5 launch and setup leave edited agent files intact and never flag unknown agent state",
+            home_calm && edit_survived_launch && wizard_calm && edit_survived_wizard,
+            json!({
+                "homeCalm": home_calm,
+                "homeSteps": d_home["shell"]["dashboard"]["firstRun"]["setupSteps"],
+                "editSurvivedLaunch": edit_survived_launch,
+                "wizardCalm": wizard_calm,
+                "wizardCanContinue": setup(&d_wiz)["canContinue"],
+                "editSurvivedWizard": edit_survived_wizard,
+            }),
+        );
+        sh17.quit();
+        drop(srv17);
     }
 
     j.finish();
@@ -3172,6 +3308,8 @@ mod capture {
 
                 let srv = io.handle().block_on(Server::start(&sb));
                 let mut sh = HeadlessShell::open(io, &sb, "cap15", 1280.0, 860.0);
+                sh.wait(SETTLE, |d| step(d) == 2 && painted(d, "setup-back"));
+                sh.click("setup-back");
                 sh.wait(SETTLE, |d| {
                     step(d) == 1 && painted(d, &format!("setup-install:{PM_ID}"))
                 });

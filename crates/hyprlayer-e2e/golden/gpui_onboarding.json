@@ -266,9 +266,10 @@
             "setup": false,
             "setupSteps": [
               "CLIs"
-            ]
+            ],
+            "staysClosedMidSession": true
           },
-          "guard": "config + project keeps setup closed, keeps Home panels, and lists CLIs when Git is missing",
+          "guard": "config + project keeps setup closed, removing last project never opens setup mid-session, and Home lists CLIs",
           "ok": true
         }
       ],
@@ -280,6 +281,7 @@
           "evidence": {
             "agentsErrShown": true,
             "conflictsShown": true,
+            "editedChangedShown": true,
             "editedReplaced": true,
             "editedShown": true,
             "firstBackedUp": true,
@@ -288,7 +290,7 @@
             "keptShown": true,
             "secondBackedUp": true
           },
-          "guard": "Settings settles conflicts, replaces kept and edited files, and handles agentsError",
+          "guard": "Settings settles conflicts, replaces kept and edited files, flags changed edited list, and handles agentsError",
           "ok": true
         }
       ],
@@ -331,17 +333,35 @@
       "guards": [
         {
           "evidence": {
+            "calmOn165": true,
             "exit1Failed": true,
-            "linkedOn165": true,
+            "noAiCallsOn165": true,
             "noopFailed": true,
             "requiredOpensSetup": true,
             "retriedAndRelinked": true
           },
-          "guard": "required update auto-opens setup, zero-exit old version and failed update offer Try again, and retrying to 1.6.6 re-links",
+          "guard": "required update auto-opens setup, zero-exit old version and failed update offer Try again, and retrying to 1.6.6 links agents",
           "ok": true
         }
       ],
       "step": "CLI update that stays old or fails shows Try again, and retrying to 1.6.6 re-links agents"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "editSurvivedLaunch": true,
+            "editSurvivedWizard": true,
+            "homeCalm": true,
+            "homeSteps": [],
+            "wizardCalm": true,
+            "wizardCanContinue": true
+          },
+          "guard": "real 1.6.5 launch and setup leave edited agent files intact and never flag unknown agent state",
+          "ok": true
+        }
+      ],
+      "step": "launching on real CLI 1.6.5 preserves edited agent files and keeps Home and Next calm"
     }
   ]
 }
