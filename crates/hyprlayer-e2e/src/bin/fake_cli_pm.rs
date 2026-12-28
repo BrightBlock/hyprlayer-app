@@ -144,6 +144,7 @@ fn handle_hyprlayer(state_dir: &Path, log: &Path, args: &[String]) -> ExitCode {
         }
         ["self-update", "--check"] => {
             append_line(log, "hyprlayer self-update --check");
+            maybe_sleep_ms(state_dir, "check_delay_ms.txt", "check");
             let available = read_trimmed(&state_dir.join("available_version.txt"))
                 .unwrap_or_else(|| current.clone());
             if state_dir.join("tap_stale.flag").exists() || available == current {
@@ -170,7 +171,7 @@ fn handle_hyprlayer(state_dir: &Path, log: &Path, args: &[String]) -> ExitCode {
             println!("hyprlayer updated to {available}.");
             ExitCode::SUCCESS
         }
-        ["ai", "status", "--json"] => {
+        ["ai", "status", "--json", ..] => {
             append_line(log, "hyprlayer ai status --json");
             maybe_sleep_ms(state_dir, "ai_status_delay_ms.txt", "ai_status");
             println!(

@@ -270,7 +270,12 @@ pub(crate) fn access(request: &Request) -> Access {
         Request::InstallAgentBundleVersion { .. } => {
             Access::Excluded("the agent bundle is the user's")
         }
-        Request::RepairAgentBundle { .. } => Access::Excluded("the agent bundle is the user's"),
+        Request::RepairAgentBundle { .. }
+        | Request::ReplaceEditedAgents { .. }
+        | Request::ReinstallAgentsAnyway { .. }
+        | Request::ResolveAgentConflicts { .. } => {
+            Access::Excluded("the agent bundle is the user's")
+        }
         Request::GetBootstrap { .. }
         | Request::GetProject { .. }
         | Request::InspectRepoPath { .. }
@@ -369,6 +374,8 @@ pub(crate) fn access(request: &Request) -> Access {
         | Request::UpdateHyprlayerCli { .. }
         | Request::AutoUpdateHyprlayerCli { .. }
         | Request::InstallHyprlayerCli { .. }
+        | Request::DetectToolInstallMethods { .. }
+        | Request::InstallTool { .. }
         | Request::GetAppSettings { .. }
         | Request::GithubUsername { .. }
         | Request::DefaultUsername { .. }
@@ -425,6 +432,8 @@ pub(crate) fn access(request: &Request) -> Access {
         | Request::GetScripts { .. }
         | Request::SetScripts { .. }
         | Request::ScriptClearOutput { .. }
+        | Request::GetSetupStatus { .. }
+        | Request::CheckThoughtsLocation { .. }
         | Request::GetAiStatus { .. }
         | Request::ProbeDefaultThoughts { .. }
         | Request::InitThoughtsRepo { .. }

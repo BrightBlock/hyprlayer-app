@@ -101,9 +101,16 @@ All thirteen fields are required; there are no defaults.
 
 ```rust
 RuntimeOptions::new(environment: RuntimeEnvironment, paths: RuntimePaths) -> Self
+RuntimeOptions::with_machine_path(self, read: MachinePath) -> Self
 ```
 
-No port is injectable in production; every one is fixed at `open`, and the
+`with_machine_path` takes a function that returns the machine's `PATH` as it is
+now, because the environment is read once and an installer changes `PATH` later.
+The server passes one on Windows, where it reads the registry. While the runtime
+is open it calls the function every three seconds and adds new folders to the
+search, so it must be quick and start no process.
+
+No other port is injectable in production; every one is fixed at `open`, and the
 test-only `RuntimeBuilder` replaces them. The runtime reads no provider
 credentials: each provider CLI resolves its own login, and an explicit API key
 from Settings is passed to it as an environment variable.
@@ -221,21 +228,21 @@ lags and receives `RecvError::Lagged`.
 
 ## Services
 
-Eighteen handles, each borrowed from the runtime for the duration of one call:
+Nineteen handles, each borrowed from the runtime for the duration of one call:
 
 ```rust
 runtime.settings()   runtime.providers()  runtime.sessions()   runtime.projects()
 runtime.library()    runtime.agents()     runtime.prompts()    runtime.workstreams()
 runtime.attachments() runtime.terminals() runtime.scripts()    runtime.reviews()
 runtime.skills()     runtime.account()    runtime.goals()      runtime.agent_control()
-runtime.pty_controls() runtime.avatars()
+runtime.pty_controls() runtime.avatars() runtime.setup()
 ```
 
 Each handle's operational request/result types live in that service's module and
 are supported alongside it: `hyprlayer_core::runtime::{settings_service,
 providers, sessions, projects, library, agents, prompts, workstreams,
 attachments, terminals, scripts, reviews, skills, account, goals, agent_control,
-agent_control::pty_controls, avatars}`. The handles
+agent_control::pty_controls, avatars, setup}`. The handles
 themselves are also re-exported at the crate root.
 
 Every method takes `&self` and returns `Result<T>` unless shown otherwise.
@@ -247,8 +254,24 @@ Every method takes `&self` and returns `Result<T>` unless shown otherwise.
 | `get()` | `AppSettings` (not a `Result`) |
 | `set(AppSettings)` | `()` |
 | `update(impl FnOnce(&mut AppSettings))` | `AppSettings` |
+| `detect_tool_install_methods()` | `Vec<ToolInstallMethods>` (not a `Result`) |
+| `install_tool(BinaryKind, CliInstallMethodId)` | `BinaryStatus` |
 | `binaries()` | `Arc<BinaryResolver>` (sync) |
 | `config()` | `Arc<ConfigService>` (sync) |
+
+`detect_tool_install_methods()` says how Git, Claude Code, Codex, Antigravity and
+OpenCode can each be installed here, and asks each package manager once.
+`install_tool` runs one of those ways and refuses anything else, including the
+ones marked `in_terminal`. It judges by the tool it then finds and runs, not by
+the installer's exit code. Apple's developer tools are the exception: their
+installer only opens a window, so the returned status can still say `Missing`.
+
+Without Developer Mode, winget installs Codex with no `codex` command. After a
+winget install, `install_tool` writes `codex.cmd` and `codex` beside the real
+program, unless `codex` already runs in a new terminal. For a Codex someone
+installed with winget themselves, the same call writes only those two files. It
+never replaces a file Hyprlayer didn't write, and `ToolHasNoCommand` says when
+the command still doesn't run. Hyprlayer always starts the `.exe`.
 
 `binaries()` and `config()` hand back the concrete component rather than a
 DTO-shaped operation. They are deliberate desktop carve-outs, not compat
@@ -376,12 +399,66 @@ real server without a webview.
 `new_file_path(String, String, Option<String>)`, `context_files(Option<String>)`,
 `mcp_servers(Option<String>)`, `skills(Option<String>)`,
 `harness_counts()`, `export(AgentFile, AgentOverlay)`, `bundle_status()`, `update_bundle()`,
-`bundle_versions()`, `repair_bundle()`, `install_bundle_version(Option<String>)`.
+`bundle_versions()`, `repair_bundle()`, `replace_edited(&[String])`,
+`reinstall_anyway()`, `install_bundle_version(Option<String>)`.
 
 The `Option<String>` in most positions is a project path; `None` means the
 user-global scope. `harness_counts()` counts each `ai status` platform's `agents/`
 files (`.md`; `.toml` for codex) and `skills/*/SKILL.md` dirs on the server host;
 `agent_files` is its headless test.
+
+`repair_bundle()` never moves or deletes a person's file. When the CLI can't link
+everything, `BundleInstall.conflicts` lists what is in the way.
+
+`update_bundle()`, `repair_bundle()`, `install_bundle_version()` and
+`SetupService::resolve_agent_conflicts()` fail with `AgentFilesEdited` while an
+installed agent file may have been edited, because each would replace it.
+`replace_edited(seen)` goes ahead once `seen` names every one of them, so pass
+the files the person was shown. The CLI saves a copy first. Older CLIs than
+1.6.6 don't report edits.
+
+When a CLI from 1.6.6 on can't say what was edited, those calls fail with
+`AgentFilesUnchecked` instead of going ahead. `reinstall_anyway()` is the
+person's deliberate way past that, and it still refuses with `AgentFilesEdited`
+when the check works and lists files.
+
+### `SetupService`
+
+`status()`, `check_thoughts_location(&str)`,
+`resolve_agent_conflicts(&[String], &[String], bool)`.
+
+While the CLI is being updated, `status()`, `resolve_agent_conflicts()` and the
+calls above that link agent files fail with `CliUpdating` after two seconds. Read
+again on `BinariesChanged`. Installs wait for the update instead.
+
+`agents_error` is set when the CLI was asked about the agents and couldn't
+answer. `linked`, `conflicts` and `edited` say nothing then.
+
+`status()` says in one `SetupStatus` which tools are found, which agents are
+linked, what the Lead needs and whether the thoughts folder can be used. It only
+reads. A CLI older than 1.6.6 isn't asked about agents while it has no config,
+because asking would install them, so they count as not linked. With a config,
+that CLI may first repair its links or download the agent files, as it does for
+every call. `needs_command` is true for a Codex that is installed but doesn't run
+as `codex` in a new terminal; `install_tool` with winget fixes it. An agent is also not linked while one of its `conflicts` has
+`kept: false`. With `agent_files_current` true, an agent that isn't linked and
+lists no conflict or edit has no known reason, such as a file another program has
+locked: read the status again instead of offering to install. `edited` lists the files that may have been changed, or
+added to an installed skill, whether or not the agent is linked. A file another
+program has locked is listed too, so say "may have been edited". It is `None`
+when the CLI doesn't say, as before 1.6.6, and an empty list doesn't prove that
+nothing was changed. While `edited` isn't empty, empty `conflicts` don't mean
+there are none: read the status again once the files are saved or released. All four are not
+linked, with no conflicts, until the agent files have been downloaded.
+
+`check_thoughts_location` returns `None` when projects can link to the folder.
+On Windows it can answer `NeedsDeveloperMode`; to find out, it makes a link in
+the temporary folder and removes it. `run_onboarding` makes the same check.
+
+`resolve_agent_conflicts(replace, keep, backup)` takes the paths as `conflicts`
+gave them and needs CLI 1.6.6. It applies all of them or none. When the
+installed agent files are missing, edited or unreadable it changes nothing and
+fails with `AgentFilesNeedReinstall`: call `repair_bundle()` first.
 
 ### `SkillService`
 

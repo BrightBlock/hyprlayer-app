@@ -45,7 +45,7 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'sta
 // WHY: two syncs of one thoughts repo at once collide on its index.
 static THOUGHTS_SYNC: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-fn thoughts_location(raw: &str, home: &Path) -> Result<PathBuf> {
+pub(super) fn thoughts_location(raw: &str, home: &Path) -> Result<PathBuf> {
     let path = repos::expand_user_path(raw.trim(), Some(home))?;
     if path.is_absolute() {
         Ok(path)
@@ -651,6 +651,9 @@ impl ProjectService<'_> {
             .thoughts_init(repo, thoughts.dir.unwrap_or(name), thoughts.profile)
             .await
         {
+            let e = (self.runtime.setup())
+                .why_not_linked(repo, thoughts.profile, e)
+                .await;
             return Err(if owned {
                 rollback_dir(repo, e).await
             } else {
@@ -1642,7 +1645,7 @@ impl ProjectService<'_> {
     pub async fn ai_status(&self) -> Result<AiStatus> {
         ensure_running(self.runtime)?;
         HyprCli::new(&self.runtime.binaries)
-            .ai_status(&self.runtime.environment.home_dir)
+            .ai_status_after_first_install(&self.runtime.environment.home_dir)
             .await
     }
 
@@ -1662,40 +1665,42 @@ impl ProjectService<'_> {
         if user.is_empty() {
             return Err(CoreError::BootstrapUserRequired);
         }
+        let home = &self.runtime.environment.home_dir;
         let resolved: PathBuf = match &source {
-            ThoughtsSource::Clone { url, location } => {
-                let dest = match location.as_deref().map(str::trim).filter(|l| !l.is_empty()) {
-                    Some(loc) => thoughts_location(loc, &self.runtime.environment.home_dir)?,
-                    None => self.runtime.environment.home_dir.join("thoughts"),
-                };
-                let git = self.runtime.binaries.require(BinaryKind::Git).await?;
-                repos::clone_repo(&git, url, &dest, &self.runtime.child_env().await).await?;
-                dest
+            ThoughtsSource::Clone { location, .. } => location
+                .as_deref()
+                .filter(|l| !l.trim().is_empty())
+                .map_or_else(|| Ok(home.join("thoughts")), |l| thoughts_location(l, home))?,
+            ThoughtsSource::Disk { path } | ThoughtsSource::Create { path } => {
+                thoughts_location(path, home)?
             }
-            ThoughtsSource::Disk { path } => {
-                let p = thoughts_location(path, &self.runtime.environment.home_dir)?;
-                if !repos::is_git_repo(&p) {
+        };
+        self.runtime.setup().require_linkable(&resolved).await?;
+        match &source {
+            ThoughtsSource::Clone { url, .. } => {
+                let git = self.runtime.binaries.require(BinaryKind::Git).await?;
+                repos::clone_repo(&git, url, &resolved, &self.runtime.child_env().await).await?;
+            }
+            ThoughtsSource::Disk { .. } => {
+                if !repos::is_git_repo(&resolved) {
                     return Err(CoreError::NotAGitRepo {
-                        path: p.display().to_string(),
+                        path: resolved.display().to_string(),
                     });
                 }
-                p
             }
-            ThoughtsSource::Create { path } => {
-                let p = thoughts_location(path, &self.runtime.environment.home_dir)?;
+            ThoughtsSource::Create { .. } => {
                 let git = self.runtime.binaries.require(BinaryKind::Git).await?;
                 thoughts_repo::scaffold(
                     &git,
-                    &p,
+                    &resolved,
                     user,
                     DEFAULT_REPOS_DIR,
                     DEFAULT_GLOBAL_DIR,
                     &self.runtime.child_env().await,
                 )
                 .await?;
-                p
             }
-        };
+        }
 
         let thoughts_repo_str = resolved.to_string_lossy().into_owned();
         config::ensure_thoughts_config(self.runtime.config.path(), user, &thoughts_repo_str)?;

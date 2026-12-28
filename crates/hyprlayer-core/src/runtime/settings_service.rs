@@ -9,7 +9,7 @@ use crate::error::{CoreError, Result};
 use crate::hyprcli::{CliUpdateCheck, HyprCli};
 use crate::pr;
 use crate::process::Exec;
-use crate::process::binaries::{BinaryKind, BinaryStatus};
+use crate::process::binaries::{BinaryKind, BinaryState, BinaryStatus};
 use crate::process::login_shell::LoginCommand;
 use crate::runtime::cli_auto_update::CliAutoUpdateOutcome;
 use crate::runtime::terminals::login_command;
@@ -25,6 +25,10 @@ pub enum CliInstallMethodId {
     Scoop,
     Yay,
     Paru,
+    AppleTools,
+    Pacman,
+    Apt,
+    Dnf,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -48,62 +52,141 @@ pub struct CliUpdateResult {
     pub stderr: String,
 }
 
-struct CliCandidate {
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolInstallMethods {
+    pub kind: BinaryKind,
+    pub methods: Vec<CliInstallMethod>,
+}
+
+struct Manager {
     id: CliInstallMethodId,
     label: &'static str,
-    command: &'static str,
     probe: &'static str,
     in_terminal: bool,
 }
 
-#[cfg(not(target_os = "windows"))]
-const HOMEBREW: CliCandidate = CliCandidate {
-    id: CliInstallMethodId::Homebrew,
-    label: "Homebrew",
-    command: "brew install brightblock/tap/hyprlayer",
-    probe: "brew",
-    in_terminal: false,
-};
+const fn manager(
+    id: CliInstallMethodId,
+    label: &'static str,
+    probe: &'static str,
+    in_terminal: bool,
+) -> Manager {
+    Manager {
+        id,
+        label,
+        probe,
+        in_terminal,
+    }
+}
 
-fn cli_install_candidates() -> &'static [CliCandidate] {
-    #[cfg(target_os = "linux")]
-    let candidates: &[CliCandidate] = &[
-        CliCandidate {
-            id: CliInstallMethodId::Yay,
-            label: "yay",
-            command: "yay -S --needed --noconfirm hyprlayer-bin",
-            probe: "yay",
-            in_terminal: true,
-        },
-        CliCandidate {
-            id: CliInstallMethodId::Paru,
-            label: "paru",
-            command: "paru -S --needed --noconfirm hyprlayer-bin",
-            probe: "paru",
-            in_terminal: true,
-        },
-        HOMEBREW,
-    ];
-    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
-    let candidates: &[CliCandidate] = &[HOMEBREW];
-    #[cfg(target_os = "windows")]
-    let candidates: &[CliCandidate] = &[
-        CliCandidate {
-            id: CliInstallMethodId::Winget,
-            label: "winget",
-            command: "winget install BrightBlock.Hyprlayer --force --accept-source-agreements --accept-package-agreements",
-            probe: "winget",
-            in_terminal: false,
-        },
-        CliCandidate {
-            id: CliInstallMethodId::Scoop,
-            label: "Scoop",
-            command: "scoop install hyprlayer",
-            probe: "scoop",
-            in_terminal: false,
-        },
-    ];
-    candidates
+#[cfg(target_os = "linux")]
+const MANAGERS: &[Manager] = &[
+    manager(CliInstallMethodId::Yay, "yay", "yay", true),
+    manager(CliInstallMethodId::Paru, "paru", "paru", true),
+    manager(CliInstallMethodId::Homebrew, "Homebrew", "brew", false),
+    manager(CliInstallMethodId::Pacman, "pacman", "pacman", true),
+    manager(CliInstallMethodId::Apt, "apt", "apt-get", true),
+    manager(CliInstallMethodId::Dnf, "dnf", "dnf", true),
+];
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+const MANAGERS: &[Manager] = &[
+    manager(CliInstallMethodId::Homebrew, "Homebrew", "brew", false),
+    manager(
+        CliInstallMethodId::AppleTools,
+        "Apple's developer tools",
+        "xcode-select",
+        false,
+    ),
+];
+#[cfg(target_os = "windows")]
+const MANAGERS: &[Manager] = &[
+    manager(CliInstallMethodId::Winget, "winget", "winget", false),
+    manager(CliInstallMethodId::Scoop, "Scoop", "scoop", false),
+];
+
+const HYPRLAYER_WINGET: &str = "winget install BrightBlock.Hyprlayer --force --accept-source-agreements --accept-package-agreements";
+
+struct Package {
+    kind: BinaryKind,
+    scoop: &'static str,
+    homebrew: &'static str,
+    arch: &'static str,
+}
+
+const fn package(
+    kind: BinaryKind,
+    scoop: &'static str,
+    homebrew: &'static str,
+    arch: &'static str,
+) -> Package {
+    Package {
+        kind,
+        scoop,
+        homebrew,
+        arch,
+    }
+}
+
+const PACKAGES: [Package; BinaryKind::INSTALLABLE.len()] = [
+    package(
+        BinaryKind::Hyprlayer,
+        "hyprlayer",
+        "brightblock/tap/hyprlayer",
+        "hyprlayer-bin",
+    ),
+    package(BinaryKind::Git, "git", "git", "git"),
+    package(
+        BinaryKind::Claude,
+        "claude-code",
+        "--cask claude-code",
+        "claude-code",
+    ),
+    package(BinaryKind::Codex, "codex", "--cask codex", "openai-codex"),
+    package(
+        BinaryKind::Antigravity,
+        "antigravity-cli",
+        "--cask antigravity-cli",
+        "antigravity-cli",
+    ),
+    package(BinaryKind::OpenCode, "opencode", "opencode", "opencode"),
+];
+
+impl Package {
+    fn command(&self, method: CliInstallMethodId) -> Option<String> {
+        use CliInstallMethodId as By;
+        match (method, self.kind) {
+            (By::Winget, BinaryKind::Hyprlayer) => Some(HYPRLAYER_WINGET.into()),
+            (By::Winget, kind) => kind.winget_id().map(|id| {
+                format!(
+                    "winget install --id {id} -e --source winget --silent --accept-package-agreements --accept-source-agreements --disable-interactivity"
+                )
+            }),
+            (By::Scoop, _) => Some(format!("scoop install {}", self.scoop)),
+            (By::Homebrew, BinaryKind::Antigravity) if !cfg!(target_os = "macos") => None,
+            (By::Homebrew, _) => Some(format!("brew install {}", self.homebrew)),
+            (By::Yay, _) => Some(format!("yay -S --needed --noconfirm {}", self.arch)),
+            (By::Paru, _) => Some(format!("paru -S --needed --noconfirm {}", self.arch)),
+            (By::AppleTools, BinaryKind::Git) => Some("xcode-select --install".into()),
+            (By::Pacman, BinaryKind::Git) => {
+                Some("sudo pacman -S --needed --noconfirm git".into())
+            }
+            (By::Apt, BinaryKind::Git) => {
+                Some("sudo apt-get update && sudo apt-get install -y git".into())
+            }
+            (By::Dnf, BinaryKind::Git) => Some("sudo dnf install -y git".into()),
+            (By::AppleTools | By::Pacman | By::Apt | By::Dnf, _) => None,
+        }
+    }
+}
+
+fn unattended_command(kind: BinaryKind, method: CliInstallMethodId) -> Result<String> {
+    MANAGERS
+        .iter()
+        .find(|manager| manager.id == method && !manager.in_terminal)
+        .and_then(|_| PACKAGES.iter().find(|package| package.kind == kind))
+        .and_then(|package| package.command(method))
+        .ok_or(CoreError::CliInstallUnsupported)
 }
 
 async fn package_manager_available(path: &std::ffi::OsStr, manager: &str) -> bool {
@@ -228,43 +311,103 @@ impl SettingsService<'_> {
     }
 
     pub async fn detect_cli_install_methods(&self) -> Vec<CliInstallMethod> {
-        let path = self.runtime.binaries.augmented_path().await;
+        let every = self.install_methods(&[BinaryKind::Hyprlayer]).await;
+        every.into_iter().flat_map(|tool| tool.methods).collect()
+    }
 
-        let mut methods = Vec::new();
-        for c in cli_install_candidates() {
-            methods.push(CliInstallMethod {
-                id: c.id,
-                label: c.label.to_string(),
-                command: c.command.to_string(),
-                available: package_manager_available(&path, c.probe).await,
-                in_terminal: c.in_terminal,
-            });
+    pub async fn detect_tool_install_methods(&self) -> Vec<ToolInstallMethods> {
+        let tools: Vec<BinaryKind> = BinaryKind::INSTALLABLE
+            .into_iter()
+            .filter(|kind| *kind != BinaryKind::Hyprlayer)
+            .collect();
+        self.install_methods(&tools).await
+    }
+
+    async fn install_methods(&self, tools: &[BinaryKind]) -> Vec<ToolInstallMethods> {
+        let path = self.runtime.binaries.augmented_path().await;
+        let packages = || PACKAGES.iter().filter(|p| tools.contains(&p.kind));
+        let mut managers = Vec::new();
+        for manager in MANAGERS {
+            if packages().any(|package| package.command(manager.id).is_some()) {
+                let available = package_manager_available(&path, manager.probe).await;
+                managers.push((manager, available));
+            }
         }
-        methods
+        packages()
+            .map(|package| ToolInstallMethods {
+                kind: package.kind,
+                methods: managers
+                    .iter()
+                    .filter_map(|(manager, available)| {
+                        Some(CliInstallMethod {
+                            id: manager.id,
+                            label: manager.label.to_string(),
+                            command: package.command(manager.id)?,
+                            available: *available,
+                            in_terminal: manager.in_terminal,
+                        })
+                    })
+                    .collect(),
+            })
+            .collect()
     }
 
     pub async fn install_hyprlayer_cli(&self, method: CliInstallMethodId) -> Result<()> {
-        let command = cli_install_candidates()
-            .iter()
-            .find(|c| c.id == method && !c.in_terminal)
-            .map(|c| c.command)
-            .ok_or(CoreError::CliInstallUnsupported)?;
+        let command = unattended_command(BinaryKind::Hyprlayer, method)?;
+        self.run_installer(&command).await
+    }
 
+    pub async fn install_tool(
+        &self,
+        kind: BinaryKind,
+        method: CliInstallMethodId,
+    ) -> Result<BinaryStatus> {
+        if kind == BinaryKind::Hyprlayer {
+            return Err(CoreError::CliInstallUnsupported);
+        }
+        let command = unattended_command(kind, method)?;
+        let binaries = &self.runtime.binaries;
+        let only_unnamed = method == CliInstallMethodId::Winget
+            && binaries.status(kind).await.state == BinaryState::Ok
+            && binaries.needs_command(kind).await;
+        let ran = match only_unnamed {
+            true => Ok(()),
+            false => self.run_installer(&command).await,
+        };
+        let status = binaries.status(kind).await;
+        match (&status.version, ran) {
+            (Some(_), Err(e)) if status.state != BinaryState::Ok => Err(e),
+            (Some(_), _) => {
+                binaries.add_command(kind).await?;
+                if only_unnamed {
+                    let _ = self.runtime.events.send(RuntimeEvent::BinariesChanged);
+                }
+                Ok(status)
+            }
+            (None, Err(e)) => Err(e),
+            (None, Ok(())) if method == CliInstallMethodId::AppleTools => Ok(status),
+            (None, Ok(())) => Err(CoreError::BinaryMissing {
+                name: kind.command_name().into(),
+            }),
+        }
+    }
+
+    async fn run_installer(&self, command: &str) -> Result<()> {
         let path = self.runtime.binaries.augmented_path().await;
         let LoginCommand { program, args } = login_command(command);
 
-        Exec::new(program)
+        let ran = Exec::new(program)
             .args(args)
             .env("PATH", path)
             .timeout(Duration::from_secs(300))
             .finishes_on_stop()
             .exclusive(self.runtime.paths.app_data_dir.join("install.lock"))
             .run()
-            .await?;
+            .await;
 
         self.runtime.binaries.redetect().await;
         let _ = self.runtime.events.send(RuntimeEvent::BinariesChanged);
-        Ok(())
+        ran.map(drop)
     }
 
     pub async fn hyprlayer_cli_update_check(&self) -> Result<CliUpdateCheck> {

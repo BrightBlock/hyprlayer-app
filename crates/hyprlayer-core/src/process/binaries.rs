@@ -14,6 +14,9 @@ use crate::error::{CoreError, Result};
 use crate::process::{Exec, RunHold};
 
 const CLI_UPDATE_WAIT: Duration = Duration::from_secs(2);
+pub const RECOMMENDED_CLI: (&str, [u64; 3]) = ("1.6.6", [1, 6, 6]);
+
+pub type MachinePath = Arc<dyn Fn() -> Option<OsString> + Send + Sync>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -40,6 +43,15 @@ impl BinaryKind {
         BinaryKind::Ollama,
     ];
 
+    pub const INSTALLABLE: [BinaryKind; 6] = [
+        BinaryKind::Hyprlayer,
+        BinaryKind::Git,
+        BinaryKind::Claude,
+        BinaryKind::Codex,
+        BinaryKind::Antigravity,
+        BinaryKind::OpenCode,
+    ];
+
     pub fn command_name(self) -> &'static str {
         match self {
             BinaryKind::Hyprlayer => "hyprlayer",
@@ -53,6 +65,27 @@ impl BinaryKind {
         }
     }
 
+    pub fn winget_id(self) -> Option<&'static str> {
+        match self {
+            BinaryKind::Hyprlayer => Some("BrightBlock.Hyprlayer"),
+            BinaryKind::Git => Some("Git.Git"),
+            BinaryKind::Claude => Some("Anthropic.ClaudeCode"),
+            BinaryKind::Codex => Some("OpenAI.Codex"),
+            BinaryKind::Antigravity => Some("Google.AntigravityCLI"),
+            BinaryKind::OpenCode => Some("Anomaly.OpenCode"),
+            BinaryKind::Gh | BinaryKind::Ollama => None,
+        }
+    }
+
+    // WHY: winget's `codex` name is a link, which Windows refuses without Developer Mode; what is left
+    // is the file under the name OpenAI released it as.
+    fn released_files(self) -> &'static [&'static str] {
+        match self {
+            BinaryKind::Codex if cfg!(windows) => &CODEX_RELEASES,
+            _ => &[],
+        }
+    }
+
     fn min_version(self) -> Option<(&'static str, [u64; 3])> {
         match self {
             BinaryKind::Claude => Some(("2.1.0", [2, 1, 0])),
@@ -60,6 +93,13 @@ impl BinaryKind {
             BinaryKind::OpenCode => Some(("2.4.0", [2, 4, 0])),
             BinaryKind::Codex => Some(("0.155.1", [0, 155, 1])),
             BinaryKind::Antigravity => Some(("1.6.4", [1, 6, 4])),
+            _ => None,
+        }
+    }
+
+    pub fn recommended_version(self) -> Option<(&'static str, [u64; 3])> {
+        match self {
+            BinaryKind::Hyprlayer => Some(RECOMMENDED_CLI),
             _ => None,
         }
     }
@@ -77,12 +117,47 @@ impl BinaryKind {
         matches!(
             self,
             BinaryKind::Gh
+                | BinaryKind::Claude
                 | BinaryKind::OpenCode
                 | BinaryKind::Codex
                 | BinaryKind::Antigravity
                 | BinaryKind::Ollama
         )
     }
+}
+
+const CODEX_RELEASES: [&str; 2] = [
+    "codex-x86_64-pc-windows-msvc.exe",
+    "codex-aarch64-pc-windows-msvc.exe",
+];
+
+// WHY: cmd and PowerShell run `codex.cmd`; Git Bash skips `.cmd` files, so it needs the script beside it. Both
+// name the file winget replaces on an upgrade, where a hard link would keep the old version.
+fn codex_commands(released: &str) -> [(&'static str, String); 2] {
+    [
+        (
+            "codex.cmd",
+            format!(
+                "@if not exist \"%~dp0{released}\" (echo Codex is not installed. Install it again with: winget install OpenAI.Codex 1>&2 & exit /b 1)\r\n@\"%~dp0{released}\" %*\r\n"
+            ),
+        ),
+        (
+            "codex",
+            format!("#!/bin/sh\nexec \"${{0%/*}}/{released}\" \"$@\"\n"),
+        ),
+    ]
+}
+
+fn is_our_codex_command(path: &Path) -> bool {
+    const LONGEST: u64 = 1024;
+    let small = std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() < LONGEST);
+    let text = small.then(|| std::fs::read_to_string(path).ok()).flatten();
+    text.is_some_and(|text| {
+        CODEX_RELEASES
+            .into_iter()
+            .flat_map(codex_commands)
+            .any(|(name, ours)| path.file_name() == Some(name.as_ref()) && text == ours)
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,6 +178,18 @@ pub struct BinaryStatus {
     pub state: BinaryState,
     pub optional: bool,
     pub overridden: bool,
+}
+
+impl BinaryStatus {
+    pub fn is_at_least(&self, min: [u64; 3]) -> bool {
+        let version = self.version.as_deref().and_then(parse_semver);
+        self.state == BinaryState::Ok && version.is_some_and(|version| version >= min)
+    }
+
+    pub fn recommended_update(&self) -> Option<&'static str> {
+        let (version, min) = self.kind.recommended_version()?;
+        (self.state == BinaryState::Ok && !self.is_at_least(min)).then_some(version)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -130,9 +217,12 @@ pub struct BinaryResolver {
     cwd: PathBuf,
     #[cfg_attr(not(unix), allow(dead_code))]
     shell: Option<OsString>,
+    machine_path: Option<MachinePath>,
+    winget_packages: Option<PathBuf>,
     // WHY: only try_write_owned may take the write side; callers such as project
     // removal re-enter read_owned while already holding a read guard.
     cli_gate: Arc<RwLock<()>>,
+    pub(crate) first_agent_install: RwLock<()>,
     changed: OnceLock<broadcast::Sender<RuntimeEvent>>,
 }
 
@@ -140,6 +230,7 @@ impl BinaryResolver {
     pub fn initialize(
         environment: &crate::env::RuntimeEnvironment,
         overrides: HashMap<BinaryKind, PathBuf>,
+        machine_path: Option<MachinePath>,
     ) -> Self {
         let mut segments: Vec<PathBuf> = Vec::new();
         if let Some(process_path) = environment.var("PATH") {
@@ -156,7 +247,12 @@ impl BinaryResolver {
             generation: AtomicU64::new(0),
             cwd: environment.process_cwd.clone(),
             shell: environment.var("SHELL").map(OsString::from),
+            machine_path,
+            winget_packages: environment
+                .var("LOCALAPPDATA")
+                .map(|local| Path::new(local).join("Microsoft/WinGet/Packages")),
             cli_gate: Arc::new(RwLock::new(())),
+            first_agent_install: RwLock::new(()),
             changed: OnceLock::new(),
         }
     }
@@ -173,41 +269,70 @@ impl BinaryResolver {
         }
     }
 
-    pub async fn enrich_with_login_shell(&self) -> bool {
+    pub async fn refresh_path(&self) -> bool {
         #[cfg(unix)]
-        {
-            let Some(shell_path) = capture_login_shell_path(self.shell.as_deref()).await else {
-                return false;
-            };
-            let mut current = self.augmented_path.write().await;
-            let mut seen = std::collections::HashSet::new();
-            let mut segments: Vec<PathBuf> = env::split_paths(&*current)
-                .filter(|p| !p.as_os_str().is_empty() && seen.insert(p.clone()))
-                .collect();
-            let added: Vec<PathBuf> = env::split_paths(&shell_path)
-                .filter(|p| !p.as_os_str().is_empty() && seen.insert(p.clone()))
-                .collect();
-            if added.is_empty() {
-                return false;
+        let from_shell = match capture_login_shell_path(self.shell.as_deref()).await {
+            Some(path) => {
+                self.add_to_path("login shell", env::split_paths(&path))
+                    .await
             }
-            segments.extend(added.iter().cloned());
-            let merged = env::join_paths(&segments)
-                .unwrap_or_else(|_| env::var_os("PATH").unwrap_or_default());
-            if *current == merged {
-                return false;
-            }
-            *current = merged;
-            drop(current);
+            None => false,
+        };
+        #[cfg(not(unix))]
+        let from_shell = false;
+        let from_machine = self.read_machine_path().await;
+        let added = from_shell || from_machine;
+        if added {
             self.generation.fetch_add(1, Ordering::SeqCst);
             self.cache.write().await.clear();
-            let added: Vec<String> = added.iter().map(|p| p.display().to_string()).collect();
-            tracing::info!("login shell added to PATH: {}", added.join(", "));
-            true
         }
-        #[cfg(not(unix))]
-        {
-            false
-        }
+        added
+    }
+
+    pub async fn read_machine_path(&self) -> bool {
+        let machine = self.machine_path.as_ref().and_then(|read| read());
+        let dirs = machine
+            .iter()
+            .flat_map(env::split_paths)
+            .chain(self.winget_package_dirs())
+            .filter(|dir| dir.is_absolute());
+        self.add_to_path("this machine", dirs).await
+    }
+
+    fn winget_package_dirs(&self) -> Vec<PathBuf> {
+        let ids = BinaryKind::INSTALLABLE.map(BinaryKind::winget_id);
+        let installed = |dir: &std::fs::DirEntry| {
+            let name = dir.file_name();
+            name.to_string_lossy()
+                .split_once('_')
+                .is_some_and(|(id, _)| ids.contains(&Some(id)))
+        };
+        self.winget_packages
+            .as_ref()
+            .and_then(|packages| std::fs::read_dir(packages).ok())
+            .into_iter()
+            .flat_map(|entries| entries.flatten().filter(installed))
+            .map(|dir| dir.path())
+            .collect()
+    }
+
+    async fn add_to_path(&self, source: &str, dirs: impl Iterator<Item = PathBuf>) -> bool {
+        let mut current = self.augmented_path.write().await;
+        let known: Vec<PathBuf> = env::split_paths(&*current).collect();
+        let mut seen: std::collections::HashSet<PathBuf> = known.iter().cloned().collect();
+        let added: Vec<PathBuf> = dirs
+            .filter(|dir| !dir.as_os_str().is_empty() && seen.insert(dir.clone()))
+            .collect();
+        let Some(merged) = env::join_paths(known.iter().chain(&added))
+            .ok()
+            .filter(|_| !added.is_empty())
+        else {
+            return false;
+        };
+        *current = merged;
+        let added: Vec<String> = added.iter().map(|dir| dir.display().to_string()).collect();
+        tracing::info!("{source} added to PATH: {}", added.join(", "));
+        true
     }
 
     pub async fn augmented_path(&self) -> OsString {
@@ -225,7 +350,7 @@ impl BinaryResolver {
 
     pub async fn resolve_command(&self, name: &str) -> Option<PathBuf> {
         let path = self.augmented_path.read().await.clone();
-        which_in_augmented(name, &path, &self.cwd)
+        which_in_augmented(name, &[], &path, &self.cwd)
     }
 
     pub async fn enter_cli_command(&self, command_timeout: Duration) -> Result<Arc<dyn RunHold>> {
@@ -254,7 +379,64 @@ impl BinaryResolver {
             return Some(p.clone());
         }
         let path = self.augmented_path.read().await.clone();
-        which_in_augmented(kind.command_name(), &path, &self.cwd)
+        let released = kind.released_files();
+        which_in_augmented(kind.command_name(), released, &path, &self.cwd)
+    }
+
+    pub async fn path_instead_of(&self, command: &str) -> Option<String> {
+        let kind = BinaryKind::ALL
+            .into_iter()
+            .find(|kind| kind.command_name() == command)?;
+        let released = self.released_path(kind).await?;
+        Some(released.display().to_string())
+    }
+
+    async fn released_path(&self, kind: BinaryKind) -> Option<PathBuf> {
+        let released = kind.released_files();
+        self.resolve(kind).await.filter(|path| {
+            released
+                .iter()
+                .any(|name| path.file_name() == Some(name.as_ref()))
+        })
+    }
+
+    pub async fn needs_command(&self, kind: BinaryKind) -> bool {
+        self.released_path(kind).await.is_some() && self.misses_in_a_new_terminal(kind)
+    }
+
+    fn misses_in_a_new_terminal(&self, kind: BinaryKind) -> bool {
+        let Some(path) = self.machine_path.as_ref().and_then(|read| read()) else {
+            return false;
+        };
+        let first = which::which_in_all(kind.command_name(), Some(path), &self.cwd)
+            .ok()
+            .and_then(|mut hits| hits.next());
+        first.is_none_or(|hit| {
+            let beside = |name: &str| hit.with_file_name(name).is_file();
+            is_our_codex_command(&hit)
+                && !(beside("codex") && kind.released_files().iter().any(|name| beside(name)))
+        })
+    }
+
+    pub async fn add_command(&self, kind: BinaryKind) -> Result<()> {
+        let released = match self.released_path(kind).await {
+            Some(path) if self.misses_in_a_new_terminal(kind) => path,
+            _ => return Ok(()),
+        };
+        let name = released.file_name().unwrap_or_default().to_string_lossy();
+        for (command, text) in codex_commands(&name) {
+            let file = released.with_file_name(command);
+            if !file.exists() || is_our_codex_command(&file) {
+                std::fs::write(file, text)?;
+            }
+        }
+        if !self.misses_in_a_new_terminal(kind) {
+            return Ok(());
+        }
+        Err(crate::CoreError::ToolHasNoCommand {
+            name: kind.command_name().into(),
+            path: released.display().to_string(),
+        })
     }
 
     /// Where `kind` resolves to a runnable file, and when that file last
@@ -287,10 +469,20 @@ impl BinaryResolver {
         }
     }
 
+    pub(crate) async fn last_answer(
+        &self,
+        kind: BinaryKind,
+    ) -> Option<(Option<BinaryFingerprint>, BinaryState)> {
+        let cache = self.cache.read().await;
+        cache
+            .get(&kind)
+            .map(|hit| (hit.file.clone(), hit.status.state.clone()))
+    }
+
     pub async fn status(&self, kind: BinaryKind) -> BinaryStatus {
         let cached = self.cache.read().await.get(&kind).cloned();
         if let Some(hit) = cached
-            && self.still_holds(kind, &hit).await
+            && hit.file == self.fingerprint(kind).await
         {
             return hit.status;
         }
@@ -315,18 +507,6 @@ impl BinaryResolver {
         let status = self.probe(kind).await;
         let version = status.version.as_deref().and_then(parse_semver);
         status.path.map(|path| (PathBuf::from(path), version))
-    }
-
-    /// A missing tool is looked for again on every ask, so a launch right after an install
-    /// finds it before the rescan loop does. The rescan loop watches only required tools, so
-    /// an optional one's answer holds only while the file it came from is unchanged. Neither
-    /// look runs a process.
-    async fn still_holds(&self, kind: BinaryKind, hit: &Probed) -> bool {
-        match &hit.file {
-            None => self.fingerprint(kind).await.is_none(),
-            Some(_) if kind.optional() => hit.file == self.fingerprint(kind).await,
-            Some(_) => true,
-        }
     }
 
     pub async fn status_all(&self) -> Vec<BinaryStatus> {
@@ -362,7 +542,7 @@ impl BinaryResolver {
     pub async fn redetect(&self) {
         // A tool installed since startup may sit in a directory only the
         // shell's rc files add, which the `PATH` captured at startup lacks.
-        self.enrich_with_login_shell().await;
+        self.refresh_path().await;
         self.generation.fetch_add(1, Ordering::SeqCst);
         self.cache.write().await.clear();
     }
@@ -473,7 +653,12 @@ fn build_artifact_dirs(exe: Option<&Path>) -> Vec<PathBuf> {
         .collect()
 }
 
-fn which_in_augmented(name: &str, augmented_path: &OsString, cwd: &Path) -> Option<PathBuf> {
+fn which_in_augmented(
+    name: &str,
+    released: &[&str],
+    augmented_path: &OsString,
+    cwd: &Path,
+) -> Option<PathBuf> {
     let forbidden = build_artifact_dirs(env::current_exe().ok().as_deref());
     let is_build_artifact = |p: &PathBuf| {
         if forbidden.is_empty() {
@@ -485,18 +670,36 @@ fn which_in_augmented(name: &str, augmented_path: &OsString, cwd: &Path) -> Opti
             .is_some_and(|parent| forbidden.contains(&parent))
     };
 
-    #[cfg(windows)]
-    {
-        if let Ok(mut hits) = which::which_in_all(format!("{name}.exe"), Some(augmented_path), cwd)
-            && let Some(exe) = hits.find(|p| !is_build_artifact(p))
-        {
-            return Some(exe);
-        }
-    }
+    let exe = cfg!(windows).then(|| format!("{name}.exe"));
+    exe.into_iter()
+        .chain([name.to_string()])
+        .chain(released.iter().map(|file| file.to_string()))
+        .find_map(|file| {
+            which::which_in_all(file, Some(augmented_path), cwd)
+                .ok()?
+                .find(|p| {
+                    !is_build_artifact(p)
+                        && !only_opens_apples_installer(p)
+                        && !(cfg!(windows) && is_our_codex_command(p))
+                })
+        })
+}
 
-    which::which_in_all(name, Some(augmented_path), cwd)
-        .ok()?
-        .find(|p| !is_build_artifact(p))
+// WHY: every Mac has a `/usr/bin/git`. Without Apple's developer tools, running it opens Apple's install
+// window instead of git. Their folder is the one `xcode-select` picks, and an emptied one can stay behind.
+fn only_opens_apples_installer(path: &Path) -> bool {
+    const DEFAULTS: [&str; 2] = [
+        "/Library/Developer/CommandLineTools",
+        "/Applications/Xcode.app/Contents/Developer",
+    ];
+    const CHOSEN: &str = "/var/db/xcode_select_link";
+    let has_git = |dir: &str| Path::new(dir).join("usr/bin/git").is_file();
+    cfg!(target_os = "macos")
+        && path == Path::new("/usr/bin/git")
+        && match Path::new(CHOSEN).is_symlink() {
+            true => !has_git(CHOSEN),
+            false => !DEFAULTS.into_iter().any(has_git),
+        }
 }
 
 // XDG_DATA_HOME/APPDATA/LOCALAPPDATA are read from the supplied `RuntimeEnvironment`

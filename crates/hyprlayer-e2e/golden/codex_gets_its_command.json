@@ -1,0 +1,120 @@
+{
+  "scenario": "codex_gets_its_command",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "files": [
+              "@if not exist \"%~dp0codex-x86_64-pc-windows-msvc.exe\" (echo Codex is not installed. Install it again with: winget install OpenAI.Codex 1>&2 & exit /b 1)\r\n@\"%~dp0codex-x86_64-pc-windows-msvc.exe\" %*\r\n",
+              "#!/bin/sh\nexec \"${0%/*}/codex-x86_64-pc-windows-msvc.exe\" \"$@\"\n"
+            ],
+            "version": "0.180.0"
+          },
+          "guard": "both command files are written, and Hyprlayer still starts the real program",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "got": [
+              [
+                3,
+                "say \"hi there\" & 100% done!\n"
+              ],
+              [
+                3,
+                "say \"hi there\" & 100% done!\n"
+              ],
+              [
+                3,
+                "say \"hi there\" & 100% done!\n"
+              ]
+            ]
+          },
+          "guard": "cmd, PowerShell and Git Bash each run it, with the prompt and exit code intact",
+          "ok": true
+        }
+      ],
+      "step": "install codex with winget"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "codex": [
+              "ok",
+              true
+            ],
+            "files": [
+              null,
+              null
+            ]
+          },
+          "guard": "the status says it has no command, and nothing is written until they ask",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "codex": [
+              "ok",
+              false
+            ],
+            "fixed": true,
+            "ran_winget": 0
+          },
+          "guard": "pressing Install adds it without running winget again",
+          "ok": true
+        }
+      ],
+      "step": "someone installed codex with winget by themselves"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "codex": [
+              "ok",
+              false
+            ],
+            "files": [
+              null,
+              null
+            ]
+          },
+          "guard": "nothing is claimed about the command, and nothing is written",
+          "ok": true
+        }
+      ],
+      "step": "the account's PATH can't be read"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "added": true,
+            "theirs": "theirs\n"
+          },
+          "guard": "it is left alone, and the other one is still added",
+          "ok": true
+        }
+      ],
+      "step": "a file of theirs is already called codex"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "codex": [
+              "missing",
+              false
+            ],
+            "exit": 1
+          },
+          "guard": "they don't count as an installed codex",
+          "ok": true
+        }
+      ],
+      "step": "codex is uninstalled, and our two files stay behind"
+    }
+  ]
+}
