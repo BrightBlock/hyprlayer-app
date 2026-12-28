@@ -351,6 +351,20 @@
       "guards": [
         {
           "evidence": {
+            "oldFile": false,
+            "ownFile": true,
+            "read": true
+          },
+          "guard": "it names a file in that Lead's own folder, and the Lead before it gets nothing",
+          "ok": true
+        }
+      ],
+      "step": "a long handover reaches the Lead that takes over on another engine"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "kept": true,
             "name": "orders-api",
             "settled": true,

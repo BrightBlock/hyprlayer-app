@@ -16,7 +16,8 @@ Projects == {"a", "b"}
 Other(p) == IF p = "a" THEN "b" ELSE "a"
 Msgs == 1..MaxMsgs
 Designs == {"current", "no_gate", "lead_approves", "delivered_on_send", "no_claim", "any_order",
-            "no_recheck", "accept_waiting", "held_only", "no_cap", "kept_copy"}
+            "no_recheck", "check_apart", "resend_unchecked", "pulled_from_live", "accept_waiting",
+            "delivered_on_show", "held_only", "no_cap"}
 
 VARIABLES
   n,          \* messages stored so far: 1..n
@@ -34,19 +35,19 @@ VARIABLES
   claimed,    \* claimed[p]: ids that harness has been handed (session_registry.handed)
   held,       \* held[p]: ids in held_messages for p's sitting Lead
   resent,     \* resent[p]: held rows already sent again at one relaunch
-  stored,     \* stored[p]: ids any Lead session of p logged as read (session_events)
-  flight,     \* flight[p]: the message p's postman waits on, 0 for none
+  flight,     \* flight[p]: the message p's postman works on, 0 for none
+  picked,     \* picked[p]: it passed the first check and has not been handed over yet
   crashes, changes,
   took,       \* ghost: took[p], every id p's harnesses read, in order
   approved,   \* ghost: the user approved this message as it is
   streak,     \* ghost: messages cleared since a person stepped in or work moved
-  ungated,    \* ghost: one was handed over that the rules did not allow then
+  ungated,    \* ghost: one was handed over that was withdrawn, or that the rules did not allow then
   early       \* ghost: a handover was accepted while it waited for the user
 
 vars == <<n, from, kind, marked, state, order, cleared, handover, returned, allowed, unattended,
-          bypass, live, given, claimed, held, resent, stored, flight, crashes, changes,
+          bypass, live, given, claimed, held, resent, flight, picked, crashes, changes,
           took, approved, streak, ungated, early>>
-box == <<given, claimed, held, resent, stored, flight, took>>
+box == <<given, claimed, held, resent, flight, picked, took>>
 rules == <<allowed, unattended, streak>>
 
 Existing == 1..n
@@ -67,9 +68,17 @@ Gate(k, mark) ==
 
 (* What the user's rules allow at the moment a message is handed over, read from the ghosts. *)
 Legit(m) ==
-  \/ kind[m] = "report"
-  \/ approved[m]
-  \/ ~marked[m] /\ (BothBypass \/ (kind[m] = "message" /\ allowed))
+  /\ state[m] = "sending"
+  /\ \/ kind[m] = "report"
+     \/ approved[m]
+     \/ ~marked[m] /\ (BothBypass \/ (kind[m] = "message" /\ allowed))
+
+(* lapsed, store/lead_threads.rs, and that the row is still sending. *)
+MayGo(m) ==
+  /\ state[m] = "sending"
+  /\ \/ cleared[m] \in {"user", "report"}
+     \/ Design \in {"no_gate", "no_recheck"}
+     \/ ~marked[m] /\ (BothBypass \/ (kind[m] = "message" /\ allowed))
 
 Init ==
   /\ n = 0
@@ -82,7 +91,7 @@ Init ==
   /\ live = [p \in Projects |-> TRUE]
   /\ given = [p \in Projects |-> <<>>] /\ claimed = [p \in Projects |-> {}]
   /\ held = [p \in Projects |-> {}] /\ resent = [p \in Projects |-> {}]
-  /\ stored = [p \in Projects |-> {}] /\ flight = [p \in Projects |-> 0]
+  /\ flight = [p \in Projects |-> 0] /\ picked = [p \in Projects |-> FALSE]
   /\ crashes = 0 /\ changes = 0
   /\ took = [p \in Projects |-> <<>>] /\ approved = [m \in Msgs |-> FALSE]
   /\ streak = 0 /\ ungated = FALSE /\ early = FALSE
@@ -146,107 +155,131 @@ Decline(m) ==
   /\ UNCHANGED <<n, from, kind, marked, order, cleared, returned, allowed, bypass, live, box,
                  crashes, changes, approved, ungated, early>>
 
-(* allow_lead_thread, and a person changing a Lead's permission mode. *)
+(* allow_lead_thread, and a person changing a Lead's permission mode. Each takes the write side of
+   lead_clearance, so none falls inside HandOver's or Relaunch's one step. *)
 ChangeRules ==
   /\ changes < MaxChanges /\ changes' = changes + 1
   /\ \/ allowed /\ allowed' = FALSE /\ UNCHANGED bypass
      \/ \E p \in Projects : bypass' = [bypass EXCEPT ![p] = ~@] /\ UNCHANGED allowed
   /\ UNCHANGED <<n, from, kind, marked, state, order, cleared, handover, returned, unattended,
-                 live, box, crashes, took, approved, streak, ungated, early>>
+                 live, box, crashes, approved, streak, ungated, early>>
+
+(* replaced: the sender takes a message back for a newer one. Removing a project does it to every
+   message still open. The held row goes with it; a harness that has it already reads it. *)
+Withdraw(m) ==
+  /\ m \in Existing /\ changes < MaxChanges /\ changes' = changes + 1
+  /\ kind[m] # "report" /\ state[m] \in {"waiting", "sending"}
+  /\ state' = [state EXCEPT ![m] = "declined"]
+  /\ handover' = [handover EXCEPT ![m] = IF @ = "none" THEN @ ELSE "declined"]
+  /\ held' = [held EXCEPT ![Other(from[m])] = @ \ {m}]
+  /\ resent' = [resent EXCEPT ![Other(from[m])] = @ \ {m}]
+  /\ UNCHANGED <<n, from, kind, marked, order, cleared, returned, rules, bypass, live, given,
+                 claimed, flight, picked, crashes, took, approved, ungated, early>>
 
 Owed(p) == {m \in Existing : from[m] = Other(p) /\ state[m] = "sending"}
 Next1(p) == CHOOSE m \in Owed(p) : \A o \in Owed(p) : order[m] <= order[o]
+With(p, m) == live[p] /\ m \in claimed[p]
 
-(* post_next, lead_post.rs: the oldest cleared message. Already read: settle it. No longer
-   cleared, and not with a running harness: back to waiting, its held row dropped with it
-   (goes_back_to_user, hold_uncleared_lead_message). Otherwise start or wake that Lead
-   (deliver_to_lead) and hand it over, its id the nonce that keeps a harness from getting it twice. *)
-With(p, m) == live[p] /\ m \in claimed[p] /\ Design # "kept_copy"
-Post(p) ==
+(* pull_back, lead_post.rs: a message no longer cleared goes back to the user and its held row goes
+   with it, unless a running harness has it. *)
+PullBack(p) ==
+  /\ Owed(p) # {} /\ flight[p] = 0
+  /\ LET m == Next1(p) IN
+     /\ ~MayGo(m) /\ (~With(p, m) \/ Design = "pulled_from_live")
+     /\ state' = [state EXCEPT ![m] = "waiting"]
+     /\ cleared' = [cleared EXCEPT ![m] = "none"] /\ order' = [order EXCEPT ![m] = 0]
+     /\ held' = [held EXCEPT ![p] = @ \ {m}] /\ resent' = [resent EXCEPT ![p] = @ \ {m}]
+  /\ UNCHANGED <<n, from, kind, marked, handover, returned, rules, bypass, live, given, claimed,
+                 flight, picked, crashes, changes, took, approved, ungated, early>>
+
+(* post_next: the oldest cleared message. Starting its Lead can take a minute, and anything may
+   change before HandOver. *)
+Pick(p) ==
   /\ Owed(p) # {} /\ flight[p] = 0
   /\ \E m \in (IF Design = "any_order" THEN Owed(p) ELSE {Next1(p)}) :
-     \/ /\ m \in stored[p]
-        /\ state' = [state EXCEPT ![m] = "delivered"]
-        /\ held' = [held EXCEPT ![p] = @ \ {m}]
-        /\ UNCHANGED <<order, cleared, live, given, claimed, resent, flight, ungated>>
-     \/ /\ m \notin stored[p]
-        /\ cleared[m] \in {"modes", "thread"} /\ Design \notin {"no_gate", "no_recheck"}
-        /\ ~(~marked[m] /\ (BothBypass \/ (kind[m] = "message" /\ allowed))) /\ ~With(p, m)
-        /\ state' = [state EXCEPT ![m] = "waiting"]
-        /\ cleared' = [cleared EXCEPT ![m] = "none"] /\ order' = [order EXCEPT ![m] = 0]
-        /\ IF Design = "kept_copy" THEN UNCHANGED <<held, resent>>
-           ELSE held' = [held EXCEPT ![p] = @ \ {m}] /\ resent' = [resent EXCEPT ![p] = @ \ {m}]
-        /\ UNCHANGED <<live, given, claimed, flight, ungated>>
-     \/ /\ m \notin stored[p]
-        /\ \/ cleared[m] \in {"user", "report"} \/ Design \in {"no_gate", "no_recheck"}
-           \/ ~marked[m] /\ (BothBypass \/ (kind[m] = "message" /\ allowed))
-           \/ With(p, m)
-        /\ LET (* held::resend at the relaunch: each held row once, then dropped. *)
-               again == IF live[p] THEN {} ELSE held[p] \ resent[p]
-               base == IF live[p] THEN given[p]
-                       ELSE IF again = {} THEN <<>> ELSE <<CHOOSE x \in again : TRUE>>
-               had == IF live[p] THEN claimed[p] ELSE again IN
-           /\ live' = [live EXCEPT ![p] = TRUE]
-           /\ given' = [given EXCEPT ![p] =
-                IF m \in had /\ Design # "no_claim" THEN base
-                ELSE IF Design = "held_only" /\ m \in resent[p] THEN base ELSE Append(base, m)]
-           /\ claimed' = [claimed EXCEPT ![p] = had \cup {m}]
-           /\ resent' = [resent EXCEPT ![p] = IF live[p] THEN @ ELSE @ \cup again]
-           /\ held' = [held EXCEPT ![p] = (IF live[p] THEN @ ELSE again) \cup {m}]
-        /\ ungated' = (ungated \/ (~With(p, m) /\ ~Legit(m)))
-        /\ IF Design = "delivered_on_send"
-           THEN state' = [state EXCEPT ![m] = "delivered"] /\ UNCHANGED flight
-           ELSE flight' = [flight EXCEPT ![p] = m] /\ UNCHANGED state
-        /\ UNCHANGED <<order, cleared>>
-  /\ UNCHANGED <<n, from, kind, marked, handover, returned, rules, bypass, stored, crashes,
-                 changes, took, approved, early>>
+     /\ MayGo(m) \/ With(p, m)
+     /\ flight' = [flight EXCEPT ![p] = m] /\ picked' = [picked EXCEPT ![p] = TRUE]
+  /\ UNCHANGED <<n, from, kind, marked, state, order, cleared, handover, returned, rules, bypass,
+                 live, given, claimed, held, resent, crashes, changes, took, approved, ungated, early>>
 
-(* A person's message or the restart waker launches that Lead: held::resend gives the harness
-   each row held for it, once. *)
+(* SessionService::send with a letter: under one read guard, clear_letter loads the row again and
+   checks it, and the harness takes it, its id the nonce that keeps it from being given twice. *)
+HandOver(p) ==
+  /\ flight[p] # 0 /\ picked[p] /\ live[p]
+  /\ picked' = [picked EXCEPT ![p] = FALSE]
+  /\ LET m == flight[p] IN
+     \/ /\ m \in claimed[p] /\ Design # "no_claim"
+        /\ UNCHANGED <<state, given, claimed, held, flight, ungated>>
+     \/ /\ m \notin claimed[p] \/ Design = "no_claim"
+        /\ MayGo(m) \/ Design = "check_apart"
+        /\ given' = [given EXCEPT ![p] =
+             IF Design = "held_only" /\ m \in resent[p] THEN @ ELSE Append(@, m)]
+        /\ claimed' = [claimed EXCEPT ![p] = @ \cup {m}]
+        /\ held' = [held EXCEPT ![p] = @ \cup {m}]
+        /\ ungated' = (ungated \/ ~Legit(m))
+        /\ state' = IF Design = "delivered_on_send" THEN [state EXCEPT ![m] = "delivered"] ELSE state
+        /\ UNCHANGED flight
+     \/ /\ m \notin claimed[p] \/ Design = "no_claim"
+        /\ ~MayGo(m) /\ Design # "check_apart"
+        /\ flight' = [flight EXCEPT ![p] = 0]
+        /\ UNCHANGED <<state, given, claimed, held, ungated>>
+  /\ UNCHANGED <<n, from, kind, marked, order, cleared, handover, returned, rules, bypass, live,
+                 resent, crashes, changes, took, approved, early>>
+
+(* The postman, a person's message, the restart waker or the sweep after a restart launches that
+   Lead: held::resend gives the harness each row held for it, once, past the same check. *)
 Relaunch(p) ==
   /\ ~live[p]
-  /\ LET again == held[p] \ resent[p] IN
+  /\ LET again == {m \in held[p] \ resent[p] : MayGo(m) \/ Design = "resend_unchecked"} IN
      /\ live' = [live EXCEPT ![p] = TRUE]
      /\ given' = [given EXCEPT ![p] = IF again = {} THEN <<>> ELSE <<CHOOSE x \in again : TRUE>>]
      /\ claimed' = [claimed EXCEPT ![p] = again]
      /\ held' = [held EXCEPT ![p] = again]
      /\ resent' = [resent EXCEPT ![p] = @ \cup again]
+     /\ ungated' = (ungated \/ \E m \in again : ~Legit(m))
   /\ UNCHANGED <<n, from, kind, marked, state, order, cleared, handover, returned, rules, bypass,
-                 stored, flight, crashes, changes, took, approved, ungated, early>>
+                 flight, picked, crashes, changes, took, approved, early>>
+Start(p) == picked[p] /\ Relaunch(p)
 
-(* The harness takes in the next message and the server stores its echo. *)
+(* A harness shows a message before it reads it. Only a broken design counts that. *)
+Show(p) ==
+  /\ Design = "delivered_on_show" /\ live[p] /\ given[p] # <<>> /\ state[Head(given[p])] = "sending"
+  /\ state' = [state EXCEPT ![Head(given[p])] = "delivered"]
+  /\ UNCHANGED <<n, from, kind, marked, order, cleared, handover, returned, rules, bypass, live, box,
+                 crashes, changes, approved, ungated, early>>
+
+(* The harness reads the next message, and the server hears it: note_letter_read. *)
 Read(p) ==
   /\ live[p] /\ given[p] # <<>>
   /\ LET m == Head(given[p]) IN
      /\ took' = [took EXCEPT ![p] = Append(@, m)]
      /\ given' = [given EXCEPT ![p] = Tail(@)]
-     /\ \/ /\ stored' = [stored EXCEPT ![p] = @ \cup {m}]
+     /\ \/ /\ state' = [state EXCEPT ![m] = IF @ = "sending" THEN "delivered" ELSE @]
            /\ held' = [held EXCEPT ![p] = @ \ {m}]
-           /\ UNCHANGED <<live, claimed, flight, crashes>>
+           /\ UNCHANGED <<live, claimed, flight, picked, crashes>>
         \/ (* it dies in between: the read is real, and nothing says so *)
            /\ Gap /\ crashes < MaxCrashes /\ crashes' = crashes + 1
            /\ live' = [live EXCEPT ![p] = FALSE] /\ claimed' = [claimed EXCEPT ![p] = {}]
-           /\ flight' = [flight EXCEPT ![p] = 0]
-           /\ UNCHANGED <<stored, held>>
-  /\ UNCHANGED <<n, from, kind, marked, state, order, cleared, handover, returned, rules, bypass,
+           /\ flight' = [flight EXCEPT ![p] = 0] /\ picked' = [picked EXCEPT ![p] = FALSE]
+           /\ UNCHANGED <<state, held>>
+  /\ UNCHANGED <<n, from, kind, marked, order, cleared, handover, returned, rules, bypass,
                  resent, changes, approved, ungated, early>>
 
-(* settle_if_read *)
+(* post_next sees that the message it waits on is no longer sending. *)
 Settle(p) ==
-  /\ flight[p] # 0 /\ flight[p] \in stored[p]
-  /\ state' = [state EXCEPT ![flight[p]] = "delivered"]
-  /\ flight' = [flight EXCEPT ![p] = 0]
-  /\ UNCHANGED <<n, from, kind, marked, order, cleared, handover, returned, rules, bypass, live,
-                 given, claimed, held, resent, stored, crashes, changes, took, approved, ungated, early>>
+  /\ flight[p] # 0 /\ state[flight[p]] # "sending"
+  /\ flight' = [flight EXCEPT ![p] = 0] /\ picked' = [picked EXCEPT ![p] = FALSE]
+  /\ UNCHANGED <<n, from, kind, marked, state, order, cleared, handover, returned, rules, bypass, live,
+                 given, claimed, held, resent, crashes, changes, took, approved, ungated, early>>
 
 (* A Lead's harness dies; its postman sees it gone and starts the message over. *)
 LeadDies(p) ==
   /\ Crashes /\ live[p] /\ crashes < MaxCrashes /\ crashes' = crashes + 1
   /\ live' = [live EXCEPT ![p] = FALSE]
   /\ given' = [given EXCEPT ![p] = <<>>] /\ claimed' = [claimed EXCEPT ![p] = {}]
-  /\ flight' = [flight EXCEPT ![p] = 0]
+  /\ flight' = [flight EXCEPT ![p] = 0] /\ picked' = [picked EXCEPT ![p] = FALSE]
   /\ UNCHANGED <<n, from, kind, marked, state, order, cleared, handover, returned, rules, bypass,
-                 held, resent, stored, changes, took, approved, ungated, early>>
+                 held, resent, changes, took, approved, ungated, early>>
 
 (* Another engine takes the seat: the rows held for the old session stay with it. *)
 SwitchEngine(p) ==
@@ -254,17 +287,17 @@ SwitchEngine(p) ==
   /\ live' = [live EXCEPT ![p] = TRUE]
   /\ given' = [given EXCEPT ![p] = <<>>] /\ claimed' = [claimed EXCEPT ![p] = {}]
   /\ held' = [held EXCEPT ![p] = {}] /\ resent' = [resent EXCEPT ![p] = {}]
-  /\ flight' = [flight EXCEPT ![p] = 0]
+  /\ flight' = [flight EXCEPT ![p] = 0] /\ picked' = [picked EXCEPT ![p] = FALSE]
   /\ UNCHANGED <<n, from, kind, marked, state, order, cleared, handover, returned, rules, bypass,
-                 stored, changes, took, approved, ungated, early>>
+                 changes, took, approved, ungated, early>>
 
 ServerDies ==
   /\ Crashes /\ crashes < MaxCrashes /\ crashes' = crashes + 1
   /\ live' = [p \in Projects |-> FALSE]
   /\ given' = [p \in Projects |-> <<>>] /\ claimed' = [p \in Projects |-> {}]
-  /\ flight' = [p \in Projects |-> 0]
+  /\ flight' = [p \in Projects |-> 0] /\ picked' = [p \in Projects |-> FALSE]
   /\ UNCHANGED <<n, from, kind, marked, state, order, cleared, handover, returned, rules, bypass,
-                 held, resent, stored, changes, took, approved, ungated, early>>
+                 held, resent, changes, took, approved, ungated, early>>
 
 (* update_lead_handover, by the Lead that read it. *)
 Knows(m) == m \in Range(took[Other(from[m])]) /\ live[Other(from[m])]
@@ -296,13 +329,14 @@ Next ==
   \/ \E p \in Projects, mark \in BOOLEAN :
        \/ Send(p, "message", mark)
        \/ Handovers /\ Send(p, "handover", mark)
-  \/ \E m \in Msgs : Decide(m, TRUE) \/ Decide(m, FALSE) \/ Decline(m) \/ Answer(m)
+  \/ \E m \in Msgs : Decide(m, TRUE) \/ Decide(m, FALSE) \/ Decline(m) \/ Withdraw(m) \/ Answer(m)
   \/ ChangeRules \/ ServerDies
-  \/ \E p \in Projects : Post(p) \/ Read(p) \/ Settle(p) \/ Relaunch(p)
-                         \/ LeadDies(p) \/ SwitchEngine(p)
+  \/ \E p \in Projects : PullBack(p) \/ Pick(p) \/ HandOver(p) \/ Relaunch(p) \/ Show(p) \/ Read(p)
+                         \/ Settle(p) \/ LeadDies(p) \/ SwitchEngine(p)
 
 Spec == Init /\ [][Next]_vars
-             /\ \A p \in Projects : WF_vars(Post(p)) /\ WF_vars(Read(p)) /\ WF_vars(Settle(p))
+             /\ \A p \in Projects : /\ WF_vars(PullBack(p)) /\ WF_vars(Pick(p)) /\ WF_vars(HandOver(p))
+                                   /\ WF_vars(Start(p)) /\ WF_vars(Read(p)) /\ WF_vars(Settle(p))
 
 TypeOK ==
   /\ Design \in Designs
@@ -320,7 +354,7 @@ InOrder == \A p \in Projects : \A i, j \in 1..Len(took[p]) :
 (* Nothing is called delivered that no Lead read. *)
 DeliveredWasRead == \A m \in Existing : state[m] = "delivered" => m \in Range(took[Other(from[m])])
 
-(* Nothing reaches a Lead that the user's rules did not let go. *)
+(* Nothing reaches a Lead that was withdrawn, or that the user's rules do not let go then. *)
 OnlyWhatMayGo == ~ungated
 
 (* What waits for the user is with no Lead: not read, and not on its way. *)

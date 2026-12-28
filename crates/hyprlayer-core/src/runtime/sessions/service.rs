@@ -551,6 +551,8 @@ impl SessionService<'_> {
             );
         }
         if let (Err(_), Some(nonce)) = (&sent, held) {
+            let registry = &self.runtime.session_registry;
+            registry.unclaim(session_id, nonce).await;
             super::held::release(self.runtime, session_id, nonce).await;
         }
         if let (Ok(()), Some(nonce)) = (&sent, held) {

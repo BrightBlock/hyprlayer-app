@@ -1,5 +1,6 @@
 FAIL accept_waiting-handover NoEarlyStart
 FAIL any_order-talk InOrder
+FAIL check_apart-talk OnlyWhatMayGo
 PASS current-crash TypeOK
 PASS current-crash ReadOnce
 PASS current-crash InOrder
@@ -8,6 +9,14 @@ PASS current-crash OnlyWhatMayGo
 PASS current-crash WaitsUnread
 PASS current-crash NoEarlyStart
 PASS current-crash Bounded
+PASS current-crash_twice TypeOK
+PASS current-crash_twice ReadOnce
+PASS current-crash_twice InOrder
+PASS current-crash_twice DeliveredWasRead
+PASS current-crash_twice OnlyWhatMayGo
+PASS current-crash_twice WaitsUnread
+PASS current-crash_twice NoEarlyStart
+PASS current-crash_twice Bounded
 FAIL current-gap ReadOnce
 PASS current-gap InOrder
 PASS current-gap DeliveredWasRead
@@ -39,9 +48,8 @@ PASS current-talk WaitsUnread
 PASS current-talk NoEarlyStart
 PASS current-talk Bounded
 FAIL delivered_on_send-crash DeliveredWasRead
+FAIL delivered_on_show-crash DeliveredWasRead
 FAIL held_only-crash NeverLost
-FAIL kept_copy-crash InOrder
-FAIL kept_copy-crash WaitsUnread
 FAIL lead_approves-handover OnlyWhatMayGo
 FAIL lead_approves-handover NoEarlyStart
 FAIL lead_approves-handover Bounded
@@ -49,3 +57,5 @@ FAIL no_cap-talk Bounded
 FAIL no_claim-crash ReadOnce
 FAIL no_gate-talk OnlyWhatMayGo
 FAIL no_recheck-talk OnlyWhatMayGo
+FAIL pulled_from_live-crash WaitsUnread
+FAIL resend_unchecked-crash OnlyWhatMayGo

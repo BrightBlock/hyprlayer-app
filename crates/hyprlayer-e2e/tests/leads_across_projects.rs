@@ -652,6 +652,40 @@ async fn leads_across_projects() {
         json!({ "sentAlone": sent, "why": capped["review"], "held": held, "readAfter": read, "next": resumed["state"] }),
     );
 
+    j.step("a long handover reaches the Lead that takes over on another engine");
+    j.call(
+        &c,
+        Request::SetLeadHarness {
+            project_path: orders.clone(),
+            harness: Some(Harness::Claude),
+        },
+    )
+    .await
+    .expect("set_lead_harness");
+    let long = hand_over(&mut a, json!({ "project": "orders-api", "title": "Totals again", "summary": "Merge the totals.", "file": "brief.md" })).await;
+    let long_id = text(&long, "/id");
+    j.alias(&long_id, "$LONG");
+    let predecessor = maker;
+    let maker = successor(&c, &orders, &predecessor).await;
+    j.alias(&maker, "$ORDERS_LEAD_2");
+    let read = arrives(&c, &maker, &long_id, IO).await;
+    let letter = message_with(&c, &maker, &long_id).await;
+    let place = |lead: &str| {
+        let scratch = sandbox.app_data.join("lead-scratch").join(lead);
+        scratch.join(format!("from-another-lead-{long_id}.md"))
+    };
+    let whole = std::fs::read_to_string(place(&maker)).is_ok_and(|text| text == brief);
+    j.guard(
+        "it names a file in that Lead's own folder, and the Lead before it gets nothing",
+        long["state"] == json!("sending")
+            && read
+            && whole
+            && letter.contains(&place(&maker).display().to_string())
+            && !place(&predecessor).exists()
+            && count(&c, &predecessor, &long_id).await == 0,
+        json!({ "read": read, "ownFile": whole, "oldFile": place(&predecessor).exists() }),
+    );
+
     j.step("a project removed from hyprlayer leaves the other's record whole");
     let mut b = lead_mcp(&mut j, &sandbox, &maker, "$ORDERS_TOKEN_4", "").await;
     let theirs = hand_over(&mut b, json!({ "project": "storefront", "title": "Show the total", "summary": "Show each order's total." })).await;
@@ -771,6 +805,21 @@ async fn views(mcp: &mut McpDriver, thread: &str) -> String {
     let leads = tool_text(&mcp.call("list_leads", json!({})).await);
     let read = json!({ "thread_id": thread });
     leads + &tool_text(&mcp.call("read_lead_thread", read).await)
+}
+
+async fn successor(c: &RpcClient, project: &str, before: &str) -> String {
+    let deadline = tokio::time::Instant::now() + IO;
+    while tokio::time::Instant::now() < deadline {
+        let leads = c.list_leads().await.expect("list_leads");
+        let sitting = (leads.into_iter())
+            .find(|lead| lead.project_path == project)
+            .and_then(|lead| lead.session_id);
+        if let Some(sitting) = sitting.filter(|id| id != before) {
+            return sitting;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    before.to_string()
 }
 
 async fn rests(c: &RpcClient, session: &str) -> bool {
