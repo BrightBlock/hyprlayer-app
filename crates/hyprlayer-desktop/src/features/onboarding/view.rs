@@ -221,6 +221,17 @@ pub(super) fn skip_button(
         .child(label)
 }
 
+pub(super) fn field(label: &'static str, t: Tokens) -> Div {
+    div().flex().flex_col().child(
+        div()
+            .mb(zpx(4.0))
+            .typed(Type::Ui)
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(t.ink_dim)
+            .child(label),
+    )
+}
+
 pub(super) fn error_note(error: &UiError, dismiss: Option<Stateful<Div>>, t: Tokens) -> Div {
     let dismissable = dismiss.is_some();
     div()

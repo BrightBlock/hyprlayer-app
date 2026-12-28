@@ -310,6 +310,11 @@ impl Onboarding {
                         me.update(cx, |this, cx| this.cycle_lead(cx));
                         cx.stop_propagation();
                     }
+                    ("left" | "right", false) if me.read(cx).step == SetupStep::Thoughts => {
+                        let back = k.key == "left";
+                        me.update(cx, |this, cx| this.cycle_thoughts_mode(back, window, cx));
+                        cx.stop_propagation();
+                    }
                     ("enter", false) => {
                         let step = me.read(cx).step;
                         let acted = match step {
@@ -1757,6 +1762,35 @@ impl Onboarding {
         cx.notify();
     }
 
+    fn cycle_thoughts_mode(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.thoughts.busy {
+            return;
+        }
+        let modes = [Mode::Create, Mode::Clone, Mode::Disk];
+        let next = match self.thoughts.mode {
+            Some(current) => {
+                let i = modes.iter().position(|m| *m == current).unwrap_or(0);
+                let step = if back { modes.len() - 1 } else { 1 };
+                modes[(i + step) % modes.len()]
+            }
+            None => Mode::Create,
+        };
+        self.set_mode(next, window, cx);
+    }
+
+    pub(super) fn use_default_location(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let default = self.default_location();
+        let field = match self.thoughts.mode {
+            Some(Mode::Create) => self.thoughts.create.clone(),
+            Some(Mode::Disk) => self.thoughts.disk.clone(),
+            Some(Mode::Clone) => self.thoughts.location.clone(),
+            None => return,
+        };
+        field.update(cx, |f, cx| f.set_value(default.clone(), window, cx));
+        self.check_folder_path(default, cx);
+        cx.notify();
+    }
+
     pub(super) fn check_active_folder(&mut self, cx: &mut Context<Self>) {
         if let Some(path) = self.active_folder_path(cx) {
             self.check_folder_path(path, cx);
@@ -1791,6 +1825,29 @@ impl Onboarding {
             },
             cx,
         );
+    }
+
+    pub(super) fn browse(
+        &mut self,
+        field: Entity<InputState>,
+        title: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(title.into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Some(path) = first_path(picked.await) {
+                let text = path.display().to_string();
+                let _ = field.update_in(cx, |f, window, cx| f.set_value(text.clone(), window, cx));
+                let _ = this.update(cx, |this, cx| this.check_folder_path(text, cx));
+            }
+        })
+        .detach();
     }
 
     pub fn set_up(&mut self, cx: &mut Context<Self>) {

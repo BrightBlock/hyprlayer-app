@@ -1561,7 +1561,39 @@ impl Render for AddProject {
                 w.submit.error = None;
                 cx.notify();
             });
-            crate::error::error_note("add-error", e, Some(dismiss), cx)
+            let setup_step = match e.code.as_str() {
+                "thoughts_need_developer_mode" => {
+                    Some(hyprlayer_client::setup::SetupStep::Thoughts)
+                }
+                "binary_too_old" => Some(hyprlayer_client::setup::SetupStep::Clis),
+                _ => None,
+            };
+            let nav = self.nav.clone();
+            div()
+                .flex()
+                .flex_col()
+                .gap(zpx(8.0))
+                .child(crate::error::error_note("add-error", e, Some(dismiss), cx))
+                .children(setup_step.map(|step| {
+                    div().flex().child(tracked(
+                        "add-error-open-setup",
+                        hyprlayer_ui::button::button(
+                            "add-error-open-setup",
+                            "Open setup",
+                            hyprlayer_ui::button::Variant::Subtle,
+                            hyprlayer_ui::theme::Ground::Panel,
+                            cx,
+                        )
+                        .on_click(move |_, window, cx| {
+                            gpui_component::WindowExt::close_dialog(window, cx);
+                            let _ = nav.update(cx, |_, cx| {
+                                cx.emit(crate::navigation::NavEvent::OpenSetup(
+                                    hyprlayer_client::setup::SetupStart::At(step),
+                                ));
+                            });
+                        }),
+                    ))
+                }))
         });
         tracked(
             "add-project",
