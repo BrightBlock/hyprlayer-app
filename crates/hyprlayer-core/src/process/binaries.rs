@@ -129,6 +129,8 @@ pub struct BinaryResolver {
     cwd: PathBuf,
     #[cfg_attr(not(unix), allow(dead_code))]
     shell: Option<OsString>,
+    // WHY: only try_write_owned may take the write side; callers such as project
+    // removal re-enter read_owned while already holding a read guard.
     cli_gate: Arc<RwLock<()>>,
 }
 

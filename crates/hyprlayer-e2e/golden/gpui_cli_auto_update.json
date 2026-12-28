@@ -5,14 +5,15 @@
       "guards": [
         {
           "evidence": {
+            "launchPolicyOk": true,
             "log": [],
             "recorded": null
           },
-          "guard": "dev build connects and leaves package managers untouched",
+          "guard": "dev build and isolated launches stay off unless HYPRLAYER_AUTO_UPDATE_CLI=1",
           "ok": true
         }
       ],
-      "step": "dev builds do not trigger automatic CLI updates"
+      "step": "dev builds and isolated packaged launches do not trigger automatic CLI updates"
     },
     {
       "guards": [
@@ -36,24 +37,24 @@
               "status": "skipped"
             },
             "backoffLog": [],
-            "current": "1.6.4",
+            "current": "1.6.5",
             "log": [
               "brew update",
               "hyprlayer self-update --check"
             ],
             "recorded": null
           },
-          "guard": "refreshes tap, skips upgrade below 1.6.6, does not record version, and backs off immediate re-check",
+          "guard": "1.6.5 up to date does not record version, backs off within 24h, and leaves 1.6.6 retryable next day",
           "ok": true
         }
       ],
-      "step": "available version below 1.6.6 is refused and backed off for a day"
+      "step": "1.6.5 up to date is treated as below the 1.6.6 floor and backed off for a day"
     },
     {
       "guards": [
         {
           "evidence": {
-            "current": "1.6.4",
+            "current": "1.6.5",
             "log": [
               "brew update",
               "hyprlayer self-update --check",
@@ -62,11 +63,11 @@
             ],
             "recorded": null
           },
-          "guard": "failed attempt runs once, keeps 1.6.4, and leaves version unrecorded",
+          "guard": "failed attempt runs once, keeps 1.6.5, and leaves version unrecorded",
           "ok": true
         }
       ],
-      "step": "a failed upgrade does not record the version and retries at the next launch"
+      "step": "a day later 1.6.6 is on offer, and a failed upgrade does not record the version"
     },
     {
       "guards": [
@@ -209,36 +210,42 @@
         {
           "evidence": {
             "outcome": {
-              "reason": "cliBusy",
-              "status": "skipped"
+              "from": "1.6.8",
+              "origin": "homebrew",
+              "status": "updated",
+              "to": "1.6.9"
             },
-            "recorded": "0.20.0",
+            "recorded": "0.21.0",
             "secondAiFast": true
           },
-          "guard": "auto-update defers with cliBusy, never queues readers, and leaves 0.21.0 unrecorded",
+          "guard": "auto-update waits non-queuing for the busy CLI to free up and completes in the same run",
           "ok": true
         }
       ],
-      "step": "busy CLI defers auto-update without queuing or blocking other CLI commands"
+      "step": "busy CLI at launch retries non-queuing in the same run once free"
     },
     {
       "guards": [
         {
           "evidence": {
             "finishedBeforeUpgradeEnd": true,
+            "goneAfter": true,
+            "keptDuring": true,
+            "removeAfterOk": true,
+            "removeDuringCode": "cli_updating",
             "upgrade": {
-              "from": "1.6.8",
+              "from": "1.6.9",
               "origin": "homebrew",
               "status": "updated",
-              "to": "1.6.9"
+              "to": "1.6.10"
             },
             "workstreamCreated": true
           },
-          "guard": "workstream creation finishes while the slow upgrade is still running, and the upgrade completes",
+          "guard": "workstream creation finishes during upgrade, removal is refused cleanly with nothing changed, and second removal cleans all of it",
           "ok": true
         }
       ],
-      "step": "creating a workstream during a slow upgrade completes within the bounded wait"
+      "step": "during a slow upgrade, creating a workstream succeeds and removing a project fails cleanly without losing notes cleanup"
     },
     {
       "guards": [
@@ -246,7 +253,7 @@
           "evidence": {
             "failed": true,
             "grandchildDead": true,
-            "recorded": "0.21.0",
+            "recorded": "0.21.5",
             "stdinEof": true,
             "unblocked": true
           },

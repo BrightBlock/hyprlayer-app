@@ -6,7 +6,7 @@ use hyprlayer_core::process::binaries::BinaryKind;
 use hyprlayer_core::runtime::cli_auto_update::{
     CliAutoUpdateOutcome, CliAutoUpdateSkip, CliInstallOrigin,
 };
-use hyprlayer_desktop::config::Config;
+use hyprlayer_desktop::config::{Config, Launch};
 use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::desktop::{Shell, release};
 use hyprlayer_e2e::flows::onboard_and_import;
@@ -175,6 +175,19 @@ fn backdate_below_floor_check(sandbox: &Sandbox) {
     .expect("write backdated record");
 }
 
+fn repo_is_mapped(sandbox: &Sandbox, project_path: &str) -> bool {
+    std::fs::read_to_string(sandbox.cli_config())
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|val| {
+            val.get("thoughts")?
+                .get("repoMappings")?
+                .get(project_path)
+                .map(|_| true)
+        })
+        .unwrap_or(false)
+}
+
 fn recorded_app_version(sandbox: &Sandbox) -> Option<String> {
     let raw = std::fs::read_to_string(sandbox.app_data.join(RECORD_FILE)).ok()?;
     let val: Value = serde_json::from_str(&raw).ok()?;
@@ -249,14 +262,32 @@ fn gpui_cli_auto_update() {
     let server = io.handle().block_on(Server::start(&sandbox));
     let client = server.client();
 
-    j.step("dev builds do not trigger automatic CLI updates");
+    j.step("dev builds and isolated packaged launches do not trigger automatic CLI updates");
+    let plain = Launch::default();
+    let with_profile = Launch::parse(["--profile-dir".into(), "/tmp/p".into()]).expect("parse");
+    let with_attach = Launch::parse(["--attach".into(), "/tmp/s".into()]).expect("parse");
+    let launch_policy_ok = plain.cli_auto_update_enabled(true, None)
+        && !plain.cli_auto_update_enabled(false, None)
+        && !plain.cli_auto_update_enabled(false, Some("0"))
+        && plain.cli_auto_update_enabled(false, Some("1"))
+        && !with_profile.cli_auto_update_enabled(true, None)
+        && with_profile.cli_auto_update_enabled(true, Some("1"))
+        && !with_attach.cli_auto_update_enabled(true, None)
+        && with_attach.cli_auto_update_enabled(true, Some("1"));
     let mut shell = Shell::open_as(&io, &sandbox, "app", app_config("0.11.0", false));
     let (up, _) = shell.wait(SETTLE, |d| d["connection"]["state"] == json!("connected"));
     std::thread::sleep(Duration::from_millis(250));
     j.guard(
-        "dev build connects and leaves package managers untouched",
-        up && pm.log_lines().is_empty() && recorded_app_version(&sandbox).is_none(),
-        json!({ "log": pm.log_lines(), "recorded": recorded_app_version(&sandbox) }),
+        "dev build and isolated launches stay off unless HYPRLAYER_AUTO_UPDATE_CLI=1",
+        launch_policy_ok
+            && up
+            && pm.log_lines().is_empty()
+            && recorded_app_version(&sandbox).is_none(),
+        json!({
+            "launchPolicyOk": launch_policy_ok,
+            "log": pm.log_lines(),
+            "recorded": recorded_app_version(&sandbox),
+        }),
     );
 
     j.step("older server without cli_auto_update connects without running an update");
@@ -271,8 +302,9 @@ fn gpui_cli_auto_update() {
     );
     shell.link().hide_features(&[]);
 
-    j.step("available version below 1.6.6 is refused and backed off for a day");
+    j.step("1.6.5 up to date is treated as below the 1.6.6 floor and backed off for a day");
     pm.set_flag("tap_stale.flag", true);
+    pm.set_current("1.6.5");
     pm.set_available("1.6.5");
     let mut shell = shell.reopen_as(&io, &sandbox, "app", app_config("0.11.0", true));
     let (checked, _) = shell.wait(SETTLE, |_| {
@@ -289,11 +321,11 @@ fn gpui_cli_auto_update() {
         .expect("backoff rpc");
     let backoff_log = pm.log_lines();
     j.guard(
-        "refreshes tap, skips upgrade below 1.6.6, does not record version, and backs off immediate re-check",
+        "1.6.5 up to date does not record version, backs off within 24h, and leaves 1.6.6 retryable next day",
         checked
             && log.iter().any(|l| l == "brew update")
             && !log.iter().any(|l| l.starts_with("brew upgrade"))
-            && pm.current() == "1.6.4"
+            && pm.current() == "1.6.5"
             && recorded_app_version(&sandbox).is_none()
             && backoff
                 == CliAutoUpdateOutcome::Skipped {
@@ -309,7 +341,7 @@ fn gpui_cli_auto_update() {
         }),
     );
 
-    j.step("a failed upgrade does not record the version and retries at the next launch");
+    j.step("a day later 1.6.6 is on offer, and a failed upgrade does not record the version");
     backdate_below_floor_check(&sandbox);
     pm.clear_log();
     pm.set_available("1.6.6");
@@ -321,8 +353,8 @@ fn gpui_cli_auto_update() {
     });
     std::thread::sleep(Duration::from_millis(200));
     j.guard(
-        "failed attempt runs once, keeps 1.6.4, and leaves version unrecorded",
-        tried && pm.current() == "1.6.4" && recorded_app_version(&sandbox).is_none(),
+        "failed attempt runs once, keeps 1.6.5, and leaves version unrecorded",
+        tried && pm.current() == "1.6.5" && recorded_app_version(&sandbox).is_none(),
         json!({ "log": pm.log_lines(), "current": pm.current(), "recorded": recorded_app_version(&sandbox) }),
     );
 
@@ -553,12 +585,12 @@ fn gpui_cli_auto_update() {
         }),
     );
 
-    j.step("busy CLI defers auto-update without queuing or blocking other CLI commands");
+    j.step("busy CLI at launch retries non-queuing in the same run once free");
     pm.clear_log();
     pm.set_marker(Some("homebrew"));
     pm.set_available("1.6.9");
     pm.set_file("ai_status_delay_ms.txt", Some("1200"));
-    let (busy_out, second_ai_fast, recorded_after_busy) = io.handle().block_on(async {
+    let (retry_out, second_ai_fast, recorded_after_retry) = io.handle().block_on(async {
         let c1 = server.client();
         let c2 = server.client();
         let c3 = server.client();
@@ -570,89 +602,139 @@ fn gpui_cli_auto_update() {
                 .any(|e| e == "ai_status:start")),
             "first ai status started"
         );
-        let busy = c2
-            .auto_update_hyprlayer_cli("0.21.0".into())
-            .await
-            .expect("busy rpc");
+        let auto_task =
+            tokio::spawn(async move { c2.auto_update_hyprlayer_cli("0.21.0".into()).await });
+        assert!(
+            wait_until(SETTLE, || pm
+                .log_lines()
+                .iter()
+                .any(|l| l == "brew fetch hyprlayer")),
+            "auto-update reached lock retry after brew fetch"
+        );
         pm.set_file("ai_status_delay_ms.txt", None);
         let t0 = Instant::now();
         let second = c3.get_ai_status().await;
         let fast = second.is_ok() && t0.elapsed() < Duration::from_millis(800);
         assert!(first_ai.await.expect("join first ai").is_ok());
-        (busy, fast, recorded_app_version(&sandbox))
+        let out = auto_task.await.expect("join auto").expect("auto rpc");
+        (out, fast, recorded_app_version(&sandbox))
     });
     j.guard(
-        "auto-update defers with cliBusy, never queues readers, and leaves 0.21.0 unrecorded",
-        busy_out
-            == CliAutoUpdateOutcome::Skipped {
-                skip: CliAutoUpdateSkip::CliBusy,
+        "auto-update waits non-queuing for the busy CLI to free up and completes in the same run",
+        retry_out
+            == CliAutoUpdateOutcome::Updated {
+                from: Some("1.6.8".into()),
+                to: "1.6.9".into(),
+                origin: CliInstallOrigin::Homebrew,
             }
             && second_ai_fast
-            && recorded_after_busy.as_deref() == Some("0.20.0")
-            && pm.current() == "1.6.8",
+            && recorded_after_retry.as_deref() == Some("0.21.0")
+            && pm.current() == "1.6.9",
         json!({
-            "outcome": busy_out,
+            "outcome": retry_out,
             "secondAiFast": second_ai_fast,
-            "recorded": recorded_after_busy,
+            "recorded": recorded_after_retry,
         }),
     );
 
-    j.step("creating a workstream during a slow upgrade completes within the bounded wait");
+    j.step("during a slow upgrade, creating a workstream succeeds and removing a project fails cleanly without losing notes cleanup");
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
+    let repo2 = sandbox.fixture_repo("demo2", &[("README.md", "# demo2\n")]);
     let project = io
         .handle()
         .block_on(onboard_and_import(&mut j, &client, &sandbox, &repo));
+    let project2 = io
+        .handle()
+        .block_on(client.import_project(
+            sandbox.as_given(&repo2).display().to_string(),
+            None,
+            None,
+            None,
+            None,
+            None,
+        ))
+        .expect("import demo2")
+        .path;
     pm.clear_log();
     pm.set_marker(Some("homebrew"));
-    pm.set_available("1.6.9");
+    pm.set_available("1.6.10");
     pm.set_file("upgrade_delay_ms.txt", Some("4000"));
-    let (ws_ok, ws_before_upgrade_end, upgrade_out) = io.handle().block_on(async {
-        let c_up = server.client();
-        let c_ws = server.client();
-        let up_task =
-            tokio::spawn(async move { c_up.auto_update_hyprlayer_cli("0.21.0".into()).await });
-        assert!(
-            wait_until(SETTLE, || pm.events().iter().any(|e| e == "upgrade:start")),
-            "slow upgrade started"
-        );
-        let ws = c_ws
-            .create_workstream(
-                project,
-                "During CLI upgrade".into(),
-                None,
-                WorktreeMode::Isolated,
-                None,
-                None,
+    let (ws_ok, ws_before_end, rm_during_code, kept_during, upgrade_out, rm_after_ok, gone_after) =
+        io.handle().block_on(async {
+            let c_up = server.client();
+            let c_ws = server.client();
+            let c_rm = server.client();
+            let up_task =
+                tokio::spawn(async move { c_up.auto_update_hyprlayer_cli("0.21.5".into()).await });
+            assert!(
+                wait_until(SETTLE, || pm.events().iter().any(|e| e == "upgrade:start")),
+                "slow upgrade started"
+            );
+            let (ws, rm_during) = tokio::join!(
+                c_ws.create_workstream(
+                    project,
+                    "During CLI upgrade".into(),
+                    None,
+                    WorktreeMode::Isolated,
+                    None,
+                    None,
+                ),
+                c_rm.remove_project(project2.clone(), false),
+            );
+            let finished_before_upgrade = !pm.events().iter().any(|e| e == "upgrade:end");
+            let rm_code = rm_during.err().map(|e| e.code);
+            let boot_during = client.get_bootstrap().await.expect("bootstrap during");
+            let still_in_db = boot_during.projects.iter().any(|p| p.path == project2);
+            let still_mapped = repo_is_mapped(&sandbox, &project2);
+            let still_linked = repo2.join("thoughts").exists();
+            let up = up_task
+                .await
+                .expect("join slow upgrade")
+                .expect("slow upgrade rpc");
+            let rm_after = client.remove_project(project2.clone(), false).await;
+            let boot_after = client.get_bootstrap().await.expect("bootstrap after");
+            let gone_db = !boot_after.projects.iter().any(|p| p.path == project2);
+            let gone_mapped = !repo_is_mapped(&sandbox, &project2);
+            let gone_links = !repo2.join("thoughts").exists();
+            (
+                ws.is_ok(),
+                finished_before_upgrade,
+                rm_code,
+                still_in_db && still_mapped && still_linked,
+                up,
+                rm_after.is_ok(),
+                gone_db && gone_mapped && gone_links,
             )
-            .await;
-        let finished_before_upgrade = !pm.events().iter().any(|e| e == "upgrade:end");
-        let up = up_task
-            .await
-            .expect("join slow upgrade")
-            .expect("slow upgrade rpc");
-        (ws.is_ok(), finished_before_upgrade, up)
-    });
+        });
     pm.set_file("upgrade_delay_ms.txt", None);
     j.guard(
-        "workstream creation finishes while the slow upgrade is still running, and the upgrade completes",
+        "workstream creation finishes during upgrade, removal is refused cleanly with nothing changed, and second removal cleans all of it",
         ws_ok
-            && ws_before_upgrade_end
+            && ws_before_end
+            && rm_during_code.as_deref() == Some("cli_updating")
+            && kept_during
             && upgrade_out
                 == CliAutoUpdateOutcome::Updated {
-                    from: Some("1.6.8".into()),
-                    to: "1.6.9".into(),
+                    from: Some("1.6.9".into()),
+                    to: "1.6.10".into(),
                     origin: CliInstallOrigin::Homebrew,
-                },
+                }
+            && rm_after_ok
+            && gone_after,
         json!({
             "workstreamCreated": ws_ok,
-            "finishedBeforeUpgradeEnd": ws_before_upgrade_end,
+            "finishedBeforeUpgradeEnd": ws_before_end,
+            "removeDuringCode": rm_during_code,
+            "keptDuring": kept_during,
             "upgrade": upgrade_out,
+            "removeAfterOk": rm_after_ok,
+            "goneAfter": gone_after,
         }),
     );
 
     j.step("hanging or prompting package manager does not block other RPCs and its process tree is killed");
     pm.clear_log();
-    pm.set_available("1.6.10");
+    pm.set_available("1.6.11");
     pm.set_file("hang_mode.txt", Some("upgrade"));
     let (hang_out, rpc_unblocked, stdin_eof, grandchild_dead) = io.handle().block_on(async {
         let c_hang = server.client();
@@ -693,7 +775,7 @@ fn gpui_cli_auto_update() {
             && stdin_eof
             && grandchild_dead
             && hang_failed
-            && recorded_app_version(&sandbox).as_deref() == Some("0.21.0"),
+            && recorded_app_version(&sandbox).as_deref() == Some("0.21.5"),
         json!({
             "unblocked": rpc_unblocked,
             "stdinEof": stdin_eof,

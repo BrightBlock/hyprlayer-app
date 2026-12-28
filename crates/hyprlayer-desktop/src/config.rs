@@ -109,6 +109,11 @@ impl Launch {
             None => AppPaths::resolve(&self.identifier()),
         }
     }
+
+    pub fn cli_auto_update_enabled(&self, packaged: bool, opt_in: Option<&str>) -> bool {
+        let isolated = self.profile_dir.is_some() || self.attach.is_some();
+        (packaged && !isolated) || opt_in == Some("1")
+    }
 }
 
 /// Where a list of apps comes from: the Open in menu's (`detect_editors`) or the Browser card's

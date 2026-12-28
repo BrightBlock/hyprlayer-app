@@ -18,6 +18,8 @@ const MIN_AUTO_UPDATE_CLI_STR: &str = "1.6.6";
 const RECORD_FILE: &str = "cli-auto-update.json";
 const DEFAULT_CHECK_TIMEOUT: Duration = Duration::from_secs(60);
 const DEFAULT_UPGRADE_TIMEOUT: Duration = Duration::from_secs(300);
+const DEFAULT_BUSY_RETRY_WINDOW: Duration = Duration::from_secs(120);
+const DEFAULT_BUSY_RETRY_INTERVAL: Duration = Duration::from_secs(3);
 const BELOW_FLOOR_RETRY_SECS: u64 = 24 * 60 * 60;
 const TIMEOUT_ENV: &str = "HYPRLAYER_CLI_AUTO_UPDATE_TIMEOUT_SECS";
 const INSTALL_METHOD_ENV: &str = "HYPRLAYER_INSTALL_METHOD";
@@ -386,18 +388,38 @@ fn pacman_has_hyprlayer_bin() -> bool {
     false
 }
 
-fn timeouts(env: &RuntimeEnvironment) -> (Duration, Duration) {
+struct Timeouts {
+    check: Duration,
+    upgrade: Duration,
+    busy_window: Duration,
+    busy_poll: Duration,
+}
+
+fn timeouts(env: &RuntimeEnvironment) -> Timeouts {
     let cap = env
         .var(TIMEOUT_ENV)
         .and_then(|v| v.to_string_lossy().trim().parse::<u64>().ok())
         .filter(|&secs| secs > 0)
         .map(Duration::from_secs);
     match cap {
-        Some(limit) => (
-            DEFAULT_CHECK_TIMEOUT.min(limit),
-            DEFAULT_UPGRADE_TIMEOUT.min(limit),
-        ),
-        None => (DEFAULT_CHECK_TIMEOUT, DEFAULT_UPGRADE_TIMEOUT),
+        Some(limit) => {
+            let busy_window = DEFAULT_BUSY_RETRY_WINDOW.min(limit);
+            let busy_poll = DEFAULT_BUSY_RETRY_INTERVAL
+                .min(busy_window / 4)
+                .max(Duration::from_millis(100));
+            Timeouts {
+                check: DEFAULT_CHECK_TIMEOUT.min(limit),
+                upgrade: DEFAULT_UPGRADE_TIMEOUT.min(limit),
+                busy_window,
+                busy_poll,
+            }
+        }
+        None => Timeouts {
+            check: DEFAULT_CHECK_TIMEOUT,
+            upgrade: DEFAULT_UPGRADE_TIMEOUT,
+            busy_window: DEFAULT_BUSY_RETRY_WINDOW,
+            busy_poll: DEFAULT_BUSY_RETRY_INTERVAL,
+        },
     }
 }
 
@@ -658,10 +680,55 @@ async fn await_run(rx: &mut watch::Receiver<Option<CliAutoUpdateOutcome>>) -> Cl
     }
 }
 
+async fn try_acquire_upgrade_hold(
+    runtime: &HyprlayerRuntime,
+    busy_window: Duration,
+    poll_interval: Duration,
+) -> std::result::Result<Option<Arc<dyn RunHold>>, String> {
+    let lock_path = runtime.paths.app_data_dir.join("install.lock");
+    let deadline = tokio::time::Instant::now() + busy_window;
+    let mut stop = crate::process::stop_watch();
+    loop {
+        if stop.borrow().is_some() || runtime.coordinator.is_stopped() {
+            return Ok(None);
+        }
+        let install_lock = try_lock_exclusive(&lock_path)
+            .map_err(|e| format!("could not acquire install lock: {e}"))?;
+        // WHY: non-queuing try_lock so tokio's write-preferring RwLock never stalls
+        // user CLI commands behind a waiting auto-update.
+        if let Some(lock) = install_lock
+            && let Some(cli_write) = runtime.binaries.try_lock_cli_update()
+        {
+            return Ok(Some(Arc::new(UpgradeHold {
+                _install_lock: lock,
+                _cli_write: cli_write,
+            })));
+        }
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return Ok(None);
+        }
+        let sleep_for = poll_interval.min(deadline.saturating_duration_since(now));
+        tokio::select! {
+            () = tokio::time::sleep(sleep_for) => {}
+            _ = stop.changed() => {
+                if stop.borrow().is_some() {
+                    return Ok(None);
+                }
+            }
+        }
+    }
+}
+
 async fn execute(runtime: &HyprlayerRuntime, app_version: &str) -> CliAutoUpdateOutcome {
     let app_data_dir = &runtime.paths.app_data_dir;
     let home_dir = &runtime.environment.home_dir;
-    let (check_timeout, upgrade_timeout) = timeouts(&runtime.environment);
+    let t = timeouts(&runtime.environment);
+    let floor = Semver::stable(
+        MIN_AUTO_UPDATE_CLI[0],
+        MIN_AUTO_UPDATE_CLI[1],
+        MIN_AUTO_UPDATE_CLI[2],
+    );
 
     let status = runtime.binaries.status(BinaryKind::Hyprlayer).await;
     if status.overridden {
@@ -702,30 +769,51 @@ async fn execute(runtime: &HyprlayerRuntime, app_version: &str) -> CliAutoUpdate
         };
     }
 
-    let (current_str, target_str) =
-        match check_target_version(origin, &runtime.binaries, home_dir, check_timeout).await {
-            TargetCheck::Available { current, target } => (current.or(status.version), target),
-            TargetCheck::UpToDate { current } => {
+    let (current_str, target_str) = match check_target_version(
+        origin,
+        &runtime.binaries,
+        home_dir,
+        t.check,
+    )
+    .await
+    {
+        TargetCheck::Available { current, target } => (current.or(status.version), target),
+        TargetCheck::UpToDate { current } => match Semver::parse(&current) {
+            Some(parsed) if parsed < floor => {
+                write_below_floor_backoff(app_data_dir, app_version);
+                tracing::info!(
+                    "skipping automatic hyprlayer CLI update: newest version {current} is below {MIN_AUTO_UPDATE_CLI_STR}"
+                );
+                return CliAutoUpdateOutcome::Skipped {
+                    skip: CliAutoUpdateSkip::TargetBelowFloor {
+                        current: Some(current.clone()),
+                        target: current,
+                        min: MIN_AUTO_UPDATE_CLI_STR.into(),
+                    },
+                };
+            }
+            Some(_) => {
                 write_record(app_data_dir, app_version);
                 tracing::info!("hyprlayer CLI is already up to date ({current})");
                 return CliAutoUpdateOutcome::UpToDate { version: current };
             }
-            TargetCheck::Failed(detail) => {
-                tracing::warn!("automatic hyprlayer CLI update check failed: {detail}");
+            None => {
+                let detail = format!("could not parse reported CLI version {current:?}");
+                tracing::warn!("automatic hyprlayer CLI update skipped: {detail}");
                 return CliAutoUpdateOutcome::Failed { detail };
             }
-        };
+        },
+        TargetCheck::Failed(detail) => {
+            tracing::warn!("automatic hyprlayer CLI update check failed: {detail}");
+            return CliAutoUpdateOutcome::Failed { detail };
+        }
+    };
 
     let Some(target) = Semver::parse(&target_str) else {
         let detail = format!("could not parse target CLI version {target_str:?}");
         tracing::warn!("automatic hyprlayer CLI update skipped: {detail}");
         return CliAutoUpdateOutcome::Failed { detail };
     };
-    let floor = Semver::stable(
-        MIN_AUTO_UPDATE_CLI[0],
-        MIN_AUTO_UPDATE_CLI[1],
-        MIN_AUTO_UPDATE_CLI[2],
-    );
     if target < floor {
         write_below_floor_backoff(app_data_dir, app_version);
         tracing::info!(
@@ -750,43 +838,24 @@ async fn execute(runtime: &HyprlayerRuntime, app_version: &str) -> CliAutoUpdate
         return CliAutoUpdateOutcome::UpToDate { version };
     }
 
-    if let Err(detail) =
-        prefetch_package(origin, &runtime.binaries, home_dir, upgrade_timeout).await
-    {
+    if let Err(detail) = prefetch_package(origin, &runtime.binaries, home_dir, t.upgrade).await {
         tracing::warn!("automatic hyprlayer CLI prefetch failed: {detail}");
         return CliAutoUpdateOutcome::Failed { detail };
     }
 
-    let install_lock = match try_lock_exclusive(&app_data_dir.join("install.lock")) {
-        Ok(Some(lock)) => lock,
+    let hold = match try_acquire_upgrade_hold(runtime, t.busy_window, t.busy_poll).await {
+        Ok(Some(hold)) => hold,
         Ok(None) => {
-            tracing::info!(
-                "deferring automatic hyprlayer CLI update: another install holds install.lock"
-            );
+            tracing::info!("deferring automatic hyprlayer CLI update: CLI remained busy");
             return CliAutoUpdateOutcome::Skipped {
                 skip: CliAutoUpdateSkip::CliBusy,
             };
         }
-        Err(e) => {
-            let detail = format!("could not acquire install lock: {e}");
+        Err(detail) => {
             tracing::warn!("automatic hyprlayer CLI update failed: {detail}");
             return CliAutoUpdateOutcome::Failed { detail };
         }
     };
-    // WHY: non-queuing try_lock so tokio's write-preferring RwLock never stalls
-    // user CLI commands behind a waiting auto-update.
-    let Some(cli_write) = runtime.binaries.try_lock_cli_update() else {
-        tracing::info!(
-            "deferring automatic hyprlayer CLI update: a hyprlayer CLI command is running"
-        );
-        return CliAutoUpdateOutcome::Skipped {
-            skip: CliAutoUpdateSkip::CliBusy,
-        };
-    };
-    let hold: Arc<dyn RunHold> = Arc::new(UpgradeHold {
-        _install_lock: install_lock,
-        _cli_write: cli_write,
-    });
 
     let fresh = runtime.binaries.status(BinaryKind::Hyprlayer).await;
     if fresh.overridden {
@@ -807,22 +876,17 @@ async fn execute(runtime: &HyprlayerRuntime, app_version: &str) -> CliAutoUpdate
         };
     }
 
-    let upgrade_exec = match build_unattended_upgrade(
-        origin,
-        &target_str,
-        &runtime.binaries,
-        home_dir,
-        upgrade_timeout,
-    )
-    .await
-    {
-        Ok(exec) => exec.holding(hold.clone()),
-        Err(detail) => {
-            drop(hold);
-            tracing::warn!("automatic hyprlayer CLI update failed: {detail}");
-            return CliAutoUpdateOutcome::Failed { detail };
-        }
-    };
+    let upgrade_exec =
+        match build_unattended_upgrade(origin, &target_str, &runtime.binaries, home_dir, t.upgrade)
+            .await
+        {
+            Ok(exec) => exec.holding(hold.clone()),
+            Err(detail) => {
+                drop(hold);
+                tracing::warn!("automatic hyprlayer CLI update failed: {detail}");
+                return CliAutoUpdateOutcome::Failed { detail };
+            }
+        };
 
     let ran = upgrade_exec.run_unchecked().await;
     runtime.binaries.invalidate(BinaryKind::Hyprlayer).await;

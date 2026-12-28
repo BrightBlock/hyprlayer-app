@@ -23,6 +23,7 @@ use tokio::sync::Notify;
 use crate::error::{CoreError, Result};
 
 pub use executable::{copy_executable, write_executable};
+pub(crate) use finish::stop_watch;
 pub use finish::{begin_stop, end_runs, finish_runs};
 pub use holds::{RepoTurn, repo_holds, repo_turn};
 use sessions::{Fate, RunRecord};
