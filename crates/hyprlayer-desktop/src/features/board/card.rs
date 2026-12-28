@@ -16,7 +16,9 @@ use hyprlayer_core::pr::{ChecksState, PrState as LookupState, PrStatus, ReviewDe
 use hyprlayer_core::runtime::library::Document;
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_models::workstream::PrState;
-use hyprlayer_models::{Harness, ProjectSource, SessionState, WorktreeMode};
+use hyprlayer_models::{
+    Harness, MergeJoinPreview, ProjectSource, SessionState, WorktreeMode,
+};
 use hyprlayer_server::rpc::WorkstreamView;
 use hyprlayer_ui::badge::{Tone, badge};
 use hyprlayer_ui::dot;
@@ -29,8 +31,9 @@ use hyprlayer_ui::theme::{Tokens, tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
+use super::merge;
 use super::{BoardFrame, BoardView, Column, Live};
-use crate::events::Topic;
+use crate::events::{self, Topic};
 use crate::features::agents::model::model_display_name;
 use crate::features::dashboard::{fleet, model::compact_age};
 use crate::features::projects::activity_fill;
@@ -41,14 +44,20 @@ use crate::format::{compact_count, now_ms};
 use crate::navigation::Navigation;
 use crate::plan_doc;
 use crate::query::{Query, fetch};
+use crate::state::merge_line::{
+    EntryMatch, LineSegment, can_drag_card, entry_needs_ok, find_entry, merge_foot,
+    rpc_preview_join,
+};
 
 type PlanProgress = (u64, usize, Option<(usize, usize)>);
+type JoinPreviewQuery = Entity<Query<String, Option<MergeJoinPreview>>>;
 
 /// What the cards read beyond the lists the shell holds, and which folds are open.
 #[derive(Default)]
 pub struct Cards {
     project: Option<String>,
     prs: HashMap<String, (PrQuery, Subscription, Subscription)>,
+    previews: HashMap<String, (JoinPreviewQuery, Subscription)>,
     plans: HashMap<String, (Entity<Query<String, Document>>, Subscription)>,
     plan_progress: RefCell<HashMap<String, PlanProgress>>,
     open_folds: HashSet<String>,
@@ -58,6 +67,7 @@ impl Cards {
     pub fn set_project(&mut self, project: Option<&str>) {
         if self.project.as_deref() != project {
             self.prs.clear();
+            self.previews.clear();
             self.plans.clear();
             self.plan_progress.borrow_mut().clear();
             self.project = project.map(str::to_string);
@@ -66,6 +76,7 @@ impl Cards {
 
     pub fn retain_workstreams(&mut self, live: &HashSet<String>, live_plans: &HashSet<String>) {
         self.prs.retain(|id, _| live.contains(id));
+        self.previews.retain(|id, _| live.contains(id));
         self.plans.retain(|path, _| live_plans.contains(path));
         self.plan_progress
             .borrow_mut()
@@ -244,6 +255,7 @@ struct CardState<'a> {
     ask: Option<&'a Ask>,
     waiting: bool,
     driven: bool,
+    merge_entry: Option<EntryMatch<'a>>,
 }
 
 impl BoardView {
@@ -296,6 +308,20 @@ impl BoardView {
             .filter(|(_, column, attached, _)| *column == Column::Review && *attached)
             .map(|(id, ..)| id.as_str())
             .collect();
+        let wanted_previews: HashSet<&str> = if frame.merge_enabled {
+            frame
+                .shown
+                .iter()
+                .filter(|w| {
+                    frame.column(w) == Column::Review
+                        && pr_number(w).is_some()
+                        && find_entry(&frame.merge_lines, &w.item.id).is_none_or(|m| !m.in_line)
+                })
+                .map(|w| w.item.id.as_str())
+                .collect()
+        } else {
+            HashSet::new()
+        };
         let wanted_plans: HashSet<&str> = wanted
             .iter()
             .filter(|(_, column, _, _)| *column == Column::Implementing)
@@ -304,6 +330,9 @@ impl BoardView {
         self.cards
             .prs
             .retain(|id, _| wanted_prs.contains(id.as_str()));
+        self.cards
+            .previews
+            .retain(|id, _| wanted_previews.contains(id.as_str()));
         self.cards
             .plans
             .retain(|path, _| wanted_plans.contains(path.as_str()));
@@ -315,7 +344,10 @@ impl BoardView {
             if column == Column::Review && attached && !self.cards.prs.contains_key(&id) {
                 let (query, changed) = pr_query(&self.services, &id, cx);
                 let observed = cx.observe(&query, |_, _, cx| cx.notify());
-                self.cards.prs.insert(id, (query, changed, observed));
+                self.cards.prs.insert(id.clone(), (query, changed, observed));
+            }
+            if wanted_previews.contains(id.as_str()) && !self.cards.previews.contains_key(&id) {
+                self.want_join_preview(&id, cx);
             }
             let Some(path) = plan.filter(|_| column == Column::Implementing) else {
                 continue;
@@ -328,6 +360,39 @@ impl BoardView {
                 self.cards.plans.insert(path, (query, observed));
             }
         }
+    }
+
+    pub(super) fn want_join_preview(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.cards.previews.contains_key(id) || !self.services.merge_lines.read(cx).enabled(cx) {
+            return;
+        }
+        let read = fetch(|c: Arc<RpcClient>, ws: String| rpc_preview_join(c, ws));
+        let query = self.services.scoped_query(
+            id.to_string(),
+            &[Topic::MergeLine, Topic::Workstreams],
+            events::for_workstream(id.to_string()),
+            read,
+            cx,
+        );
+        let observed = cx.observe(&query, |_, _, cx| cx.notify());
+        self.cards
+            .previews
+            .insert(id.to_string(), (query, observed));
+    }
+
+    pub(super) fn join_preview_for(&self, id: &str, cx: &App) -> Option<MergeJoinPreview> {
+        #[cfg(feature = "test-support")]
+        if let Some(preview) = self.services.merge_lines.read(cx).test_preview(id) {
+            return Some(preview);
+        }
+        self.cards
+            .previews
+            .get(id)?
+            .0
+            .read(cx)
+            .last()
+            .cloned()
+            .flatten()
     }
 
     pub(crate) fn toggle_fold(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -343,6 +408,7 @@ impl BoardView {
         column: Column,
         frame: &BoardFrame,
         ask: Option<&Ask>,
+        segment: Option<LineSegment>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = tokens(cx);
@@ -351,8 +417,14 @@ impl BoardView {
         let key = format!("card:{id}");
         let archiving = self.props.archiving.contains(&id);
         let live = frame.live_of(&id);
-        let waiting =
-            ask.is_some() || live.is_some_and(|l| l.activity == fleet::Activity::NeedsYou);
+        let merge_entry = frame
+            .merge_enabled
+            .then(|| find_entry(&frame.merge_lines, &id))
+            .flatten();
+        let needs_merge_ok = merge_entry.is_some_and(|m| m.in_line && entry_needs_ok(m.entry));
+        let waiting = needs_merge_ok
+            || ask.is_some()
+            || live.is_some_and(|l| l.activity == fleet::Activity::NeedsYou);
         let hover = if waiting {
             t.warn.opacity(0.7)
         } else {
@@ -365,9 +437,22 @@ impl BoardView {
             ask,
             waiting,
             driven: frame.driving.contains(&id),
+            merge_entry,
         };
         let progress = self.card_progress(w, column, cx);
         let session_info = self.sessions_of(&id, cx);
+        let preview = (frame.merge_enabled && column == Column::Review)
+            .then(|| self.join_preview_for(&id, cx))
+            .flatten();
+        let draggable = frame.merge_enabled
+            && column == Column::Review
+            && !archiving
+            && can_drag_card(&frame.merge_lines, &id, preview.as_ref());
+        let drag_foot = merge_entry.map(|m| merge_foot(m, waiting, now_ms()));
+        let drag_pr = merge_entry
+            .map(|m| m.entry.pr_number)
+            .or_else(|| pr_number(w))
+            .unwrap_or(0);
         let body = div()
             .id(SharedString::from(format!("{key}:body")))
             .px(zpx(12.0))
@@ -378,6 +463,26 @@ impl BoardView {
             .tab_index(0)
             .focus_visible(|s| s.bg(t.panel_2))
             .on_click(self.on_open_card(id.clone(), cx))
+            .when(draggable, |el| {
+                let (id, title, branch) = (id.clone(), w.item.title.clone(), place(w));
+                let dot = column.dot(t);
+                let has_bar = segment.is_some();
+                el.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, e: &gpui::MouseDownEvent, _, _| {
+                        this.begin_drag_candidate(
+                            id.clone(),
+                            title.clone(),
+                            branch.clone(),
+                            drag_pr,
+                            drag_foot.clone(),
+                            dot,
+                            has_bar,
+                            e.position,
+                        );
+                    }),
+                )
+            })
             .child(self.card_title(&state, &t, cx))
             .child(card_place(placed, session_info.clone(), cx))
             .children(Self::card_line(live, ask, waiting).map(|line| {
@@ -401,7 +506,7 @@ impl BoardView {
                             .bg(t.accent),
                     )
             }))
-            .child(self.card_foot(&state, progress, session_info, cx));
+            .child(self.card_foot(&state, progress, session_info, cx.weak_entity(), cx));
         let card = tracked(
             key.clone(),
             div()
@@ -418,6 +523,8 @@ impl BoardView {
                 .shadow(elevation::card(cx))
                 .hover(move |s| s.border_color(hover))
                 .when(archiving, |el| el.opacity(0.5))
+                .children(segment.map(|seg| merge::render_line_gutter(seg, &t)))
+                .children(segment.map(|seg| merge::render_card_bar(seg.role, &t)))
                 .child(body)
                 .children(self.fold(placed, cx)),
         );
@@ -426,10 +533,17 @@ impl BoardView {
             card.into_any_element()
         } else {
             let id = w.item.id.clone();
+            let wants_preview = frame.merge_enabled
+                && pr_number(w).is_some()
+                && merge_entry.is_none_or(|m| !m.in_line);
             // Read on the click that opens the menu, so painting the board reads no session.
             let want = cx.listener(move |this: &mut Self, _, _, cx| {
+                this.cancel_drag(cx);
                 if this.carried_plan(&id, cx).is_some() {
                     this.want_plan_keys(&id, cx);
+                }
+                if wants_preview {
+                    this.want_join_preview(&id, cx);
                 }
             });
             card.on_mouse_down(MouseButton::Right, want)
@@ -550,6 +664,7 @@ impl BoardView {
         state: &CardState<'_>,
         progress: Option<(usize, usize)>,
         session_info: Option<(Harness, Option<String>)>,
+        board: gpui::WeakEntity<Self>,
         cx: &App,
     ) -> AnyElement {
         let (w, column, live, ask, waiting) = (
@@ -561,6 +676,10 @@ impl BoardView {
         );
         let t = tokens(cx);
         let id = &w.item.id;
+        if let Some(matched) = state.merge_entry {
+            let foot = merge_foot(matched, waiting, now_ms());
+            return merge::render_merge_foot(&foot, id, board, &t);
+        }
         let mono = || div().font_family(fonts::MONO).typed(Type::Meta);
         let left: Vec<AnyElement> = if waiting {
             let since = match ask {

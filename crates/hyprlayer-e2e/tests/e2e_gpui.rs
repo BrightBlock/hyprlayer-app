@@ -22,6 +22,7 @@ mod gpui_lead_ask;
 mod gpui_lead_codex_sign_in;
 mod gpui_lead_reviews;
 mod gpui_library;
+mod gpui_merge_line;
 mod gpui_mid_turn;
 mod gpui_onboarding;
 mod gpui_open_in;

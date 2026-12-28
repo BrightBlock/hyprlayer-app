@@ -38,7 +38,7 @@ use hyprlayer_core::runtime::reviews::ReviewView;
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_core::runtime::workstreams::{ProjectMemory, WorkstreamBases};
 use hyprlayer_core::worktree::PullOutcome;
-use hyprlayer_models::{Session, WorkstreamDoc};
+use hyprlayer_models::{MergeEntry, MergeLine, Session, WorkstreamDoc};
 use hyprlayer_server::rpc::WorkstreamView;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
@@ -371,6 +371,9 @@ impl ChangesPanel {
                 }
             }),
         ];
+        if let Some(s) = cx.try_global::<crate::services::Services>().cloned() {
+            subscriptions.push(cx.observe(&s.merge_lines, |_, _, cx| cx.notify()));
+        }
         let pr = (!folder).then(|| {
             let lookup =
                 fetch(
@@ -617,11 +620,29 @@ impl ChangesPanel {
         }
     }
 
-    fn view(&self, cx: &App) -> Option<WorkstreamView> {
+    pub(super) fn view(&self, cx: &App) -> Option<WorkstreamView> {
         self.workstreams
             .read(cx)
             .last()
             .and_then(|list| list.iter().find(|w| w.item.id == self.workstream).cloned())
+    }
+
+    pub(super) fn merge_line_enabled(&self, cx: &App) -> bool {
+        !self.folder
+            && cx
+                .try_global::<crate::services::Services>()
+                .is_some_and(|s| s.merge_lines.read(cx).enabled(cx))
+    }
+
+    pub(super) fn merge_line_entry(&self, cx: &App) -> Option<(MergeLine, MergeEntry)> {
+        if !self.merge_line_enabled(cx) {
+            return None;
+        }
+        let view = self.view(cx)?;
+        let services = cx.try_global::<crate::services::Services>()?;
+        let ml = services.merge_lines.read(cx);
+        let m = ml.entry_for(&view.item.project_path, &self.workstream, cx)?;
+        m.in_line.then(|| (m.line.clone(), m.entry.clone()))
     }
 
     fn git_status<'a>(&'a self, cx: &'a App) -> Option<&'a WorktreeGitStatus> {
@@ -742,13 +763,17 @@ impl ChangesPanel {
                 .and_then(PrLookup::known)
                 .map(|pr| {
                     let rules = self.merge_rules(pr, cx);
+                    let in_line = self
+                        .merge_line_entry(cx)
+                        .map(|(_, e)| crate::state::merge_line::entry_place_pill(&e));
                     json!({
                         "number": pr.number,
                         "state": pr.state,
                         "merge": {
                             "can": rules.can,
                             "queues": rules.queues,
-                            "label": rules.label(),
+                            "label": in_line.as_deref().unwrap_or_else(|| rules.label()),
+                            "inLine": in_line,
                             "reason": rules.reason,
                         },
                         "merging": self.calls.merge.running(),

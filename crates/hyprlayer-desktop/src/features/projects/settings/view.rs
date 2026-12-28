@@ -7,7 +7,7 @@ use gpui::{
     Stateful, StatefulInteractiveElement as _, Styled as _, StyledText, Window, div,
 };
 use gpui_component::WindowExt as _;
-use hyprlayer_core::ScriptKind;
+use hyprlayer_core::pr::MergeMethod;
 use hyprlayer_core::runtime::projects::{BackendHealthCheck, HealthStatus, ProjectInspection};
 use hyprlayer_models::Harness;
 use hyprlayer_ui::badge::{Tone, badge};
@@ -19,14 +19,14 @@ use hyprlayer_ui::theme::{Ground, tokens};
 use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
-use super::{ProjectSettings, script};
+use super::{ProjectSettings, ScriptSlot, script};
 use crate::error::UiError;
 use crate::features::lead::harness::parse_lead_harness;
 use crate::features::library::spine;
 use crate::features::settings::branch_types::row_button;
 
 struct Row {
-    kind: ScriptKind,
+    kind: ScriptSlot,
     name: &'static str,
     trigger: &'static str,
     icon: Key,
@@ -34,11 +34,12 @@ struct Row {
     pill: &'static str,
     pill_icon: Option<Key>,
     placeholder: &'static str,
+    runs_in: &'static str,
 }
 
-const ROWS: [Row; 3] = [
+const ROWS: [Row; 4] = [
     Row {
-        kind: ScriptKind::Setup,
+        kind: ScriptSlot::Setup,
         name: "Setup",
         trigger: "Runs once when a workstream is created.",
         icon: Key::Tool,
@@ -46,9 +47,10 @@ const ROWS: [Row; 3] = [
         pill: "On create",
         pill_icon: None,
         placeholder: "# install deps & prepare the worktree\nnpm install",
+        runs_in: "Runs in the workstream shell",
     },
     Row {
-        kind: ScriptKind::Run,
+        kind: ScriptSlot::Run,
         name: "Run",
         trigger: "Runs each time you press ▶. The previous process is stopped first.",
         icon: Key::Run,
@@ -56,9 +58,10 @@ const ROWS: [Row; 3] = [
         pill: "On press",
         pill_icon: Some(Key::Run),
         placeholder: "# start the dev server for this agent\nnpm run dev -- --port $HL_PORT",
+        runs_in: "Runs in the workstream shell",
     },
     Row {
-        kind: ScriptKind::Archive,
+        kind: ScriptSlot::Archive,
         name: "Archive",
         trigger: "Runs before a workstream is archived.",
         icon: Key::Archive,
@@ -66,16 +69,28 @@ const ROWS: [Row; 3] = [
         pill: "Before archive",
         pill_icon: None,
         placeholder: "# tear down resources before archiving\ndocker compose down",
+        runs_in: "Runs in the workstream shell",
+    },
+    Row {
+        kind: ScriptSlot::Check,
+        name: "Check",
+        trigger: "Runs before a pull request merges.",
+        icon: Key::Check,
+        tone: Tone::Dim,
+        pill: "Before merge",
+        pill_icon: None,
+        placeholder: "# test the combined tree before merging\ncargo test",
+        runs_in: "Runs in the project checkout",
     },
 ];
 
-fn row(kind: ScriptKind) -> &'static Row {
+fn row(kind: ScriptSlot) -> &'static Row {
     ROWS.iter()
         .find(|r| r.kind == kind)
         .expect("a row per script kind")
 }
 
-pub(super) fn placeholder(kind: ScriptKind) -> &'static str {
+pub(super) fn placeholder(kind: ScriptSlot) -> &'static str {
     row(kind).placeholder
 }
 
@@ -604,7 +619,7 @@ impl ProjectSettings {
         )
     }
 
-    fn render_script(&self, i: usize, kind: ScriptKind, cx: &App) -> Option<Div> {
+    fn render_script(&self, i: usize, kind: ScriptSlot, cx: &App) -> Option<Div> {
         let t = tokens(cx);
         let row = row(kind);
         let state = self
@@ -687,7 +702,7 @@ impl ProjectSettings {
                         .typed(Type::Ui)
                         .text_color(t.ink_dim.opacity(0.7))
                         .child(icon(Key::Terminal, Size::Xs))
-                        .child("Runs in the workstream shell")
+                        .child(row.runs_in)
                         .child(
                             div()
                                 .ml_auto()
@@ -697,6 +712,90 @@ impl ProjectSettings {
                                 .child(div().text_color(t.ink_dim).child("./")),
                         ),
                 ),
+        )
+    }
+
+    fn render_merge_method(&self, cx: &App) -> Option<Div> {
+        let card = self.merge_method.as_ref()?;
+        let t = tokens(cx);
+        let current = card.read.ready().copied().unwrap_or(MergeMethod::Squash);
+        let value = match current {
+            MergeMethod::Squash => "squash",
+            MergeMethod::Merge => "merge",
+            MergeMethod::Rebase => "rebase",
+        };
+        let options = [
+            ("squash", "Squash"),
+            ("merge", "Merge commit"),
+            ("rebase", "Rebase"),
+        ];
+        let control = hyprlayer_ui::segmented::segmented(
+            "psettings-merge:method",
+            &options,
+            value,
+            hyprlayer_ui::segmented::pick({
+                let this = self.this.clone();
+                move |v, window, cx| {
+                    let next = match v {
+                        "squash" => MergeMethod::Squash,
+                        "merge" => MergeMethod::Merge,
+                        "rebase" => MergeMethod::Rebase,
+                        _ => return,
+                    };
+                    let _ = this.update(cx, |this, cx| this.set_merge_method(next, window, cx));
+                }
+            }),
+            Ground::Panel,
+            cx,
+        );
+        Some(
+            tracked(
+                "psettings-merge",
+                div()
+                    .relative()
+                    .mt(zpx(24.0))
+                    .pt(zpx(20.0))
+                    .border_t_1()
+                    .border_color(t.edge)
+                    .flex()
+                    .flex_col(),
+            )
+            .child(section_heading("Merge line", cx))
+            .child(card_copy(
+                "How pull requests merge when they reach the front of the line.",
+                cx,
+            ))
+            .when(matches!(card.read, super::Load::Loading), |el| {
+                el.child(spinner(Size::Md, cx))
+            })
+            .children(
+                card.read
+                    .error()
+                    .map(|e| self.note("psettings-merge-error", e, None, cx)),
+            )
+            .children(card.save.error().map(|e| {
+                self.note(
+                    "psettings-merge-save-error",
+                    e,
+                    Some(self.on(|this, _, cx| {
+                        if let Some(card) = this.merge_method.as_mut() {
+                            card.save = super::Save::Idle;
+                        }
+                        cx.notify();
+                    })),
+                    cx,
+                )
+            }))
+            .child(hyprlayer_ui::card::rows(
+                [hyprlayer_ui::card::row(
+                    "Default merge method",
+                    Some("Used when a pull request joins the merge line."),
+                    control,
+                    cx,
+                )
+                .into_any_element()],
+                cx,
+            )),
         )
     }
 
@@ -764,6 +863,7 @@ impl ProjectSettings {
                     .enumerate()
                     .filter_map(|(i, r)| self.render_script(i, r.kind, cx)),
             )
+            .children(self.render_merge_method(cx))
     }
 
     fn render_check(&self, check: &BackendHealthCheck, cx: &App) -> Stateful<Div> {

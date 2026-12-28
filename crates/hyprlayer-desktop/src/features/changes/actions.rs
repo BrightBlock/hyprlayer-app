@@ -13,7 +13,7 @@ use gpui_component::WindowExt as _;
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::session::transcript::is_terminal;
 use hyprlayer_core::pr::MergeMethod;
-use hyprlayer_models::{Session, Stage};
+use hyprlayer_models::{MergeApproval, MergePlace, Session, Stage};
 use hyprlayer_proto::WireError;
 use hyprlayer_ui::button::{Variant, button};
 use hyprlayer_ui::dialog::{Size, sized};
@@ -152,6 +152,42 @@ impl ChangesPanel {
         cx: &mut Context<Self>,
     ) {
         self.merge_menu = false;
+        if self.merge_line_enabled(cx) {
+            if self.calls.merge.running() {
+                return;
+            }
+            let Some(services) = cx.try_global::<crate::services::Services>().cloned() else {
+                return;
+            };
+            self.calls.merge = Call::Running;
+            cx.notify();
+            let ws = self.workstream.clone();
+            let title = self
+                .view(cx)
+                .map_or_else(String::new, |v| v.item.title.clone());
+            let pr_number = self.known(cx).map_or(0, |p| p.number);
+            let panel = cx.weak_entity();
+            services.merge_lines.update(cx, |ml, cx| {
+                ml.join(
+                    ws,
+                    title,
+                    pr_number,
+                    MergePlace::Back,
+                    Some(method),
+                    move |result, cx| {
+                        let _ = panel.update(cx, |this, cx| {
+                            this.calls.merge = match result {
+                                Ok(_) => Call::Done(()),
+                                Err(e) => Call::Failed(e),
+                            };
+                            cx.notify();
+                        });
+                    },
+                    cx,
+                );
+            });
+            return;
+        }
         self.mutate(
             |c| &mut c.merge,
             move |c, ws| async move { c.merge_workstream_pr(ws, method).await },
@@ -164,6 +200,101 @@ impl ChangesPanel {
             window,
             cx,
         );
+    }
+
+    pub(super) fn move_in_merge_line(&mut self, place: MergePlace, cx: &mut Context<Self>) {
+        self.merge_menu = false;
+        if self.calls.merge.running() {
+            return;
+        }
+        let Some(services) = cx.try_global::<crate::services::Services>().cloned() else {
+            return;
+        };
+        self.calls.merge = Call::Running;
+        cx.notify();
+        let ws = self.workstream.clone();
+        let panel = cx.weak_entity();
+        services.merge_lines.update(cx, |ml, cx| {
+            ml.move_entry(
+                ws,
+                place,
+                move |result, cx| {
+                    let _ = panel.update(cx, |this, cx| {
+                        this.calls.merge = match result {
+                            Ok(_) => Call::Done(()),
+                            Err(e) => Call::Failed(e),
+                        };
+                        cx.notify();
+                    });
+                },
+                cx,
+            );
+        });
+    }
+
+    pub(super) fn take_out_of_merge_line(&mut self, cx: &mut Context<Self>) {
+        self.merge_menu = false;
+        if self.calls.merge.running() {
+            return;
+        }
+        let Some(services) = cx.try_global::<crate::services::Services>().cloned() else {
+            return;
+        };
+        self.calls.merge = Call::Running;
+        cx.notify();
+        let ws = self.workstream.clone();
+        let panel = cx.weak_entity();
+        services.merge_lines.update(cx, |ml, cx| {
+            ml.take_out(
+                ws,
+                move |result, cx| {
+                    let _ = panel.update(cx, |this, cx| {
+                        this.calls.merge = match result {
+                            Ok(_) => Call::Done(()),
+                            Err(e) => Call::Failed(e),
+                        };
+                        cx.notify();
+                    });
+                },
+                cx,
+            );
+        });
+    }
+
+    pub(super) fn approve_merge_group(
+        &mut self,
+        project_path: String,
+        target: String,
+        approval: MergeApproval,
+        cx: &mut Context<Self>,
+    ) {
+        self.merge_menu = false;
+        if self.calls.merge.running() {
+            return;
+        }
+        let Some(services) = cx.try_global::<crate::services::Services>().cloned() else {
+            return;
+        };
+        self.calls.merge = Call::Running;
+        cx.notify();
+        let panel = cx.weak_entity();
+        services.merge_lines.update(cx, |ml, cx| {
+            ml.approve(
+                project_path,
+                target,
+                approval,
+                move |result, cx| {
+                    let _ = panel.update(cx, |this, cx| {
+                        this.calls.merge = match result {
+                            Ok(_) => Call::Done(()),
+                            Err(e) => Call::Failed(e),
+                        };
+                        cx.notify();
+                    });
+                },
+                cx,
+            );
+        });
     }
 
     /// `addressPrFeedback`: the Ship tab's live session takes it, else a new Revise session.

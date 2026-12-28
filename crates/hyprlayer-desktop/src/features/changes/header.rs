@@ -11,6 +11,7 @@ use hyprlayer_core::pr::{
     ChecksState, PrLookup, PrLookupFailure, PrState, PrStatus, ReviewDecision,
 };
 use hyprlayer_core::worktree::PullOutcome;
+use hyprlayer_models::{MergeApproval, MergeEntryState, MergePlace};
 use hyprlayer_server::rpc::WorkstreamView;
 use hyprlayer_ui::button::icon_button;
 use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
@@ -336,7 +337,11 @@ impl ChangesPanel {
                     }),
                 )
             });
-        let merge = open.then(|| self.merge_popover(&rules, pending, cx));
+        let in_line = self.merge_line_entry(cx);
+        let merge = open.then(|| match &in_line {
+            Some((line, entry)) => self.in_line_popover(line, entry, pending, cx),
+            None => self.merge_popover(&rules, pending, cx),
+        });
         let archive = (pr.state == PrState::Merged).then(|| {
             let (nav, ws) = (self.services.nav.clone(), self.workstream.clone());
             tinted(
@@ -349,7 +354,7 @@ impl ChangesPanel {
                 },
             )
         });
-        let reason = (open && !rules.can && !pending).then(|| {
+        let reason = (open && in_line.is_none() && !rules.can && !pending).then(|| {
             tracked(
                 "changes-pr-merge-reason",
                 div()
@@ -472,6 +477,128 @@ impl ChangesPanel {
                         })
                     },
                 ))
+            })
+            .into_any_element()
+    }
+
+    fn in_line_popover(
+        &self,
+        line: &hyprlayer_models::MergeLine,
+        entry: &hyprlayer_models::MergeEntry,
+        pending: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = tokens(cx);
+        let label = crate::state::merge_line::entry_place_pill(entry);
+        let button = pr_pill("changes-pr-merge")
+            .border_color(t.edge)
+            .bg(t.panel)
+            .text_color(t.ink)
+            .cursor_pointer()
+            .hover(move |s| s.bg(t.edge.opacity(0.5)))
+            .children(pending.then(|| spinner(IconSize::Xs, &t)))
+            .child(label)
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(t.ink_dim)
+                    .child(icon(Key::ChevronDown, IconSize::Xs)),
+            );
+        let can_next = entry.places.next
+            && !crate::state::merge_line::entry_under_test(entry)
+            && !crate::state::merge_line::entry_needs_ok(entry);
+        let can_take_out = !matches!(
+            entry.state,
+            MergeEntryState::Merging { .. } | MergeEntryState::Merged { .. }
+        );
+        let approve: Option<(String, String, MergeApproval, String)> =
+            crate::state::merge_line::entry_needs_ok(entry)
+                .then(|| {
+                    entry
+                        .group_id
+                        .as_deref()
+                        .and_then(|gid| line.groups.iter().find(|g| g.id == gid))
+                        .and_then(|g| {
+                            g.needs_ok.clone().map(|approval| {
+                                (
+                                    line.project_path.clone(),
+                                    line.target.clone(),
+                                    approval,
+                                    crate::state::merge_line::approve_label(g.workstream_ids.len()),
+                                )
+                            })
+                        })
+                })
+                .flatten();
+        if !can_next && !can_take_out && approve.is_none() {
+            return tracked("changes-pr-merge", button).into_any_element();
+        }
+        let weak = cx.weak_entity();
+        let close = weak.clone();
+        popover("changes-pr-merge-menu")
+            .anchor(Anchor::TopRight)
+            .open(self.merge_menu)
+            .on_open_change(move |open, _, cx| {
+                let _ = close.update(cx, |this, cx| {
+                    this.merge_menu = *open;
+                    cx.notify();
+                });
+            })
+            .min_w(zpx(176.0))
+            .p(zpx(4.0))
+            .rounded(zpx(6.0))
+            .border_color(t.edge)
+            .bg(t.panel)
+            .trigger(trigger(tracked("changes-pr-merge", button)))
+            .content(move |_, _, cx| {
+                let mut items: Vec<AnyElement> = Vec::new();
+                if let Some((project, target, approval, label)) = approve.clone() {
+                    let weak = weak.clone();
+                    items.push(
+                        menu_item("changes-pr-merge:approve", label, false, false, None, cx)
+                            .on_click(move |_, _, cx| {
+                                let _ = weak.update(cx, |p, cx| {
+                                    p.approve_merge_group(
+                                        project.clone(),
+                                        target.clone(),
+                                        approval.clone(),
+                                        cx,
+                                    );
+                                });
+                            })
+                            .into_any_element(),
+                    );
+                }
+                if can_next {
+                    let weak = weak.clone();
+                    items.push(
+                        menu_item("changes-pr-merge:next", "Merge next", false, false, None, cx)
+                            .on_click(move |_, _, cx| {
+                                let _ = weak.update(cx, |p, cx| {
+                                    p.move_in_merge_line(MergePlace::Next, cx);
+                                });
+                            })
+                            .into_any_element(),
+                    );
+                }
+                if can_take_out {
+                    let weak = weak.clone();
+                    items.push(
+                        menu_item(
+                            "changes-pr-merge:take-out",
+                            "Take out of line",
+                            false,
+                            false,
+                            None,
+                            cx,
+                        )
+                        .on_click(move |_, _, cx| {
+                            let _ = weak.update(cx, |p, cx| p.take_out_of_merge_line(cx));
+                        })
+                        .into_any_element(),
+                    );
+                }
+                div().flex().flex_col().children(items)
             })
             .into_any_element()
     }

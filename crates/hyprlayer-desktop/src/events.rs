@@ -27,6 +27,7 @@ pub enum Topic {
     /// App settings, which bootstrap reads carry too.
     Settings,
     SessionContext,
+    MergeLine,
 }
 
 pub fn topics_for(event: &RuntimeEvent) -> &'static [Topic] {
@@ -59,6 +60,7 @@ pub fn topics_for(event: &RuntimeEvent) -> &'static [Topic] {
         E::AccountChanged => &[Topic::Account],
         E::SettingsChanged => &[Topic::Settings],
         E::SessionGlance { .. } => &[Topic::SessionContext],
+        E::MergeLineChanged { .. } => &[Topic::MergeLine],
         _ => &[],
     }
 }
@@ -102,7 +104,8 @@ pub fn for_project(path: impl Into<String>) -> impl Fn(&RuntimeEvent) -> bool {
     move |event| match event {
         RuntimeEvent::WorkstreamsChanged { project_path }
         | RuntimeEvent::WorkstreamArchiving { project_path, .. }
-        | RuntimeEvent::LeadQueueChanged { project_path } => project_path == &path,
+        | RuntimeEvent::LeadQueueChanged { project_path }
+        | RuntimeEvent::MergeLineChanged { project_path, .. } => project_path == &path,
         RuntimeEvent::LeadThreadsChanged { project_paths, .. } => project_paths.contains(&path),
         _ => true,
     }

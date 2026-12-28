@@ -5,16 +5,19 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, AnyView, App, AppContext as _, Bounds, Context, Entity, EntityId, FontWeight, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
-    StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, WeakEntity,
-    Window, canvas, div,
+    InteractiveElement as _, IntoElement, MouseButton, MouseMoveEvent, MouseUpEvent,
+    ParentElement as _, Pixels, Point, Render, SharedString, StatefulInteractiveElement as _,
+    StyleRefinement, Styled as _, Subscription, WeakEntity, Window, canvas, div,
 };
 use gpui_component::menu::PopupMenu;
 use hyprlayer_client::error::AppError;
 use hyprlayer_core::CoreError;
 use hyprlayer_core::runtime::projects::ProjectView;
 use hyprlayer_core::runtime::workstreams::ArchivedPr;
-use hyprlayer_models::{GoalSource, LeadView, SessionState, Stage, WorkstreamStatus, WorktreeMode};
+use hyprlayer_models::{
+    GoalSource, LeadView, MergeApproval, MergeEntryState, MergeLine, MergePlace, SessionState,
+    Stage, WorkstreamStatus, WorktreeMode,
+};
 use hyprlayer_server::rpc::{ArchivedWorkstreamView, WorkstreamView};
 use hyprlayer_ui::button::{Variant, button, with_icon};
 use hyprlayer_ui::fonts;
@@ -35,14 +38,20 @@ use crate::features::review::Review;
 use crate::features::session::live;
 use crate::features::session::model::SessionModel;
 use crate::format::now_ms;
+use crate::keymap::Dismiss;
 use crate::navigation::Navigation;
 use crate::query::Query;
 use crate::services::{Services, agent_title};
+use crate::state::merge_line::{
+    LineRole, LineSegment, MergeCardFoot, entry_needs_ok, entry_role, entry_takes_bar, find_entry,
+    legal_drop_slots, line_segments, review_sort_key, waiting_sort_key,
+};
 use crate::state::{BoardView as BoardMode, TableRows};
 use crate::tabs::tree::SESSION;
 
 mod blank;
 mod card;
+mod merge;
 mod picker;
 mod row;
 mod table;
@@ -137,6 +146,8 @@ pub(super) struct BoardFrame {
     pub(super) ask: Option<card::Ask>,
     pub(super) folder: bool,
     pub(super) driving: HashSet<String>,
+    pub(super) merge_enabled: bool,
+    pub(super) merge_lines: Vec<MergeLine>,
 }
 
 impl BoardFrame {
@@ -150,6 +161,16 @@ impl BoardFrame {
     }
 
     pub(super) fn column(&self, w: &WorkstreamView) -> Column {
+        if self.merge_enabled
+            && let Some(m) = find_entry(&self.merge_lines, &w.item.id)
+        {
+            if m.in_line && entry_needs_ok(m.entry) {
+                return Column::Waiting;
+            }
+            if matches!(m.entry.state, MergeEntryState::Merged { .. }) {
+                return Column::Merged;
+            }
+        }
         let asked = self
             .ask
             .as_ref()
@@ -158,15 +179,25 @@ impl BoardFrame {
     }
 
     pub(super) fn columns(&self) -> BTreeMap<Column, Vec<Placed>> {
-        board_columns(
+        let mut columns = board_columns(
             &self.shown,
             |w| self.column(w),
             |w| {
                 self.ask
                     .as_ref()
                     .is_some_and(|ask| ask.subject == w.item.id)
+                    || (self.merge_enabled && find_entry(&self.merge_lines, &w.item.id).is_some())
             },
-        )
+        );
+        if self.merge_enabled && !self.merge_lines.is_empty() {
+            if let Some(review) = columns.get_mut(&Column::Review) {
+                review.sort_by_key(|p| review_sort_key(&self.merge_lines, &p.view.item.id));
+            }
+            if let Some(waiting) = columns.get_mut(&Column::Waiting) {
+                waiting.sort_by_key(|p| waiting_sort_key(&self.merge_lines, &p.view.item.id));
+            }
+        }
+        columns
     }
 
     fn branches_line(&self) -> Option<String> {
@@ -304,6 +335,10 @@ pub struct BoardView {
     table_tick: Option<gpui::Task<()>>,
     /// The table row the detail column shows: an agent's session or terminal, or a workstream.
     table_selected: Option<String>,
+    drag: merge::BoardDrag,
+    geometry: merge::ReviewGeometry,
+    pending_move: Option<Vec<MergeLine>>,
+    suppress_click: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -335,6 +370,10 @@ impl BoardView {
                 cx.notify();
             }),
             cx.observe(&services.settings, |_, _, cx| cx.notify()),
+            cx.observe(&services.merge_lines, |this, _, cx| {
+                this.sync_subscriptions(cx);
+                cx.notify();
+            }),
             cx.observe(&archived, |_, _, cx| cx.notify()),
             cx.observe(&leads, |this, _, cx| {
                 this.sync_subscriptions(cx);
@@ -355,6 +394,10 @@ impl BoardView {
             model_observers: HashMap::new(),
             table_tick: None,
             table_selected: None,
+            drag: merge::BoardDrag::Idle,
+            geometry: merge::ReviewGeometry::default(),
+            pending_move: None,
+            suppress_click: false,
             _subscriptions: subscriptions,
         }
     }
@@ -402,6 +445,10 @@ impl BoardView {
         self.project_picker.is_some()
     }
 
+    pub(crate) fn is_dragging(&self) -> bool {
+        self.drag.is_active()
+    }
+
     pub(crate) fn clear_model_observers(&mut self) {
         self.model_observers.clear();
     }
@@ -436,6 +483,8 @@ impl BoardView {
         if self.props != props || activating {
             if self.props.project != props.project {
                 self.project_picker = None;
+                self.drag = merge::BoardDrag::Idle;
+                self.pending_move = None;
                 self.cards.set_project(props.project.as_deref());
                 if props.project.is_none() {
                     self.model_observers.clear();
@@ -451,6 +500,8 @@ impl BoardView {
     /// within the same project (e.g., opening one of its workstreams).
     pub(crate) fn leave_board(&mut self, project: Option<&str>) {
         self.active = false;
+        self.drag = merge::BoardDrag::Idle;
+        self.pending_move = None;
         self.props.project = project.map(str::to_string);
         self.cards.set_project(project);
         self.clear_model_observers();
@@ -533,6 +584,18 @@ impl BoardView {
             .map(|l| l.driving.into_iter().collect())
             .unwrap_or_default();
         let folder = self.folder_project(project, cx);
+        let merge_enabled = !folder && self.services.merge_lines.read(cx).enabled(cx);
+        let merge_lines = if !merge_enabled {
+            Vec::new()
+        } else if let Some(pending) = &self.pending_move {
+            pending.clone()
+        } else {
+            self.services
+                .merge_lines
+                .read(cx)
+                .lines_for(project, cx)
+                .to_vec()
+        };
         BoardFrame {
             all,
             shown,
@@ -540,6 +603,8 @@ impl BoardView {
             ask,
             folder,
             driving,
+            merge_enabled,
+            merge_lines,
         }
     }
 
@@ -681,6 +746,12 @@ impl BoardView {
     ) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static {
         let (board, nav) = (cx.weak_entity(), self.nav.clone());
         move |_, _, cx| {
+            let suppressed = board
+                .update(cx, |b, _| std::mem::take(&mut b.suppress_click))
+                .unwrap_or(false);
+            if suppressed {
+                return;
+            }
             let session = board.upgrade().and_then(|b| {
                 let b = b.read(cx);
                 b.services
@@ -697,20 +768,309 @@ impl BoardView {
         }
     }
 
+    pub(super) fn begin_drag_candidate(
+        &mut self,
+        workstream_id: String,
+        title: String,
+        branch: String,
+        pr_number: u32,
+        foot: Option<MergeCardFoot>,
+        column_dot: Hsla,
+        has_bar: bool,
+        origin: Point<Pixels>,
+    ) {
+        let bounds = self.geometry.card_bounds.borrow().get(&workstream_id).copied();
+        let (grab_offset, card_size) = bounds.map_or_else(
+            || {
+                (
+                    gpui::point(gpui::px(40.0), gpui::px(24.0)),
+                    gpui::size(gpui::px(210.0), gpui::px(86.0)),
+                )
+            },
+            |b| (origin - b.origin, b.size),
+        );
+        self.drag = merge::BoardDrag::Pending(merge::DragCandidate {
+            workstream_id,
+            title,
+            branch,
+            pr_number,
+            foot,
+            column_dot,
+            has_bar,
+            origin,
+            grab_offset,
+            card_size,
+        });
+    }
+
+    pub(crate) fn cancel_drag(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.drag, merge::BoardDrag::Idle) {
+            self.drag = merge::BoardDrag::Idle;
+            cx.notify();
+        }
+    }
+
+    fn on_board_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.pressed_button != Some(MouseButton::Left) {
+            if !matches!(self.drag, merge::BoardDrag::Idle) {
+                self.drag = merge::BoardDrag::Idle;
+                cx.notify();
+            }
+            return;
+        }
+        match &mut self.drag {
+            merge::BoardDrag::Idle => {}
+            merge::BoardDrag::Pending(cand) => {
+                if !merge::moved_past_threshold(cand.origin, event.position) {
+                    return;
+                }
+                let ws_id = cand.workstream_id.clone();
+                let Some(project) = self.props.project.clone() else {
+                    self.drag = merge::BoardDrag::Idle;
+                    return;
+                };
+                let lines = self
+                    .services
+                    .merge_lines
+                    .read(cx)
+                    .lines_for(&project, cx)
+                    .to_vec();
+                let preview = self.join_preview_for(&ws_id, cx);
+                let order = self.geometry.review_order.borrow().clone();
+                let original_index = order.iter().position(|id| id == &ws_id);
+                let remaining: Vec<String> = order.into_iter().filter(|id| id != &ws_id).collect();
+                let slots = legal_drop_slots(&remaining, &lines, &ws_id, preview.as_ref());
+                if slots.is_empty() {
+                    self.drag = merge::BoardDrag::Idle;
+                    return;
+                }
+                let hovered_slot = self.geometry.hit_slot(event.position, &ws_id, &slots);
+                let merge::BoardDrag::Pending(cand) =
+                    std::mem::replace(&mut self.drag, merge::BoardDrag::Idle)
+                else {
+                    return;
+                };
+                self.drag = merge::BoardDrag::Active(merge::ActiveDrag {
+                    workstream_id: cand.workstream_id,
+                    title: cand.title,
+                    branch: cand.branch,
+                    pr_number: cand.pr_number,
+                    foot: cand.foot,
+                    column_dot: cand.column_dot,
+                    has_bar: cand.has_bar,
+                    pointer: event.position,
+                    grab_offset: cand.grab_offset,
+                    card_size: cand.card_size,
+                    slots,
+                    hovered_slot,
+                    original_index,
+                });
+                cx.notify();
+            }
+            merge::BoardDrag::Active(drag) => {
+                drag.pointer = event.position;
+                drag.hovered_slot =
+                    self.geometry
+                        .hit_slot(event.position, &drag.workstream_id, &drag.slots);
+                cx.notify();
+            }
+        }
+    }
+
+    fn on_board_mouse_up(
+        &mut self,
+        _event: &MouseUpEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let taken = std::mem::replace(&mut self.drag, merge::BoardDrag::Idle);
+        let merge::BoardDrag::Active(drag) = taken else {
+            return;
+        };
+        self.suppress_click = true;
+        let Some(slot_idx) = drag.hovered_slot else {
+            cx.notify();
+            return;
+        };
+        let Some(slot) = drag.slots.get(slot_idx).cloned() else {
+            cx.notify();
+            return;
+        };
+        let Some(project) = self.props.project.clone() else {
+            cx.notify();
+            return;
+        };
+        let lines = self
+            .services
+            .merge_lines
+            .read(cx)
+            .lines_for(&project, cx)
+            .to_vec();
+        let in_line = find_entry(&lines, &drag.workstream_id).is_some_and(|m| m.in_line);
+        if in_line && drag.original_index == Some(slot.visual_index) {
+            cx.notify();
+            return;
+        }
+        self.pending_move = Some(merge::optimistic_apply_move(
+            &lines,
+            &drag.workstream_id,
+            &slot.target,
+            &slot.place,
+            &drag.title,
+            drag.pr_number,
+        ));
+        if in_line {
+            self.move_merge_entry(drag.workstream_id, slot.place, cx);
+        } else {
+            self.join_merge_line(
+                drag.workstream_id,
+                drag.title,
+                drag.pr_number,
+                slot.place,
+                cx,
+            );
+        }
+        cx.notify();
+    }
+
+    pub(super) fn join_merge_line(
+        &mut self,
+        id: String,
+        title: String,
+        pr_number: u32,
+        place: MergePlace,
+        cx: &mut Context<Self>,
+    ) {
+        let (board, nav) = (cx.weak_entity(), self.nav.clone());
+        self.services.merge_lines.update(cx, |ml, cx| {
+            ml.join(
+                id,
+                title,
+                pr_number,
+                place,
+                None,
+                move |result, cx| {
+                    let _ = board.update(cx, |b, cx| {
+                        b.pending_move = None;
+                        cx.notify();
+                    });
+                    if let Err(err) = result {
+                        merge::approve_error_toast(&nav, &err, cx);
+                    }
+                },
+                cx,
+            );
+        });
+    }
+
+    pub(super) fn move_merge_entry(
+        &mut self,
+        id: String,
+        place: MergePlace,
+        cx: &mut Context<Self>,
+    ) {
+        let (board, nav) = (cx.weak_entity(), self.nav.clone());
+        self.services.merge_lines.update(cx, |ml, cx| {
+            ml.move_entry(
+                id,
+                place,
+                move |result, cx| {
+                    let _ = board.update(cx, |b, cx| {
+                        b.pending_move = None;
+                        cx.notify();
+                    });
+                    if let Err(err) = result {
+                        merge::approve_error_toast(&nav, &err, cx);
+                    }
+                },
+                cx,
+            );
+        });
+    }
+
+    pub(super) fn take_out_merge_entry(&mut self, id: String, cx: &mut Context<Self>) {
+        let nav = self.nav.clone();
+        self.services.merge_lines.update(cx, |ml, cx| {
+            ml.take_out(
+                id,
+                move |result, cx| {
+                    if let Err(err) = result {
+                        merge::approve_error_toast(&nav, &err, cx);
+                    }
+                },
+                cx,
+            );
+        });
+    }
+
+    pub(super) fn approve_merge_group(
+        &mut self,
+        project_path: String,
+        target: String,
+        approval: MergeApproval,
+        cx: &mut Context<Self>,
+    ) {
+        let nav = self.nav.clone();
+        self.services.merge_lines.update(cx, |ml, cx| {
+            ml.approve(
+                project_path,
+                target,
+                approval,
+                move |result, cx| {
+                    if let Err(err) = result {
+                        merge::approve_error_toast(&nav, &err, cx);
+                    }
+                },
+                cx,
+            );
+        });
+    }
+
+    pub(super) fn resume_merge_line(
+        &mut self,
+        project_path: String,
+        target: String,
+        cx: &mut Context<Self>,
+    ) {
+        let nav = self.nav.clone();
+        self.services.merge_lines.update(cx, |ml, cx| {
+            ml.resume(
+                project_path,
+                target,
+                move |result, cx| {
+                    if let Err(err) = result {
+                        merge::approve_error_toast(&nav, &err, cx);
+                    }
+                },
+                cx,
+            );
+        });
+    }
+
     /// Attach or Change PR…, Detach PR #N, and Run until met… for a workstream carrying a plan.
     pub(super) fn card_menu(
         &self,
         w: &WorkstreamView,
-        _cx: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) -> impl Fn(PopupMenu, &mut gpui::Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
-        let nav = self.nav.clone();
-        let (id, pr) = (w.item.id.clone(), w.item.pr_number);
+        let (nav, board) = (self.nav.clone(), cx.weak_entity());
+        let (id, title, pr, project_path) = (
+            w.item.id.clone(),
+            w.item.title.clone(),
+            pr_number(w),
+            w.item.project_path.clone(),
+        );
         move |menu, window, cx| {
             let Some(nav) = nav.upgrade() else {
                 return menu;
             };
             let menu = pr_items(sized_menu(menu, window), &nav, &id, pr, true);
-            match nav.read(cx).carried_plan(&id) {
+            let menu = match nav.read(cx).carried_plan(&id) {
                 Some(path) => {
                     let target = plan_goal_target(nav.read(cx), &id, &path, cx);
                     let (nav, id) = (nav.clone(), id.clone());
@@ -732,6 +1092,45 @@ impl BoardView {
                         },
                     ))
                 }
+                None => menu,
+            };
+            let Some(board_entity) = board.upgrade() else {
+                return menu;
+            };
+            let ctx = {
+                let b = board_entity.read(cx);
+                let ml = b.services.merge_lines.read(cx);
+                if !ml.enabled(cx) {
+                    None
+                } else {
+                    let lines = ml.lines_for(&project_path, cx);
+                    let mut titles: HashMap<String, String> = b
+                        .services
+                        .project_workstreams(&project_path, cx)
+                        .into_iter()
+                        .map(|ws| (ws.item.id, ws.item.title))
+                        .collect();
+                    for line in lines {
+                        for entry in line.in_line.iter().chain(&line.out) {
+                            titles
+                                .entry(entry.workstream_id.clone())
+                                .or_insert_with(|| entry.title.clone());
+                        }
+                    }
+                    let preview = b.join_preview_for(&id, cx);
+                    Some(merge::MenuContext::from_board(
+                        &id,
+                        &title,
+                        pr.unwrap_or(0),
+                        &project_path,
+                        lines,
+                        preview,
+                        titles,
+                    ))
+                }
+            };
+            match ctx {
+                Some(ctx) => merge::append_merge_menu_items(menu, ctx, board.clone(), window, cx),
                 None => menu,
             }
         }
@@ -785,6 +1184,16 @@ impl BoardView {
             .unwrap_or_default();
         let lead = self.lead_wait(project, frame, cx);
         let ask = frame.ask.as_ref();
+        if !self.drag.is_active() {
+            let review_order: Vec<String> = columns
+                .get(&Column::Review)
+                .map_or(&[][..], Vec::as_slice)
+                .iter()
+                .map(|p| p.view.item.id.clone())
+                .collect();
+            *self.geometry.review_order.borrow_mut() = review_order;
+        }
+        self.geometry.clear_cards();
         div()
             .id("board")
             .flex_1()
@@ -803,6 +1212,78 @@ impl BoardView {
                     _ => 0,
                 };
                 let count = cards.len() + extra;
+                let dragged_id = (column == Column::Review)
+                    .then(|| self.drag.dragged_id())
+                    .flatten();
+                let gap_index = (column == Column::Review)
+                    .then(|| self.drag.hovered_visual_index())
+                    .flatten();
+                let gap_height = self
+                    .drag
+                    .active()
+                    .map_or(gpui::px(86.0), |d| d.card_size.height);
+                let visible_cards: Vec<&Placed> = cards
+                    .iter()
+                    .filter(|p| dragged_id != Some(p.view.item.id.as_str()))
+                    .collect();
+                let line_inputs: Vec<(Option<&str>, Option<LineRole>)> = if frame.merge_enabled
+                    && matches!(column, Column::Review | Column::Waiting)
+                {
+                    visible_cards
+                        .iter()
+                        .map(|p| {
+                            find_entry(&frame.merge_lines, &p.view.item.id)
+                                .filter(|m| entry_takes_bar(m.entry, m.in_line))
+                                .map(|m| {
+                                    (
+                                        Some(m.line.target.as_str()),
+                                        Some(entry_role(m.line, m.entry)),
+                                    )
+                                })
+                                .unwrap_or((None, None))
+                        })
+                        .collect()
+                } else {
+                    vec![(None, None); visible_cards.len()]
+                };
+                let segments: Vec<Option<LineSegment>> = line_segments(&line_inputs, gap_index);
+                let has_line = segments.iter().any(Option::is_some) || gap_index.is_some();
+                let mut rendered_cards: Vec<AnyElement> =
+                    Vec::with_capacity(visible_cards.len() + usize::from(gap_index.is_some()));
+                for (idx, (placed, seg)) in visible_cards.iter().zip(segments.into_iter()).enumerate()
+                {
+                    if gap_index == Some(idx) {
+                        rendered_cards.push(merge::render_drag_gap(gap_height, &t));
+                    }
+                    let ask = ask.filter(|a| a.subject == placed.view.item.id);
+                    let card_el = self.card(placed, column, frame, ask, seg, cx);
+                    if column == Column::Review && frame.merge_enabled {
+                        let card_bounds = self.geometry.card_bounds.clone();
+                        let ws_id = placed.view.item.id.clone();
+                        rendered_cards.push(
+                            div()
+                                .relative()
+                                .w_full()
+                                .child(
+                                    canvas(
+                                        move |bounds, _, _| {
+                                            card_bounds.borrow_mut().insert(ws_id.clone(), bounds);
+                                        },
+                                        |_, _, _, _| {},
+                                    )
+                                    .absolute()
+                                    .inset_0(),
+                                )
+                                .child(card_el)
+                                .into_any_element(),
+                        );
+                    } else {
+                        rendered_cards.push(card_el);
+                    }
+                }
+                if gap_index == Some(visible_cards.len()) {
+                    rendered_cards.push(merge::render_drag_gap(gap_height, &t));
+                }
                 let header = div()
                     .mb(zpx(10.0))
                     .px(zpx(4.0))
@@ -825,21 +1306,31 @@ impl BoardView {
                             .text_color(column.count(t))
                             .child(count.to_string()),
                     );
+                let review_bounds = (column == Column::Review).then(|| self.geometry.review_bounds.clone());
                 let list = div()
                     .id(SharedString::from(format!("column-list:{}", column.key())))
+                    .relative()
                     .flex_1()
                     .min_h_0()
                     .flex()
                     .flex_col()
                     .gap(zpx(10.0))
+                    .when(has_line, |el| {
+                        el.ml(zpx(-merge::LINE_GUTTER)).pl(zpx(merge::LINE_GUTTER))
+                    })
                     .overflow_y_scroll()
+                    .children(review_bounds.map(|slot| {
+                        canvas(
+                            move |bounds, _, _| slot.set(Some(bounds)),
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .inset_0()
+                    }))
                     .when(column == Column::Waiting, |list| {
                         list.children(lead.as_ref().map(|w| self.render_lead_card(w, cx)))
                     })
-                    .children(cards.iter().map(|placed| {
-                        let ask = ask.filter(|a| a.subject == placed.view.item.id);
-                        self.card(placed, column, frame, ask, cx)
-                    }))
+                    .children(rendered_cards)
                     .when(column == Column::Merged, |list| {
                         let nav = self.nav.clone();
                         list.children(merged.iter().take(MERGED_VISIBLE).map(|a| {
@@ -925,7 +1416,7 @@ impl BoardView {
                                 parent_title: None,
                                 children: Vec::new(),
                             };
-                            self.card(&placed, frame.column(w), frame, None, cx)
+                            self.card(&placed, frame.column(w), frame, None, None, cx)
                                 .into_any_element()
                         }))
                         .collect::<Vec<_>>()
@@ -961,6 +1452,12 @@ impl BoardView {
             "blank": blank.then(|| self.blank_dump(project, cx)),
             "picker": self.picker_dump(project),
             "table": self.table_dump(project, &frame, cx),
+            "mergeLine": {
+                "enabled": frame.merge_enabled,
+                "dragging": self.drag.dragged_id(),
+                "hoveredSlot": self.drag.hovered_visual_index(),
+                "inLine": frame.merge_lines.iter().flat_map(|l| l.in_line.iter().map(|e| e.workstream_id.clone())).collect::<Vec<_>>(),
+            },
         })
     }
 }
@@ -1096,11 +1593,34 @@ impl Render for BoardView {
         if view != BoardMode::Table {
             self.table_tick = None;
         }
+        let board_origin = self.geometry.board_origin.clone();
+        let lifted = self
+            .drag
+            .active()
+            .map(|drag| merge::render_lifted_card(drag, self.geometry.board_origin.get(), cx));
         div()
+            .relative()
             .size_full()
             .flex()
             .flex_col()
             .overflow_hidden()
+            .on_mouse_move(cx.listener(Self::on_board_mouse_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_board_mouse_up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_board_mouse_up))
+            .capture_action(cx.listener(|this, _: &Dismiss, _, cx| {
+                if this.drag.is_active() {
+                    this.cancel_drag(cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .child(
+                canvas(
+                    move |bounds, _, _| board_origin.set(bounds.origin),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
             .child(header)
             .child(
                 div()
@@ -1123,6 +1643,7 @@ impl Render for BoardView {
                     .child(icon(Key::Branch, Size::Xs))
                     .child(line)
             }))
+            .children(lifted)
             .into_any_element()
     }
 }
@@ -1189,7 +1710,8 @@ impl Navigation {
         let dock_props = self.lead_dock_props();
         self.lead_dock.update(cx, |d, cx| d.sync(dock_props, cx));
         let board = self.board.clone();
-        let bypass_cache = Anchors::active(cx) || board.read(cx).picker_open();
+        let bypass_cache =
+            Anchors::active(cx) || board.read(cx).picker_open() || board.read(cx).is_dragging();
         let board_slot: Vec<AnyElement> = if bypass_cache {
             vec![
                 div()

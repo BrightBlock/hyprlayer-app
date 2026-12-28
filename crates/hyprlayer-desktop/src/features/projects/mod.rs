@@ -45,6 +45,7 @@ use crate::list::changed_span;
 use crate::navigation::{Drawer, NavEvent, Navigation, Route};
 use crate::query::{Query, fetch};
 use crate::services::{Services, agent_title};
+use crate::state::merge_line::{SidebarBadge, resolve_sidebar_status};
 
 pub(crate) mod add;
 pub mod browse;
@@ -196,7 +197,7 @@ enum PanelRow {
         children: usize,
     },
     Hint,
-    NoMatch(Activity),
+    NoMatch(filter::FilterState),
 }
 
 /// `WorkstreamGitChip`: unreadable, then the diff, then dirty, then unpushed; only the diff is meta.
@@ -494,6 +495,7 @@ impl Sidebar {
             cx.observe(&services.sessions, |_, _, cx| cx.notify()),
             cx.observe(&services.ptys, |_, _, cx| cx.notify()),
             cx.observe(&services.settings, |_, _, cx| cx.notify()),
+            cx.observe(&services.merge_lines, |_, _, cx| cx.notify()),
             cx.observe(&leads, |_, _, cx| cx.notify()),
         ];
         let mut this = Self {
@@ -684,22 +686,24 @@ impl Sidebar {
             .flatten()
     }
 
-    fn activity(&self, workstream: &str, cx: &App) -> Option<Activity> {
-        self.nav
-            .upgrade()
-            .and_then(|n| n.read(cx).row_activity(workstream, cx))
+    pub(super) fn badge(&self, project: &str, workstream: &str, cx: &App) -> Option<SidebarBadge> {
+        self.status_for(project, workstream, cx).map(|s| s.badge)
     }
 
-    fn status(&self, workstream: &str, cx: &App) -> Option<row::Status> {
+    fn status_for(&self, project: &str, workstream: &str, cx: &App) -> Option<row::Status> {
         let nav = self.nav.upgrade()?;
         let nav = nav.read(cx);
-        nav.row_activity(workstream, cx)
-            .map(|activity| row::Status {
-                activity,
-                ask: (activity == Activity::NeedsYou)
-                    .then(|| nav.row_ask(workstream, cx))
-                    .flatten(),
-            })
+        let activity = nav.row_activity(workstream, cx);
+        let ask = (activity == Some(Activity::NeedsYou))
+            .then(|| nav.row_ask(workstream, cx))
+            .flatten();
+        let ml = self.services.merge_lines.read(cx);
+        let entry = ml
+            .enabled(cx)
+            .then(|| ml.entry_for(project, workstream, cx).map(|m| m.entry))
+            .flatten();
+        resolve_sidebar_status(activity, ask, entry)
+            .map(|(badge, ask)| row::Status { badge, ask })
     }
 
     pub(crate) fn render_panel(
@@ -1034,7 +1038,10 @@ impl Sidebar {
                         .iter()
                         .filter(|_| children > 0)
                         .filter(|d| descends_from(d, &w.item.id, all))
-                        .filter(|d| self.activity(&d.item.id, cx) == Some(Activity::NeedsYou))
+                        .filter(|d| {
+                            self.badge(&d.item.project_path, &d.item.id, cx)
+                                == Some(SidebarBadge::NeedsYou)
+                        })
                         .count();
                     self.render_workstream_row(depth, w, children, needy, cx)
                 }
@@ -1051,7 +1058,7 @@ impl Sidebar {
         let key = format!("projects-lead:{path}");
         let nav = self.nav.clone();
         let seat = self.lead_for(&path, cx).and_then(|l| l.workstream_id);
-        let status = seat.as_deref().and_then(|ws| self.status(ws, cx));
+        let status = seat.as_deref().and_then(|ws| self.status_for(&path, ws, cx));
         let branch = seat
             .and_then(|ws| self.services.workstream(&ws, cx))
             .map(|w| place(&w))
@@ -1142,19 +1149,19 @@ impl Sidebar {
         let seed = critter::seed(&id);
         let hue = t.critters.pick(seed);
         let role = row::role_of(w.item.stage);
-        let own = self.status(&id, cx);
-        let asks = |s: &row::Status| s.activity == Activity::NeedsYou;
+        let own = self.status_for(&w.item.project_path, &id, cx);
+        let asks = |s: &row::Status| s.badge == SidebarBadge::NeedsYou;
         let status = match own {
             _ if archiving => None,
             own if collapsed && needy > 0 && !own.as_ref().is_some_and(asks) => Some(row::Status {
-                activity: Activity::NeedsYou,
+                badge: SidebarBadge::NeedsYou,
                 ask: Some(hidden_ask(needy)),
             }),
             own => own,
         };
-        let figure = match status.as_ref().map(|s| s.activity) {
+        let figure = match status.as_ref().map(|s| s.badge) {
             _ if archiving => Navigation::archiving_mark(format!("archiving:{id}"), Size::Rail, &t),
-            Some(activity) if activity.running() => {
+            Some(badge) if badge.running() => {
                 critter::busy(format!("workstreams-critter:{id}"), role, hue, seed, &t, cx)
             }
             _ => critter::critter(role, hue, &t),
@@ -1421,27 +1428,23 @@ impl Sidebar {
             .last()
             .cloned()
             .unwrap_or_default();
-        let activity = |workstream: &str| {
-            self.nav
-                .upgrade()
-                .and_then(|n| n.read(cx).row_activity(workstream, cx))
-        };
+        let badges_of = |project: &str, workstream: &str| self.badge(project, workstream, cx);
         let tiles: Vec<AnyElement> = projects
             .iter()
             .map(|project| {
                 let path = project.path.clone();
-                let activities: Vec<Activity> = all
+                let badges_list: Vec<SidebarBadge> = all
                     .iter()
                     .filter(|w| w.item.project_path == path)
-                    .filter_map(|w| activity(&w.item.id))
+                    .filter_map(|w| badges_of(&path, &w.item.id))
                     .collect();
-                let needs = activities
+                let needs = badges_list
                     .iter()
-                    .filter(|a| **a == Activity::NeedsYou)
+                    .filter(|b| **b == SidebarBadge::NeedsYou)
                     .count();
-                let busy = activities
+                let busy = badges_list
                     .iter()
-                    .any(|a| a.running() || *a == Activity::Error);
+                    .any(|b| b.running() || *b == SidebarBadge::Failed);
                 let state = match (route.project_path() == Some(path.as_str()), busy) {
                     (true, _) => TileState::Active,
                     (false, true) => TileState::Activity,

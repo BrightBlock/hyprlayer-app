@@ -1,6 +1,6 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    AnyElement, App, Context, Div, InteractiveElement as _, IntoElement as _, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity, div,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -14,32 +14,94 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use super::{Sidebar, row, tree};
 use crate::features::dashboard::fleet::Activity;
+use crate::state::merge_line::SidebarBadge;
 
-const STATES: [Activity; 5] = [
-    Activity::NeedsYou,
-    Activity::Error,
-    Activity::Review,
-    Activity::Working,
-    Activity::Background,
-];
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FilterState {
+    NeedsYou,
+    Error,
+    Review,
+    Working,
+    Merge,
+    Background,
+}
+
+impl FilterState {
+    const BASE: [FilterState; 5] = [
+        Self::NeedsYou,
+        Self::Error,
+        Self::Review,
+        Self::Working,
+        Self::Background,
+    ];
+
+    const WITH_MERGE: [FilterState; 6] = [
+        Self::NeedsYou,
+        Self::Error,
+        Self::Review,
+        Self::Working,
+        Self::Merge,
+        Self::Background,
+    ];
+
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::NeedsYou => "needs-you",
+            Self::Error => "error",
+            Self::Review => "review",
+            Self::Working => "working",
+            Self::Merge => "merge",
+            Self::Background => "background",
+        }
+    }
+
+    fn matches(self, badge: SidebarBadge) -> bool {
+        match (self, badge) {
+            (Self::NeedsYou, SidebarBadge::NeedsYou)
+            | (Self::Error, SidebarBadge::Failed)
+            | (Self::Review, SidebarBadge::Finished)
+            | (Self::Working, SidebarBadge::Working)
+            | (Self::Merge, SidebarBadge::Merge(_))
+            | (Self::Background, SidebarBadge::Background) => true,
+            _ => false,
+        }
+    }
+
+    fn tone(self, t: Tokens) -> row::Tone {
+        match self {
+            Self::NeedsYou => row::tone(Activity::NeedsYou, t),
+            Self::Error => row::tone(Activity::Error, t),
+            Self::Review => row::tone(Activity::Review, t),
+            Self::Working => row::tone(Activity::Working, t),
+            Self::Merge => row::merge_tone(t),
+            Self::Background => row::tone(Activity::Background, t),
+        }
+    }
+
+    fn chip(self, t: Tokens) -> Div {
+        let row::Tone { word, ink, fill } = self.tone(t);
+        row::tag(word, ink, fill)
+    }
+}
 
 pub(super) struct Filter {
     project: String,
-    state: Activity,
+    state: FilterState,
 }
 
-pub(super) fn nothing(state: Activity) -> &'static str {
+pub(super) fn nothing(state: FilterState) -> &'static str {
     match state {
-        Activity::NeedsYou => "No workstreams need you.",
-        Activity::Error => "No workstreams have failed.",
-        Activity::Review => "No workstreams have finished.",
-        Activity::Working => "No workstreams are working.",
-        Activity::Background => "No workstreams are running in the background.",
+        FilterState::NeedsYou => "No workstreams need you.",
+        FilterState::Error => "No workstreams have failed.",
+        FilterState::Review => "No workstreams have finished.",
+        FilterState::Working => "No workstreams are working.",
+        FilterState::Merge => "No workstreams are in the merge line.",
+        FilterState::Background => "No workstreams are running in the background.",
     }
 }
 
 impl Sidebar {
-    pub(super) fn filter_for(&self, project: &str) -> Option<Activity> {
+    pub(super) fn filter_for(&self, project: &str) -> Option<FilterState> {
         self.filter
             .as_ref()
             .filter(|f| f.project == project)
@@ -50,11 +112,14 @@ impl Sidebar {
         self.filter = (self.filter.take()).filter(|f| next.is_none_or(|next| f.project == next));
     }
 
-    pub(super) fn matches(&self, w: &WorkstreamView, state: Activity, cx: &App) -> bool {
-        !self.props.archiving.contains(&w.item.id) && self.activity(&w.item.id, cx) == Some(state)
+    pub(super) fn matches(&self, w: &WorkstreamView, state: FilterState, cx: &App) -> bool {
+        !self.props.archiving.contains(&w.item.id)
+            && self
+                .badge(&w.item.project_path, &w.item.id, cx)
+                .is_some_and(|b| state.matches(b))
     }
 
-    fn toggle_filter(&mut self, project: &str, state: Activity, cx: &mut Context<Self>) {
+    fn toggle_filter(&mut self, project: &str, state: FilterState, cx: &mut Context<Self>) {
         self.filter = (self.filter_for(project) != Some(state)).then(|| Filter {
             project: project.to_string(),
             state,
@@ -62,7 +127,7 @@ impl Sidebar {
         cx.notify();
     }
 
-    fn count(&self, project: &str, state: Option<Activity>, cx: &App) -> usize {
+    fn count(&self, project: &str, state: Option<FilterState>, cx: &App) -> usize {
         let lead = self.lead_for(project, cx).and_then(|l| l.workstream_id);
         let all = self.services.workstreams.read(cx).last();
         tree(project, all.map_or(&[], Vec::as_slice), lead.as_deref())
@@ -73,7 +138,13 @@ impl Sidebar {
 
     pub(super) fn filter_button(&self, project: &str, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
-        let tone = self.filter_for(project).map(|state| row::tone(state, t));
+        let tone = self.filter_for(project).map(|state| state.tone(t));
+        let merge_enabled = self.services.merge_lines.read(cx).enabled(cx);
+        let states: &'static [FilterState] = if merge_enabled {
+            &FilterState::WITH_MERGE
+        } else {
+            &FilterState::BASE
+        };
         let (sidebar, project) = (cx.weak_entity(), project.to_string());
         let button = Button::new("projects-filter")
             .ghost()
@@ -84,7 +155,7 @@ impl Sidebar {
             .tooltip("Filter workstreams")
             .child(icon(Key::Filter, Size::Md))
             .dropdown_menu_with_anchor(gpui::Anchor::TopRight, move |menu, window, _| {
-                STATES.iter().fold(sized_menu(menu, window), |menu, state| {
+                states.iter().fold(sized_menu(menu, window), |menu, state| {
                     let (state, picked, path) = (*state, sidebar.clone(), project.clone());
                     menu.item(
                         menu_row(
@@ -144,7 +215,7 @@ impl Sidebar {
             .pr(zpx(12.0))
             .border_b_1()
             .border_color(t.edge)
-            .child(row::chip(state, t))
+            .child(state.chip(t))
             .child(
                 div()
                     .flex_1()
@@ -162,7 +233,7 @@ impl Sidebar {
 fn state_row(
     sidebar: WeakEntity<Sidebar>,
     project: String,
-    state: Activity,
+    state: FilterState,
 ) -> impl Fn(&App) -> AnyElement + 'static {
     move |cx| {
         let t: Tokens = tokens(cx);
@@ -187,7 +258,7 @@ fn state_row(
                     .justify_center()
                     .when(on, |el| el.child(icon(Key::Check, Size::Xs))),
             )
-            .child(row::chip(state, t))
+            .child(state.chip(t))
             .child(div().flex_1())
             .child(
                 div()

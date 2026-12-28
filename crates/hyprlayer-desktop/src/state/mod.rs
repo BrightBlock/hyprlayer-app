@@ -3,6 +3,7 @@
 
 pub mod lead;
 pub mod library;
+pub mod merge_line;
 pub mod scripts;
 
 use std::collections::{BTreeMap, BTreeSet};

@@ -16,10 +16,11 @@ use gpui_component::input::{InputEvent, InputState, TextareaState};
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::error::AppError;
 use hyprlayer_core::branch_prefix::{BranchPrefix, PrefixSource};
+use hyprlayer_core::pr::MergeMethod;
 use hyprlayer_core::repo_settings::ScriptSettings;
 use hyprlayer_core::runtime::projects::{BackendHealth, ProjectInspection};
 use hyprlayer_core::settings::LeadRuleScope;
-use hyprlayer_core::{CoreError, ScriptKind};
+use hyprlayer_core::CoreError;
 use hyprlayer_models::{Harness, LeadView};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::rpc::ResolvedBranchPrefixes;
@@ -34,9 +35,36 @@ use crate::features::settings::branch_types::{BranchTypes, Commit, Look, Scope};
 use crate::io::Io;
 use crate::navigation::Navigation;
 use crate::query::Query;
+use crate::state::merge_line::{rpc_get_method, rpc_set_method};
 
 const AUTOSAVE: Duration = Duration::from_millis(500);
-const KINDS: [ScriptKind; 3] = [ScriptKind::Setup, ScriptKind::Run, ScriptKind::Archive];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ScriptSlot {
+    Setup,
+    Run,
+    Archive,
+    Check,
+}
+
+impl ScriptSlot {
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::Setup => "setup",
+            Self::Run => "run",
+            Self::Archive => "archive",
+            Self::Check => "check",
+        }
+    }
+}
+
+const BASE_SLOTS: [ScriptSlot; 3] = [ScriptSlot::Setup, ScriptSlot::Run, ScriptSlot::Archive];
+const MERGE_SLOTS: [ScriptSlot; 4] = [
+    ScriptSlot::Setup,
+    ScriptSlot::Run,
+    ScriptSlot::Archive,
+    ScriptSlot::Check,
+];
 
 /// A card's read.
 pub enum Load<T> {
@@ -114,7 +142,7 @@ struct Scripts {
     saved: Load<ScriptSettings>,
     /// Seeded once from the first read; edits land here and save after `AUTOSAVE`.
     draft: Option<ScriptSettings>,
-    editors: Vec<(ScriptKind, Entity<TextareaState>)>,
+    editors: Vec<(ScriptSlot, Entity<TextareaState>)>,
     save: Save,
     saved_once: bool,
     /// Saves sent; only the newest one's outcome sets `save`.
@@ -122,6 +150,11 @@ struct Scripts {
     /// The draft the armed timer will send; a close sends it at once.
     pending: Option<ScriptSettings>,
     timer: Option<Task<()>>,
+}
+
+struct MergeCard {
+    read: Load<MergeMethod>,
+    save: Save,
 }
 
 impl Scripts {
@@ -170,6 +203,7 @@ pub struct ProjectSettings {
     types: Option<Types>,
     lead: LeadCard,
     scripts: Scripts,
+    merge_method: Option<MergeCard>,
     health: Health,
     icon: icon::IconCard,
     body: ScrollHandle,
@@ -178,26 +212,28 @@ pub struct ProjectSettings {
     _subs: Vec<Subscription>,
 }
 
-fn script(s: &ScriptSettings, kind: ScriptKind) -> &str {
+fn script(s: &ScriptSettings, kind: ScriptSlot) -> &str {
     match kind {
-        ScriptKind::Setup => &s.setup,
-        ScriptKind::Run => &s.run,
-        ScriptKind::Archive => &s.archive,
+        ScriptSlot::Setup => &s.setup,
+        ScriptSlot::Run => &s.run,
+        ScriptSlot::Archive => &s.archive,
+        ScriptSlot::Check => s.check.as_deref().unwrap_or(""),
     }
 }
 
-fn with_script(s: &ScriptSettings, kind: ScriptKind, value: String) -> ScriptSettings {
+fn with_script(s: &ScriptSettings, kind: ScriptSlot, value: String) -> ScriptSettings {
     let mut next = s.clone();
     match kind {
-        ScriptKind::Setup => next.setup = value,
-        ScriptKind::Run => next.run = value,
-        ScriptKind::Archive => next.archive = value,
+        ScriptSlot::Setup => next.setup = value,
+        ScriptSlot::Run => next.run = value,
+        ScriptSlot::Archive => next.archive = value,
+        ScriptSlot::Check => next.check = Some(value),
     }
     next
 }
 
 fn script_differs(a: &ScriptSettings, b: &ScriptSettings) -> bool {
-    KINDS.iter().any(|k| script(a, *k) != script(b, *k))
+    a.setup != b.setup || a.run != b.run || a.archive != b.archive || a.check != b.check
 }
 
 const RULES_FILE: &str = ".claude/agents/lead-engineer.md";
@@ -240,6 +276,7 @@ impl ProjectSettings {
                 pending: None,
                 timer: None,
             },
+            merge_method: None,
             health: Health {
                 read: Load::Loading,
                 checking: false,
@@ -353,8 +390,97 @@ impl ProjectSettings {
             });
             self.load_files(window, cx);
             self.load_types(window, cx);
+            if self.merge_line_enabled(cx) {
+                self.merge_method = Some(MergeCard {
+                    read: Load::Loading,
+                    save: Save::Idle,
+                });
+                self.load_merge_method(window, cx);
+            }
         }
         self.load_scripts(window, cx);
+    }
+
+    pub(super) fn merge_line_enabled(&self, cx: &App) -> bool {
+        cx.try_global::<crate::services::Services>()
+            .is_some_and(|s| s.merge_lines.read(cx).enabled(cx))
+    }
+
+    fn load_merge_method(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(feature = "test-support")]
+        if let Some(method) = cx
+            .try_global::<crate::services::Services>()
+            .and_then(|s| s.merge_lines.read(cx).test_method(&self.path))
+        {
+            if let Some(card) = self.merge_method.as_mut() {
+                card.read = Load::Ready(method);
+            }
+            cx.notify();
+            return;
+        }
+        self.call(
+            |c, path| rpc_get_method(c, path),
+            |this, result, _, cx| {
+                if let Some(card) = this.merge_method.as_mut() {
+                    card.read = result.into();
+                }
+                cx.notify();
+            },
+            window,
+            cx,
+        );
+    }
+
+    pub(super) fn set_merge_method(
+        &mut self,
+        method: MergeMethod,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(card) = self.merge_method.as_mut() else {
+            return;
+        };
+        if card.save.pending() || card.read.ready() == Some(&method) {
+            return;
+        }
+        #[cfg(feature = "test-support")]
+        if let Some(services) = cx.try_global::<crate::services::Services>().cloned() {
+            let res = services
+                .merge_lines
+                .update(cx, |ml, cx| ml.test_set_method(&self.path, method, cx));
+            if let Some(result) = res {
+                if let Some(card) = self.merge_method.as_mut() {
+                    match result {
+                        Ok(()) => {
+                            card.read = Load::Ready(method);
+                            card.save = Save::Idle;
+                        }
+                        Err(e) => card.save = Save::Failed(e),
+                    }
+                }
+                cx.notify();
+                return;
+            }
+        }
+        card.save = Save::Pending;
+        self.call(
+            move |c, path| rpc_set_method(c, path, method),
+            move |this, result, _, cx| {
+                if let Some(card) = this.merge_method.as_mut() {
+                    match result {
+                        Ok(()) => {
+                            card.read = Load::Ready(method);
+                            card.save = Save::Idle;
+                        }
+                        Err(e) => card.save = Save::Failed(e),
+                    }
+                }
+                cx.notify();
+            },
+            window,
+            cx,
+        );
+        cx.notify();
     }
 
     /// The project's own harness choice; `None` follows the global one.
@@ -659,7 +785,12 @@ impl ProjectSettings {
             return;
         }
         let t = tokens(cx);
-        let editors = KINDS
+        let slots: &[ScriptSlot] = if self.is_git_backed() && self.merge_line_enabled(cx) {
+            &MERGE_SLOTS
+        } else {
+            &BASE_SLOTS
+        };
+        let editors = slots
             .iter()
             .map(|&kind| {
                 let state = script::state(
@@ -688,7 +819,7 @@ impl ProjectSettings {
         self.scripts.draft = Some(saved);
     }
 
-    fn edit_script(&mut self, kind: ScriptKind, value: String, cx: &mut Context<Self>) {
+    fn edit_script(&mut self, kind: ScriptSlot, value: String, cx: &mut Context<Self>) {
         let Some(draft) = self.scripts.draft.as_ref() else {
             return;
         };
@@ -904,6 +1035,13 @@ impl ProjectSettings {
                 "pending": self.scripts.pending.is_some(),
                 "saveError": error(self.scripts.save.error()),
             },
+            "mergeMethod": self.merge_method.as_ref().map(|m| json!({
+                "state": m.read.state(),
+                "value": m.read.ready(),
+                "error": error(m.read.error()),
+                "saving": m.save.pending(),
+                "saveError": error(m.save.error()),
+            })),
             "health": {
                 "state": self.health.read.state(),
                 "error": error(self.health.read.error()),
