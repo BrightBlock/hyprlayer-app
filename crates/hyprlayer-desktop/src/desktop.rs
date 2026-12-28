@@ -261,6 +261,14 @@ impl Desktop {
             cx.observe_in(&setup_status, window, |this, _, window, cx| {
                 this.follow_setup_gate(window, cx)
             }),
+            cx.observe_in(&navigation, window, |this, _, window, cx| {
+                if !this.setup_gate_decided
+                    && (this.navigation.read(cx).route != Route::Home
+                        || this.modals(window, cx) > 0)
+                {
+                    this.setup_gate_decided = true;
+                }
+            }),
             cx.subscribe_in(
                 &navigation,
                 window,
@@ -376,6 +384,10 @@ impl Desktop {
         if !self.setup_gate || self.setup_gate_decided || !matches!(self.setup, Setup::Hidden) {
             return;
         }
+        if self.navigation.read(cx).route != Route::Home || self.modals(window, cx) > 0 {
+            self.setup_gate_decided = true;
+            return;
+        }
         let Some(boot) = self.bootstrap.read(cx).current(cx) else {
             return;
         };
@@ -385,6 +397,10 @@ impl Desktop {
             ConfigSummary::Ready { .. } => AutoOpenConfig::Ready,
         };
         let has_projects = !boot.projects.is_empty();
+        if (config == AutoOpenConfig::Ready && has_projects) || config == AutoOpenConfig::Error {
+            self.setup_gate_decided = true;
+            return;
+        }
         let supports = self
             .connection
             .read(cx)
@@ -394,19 +410,11 @@ impl Desktop {
         let status = match supports {
             None => return,
             Some(false) => AutoOpenStatus::Unsupported,
-            Some(true) if status_query.error().is_some() => AutoOpenStatus::Unavailable,
+            Some(true) if status_query.error().is_some() => return,
             Some(true) => match status_query.current(cx) {
                 Some(Some(status)) => AutoOpenStatus::Ready(status),
                 Some(None) => AutoOpenStatus::Unsupported,
-                None => {
-                    if (config == AutoOpenConfig::Ready && has_projects)
-                        || config == AutoOpenConfig::Error
-                    {
-                        AutoOpenStatus::Unavailable
-                    } else {
-                        return;
-                    }
-                }
+                None => return,
             },
         };
         let open = should_auto_open(config, has_projects, status);

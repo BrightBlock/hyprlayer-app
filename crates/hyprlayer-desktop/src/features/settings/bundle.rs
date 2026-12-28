@@ -1088,17 +1088,13 @@ impl HyprlayerCard {
                                 .typed(Type::Body)
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(t.ink)
-                                .child("Agent files may have been edited"),
+                                .child(if self.edited_changed {
+                                    "The list of edited files changed"
+                                } else {
+                                    "Agent files may have been edited"
+                                }),
                         ),
                 )
-                .when(self.edited_changed, |el| {
-                    el.child(
-                        div()
-                            .typed(Type::Ui)
-                            .text_color(t.warn_ink)
-                            .child("The list of edited files changed before replacing. Review the updated list and try again."),
-                    )
-                })
                 .child(div().flex().flex_col().gap(zpx(4.0)).children(paths))
                 .child(
                     div()
@@ -1547,10 +1543,11 @@ impl HyprlayerCard {
             )
         };
         let primary_paths = if !moved.is_empty() { moved } else { replaced };
-        let folder = moved.first().map(|p| {
-            let path = PathBuf::from(p);
-            path.parent().map(PathBuf::from).unwrap_or(path)
-        });
+        let folder = moved
+            .first()
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .and_then(|p| p.parent().map(PathBuf::from));
         let rows = primary_paths.iter().map(|path| {
             div()
                 .typed(Type::Meta)

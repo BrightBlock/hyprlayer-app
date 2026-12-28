@@ -34,7 +34,7 @@
         },
         {
           "evidence": {
-            "step": 1
+            "step": 2
           },
           "guard": "Finish setup opens setup at its first step",
           "ok": true

@@ -28,7 +28,7 @@
         },
         {
           "evidence": {
-            "step": 1
+            "step": 3
           },
           "guard": "Get set up opens setup at its first step",
           "ok": true

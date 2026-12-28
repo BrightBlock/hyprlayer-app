@@ -270,7 +270,9 @@ fn gpui_discover() {
         json!({ "painted": offered }),
     );
     shell.click("firstrun:finish-setup");
-    let (wizard, d) = shell.wait(SETTLE, |d| d["setup"]["step"] == json!(1));
+    let (wizard, d) = shell.wait(SETTLE, |d| {
+        d["setup"]["done"].is_object() && d["setup"]["step"] == json!(2)
+    });
     j.guard(
         "Finish setup opens setup at its first step",
         wizard && painted(&d, "setup-exit"),

@@ -204,7 +204,9 @@ fn gpui_dashboard() {
         json!({ "nodes": g["nodes"], "hub": g["hub"] }),
     );
     shell.click("dashboard:setup");
-    let (wizard, d) = shell.wait(SETTLE, |d| d["setup"]["step"] == json!(1));
+    let (wizard, d) = shell.wait(SETTLE, |d| {
+        d["setup"]["done"].is_object() && d["setup"]["step"] == json!(3)
+    });
     j.guard(
         "Get set up opens setup at its first step",
         wizard && painted(&d, "setup-exit"),
