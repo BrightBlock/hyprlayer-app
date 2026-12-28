@@ -258,6 +258,21 @@
       "guards": [
         {
           "evidence": {
+            "after": "delivered",
+            "beforeReading": "sending",
+            "read": 1,
+            "shown": true
+          },
+          "guard": "it is not counted as delivered until the Lead reads it, which it does once, after its restart",
+          "ok": true
+        }
+      ],
+      "step": "a Lead stops after a message shows in its chat and before it reads it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "handed": true,
             "sent": "sending",
             "waits": true

@@ -485,6 +485,41 @@ async fn leads_across_projects() {
     set_mode(&mut j, &c, &asker, PermissionMode::BypassPermissions).await;
     let mut b = lead_mcp(&mut j, &sandbox, &maker, "$ORDERS_TOKEN_3", &before).await;
 
+    j.step("a Lead stops after a message shows in its chat and before it reads it");
+    let last = goal_stub::turns(&sandbox, &asker) + 1;
+    goal_stub::control_for(&sandbox, &asker, "unread", &last.to_string());
+    c.message_lead(shop.clone(), "E2E_LAST_READ".into())
+        .await
+        .expect("message_lead");
+    eventually(IO, || goal_stub::turns(&sandbox, &asker) == last).await;
+    rests(&c, &asker).await;
+    let shown = send(&mut b, &thread, "The sort is stable now.", None).await;
+    let shown_id = text(&shown, "/id");
+    j.alias(&shown_id, "$SHOWN");
+    let on_show = arrives(&c, &asker, &shown_id, IO).await;
+    let early = state_of(&c, &thread, &shown_id).await;
+    c.kill_session(asker.clone()).await.expect("kill_session");
+    release(&sandbox, &asker, "unread");
+    let taken = || {
+        goal_stub::stdin(&sandbox, &asker)
+            .iter()
+            .filter(|line| line.to_string().contains(&shown_id))
+            .count()
+    };
+    let read = eventually(IO, || taken() > 0).await;
+    settles(&c, &thread).await;
+    let late = state_of(&c, &thread, &shown_id).await;
+    j.guard(
+        "it is not counted as delivered until the Lead reads it, which it does once, after its restart",
+        on_show
+            && early == Some(LeadMessageState::Sending)
+            && read
+            && late == Some(LeadMessageState::Delivered)
+            && taken() == 1
+            && count(&c, &asker, &shown_id).await == 1,
+        json!({ "shown": on_show, "beforeReading": early, "read": taken(), "after": late }),
+    );
+
     j.step("a message handed to a busy Lead comes back to the user once the modes change and that Lead stops");
     goal_stub::control_for(&sandbox, &asker, "ask-question", "");
     message_lead(&mut j, &c, &shop).await;
@@ -509,7 +544,7 @@ async fn leads_across_projects() {
         busy && pulled["state"] == json!("sending") && handed && returned,
         json!({ "sent": pulled["state"], "handed": handed, "waits": returned }),
     );
-    stop_asking(&sandbox, &asker);
+    release(&sandbox, &asker, "ask-question");
     c.message_lead(shop.clone(), "E2E_RELAUNCHED".into())
         .await
         .expect("message_lead");
@@ -562,7 +597,7 @@ async fn leads_across_projects() {
     let old_token = token(&sandbox, &asker);
     drop((a, b));
     let died = server.crash().await;
-    stop_asking(&sandbox, &asker);
+    release(&sandbox, &asker, "ask-question");
     let server = Server::start(&sandbox).await;
     let c = server.client();
     j.call(
@@ -719,9 +754,9 @@ async fn set_lead_mode(j: &mut Journey, c: &RpcClient, mode: PermissionMode) {
     .await;
 }
 
-fn stop_asking(sandbox: &Sandbox, lead: &str) {
+fn release(sandbox: &Sandbox, lead: &str, control: &str) {
     let controls = sandbox.root.join("goal-control").join(lead);
-    std::fs::remove_file(controls.join("ask-question")).ok();
+    std::fs::remove_file(controls.join(control)).ok();
 }
 
 async fn stop_and_hold_start(c: &RpcClient, sandbox: &Sandbox, lead: &str) {
@@ -736,6 +771,28 @@ async fn views(mcp: &mut McpDriver, thread: &str) -> String {
     let leads = tool_text(&mcp.call("list_leads", json!({})).await);
     let read = json!({ "thread_id": thread });
     leads + &tool_text(&mcp.call("read_lead_thread", read).await)
+}
+
+async fn rests(c: &RpcClient, session: &str) -> bool {
+    let deadline = tokio::time::Instant::now() + IO;
+    while tokio::time::Instant::now() < deadline {
+        let active = c
+            .list_active_sessions()
+            .await
+            .expect("list_active_sessions");
+        if (active.iter()).any(|a| a.session.id == session && !a.session.working) {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    false
+}
+
+async fn state_of(c: &RpcClient, thread: &str, message: &str) -> Option<LeadMessageState> {
+    let thread = c.get_lead_thread(thread.to_string()).await;
+    (thread.expect("get_lead_thread").messages.iter())
+        .find(|m| m.id == message)
+        .map(|m| m.state)
 }
 
 async fn settles(c: &RpcClient, thread: &str) -> bool {

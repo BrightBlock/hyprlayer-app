@@ -623,9 +623,7 @@ pub const RESTART_PROMPT_NAME: &str = "hyprlayer:restart";
 pub const LEAD_NOTE: &str = "\n\nFor the agent: ";
 
 pub fn from_hyprlayer(text: &str) -> bool {
-    text.starts_with("[from hyprlayer]")
-        || text.starts_with("[from hyprlayer · ")
-        || (text.starts_with("[from agent \"Lead Engineer, ") && text.contains(LEAD_NOTE))
+    text.starts_with("[from hyprlayer]") || text.starts_with("[from hyprlayer · ")
 }
 
 pub const GOAL_PREAMBLE: &str = "Goal (checked after each turn): {condition}\nChecks: {checks}\n\
