@@ -9,10 +9,10 @@ description: Model-check the merge line with TLA+. It is the server's queue that
 branch. It has the line's rows, the runner that tests and merges the front of it, GitHub, the
 people and agents who change things meanwhile, and server crashes.
 
-The model matches the code at commit `fbcfcfb0bfd808f2bc4b8f86cfe4de5f7153e067`. To see what changed since:
+The model matches the code at commit `09412c1dc2e7ee66087ab5388df90d23a3d353df`. To see what changed since:
 
 ```sh
-git diff fbcfcfb0bfd808f2bc4b8f86cfe4de5f7153e067..HEAD -- crates/hyprlayer-core/src/merge_line crates/hyprlayer-core/src/runtime/merge_line \
+git diff 09412c1dc2e7ee66087ab5388df90d23a3d353df..HEAD -- crates/hyprlayer-core/src/merge_line crates/hyprlayer-core/src/runtime/merge_line \
   crates/hyprlayer-core/src/store/merge_lines.rs
 ```
 
@@ -166,6 +166,8 @@ GitHub, or a section under the registry's lock.
   is seen on the next look.
 - The approval of a shown command names one stop, so a second press can't approve the next command.
   The model has one press per stop.
+- A check and its start are one step here. The engine makes a checkout first, so it reads the approved command
+  again just before the check starts. `merge_line_check_replaced` covers a save in between.
 - `current-check` and `current-target` leave `TargetTried` out: a project without a check
   has nothing to try a target with. `current-target` also leaves out `TestedAsMerged` and
   `StopsAfterUntested`, for the two findings above.
