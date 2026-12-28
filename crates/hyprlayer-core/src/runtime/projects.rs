@@ -5,8 +5,8 @@ use hyprlayer_models::RuntimeEvent;
 use hyprlayer_models::project::{CreateStep, StepStatus};
 
 use crate::config::{
-    self, DEFAULT_GLOBAL_DIR, DEFAULT_REPOS_DIR, ThoughtsProfile, bootstrap_default_profile,
-    get_profile, list_profiles, validate_profile_name,
+    self, BackendConfig, DEFAULT_GLOBAL_DIR, DEFAULT_REPOS_DIR, ThoughtsProfile,
+    bootstrap_default_profile, get_profile, list_profiles, validate_profile_name,
 };
 use crate::error::{CoreError, Result};
 use crate::hyprcli::{AiStatus, HyprCli, StorageInfo};
@@ -1680,15 +1680,13 @@ impl ProjectService<'_> {
             ThoughtsSource::Clone { url, .. } => {
                 let git = self.runtime.binaries.require(BinaryKind::Git).await?;
                 repos::clone_repo(&git, url, &resolved, &self.runtime.child_env().await).await?;
+                self.require_thoughts_repo(&resolved, true).await?;
             }
-            ThoughtsSource::Disk { .. } => {
-                if !repos::is_git_repo(&resolved) {
-                    return Err(CoreError::NotAGitRepo {
-                        path: resolved.display().to_string(),
-                    });
-                }
-            }
+            ThoughtsSource::Disk { .. } => self.require_thoughts_repo(&resolved, false).await?,
             ThoughtsSource::Create { .. } => {
+                if repos::is_git_repo(&resolved) {
+                    self.require_thoughts_repo(&resolved, false).await?;
+                }
                 let git = self.runtime.binaries.require(BinaryKind::Git).await?;
                 thoughts_repo::scaffold(
                     &git,
@@ -1732,6 +1730,20 @@ impl ProjectService<'_> {
         self.runtime.rebuild_thoughts_index().await;
 
         self.bootstrap().await
+    }
+
+    async fn require_thoughts_repo(&self, root: &Path, cloned: bool) -> Result<()> {
+        let loaded = self.runtime.config.load().await.ok();
+        let (repos, global) = loaded
+            .as_ref()
+            .and_then(|loaded| loaded.config.thoughts.as_ref())
+            .and_then(|thoughts| match &thoughts.backend {
+                BackendConfig::Git(git) => Some((git.repos_dir.clone(), git.global_dir.clone())),
+                _ => None,
+            })
+            .unwrap_or_else(|| (DEFAULT_REPOS_DIR.into(), DEFAULT_GLOBAL_DIR.into()));
+        let root = root.to_path_buf();
+        blocking(move || thoughts_repo::refuse_foreign(&root, &repos, &global, cloned)).await
     }
 
     async fn relink_mapped_checkouts(&self) {

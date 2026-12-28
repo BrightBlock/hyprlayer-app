@@ -403,6 +403,13 @@ pub enum CoreError {
     #[error("{path} is not a git repository")]
     NotAGitRepo { path: String },
 
+    #[error("{} {}.", .path.display(), if *.cloned { "was cloned, but it isn't a thoughts repository" } else { "isn't a thoughts repository" })]
+    NotAThoughtsRepo {
+        path: PathBuf,
+        missing: String,
+        cloned: bool,
+    },
+
     #[error("The document changed on disk since you opened it.")]
     DocConflict,
 
@@ -1052,6 +1059,16 @@ impl CoreError {
                 "Choose a directory that contains a `.git` folder, or use \"Create new\" to initialise one."
                     .into(),
             ),
+            CoreError::NotAThoughtsRepo {
+                missing,
+                cloned: false,
+                ..
+            } => Some(format!(
+                "Pick another folder, or create a new one. If these are your notes, add the missing {missing} there and try again."
+            )),
+            CoreError::NotAThoughtsRepo { missing, .. } => Some(format!(
+                "To clone another repository, delete that folder or choose another location. If these are your notes, add the missing {missing} there. Then open it as an existing folder."
+            )),
             CoreError::RollbackFailed { path, reason, .. } => Some(format!(
                 "{} could not be cleaned up ({reason}). Remove it manually before trying again.",
                 path.display()
@@ -1275,6 +1292,7 @@ impl CoreError {
             CoreError::NotesUnreadable { .. } => "notes_unreadable",
             CoreError::NotesSparseIndex { .. } => "notes_sparse_index",
             CoreError::NotAGitRepo { .. } => "not_a_git_repo",
+            CoreError::NotAThoughtsRepo { .. } => "not_a_thoughts_repo",
             CoreError::DocConflict => "doc_conflict",
             CoreError::DocNotIndexed { .. } => "doc_not_found",
             // Not a doc-specific code: the v0.7 envelope for a document that

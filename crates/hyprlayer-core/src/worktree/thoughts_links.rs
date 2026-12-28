@@ -97,6 +97,9 @@ pub fn provision_thoughts(
         return Ok(LinkStatus::Unsupported);
     };
     refuse_missing_notes(effective, home)?;
+    if let BackendConfig::Git(git) = &effective.backend {
+        thoughts_repo::refuse_foreign(&notes, &git.repos_dir, &git.global_dir, false)?;
+    }
 
     let thoughts_dir = worktree.join(super::THOUGHTS_DIR);
     std::fs::create_dir_all(&thoughts_dir)?;
