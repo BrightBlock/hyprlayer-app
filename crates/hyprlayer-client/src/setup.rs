@@ -7,7 +7,7 @@ use hyprlayer_core::runtime::agent_control::inject::CODEX_LEAD_MIN;
 use hyprlayer_core::runtime::settings_service::{
     CliInstallMethod, CliInstallMethodId, ToolInstallMethods,
 };
-use hyprlayer_core::runtime::setup::{LeadNeed, SetupStatus, ThoughtsStatus};
+use hyprlayer_core::runtime::setup::{LeadNeed, SetupStatus, ThoughtsStatus, ToolStatus};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SetupStep {
@@ -107,6 +107,7 @@ pub struct InstallPlan {
     pub manual: Vec<ManualRow>,
     pub update_only: bool,
     pub can_install: bool,
+    pub can_self_update_cli: bool,
 }
 
 pub const AGENT_ORDER: [Harness; 4] = [
@@ -562,6 +563,30 @@ fn fallback_git_manual(cli_methods: &[CliInstallMethod]) -> Vec<ManualRow> {
         .collect()
 }
 
+fn parse_version_triple(raw: &str) -> Option<[u64; 3]> {
+    let mut parts = raw.trim().trim_start_matches('v').split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    let patch_part = parts.next().unwrap_or("0");
+    let patch_digits: String = patch_part
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    let patch = if patch_digits.is_empty() {
+        0
+    } else {
+        patch_digits.parse().ok()?
+    };
+    Some([major, minor, patch])
+}
+
+pub fn cli_update_reached(cli: &ToolStatus, target: &str) -> bool {
+    match parse_version_triple(target) {
+        Some(min) => cli.binary.is_at_least(min),
+        None => cli.binary.state == BinaryState::Ok && cli.update.is_none(),
+    }
+}
+
 fn manual_rows_for(
     kind: BinaryKind,
     update_cli: bool,
@@ -585,7 +610,11 @@ fn manual_rows_for(
             return vec![ManualRow {
                 kind,
                 label: tool_name(kind).into(),
-                command: String::new(),
+                command: if kind == BinaryKind::Hyprlayer && update_cli {
+                    "hyprlayer self-update".into()
+                } else {
+                    String::new()
+                },
                 method_id: CliInstallMethodId::Homebrew,
                 locate: true,
             }];
@@ -593,7 +622,11 @@ fn manual_rows_for(
         return Vec::new();
     };
     let command = if kind == BinaryKind::Hyprlayer && update_cli {
-        cli_update_command(primary)
+        if primary.available {
+            cli_update_command(primary)
+        } else {
+            "hyprlayer self-update".into()
+        }
     } else {
         primary.command.clone()
     };
@@ -719,6 +752,7 @@ pub fn install_plan(
                 .is_some_and(|a| a.binary.state == BinaryState::Missing)
     });
     let update_only = cli_update && !cli_missing && !git_missing && !has_ticked_missing;
+    let can_self_update_cli = cli_update && !cli_methods.iter().any(|m| m.available);
     let can_install = batch_managers.iter().any(|m| {
         !install_queue(
             m.id,
@@ -737,5 +771,6 @@ pub fn install_plan(
         manual,
         update_only,
         can_install,
+        can_self_update_cli,
     }
 }

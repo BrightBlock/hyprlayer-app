@@ -82,7 +82,7 @@ impl Onboarding {
             .selected
             .and_then(|harness| self.render_lead_notice(harness, &status, t, cx));
 
-        let install_err = self.lead.install_error.as_ref().map(|msg| {
+        let install_err = self.lead.install_error.as_ref().map(|(_, msg)| {
             div()
                 .rounded(zpx(3.0))
                 .border_1()
