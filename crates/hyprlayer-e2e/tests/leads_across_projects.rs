@@ -37,15 +37,7 @@ async fn leads_across_projects() {
     let orders = import(&mut j, &c, &sandbox, "orders-api").await;
     import(&mut j, &c, &sandbox, "docs-site").await;
     set_level(&mut j, &c, AgentControlLevel::Full).await;
-    j.call(
-        &c,
-        Request::SetLeadHarness {
-            project_path: orders.clone(),
-            harness: Some(Harness::Codex),
-        },
-    )
-    .await
-    .expect("set_lead_harness");
+    set_harness(&mut j, &c, &orders, Harness::Codex).await;
     set_lead_mode(&mut j, &c, PermissionMode::BypassPermissions).await;
     let asker = message_lead(&mut j, &c, &shop).await;
     let maker = message_lead(&mut j, &c, &orders).await;
@@ -71,6 +63,9 @@ async fn leads_across_projects() {
         )
         .await,
     );
+    let stray =
+        json!({ "project": "orders-api", "summary": "Hello?", "reply_to": "no-such-message" });
+    let stray = refusal(&a.call("message_lead", stray).await);
     let read = refusal(&a.call("read_agent", json!({ "session_id": maker })).await);
     let direct = refusal(
         &a.call(
@@ -83,6 +78,11 @@ async fn leads_across_projects() {
         "it sees the one other Lead by name, without a path, and docs-site has none to message",
         names == ["orders-api on codex"] && !leaked && nobody.contains("has no Lead"),
         json!({ "leads": names, "pathShown": leaked, "docsSite": nobody }),
+    );
+    j.guard(
+        "an answer to a message that doesn't exist is refused",
+        stray.contains("names a message in that thread"),
+        json!({ "refusal": stray }),
     );
     j.guard(
         "reading or messaging that Lead's session directly is still refused",
@@ -486,13 +486,7 @@ async fn leads_across_projects() {
     let mut b = lead_mcp(&mut j, &sandbox, &maker, "$ORDERS_TOKEN_3", &before).await;
 
     j.step("a Lead stops after a message shows in its chat and before it reads it");
-    let last = goal_stub::turns(&sandbox, &asker) + 1;
-    goal_stub::control_for(&sandbox, &asker, "unread", &last.to_string());
-    c.message_lead(shop.clone(), "E2E_LAST_READ".into())
-        .await
-        .expect("message_lead");
-    eventually(IO, || goal_stub::turns(&sandbox, &asker) == last).await;
-    rests(&c, &asker).await;
+    stop_reading(&c, &sandbox, &shop, &asker).await;
     let shown = send(&mut b, &thread, "The sort is stable now.", None).await;
     let shown_id = text(&shown, "/id");
     j.alias(&shown_id, "$SHOWN");
@@ -500,12 +494,7 @@ async fn leads_across_projects() {
     let early = state_of(&c, &thread, &shown_id).await;
     c.kill_session(asker.clone()).await.expect("kill_session");
     release(&sandbox, &asker, "unread");
-    let taken = || {
-        goal_stub::stdin(&sandbox, &asker)
-            .iter()
-            .filter(|line| line.to_string().contains(&shown_id))
-            .count()
-    };
+    let taken = || given(&sandbox, &asker, &shown_id);
     let read = eventually(IO, || taken() > 0).await;
     settles(&c, &thread).await;
     let late = state_of(&c, &thread, &shown_id).await;
@@ -568,6 +557,37 @@ async fn leads_across_projects() {
     set_lead_mode(&mut j, &c, PermissionMode::BypassPermissions).await;
     set_mode(&mut j, &c, &asker, PermissionMode::BypassPermissions).await;
 
+    j.step("a busy Lead drops a message unread after a mode was lowered, with another behind it");
+    rests(&c, &asker).await;
+    let turn = goal_stub::turns(&sandbox, &asker) + 1;
+    goal_stub::control_for(&sandbox, &asker, "queue-drop", &turn.to_string());
+    goal_stub::control_for(&sandbox, &asker, "keep-queued", "");
+    message_lead(&mut j, &c, &shop).await;
+    eventually(IO, || goal_stub::turns(&sandbox, &asker) == turn).await;
+    let dropped =
+        json!({ "project": "storefront", "summary": "Does the app page through orders?" });
+    let dropped = parsed(&b.call("message_lead", dropped).await);
+    let dropped_id = text(&dropped, "/id");
+    j.alias(&dropped_id, "$DROPPED");
+    let queued = eventually(IO, || given(&sandbox, &asker, &dropped_id) == 1).await;
+    set_mode(&mut j, &c, &asker, PermissionMode::Auto).await;
+    let behind = json!({ "project": "storefront", "summary": "A page holds 50 orders." });
+    let behind = parsed(&b.call("message_lead", behind).await);
+    let behind_id = text(&behind, "/id");
+    j.alias(&behind_id, "$BEHIND");
+    decide(&mut j, &c, &behind_id, LeadReviewDecision::Approve).await;
+    release(&sandbox, &asker, "keep-queued");
+    let returned = reviews_become(&c, &[format!("modes {dropped_id}")]).await;
+    let moved_on = arrives(&c, &asker, &behind_id, IO).await;
+    let unread = count(&c, &asker, &dropped_id).await == 0;
+    j.guard(
+        "the dropped one waits for the user, and the approved one behind it is read",
+        dropped["state"] == json!("sending") && queued && returned && moved_on && unread,
+        json!({ "sent": dropped["state"], "handed": queued, "waits": returned, "nextRead": moved_on, "unread": unread }),
+    );
+    decide(&mut j, &c, &dropped_id, LeadReviewDecision::Decline).await;
+    set_mode(&mut j, &c, &asker, PermissionMode::BypassPermissions).await;
+
     j.step("messages reach a Lead that is asking the user something, and the server dies before it reads them");
     let left_open = open_questions(&c, &asker).await;
     goal_stub::control_for(&sandbox, &asker, "ask-question", "");
@@ -598,16 +618,8 @@ async fn leads_across_projects() {
     drop((a, b));
     let died = server.crash().await;
     release(&sandbox, &asker, "ask-question");
-    let server = Server::start(&sandbox).await;
+    let server = restarted(&mut j, &sandbox).await;
     let c = server.client();
-    j.call(
-        &c,
-        Request::SetEnvOverlay {
-            vars: Default::default(),
-        },
-    )
-    .await
-    .expect("set_env_overlay");
     let both = arrives(&c, &asker, &first, IO).await && arrives(&c, &asker, &second, IO).await;
     tokio::time::sleep(QUIET).await;
     let at = positions(&c, &asker, &[&first, &second]).await;
@@ -638,7 +650,7 @@ async fn leads_across_projects() {
     );
     let capped_id = text(&capped, "/id");
     j.alias(&capped_id, "$CAPPED");
-    let held = !arrives(&c, &maker, &capped_id, QUIET).await;
+    let stays = !arrives(&c, &maker, &capped_id, QUIET).await;
     decide(&mut j, &c, &capped_id, LeadReviewDecision::Approve).await;
     let resumed = send(&mut a, &thread, "Going on", None).await;
     let read = arrives(&c, &maker, &capped_id, IO).await;
@@ -646,22 +658,14 @@ async fn leads_across_projects() {
         "the message after the cap waits even in bypass, and one decision lets them go on",
         sent == CAP
             && capped["review"] == json!("unattended")
-            && held
+            && stays
             && read
             && resumed["state"] == json!("sending"),
-        json!({ "sentAlone": sent, "why": capped["review"], "held": held, "readAfter": read, "next": resumed["state"] }),
+        json!({ "sentAlone": sent, "why": capped["review"], "held": stays, "readAfter": read, "next": resumed["state"] }),
     );
 
     j.step("a long handover reaches the Lead that takes over on another engine");
-    j.call(
-        &c,
-        Request::SetLeadHarness {
-            project_path: orders.clone(),
-            harness: Some(Harness::Claude),
-        },
-    )
-    .await
-    .expect("set_lead_harness");
+    set_harness(&mut j, &c, &orders, Harness::Claude).await;
     let long = hand_over(&mut a, json!({ "project": "orders-api", "title": "Totals again", "summary": "Merge the totals.", "file": "brief.md" })).await;
     let long_id = text(&long, "/id");
     j.alias(&long_id, "$LONG");
@@ -686,8 +690,119 @@ async fn leads_across_projects() {
         json!({ "read": read, "ownFile": whole, "oldFile": place(&predecessor).exists() }),
     );
 
-    j.step("a project removed from hyprlayer leaves the other's record whole");
+    j.step(
+        "the user lowers the Leads' mode, and the server restarts with a message unread by each",
+    );
     let mut b = lead_mcp(&mut j, &sandbox, &maker, "$ORDERS_TOKEN_4", "").await;
+    stop_reading(&c, &sandbox, &shop, &asker).await;
+    stop_reading(&c, &sandbox, &orders, &maker).await;
+    let there = json!({ "project": "orders-api", "summary": "Can a total be negative?" });
+    let there = parsed(&a.call("message_lead", there).await);
+    let back = json!({ "project": "storefront", "summary": "Do you show refunds?" });
+    let back = parsed(&b.call("message_lead", back).await);
+    let threads = [&there, &back].map(|sent| text(sent, "/threadId"));
+    let [there, back] = [there, back].map(|sent| text(&sent, "/id"));
+    j.alias(&there, "$TO_ORDERS");
+    j.alias(&back, "$TO_SHOP");
+    let handed = eventually(IO, || held(&sandbox, &there) && held(&sandbox, &back)).await;
+    set_lead_mode(&mut j, &c, PermissionMode::Auto).await;
+    let tokens = [token(&sandbox, &asker), token(&sandbox, &maker)];
+    drop((a, b));
+    server.crash().await;
+    release(&sandbox, &asker, "unread");
+    release(&sandbox, &maker, "unread");
+    let server = restarted(&mut j, &sandbox).await;
+    let c = server.client();
+    let both_wait = reviews_become(&c, &[format!("modes {there}"), format!("modes {back}")]).await;
+    let mut a = lead_mcp(&mut j, &sandbox, &asker, "$SHOP_TOKEN_3", &tokens[0]).await;
+    let mut b = lead_mcp(&mut j, &sandbox, &maker, "$ORDERS_TOKEN_5", &tokens[1]).await;
+    let both_run = live(&c, &asker).await && live(&c, &maker).await;
+    let after = json!({ "project": "orders-api", "summary": "And can it be zero?" });
+    let after = parsed(&a.call("message_lead", after).await);
+    let after_id = text(&after, "/id");
+    j.alias(&after_id, "$AFTER_RESTART");
+    j.guard(
+        "both Leads run again, and every message between them waits for the user",
+        handed && both_run && both_wait && after["review"] == json!("modes"),
+        json!({ "handed": handed, "running": both_run, "unreadOnesWait": both_wait, "next": after["review"] }),
+    );
+    for id in [&there, &back, &after_id] {
+        decide(&mut j, &c, id, LeadReviewDecision::Decline).await;
+    }
+    for declined in threads.into_iter().chain([text(&after, "/threadId")]) {
+        settles(&c, &declined).await;
+    }
+    set_lead_mode(&mut j, &c, PermissionMode::BypassPermissions).await;
+
+    j.step("the user switches a Lead's engine, and the server restarts before the old Lead has read its message");
+    stop_reading(&c, &sandbox, &orders, &maker).await;
+    let moved = hand_over(&mut a, json!({ "project": "orders-api", "title": "Round the totals", "summary": "Round each total to cents." })).await;
+    let (moved_id, rounding) = (text(&moved, "/id"), text(&moved, "/threadId"));
+    j.alias(&moved_id, "$MOVED");
+    let handed = eventually(IO, || held(&sandbox, &moved_id)).await;
+    let early = refusal(&update(&mut b, &moved_id, "accepted", None).await);
+    j.guard(
+        "a handover its Lead has not read yet can't be answered",
+        handed && early.contains("still on its way"),
+        json!({ "handed": handed, "accept": early }),
+    );
+    set_harness(&mut j, &c, &orders, Harness::Codex).await;
+    let old_token = token(&sandbox, &asker);
+    drop((a, b));
+    server.crash().await;
+    release(&sandbox, &maker, "unread");
+    eventually(QUIET, || given(&sandbox, &maker, &moved_id) > 0).await;
+    let before = given(&sandbox, &maker, &moved_id);
+    let server = restarted(&mut j, &sandbox).await;
+    let c = server.client();
+    let predecessor = maker;
+    let maker = successor(&c, &orders, &predecessor).await;
+    j.alias(&maker, "$ORDERS_LEAD_3");
+    let read = arrives(&c, &maker, &moved_id, IO).await && settles(&c, &rounding).await;
+    let times = count(&c, &maker, &moved_id).await;
+    let again = given(&sandbox, &predecessor, &moved_id) - before;
+    j.guard(
+        "the Lead on the new engine reads it, once, and the old one is not given it again",
+        read && times == 1 && again == 0,
+        json!({ "read": read, "times": times, "givenToTheOldOne": again }),
+    );
+
+    j.step("a Lead reads a message while the Lead that takes over from it is still starting");
+    let mut b = lead_mcp(&mut j, &sandbox, &maker, "$ORDERS_TOKEN_6", "").await;
+    message_lead(&mut j, &c, &shop).await;
+    eventually(IO, || token(&sandbox, &asker) != old_token).await;
+    stop_reading(&c, &sandbox, &shop, &asker).await;
+    let crossing = json!({ "project": "storefront", "summary": "Totals are rounded to cents." });
+    let crossing = parsed(&b.call("message_lead", crossing).await);
+    let (crossing_id, rounded) = (text(&crossing, "/id"), text(&crossing, "/threadId"));
+    j.alias(&crossing_id, "$CROSSING");
+    let handed = eventually(IO, || held(&sandbox, &crossing_id)).await;
+    hold_start(&sandbox);
+    set_harness(&mut j, &c, &shop, Harness::Codex).await;
+    let (user, project) = (server.connect().await, shop.clone());
+    let takes_over =
+        tokio::spawn(async move { user.message_lead(project, "E2E_TAKE_OVER".into()).await });
+    let starting = eventually(IO, || codex_lead_stub::is_starting(&sandbox)).await;
+    release(&sandbox, &asker, "unread");
+    let old_read = eventually(IO, || given(&sandbox, &asker, &crossing_id) == 1).await
+        && rests(&c, &asker).await;
+    codex_lead_stub::clear_control(&sandbox, "start-hold");
+    let predecessor = asker;
+    let asker = takes_over
+        .await
+        .expect("the user's message")
+        .expect("message_lead");
+    j.alias(&asker, "$SHOP_LEAD_2");
+    let read = arrives(&c, &asker, &crossing_id, IO).await && settles(&c, &rounded).await;
+    let times = count(&c, &asker, &crossing_id).await;
+    j.guard(
+        "the Lead that took over reads it too, once",
+        handed && starting && old_read && asker != predecessor && read && times == 1,
+        json!({ "handed": handed, "wasStarting": starting, "readByTheOldOne": old_read, "read": read, "times": times }),
+    );
+    let mut a = lead_mcp(&mut j, &sandbox, &asker, "$SHOP_TOKEN_4", "").await;
+
+    j.step("a project removed from hyprlayer leaves the other's record whole");
     let theirs = hand_over(&mut b, json!({ "project": "storefront", "title": "Show the total", "summary": "Show each order's total." })).await;
     let theirs_id = text(&theirs, "/id");
     j.alias(&theirs_id, "$THEIRS");
@@ -793,9 +908,56 @@ fn release(sandbox: &Sandbox, lead: &str, control: &str) {
     std::fs::remove_file(controls.join(control)).ok();
 }
 
-async fn stop_and_hold_start(c: &RpcClient, sandbox: &Sandbox, lead: &str) {
+async fn set_harness(j: &mut Journey, c: &RpcClient, project: &str, harness: Harness) {
+    j.call(
+        c,
+        Request::SetLeadHarness {
+            project_path: project.to_string(),
+            harness: Some(harness),
+        },
+    )
+    .await
+    .expect("set_lead_harness");
+}
+
+async fn restarted(j: &mut Journey, sandbox: &Sandbox) -> Server {
+    let server = Server::start(sandbox).await;
+    j.call(
+        &server.client(),
+        Request::SetEnvOverlay {
+            vars: Default::default(),
+        },
+    )
+    .await
+    .expect("set_env_overlay");
+    server
+}
+
+async fn stop_reading(c: &RpcClient, sandbox: &Sandbox, project: &str, lead: &str) {
+    assert!(rests(c, lead).await, "the Lead is still working");
+    let last = goal_stub::turns(sandbox, lead) + 1;
+    goal_stub::control_for(sandbox, lead, "unread", &last.to_string());
+    c.message_lead(project.to_string(), "E2E_LAST_READ".into())
+        .await
+        .expect("message_lead");
+    let took = eventually(IO, || goal_stub::turns(sandbox, lead) == last).await;
+    assert!(took && rests(c, lead).await, "the Lead didn't end its turn");
+}
+
+fn given(sandbox: &Sandbox, lead: &str, message: &str) -> usize {
+    goal_stub::stdin(sandbox, lead)
+        .iter()
+        .filter(|line| line.to_string().contains(message))
+        .count()
+}
+
+fn hold_start(sandbox: &Sandbox) {
     codex_lead_stub::set_control(sandbox, "start-hold");
     std::fs::remove_file(sandbox.root.join("codex-control").join("starting")).ok();
+}
+
+async fn stop_and_hold_start(c: &RpcClient, sandbox: &Sandbox, lead: &str) {
+    hold_start(sandbox);
     c.kill_session(lead.to_string())
         .await
         .expect("kill_session");

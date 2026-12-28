@@ -921,11 +921,11 @@ impl SessionService<'_> {
         let prev_mode = self
             .runtime
             .session_registry
-            .permission_mode(session_id)
+            .mode_and_choice(session_id)
             .await;
         self.runtime
             .session_registry
-            .set_permission_mode(session_id, mode)
+            .choose_permission_mode(session_id, mode)
             .await;
         if let Err(err) = driver.set_permission_mode(mode) {
             self.runtime
@@ -1922,6 +1922,7 @@ impl SessionService<'_> {
                 first_input,
             };
             let db = self.runtime.db.clone();
+            let _changing = self.changing_clearance(lineage.lead).await;
             blocking(move || {
                 // A retry of a start that never launched runs what was asked for, not the harness default.
                 db.insert_started_session(
@@ -3475,7 +3476,7 @@ fn spawn_relay(
                         .await;
                 }
                 if let Some(id) = read_id(&event, tells_reads, &mut shown) {
-                    rt.agent_control().note_letter_read(&id).await;
+                    rt.agent_control().note_letter_read(&session_id, &id).await;
                     super::held::release(rt, &session_id, &id).await;
                     if !matches!(event, SessionEvent::UserMessage { .. }) {
                         continue;

@@ -16,6 +16,13 @@
         },
         {
           "evidence": {
+            "refusal": "invalid_arguments: `reply_to` names a message in that thread"
+          },
+          "guard": "an answer to a message that doesn't exist is refused",
+          "ok": true
+        },
+        {
+          "evidence": {
             "messageAgent": "agent_control_denied: agent control refused this: that belongs to another project",
             "readAgent": "agent_control_denied: agent control refused this: that belongs to another project"
           },
@@ -303,6 +310,22 @@
       "guards": [
         {
           "evidence": {
+            "handed": true,
+            "nextRead": true,
+            "sent": "sending",
+            "unread": true,
+            "waits": true
+          },
+          "guard": "the dropped one waits for the user, and the approved one behind it is read",
+          "ok": true
+        }
+      ],
+      "step": "a busy Lead drops a message unread after a mode was lowered, with another behind it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "asked": true,
             "openQuestions": 1,
             "readMeanwhile": 0
@@ -360,6 +383,59 @@
         }
       ],
       "step": "a long handover reaches the Lead that takes over on another engine"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "handed": true,
+            "next": "modes",
+            "running": true,
+            "unreadOnesWait": true
+          },
+          "guard": "both Leads run again, and every message between them waits for the user",
+          "ok": true
+        }
+      ],
+      "step": "the user lowers the Leads' mode, and the server restarts with a message unread by each"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "accept": "invalid_arguments: that handover is still on its way to you",
+            "handed": true
+          },
+          "guard": "a handover its Lead has not read yet can't be answered",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "givenToTheOldOne": 0,
+            "read": true,
+            "times": 1
+          },
+          "guard": "the Lead on the new engine reads it, once, and the old one is not given it again",
+          "ok": true
+        }
+      ],
+      "step": "the user switches a Lead's engine, and the server restarts before the old Lead has read its message"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "handed": true,
+            "read": true,
+            "readByTheOldOne": true,
+            "times": 1,
+            "wasStarting": true
+          },
+          "guard": "the Lead that took over reads it too, once",
+          "ok": true
+        }
+      ],
+      "step": "a Lead reads a message while the Lead that takes over from it is still starting"
     },
     {
       "guards": [

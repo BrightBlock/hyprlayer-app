@@ -563,12 +563,14 @@ impl AgentControlService<'_> {
     async fn retire(&self, project: &str, never_ran: &str) -> Result<()> {
         let (db, id) = (self.runtime.db.clone(), never_ran.to_string());
         let data = self.runtime.paths.app_data_dir.clone();
+        let changing = self.runtime.lead_clearance.write().await;
         let back = blocking(move || {
             let back = db.retire_unlaunched_lead(&id)?;
             lead_dirs::remove(&data, &id);
             Ok(back)
         })
         .await?;
+        drop(changing);
         if let Some(back) = back {
             self.deliver_held_notices(&back).await;
             self.relink(project, never_ran, &back);

@@ -438,9 +438,10 @@ impl AgentControlService<'_> {
             }
         };
         if let Some(reply_to) = draft.reply_to.clone() {
-            let db = self.runtime.db.clone();
-            let answered = blocking(move || db.lead_message(&reply_to)).await?;
-            if answered.map(|m| m.thread_id) != draft.thread_id {
+            let answered = self.lead_message(&reply_to).await?;
+            let there = (answered.as_ref().zip(draft.thread_id.as_ref()))
+                .is_some_and(|(message, thread)| message.thread_id == *thread);
+            if !there {
                 return Err(invalid("`reply_to` names a message in that thread"));
             }
         }
@@ -542,15 +543,14 @@ impl AgentControlService<'_> {
         if lead.harness != settings.harness(project) {
             return Ok(Some(fresh));
         }
-        let live = self
-            .runtime
-            .session_registry
-            .permission_mode(&lead.id)
-            .await;
-        Ok(Some(live.unwrap_or_else(|| {
-            lead.requested_permission_mode
-                .map_or(fresh, |chosen| super::spawn::lower(chosen, fresh))
-        })))
+        // WHY: a restart can bring a Lead back in the mode it once asked for, above the setting.
+        let lower = |mode| super::spawn::lower(mode, fresh);
+        let live = self.runtime.session_registry.mode_and_choice(&lead.id);
+        Ok(Some(match live.await {
+            Some((mode, true)) => mode,
+            Some((mode, false)) => lower(mode),
+            None => lead.requested_permission_mode.map_or(fresh, lower),
+        }))
     }
 
     pub(super) fn announce_thread(&self, thread_id: &str, project_paths: Vec<String>) {

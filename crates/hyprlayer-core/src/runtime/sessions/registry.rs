@@ -10,6 +10,7 @@ use crate::claude::PermissionMode;
 struct LiveSession {
     driver: Arc<dyn AgentDriver>,
     permission_mode: Option<PermissionMode>,
+    mode_chosen: bool,
     /// Nonces of the held messages this harness has been given.
     handed: HashSet<String>,
     /// Whether a background task was open when the log ended at this sequence.
@@ -55,6 +56,7 @@ impl SessionRegistry {
             LiveSession {
                 driver,
                 permission_mode,
+                mode_chosen: false,
                 handed: HashSet::new(),
                 background: None,
                 lead: None,
@@ -144,9 +146,27 @@ impl SessionRegistry {
         }
     }
 
-    pub async fn restore_permission_mode(&self, id: &str, mode: Option<PermissionMode>) {
+    pub(crate) async fn choose_permission_mode(&self, id: &str, mode: PermissionMode) {
         if let Some(session) = self.live.lock().await.get_mut(id) {
-            session.permission_mode = mode;
+            session.permission_mode = Some(mode);
+            session.mode_chosen = true;
+        }
+    }
+
+    pub(crate) async fn mode_and_choice(&self, id: &str) -> Option<(PermissionMode, bool)> {
+        let live = self.live.lock().await;
+        let session = live.get(id)?;
+        Some((session.permission_mode?, session.mode_chosen))
+    }
+
+    pub(crate) async fn restore_permission_mode(
+        &self,
+        id: &str,
+        before: Option<(PermissionMode, bool)>,
+    ) {
+        if let Some(session) = self.live.lock().await.get_mut(id) {
+            session.permission_mode = before.map(|(mode, _)| mode);
+            session.mode_chosen = before.is_some_and(|(_, chosen)| chosen);
         }
     }
 

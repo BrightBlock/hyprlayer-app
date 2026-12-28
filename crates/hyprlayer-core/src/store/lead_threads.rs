@@ -73,6 +73,7 @@ pub(crate) struct StoredMessage {
     pub handover_reason: Option<String>,
     pub event: Option<LeadEvent>,
     pub created_at: f64,
+    pub read_by: Option<String>,
 }
 
 impl StoredMessage {
@@ -151,7 +152,7 @@ fn waits_for_user(detail: &str) -> CoreError {
 
 const MESSAGE: &str = "id, thread_id, kind, from_project, to_project, from_session, reply_to, \
      replaces, title, summary, text, risks, state, review, cleared_by, decided_at, reason, \
-     handover, handover_reason, event, created_at";
+     handover, handover_reason, event, created_at, read_by";
 
 fn message(row: &Row) -> rusqlite::Result<StoredMessage> {
     let word = |at: usize| row.get::<_, Option<String>>(at);
@@ -179,6 +180,7 @@ fn message(row: &Row) -> rusqlite::Result<StoredMessage> {
         handover_reason: row.get(18)?,
         event: word(19)?.as_deref().and_then(LeadEvent::try_parse),
         created_at: row.get(20)?,
+        read_by: row.get(21)?,
     })
 }
 
@@ -787,6 +789,9 @@ impl Db {
                     "that handover waits for the user, so nothing can be done with it yet",
                 ));
             }
+            if handover.state == LeadMessageState::Sending {
+                return Err(invalid("that handover is still on its way to you"));
+            }
             let now = handover.handover.unwrap_or(State::SentBack);
             let approved_after_return =
                 now == State::Offered && handover.handover_reason.is_some();
@@ -978,16 +983,15 @@ impl Db {
         })
     }
 
-    pub(crate) fn lead_message_read(&self, id: &str) -> Result<Option<StoredMessage>> {
+    pub(crate) fn lead_message_read(&self, id: &str, by: &str, sits: bool) -> Result<()> {
         self.with(|conn| {
-            let read = conn.execute(
-                "UPDATE lead_messages SET state = 'delivered' WHERE id = ?1 AND state = 'sending'",
-                [id],
-            )?;
-            match read {
-                0 => Ok(None),
-                _ => get(conn, id),
-            }
+            conn.execute(
+                "UPDATE lead_messages
+                    SET read_by = ?2, state = CASE WHEN ?3 THEN 'delivered' ELSE state END
+                  WHERE id = ?1 AND state = 'sending'",
+                params![id, by, sits],
+            )
+            .map(|_| ())
         })
     }
 

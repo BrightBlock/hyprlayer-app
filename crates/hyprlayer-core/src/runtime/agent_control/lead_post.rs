@@ -293,6 +293,10 @@ impl AgentControlService<'_> {
             self.lead_message_moved(&message).await;
             return Ok(Posted::Settled);
         };
+        if message.read_by.as_deref() == Some(&lead.id) {
+            self.note_letter_read(&lead.id, &message.id).await;
+            return Ok(Posted::Settled);
+        }
         let db = self.runtime.db.clone();
         let wakes = blocking(move || db.pending_wakes()).await?;
         if wakes.iter().any(|(session, _)| *session == lead.id) {
@@ -310,16 +314,22 @@ impl AgentControlService<'_> {
         let delivered = self.deliver_to_lead(project, &message.id, author).await;
         loop {
             let owed = (self.lead_message(&message.id).await?)
-                .is_some_and(|now| now.state == LeadMessageState::Sending);
-            if !owed {
+                .filter(|now| now.state == LeadMessageState::Sending);
+            let Some(owed) = owed else {
                 return Ok(Posted::Settled);
-            }
+            };
             let session = match &delivered {
                 Ok(session) => session,
                 Err(e) => return Ok(Posted::Unread(e.to_string())),
             };
             if !self.runtime.sessions().is_live(session).await {
                 return Ok(Posted::Unread("its Lead stopped before reading it".into()));
+            }
+            let registry = &self.runtime.session_registry;
+            let waits = registry.was_handed(session, &message.id).await
+                && owed.read_by.as_deref() != Some(session);
+            if !waits {
+                return Ok(Posted::Unread("its Lead no longer has it".into()));
             }
             let _ = tokio::time::timeout(RECHECK, async {
                 while let Ok(event) = events.recv().await {
@@ -342,7 +352,7 @@ impl AgentControlService<'_> {
         }
     }
 
-    async fn lead_message(&self, id: &str) -> Result<Option<StoredMessage>> {
+    pub(super) async fn lead_message(&self, id: &str) -> Result<Option<StoredMessage>> {
         let (db, id) = (self.runtime.db.clone(), id.to_string());
         blocking(move || db.lead_message(&id)).await
     }
@@ -373,14 +383,17 @@ impl AgentControlService<'_> {
         let Some(message) = self.lead_message(id).await? else {
             return Ok(None);
         };
-        let sits = (self.seated(&message.to_project).await?)
-            .is_some_and(|(_, lead)| lead.id == session_id);
+        let settings = self.runtime.settings.get().await.agent_control.lead();
+        let sits = (self.seated(&message.to_project).await?).is_some_and(|(_, lead)| {
+            lead.id == session_id && lead.harness == settings.harness(&message.to_project)
+        });
         let both_bypass = self
             .both_bypass(&message.from_project, &message.to_project)
             .await?;
         let (db, key) = (self.runtime.db.clone(), id.to_string());
         let lapsed = blocking(move || db.lead_message_lapsed(&key, both_bypass)).await?;
-        match sits && !lapsed {
+        let read = message.read_by.as_deref() == Some(session_id);
+        match sits && !lapsed && !read {
             true => Ok(Some(ClearedLetter {
                 message,
                 _sending: sending,
@@ -392,17 +405,33 @@ impl AgentControlService<'_> {
     pub(crate) async fn letter_withheld(&self, id: &str) {
         if let Ok(Some(message)) = self.lead_message(id).await {
             self.post_lead_messages(&message.to_project);
+            self.announce_thread(
+                &message.thread_id,
+                vec![message.from_project, message.to_project],
+            );
         }
     }
 
-    pub(crate) async fn note_letter_read(&self, id: &str) {
-        let (db, key) = (self.runtime.db.clone(), id.to_string());
-        match blocking(move || db.lead_message_read(&key)).await {
-            Ok(Some(message)) => self.announce_thread(
+    pub(crate) async fn note_letter_read(&self, session_id: &str, id: &str) {
+        let Ok(Some(message)) = self.lead_message(id).await else {
+            return;
+        };
+        let noted = {
+            let _seat = self.runtime.lead_clearance.read().await;
+            let seated = self.seated(&message.to_project).await.ok().flatten();
+            let sits = seated.is_some_and(|(_, lead)| lead.id == session_id);
+            let (db, id, by) = (
+                self.runtime.db.clone(),
+                id.to_string(),
+                session_id.to_string(),
+            );
+            blocking(move || db.lead_message_read(&id, &by, sits)).await
+        };
+        match noted {
+            Ok(()) => self.announce_thread(
                 &message.thread_id,
                 vec![message.from_project, message.to_project],
             ),
-            Ok(None) => {}
             Err(e) => tracing::warn!("message {id} was read, and its row does not say so: {e}"),
         }
     }
