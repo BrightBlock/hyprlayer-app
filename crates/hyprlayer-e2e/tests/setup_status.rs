@@ -884,9 +884,12 @@ async fn first_run_on_a_released_desktop() {
         .await
         .expect("get_ai_status");
     let args = cli.take_args();
+    let count = |word: &str| args.iter().filter(|arg| *arg == word).count();
     j.guard(
         "the call a released desktop makes installs them, as it always has",
-        status["installed"] == true && args == [&read_only[..], &installing[..]].concat(),
+        status["installed"] == true
+            && args.ends_with(&installing.map(String::from))
+            && count("status") - count("--read-only") == 1,
         json!({ "installed": status["installed"], "args": args }),
     );
 

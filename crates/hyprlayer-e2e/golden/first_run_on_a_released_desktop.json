@@ -24,6 +24,10 @@
               "--read-only",
               "ai",
               "status",
+              "--json",
+              "--read-only",
+              "ai",
+              "status",
               "--json"
             ],
             "installed": true

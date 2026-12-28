@@ -8,9 +8,7 @@ use std::time::Duration;
 
 use hyprlayer_models::RuntimeEvent;
 use serde::{Deserialize, Serialize};
-use tokio::sync::{
-    Mutex, MutexGuard, OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock, broadcast,
-};
+use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock, broadcast};
 
 use crate::error::{CoreError, Result};
 use crate::process::{Exec, RunHold};
@@ -211,7 +209,7 @@ pub struct BinaryResolver {
     // WHY: only try_write_owned may take the write side; callers such as project
     // removal re-enter read_owned while already holding a read guard.
     cli_gate: Arc<RwLock<()>>,
-    first_agent_install: Mutex<()>,
+    pub(crate) first_agent_install: RwLock<()>,
     changed: OnceLock<broadcast::Sender<RuntimeEvent>>,
 }
 
@@ -241,7 +239,7 @@ impl BinaryResolver {
                 .var("LOCALAPPDATA")
                 .map(|local| Path::new(local).join("Microsoft/WinGet/Packages")),
             cli_gate: Arc::new(RwLock::new(())),
-            first_agent_install: Mutex::new(()),
+            first_agent_install: RwLock::new(()),
             changed: OnceLock::new(),
         }
     }
@@ -352,10 +350,6 @@ impl BinaryResolver {
             .await
             .map(|guard| Arc::new(CliReadHold(guard)) as Arc<dyn RunHold>)
             .map_err(|_| CoreError::CliUpdating)
-    }
-
-    pub async fn lock_first_agent_install(&self) -> MutexGuard<'_, ()> {
-        self.first_agent_install.lock().await
     }
 
     pub fn try_lock_cli_update(&self) -> Option<OwnedRwLockWriteGuard<()>> {

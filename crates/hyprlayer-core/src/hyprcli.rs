@@ -384,16 +384,25 @@ impl<'a> HyprCli<'a> {
     }
 
     // WHY: released desktops show this status on a first run and count on asking for it to install the files.
-    // They ask twice at once, and the second answer must not come from a half-finished install. The lock is
-    // taken before the CLI gate, and nothing that holds the gate calls this.
+    // They ask twice at once, and neither answer may come from a half-finished install. The lock is taken
+    // before the CLI gate, and nothing that holds the gate calls this.
     pub async fn ai_status_after_first_install(&self, cwd: &Path) -> Result<AiStatus> {
-        let _one_at_a_time = self.resolver.lock_first_agent_install().await;
         let cli = self.resolver.status(BinaryKind::Hyprlayer).await;
         let only_reads = cli.is_at_least(SETUP_CLI);
-        let status = self.read_ai_status(cwd, only_reads).await?;
-        match only_reads && agent_bundle::was_never_installed(&status) {
-            true => self.read_ai_status(cwd, false).await,
-            false => Ok(status),
+        let lock = &self.resolver.first_agent_install;
+        let settled = |status: &AiStatus| !only_reads || !agent_bundle::was_never_installed(status);
+        {
+            let _no_install_runs = lock.read().await;
+            let status = self.read_ai_status(cwd, only_reads).await?;
+            if settled(&status) {
+                return Ok(status);
+            }
+        }
+        let _installing = lock.write().await;
+        let status = self.read_ai_status(cwd, true).await?;
+        match settled(&status) {
+            true => Ok(status),
+            false => self.read_ai_status(cwd, false).await,
         }
     }
 
