@@ -52,7 +52,7 @@ pub(crate) mod face;
 mod filter;
 pub mod path;
 pub(crate) mod remove;
-mod row;
+pub(crate) mod row;
 pub(crate) mod settings;
 
 pub use add::Mode;
@@ -840,7 +840,11 @@ impl Sidebar {
                     .cursor_pointer()
                     .hover(move |s| s.text_color(t.ink))
                     .on_click(move |_, _, cx| {
-                        let _ = nav.update(cx, |_, cx| cx.emit(NavEvent::OpenSetup));
+                        let _ = nav.update(cx, |_, cx| {
+                            cx.emit(NavEvent::OpenSetup(
+                                hyprlayer_client::setup::SetupStart::Unfinished,
+                            ))
+                        });
                     })
                     .child("Setup required."),
             ))
@@ -1733,7 +1737,9 @@ impl Navigation {
             workstream,
             sitting.as_deref(),
         );
-        [open, server]
+        let review =
+            (self.lead_reviews.read(cx).lead_ask(workstream, cx)).map(|_| Activity::NeedsYou);
+        [open, server, review]
             .into_iter()
             .flatten()
             .max_by_key(|a| a.priority())
@@ -1780,6 +1786,7 @@ impl Navigation {
             .or_else(listed)
             .map(|ask| short_ask(&ask))
             .or_else(goal)
+            .or_else(|| self.lead_reviews.read(cx).lead_ask(workstream, cx))
     }
 
     /// A non-git folder imports as a folder project; git setup stays AddProjectDialog's opt-in.

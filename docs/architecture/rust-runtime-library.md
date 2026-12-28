@@ -815,6 +815,30 @@ the workstreams it drives (an unarchived `agent` session whose parent is one of 
 Lead sessions). Both RPCs are closed to agents. `ProjectService::remove` archives main first
 when it holds a Lead session and no other workstream is active.
 
+Leads of different projects write to each other in threads
+(`runtime/agent_control/lead_threads.rs`, `store/lead_threads.rs`). A sitting Lead calls
+`list_peer_leads`, `read_lead_thread`, `send_lead_message` (a `title` makes it a handover) and
+`update_lead_handover`. `gate` decides in the storing transaction whether a message goes or
+waits for the user. A marked risk, a replacement for a sent-back handover and anything after
+`LEAD_UNATTENDED_MAX` messages with no word from the user and no work moving always wait.
+Otherwise it goes when both Leads run in bypass mode, or, for a message, when the user allowed
+the rest of its thread. A running Lead counts as bypass (`lead_mode`) when the Lead setting is bypass,
+or when the user picked bypass in its chat since the server started and hasn't changed the setting's
+mode since. `lead_reviews`, `decide_lead_review` and `allow_lead_thread` are the user's and closed to agents. A Lead's own tools show it the other
+side's messages only once it has read them (`heard_by`). `lead_post.rs` hands a project's Lead one
+cleared message at a time, starting it if needed. `SessionService::send` with `letter` set makes the
+last check (`clear_letter`) and the hand-off one step under the read side of the runtime's
+`lead_clearance`; whatever changes what may go (a Lead's mode, the settings, the thread's switch, a
+replacement, a removed project, which Lead sits) takes the write side. A message is delivered once
+the Lead that sits has read it. One read by a Lead that was replaced meanwhile (`read_by`) also goes
+to the Lead that took over. A message a harness gives back unread is checked again, and the ones
+behind it don't wait for it. An accepted handover joins the project's queue with `handover_id` and
+`asked_by`.
+Removing a project keeps its threads for the other one under the removed project's name and closes
+what was open in them; adding the same folder again finds them, and they go once both are gone.
+Every change sends `RuntimeEvent::LeadThreadsChanged`. The protocol is model-checked by
+`verify-lead-threads`.
+
 PTY agents: `spawn_pty_agent(&AgentIdentity, SpawnPtyAgentRequest) -> PtyAgent` refuses an
 engine id that is neither configured nor builtin, or a stage other than General on an engine
 other than claude-code, runs the spawn checks for its stage (bypass only from a bypass caller), launches through `launch_agent` at 120×32,

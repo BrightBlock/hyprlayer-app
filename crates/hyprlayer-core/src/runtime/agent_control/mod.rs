@@ -7,8 +7,10 @@ mod commit_sandbox;
 mod commit_signing;
 pub mod inject;
 mod lead_memory;
+pub(crate) mod lead_post;
 pub(crate) mod lead_sandbox;
 pub(crate) mod lead_scripts;
+mod lead_threads;
 mod lead_worktrees;
 mod leads;
 pub(crate) mod links;
@@ -340,6 +342,7 @@ impl AgentControlService<'_> {
     /// A person spoke to `target_id`: its agent turns count from zero again.
     pub fn note_human_turn(&self, target_id: &str) {
         self.runtime.agent_hops.reset(target_id);
+        self.note_lead_attended(target_id);
     }
 
     async fn max_hops(&self) -> u32 {

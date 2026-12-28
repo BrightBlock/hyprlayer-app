@@ -104,10 +104,12 @@ use hyprlayer_core::{
 use hyprlayer_models::{
     AgentControlLevel, AgentSignal, AgentStatusReport, AgentWhoami, ArchiveReport, ChildWorkstream,
     ClaudeWorktreeAnswer, ClaudeWorktreeEvent, ClientRef, ContextBreakdown, HostStats,
-    LeadCodexSignIn, LeadMemoryRequest, LeadQueueItem, LeadView, LeadWriteScope, MessageDelivery,
-    PendingPrompt, PermissionDecision, PromptAnswer, PtyAgent, PtyControlOutcome, RevealTarget,
-    ScreenPrompt, ScriptRuntime, SessionContext, SessionRev, SessionTurns, SpawnPtyAgentRequest,
-    SpawnSessionRequest, SpawnedAgent, TerminalTheme, WaitOutcome, WaitUntil, Wake, WakeCondition,
+    LeadCodexSignIn, LeadHandoverUpdate, LeadMemoryRequest, LeadMessage, LeadMessageDraft,
+    LeadMessageReceipt, LeadPeer, LeadQueueItem, LeadReview, LeadReviewDecision, LeadThread,
+    LeadThreadBrief, LeadView, LeadWriteScope, MessageDelivery, PendingPrompt, PermissionDecision,
+    PromptAnswer, PtyAgent, PtyControlOutcome, RevealTarget, ScreenPrompt, ScriptRuntime,
+    SessionContext, SessionRev, SessionTurns, SpawnPtyAgentRequest, SpawnSessionRequest,
+    SpawnedAgent, TerminalTheme, WaitOutcome, WaitUntil, Wake, WakeCondition,
 };
 use hyprlayer_proto::{StaleTranscript, WireError};
 
@@ -3803,6 +3805,99 @@ impl Dispatch for Server {
         self.runtime
             .agent_control()
             .reorder_lead_queue(&project_path, ids)
+            .await
+            .wire()
+    }
+
+    async fn list_peer_leads(&self) -> Result<Vec<LeadPeer>, WireError> {
+        let identity = self.agent_identity("list_peer_leads")?;
+        self.runtime
+            .agent_control()
+            .list_peer_leads(&identity)
+            .await
+            .wire()
+    }
+
+    async fn read_lead_thread(&self, thread_id: String) -> Result<LeadThread, WireError> {
+        let identity = self.agent_identity("read_lead_thread")?;
+        self.runtime
+            .agent_control()
+            .read_lead_thread(&identity, &thread_id)
+            .await
+            .wire()
+    }
+
+    async fn send_lead_message(
+        &self,
+        draft: LeadMessageDraft,
+    ) -> Result<LeadMessageReceipt, WireError> {
+        let identity = self.agent_identity("send_lead_message")?;
+        self.runtime
+            .agent_control()
+            .send_lead_message(&identity, draft)
+            .await
+            .wire()
+    }
+
+    async fn update_lead_handover(
+        &self,
+        id: String,
+        update: LeadHandoverUpdate,
+        reason: Option<String>,
+    ) -> Result<LeadMessage, WireError> {
+        let identity = self.agent_identity("update_lead_handover")?;
+        self.runtime
+            .agent_control()
+            .update_lead_handover(&identity, &id, update, reason.as_deref())
+            .await
+            .wire()
+    }
+
+    async fn list_lead_reviews(&self) -> Result<Vec<LeadReview>, WireError> {
+        self.runtime.agent_control().lead_reviews().await.wire()
+    }
+
+    async fn decide_lead_review(
+        &self,
+        message_id: String,
+        decision: LeadReviewDecision,
+        note: Option<String>,
+    ) -> Result<LeadMessage, WireError> {
+        let by = self.caller().map(|client| client.device);
+        self.runtime
+            .agent_control()
+            .decide_lead_review(&message_id, decision, by, note.as_deref())
+            .await
+            .wire()
+    }
+
+    async fn list_lead_threads(
+        &self,
+        project_path: String,
+    ) -> Result<Vec<LeadThreadBrief>, WireError> {
+        self.runtime
+            .agent_control()
+            .lead_threads(&project_path)
+            .await
+            .wire()
+    }
+
+    async fn get_lead_thread(&self, thread_id: String) -> Result<LeadThread, WireError> {
+        self.runtime
+            .agent_control()
+            .lead_thread(&thread_id)
+            .await
+            .wire()
+    }
+
+    async fn allow_lead_thread(
+        &self,
+        thread_id: String,
+        allowed: bool,
+    ) -> Result<LeadThreadBrief, WireError> {
+        self.runtime
+            .agent_control()
+            .allow_lead_thread(&thread_id, allowed)
             .await
             .wire()
     }

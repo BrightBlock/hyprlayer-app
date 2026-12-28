@@ -5,10 +5,10 @@
       "guards": [
         {
           "evidence": {
-            "config": "missing",
+            "canContinue": false,
             "step": 1
           },
-          "guard": "the wizard shows at its first step, over no sidebar or status bar",
+          "guard": "the wizard opens at CLIs over no sidebar or status bar, with Next off",
           "ok": true
         },
         {
@@ -21,172 +21,235 @@
         },
         {
           "evidence": {
-            "user": "e2e"
+            "agentCount": 4,
+            "claudeOk": true,
+            "untickedMissing": true
           },
-          "guard": "the name is prefilled from the server's default",
+          "guard": "one press installs Hyprlayer CLI, Git and Claude Code, links all four agents, and leaves unticked agents alone",
+          "ok": true
+        }
+      ],
+      "step": "a profile with nothing opens the CLIs step and installs required CLIs plus one ticked agent"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "selected": "claude"
+          },
+          "guard": "Lead Engineer preselects Claude Code and enables Next",
           "ok": true
         },
         {
           "evidence": {
-            "exists": false
-          },
-          "guard": "nothing has written the CLI config",
-          "ok": true
-        },
-        {
-          "evidence": {
+            "mode": "create",
             "ring": false
           },
-          "guard": "the name field takes `TextInput`'s focus border, not gpui-component's ring",
-          "ok": true
-        }
-      ],
-      "step": "a missing CLI config opens setup in place of the shell"
-    },
-    {
-      "guards": [
-        {
-          "evidence": {
-            "installed": true
-          },
-          "guard": "the CLI step shows the pinned hyprlayer as installed",
+          "guard": "Thoughts proposes creating at ~/thoughts with prefilled name and no focus ring",
           "ok": true
         },
         {
-          "evidence": {},
-          "guard": "it found the version the sandbox runs",
-          "ok": true
-        }
-      ],
-      "step": "Enter in the name continues to the CLI step, which finds the sandbox's CLI"
-    },
-    {
-      "guards": [
-        {
           "evidence": {
-            "config": "ready",
-            "step": 2
-          },
-          "guard": "the wizard stays at its step once the config reads as ready",
-          "ok": true
-        },
-        {
-          "evidence": {},
-          "guard": "and wrote nothing to it",
-          "ok": true
-        }
-      ],
-      "step": "the config appearing mid-setup leaves the wizard up"
-    },
-    {
-      "guards": [
-        {
-          "evidence": {
-            "installed": true,
-            "platforms": [
-              "claude",
-              "codex"
+            "closed": true,
+            "done": [
+              true,
+              true,
+              true
             ]
           },
-          "guard": "Claude Code and Codex agents read as ready, with their counts",
+          "guard": "Set up writes the config through the CLI, closes the wizard, and marks all three steps done",
           "ok": true
         }
       ],
-      "step": "the agents step reads the shared install"
+      "step": "Next reaches Lead Engineer, then Thoughts, and Set up finishes setup"
     },
     {
       "guards": [
         {
           "evidence": {
-            "create": "$SANDBOX/home/thoughts",
-            "mode": "create"
+            "configured": true,
+            "step": 3
           },
-          "guard": "with no repo there, it proposes creating one",
-          "ok": true
-        },
-        {
-          "evidence": {},
-          "guard": "Skip and Set up are offered",
+          "guard": "Re-run walks CLIs -> Lead -> Thoughts and offers Keep current setup",
           "ok": true
         }
       ],
-      "step": "the thoughts step offers a new repo at the default path"
-    },
-    {
-      "guards": [
-        {
-          "evidence": {},
-          "guard": "the CLI config is unchanged from the step's start until Set up",
-          "ok": true
-        },
-        {
-          "evidence": {},
-          "guard": "the wizard closes once the repo is set up",
-          "ok": true
-        },
-        {
-          "evidence": {
-            "user": "e2e"
-          },
-          "guard": "the CLI config now names the user and the thoughts repo",
-          "ok": true
-        }
-      ],
-      "step": "Set up writes the config through the CLI and closes the wizard"
+      "step": "Re-run setup on a finished profile opens at CLIs and reaches Thoughts with Keep current setup"
     },
     {
       "guards": [
         {
           "evidence": {
-            "active": null,
-            "firstRunOwed": true
+            "cliNotRerun": true,
+            "codexFailed": true
           },
-          "guard": "no tour shows while there are no projects",
+          "guard": "failed Git blocks Next, Try again skips already-installed CLI, and failed Codex leaves Next on",
           "ok": true
         }
       ],
-      "step": "a profile with no projects and no tour store owes first run, which waits for a project"
+      "step": "Git install failure and Try again installs only Git; a failed agent leaves Next on"
     },
     {
       "guards": [
         {
           "evidence": {
-            "firstRunOwed": true,
-            "storedAtLaunch": false
+            "noSkipAndOff": true,
+            "viaLocate": true,
+            "viaPath": true
           },
-          "guard": "first run is owed again, and still waits",
-          "ok": true
-        },
-        {
-          "evidence": {
-            "cardOpen": false
-          },
-          "guard": "the what's-new card stays closed",
-          "ok": true
-        },
-        {
-          "evidence": {},
-          "guard": "the unreadable file is kept aside",
+          "guard": "only Git missing has no Skip, Next is off, and both Locate and PATH appearance turn Next on",
           "ok": true
         }
       ],
-      "step": "an unreadable tour store counts as absent"
+      "step": "only Git missing blocks Next with no Skip, then PATH appearance and Locate each enable Next"
     },
     {
       "guards": [
         {
           "evidence": {
-            "active": {
-              "index": 0,
-              "step": "fr.intro",
-              "total": 9
+            "atThoughts": true,
+            "need": {
+              "kind": "update",
+              "min": "0.174.0"
             }
           },
-          "guard": "first run opens at its intro, and is no longer owed",
+          "guard": "Lead opens with Codex too old, Next off, Skip for now shown, and Skip reaches Thoughts",
           "ok": true
         }
       ],
-      "step": "adding the first project starts first run"
+      "step": "only an outdated Codex lets Lead be skipped to reach Thoughts"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "advanced": true,
+            "linkError": "Hyprlayer couldn't link your agents."
+          },
+          "guard": "linking failure shows Try again and Next advances to Lead",
+          "ok": true
+        }
+      ],
+      "step": "agent linking failure shows Try again on CLIs and still allows Next"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "backupNotice": {
+              "count": 1,
+              "name": "adjudicator.md"
+            },
+            "backupOk": true,
+            "initialChoices": [
+              {
+                "choice": "keep",
+                "kind": "link"
+              },
+              {
+                "choice": "replace",
+                "kind": "file"
+              },
+              {
+                "choice": "replace",
+                "kind": "file"
+              }
+            ],
+            "keptOk": true,
+            "needsReinstall": true,
+            "repaired": true,
+            "smallKeyboardNext": true,
+            "smallScrollNext": true,
+            "stillDone": true,
+            "untouchedBefore": true
+          },
+          "guard": "conflicts stay untouched before Apply, link defaults to Keep mine, reinstall error keeps choices, backup holds original bytes, and CLIs stays done after restart",
+          "ok": true
+        }
+      ],
+      "step": "conflicts stay untouched before Apply, link defaults to Keep mine, reinstall failure preserves choices, and resolution persists across restart"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "noAgentClis": true,
+            "oneAgentLead": true
+          },
+          "guard": "both CLIs + no agent opens CLIs with Next on; both CLIs + one linked agent opens Lead",
+          "ok": true
+        }
+      ],
+      "step": "starting steps: both CLIs with one linked agent opens Lead; with no agent opens CLIs with Next on"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "aiCalls": 0,
+            "confirmShown": true,
+            "escKeptSetup": true,
+            "methodsNull": true,
+            "notStoppedYet": true,
+            "pmCalls": 0,
+            "unsupported": true,
+            "updateErrShown": true
+          },
+          "guard": "Update the server asks to confirm, Esc closes only the dialog, and failure shows on screen",
+          "ok": true
+        }
+      ],
+      "step": "a server without setup_status shows Update the server and makes no setup or install call"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "bareDidNothing": true,
+            "emptyCreate": true,
+            "keptClosed": true,
+            "notionPreserved": true,
+            "skipWroteNothing": true
+          },
+          "guard": "Return on focused Skip declines without writing, and Notion backend leaves Location empty and untouched",
+          "ok": true
+        }
+      ],
+      "step": "Return on Thoughts respects focused Skip for now and never overwrites a configured non-git backend"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "agentsErr": true,
+            "editedChangedCount": 2,
+            "editedCount": 1,
+            "editedFixed": true,
+            "reinstalled": true,
+            "uncheckedShown": true
+          },
+          "guard": "agentsError retries cleanly, edited files report list changes and replace once confirmed, and agent_files_unchecked offers Reinstall anyway",
+          "ok": true
+        }
+      ],
+      "step": "agentsError, edited agent files, and agent_files_unchecked each offer recovery"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "conflictWaitsForCli": true,
+            "optionalNextOn": true,
+            "optionalOffer": true,
+            "requiredBlocksNext": true,
+            "requiredOffer": true,
+            "upgraded": true
+          },
+          "guard": "optional CLI 1.6.6 offer keeps Next on with conflict gated, required holds Next, and updating upgrades to 1.6.6",
+          "ok": true
+        }
+      ],
+      "step": "CLI 1.6.6 update offer: optional leaves Next on beside conflicts, required holds Next, and updating upgrades the CLI"
     }
   ]
 }

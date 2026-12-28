@@ -185,6 +185,9 @@ pub enum CoreError {
     LeadQueueInvalid { detail: String },
 
     #[error("{detail}")]
+    LeadThreadInvalid { detail: String },
+
+    #[error("{detail}")]
     WakeInvalid { detail: String },
 
     #[error("{detail}")]
@@ -916,7 +919,7 @@ impl CoreError {
             CoreError::LeadQueueItemGone { .. } => {
                 Some("Read the queue again; never start an item that left it.".into())
             }
-            CoreError::LeadQueueInvalid { .. } => None,
+            CoreError::LeadQueueInvalid { .. } | CoreError::LeadThreadInvalid { .. } => None,
             CoreError::LeadNeedsBranch { .. } => Some(
                 "Check out a branch that has a commit in the project's folder, then message the Lead again."
                     .into(),
@@ -1202,7 +1205,9 @@ impl CoreError {
             CoreError::LeadNeedsGit { .. } => "lead_needs_git",
             CoreError::LeadNeedsBranch { .. } => "lead_needs_branch",
             CoreError::LeadQueueItemGone { .. } => "lead_queue_item_gone",
-            CoreError::LeadQueueInvalid { .. } => "invalid_arguments",
+            CoreError::LeadQueueInvalid { .. } | CoreError::LeadThreadInvalid { .. } => {
+                "invalid_arguments"
+            }
             CoreError::WakeInvalid { .. } => "invalid_arguments",
             CoreError::PtyControlFailed { .. } => "pty_control_failed",
             CoreError::PromptAnswered { .. } => "prompt_answered",

@@ -28,6 +28,7 @@ mod lead_codex;
 mod lead_codex_sign_in;
 mod lead_old_claude;
 mod lead_stage_spawn;
+mod leads_across_projects;
 mod library_mail;
 mod liveness;
 mod long_session_open;

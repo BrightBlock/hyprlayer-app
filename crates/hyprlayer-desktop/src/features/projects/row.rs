@@ -196,8 +196,12 @@ pub(super) fn tone(activity: Activity, t: Tokens) -> Tone {
     Tone { word, ink, fill }
 }
 
-pub(super) fn chip(activity: Activity, t: Tokens) -> Div {
+pub(crate) fn chip(activity: Activity, t: Tokens) -> Div {
     let Tone { word, ink, fill } = tone(activity, t);
+    tag(word, ink, fill)
+}
+
+pub(crate) fn tag(word: &'static str, ink: Hsla, fill: Hsla) -> Div {
     div()
         .flex_none()
         .h(Type::Tag.leading(CHIP_LEADING))
