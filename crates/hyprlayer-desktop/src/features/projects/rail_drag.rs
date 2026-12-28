@@ -4,7 +4,7 @@ use std::time::Duration;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Bounds, Context, Div, DragMoveEvent, IntoElement, ParentElement as _, Pixels, Point, Render,
-    Styled as _, Subscription, Task, Window, div, point, px,
+    ScrollHandle, Styled as _, Subscription, Task, WeakEntity, Window, div, point, px,
 };
 use hyprlayer_core::runtime::projects::ProjectView;
 use hyprlayer_ui::scale::{BASE_REM, zpx};
@@ -17,6 +17,7 @@ use crate::services::call_on;
 pub(super) const RAIL_GAP: f32 = 8.0;
 pub(super) const RAIL_TOP_PAD: f32 = 4.0;
 
+const DRAG_DISTANCE: f32 = 5.0;
 const SCROLL_EDGE: f32 = 28.0;
 const SCROLL_STEP: f32 = 8.0;
 const SCROLL_TICK: Duration = Duration::from_millis(16);
@@ -27,6 +28,7 @@ pub(super) struct DraggedProject {
 }
 
 pub(super) struct DraggedProjectTile {
+    sidebar: WeakEntity<Sidebar>,
     face: face::TileFace,
     name: String,
     path: String,
@@ -34,8 +36,15 @@ pub(super) struct DraggedProjectTile {
 }
 
 impl DraggedProjectTile {
-    pub(super) fn new(face: face::TileFace, name: String, path: String, needs: usize) -> Self {
+    pub(super) fn new(
+        sidebar: WeakEntity<Sidebar>,
+        face: face::TileFace,
+        name: String,
+        path: String,
+        needs: usize,
+    ) -> Self {
         Self {
+            sidebar,
             face,
             name,
             path,
@@ -46,6 +55,13 @@ impl DraggedProjectTile {
 
 impl Render for DraggedProjectTile {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let lifted = self
+            .sidebar
+            .read_with(cx, |s, _| s.rail_drag_lifted())
+            .unwrap_or(false);
+        if !lifted {
+            return div().into_any_element();
+        }
         let t = tokens(cx);
         let body = face::face_body(
             &self.face,
@@ -85,11 +101,14 @@ impl Render for DraggedProjectTile {
                 .children(badge)
                 .when(self.needs > 0, |el| el.child(needs_badge(self.needs, t))),
         )
+        .into_any_element()
     }
 }
 
 pub(super) struct RailDrag {
     pub(super) path: String,
+    origin: Point<Pixels>,
+    pub(super) lifted: bool,
     pub(super) target_index: usize,
     pub(super) inside: bool,
     pointer: Point<Pixels>,
@@ -97,10 +116,12 @@ pub(super) struct RailDrag {
     _escape: Subscription,
 }
 
-pub(super) struct PendingOrder {
-    pub(super) seq: u64,
-    pub(super) paths: Vec<String>,
-    pub(super) after_read: Option<u64>,
+#[derive(Default)]
+pub(super) struct ReorderSaves {
+    shown: Option<Vec<String>>,
+    in_flight: bool,
+    queued: Option<Vec<String>>,
+    floor: Option<u64>,
 }
 
 pub(super) fn apply_order(live: &[ProjectView], order: &[String]) -> Vec<ProjectView> {
@@ -118,7 +139,7 @@ pub(super) fn apply_order(live: &[ProjectView], order: &[String]) -> Vec<Project
     out
 }
 
-pub(super) fn same_order(live: &[ProjectView], paths: &[String]) -> bool {
+fn same_order(live: &[ProjectView], paths: &[String]) -> bool {
     live.len() == paths.len() && live.iter().zip(paths).all(|(p, path)| p.path == *path)
 }
 
@@ -135,7 +156,7 @@ fn move_path(paths: &[String], path: &str, to: usize) -> Option<Vec<String>> {
 }
 
 pub(super) fn preview_order(projects: &[ProjectView], drag: &RailDrag) -> Vec<ProjectView> {
-    if !drag.inside {
+    if !drag.lifted || !drag.inside {
         return projects.to_vec();
     }
     let Some(from) = projects.iter().position(|p| p.path == drag.path) else {
@@ -194,6 +215,16 @@ fn zoom_scale(window: &Window) -> f32 {
     f32::from(window.rem_size()) / BASE_REM
 }
 
+fn moved_past(origin: Point<Pixels>, pointer: Point<Pixels>, scale: f32) -> bool {
+    let dx = f32::from(pointer.x - origin.x);
+    let dy = f32::from(pointer.y - origin.y);
+    dx.hypot(dy) > DRAG_DISTANCE * scale
+}
+
+fn clamped_offset_y(scroll: &ScrollHandle) -> Pixels {
+    scroll.offset().y.clamp(-scroll.max_offset().y, px(0.0))
+}
+
 fn slot_hit(
     pointer: Point<Pixels>,
     bounds: Bounds<Pixels>,
@@ -233,20 +264,50 @@ fn can_scroll(offset_y: f32, max_y: f32, delta: f32) -> bool {
 }
 
 impl Sidebar {
+    pub(super) fn rail_drag_lifted(&self) -> bool {
+        self.rail_drag.as_ref().is_some_and(|drag| drag.lifted)
+    }
+
+    pub(super) fn record_rail_press(&mut self, path: String, position: Point<Pixels>) {
+        self.rail_press = Some((path, position));
+    }
+
+    pub(super) fn clear_rail_press(&mut self) {
+        self.rail_press = None;
+    }
+
+    pub(super) fn sync_rail_drag_scroll(&mut self, count: usize, window: &Window) {
+        let scale = zoom_scale(window);
+        let bounds = self.rail_scroll.bounds();
+        let offset_y = clamped_offset_y(&self.rail_scroll);
+        if let Some(drag) = self.rail_drag.as_mut().filter(|d| d.lifted) {
+            let (inside, target_index) = slot_hit(drag.pointer, bounds, offset_y, count, scale);
+            drag.inside = inside;
+            drag.target_index = target_index;
+        }
+    }
+
     pub(super) fn ordered_projects(&self, cx: &gpui::App) -> Vec<ProjectView> {
         let live = self.projects(cx).unwrap_or_default();
-        match &self.pending_order {
-            Some(pending) => apply_order(live, &pending.paths),
+        match &self.rail_saves.shown {
+            Some(order) => apply_order(live, order),
             None => live.to_vec(),
         }
     }
 
     pub(super) fn reconcile_pending_order(&mut self, cx: &mut Context<Self>) {
-        if let Some(after) = self.pending_order.as_ref().and_then(|p| p.after_read)
-            && self.services.bootstrap.read(cx).value_read() > after
-        {
-            self.pending_order = None;
+        if self.rail_saves.in_flight || self.rail_saves.queued.is_some() {
+            return;
         }
+        let Some(floor) = self.rail_saves.floor else {
+            return;
+        };
+        let query = self.services.bootstrap.read(cx);
+        if !query.settled() || query.error().is_some() || query.value_read() <= floor {
+            return;
+        }
+        self.rail_saves.shown = None;
+        self.rail_saves.floor = None;
     }
 
     pub(super) fn begin_rail_drag(
@@ -255,12 +316,21 @@ impl Sidebar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.hovered_tile = None;
         let pointer = window.mouse_position();
+        let origin = self
+            .rail_press
+            .take()
+            .filter(|(p, _)| *p == path)
+            .map_or(pointer, |(_, at)| at);
+        let scale = zoom_scale(window);
+        let lifted = moved_past(origin, pointer, scale);
+        if lifted {
+            self.hovered_tile = None;
+        }
         let bounds = self.rail_scroll.bounds();
-        let offset_y = self.rail_scroll.offset().y;
+        let offset_y = clamped_offset_y(&self.rail_scroll);
         let count = self.ordered_projects(cx).len();
-        let (inside, target_index) = slot_hit(pointer, bounds, offset_y, count, zoom_scale(window));
+        let (inside, target_index) = slot_hit(pointer, bounds, offset_y, count, scale);
         let sidebar = cx.weak_entity();
         let escape = cx.intercept_keystrokes(move |event, window, cx| {
             if event.keystroke.key == "escape"
@@ -276,14 +346,18 @@ impl Sidebar {
         });
         self.rail_drag = Some(RailDrag {
             path,
+            origin,
+            lifted,
             target_index,
             inside,
             pointer,
             auto_scroll: None,
             _escape: escape,
         });
-        self.sync_auto_scroll(window, cx);
-        cx.notify();
+        if lifted {
+            self.sync_auto_scroll(window, cx);
+            cx.notify();
+        }
     }
 
     pub(super) fn move_rail_drag(
@@ -293,25 +367,33 @@ impl Sidebar {
         cx: &mut Context<Self>,
     ) {
         let count = self.ordered_projects(cx).len();
-        let offset_y = self.rail_scroll.offset().y;
-        let (inside, target_index) = slot_hit(
-            e.event.position,
-            e.bounds,
-            offset_y,
-            count,
-            zoom_scale(window),
-        );
-        let changed = match &mut self.rail_drag {
+        let scale = zoom_scale(window);
+        let offset_y = clamped_offset_y(&self.rail_scroll);
+        let (inside, target_index) = slot_hit(e.event.position, e.bounds, offset_y, count, scale);
+        let (became_lifted, lifted, changed) = match &mut self.rail_drag {
             Some(drag) => {
+                let was_lifted = drag.lifted;
+                if !drag.lifted && moved_past(drag.origin, e.event.position, scale) {
+                    drag.lifted = true;
+                }
                 let prev = (drag.inside, drag.target_index);
                 drag.pointer = e.event.position;
                 drag.inside = inside;
                 drag.target_index = target_index;
-                prev != (inside, target_index)
+                (
+                    !was_lifted && drag.lifted,
+                    drag.lifted,
+                    drag.lifted && (!was_lifted || prev != (inside, target_index)),
+                )
             }
             None => return,
         };
-        self.sync_auto_scroll(window, cx);
+        if became_lifted {
+            self.hovered_tile = None;
+        }
+        if lifted {
+            self.sync_auto_scroll(window, cx);
+        }
         if changed {
             cx.notify();
         }
@@ -323,12 +405,28 @@ impl Sidebar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let count = self.ordered_projects(cx).len();
+        self.rail_press = None;
+        let Some(drag) = self.rail_drag.take() else {
+            return;
+        };
         let pointer = window.mouse_position();
-        let bounds = self.rail_scroll.bounds();
-        let offset_y = self.rail_scroll.offset().y;
-        let (inside, target_index) = slot_hit(pointer, bounds, offset_y, count, zoom_scale(window));
-        self.rail_drag = None;
+        let scale = zoom_scale(window);
+        let lifted = drag.lifted || moved_past(drag.origin, pointer, scale);
+        if !lifted {
+            if let Some(nav) = self.nav.upgrade() {
+                nav.update(cx, |n, cx| n.open_project(&dragged.path, cx));
+            }
+            cx.notify();
+            return;
+        }
+        let (inside, target_index) = if pointer == drag.pointer {
+            (drag.inside, drag.target_index)
+        } else {
+            let count = self.ordered_projects(cx).len();
+            let bounds = self.rail_scroll.bounds();
+            let offset_y = clamped_offset_y(&self.rail_scroll);
+            slot_hit(pointer, bounds, offset_y, count, scale)
+        };
         if inside {
             self.commit_rail_reorder(&dragged.path, target_index, cx);
         }
@@ -336,6 +434,7 @@ impl Sidebar {
     }
 
     pub(super) fn cancel_rail_drag(&mut self, cx: &mut Context<Self>) {
+        self.rail_press = None;
         if self.rail_drag.take().is_some() {
             cx.notify();
         }
@@ -350,44 +449,54 @@ impl Sidebar {
         let Some(next) = move_path(&current, path, target_index) else {
             return;
         };
-        self.reorder_seq = self.reorder_seq.wrapping_add(1);
-        let seq = self.reorder_seq;
-        self.pending_order = Some(PendingOrder {
-            seq,
-            paths: next.clone(),
-            after_read: None,
-        });
-        let request = next.clone();
+        self.rail_saves.shown = Some(next.clone());
+        self.rail_saves.floor = None;
+        if self.rail_saves.in_flight {
+            self.rail_saves.queued = Some(next);
+            return;
+        }
+        self.send_rail_reorder(next, cx);
+    }
+
+    fn send_rail_reorder(&mut self, order: Vec<String>, cx: &mut Context<Self>) {
+        self.rail_saves.in_flight = true;
+        let request = order.clone();
         call_on(
             &self.services.connection,
             &self.services.io,
             move |c| async move { c.reorder_projects(request).await },
             move |this, result, cx| {
-                let still_current = this.pending_order.as_ref().is_some_and(|p| p.seq == seq);
+                this.rail_saves.in_flight = false;
+                if let Some(queued) = this.rail_saves.queued.take() {
+                    this.send_rail_reorder(queued, cx);
+                    cx.notify();
+                    return;
+                }
                 match result {
-                    Ok(()) if still_current => {
-                        let matched = this
-                            .projects(cx)
-                            .is_some_and(|live| same_order(live, &next));
+                    Ok(()) => {
+                        let query = this.services.bootstrap.read(cx);
+                        let matched = query.settled()
+                            && query.error().is_none()
+                            && this
+                                .projects(cx)
+                                .is_some_and(|live| same_order(live, &order));
                         if matched {
-                            this.pending_order = None;
+                            this.rail_saves.shown = None;
+                            this.rail_saves.floor = None;
                         } else {
-                            let after = this.services.bootstrap.read(cx).value_read();
-                            if let Some(pending) = &mut this.pending_order {
-                                pending.after_read = Some(after);
-                            }
+                            this.rail_saves.floor = Some(query.fetches());
                             this.services.bootstrap.update(cx, |q, cx| q.invalidate(cx));
                         }
                         cx.notify();
                     }
-                    Err(err) if still_current => {
-                        this.pending_order = None;
+                    Err(err) => {
+                        this.rail_saves.shown = None;
+                        this.rail_saves.floor = None;
                         if let Some(nav) = this.nav.upgrade() {
                             nav.update(cx, |n, cx| n.fail(&err, cx));
                         }
                         cx.notify();
                     }
-                    _ => {}
                 }
             },
             cx,
@@ -402,6 +511,10 @@ impl Sidebar {
         let Some(drag) = &mut self.rail_drag else {
             return;
         };
+        if !drag.lifted {
+            drag.auto_scroll = None;
+            return;
+        }
         let delta = edge_scroll_delta(drag.pointer, bounds, scale);
         if delta == 0.0 || !can_scroll(f32::from(offset.y), f32::from(max_offset.y), delta) {
             drag.auto_scroll = None;
@@ -428,6 +541,10 @@ impl Sidebar {
                         let Some(drag) = &mut this.rail_drag else {
                             return false;
                         };
+                        if !drag.lifted {
+                            drag.auto_scroll = None;
+                            return false;
+                        }
                         let delta = edge_scroll_delta(drag.pointer, bounds, scale);
                         if delta == 0.0
                             || !can_scroll(f32::from(offset.y), f32::from(max_offset.y), delta)

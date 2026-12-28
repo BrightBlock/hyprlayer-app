@@ -151,9 +151,9 @@ pub struct Sidebar {
     renders: u64,
     hovered_tile: Option<SharedString>,
     rail_scroll: ScrollHandle,
+    rail_press: Option<(String, gpui::Point<gpui::Pixels>)>,
     rail_drag: Option<rail_drag::RailDrag>,
-    pending_order: Option<rail_drag::PendingOrder>,
-    reorder_seq: u64,
+    rail_saves: rail_drag::ReorderSaves,
     library_focus: FocusHandle,
     thoughts: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
@@ -515,9 +515,9 @@ impl Sidebar {
             renders: 0,
             hovered_tile: None,
             rail_scroll: ScrollHandle::new(),
+            rail_press: None,
             rail_drag: None,
-            pending_order: None,
-            reorder_seq: 0,
+            rail_saves: rail_drag::ReorderSaves::default(),
             library_focus: cx.focus_handle().tab_stop(true),
             thoughts: None,
             _subscriptions: subscriptions,
@@ -1358,7 +1358,7 @@ fn project_menu(
 
 impl Sidebar {
     fn hover_tile(&mut self, key: &SharedString, on: bool, cx: &mut Context<Self>) {
-        if on && self.rail_drag.is_some() {
+        if on && self.rail_drag_lifted() {
             return;
         }
         if key.as_ref() == "rail-library"
@@ -1387,7 +1387,8 @@ impl Sidebar {
                 self.rail_drag = None;
             }
         }
-        let dragging = self.rail_drag.is_some();
+        self.sync_rail_drag_scroll(ordered.len(), window);
+        let dragging = self.rail_drag_lifted();
         let t = tokens(cx);
         let hover = RailHover {
             hovered: self.hovered_tile.clone(),
@@ -1445,6 +1446,7 @@ impl Sidebar {
         let dragged_slot = self
             .rail_drag
             .as_ref()
+            .filter(|drag| drag.lifted)
             .map(|drag| (drag.path.as_str(), drag.inside));
         let badges = face::badges(&projects, self.features);
         let all = self
@@ -1497,10 +1499,21 @@ impl Sidebar {
                 );
                 let badge = face::face_badge(&face, face::Look::RAIL, "project", &path, t);
                 let (nav, menu_nav, menu_path) = (nav.clone(), nav.clone(), path.clone());
-                let (drag_sidebar, drag_face, drag_name, drag_path) = (
+                let (
+                    drag_sidebar,
+                    press_sidebar,
+                    click_sidebar,
+                    drag_face,
+                    drag_name,
+                    drag_path,
+                    press_path,
+                ) = (
+                    sidebar.clone(),
+                    sidebar.clone(),
                     sidebar.clone(),
                     face.clone(),
                     project.mapped_name.clone(),
+                    path.clone(),
                     path.clone(),
                 );
                 let title = match (state, self.props.compact, self.props.sidebar_collapsed) {
@@ -1530,10 +1543,19 @@ impl Sidebar {
                             .size(zpx(TILE))
                             .child(
                                 tile.on_click(move |_, _, cx| {
+                                    let _ = click_sidebar.update(cx, |this, _| {
+                                        this.clear_rail_press();
+                                    });
                                     let _ = nav.update(cx, |n, cx| n.open_project(&path, cx));
                                 })
                                 .when(can_drag, |el| {
-                                    el.on_drag(
+                                    let ghost_sidebar = drag_sidebar.clone();
+                                    el.on_mouse_down(MouseButton::Left, move |e, _, cx| {
+                                        let _ = press_sidebar.update(cx, |this, _| {
+                                            this.record_rail_press(press_path.clone(), e.position);
+                                        });
+                                    })
+                                    .on_drag(
                                         rail_drag::DraggedProject { path: drag_path },
                                         move |dragged, _, window, cx| {
                                             let _ = drag_sidebar.update(cx, |this, cx| {
@@ -1545,6 +1567,7 @@ impl Sidebar {
                                             });
                                             cx.new(|_| {
                                                 rail_drag::DraggedProjectTile::new(
+                                                    ghost_sidebar.clone(),
                                                     drag_face.clone(),
                                                     drag_name.clone(),
                                                     dragged.path.clone(),

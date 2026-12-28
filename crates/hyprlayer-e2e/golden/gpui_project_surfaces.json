@@ -376,14 +376,18 @@
         },
         {
           "evidence": {
+            "ghost3px": false,
+            "ghost5px": false,
             "menuOpen": true,
+            "opened3px": "$SANDBOX/home/code/demo",
+            "opened5px": "$SANDBOX/home/code/cache",
             "route": {
               "page": "board",
               "project": "$SANDBOX/home/code/tools",
               "workstream": null
             }
           },
-          "guard": "a plain click still opens the project and right-click still opens its menu",
+          "guard": "plain, 3 px and 5 px presses open the project without lifting, and right-click opens its menu",
           "ok": true
         },
         {
@@ -498,9 +502,29 @@
         },
         {
           "evidence": {
+            "server": [
+              "$SANDBOX/home/code/demo",
+              "$SANDBOX/home/code/tools",
+              "$SANDBOX/home/code/cache",
+              "$FOLDER"
+            ],
+            "stalled": [
+              "$SANDBOX/home/code/demo",
+              "$SANDBOX/home/code/tools",
+              "$SANDBOX/home/code/cache",
+              "$FOLDER"
+            ]
+          },
+          "guard": "two rapid reorders while stalled settle on the newest order",
+          "ok": true
+        },
+        {
+          "evidence": {
             "lastBeforeVisible": false,
             "lastDuringVisible": true,
-            "thirdIndexAfter": 13
+            "thirdIndexAfter": 13,
+            "wheelDroppedInShownSlot": true,
+            "wheelMovedSlot": true
           },
           "guard": "dragging near the bottom edge of an overflowing rail scrolls down and lands past the visible fold",
           "ok": true
