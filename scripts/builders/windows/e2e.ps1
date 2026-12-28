@@ -87,6 +87,7 @@ $env:PATH = (@($zigDir) + ($env:PATH.Split(';') | Where-Object {
 # Every home and temp variable inside $Work, so nothing a run leaves lands in the user's profile.
 if (-not $env:CARGO_HOME) { $env:CARGO_HOME = Join-Path $env:USERPROFILE '.cargo' }
 if (-not $env:RUSTUP_HOME) { $env:RUSTUP_HOME = Join-Path $env:USERPROFILE '.rustup' }
+if (-not $env:XDG_CACHE_HOME) { $env:XDG_CACHE_HOME = Join-Path $env:USERPROFILE '.cache' }
 $home_ = Join-Path $Work 'home'
 $env:CARGO_TARGET_DIR = Join-Path $Work 'target'
 $env:ZIG_GLOBAL_CACHE_DIR = Join-Path $Work 'zig-cache'
