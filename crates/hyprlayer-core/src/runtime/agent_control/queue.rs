@@ -67,6 +67,7 @@ impl AgentControlService<'_> {
         .await?
         .ok_or_else(|| CoreError::LeadQueueItemGone { id: id.into() })?;
         self.announce_queue(project_path);
+        self.handover_moved(started.handover_id.as_deref()).await;
         Ok(started)
     }
 
@@ -85,6 +86,7 @@ impl AgentControlService<'_> {
                 .await?
                 .ok_or_else(|| CoreError::LeadQueueItemGone { id: id.into() })?;
         self.announce_queue(project_path);
+        self.handover_moved(done.handover_id.as_deref()).await;
         Ok(done)
     }
 
@@ -94,10 +96,11 @@ impl AgentControlService<'_> {
             project_path.to_string(),
             id.to_string(),
         );
-        if !blocking(move || db.remove_lead_queue_item(&path, &item_id)).await? {
-            return Err(CoreError::LeadQueueItemGone { id: id.into() });
-        }
+        let removed = blocking(move || db.remove_lead_queue_item(&path, &item_id))
+            .await?
+            .ok_or_else(|| CoreError::LeadQueueItemGone { id: id.into() })?;
         self.announce_queue(project_path);
+        self.handover_moved(removed.handover_id.as_deref()).await;
         Ok(())
     }
 
@@ -108,7 +111,7 @@ impl AgentControlService<'_> {
         Ok(())
     }
 
-    fn announce_queue(&self, project_path: &str) {
+    pub(super) fn announce_queue(&self, project_path: &str) {
         let _ = self.runtime.events.send(RuntimeEvent::LeadQueueChanged {
             project_path: project_path.to_string(),
         });

@@ -1,6 +1,7 @@
 mod goals;
 mod lead_handoffs;
 mod lead_queue;
+mod lead_threads;
 mod library;
 mod migrations;
 mod partial_replies;
@@ -14,6 +15,7 @@ mod workstreams;
 
 pub use goals::*;
 pub use lead_handoffs::{LeadHandoff, notice_author_id};
+pub(crate) use lead_threads::{NewLeadMessage, StoredMessage, StoredThread, project_labels};
 pub use library::*;
 pub use projects::*;
 pub use pty_agents::*;

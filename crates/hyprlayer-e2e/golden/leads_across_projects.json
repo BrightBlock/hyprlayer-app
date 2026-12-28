@@ -1,0 +1,490 @@
+{
+  "scenario": "leads_across_projects",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "docsSite": "agent_control_denied: agent control refused this: that project has no Lead to message",
+            "leads": [
+              "orders-api on codex"
+            ],
+            "pathShown": false
+          },
+          "guard": "it sees the one other Lead by name, without a path, and docs-site has none to message",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "refusal": "invalid_arguments: `reply_to` names a message in that thread"
+          },
+          "guard": "an answer to a message that doesn't exist is refused",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "messageAgent": "agent_control_denied: agent control refused this: that belongs to another project",
+            "readAgent": "agent_control_denied: agent control refused this: that belongs to another project"
+          },
+          "guard": "reading or messaging that Lead's session directly is still refused",
+          "ok": true
+        }
+      ],
+      "step": "a Lead finds the other projects' Leads and reaches nothing else of theirs"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "reviews": [
+              "modes $QUESTION"
+            ],
+            "state": "waiting",
+            "unheard": true,
+            "why": "modes"
+          },
+          "guard": "it is held whatever it says, and the user's review list shows it",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "refusals": [
+              "agent_control_denied: agent control refused this: decide_lead_review is never open to agents: only the user approves what one Lead asks of another",
+              "agent_control_denied: agent control refused this: allow_lead_thread is never open to agents: only the user approves what one Lead asks of another"
+            ]
+          },
+          "guard": "the Lead that sent it can neither approve it nor allow its thread",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "header": "[from agent \"Lead Engineer, storefront\" · $SHOP_LEAD]",
+            "heard": true
+          },
+          "guard": "the user's approval sends it, once, under the asking project's name",
+          "ok": true
+        }
+      ],
+      "step": "with one Lead in auto, a question waits for the user, and no agent can approve it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "answer": "sending",
+            "answerRead": true,
+            "reply": "waiting",
+            "replyRead": true
+          },
+          "guard": "the first reply waits, and the answer to it goes straight through",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "handover": "modes",
+            "marked": "marked"
+          },
+          "guard": "an allowed thread covers neither a marked request nor new work",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "itsView": true,
+            "sendersView": true
+          },
+          "guard": "the other Lead's tools show neither what waits nor what was declined; the sender's show both",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "neverSent": true,
+            "senderTold": true
+          },
+          "guard": "one the user declines never reaches the other Lead, and the sender is told",
+          "ok": true
+        }
+      ],
+      "step": "the other Lead asks back, and the user allows the rest of the thread"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "queued": [],
+            "refusal": "agent_control_denied: agent control refused this: that handover waits for the user, so nothing can be done with it yet"
+          },
+          "guard": "accepting it early is refused and queues nothing",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "askerHeard": true,
+            "offered": true,
+            "queue": [
+              "Order list endpoint for storefront"
+            ],
+            "state": "accepted"
+          },
+          "guard": "accepting it queues it once under the project that asked, however often it is said",
+          "ok": true
+        }
+      ],
+      "step": "work waiting for the user can't be accepted; once approved it joins that project's queue"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "askerHeard": true,
+            "followUpRead": true,
+            "started": "ok",
+            "state": "done",
+            "whileRunning": [
+              "accepted working true"
+            ]
+          },
+          "guard": "the asking Lead hears it finished, once, and its follow-up reaches the other",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "thread": [
+              "storefront message: delivered",
+              "orders-api message: delivered",
+              "storefront message: delivered",
+              "storefront handover: delivered",
+              "orders-api accepted: delivered",
+              "orders-api done: delivered",
+              "storefront message: delivered"
+            ]
+          },
+          "guard": "the other Lead reads the thread in order, without the message the user declined",
+          "ok": true
+        }
+      ],
+      "step": "the work runs and finishes, and the thread goes on after it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "refusals": [
+              "invalid_arguments: link.md can't be handed over: it isn't in your scratch folder",
+              "invalid_arguments: ../../../outside.md can't be handed over: it isn't in your scratch folder",
+              "invalid_arguments: missing.md can't be handed over: it isn't there",
+              "invalid_arguments: . can't be handed over: it isn't a regular file"
+            ]
+          },
+          "guard": "a handover's file must be a regular file inside the Lead's scratch folder",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "read": true,
+            "state": "sending",
+            "wholeFile": true
+          },
+          "guard": "it is sent at once, the long brief as a file beside a short message",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "accept": "agent_control_denied: agent control refused this: you sent that handover back, so it waits for the user; you hear when they decide",
+            "approve": [
+              "agent_control_denied: agent control refused this: decide_lead_review is never open to agents: only the user approves what one Lead asks of another",
+              "agent_control_denied: agent control refused this: allow_lead_thread is never open to agents: only the user approves what one Lead asks of another"
+            ],
+            "reviews": [
+              "sent_back $RISKY"
+            ],
+            "state": "sent_back"
+          },
+          "guard": "sent back, it waits for the user in the asking project, and neither Lead can move it",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "secondReturn": "invalid_arguments: the user already approved that handover after you sent it back: accept or decline it",
+            "state": "accepted",
+            "told": true
+          },
+          "guard": "after the user's approval it can be accepted, but not sent back again",
+          "ok": true
+        }
+      ],
+      "step": "with both Leads in bypass, work goes straight through, and a risky one comes back to the user"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "reportDone": "invalid_arguments: that handover is already removed",
+            "told": true
+          },
+          "guard": "the asking Lead hears of the removal, and the removed work can't be reported done",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "state": "declined",
+            "told": true,
+            "withoutReason": "invalid_arguments: say why, in `reason`"
+          },
+          "guard": "a decline needs a reason, and the asking Lead reads it",
+          "ok": true
+        }
+      ],
+      "step": "the user removes that item, and a declined handover comes back with its reason"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "first": "sending",
+            "newRead": true,
+            "oldRead": 0,
+            "wasStarting": true
+          },
+          "guard": "the Lead that was starting gets the new work, and never the work it replaced",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "sent": "sending",
+            "unread": true,
+            "waits": true,
+            "wasStarting": true
+          },
+          "guard": "a message sent before the mode was lowered waits for the user once it is",
+          "ok": true
+        }
+      ],
+      "step": "work replaced, and a mode lowered, while the other Lead is still starting"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "after": "delivered",
+            "beforeReading": "sending",
+            "read": 1,
+            "shown": true
+          },
+          "guard": "it is not counted as delivered until the Lead reads it, which it does once, after its restart",
+          "ok": true
+        }
+      ],
+      "step": "a Lead stops after a message shows in its chat and before it reads it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "handed": true,
+            "sent": "sending",
+            "waits": true
+          },
+          "guard": "it was with that Lead, unread, and now waits in the review list",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "read": 0,
+            "relaunched": true
+          },
+          "guard": "relaunching that Lead does not give it the message the user has yet to decide on",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "read": true,
+            "times": 1
+          },
+          "guard": "the user's approval then sends it, once",
+          "ok": true
+        }
+      ],
+      "step": "a message handed to a busy Lead comes back to the user once the modes change and that Lead stops"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "handed": true,
+            "nextRead": true,
+            "sent": "sending",
+            "unread": true,
+            "waits": true
+          },
+          "guard": "the dropped one waits for the user, and the approved one behind it is read",
+          "ok": true
+        }
+      ],
+      "step": "a busy Lead drops a message unread after a mode was lowered, with another behind it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "afterTheSettingChanged": "modes",
+            "read": true,
+            "sent": "sending"
+          },
+          "guard": "that lets a message through, until the user changes the setting",
+          "ok": true
+        }
+      ],
+      "step": "the user picks bypass in each Lead's own chat, above the Lead setting"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "asked": true,
+            "openQuestions": 1,
+            "readMeanwhile": 0
+          },
+          "guard": "its question stays open and unanswered while they wait",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "arrived": true,
+            "crashed": true,
+            "inOrder": true,
+            "once": true
+          },
+          "guard": "after the crash the Lead reads each once, in the order sent",
+          "ok": true
+        }
+      ],
+      "step": "messages reach a Lead that is asking the user something, and the server dies before it reads them"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "startedAndRead": true,
+            "wasRunning": false
+          },
+          "guard": "the first of them starts the Lead that wasn't running",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "held": true,
+            "next": "sending",
+            "readAfter": true,
+            "sentAlone": 20,
+            "why": "unattended"
+          },
+          "guard": "the message after the cap waits even in bypass, and one decision lets them go on",
+          "ok": true
+        }
+      ],
+      "step": "two Leads left alone stop at the cap until the user steps in"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "oldFile": false,
+            "ownFile": true,
+            "read": true
+          },
+          "guard": "it names a file in that Lead's own folder, and the Lead before it gets nothing",
+          "ok": true
+        }
+      ],
+      "step": "a long handover reaches the Lead that takes over on another engine"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "handed": true,
+            "next": "modes",
+            "running": true,
+            "unreadOnesWait": true
+          },
+          "guard": "both Leads run again, and every message between them waits for the user",
+          "ok": true
+        }
+      ],
+      "step": "the user lowers the Leads' mode, and the server restarts with a message unread by each"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "accept": "invalid_arguments: that handover is still on its way to you",
+            "handed": true
+          },
+          "guard": "a handover its Lead has not read yet can't be answered",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "givenToTheOldOne": 0,
+            "read": true,
+            "times": 1
+          },
+          "guard": "the Lead on the new engine reads it, once, and the old one is not given it again",
+          "ok": true
+        }
+      ],
+      "step": "the user switches a Lead's engine, and the server restarts before the old Lead has read its message"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "handed": true,
+            "read": true,
+            "readByTheOldOne": true,
+            "times": 1,
+            "wasStarting": true
+          },
+          "guard": "the Lead that took over reads it too, once",
+          "ok": true
+        }
+      ],
+      "step": "a Lead reads a message while the Lead that takes over from it is still starting"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "kept": true,
+            "name": "orders-api",
+            "settled": true,
+            "told": true,
+            "waits": false
+          },
+          "guard": "every message is still there under the removed project's name, with nothing left waiting or sending",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "finished": "ok",
+            "queue": [
+              "Show the total for orders-api"
+            ],
+            "refusal": "agent_control_denied: agent control refused this: that project has no Lead to message"
+          },
+          "guard": "the work it had asked for can still be finished, and a new message is refused plainly",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "found": true,
+            "rowsLeft": 0
+          },
+          "guard": "the same folder added again finds its threads, and they go once both projects are gone",
+          "ok": true
+        }
+      ],
+      "step": "a project removed from hyprlayer leaves the other's record whole"
+    }
+  ]
+}

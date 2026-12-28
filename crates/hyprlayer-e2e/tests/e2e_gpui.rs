@@ -20,6 +20,7 @@ mod gpui_hosts;
 mod gpui_idle;
 mod gpui_lead_ask;
 mod gpui_lead_codex_sign_in;
+mod gpui_lead_reviews;
 mod gpui_library;
 mod gpui_mid_turn;
 mod gpui_onboarding;

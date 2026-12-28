@@ -11,6 +11,7 @@ pub enum Topic {
     Worktree,
     ActiveSessions,
     LeadQueue,
+    LeadThreads,
     Docs,
     /// The Library's lists and counts, which a read toggle changes too.
     DocLists,
@@ -45,6 +46,7 @@ pub fn topics_for(event: &RuntimeEvent) -> &'static [Topic] {
         }
         E::PtyAgentChanged { .. } => &[Topic::PtyAgents],
         E::LeadQueueChanged { .. } => &[Topic::LeadQueue],
+        E::LeadThreadsChanged { .. } => &[Topic::LeadThreads],
         // A read toggle leaves the bytes alone.
         E::ThoughtsIndexUpdated { .. }
         | E::DocStateChanged {
@@ -101,6 +103,15 @@ pub fn for_project(path: impl Into<String>) -> impl Fn(&RuntimeEvent) -> bool {
         RuntimeEvent::WorkstreamsChanged { project_path }
         | RuntimeEvent::WorkstreamArchiving { project_path, .. }
         | RuntimeEvent::LeadQueueChanged { project_path } => project_path == &path,
+        RuntimeEvent::LeadThreadsChanged { project_paths, .. } => project_paths.contains(&path),
+        _ => true,
+    }
+}
+
+pub fn for_lead_thread(thread: impl Into<String>) -> impl Fn(&RuntimeEvent) -> bool {
+    let thread = thread.into();
+    move |event| match event {
+        RuntimeEvent::LeadThreadsChanged { thread_id, .. } => thread_id == &thread,
         _ => true,
     }
 }

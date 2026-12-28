@@ -620,6 +620,8 @@ pub const GOAL_PROMPT_NAME: &str = "hyprlayer:goal";
 
 pub const RESTART_PROMPT_NAME: &str = "hyprlayer:restart";
 
+pub const LEAD_NOTE: &str = "\n\nFor the agent: ";
+
 pub fn from_hyprlayer(text: &str) -> bool {
     text.starts_with("[from hyprlayer]") || text.starts_with("[from hyprlayer · ")
 }

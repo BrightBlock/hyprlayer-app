@@ -11,9 +11,10 @@ use hyprlayer_core::runtime::goals::{GoalTarget, StartGoalRequest};
 use hyprlayer_core::runtime::reviews::AddReviewCommentRequest;
 use hyprlayer_core::{ScriptKind, Stage, WorktreeMode};
 use hyprlayer_models::{
-    AgentCaller, AgentControlLevel, AgentWhoami, GoalLimits, GoalSource, GoalSpec, LeadWriteScope,
-    MessageDelivery, PromptAnswer, PtyAgent, RevealTarget, ReviewSide, SessionEvent,
-    SpawnPtyAgentRequest, SpawnSessionRequest, SpawnedAgent, WaitUntil, WakeCondition,
+    AgentCaller, AgentControlLevel, AgentWhoami, GoalLimits, GoalSource, GoalSpec,
+    LeadHandoverUpdate, LeadMessageDraft, LeadWriteScope, MessageDelivery, PromptAnswer, PtyAgent,
+    RevealTarget, ReviewSide, SessionEvent, SpawnPtyAgentRequest, SpawnSessionRequest,
+    SpawnedAgent, WaitUntil, WakeCondition,
 };
 use hyprlayer_proto::WireError;
 use serde_json::{Value, json};
@@ -100,6 +101,30 @@ fn workstream_arg() -> Value {
     } })
 }
 
+fn to_a_lead(handover: bool) -> Value {
+    let mut properties = json!({
+        "project": { "type": "string", "description": "The other project, as list_leads names it; opens a new thread." },
+        "thread_id": { "type": "string", "description": "An open thread to write in; or give project." },
+        "reply_to": { "type": "string", "description": "The message in that thread this answers." },
+        "summary": { "type": "string", "description": "One or two plain sentences the user can decide on at a glance." },
+        "text": { "type": "string", "description": "All of it. Left out, the summary is the whole message." },
+        "file": { "type": "string", "description": "A text file in your scratch folder to send in place of text." },
+        "risks": {
+            "type": "array",
+            "items": { "type": "string", "enum": ["release", "data_loss", "force_push", "secrets"] },
+            "description": "Required when it involves a release or deploy, deleting data, a force-push, or a change to secrets or permissions. The user then always reviews it.",
+        },
+    });
+    let mut required = vec!["summary"];
+    if handover {
+        properties["title"] =
+            json!({ "type": "string", "description": "What the work is, in a few words." });
+        properties["replaces"] = json!({ "type": "string", "description": "Your earlier handover this takes the place of, while nobody has accepted it." });
+        required.push("title");
+    }
+    json!({ "type": "object", "required": required, "properties": properties })
+}
+
 fn session_arg() -> Value {
     json!({ "type": "object", "required": ["session_id"], "properties": {
         "session_id": { "type": "string" },
@@ -155,9 +180,17 @@ fn with_props(mut base: Value, extra: Value) -> Value {
 }
 
 /// Listed only to a project's Lead.
-const LEAD_TOOLS: [&str; 2] = ["commit_workstream", "lead_memory"];
+const LEAD_TOOLS: [&str; 7] = [
+    "commit_workstream",
+    "lead_memory",
+    "list_leads",
+    "read_lead_thread",
+    "message_lead",
+    "hand_over",
+    "update_handover",
+];
 
-const TOOLS: [Tool; 42] = [
+const TOOLS: [Tool; 47] = [
     Tool {
         name: READ_TOOLS[0],
         description: "Who this agent is to hyprlayer: its session or terminal, workstream, project and control level.",
@@ -397,6 +430,46 @@ const TOOLS: [Tool; 42] = [
             "new_name": { "type": "string" },
             "content": { "type": "string" },
         } })
+        },
+    },
+    Tool {
+        name: "list_leads",
+        description: "Lists the other projects that have a Lead: the project's name, its engine, whether it is running, and your threads with it.",
+        read_only: false,
+        schema: no_args,
+    },
+    Tool {
+        name: "read_lead_thread",
+        description: "Reads one thread with another project's Lead in order, with what waits for the user marked `waiting` in its place.",
+        read_only: false,
+        schema: || {
+            json!({ "type": "object", "required": ["thread_id"], "properties": {
+                "thread_id": { "type": "string" },
+            } })
+        },
+    },
+    Tool {
+        name: "message_lead",
+        description: "Writes to another project's Lead: a question, an answer or a follow-up. It goes straight through when both Leads run in bypass mode; otherwise the user reviews it first, and the result says so. A Lead that isn't running is started. Never ask that Lead to do work this way; use hand_over.",
+        read_only: false,
+        schema: || to_a_lead(false),
+    },
+    Tool {
+        name: "hand_over",
+        description: "Asks another project's Lead to do work. That Lead checks it, then accepts it into its queue, declines it, or sends it back for the user to check; you hear each, and hear when it is done or blocked.",
+        read_only: false,
+        schema: || to_a_lead(true),
+    },
+    Tool {
+        name: "update_handover",
+        description: "Answers a handover another project's Lead gave you, or reports on one you accepted. `needs_user` sends it back for the user to check. `needs_user`, `declined` and `blocked` need a reason. Repeating the same answer changes nothing.",
+        read_only: false,
+        schema: || {
+            json!({ "type": "object", "required": ["id", "update"], "properties": {
+                "id": { "type": "string", "description": "The handover's id." },
+                "update": { "type": "string", "enum": ["accepted", "needs_user", "declined", "done", "blocked"] },
+                "reason": { "type": "string", "description": "One plain sentence for the other Lead and the user." },
+            } })
         },
     },
     Tool {
@@ -1084,6 +1157,48 @@ pub(crate) async fn call_tool(agent: &Agent, name: &str, args: &Value) -> Result
                         .map_err(|e| bad_args(format!("lead_memory: {e}")))?,
                 )
                 .await
+        }
+        "list_leads" => encode(client.list_peer_leads().await?),
+        "read_lead_thread" => encode(
+            client
+                .read_lead_thread(required(args, "thread_id")?.into())
+                .await?,
+        ),
+        "message_lead" | "hand_over" => {
+            let handover = name == "hand_over";
+            if handover {
+                required(args, "title")?;
+            } else if arg(args, "title").is_some() {
+                return Err(bad_args("only hand_over takes a `title`"));
+            }
+            encode(
+                client
+                    .send_lead_message(LeadMessageDraft {
+                        project: arg(args, "project").map(str::to_string),
+                        thread_id: arg(args, "thread_id").map(str::to_string),
+                        reply_to: arg(args, "reply_to").map(str::to_string),
+                        summary: required(args, "summary")?.into(),
+                        text: arg(args, "text").map(str::to_string),
+                        file: arg(args, "file").map(str::to_string),
+                        risks: parsed(args, "risks")?.unwrap_or_default(),
+                        title: arg(args, "title").map(str::to_string),
+                        replaces: arg(args, "replaces").map(str::to_string),
+                    })
+                    .await?,
+            )
+        }
+        "update_handover" => {
+            let update = parsed::<LeadHandoverUpdate>(args, "update")?
+                .ok_or_else(|| bad_args("`update` is required"))?;
+            encode(
+                client
+                    .update_lead_handover(
+                        required(args, "id")?.into(),
+                        update,
+                        arg(args, "reason").map(str::to_string),
+                    )
+                    .await?,
+            )
         }
         "commit_workstream" => encode(
             client

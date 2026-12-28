@@ -50,9 +50,7 @@ pub struct SentMessage {
 }
 
 pub fn sent_message(name: &str, input: Option<&Map<String, Value>>) -> Option<SentMessage> {
-    let own = ["mcp__hyprlayer__", "hyprlayer_"]
-        .iter()
-        .find_map(|prefix| name.strip_prefix(prefix));
+    let own = own_tool(name);
     let (to, text, waits): (&[&str], &[&str], bool) = match (name, own) {
         ("SendMessage", _) => (
             &["to", "recipient"],
@@ -64,6 +62,7 @@ pub fn sent_message(name: &str, input: Option<&Map<String, Value>>) -> Option<Se
             &["text", "message"],
             tool == "prompt_and_wait",
         ),
+        (_, Some("message_lead" | "hand_over")) => (&["project"], &["text", "summary"], false),
         _ => return None,
     };
     let field = |keys: &[&str]| {
@@ -73,11 +72,27 @@ pub fn sent_message(name: &str, input: Option<&Map<String, Value>>) -> Option<Se
             .trim()
             .to_string()
     };
+    let title =
+        Some(field(&["title"])).filter(|title| own == Some("hand_over") && !title.is_empty());
+    let to = Some(field(to)).filter(|to| !to.is_empty() || !is_letter(name));
     Some(SentMessage {
-        to: field(to),
-        text: field(text),
+        to: to.unwrap_or_else(|| "another project's Lead".into()),
+        text: match title {
+            Some(title) => format!("{title}\n\n{}", field(text)),
+            None => field(text),
+        },
         waits,
     })
+}
+
+pub fn is_letter(name: &str) -> bool {
+    matches!(own_tool(name), Some("message_lead" | "hand_over"))
+}
+
+fn own_tool(name: &str) -> Option<&str> {
+    ["mcp__hyprlayer__", "hyprlayer_"]
+        .iter()
+        .find_map(|prefix| name.strip_prefix(prefix))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

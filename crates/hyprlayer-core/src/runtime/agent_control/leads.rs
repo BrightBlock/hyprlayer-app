@@ -18,12 +18,12 @@ use crate::settings::LeadSettings;
 use crate::store::{Session, Workstream};
 
 #[derive(Default)]
-struct LeadMessage<'a> {
-    text: &'a str,
-    docs: &'a [String],
-    prompt: Option<&'a str>,
-    nonce: Option<&'a str>,
-    context: SendContext,
+pub(super) struct LeadMessage<'a> {
+    pub(super) text: &'a str,
+    pub(super) docs: &'a [String],
+    pub(super) prompt: Option<&'a str>,
+    pub(super) nonce: Option<&'a str>,
+    pub(super) context: SendContext,
 }
 
 pub(super) const LEAD_TITLE: &str = "Lead Engineer";
@@ -155,7 +155,7 @@ impl AgentControlService<'_> {
         }
         let path = project_path.to_string();
         self.runtime
-            .settings
+            .settings()
             .update(move |settings| {
                 let mut lead = settings.agent_control.lead();
                 match harness {
@@ -335,7 +335,7 @@ impl AgentControlService<'_> {
             .map(|()| None)
     }
 
-    async fn deliver_lead(
+    pub(super) async fn deliver_lead(
         &self,
         main: Workstream,
         previous: Option<Session>,
@@ -373,7 +373,7 @@ impl AgentControlService<'_> {
                 self.resume_exited_lead(session, main.project_path, mode)
                     .await?;
             }
-            self.note_human_turn(&id);
+            self.note_turn_by(context.author.as_ref(), &id);
             sessions
                 .send(&id, text, docs, prompt, nonce, context)
                 .await?;
@@ -436,7 +436,7 @@ impl AgentControlService<'_> {
     }
 
     /// For a caller holding the session's op lock.
-    async fn resume_exited_lead(
+    pub(super) async fn resume_exited_lead(
         &self,
         session: Session,
         project_path: String,
@@ -563,12 +563,14 @@ impl AgentControlService<'_> {
     async fn retire(&self, project: &str, never_ran: &str) -> Result<()> {
         let (db, id) = (self.runtime.db.clone(), never_ran.to_string());
         let data = self.runtime.paths.app_data_dir.clone();
+        let changing = self.runtime.lead_clearance.write().await;
         let back = blocking(move || {
             let back = db.retire_unlaunched_lead(&id)?;
             lead_dirs::remove(&data, &id);
             Ok(back)
         })
         .await?;
+        drop(changing);
         if let Some(back) = back {
             self.deliver_held_notices(&back).await;
             self.relink(project, never_ran, &back);
@@ -618,7 +620,7 @@ impl AgentControlService<'_> {
     }
 
     /// A Lead row's project and the Lead that sits there; `None` for a caller that is no Lead row.
-    async fn lead_seat(&self, caller: &AgentCaller) -> Result<Option<LeadSeat>> {
+    pub(super) async fn lead_seat(&self, caller: &AgentCaller) -> Result<Option<LeadSeat>> {
         let AgentCaller::Session { session_id } = caller else {
             return Ok(None);
         };
@@ -654,7 +656,7 @@ impl AgentControlService<'_> {
     }
 
     /// The Lead that sits in a project's main workstream.
-    async fn sitting_lead(&self, main: &str) -> Result<Option<Session>> {
+    pub(super) async fn sitting_lead(&self, main: &str) -> Result<Option<Session>> {
         let (rows, replaced) = self.lead_rows(main).await?;
         Ok(newest_lead(&rows, &replaced).cloned())
     }
@@ -719,7 +721,7 @@ impl AgentControlService<'_> {
         Ok(created.item)
     }
 
-    async fn active_workstreams(&self, project_path: &str) -> Result<Vec<Workstream>> {
+    pub(super) async fn active_workstreams(&self, project_path: &str) -> Result<Vec<Workstream>> {
         self.runtime
             .workstreams()
             .list(ListWorkstreamsRequest {
@@ -730,10 +732,10 @@ impl AgentControlService<'_> {
     }
 }
 
-struct LeadSeat {
-    lead: String,
+pub(super) struct LeadSeat {
+    pub(super) lead: String,
     project: String,
-    sitting: Option<String>,
+    pub(super) sitting: Option<String>,
 }
 
 /// A Lead another has taken over from never sits again, even once its successor is archived.

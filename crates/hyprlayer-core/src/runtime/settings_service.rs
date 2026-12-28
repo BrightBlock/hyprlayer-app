@@ -216,14 +216,26 @@ impl SettingsService<'_> {
     }
 
     pub async fn set(&self, settings: AppSettings) -> Result<()> {
-        self.runtime.settings.set(settings).await
+        self.changing(self.runtime.settings.set(settings)).await
     }
 
     pub async fn update<F>(&self, mutate: F) -> Result<AppSettings>
     where
         F: FnOnce(&mut AppSettings),
     {
-        self.runtime.settings.update(mutate).await
+        self.changing(self.runtime.settings.update(mutate)).await
+    }
+
+    async fn changing<T>(&self, write: impl Future<Output = Result<T>>) -> Result<T> {
+        let _changing = self.runtime.lead_clearance.write().await;
+        let lead_mode = async || self.get().await.agent_control.lead().permission_mode();
+        let before = lead_mode().await;
+        let written = write.await;
+        if lead_mode().await != before {
+            let registry = &self.runtime.session_registry;
+            registry.forget_chosen_lead_modes().await;
+        }
+        written
     }
 
     pub async fn effective_config_for(&self, project_path: &str) -> Result<EffectiveConfig> {

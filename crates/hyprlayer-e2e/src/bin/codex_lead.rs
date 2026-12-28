@@ -26,6 +26,17 @@ fn control(name: &str) -> PathBuf {
     root().join("codex-control").join(name)
 }
 
+fn hold_start() {
+    if !control("start-hold").exists() {
+        return;
+    }
+    let _ = fs::write(control("starting"), "");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while control("start-hold").exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
 fn home() -> PathBuf {
     std::env::var_os("CODEX_HOME").map_or_else(
         || {
@@ -187,6 +198,7 @@ fn app_server(args: &[String]) {
                 "trustStatus": if trusted { "trusted" } else { "untrusted" },
             })).collect::<Vec<_>>() }] }),
             "thread/start" | "thread/resume" => {
+                hold_start();
                 let given = &request["params"]["config"]["hooks.state"][KEY]["trusted_hash"];
                 trusted = given == HASH && !control("distrust").exists();
                 let thread = thread_file();

@@ -33,6 +33,7 @@ use crate::pipeline::{self, Stage};
 use crate::process::binaries::{BinaryKind, parse_semver};
 use crate::review::sidecar;
 use crate::runtime::HyprlayerRuntime;
+use crate::runtime::agent_control::lead_post::ClearedLetter;
 use crate::runtime::agent_control::spawn::session_label;
 use crate::runtime::agent_control::{AgentIdentity, TokenGuard, inject, notices};
 use crate::runtime::doc_status;
@@ -272,6 +273,7 @@ pub struct SendContext {
     pub author: Option<ClientRef>,
     pub sender: Option<super::held::MessageSender>,
     pub now: bool,
+    pub letter: bool,
 }
 
 impl SendContext {
@@ -444,14 +446,27 @@ impl SessionService<'_> {
         let prompt = pipeline::append_docs(text.to_string(), attached_docs);
         let driver = self.live_on_current_settings(session_id, &guard).await?;
 
-        // WHY: a desktop whose link dropped before the reply sends the message again.
-        if let Some(id) = client_message_id
-            && self.runtime.session_actors.took_in(session_id, id).await
-        {
-            return Ok(());
+        // WHY: a desktop whose link dropped before the reply sends the message again. Another
+        // Lead's message was shown before a crash and is still unread, so only this harness counts.
+        let letter = client_message_id.filter(|_| ctx.letter);
+        if let Some(id) = client_message_id {
+            let taken = match ctx.letter {
+                true => {
+                    let registry = &self.runtime.session_registry;
+                    registry.was_handed(session_id, id).await
+                }
+                false => self.runtime.session_actors.took_in(session_id, id).await,
+            };
+            if taken {
+                return Ok(());
+            }
         }
+        let shown = match letter {
+            Some(id) => super::held::is_shown(self.runtime, session_id, id).await,
+            None => false,
+        };
         let nonce = self
-            .reserve_turn(session_id, client_message_id, &ctx, false)
+            .reserve_turn(session_id, client_message_id, &ctx, shown)
             .await?;
         // A session someone is still talking to belongs back in the list.
         let (db, id) = (self.runtime.db.clone(), session_id.to_string());
@@ -465,6 +480,19 @@ impl SessionService<'_> {
             }
             return Err(e);
         }
+        let (prompt, cleared) = match letter {
+            Some(id) => match self.open_letter(session_id, id).await {
+                Ok((text, cleared)) => (text, Some(cleared)),
+                Err(e) => {
+                    self.runtime
+                        .session_actors
+                        .release_user_turn(session_id, id.to_string())
+                        .await;
+                    return Err(e);
+                }
+            },
+            None => (prompt, None),
+        };
         let by_agent = ctx.author.as_ref().is_some_and(ClientRef::is_agent);
         // A desktop keeps its own copy and resends it; an agent's message has only this one.
         let held = match (&nonce, ctx.author) {
@@ -514,6 +542,7 @@ impl SessionService<'_> {
         } else {
             driver.send_next_step(message)
         };
+        drop(cleared);
         if sent.is_err() {
             self.runtime.session_actors.sent_docs.take(
                 session_id,
@@ -522,6 +551,8 @@ impl SessionService<'_> {
             );
         }
         if let (Err(_), Some(nonce)) = (&sent, held) {
+            let registry = &self.runtime.session_registry;
+            registry.unclaim(session_id, nonce).await;
             super::held::release(self.runtime, session_id, nonce).await;
         }
         if let (Ok(()), Some(nonce)) = (&sent, held) {
@@ -540,6 +571,19 @@ impl SessionService<'_> {
                 .await;
         }
         sent
+    }
+
+    async fn open_letter(&self, session_id: &str, id: &str) -> Result<(String, ClearedLetter)> {
+        let control = self.runtime.agent_control();
+        let gone = || CoreError::LeadThreadInvalid {
+            detail: "that message is gone".into(),
+        };
+        let cleared = control
+            .clear_letter(session_id, id)
+            .await?
+            .ok_or_else(gone)?;
+        let text = control.compose(&cleared, session_id).await?;
+        Ok((text, cleared))
     }
 
     /// The one send path for app-originated turns. Held until claude takes it in: unlike a goal
@@ -869,6 +913,7 @@ impl SessionService<'_> {
         let driver = self.require_live(session_id).await?;
         let row = self.require_row(session_id).await?;
         let prev_requested = row.requested_permission_mode;
+        let _changing = self.changing_clearance(row.lead).await;
         // Ahead of the switch, so the harness's report of it is read against what was asked.
         let (db, id, requested) = (self.runtime.db.clone(), session_id.to_string(), mode);
         blocking(move || db.set_session_requested_permission_mode(&id, requested)).await?;
@@ -898,7 +943,31 @@ impl SessionService<'_> {
             }
             return Err(err);
         }
+        if row.lead {
+            let registry = &self.runtime.session_registry;
+            registry.choose_lead_mode(session_id, mode).await;
+        }
         Ok(())
+    }
+
+    pub async fn note_mode_asked(&self, session: &Session, asked: Option<PermissionMode>) {
+        if let Some(mode) =
+            asked.filter(|_| session.lead && asked != session.requested_permission_mode)
+        {
+            let _changing = self.runtime.lead_clearance.write().await;
+            let registry = &self.runtime.session_registry;
+            registry.choose_lead_mode(&session.id, mode).await;
+        }
+    }
+
+    async fn changing_clearance(
+        &self,
+        lead: bool,
+    ) -> Option<tokio::sync::RwLockWriteGuard<'_, ()>> {
+        match lead {
+            true => Some(self.runtime.lead_clearance.write().await),
+            false => None,
+        }
     }
 
     pub async fn permission_mode(&self, session_id: &str) -> Option<PermissionMode> {
@@ -1867,6 +1936,7 @@ impl SessionService<'_> {
                 first_input,
             };
             let db = self.runtime.db.clone();
+            let _changing = self.changing_clearance(lineage.lead).await;
             blocking(move || {
                 // A retry of a start that never launched runs what was asked for, not the harness default.
                 db.insert_started_session(
@@ -2441,10 +2511,13 @@ impl SessionService<'_> {
             tracing::warn!("session {session_id}: could not record its effort: {e}");
         }
 
-        self.runtime
-            .session_registry
-            .insert(session_id.clone(), driver.clone(), launched_mode)
-            .await;
+        {
+            let _changing = self.changing_clearance(session.lead).await;
+            self.runtime
+                .session_registry
+                .insert(session_id.clone(), driver.clone(), launched_mode)
+                .await;
+        }
         if let Some(prompt) = lead_prompt {
             // A live check greps `lead_prompt_hash` and compares it with the transcript's next request.
             let hash = format!("{:x}", Sha256::digest(prompt.as_bytes()));
@@ -3411,11 +3484,15 @@ fn spawn_relay(
                 }
                 // Keeps a resume asking for the new mode from relaunching.
                 if let SessionEvent::PermissionModeChanged { mode } = event {
+                    let _changing = rt.lead_clearance.write().await;
                     rt.session_registry
                         .set_permission_mode(&session_id, mode)
                         .await;
                 }
                 if let Some(id) = read_id(&event, tells_reads, &mut shown) {
+                    if let Err(e) = rt.agent_control().note_letter_read(&session_id, &id).await {
+                        tracing::warn!("message {id} was read, and its row does not say so: {e}");
+                    }
                     super::held::release(rt, &session_id, &id).await;
                     if !matches!(event, SessionEvent::UserMessage { .. }) {
                         continue;

@@ -37,6 +37,7 @@ pub struct SessionRegistry {
     live: Mutex<HashMap<String, LiveSession>>,
     op_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     start_crashes: Mutex<HashMap<String, StartCrashes>>,
+    chosen_lead_modes: Mutex<HashMap<String, PermissionMode>>,
 }
 
 impl SessionRegistry {
@@ -119,6 +120,14 @@ impl SessionRegistry {
             .is_none_or(|s| s.handed.insert(nonce.to_string()))
     }
 
+    pub(crate) async fn was_handed(&self, id: &str, nonce: &str) -> bool {
+        (self.live.lock().await.get(id)).is_some_and(|s| s.handed.contains(nonce))
+    }
+
+    pub(crate) async fn any_handed(&self, nonce: &str) -> bool {
+        (self.live.lock().await.values()).any(|s| s.handed.contains(nonce))
+    }
+
     /// For a message the harness refused or dropped, so it may be given it again.
     pub(crate) async fn unclaim(&self, id: &str, nonce: &str) {
         if let Some(session) = self.live.lock().await.get_mut(id) {
@@ -144,6 +153,18 @@ impl SessionRegistry {
         if let Some(session) = self.live.lock().await.get_mut(id) {
             session.permission_mode = mode;
         }
+    }
+
+    pub(crate) async fn chosen_lead_mode(&self, id: &str) -> Option<PermissionMode> {
+        self.chosen_lead_modes.lock().await.get(id).copied()
+    }
+
+    pub(crate) async fn choose_lead_mode(&self, id: &str, mode: PermissionMode) {
+        (self.chosen_lead_modes.lock().await).insert(id.to_string(), mode);
+    }
+
+    pub(crate) async fn forget_chosen_lead_modes(&self) {
+        self.chosen_lead_modes.lock().await.clear();
     }
 
     pub async fn remove(&self, id: &str) {

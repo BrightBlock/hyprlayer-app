@@ -1,5 +1,6 @@
 use rusqlite::{Row, params};
 
+use super::lead_threads::project_removed;
 use super::{Db, now_ms};
 use crate::error::Result;
 
@@ -139,10 +140,13 @@ impl Db {
         })
     }
 
-    pub fn delete_project(&self, path: &str) -> Result<()> {
+    pub fn delete_project(&self, path: &str) -> Result<Vec<(String, String)>> {
         self.with(|conn| {
-            conn.execute("DELETE FROM projects WHERE path = ?1", params![path])?;
-            Ok(())
+            let tx = conn.unchecked_transaction()?;
+            let threads = project_removed(&tx, path)?;
+            tx.execute("DELETE FROM projects WHERE path = ?1", params![path])?;
+            tx.commit()?;
+            Ok(threads)
         })
     }
 }

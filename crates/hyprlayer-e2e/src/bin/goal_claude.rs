@@ -539,6 +539,9 @@ impl Session {
             std::process::exit(1);
         }
         if self.ctl("queue-drop") {
+            while self.ctl("keep-queued") {
+                std::thread::sleep(SPIN);
+            }
             lifecycle(&next, "cancelled");
             return self.result("success", false, 1, "");
         }

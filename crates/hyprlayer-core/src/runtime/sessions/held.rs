@@ -273,6 +273,28 @@ async fn send_again(
         &held.text,
         &held.attachments,
     );
+    let _cleared = match held.sender.is_none() && !is_notice(&held) {
+        true => match rt
+            .agent_control()
+            .clear_letter(session_id, &held.nonce)
+            .await
+        {
+            Ok(cleared) => cleared,
+            Err(e) => {
+                tracing::info!("session {session_id}: a held message stays unsent: {e}");
+                rt.session_actors
+                    .sent_docs
+                    .take(session_id, Some(&held.nonce), &held.text);
+                rt.session_actors
+                    .release_user_turn(session_id, held.nonce.clone())
+                    .await;
+                rt.session_registry.unclaim(session_id, &held.nonce).await;
+                release(rt, session_id, &held.nonce).await;
+                return rt.agent_control().letter_withheld(&held.nonce).await;
+            }
+        },
+        false => None,
+    };
     let sent = reserved.and_then(|()| {
         driver.send_user_turn(
             &held.text,

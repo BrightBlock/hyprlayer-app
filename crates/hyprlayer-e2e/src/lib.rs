@@ -15,6 +15,7 @@ pub mod flows;
 pub mod goal_stub;
 mod journey;
 mod keeper;
+pub mod leads;
 pub mod link;
 pub mod mid_turn;
 pub mod plans;
@@ -29,7 +30,7 @@ pub mod wire;
 
 use std::collections::BTreeSet;
 
-pub use hyprlayer_core::RuntimeEvent;
+pub use hyprlayer_core::{RuntimeEvent, SessionEvent};
 pub use hyprlayer_server::rpc::Request;
 pub use journey::{Journey, artifact_dir};
 pub use sandbox::Sandbox;
