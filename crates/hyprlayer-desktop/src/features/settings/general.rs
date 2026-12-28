@@ -299,7 +299,11 @@ impl Render for General {
                         "Re-run setup",
                         false,
                         click(move |_, cx| {
-                            let _ = nav.update(cx, |_, cx| cx.emit(NavEvent::OpenSetup));
+                            let _ = nav.update(cx, |_, cx| {
+                                cx.emit(NavEvent::OpenSetup(
+                                    hyprlayer_client::setup::SetupStart::Rerun,
+                                ))
+                            });
                         }),
                         cx,
                     ))),

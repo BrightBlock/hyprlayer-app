@@ -271,10 +271,8 @@ pub enum Overlay {
 /// What the shell tells the tour and the desktop about.
 pub enum NavEvent {
     ProjectClicked(String),
-    /// A message reached the project's Lead.
     LeadMessaged(String),
-    /// "Setup required." was clicked.
-    OpenSetup,
+    OpenSetup(hyprlayer_client::setup::SetupStart),
 }
 
 impl gpui::EventEmitter<NavEvent> for Navigation {}
