@@ -761,6 +761,12 @@ impl HyprlayerRuntime {
         self.binaries.read_machine_path().await;
         let mut appeared = Appeared::Nothing;
         for kind in BinaryKind::INSTALLABLE {
+            // WHY: a client can be told a tool is missing before this loop first looks at it.
+            if !seen.contains_key(&kind)
+                && let Some((file, state)) = self.binaries.last_answer(kind).await
+            {
+                seen.insert(kind, Look { file, state });
+            }
             let file = self.binaries.fingerprint(kind).await;
             if seen.get(&kind).is_some_and(|look| look.file == file) {
                 continue;

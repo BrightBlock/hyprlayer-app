@@ -135,7 +135,7 @@ fn codex_commands(released: &str) -> [(&'static str, String); 2] {
         ),
         (
             "codex",
-            format!("#!/bin/sh\nexec \"$(dirname \"$0\")/{released}\" \"$@\"\n"),
+            format!("#!/bin/sh\nexec \"${{0%/*}}/{released}\" \"$@\"\n"),
         ),
     ]
 }
@@ -454,6 +454,16 @@ impl BinaryResolver {
                 name: kind.command_name().into(),
             }),
         }
+    }
+
+    pub(crate) async fn last_answer(
+        &self,
+        kind: BinaryKind,
+    ) -> Option<(Option<BinaryFingerprint>, BinaryState)> {
+        let cache = self.cache.read().await;
+        cache
+            .get(&kind)
+            .map(|hit| (hit.file.clone(), hit.status.state.clone()))
     }
 
     pub async fn status(&self, kind: BinaryKind) -> BinaryStatus {

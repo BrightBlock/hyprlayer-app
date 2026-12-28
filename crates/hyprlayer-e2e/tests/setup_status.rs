@@ -445,16 +445,23 @@ async fn setup_status() {
     );
 
     j.step("the thoughts folder, then the config, can't be read");
-    std::fs::rename(&thoughts, sandbox.home.join("moved")).expect("move the thoughts folder");
-    let moved = setup(&mut j, &client).await["thoughts"].clone();
+    let config = sandbox
+        .read(&sandbox.cli_config())
+        .expect("the CLI's config");
+    let [here, gone] =
+        [thoughts, sandbox.home.join("gone")].map(|folder| json!(folder).to_string());
+    assert!(config.contains(&here), "the config names the folder");
+    std::fs::write(sandbox.cli_config(), config.replace(&here, &gone))
+        .expect("name a folder that is gone");
+    let gone = setup(&mut j, &client).await["thoughts"].clone();
     std::fs::write(sandbox.cli_config(), "{ not json").expect("break the CLI config");
     let broken = setup(&mut j, &client).await["thoughts"]["state"].clone();
     j.guard(
         "each says so instead of passing for not set up",
-        moved["state"] == "unreachable"
-            && moved["why"] == json!({ "kind": "notFound" })
+        gone["state"] == "unreachable"
+            && gone["why"] == json!({ "kind": "notFound" })
             && broken == "configError",
-        json!({ "moved": moved, "broken": broken }),
+        json!({ "gone": gone, "broken": broken }),
     );
 
     j.finish();
