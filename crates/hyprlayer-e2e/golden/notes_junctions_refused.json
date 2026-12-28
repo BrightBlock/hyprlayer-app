@@ -153,9 +153,93 @@
           },
           "guard": "the links that are there stay",
           "ok": true
+        },
+        {
+          "evidence": {
+            "error": {
+              "code": "notes_unprotected",
+              "message": "An ignore rule in this project brings `thoughts/` back, so Git can reach your notes.",
+              "remedy": "Remove that rule, or turn on Developer Mode (Settings > System > For developers)."
+            },
+            "worktrees": 1
+          },
+          "guard": "a new workstream is refused, and leaves no worktree",
+          "ok": true
         }
       ],
-      "step": "an ignore rule brings thoughts/ back"
+      "step": "`!/thoughts/` brings thoughts/ back"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "detail": "An ignore rule in this project brings `thoughts/` back, so Git can reach your notes.",
+            "id": "thoughts.symlinks",
+            "label": "Repository thoughts/ links",
+            "remedy": "Remove that rule, or turn on Developer Mode (Settings > System > For developers).",
+            "status": "Fail"
+          },
+          "guard": "the project's settings say why",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "linked": true,
+            "lost": []
+          },
+          "guard": "the links that are there stay",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "error": {
+              "code": "notes_unprotected",
+              "message": "An ignore rule in this project brings `thoughts/` back, so Git can reach your notes.",
+              "remedy": "Remove that rule, or turn on Developer Mode (Settings > System > For developers)."
+            },
+            "worktrees": 1
+          },
+          "guard": "a new workstream is refused, and leaves no worktree",
+          "ok": true
+        }
+      ],
+      "step": "`*`, `!thoughts/`, `!shared/`, `!*.md` brings thoughts/ back"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "detail": "An ignore rule in this project brings `thoughts/` back, so Git can reach your notes.",
+            "id": "thoughts.symlinks",
+            "label": "Repository thoughts/ links",
+            "remedy": "Remove that rule, or turn on Developer Mode (Settings > System > For developers).",
+            "status": "Fail"
+          },
+          "guard": "the project's settings say why",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "linked": true,
+            "lost": []
+          },
+          "guard": "the links that are there stay",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "error": {
+              "code": "notes_unprotected",
+              "message": "An ignore rule in this project brings `thoughts/` back, so Git can reach your notes.",
+              "remedy": "Remove that rule, or turn on Developer Mode (Settings > System > For developers)."
+            },
+            "worktrees": 1
+          },
+          "guard": "a new workstream is refused, and leaves no worktree",
+          "ok": true
+        }
+      ],
+      "step": "`BOM !thoughts/` brings thoughts/ back"
     },
     {
       "guards": [

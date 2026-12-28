@@ -2,8 +2,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use git2::{Commit, Oid, Repository, RepositoryInitOptions};
+use tokio::runtime::Handle;
+
+use crate::error::{CoreError, Result};
+use crate::process::Exec;
 
 use super::THOUGHTS_DIR;
 use super::thoughts_links::is_junction;
@@ -18,6 +23,12 @@ const RECORD: &str = "hyprlayer-notes-check";
 const LOCK_TEXT: &str = "Hyprlayer keeps this file here on purpose. It stops Git from deleting your notes. Please don't remove it.\n";
 pub(crate) const LEAVE_LOCK: &str = "Leave that file there: it keeps Git away from your notes. Run the sync from the project's folder instead.";
 const DEVELOPER_MODE: &str = "turn on Developer Mode (Settings > System > For developers)";
+
+#[derive(Debug, Clone)]
+pub struct Git {
+    pub program: PathBuf,
+    pub version: [u64; 3],
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Unprotected {
@@ -66,6 +77,18 @@ pub enum Unprotected {
     )]
     InsideAnother,
 
+    #[error(
+        "An ignore rule in {} brings this worktree's notes back. Once the worktree is removed, Git there can delete them.",
+        .folder.display()
+    )]
+    BroughtBack { folder: PathBuf },
+
+    #[error(
+        "Hyprlayer couldn't check whether an ignore rule in {} brings this worktree's notes back. If one does, Git there can delete them once the worktree is removed.",
+        .folder.display()
+    )]
+    Unchecked { folder: PathBuf },
+
     #[error("{} keeps Git away from your notes, and it couldn't be written: {detail}", .path.display())]
     Unwritable { path: PathBuf, detail: String },
 
@@ -94,6 +117,12 @@ impl Unprotected {
             }
             Unprotected::NotTheTop => or_real_links("Use the repository's top folder"),
             Unprotected::InsideAnother => or_real_links("Put the worktree outside that folder"),
+            Unprotected::BroughtBack { .. } => {
+                or_real_links("Remove that rule, put the worktree outside that folder")
+            }
+            Unprotected::Unchecked { .. } => {
+                or_real_links("Remove any such rule, put the worktree outside that folder")
+            }
             Unprotected::Unwritable { .. } => or_real_links("Make it writable"),
             Unprotected::Unreadable { .. } => {
                 or_real_links("Fix what `git status` reports in the project")
@@ -135,7 +164,7 @@ pub(super) fn real_folder(path: &Path) -> std::io::Result<bool> {
     std::fs::symlink_metadata(path).map(|meta| meta.is_dir() && !meta.is_symlink())
 }
 
-pub(super) fn protect(checkout: &Path, notes: &Path, git: Option<[u64; 3]>) -> Checked<()> {
+pub(super) fn protect(checkout: &Path, notes: &Path, git: Option<&Git>) -> Checked<()> {
     let repo = match Repository::open(checkout) {
         Ok(repo) => repo,
         Err(e) if e.code() != git2::ErrorCode::NotFound => return Err(unreadable(e)),
@@ -143,11 +172,18 @@ pub(super) fn protect(checkout: &Path, notes: &Path, git: Option<[u64; 3]>) -> C
         Err(_) => return Ok(()),
     };
     let new = junctions(checkout).is_empty();
-    let around = match checkouts_around(&repo, checkout) {
-        Ok(around) if new && !around.is_empty() => return Err(Unprotected::InsideAnother),
+    let inside = match checkouts_around(&repo, checkout, git) {
+        Ok(around) if around.is_empty() => Ok(()),
+        Ok(_) if new => return Err(Unprotected::InsideAnother),
+        Ok(around) => shut_out(&around, git),
         Err(e) if new => return Err(e),
-        around => around,
+        Err(e) => Err(e),
     };
+    guard(&repo, checkout, notes, git)?;
+    inside
+}
+
+fn guard(repo: &Repository, checkout: &Path, notes: &Path, git: Option<&Git>) -> Checked<()> {
     let thoughts = checkout.join(THOUGHTS_DIR);
     let guard = Guard::of(&thoughts, notes)?;
     if guard == Guard::Ours {
@@ -155,21 +191,24 @@ pub(super) fn protect(checkout: &Path, notes: &Path, git: Option<[u64; 3]>) -> C
         keep_searchable(&thoughts);
     }
     safe_git(git)?;
-    let exclude = exclude_of(&repo);
+    let exclude = exclude_of(repo);
     let rules = read_rules(&exclude)?;
     let addition = (!holds(&rules, OUTER_RULE)).then(|| rule_after(&rules, OUTER_RULE));
-    let ignored = format!(
-        "{rules}{}\n{}",
-        addition.as_deref().unwrap_or_default(),
-        read_rules(&checkout.join(".gitignore"))?
-    );
-    if reincluded(&repo, &ignored).map_err(unreadable)? {
+    let place = Place {
+        git_dir: repo.path().to_path_buf(),
+        common: crate::gitops::common_dir(repo),
+        top: checkout.to_path_buf(),
+        thoughts: THOUGHTS_DIR.into(),
+        ignore_files: vec![".gitignore".into()],
+    };
+    let with_line = format!("{rules}{}", addition.as_deref().unwrap_or_default());
+    if !place.ignored(&with_line, git).map_err(unreadable)? {
         return Err(Unprotected::Reincluded);
     }
-    if tracked(&repo).map_err(unreadable)? {
+    if tracked(repo).map_err(unreadable)? {
         return Err(Unprotected::Tracked);
     }
-    if let Some(found) = in_history(&repo).map_err(|e| unread_history(&repo, e))? {
+    if let Some(found) = in_history(repo).map_err(|e| unread_history(repo, e))? {
         return Err(found);
     }
     if let Some(addition) = addition {
@@ -179,52 +218,175 @@ pub(super) fn protect(checkout: &Path, notes: &Path, git: Option<[u64; 3]>) -> C
         make_guard(&thoughts)?;
         keep_searchable(&thoughts);
     }
-    let around = around?;
-    for (exclude, rule) in &around {
-        let rules = read_rules(exclude)?;
-        if !holds(&rules, rule) {
-            append(exclude, &rule_after(&rules, rule))?;
-        }
-    }
-    match around.is_empty() {
-        true => Ok(()),
-        false => Err(Unprotected::InsideAnother),
-    }
+    Ok(())
+}
+
+struct Around {
+    place: Place,
+    rule: String,
+}
+
+struct Place {
+    git_dir: PathBuf,
+    common: PathBuf,
+    top: PathBuf,
+    thoughts: String,
+    ignore_files: Vec<PathBuf>,
 }
 
 // WHY: `git worktree remove` takes the guard and leaves the junctions, and then the checkouts around them
 // reach the notes. `archived-contexts/` is excluded there as a whole.
-fn checkouts_around(repo: &Repository, checkout: &Path) -> Checked<Vec<(PathBuf, String)>> {
+fn checkouts_around(repo: &Repository, checkout: &Path, git: Option<&Git>) -> Checked<Vec<Around>> {
     if !repo.is_worktree() {
         return Ok(Vec::new());
     }
     let checkout = dunce::canonicalize(checkout).map_err(unreadable)?;
     let mut around = Vec::new();
+    let mut removed = checkout.clone();
     for folder in checkout.ancestors().skip(1) {
-        let Some(outer) = repository_at(folder)? else {
+        let Some(found) = repository_at(folder)? else {
             continue;
         };
-        let Some(top) = outer.workdir() else {
+        let Some(top) = found.workdir() else {
             continue;
         };
         let top = dunce::canonicalize(top).map_err(unreadable)?;
         let Ok(inside) = checkout.strip_prefix(&top) else {
             continue;
         };
-        let folders: String = inside
-            .iter()
-            .map(|folder| escaped(&folder.to_string_lossy()) + "/")
-            .collect();
-        let rule = format!("/{folders}{THOUGHTS_DIR}/");
-        let exclude = exclude_of(&outer);
-        if !(rule.starts_with(ARCHIVED) && holds(&read_rules(&exclude)?, ARCHIVED)) {
-            around.push((exclude, rule));
+        let folders: Vec<_> = inside.iter().map(|name| name.to_string_lossy()).collect();
+        let rule: String = folders.iter().map(|name| escaped(name) + "/").collect();
+        let place = Place {
+            git_dir: found.path().to_path_buf(),
+            common: crate::gitops::common_dir(&found),
+            thoughts: format!("{}/{THOUGHTS_DIR}", folders.join("/")),
+            ignore_files: removed
+                .ancestors()
+                .skip(1)
+                .filter_map(|dir| Some(dir.strip_prefix(&top).ok()?.join(".gitignore")))
+                .collect(),
+            top,
+        };
+        let rule = format!("/{rule}{THOUGHTS_DIR}/");
+        let rules = read_rules(&place.exclude())?;
+        let archived = rule.starts_with(ARCHIVED)
+            && holds(&rules, ARCHIVED)
+            && place.ignored(&rules, git).unwrap_or(false);
+        removed.clone_from(&place.top);
+        if !archived {
+            around.push(Around { place, rule });
         }
-        if !outer.is_worktree() {
+        if !found.is_worktree() {
             break;
         }
     }
     Ok(around)
+}
+
+fn shut_out(around: &[Around], git: Option<&Git>) -> Checked<()> {
+    let shut: Vec<_> = around.iter().map(|outer| outer.shut_out(git)).collect();
+    shut.into_iter().collect::<Checked<()>>()?;
+    Err(Unprotected::InsideAnother)
+}
+
+impl Around {
+    fn shut_out(&self, git: Option<&Git>) -> Checked<()> {
+        let exclude = self.place.exclude();
+        let rules = read_rules(&exclude)?;
+        if !holds(&rules, &self.rule) {
+            append(&exclude, &rule_after(&rules, &self.rule))?;
+        }
+        let folder = self.place.top.clone();
+        match self.place.ignored(&read_rules(&exclude)?, git) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(Unprotected::BroughtBack { folder }),
+            Err(e) => {
+                tracing::warn!("the ignore rules in {} weren't read: {e}", folder.display());
+                Err(Unprotected::Unchecked { folder })
+            }
+        }
+    }
+}
+
+impl Place {
+    fn exclude(&self) -> PathBuf {
+        self.common.join("info").join("exclude")
+    }
+
+    // WHY: `.gitignore` outranks the line in `exclude`, but only a rule with a `!` brings anything back.
+    fn ignored(&self, exclude: &str, git: Option<&Git>) -> Result<bool> {
+        let files: Vec<(&Path, Vec<u8>)> = self
+            .ignore_files
+            .iter()
+            .filter_map(|file| {
+                rules_in(&self.top.join(file))
+                    .map(|rules| Some((file.as_path(), rules?)))
+                    .transpose()
+            })
+            .collect::<std::io::Result<_>>()?;
+        let brings_back = |rules: &[u8]| rules.contains(&b'!');
+        if !brings_back(exclude.as_bytes()) && !files.iter().any(|(_, rules)| brings_back(rules)) {
+            return Ok(true);
+        }
+        let git = git.ok_or_else(|| CoreError::BinaryMissing { name: "git".into() })?;
+        let copy = std::env::temp_dir().join(format!("hyprlayer-{}", uuid::Uuid::new_v4()));
+        let answer = self.ask(git, &copy, exclude, &files);
+        if let Err(e) = std::fs::remove_dir_all(&copy) {
+            tracing::warn!("{} is left behind: {e}", copy.display());
+        }
+        answer
+    }
+
+    // WHY: a copy, since a removed worktree's own rules go with it and a refusal must come before any write.
+    // libgit2 misreads some rules, and so does Git for a path that ends in a slash.
+    fn ask(
+        &self,
+        git: &Git,
+        copy: &Path,
+        exclude: &str,
+        files: &[(&Path, Vec<u8>)],
+    ) -> Result<bool> {
+        let (common, tree) = (copy.join("git"), copy.join("tree"));
+        for dir in ["objects", "refs", "info"] {
+            std::fs::create_dir_all(common.join(dir))?;
+        }
+        std::fs::write(
+            common.join("config"),
+            std::fs::read(self.common.join("config"))?,
+        )?;
+        std::fs::write(common.join("info").join("exclude"), exclude)?;
+        std::fs::create_dir_all(tree.join(&self.thoughts))?;
+        for (file, rules) in files {
+            std::fs::write(tree.join(file), rules)?;
+        }
+        let asked = Exec::new(&git.program)
+            .args(["check-ignore", "--quiet", "--no-index", "--"])
+            .arg(&self.thoughts)
+            .cwd(&tree)
+            .env("GIT_DIR", &self.git_dir)
+            .env("GIT_COMMON_DIR", &common)
+            .env("GIT_WORK_TREE", &tree)
+            .timeout(Duration::from_secs(10));
+        let ran = Handle::current().block_on(asked.run_unchecked())?;
+        match ran.exit_code {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            exit => Err(CoreError::Exec {
+                program: "git".into(),
+                exit,
+                stderr_tail: ran.stderr,
+            }),
+        }
+    }
+}
+
+// WHY: Git doesn't read a `.gitignore` that is a link.
+fn rules_in(file: &Path) -> std::io::Result<Option<Vec<u8>>> {
+    match std::fs::symlink_metadata(file) {
+        Ok(meta) if meta.is_file() => std::fs::read(file).map(Some),
+        Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
+        _ => Ok(None),
+    }
 }
 
 // WHY: libgit2 also answers "not found" for a `.git` that leads nowhere.
@@ -254,7 +416,7 @@ fn exclude_of(repo: &Repository) -> PathBuf {
 }
 
 fn holds(rules: &str, rule: &str) -> bool {
-    rules.lines().any(|line| line.trim() == rule)
+    rules.lines().any(|line| line.trim_end_matches(' ') == rule)
 }
 
 pub(super) fn excluded(checkout: &Path) -> bool {
@@ -286,8 +448,8 @@ pub(crate) fn is_guard_lock(lock: &Path) -> bool {
     std::fs::read_to_string(lock).is_ok_and(|text| text == LOCK_TEXT)
 }
 
-fn safe_git(version: Option<[u64; 3]>) -> Checked<()> {
-    match version {
+fn safe_git(git: Option<&Git>) -> Checked<()> {
+    match git.map(|git| git.version) {
         Some(version) if version >= SAFE_GIT => Ok(()),
         found => Err(Unprotected::GitTooOld {
             found: found.map_or("of an unknown version".into(), |v| {
@@ -420,13 +582,6 @@ fn append(path: &Path, addition: &str) -> Checked<()> {
         })
         .and_then(|mut file| file.write_all(addition.as_bytes()))
         .map_err(unwritable(path))
-}
-
-// WHY: git reads `.gitignore` after `info/exclude`, and rules added here outrank both files.
-fn reincluded(repo: &Repository, rules: &str) -> Result<bool, git2::Error> {
-    repo.clear_ignore_rules()?;
-    repo.add_ignore_rule(rules)?;
-    repo.is_path_ignored("thoughts/").map(|ignored| !ignored)
 }
 
 fn is_thoughts(name: &[u8]) -> bool {

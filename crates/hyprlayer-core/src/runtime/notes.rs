@@ -8,6 +8,7 @@ use crate::config::EffectiveConfig;
 use crate::error::{CoreError, Result};
 use crate::process::binaries::BinaryKind;
 use crate::store::Db;
+use crate::worktree::notes_guard::Git;
 use crate::worktree::thoughts_links::{self, LinkStatus, Upkeep};
 
 use super::HyprlayerRuntime;
@@ -84,7 +85,7 @@ impl HyprlayerRuntime {
         checkout: &Path,
         effective: &EffectiveConfig,
     ) -> Result<LinkStatus> {
-        let git = self.git_version().await;
+        let git = self.git().await;
         self.with_links(checkout, effective, git, thoughts_links::provision_thoughts)
             .await
     }
@@ -94,23 +95,24 @@ impl HyprlayerRuntime {
         checkout: &Path,
         effective: &EffectiveConfig,
     ) -> Result<()> {
-        let git = self.git_version().await;
+        let git = self.git().await;
         self.with_links(checkout, effective, git, thoughts_links::look_after)
             .await
     }
 
-    async fn git_version(&self) -> Option<[u64; 3]> {
+    async fn git(&self) -> Option<Git> {
         match cfg!(windows) {
-            true => self.binaries.version(BinaryKind::Git).await,
+            true => self.binaries.found(BinaryKind::Git).await,
             false => None,
         }
+        .map(|(program, version)| Git { program, version })
     }
 
     async fn with_links<T: Send + 'static>(
         &self,
         checkout: &Path,
         effective: &EffectiveConfig,
-        git: Option<[u64; 3]>,
+        git: Option<Git>,
         run: fn(&Path, &EffectiveConfig, &Path, Upkeep) -> Result<T>,
     ) -> Result<T> {
         let idle = cfg!(windows) && !self.busy_checkouts().await?.contains(&full(checkout));
@@ -150,7 +152,7 @@ impl HyprlayerRuntime {
         };
         let mapped: Vec<String> = thoughts.repo_mappings.keys().cloned().collect();
         let db = self.db.clone();
-        let git = self.git_version().await;
+        let git = self.git().await;
         let mut exposed = Vec::new();
         for checkout in blocking(move || known_checkouts(&db, mapped)).await? {
             let effective = thoughts.effective_config_for(&checkout.mapped_as);
@@ -166,7 +168,10 @@ impl HyprlayerRuntime {
                 None => self.workstream_locks.lock_project(&checkout.project).await,
             };
             let look = thoughts_links::look_after;
-            if let Err(why) = self.with_links(&checkout.path, &effective, git, look).await {
+            if let Err(why) = self
+                .with_links(&checkout.path, &effective, git.clone(), look)
+                .await
+            {
                 exposed.push(Exposed {
                     project: checkout.project,
                     checkout: checkout.path,

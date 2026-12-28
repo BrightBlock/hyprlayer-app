@@ -362,6 +362,27 @@ mod on_windows {
         &[&["clean", "-ffdx"]],
         &[&["stash", "-u"]],
     ];
+    // WHY: a look's answer is told from the last one's, so rules that keep notes out and bring them back take turns.
+    const AROUND: [(&str, bool); 10] = [
+        ("*.log\n", false),
+        ("!thoughts/\n", true),
+        ("*.md\n!README.md\n", false),
+        ("*\n!*/\n!*.md\n", true),
+        ("/w/\n!thoughts/\n", false),
+        ("!/w/thoughts/\n", true),
+        ("!/w/thoughts/shared/top.md\n", false),
+        ("*\n!w/\n!thoughts/\n!shared/\n!*.md\n", true),
+        ("thoughts/*\n!thoughts/shared/\n", false),
+        ("\u{feff}!thoughts/\n", true),
+    ];
+    const HERE: [&str; 3] = [
+        "!/thoughts/\n",
+        "*\n!thoughts/\n!shared/\n!*.md\n",
+        "\u{feff}!thoughts/\n",
+    ];
+    const BROUGHT_BACK: &str = "An ignore rule in ";
+    const STILL_INSIDE: &str = "is inside another Git checkout";
+    const UNCHECKED: &str = "couldn't check whether an ignore rule in ";
     const OLD_GIT: &str = "#!/bin/sh\ncase \"$1\" in\n--version) echo 'git version 2.53.0.windows.1' ;;\n*) exec 'GIT' \"$@\" ;;\nesac\n";
     const FILE_SHARE_READ: u32 = 0x1;
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
@@ -447,11 +468,7 @@ mod on_windows {
         for at in &inside {
             let path = at.display().to_string();
             sandbox.git(&repo, &["worktree", "add", "--quiet", "--detach", &path]);
-            std::fs::create_dir_all(at.join("thoughts")).expect("make the folder");
-            for (link, folder) in LINKS.into_iter().zip(FOLDERS) {
-                let link = at.join("thoughts").join(link);
-                folder_link(notes.root.join(folder), link).expect("link the notes");
-            }
+            link_by_hand(&notes, at);
         }
         let warned = |row: &Value| row["status"] == "Fail";
         let row = notes_row(&client, &project, warned).await;
@@ -647,10 +664,16 @@ mod on_windows {
         cannot_create(&mut j, &client, &sandbox, &project, &repo).await;
         sandbox.git(&repo, &["update-ref", "-d", "refs/heads/old-notes"]);
 
-        j.step("an ignore rule brings thoughts/ back");
-        write(&repo.join(".gitignore"), "!/thoughts/\n");
-        said(&mut j, &client, &project, &repo, &notes, "An ignore rule").await;
-        std::fs::remove_file(repo.join(".gitignore")).expect("take the rule out");
+        for rules in HERE {
+            j.step(&format!("{} brings thoughts/ back", named(rules)));
+            write(&repo.join(".gitignore"), rules);
+            sandbox.git(&repo, &["add", "--force", ".gitignore"]);
+            sandbox.git(&repo, &["commit", "--quiet", "--message", "Rules"]);
+            said(&mut j, &client, &project, &repo, &notes, "An ignore rule").await;
+            cannot_create(&mut j, &client, &sandbox, &project, &repo).await;
+            sandbox.git(&repo, &["reset", "--quiet", "--hard", "HEAD~1"]);
+            notes_row(&client, &project, |row| row["status"] == "Pass").await;
+        }
 
         j.step("thoughts/ is the person's own repository");
         server.shutdown(&client).await;
@@ -726,6 +749,116 @@ mod on_windows {
         let client = server.client();
         said(&mut j, &client, &project, &repo, &notes, "Git 2.53.0").await;
         cannot_create(&mut j, &client, &sandbox, &project, &repo).await;
+        j.finish();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn notes_junctions_brought_back() {
+        let sandbox = Sandbox::new();
+        let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
+        let other = sandbox.fixture_repo("other", &[("README.md", "# other\n")]);
+        let mut j = Journey::new("notes_junctions_brought_back", &sandbox);
+        let (_server, client, project, notes) = linked(&mut j, &sandbox, &repo).await;
+        assert!(eventually(LOOK, || protected_as_needed(&repo, &repo)).await);
+        let add = |at: &Path| {
+            let path = at.display().to_string();
+            sandbox.git(&repo, &["worktree", "add", "--quiet", "--detach", &path]);
+            link_by_hand(&notes, at);
+        };
+        let remove = |at: &Path| {
+            let path = at.display().to_string();
+            git(&sandbox, &repo, &["worktree", "remove", "--force", &path]);
+            only_junctions_left(at)
+        };
+        let has = |repo: &Path, line: &str| rules(repo).lines().any(|it| it == line);
+        let says =
+            |row: &Value, why: &str| row["detail"].as_str().is_some_and(|it| it.contains(why));
+
+        j.step("an ignore rule brings the archive's folder back");
+        let archived = repo.join("archived-contexts/old");
+        let own_line = "/archived-contexts/old/thoughts/";
+        let excluded = format!("{}/archived-contexts/\n", rules(&repo));
+        write(&repo.join(".git/info/exclude"), &excluded);
+        add(&archived);
+        look(&client, &project).await;
+        let guarded = eventually(LOOK, || protected_as_needed(&repo, &archived)).await;
+        let quiet = notes_row(&client, &project, |row| row["status"] == "Pass").await;
+        let early = has(&repo, own_line);
+        write(&repo.join(".gitignore"), "!archived-contexts/\n");
+        let row = notes_row(&client, &project, |row| says(row, STILL_INSIDE)).await;
+        j.guard(
+            "an archived worktree needs no line of its own until then",
+            guarded && quiet["status"] == "Pass" && !early && has(&repo, own_line),
+            json!({ "guarded": guarded, "before": quiet["status"], "early": early, "after": row }),
+        );
+        let left = remove(&archived);
+        j.guard(
+            "git removes it and leaves its junctions",
+            left && notes.lost().is_empty(),
+            json!({ "left": left, "lost": notes.lost() }),
+        );
+        survives(&mut j, &sandbox, &notes, &repo, "", AFTER_REMOVE[0]);
+        let _ = std::fs::remove_file(repo.join(".gitignore"));
+
+        j.step("a worktree in another repository, and a branch that has files under thoughts/");
+        let commit = commit_with(&repo, "thoughts/shared/top.md");
+        sandbox.git(&repo, &["update-ref", "refs/heads/old-notes", &commit]);
+        let inside = other.join("w");
+        add(&inside);
+        write(&inside.join(".gitignore"), "thoughts/\n");
+        let row = notes_row(&client, &project, |row| says(row, "`old-notes` has files")).await;
+        let line = eventually(LOOK, || has(&other, "/w/thoughts/")).await;
+        j.guard(
+            "the other repository gets the line all the same",
+            line,
+            json!({ "line": line, "row": row }),
+        );
+        sandbox.git(&repo, &["update-ref", "-d", "refs/heads/old-notes"]);
+
+        j.step("the other repository has ignore rules of its own");
+        let ignore = other.join(".gitignore");
+        let mut warned = Vec::new();
+        for (rules, back) in AROUND {
+            write(&ignore, rules);
+            let why = if back { BROUGHT_BACK } else { STILL_INSIDE };
+            let row = notes_row(&client, &project, |row| says(row, why)).await;
+            warned.push(says(&row, BROUGHT_BACK));
+            j.guard(
+                &format!("the settings say what {} does", named(rules)),
+                says(&row, why),
+                row,
+            );
+        }
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&ignore)
+            .expect("hold the ignore file");
+        let row = notes_row(&client, &project, |row| says(row, UNCHECKED)).await;
+        drop(held);
+        j.guard(
+            "they say so when the rules can't be read",
+            says(&row, UNCHECKED),
+            row,
+        );
+
+        j.step("git removes that worktree");
+        let left = remove(&inside);
+        let staged = AROUND.map(|(rules, _)| {
+            write(&ignore, rules);
+            let said = git(&sandbox, &other, &["add", "-A", "--dry-run"]);
+            let said = said["stdout"].as_str().unwrap_or_default();
+            said.contains("w/thoughts/")
+        });
+        j.guard(
+            "git there reaches the notes just where the settings said so",
+            left && warned == staged,
+            json!({ "left": left, "staged": staged, "warned": warned }),
+        );
+        for (rules, _) in AROUND.iter().filter(|(_, back)| !back) {
+            write(&ignore, rules);
+            survives(&mut j, &sandbox, &notes, &other, "", AFTER_REMOVE[0]);
+        }
         j.finish();
     }
 
@@ -976,6 +1109,19 @@ mod on_windows {
 
     fn take_guard_out(checkout: &Path) {
         std::fs::remove_dir_all(checkout.join("thoughts/.git")).expect("take the guard out");
+    }
+
+    fn named(rules: &str) -> String {
+        let shown = rules.trim().replace('\u{feff}', "BOM ");
+        format!("`{}`", shown.replace('\n', "`, `"))
+    }
+
+    fn link_by_hand(notes: &Notes, checkout: &Path) {
+        std::fs::create_dir_all(checkout.join("thoughts")).expect("make the folder");
+        for (link, folder) in LINKS.into_iter().zip(FOLDERS) {
+            let link = checkout.join("thoughts").join(link);
+            folder_link(notes.root.join(folder), link).expect("link the notes");
+        }
     }
 
     fn only_junctions_left(checkout: &Path) -> bool {

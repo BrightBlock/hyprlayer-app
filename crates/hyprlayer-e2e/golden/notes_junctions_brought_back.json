@@ -1,0 +1,257 @@
+{
+  "scenario": "notes_junctions_brought_back",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "after": {
+              "detail": "old: This worktree is inside another Git checkout. Once it is removed, Git there can delete your notes.",
+              "id": "thoughts.symlinks",
+              "label": "Repository thoughts/ links",
+              "remedy": "Put the worktree outside that folder, or turn on Developer Mode (Settings > System > For developers).",
+              "status": "Fail"
+            },
+            "before": "Pass",
+            "early": false,
+            "guarded": true
+          },
+          "guard": "an archived worktree needs no line of its own until then",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "left": true,
+            "lost": []
+          },
+          "guard": "git removes it and leaves its junctions",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "lost": []
+          },
+          "guard": "`add -A`, `reset --hard` in the checkout",
+          "ok": true
+        }
+      ],
+      "step": "an ignore rule brings the archive's folder back"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "line": true,
+            "row": {
+              "detail": "`old-notes` has files under `thoughts/`. Checking it out or merging it here can overwrite or delete your notes.",
+              "id": "thoughts.symlinks",
+              "label": "Repository thoughts/ links",
+              "remedy": "Don't check out or merge `old-notes` here, or turn on Developer Mode (Settings > System > For developers).",
+              "status": "Fail"
+            }
+          },
+          "guard": "the other repository gets the line all the same",
+          "ok": true
+        }
+      ],
+      "step": "a worktree in another repository, and a branch that has files under thoughts/"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "detail": "w: This worktree is inside another Git checkout. Once it is removed, Git there can delete your notes.",
+            "id": "thoughts.symlinks",
+            "label": "Repository thoughts/ links",
+            "remedy": "Put the worktree outside that folder, or turn on Developer Mode (Settings > System > For developers).",
+            "status": "Fail"
+          },
+          "guard": "the settings say what `*.log` does",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "detail": "w: An ignore rule in $SANDBOX/home/code/other brings this worktree's notes back. Once the worktree is removed, Git there can delete them.",
+            "id": "thoughts.symlinks",
+            "label": "Repository thoughts/ links",
+            "remedy": "Remove that rule, put the worktree outside that folder, or turn on Developer Mode (Settings > System > For developers).",
+            "status": "Fail"
+          },
+          "guard": "the settings say what `!thoughts/` does",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "detail": "w: This worktree is inside another Git checkout. Once it is removed, Git there can delete your notes.",
+            "id": "thoughts.symlinks",
+            "label": "Repository thoughts/ links",
+            "remedy": "Put the worktree outside that folder, or turn on Developer Mode (Settings > System > For developers).",
+            "status": "Fail"
+          },
+          "guard": "the settings say what `*.md`, `!README.md` does",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "detail": "w: An ignore rule in $SANDBOX/home/code/other brings this worktree's notes back. Once the worktree is removed, Git there can delete them.",
+            "id": "thoughts.symlinks",
+            "label": "Repository thoughts/ links",
+            "remedy": "Remove that rule, put the worktree outside that folder, or turn on Developer Mode (Settings > System > For developers).",
+            "status": "Fail"
+          },
+          "guard": "the settings say what `*`, `!*/`, `!*.md` does",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "detail": "w: This worktree is inside another Git checkout. Once it is removed, Git there can delete your notes.",
+            "id": "thoughts.symlinks",
+            "label": "Repository thoughts/ links",
+            "remedy": "Put the worktree outside that folder, or turn on Developer Mode (Settings > System > For developers).",
+            "status": "Fail"
+          },
+          "guard": "the settings say what `/w/`, `!thoughts/` does",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "detail": "w: An ignore rule in $SANDBOX/home/code/other brings this worktree's notes back. Once the worktree is removed, Git there can delete them.",
+            "id": "thoughts.symlinks",
+            "label": "Repository thoughts/ links",
+            "remedy": "Remove that rule, put the worktree outside that folder, or turn on Developer Mode (Settings > System > For developers).",
+            "status": "Fail"
+          },
+          "guard": "the settings say what `!/w/thoughts/` does",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "detail": "w: This worktree is inside another Git checkout. Once it is removed, Git there can delete your notes.",
+            "id": "thoughts.symlinks",
+            "label": "Repository thoughts/ links",
+            "remedy": "Put the worktree outside that folder, or turn on Developer Mode (Settings > System > For developers).",
+            "status": "Fail"
+          },
+          "guard": "the settings say what `!/w/thoughts/shared/top.md` does",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "detail": "w: An ignore rule in $SANDBOX/home/code/other brings this worktree's notes back. Once the worktree is removed, Git there can delete them.",
+            "id": "thoughts.symlinks",
+            "label": "Repository thoughts/ links",
+            "remedy": "Remove that rule, put the worktree outside that folder, or turn on Developer Mode (Settings > System > For developers).",
+            "status": "Fail"
+          },
+          "guard": "the settings say what `*`, `!w/`, `!thoughts/`, `!shared/`, `!*.md` does",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "detail": "w: This worktree is inside another Git checkout. Once it is removed, Git there can delete your notes.",
+            "id": "thoughts.symlinks",
+            "label": "Repository thoughts/ links",
+            "remedy": "Put the worktree outside that folder, or turn on Developer Mode (Settings > System > For developers).",
+            "status": "Fail"
+          },
+          "guard": "the settings say what `thoughts/*`, `!thoughts/shared/` does",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "detail": "w: An ignore rule in $SANDBOX/home/code/other brings this worktree's notes back. Once the worktree is removed, Git there can delete them.",
+            "id": "thoughts.symlinks",
+            "label": "Repository thoughts/ links",
+            "remedy": "Remove that rule, put the worktree outside that folder, or turn on Developer Mode (Settings > System > For developers).",
+            "status": "Fail"
+          },
+          "guard": "the settings say what `BOM !thoughts/` does",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "detail": "w: Hyprlayer couldn't check whether an ignore rule in $SANDBOX/home/code/other brings this worktree's notes back. If one does, Git there can delete them once the worktree is removed.",
+            "id": "thoughts.symlinks",
+            "label": "Repository thoughts/ links",
+            "remedy": "Remove any such rule, put the worktree outside that folder, or turn on Developer Mode (Settings > System > For developers).",
+            "status": "Fail"
+          },
+          "guard": "they say so when the rules can't be read",
+          "ok": true
+        }
+      ],
+      "step": "the other repository has ignore rules of its own"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "left": true,
+            "staged": [
+              false,
+              true,
+              false,
+              true,
+              false,
+              true,
+              false,
+              true,
+              false,
+              true
+            ],
+            "warned": [
+              false,
+              true,
+              false,
+              true,
+              false,
+              true,
+              false,
+              true,
+              false,
+              true
+            ]
+          },
+          "guard": "git there reaches the notes just where the settings said so",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "lost": []
+          },
+          "guard": "`add -A`, `reset --hard` in the checkout",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "lost": []
+          },
+          "guard": "`add -A`, `reset --hard` in the checkout",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "lost": []
+          },
+          "guard": "`add -A`, `reset --hard` in the checkout",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "lost": []
+          },
+          "guard": "`add -A`, `reset --hard` in the checkout",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "lost": []
+          },
+          "guard": "`add -A`, `reset --hard` in the checkout",
+          "ok": true
+        }
+      ],
+      "step": "git removes that worktree"
+    }
+  ]
+}

@@ -22,6 +22,8 @@ folder, so some Git commands can reach the notes behind it. Hyprlayer lowers tha
 - A worktree inside another Git checkout that already has junctions keeps them. Hyprlayer also adds that
   worktree's `thoughts/` folder to the `.git/info/exclude` of each checkout around it, because
   `git worktree remove` leaves the junctions behind there. A bare repository doesn't count as a checkout.
+  Hyprlayer then asks Git whether that line works. A `.gitignore` there can undo it, for example with
+  `!thoughts/`. The project's settings name the folder when that happens, or when Git can't be asked.
 
 ## What can still go wrong
 
@@ -31,9 +33,14 @@ folder, so some Git commands can reach the notes behind it. Hyprlayer lowers tha
 - **An old commit that no branch, tag or stash points to.** The check doesn't cover those.
 - **A Git older than 2.54 that you run yourself.** Its `git worktree remove` can delete the notes.
 - **A worktree inside another Git checkout.** After `git worktree remove`, its junctions stay in that folder.
-  Your notes can then be lost if you run `git add -f` on what is left, if you moved the worktree or that
-  folder first, or if you made the worktree somewhere else, moved it in and removed it before Hyprlayer
-  looked again. Move such a worktree out of the other checkout, then remove it.
+  Your notes can then be lost if:
+  - you run `git add -f` on what is left,
+  - you moved the worktree or that folder first,
+  - you made the worktree somewhere else, moved it in and removed it before Hyprlayer looked again, or
+  - a `.gitignore` there brings `thoughts/` back. That can come with a branch you check out there later, and
+    then nothing warns you first.
+
+  Move such a worktree out of the other checkout, then remove it.
 - **`git clean -ffdx`.** It removes `thoughts/`, though not your notes. The next look brings the links back.
 
 Keep your notes repository pushed to a remote, so anything lost can be recovered.

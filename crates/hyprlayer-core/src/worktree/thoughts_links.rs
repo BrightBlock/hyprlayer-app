@@ -6,16 +6,16 @@ use crate::config::{BackendConfig, EffectiveConfig};
 use crate::error::{CoreError, Result};
 
 use super::manager::unfollowed;
-use super::notes_guard::{self, Unprotected};
+use super::notes_guard::{self, Git, Unprotected};
 
 // WHY: the CLI's names too, so either side finishes a swap the other was stopped in.
 const NEW_LINK: &str = ".hyprlayer-new-";
 const OLD_LINK: &str = ".hyprlayer-old-";
 const ERROR_PRIVILEGE_NOT_HELD: i32 = 1314;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Upkeep {
-    pub git: Option<[u64; 3]>,
+    pub git: Option<Git>,
     pub idle: bool,
 }
 
@@ -88,7 +88,7 @@ pub fn provision_thoughts(
     std::fs::create_dir_all(&thoughts_dir)?;
     for (name, target) in &targets {
         std::fs::create_dir_all(target)?;
-        let protect = || notes_guard::protect(worktree, &notes, upkeep.git);
+        let protect = || notes_guard::protect(worktree, &notes, upkeep.git.as_ref());
         link_dir(target, &thoughts_dir.join(name), protect, |link| {
             upkeep.idle && made_real(link, &notes)
         })?;
@@ -112,7 +112,7 @@ pub fn look_after(
         };
     }
     let notes = effective.backend.thoughts_root(home).unwrap_or_default();
-    let protected = notes_guard::protect(worktree, &notes, upkeep.git);
+    let protected = notes_guard::protect(worktree, &notes, upkeep.git.as_ref());
     let left = junctions
         .iter()
         .filter(|link| !(upkeep.idle && made_real(link, &notes)))
