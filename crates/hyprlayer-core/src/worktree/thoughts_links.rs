@@ -211,8 +211,11 @@ pub fn read_history(worktree: &Path) {
 // WHY: `git clean -ffdx` takes the links and the guard repo, but the exclude line only junctions get stays.
 fn wiped(worktree: &Path, effective: &EffectiveConfig, home: &Path) -> bool {
     let thoughts_dir = worktree.join(super::THOUGHTS_DIR);
+    let plain_or_absent = notes_guard::real_folder(&thoughts_dir).unwrap_or(false)
+        || unfollowed(&thoughts_dir).is_ok_and(|m| m.is_none());
     let gone = |name: &String| unfollowed(&thoughts_dir.join(name)).is_ok_and(|m| m.is_none());
     worktree.is_dir()
+        && plain_or_absent
         && !effective.user.is_empty()
         && expected_targets(effective, home)
             .is_some_and(|targets| targets.iter().all(|(name, _)| gone(name)))

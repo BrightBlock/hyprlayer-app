@@ -101,6 +101,33 @@
         }
       ],
       "step": "merge queue copy replaces an existing hard link without writing through it and skips Unicode tracked variants"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "short_name_safe": true
+          },
+          "guard": "an 8.3 short name of a tracked file is refused when 8.3 names are enabled",
+          "ok": true
+        }
+      ],
+      "step": "merge queue copy refuses a Windows 8.3 short name of a tracked file"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "child_untouched": true,
+            "target_entries": [
+              "shared"
+            ]
+          },
+          "guard": "the notes watcher leaves a child link behind a thoughts symlink untouched",
+          "ok": true
+        }
+      ],
+      "step": "notes watcher leaves a child junction behind a thoughts symlink untouched"
     }
   ]
 }

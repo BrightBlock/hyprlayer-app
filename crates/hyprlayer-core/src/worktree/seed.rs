@@ -161,7 +161,8 @@ impl<'a> Into<'a> {
         if !src_meta.is_file() {
             return Err(std::io::Error::other("source is not a regular file"));
         }
-        let (mut dst_file, _guard) = confined::open_for_write(self.worktree, &rel, self.existing)?;
+        let (mut dst_file, _guard) =
+            confined::open_for_write(self.worktree, &rel, self.existing, &self.tracked)?;
         std::io::copy(&mut src_file, &mut dst_file)?;
         dst_file.set_permissions(src_meta.permissions())?;
         Ok(true)
@@ -462,7 +463,7 @@ mod confined {
     use std::os::unix::ffi::OsStrExt;
     use std::path::{Component, Path};
 
-    use super::Existing;
+    use super::{Existing, TrackedSet};
 
     pub(super) struct Guard;
 
@@ -474,6 +475,7 @@ mod confined {
         worktree: &Path,
         rel: &Path,
         existing: Existing,
+        _tracked: &TrackedSet,
     ) -> io::Result<(File, Guard)> {
         let mut dir = open_dir_fd(worktree)?;
         let components: Vec<&OsStr> = rel
@@ -645,20 +647,22 @@ mod confined {
 
 #[cfg(windows)]
 mod confined {
-    use std::ffi::OsStr;
+    use std::ffi::{OsStr, OsString};
     use std::fs::{File, OpenOptions};
     use std::io::{self, ErrorKind};
+    use std::os::windows::ffi::OsStringExt;
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     use std::os::windows::io::AsRawHandle;
     use std::path::{Component, Path, PathBuf};
 
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS,
-        FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE, FileAttributeTagInfo,
-        GetFileInformationByHandleEx,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_NAME_NORMALIZED, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        FileAttributeTagInfo, GetFileInformationByHandleEx, GetFinalPathNameByHandleW,
+        VOLUME_NAME_DOS,
     };
 
-    use super::Existing;
+    use super::{Existing, TrackedSet, normalize_rel};
 
     const NAME_SURROGATE_BIT: u32 = 0x2000_0000;
 
@@ -675,6 +679,7 @@ mod confined {
         worktree: &Path,
         rel: &Path,
         existing: Existing,
+        tracked: &TrackedSet,
     ) -> io::Result<(File, Guard)> {
         let root = exact_root(worktree)?;
         let mut held_dirs = Vec::new();
@@ -698,7 +703,7 @@ mod confined {
         }
 
         cur.push(file_name);
-        let file = open_leaf(&cur, existing)?;
+        let file = open_leaf(&cur, existing, &held_dirs[0], tracked)?;
         Ok((
             file,
             Guard {
@@ -790,7 +795,54 @@ mod confined {
         }
     }
 
-    fn open_leaf(path: &Path, existing: Existing) -> io::Result<File> {
+    fn final_path(file: &File) -> io::Result<PathBuf> {
+        let mut buf = vec![0u16; 260];
+        loop {
+            // SAFETY: `file` stays open and `buf` has capacity `buf.len()` wide chars.
+            let len = unsafe {
+                GetFinalPathNameByHandleW(
+                    file.as_raw_handle(),
+                    buf.as_mut_ptr(),
+                    buf.len() as u32,
+                    FILE_NAME_NORMALIZED | VOLUME_NAME_DOS,
+                )
+            };
+            if len == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let len = len as usize;
+            if len < buf.len() {
+                return Ok(PathBuf::from(OsString::from_wide(&buf[..len])));
+            }
+            buf.resize(len, 0);
+        }
+    }
+
+    fn verify_removable(
+        existing_file: &File,
+        root_dir: &File,
+        tracked: &TrackedSet,
+    ) -> io::Result<()> {
+        let root_final = final_path(root_dir)
+            .map_err(|e| io::Error::other(format!("could not resolve worktree path: {e}")))?;
+        let file_final = final_path(existing_file)
+            .map_err(|e| io::Error::other(format!("could not resolve destination path: {e}")))?;
+        let Ok(real_rel) = file_final.strip_prefix(&root_final) else {
+            return Err(io::Error::other("destination resolves outside worktree"));
+        };
+        let real_rel = normalize_rel(real_rel);
+        if real_rel.as_os_str().is_empty() || tracked.contains_or_ancestor(&real_rel) {
+            return Err(io::Error::other("file is tracked by git"));
+        }
+        Ok(())
+    }
+
+    fn open_leaf(
+        path: &Path,
+        existing: Existing,
+        root_dir: &File,
+        tracked: &TrackedSet,
+    ) -> io::Result<File> {
         match open_exclusive(path) {
             Ok(file) => Ok(file),
             Err(e)
@@ -814,6 +866,7 @@ mod confined {
                 if !existing_file.metadata()?.is_file() {
                     return Err(io::Error::other("destination already exists"));
                 }
+                verify_removable(&existing_file, root_dir, tracked)?;
                 drop(existing_file);
                 match std::fs::remove_file(path) {
                     Ok(()) => {}

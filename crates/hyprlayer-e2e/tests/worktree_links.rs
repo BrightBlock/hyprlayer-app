@@ -1,9 +1,10 @@
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use hyprlayer_core::WorktreeMode;
 use hyprlayer_e2e::flows::{claude_removes, create_workstream, onboard_and_import};
-use hyprlayer_e2e::symlinks::folder_link;
-use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, json, text};
+use hyprlayer_e2e::symlinks::{folder_link, is_junction, remove_symlink};
+use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, eventually, json, text};
 
 const IGNORED: &str = "*.log\nnode_modules/\nvendor/\n/cache\n/.env\n";
 const SETTINGS: &str = "[worktree]\ncopy = [\".env\"]\n";
@@ -596,6 +597,95 @@ copy = [
             "plain_replaced": plain_replaced,
             "unicode_kept": unicode_kept,
             "unicode_errored": unicode_errored,
+        }),
+    );
+
+    j.step("merge queue copy refuses a Windows 8.3 short name of a tracked file");
+    let long_rel = Path::new("longdirectoryname/longtrackedname.env");
+    write(&worktree.join(long_rel), "tracked-long\n");
+    let long_tracked: std::collections::HashSet<PathBuf> = [long_rel.to_path_buf()].into();
+    let short_rel = Path::new("LONGDI~1/LONGTR~1.ENV");
+    let short_name_safe = if cfg!(windows) && worktree.join(short_rel).exists() {
+        write(&repo.join(short_rel), "copied\n");
+        let short_report = hyprlayer_core::worktree::seed::seed_untracked(
+            &repo,
+            &worktree,
+            &[short_rel.to_string_lossy().into_owned()],
+            &long_tracked,
+        );
+        let long_kept =
+            std::fs::read_to_string(worktree.join(long_rel)).is_ok_and(|s| s == "tracked-long\n");
+        let short_errored = !short_report.errors.is_empty();
+        j.note(
+            "short_name_check",
+            json!({
+                "ran": true,
+                "short_rel": short_rel.display().to_string(),
+                "long_kept": long_kept,
+                "short_errored": short_errored,
+            }),
+        );
+        long_kept && short_errored
+    } else {
+        j.note(
+            "short_name_check",
+            json!({
+                "ran": false,
+                "reason": "8.3 short names are disabled or unsupported on this volume",
+            }),
+        );
+        true
+    };
+    j.guard(
+        "an 8.3 short name of a tracked file is refused when 8.3 names are enabled",
+        short_name_safe,
+        json!({ "short_name_safe": short_name_safe }),
+    );
+
+    j.step("notes watcher leaves a child junction behind a thoughts symlink untouched");
+    let canary = create_workstream(&mut j, &client, &project, "Zzz canary").await;
+    let canary_shared = PathBuf::from(text(&canary, "/item/worktreePath")).join("thoughts/shared");
+    let target_with_child = outside.join("thoughts-with-child");
+    std::fs::create_dir_all(&target_with_child).expect("create target_with_child");
+    let child_link = target_with_child.join("shared");
+    folder_link(notes_demo.join("shared"), &child_link).expect("link child into notes");
+    let wt_thoughts = worktree.join("thoughts");
+    remove_symlink(&wt_thoughts)
+        .or_else(|_| std::fs::remove_dir(&wt_thoughts))
+        .expect("remove previous thoughts link");
+    hyprlayer_e2e::symlinks::symlink(&target_with_child, &wt_thoughts)
+        .expect("symlink thoughts to folder holding child link");
+    if cfg!(windows) {
+        remove_symlink(&canary_shared).expect("remove canary shared symlink");
+        folder_link(notes_demo.join("shared"), &canary_shared)
+            .expect("plant canary junction after target worktree");
+    }
+    client
+        .run_backend_health(project.clone())
+        .await
+        .expect("run_backend_health");
+    let watcher_checked = if cfg!(windows) {
+        eventually(Duration::from_secs(15), || !is_junction(&canary_shared)).await
+    } else {
+        true
+    };
+    let child_untouched = if cfg!(windows) {
+        watcher_checked && is_junction(&child_link)
+    } else {
+        child_link.symlink_metadata().is_ok_and(|m| m.is_symlink())
+    };
+    let mut target_entries: Vec<String> = std::fs::read_dir(&target_with_child)
+        .expect("list target_with_child")
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    target_entries.sort();
+    j.guard(
+        "the notes watcher leaves a child link behind a thoughts symlink untouched",
+        child_untouched && target_entries == ["shared"],
+        json!({
+            "child_untouched": child_untouched,
+            "target_entries": target_entries,
         }),
     );
 
