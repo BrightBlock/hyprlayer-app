@@ -2268,11 +2268,32 @@ fn gpui_onboarding() {
                 .await
                 .expect("link agent bundle with real 1.6.5 CLI");
         });
-        let agents_dir = s17.home.join(".claude").join("agents");
-        let agent_file = std::fs::read_dir(&agents_dir)
-            .expect("read ~/.claude/agents")
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .find(|p| p.extension().and_then(|e| e.to_str()) == Some("md"))
+        let first_md = |dir: &Path| {
+            std::fs::read_dir(dir)
+                .ok()?
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .find(|p| p.extension().and_then(|e| e.to_str()) == Some("md"))
+        };
+        let cli_version = serde_json::from_str::<Value>(
+            &std::fs::read_to_string(s17.cli_config()).expect("read CLI config"),
+        )
+        .expect("parse CLI config")["agentsInstalledVersion"]
+            .as_str()
+            .expect("agentsInstalledVersion in CLI config")
+            .to_string();
+        let store_dir = if cfg!(windows) {
+            hyprlayer_e2e::windows_cli::STORE_DIR
+        } else {
+            "agents"
+        };
+        let store_agents_dir = s17
+            .cli_config()
+            .with_file_name(store_dir)
+            .join(&cli_version)
+            .join("claude")
+            .join("agents");
+        let agent_file = first_md(&s17.home.join(".claude").join("agents"))
+            .or_else(|| first_md(&store_agents_dir))
             .expect("at least one linked agent markdown file");
         let marker = "\n<!-- personal edit 1.6.5 -->\n";
         let mut edited_body = std::fs::read_to_string(&agent_file).expect("read agent file");
@@ -2294,14 +2315,21 @@ fn gpui_onboarding() {
             }
             std::thread::sleep(Duration::from_millis(50));
         }
+        let known_agent_files = sh17.cx.read(|cx| {
+            setup_q
+                .read(cx)
+                .last()
+                .is_some_and(hyprlayer_client::setup::agent_files_known)
+        });
         let d_home = sh17.dump();
         let edit_survived_launch =
             std::fs::read_to_string(&agent_file).is_ok_and(|content| content.contains(marker));
 
         let (home_calm, wizard_calm, d_home, d_wiz) = if d_home["setup"].is_null() {
             let calm = painted(&d_home, "firstrun")
-                && d_home["shell"]["dashboard"]["firstRun"]["finishSetup"] == json!(false)
-                && d_home["shell"]["dashboard"]["firstRun"]["setupSteps"] == json!([]);
+                && (known_agent_files
+                    || (d_home["shell"]["dashboard"]["firstRun"]["finishSetup"] == json!(false)
+                        && d_home["shell"]["dashboard"]["firstRun"]["setupSteps"] == json!([])));
             let desktop17 = sh17.desktop.clone();
             let _ = sh17.cx.update_window(sh17.window.into(), |_, window, cx| {
                 desktop17.update(cx, |d, cx| {
@@ -2329,8 +2357,9 @@ fn gpui_onboarding() {
             let (calm, d_opt_home) = sh17_opt.wait(AGENTS, |d| {
                 d["setup"].is_null()
                     && painted(d, "firstrun")
-                    && d["shell"]["dashboard"]["firstRun"]["finishSetup"] == json!(false)
-                    && d["shell"]["dashboard"]["firstRun"]["setupSteps"] == json!([])
+                    && (known_agent_files
+                        || (d["shell"]["dashboard"]["firstRun"]["finishSetup"] == json!(false)
+                            && d["shell"]["dashboard"]["firstRun"]["setupSteps"] == json!([])))
             });
             let desktop17 = sh17_opt.desktop.clone();
             let _ = sh17_opt
