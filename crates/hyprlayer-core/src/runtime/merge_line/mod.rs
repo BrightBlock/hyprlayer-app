@@ -1,0 +1,408 @@
+mod view;
+
+use std::path::{Path, PathBuf};
+
+use hyprlayer_models::{
+    MergeJoinPreview, MergeLine, MergeMethod, MergePlace, MergePlaces, MergeRefusal, RuntimeEvent,
+    WorkstreamStatus,
+};
+
+use super::HyprlayerRuntime;
+use super::pr_watcher::{PrBudget, failure_cause};
+use super::scripts::StartedBy;
+use super::workstreams::WorkstreamPrStatusRequest;
+use crate::error::{CoreError, Result};
+use crate::merge_line::{Entry, Line, Status, refused};
+use crate::pr::{self, MergeFacts, PrLookup, PrLookupFailure, PrState};
+use crate::process::binaries::BinaryKind;
+use crate::repo_settings;
+use crate::store::{Workstream, now_ms};
+
+pub(crate) async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    match tokio::task::spawn_blocking(f).await {
+        Ok(result) => result,
+        Err(join_err) => Err(CoreError::Io(std::io::Error::other(join_err.to_string()))),
+    }
+}
+
+pub struct MergeLineService<'a> {
+    runtime: &'a HyprlayerRuntime,
+}
+
+impl HyprlayerRuntime {
+    pub fn merge_lines(&self) -> MergeLineService<'_> {
+        MergeLineService { runtime: self }
+    }
+}
+
+impl MergeLineService<'_> {
+    pub async fn list(&self, project_path: &str) -> Result<Vec<MergeLine>> {
+        let (db, path) = (self.runtime.db.clone(), project_path.to_string());
+        blocking(move || {
+            let workstreams = db.list_workstreams(&path, true)?;
+            Ok(db
+                .merge_lines(&path)?
+                .iter()
+                .map(|line| view::line(line, &workstreams))
+                .collect())
+        })
+        .await
+    }
+
+    pub async fn method(&self, project_path: &str) -> Result<MergeMethod> {
+        let repo = PathBuf::from(project_path);
+        blocking(move || Ok(repo_settings::read(&repo)?.merge.method())).await
+    }
+
+    pub async fn set_method(&self, project_path: &str, method: MergeMethod) -> Result<()> {
+        let repo = PathBuf::from(project_path);
+        blocking(move || repo_settings::set_merge_method(&repo, method)).await
+    }
+
+    pub async fn preview(&self, workstream_id: &str) -> Result<MergeJoinPreview> {
+        let item = self.runtime.workstreams().find(workstream_id).await?;
+        let default = self.method(&item.project_path).await?;
+        let (db, path) = (self.runtime.db.clone(), item.project_path.clone());
+        let (lines, workstreams) =
+            blocking(move || Ok((db.merge_lines(&path)?, db.list_workstreams(&path, false)?)))
+                .await?;
+        if let Some((line, entry)) = lines
+            .iter()
+            .find_map(|line| line.entry(workstream_id).map(|entry| (line, entry)))
+        {
+            return Ok(MergeJoinPreview {
+                target: line.target.clone(),
+                method: entry.method,
+                places: line.places(entry),
+                refusal: None,
+            });
+        }
+        let refusal = |refusal, target| MergeJoinPreview {
+            target,
+            method: default,
+            places: MergePlaces::default(),
+            refusal: Some(refusal),
+        };
+        let lookup = self
+            .runtime
+            .workstreams()
+            .pr_status(WorkstreamPrStatusRequest {
+                id: item.id.clone(),
+            })
+            .await?;
+        let Some(pr) = lookup.known() else {
+            return Ok(refusal(MergeRefusal::NoPr, String::new()));
+        };
+        let base = pr.base_ref_name.clone();
+        if pr.state != PrState::Open || pr.is_draft {
+            return Ok(refusal(MergeRefusal::NotOpen, base));
+        }
+        let entry = Entry {
+            workstream_id: item.id.clone(),
+            pr: pr.number,
+            url: pr.url.clone(),
+            title: item.title.clone(),
+            head_ref: Some(item.branch.clone()),
+            base_ref: base.clone(),
+            method: default,
+            status: Status::Waiting,
+            trusted: None,
+        };
+        let stacked = lines.iter().find(|line| line.below(&entry).is_some());
+        let open_below = workstreams.iter().any(|w| {
+            w.id != item.id
+                && w.branch == base
+                && w.observed_pr.is_some_and(|o| o.state == PrState::Open)
+        });
+        if stacked.is_none() && open_below {
+            return Ok(refusal(MergeRefusal::BaseNotInLine, base));
+        }
+        let line = stacked
+            .or_else(|| lines.iter().find(|line| line.target == base))
+            .cloned()
+            .unwrap_or_else(|| Line::new(&item.project_path, &base));
+        Ok(MergeJoinPreview {
+            places: line.places(&entry),
+            target: line.target,
+            method: default,
+            refusal: None,
+        })
+    }
+
+    pub async fn join(
+        &self,
+        workstream_id: &str,
+        place: MergePlace,
+        method: Option<MergeMethod>,
+        by: StartedBy,
+    ) -> Result<MergeLine> {
+        let item = self.runtime.workstreams().find(workstream_id).await?;
+        if item.status == WorkstreamStatus::Archived {
+            return Err(CoreError::WorkstreamArchived { title: item.title });
+        }
+        let method = match method {
+            Some(method) => method,
+            None => self.method(&item.project_path).await?,
+        };
+        let number = self.pr_number(&item).await?;
+        let facts = self.facts(&item.project_path, number).await?;
+        let target = self.target_of(&item, &facts).await?;
+        if by == StartedBy::Lead
+            && !self
+                .is_the_users_own(&item.project_path, &facts, None)
+                .await
+        {
+            return Err(refused(
+                MergeRefusal::UserOnly,
+                format!("#{number} has work by someone else, so only the user puts it in line."),
+            ));
+        }
+        let entry = Entry {
+            workstream_id: item.id.clone(),
+            pr: number,
+            url: facts.status.url.clone(),
+            title: facts.status.title.clone(),
+            head_ref: (!facts.fork).then(|| facts.head_ref.clone()),
+            base_ref: facts.status.base_ref_name.clone(),
+            method,
+            status: Status::Waiting,
+            trusted: Some(facts.status.head_ref_oid.clone()),
+        };
+        let (path, ws) = (item.project_path.clone(), item.id.clone());
+        self.edit(&item.project_path, move |lines| {
+            let target = lines
+                .iter()
+                .find(|line| line.below(&entry).is_some())
+                .map_or(target, |line| line.target.clone());
+            for line in lines.iter_mut().filter(|line| line.target != target) {
+                line.leave(&ws, now_ms());
+            }
+            let line = match lines.iter().position(|line| line.target == target) {
+                Some(at) => &mut lines[at],
+                None => {
+                    lines.push(Line::new(&path, &target));
+                    lines.last_mut().expect("the line just added")
+                }
+            };
+            line.put(entry, &place)?;
+            Ok(target)
+        })
+        .await
+    }
+
+    pub async fn move_entry(&self, workstream_id: &str, place: MergePlace) -> Result<MergeLine> {
+        let item = self.runtime.workstreams().find(workstream_id).await?;
+        let ws = item.id.clone();
+        self.edit(&item.project_path, move |lines| {
+            let line = lines
+                .iter_mut()
+                .find(|line| line.entry(&ws).is_some())
+                .ok_or_else(|| refused(MergeRefusal::NotInLine, "It isn't in line."))?;
+            let entry = line.entry(&ws).expect("the entry just found").clone();
+            line.put(entry, &place)?;
+            Ok(line.target.clone())
+        })
+        .await
+    }
+
+    pub async fn take_out(&self, workstream_id: &str) -> Result<MergeLine> {
+        let item = self.runtime.workstreams().find(workstream_id).await?;
+        let ws = item.id.clone();
+        self.edit(&item.project_path, move |lines| {
+            let line = lines
+                .iter_mut()
+                .find(|line| line.holds(&ws))
+                .ok_or_else(|| refused(MergeRefusal::NotInLine, "It isn't in line."))?;
+            line.take_out(&ws)?;
+            Ok(line.target.clone())
+        })
+        .await
+    }
+
+    pub(crate) async fn pr_changed(&self, item: &Workstream, now: Option<u32>) {
+        let ws = item.id.clone();
+        let left = self
+            .change(&item.project_path, move |lines| {
+                lines
+                    .iter_mut()
+                    .filter(|line| now.is_none() || line.pr_of(&ws) != now)
+                    .for_each(|line| line.leave(&ws, now_ms()));
+                Ok(())
+            })
+            .await;
+        if let Err(e) = left {
+            tracing::warn!("{} could not leave its merge line: {e}", item.id);
+        }
+    }
+
+    async fn edit(
+        &self,
+        project_path: &str,
+        edit: impl FnOnce(&mut Vec<Line>) -> Result<String> + Send + 'static,
+    ) -> Result<MergeLine> {
+        let target = self.change(project_path, edit).await?;
+        let line = self
+            .list(project_path)
+            .await?
+            .into_iter()
+            .find(|line| line.target == target);
+        Ok(line.unwrap_or_else(|| view::line(&Line::new(project_path, &target), &[])))
+    }
+
+    pub(crate) async fn change<T: Send + 'static>(
+        &self,
+        project_path: &str,
+        edit: impl FnOnce(&mut Vec<Line>) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        if self.runtime.coordinator.is_stopped() {
+            return Err(CoreError::RuntimeStopped);
+        }
+        let (db, path) = (self.runtime.db.clone(), project_path.to_string());
+        let (out, changed) = blocking(move || db.edit_merge_lines(&path, edit)).await?;
+        for target in changed {
+            let _ = self.runtime.events.send(RuntimeEvent::MergeLineChanged {
+                project_path: project_path.to_string(),
+                target,
+            });
+        }
+        Ok(out)
+    }
+
+    async fn pr_number(&self, item: &Workstream) -> Result<u32> {
+        let lookup = self
+            .runtime
+            .workstreams()
+            .pr_status(WorkstreamPrStatusRequest {
+                id: item.id.clone(),
+            })
+            .await?;
+        match lookup {
+            PrLookup::Failed { cause, last: None } => Err(lookup_failed(&cause)),
+            lookup => lookup.known().map(|pr| pr.number).ok_or_else(|| {
+                refused(
+                    MergeRefusal::NoPr,
+                    format!("{} has no pull request.", item.title),
+                )
+            }),
+        }
+    }
+
+    pub(crate) async fn facts(&self, project_path: &str, number: u32) -> Result<MergeFacts> {
+        let gh = self.runtime.binaries.require(BinaryKind::Gh).await?;
+        let budget: &PrBudget = &self.runtime.watchers.pr_budget;
+        if let Some(resumes) = budget.held(now_ms(), false) {
+            return Err(lookup_failed(&PrLookupFailure::RateLimited {
+                resumes_at: Some(resumes),
+            }));
+        }
+        let overlay = self.runtime.child_env().await;
+        let (facts, quota) = pr::merge_facts(&gh, Path::new(project_path), number, &overlay)
+            .await
+            .inspect_err(|e| {
+                failure_cause(e, budget);
+            })?;
+        if let Some(quota) = quota {
+            budget.record(quota);
+        }
+        facts.ok_or(CoreError::PrNotFound {
+            pr_number: number,
+            detail: format!("#{number} was not found."),
+        })
+    }
+
+    async fn target_of(&self, item: &Workstream, facts: &MergeFacts) -> Result<String> {
+        let status = &facts.status;
+        if status.state != PrState::Open || status.is_draft {
+            return Err(refused(
+                MergeRefusal::NotOpen,
+                format!("#{} isn't open for merging.", status.number),
+            ));
+        }
+        let base = status.base_ref_name.clone();
+        let (db, path) = (self.runtime.db.clone(), item.project_path.clone());
+        let lines = blocking(move || db.merge_lines(&path)).await?;
+        if let Some(line) = lines.iter().find(|line| {
+            line.entries
+                .iter()
+                .any(|e| e.head_ref.as_deref() == Some(&base))
+        }) {
+            return Ok(line.target.clone());
+        }
+        let gh = self.runtime.binaries.require(BinaryKind::Gh).await?;
+        let overlay = self.runtime.child_env().await;
+        let below = pr::pr_status(&gh, Path::new(&item.project_path), &base, &overlay)
+            .await?
+            .pr
+            .filter(|pr| pr.state == PrState::Open);
+        if let Some(below) = below {
+            return Err(refused(
+                MergeRefusal::BaseNotInLine,
+                format!(
+                    "#{} sits on #{}, which isn't in line.",
+                    status.number, below.number
+                ),
+            ));
+        }
+        if facts.github_queue {
+            return Err(refused(
+                MergeRefusal::GithubQueue,
+                format!("{base} merges through GitHub's own queue."),
+            ));
+        }
+        Ok(base)
+    }
+
+    pub(crate) async fn is_the_users_own(
+        &self,
+        project_path: &str,
+        facts: &MergeFacts,
+        trusted: Option<&str>,
+    ) -> bool {
+        let head = &facts.status.head_ref_oid;
+        if trusted == Some(head) {
+            return true;
+        }
+        let own = facts
+            .author
+            .as_ref()
+            .is_some_and(|author| author.eq_ignore_ascii_case(&facts.viewer));
+        if facts.fork || (trusted.is_none() && !own) {
+            return false;
+        }
+        let Ok(gh) = self.runtime.binaries.require(BinaryKind::Gh).await else {
+            return false;
+        };
+        let overlay = self.runtime.child_env().await;
+        let dir = Path::new(project_path);
+        match pr::pushes(&gh, dir, &facts.status.url, &facts.head_ref, &overlay).await {
+            Ok(pushes) => pr::pushed_only_by(&facts.viewer, &pushes, head, trusted),
+            Err(e) => {
+                tracing::info!("who pushed {} is unknown: {e}", facts.head_ref);
+                false
+            }
+        }
+    }
+}
+
+fn lookup_failed(cause: &PrLookupFailure) -> CoreError {
+    match cause {
+        PrLookupFailure::GhMissing => CoreError::BinaryMissing { name: "gh".into() },
+        PrLookupFailure::SignedOut => CoreError::Exec {
+            program: "gh".into(),
+            exit: None,
+            stderr_tail: "gh is signed out of GitHub: run `gh auth login`".into(),
+        },
+        PrLookupFailure::RateLimited { .. } => CoreError::Exec {
+            program: "gh".into(),
+            exit: None,
+            stderr_tail: "GitHub API rate limit reached".into(),
+        },
+        PrLookupFailure::Other => CoreError::Exec {
+            program: "gh".into(),
+            exit: None,
+            stderr_tail: "GitHub could not be reached".into(),
+        },
+    }
+}

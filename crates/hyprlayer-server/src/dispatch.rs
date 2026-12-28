@@ -1855,7 +1855,7 @@ impl Dispatch for Server {
 
     async fn detach_workstream_pr(&self, id: String) -> Result<(), WireError> {
         self.runtime.workstreams().find(&id).await.wire()?;
-        self.runtime.workstreams().set_pr(&id, None).await.wire()
+        self.runtime.workstreams().detach_pr(&id).await.wire()
     }
 
     async fn merge_workstream_pr(&self, id: String, method: MergeMethod) -> Result<(), WireError> {
@@ -1866,48 +1866,73 @@ impl Dispatch for Server {
             .wire()
     }
 
-    async fn list_merge_lines(&self, _project_path: String) -> Result<Vec<MergeLine>, WireError> {
-        Err(WireError::unsupported_command())
+    async fn list_merge_lines(&self, project_path: String) -> Result<Vec<MergeLine>, WireError> {
+        self.runtime.merge_lines().list(&project_path).await.wire()
     }
 
     async fn preview_merge_join(
         &self,
-        _workstream_id: String,
+        workstream_id: String,
     ) -> Result<MergeJoinPreview, WireError> {
-        Err(WireError::unsupported_command())
+        self.runtime
+            .merge_lines()
+            .preview(&workstream_id)
+            .await
+            .wire()
     }
 
-    async fn get_merge_method(&self, _project_path: String) -> Result<MergeMethod, WireError> {
-        Err(WireError::unsupported_command())
+    async fn get_merge_method(&self, project_path: String) -> Result<MergeMethod, WireError> {
+        self.runtime
+            .merge_lines()
+            .method(&project_path)
+            .await
+            .wire()
     }
 
     async fn set_merge_method(
         &self,
-        _project_path: String,
-        _method: MergeMethod,
+        project_path: String,
+        method: MergeMethod,
     ) -> Result<(), WireError> {
-        Err(WireError::unsupported_command())
+        self.runtime
+            .merge_lines()
+            .set_method(&project_path, method)
+            .await
+            .wire()
     }
 
     async fn join_merge_line(
         &self,
-        _workstream_id: String,
-        _place: MergePlace,
-        _method: Option<MergeMethod>,
+        workstream_id: String,
+        place: MergePlace,
+        method: Option<MergeMethod>,
     ) -> Result<MergeLine, WireError> {
-        Err(WireError::unsupported_command())
+        let by = self.started_by()?;
+        self.runtime
+            .merge_lines()
+            .join(&workstream_id, place, method, by)
+            .await
+            .wire()
     }
 
     async fn move_merge_entry(
         &self,
-        _workstream_id: String,
-        _place: MergePlace,
+        workstream_id: String,
+        place: MergePlace,
     ) -> Result<MergeLine, WireError> {
-        Err(WireError::unsupported_command())
+        self.runtime
+            .merge_lines()
+            .move_entry(&workstream_id, place)
+            .await
+            .wire()
     }
 
-    async fn take_out_merge_entry(&self, _workstream_id: String) -> Result<MergeLine, WireError> {
-        Err(WireError::unsupported_command())
+    async fn take_out_merge_entry(&self, workstream_id: String) -> Result<MergeLine, WireError> {
+        self.runtime
+            .merge_lines()
+            .take_out(&workstream_id)
+            .await
+            .wire()
     }
 
     async fn approve_merge_group(

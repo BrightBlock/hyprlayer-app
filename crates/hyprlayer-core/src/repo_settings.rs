@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use hyprlayer_models::MergeMethod;
 use serde::{Deserialize, Serialize};
 
 use crate::branch_prefix::BranchPrefix;
@@ -15,6 +16,23 @@ pub struct RepoSettings {
     pub scripts: ScriptSettings,
     pub branches: BranchSettings,
     pub goals: GoalRepoSettings,
+    pub merge: MergeSettings,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", default)]
+pub struct MergeSettings {
+    method: String,
+}
+
+impl MergeSettings {
+    pub fn method(&self) -> MergeMethod {
+        match self.method.as_str() {
+            "merge" => MergeMethod::Merge,
+            "rebase" => MergeMethod::Rebase,
+            _ => MergeMethod::Squash,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -132,6 +150,26 @@ pub fn set_scripts(repo: &Path, scripts: &ScriptSettings) -> Result<()> {
         if let Some(check) = &scripts.check {
             table["check"] = toml_edit::value(check.as_str());
         }
+        Ok(())
+    })
+}
+
+pub fn set_merge_method(repo: &Path, method: MergeMethod) -> Result<()> {
+    let word = match method {
+        MergeMethod::Squash => "squash",
+        MergeMethod::Merge => "merge",
+        MergeMethod::Rebase => "rebase",
+    };
+    edit_settings_doc(repo, |doc, path| {
+        let table = doc
+            .entry("merge")
+            .or_insert(toml_edit::Item::Table(toml_edit::Table::new()))
+            .as_table_mut()
+            .ok_or_else(|| CoreError::RepoSettingsParse {
+                path: path.to_path_buf(),
+                message: "[merge] is not a table".to_string(),
+            })?;
+        table["method"] = toml_edit::value(word);
         Ok(())
     })
 }

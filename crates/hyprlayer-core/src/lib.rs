@@ -46,6 +46,7 @@ pub mod host_stats;
 pub mod hyprcli;
 pub mod index;
 pub mod lead;
+pub mod merge_line;
 pub mod omarchy;
 pub mod opencode;
 pub mod pipeline;

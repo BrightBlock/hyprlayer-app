@@ -26,6 +26,7 @@ fn merge_code(refusal: MergeRefusal) -> &'static str {
         MergeRefusal::Merging => "merge_merging",
         MergeRefusal::ApprovalOutdated => "merge_approval_outdated",
         MergeRefusal::GithubQueue => "merge_github_queue",
+        MergeRefusal::UserOnly => "merge_user_only",
     }
 }
 
@@ -34,6 +35,7 @@ fn merge_remedy(refusal: MergeRefusal) -> Option<String> {
         MergeRefusal::BaseNotInLine => Some("Put the pull request it sits on in line first."),
         MergeRefusal::ApprovalOutdated => Some("Look at the group again, then merge it."),
         MergeRefusal::GithubQueue => Some("Merge it through GitHub's own queue."),
+        MergeRefusal::UserOnly => Some("Ask the user to put it in line."),
         _ => None,
     }
     .map(String::from)
@@ -212,6 +214,9 @@ pub enum CoreError {
 
     #[error("{detail}")]
     LeadThreadInvalid { detail: String },
+
+    #[error("The line for {target} could not be read, so nothing in it merges: {detail}")]
+    MergeLineUnreadable { target: String, detail: String },
 
     #[error("{detail}")]
     MergeRefused {
@@ -960,6 +965,9 @@ impl CoreError {
             }
             CoreError::LeadQueueInvalid { .. } | CoreError::LeadThreadInvalid { .. } => None,
             CoreError::MergeRefused { refusal, .. } => merge_remedy(*refusal),
+            CoreError::MergeLineUnreadable { .. } => {
+                Some("Update the Hyprlayer server on this host.".into())
+            }
             CoreError::LeadNeedsBranch { .. } => Some(
                 "Check out a branch that has a commit in the project's folder, then message the Lead again."
                     .into(),
@@ -1260,6 +1268,7 @@ impl CoreError {
             }
             CoreError::WakeInvalid { .. } => "invalid_arguments",
             CoreError::MergeRefused { refusal, .. } => merge_code(*refusal),
+            CoreError::MergeLineUnreadable { .. } => "merge_line_unreadable",
             CoreError::PtyControlFailed { .. } => "pty_control_failed",
             CoreError::PromptAnswered { .. } => "prompt_answered",
             CoreError::PromptNotFound { .. } => "prompt_not_found",

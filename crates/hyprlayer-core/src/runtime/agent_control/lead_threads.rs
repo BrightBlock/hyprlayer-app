@@ -261,7 +261,7 @@ impl AgentControlService<'_> {
         match seat {
             Some(LeadSeat { lead, sitting, .. }) if sitting.as_deref() == Some(&lead) => Ok(()),
             Some(_) => Err(denied("another Lead has taken over this project")),
-            None => Err(denied("only a project's Lead talks to other projects")),
+            None => Err(denied("only a project's Lead may do this")),
         }
     }
 

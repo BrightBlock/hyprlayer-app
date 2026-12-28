@@ -386,7 +386,7 @@ struct RawReview {
     state: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 struct RawLogin {
     login: String,
 }
@@ -783,6 +783,189 @@ fn another_host_cannot_help(e: &CoreError) -> bool {
     crate::runtime::pr_watcher::is_rate_limited(&text) || gh_found_no_github_remote(&text)
 }
 
+async fn ask_each_remote(
+    gh: &Path,
+    worktree: &Path,
+    query: &str,
+    vars: &[(&str, String)],
+    remotes: &[GitHubRemote],
+    overlay: &[(String, String)],
+) -> Result<(String, usize)> {
+    let mut attempt = 0;
+    loop {
+        match graphql(gh, worktree, query, vars, target(remotes, attempt), overlay).await {
+            Err(e) if attempt + 1 < remotes.len() && !another_host_cannot_help(&e) => {
+                attempt += 1;
+            }
+            out => return out.map(|out| (out, attempt)),
+        }
+    }
+}
+
+const MERGE_FACTS: &str = concat!(
+    pr_fragment!(),
+    "query MergeFacts($owner: String!, $repo: String!, $number: Int!, $after: String) {
+  rateLimit { limit remaining resetAt }
+  viewer { login }
+  repository(owner: $owner, name: $repo) { pullRequest(number: $number) {
+    ...Pr author { login } isMergeQueueEnabled mergeCommit { oid tree { oid } } } }
+}
+"
+);
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct MergeFacts {
+    pub status: PrStatus,
+    pub head_ref: String,
+    pub fork: bool,
+    pub author: Option<String>,
+    pub viewer: String,
+    pub github_queue: bool,
+    pub merged: Option<MergeCommit>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(from = "RawMergeCommit")]
+pub struct MergeCommit {
+    pub oid: String,
+    pub tree: String,
+}
+
+#[derive(Deserialize)]
+struct RawMergeCommit {
+    oid: String,
+    tree: RawOid,
+}
+
+#[derive(Deserialize)]
+struct RawOid {
+    oid: String,
+}
+
+impl From<RawMergeCommit> for MergeCommit {
+    fn from(raw: RawMergeCommit) -> Self {
+        MergeCommit {
+            oid: raw.oid,
+            tree: raw.tree.oid,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MergeFactsData {
+    #[serde(default)]
+    rate_limit: Option<RawRate>,
+    viewer: RawLogin,
+    repository: Option<RawRepoFacts>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawRepoFacts {
+    pull_request: Option<RawFacts>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawFacts {
+    #[serde(flatten)]
+    pr: RawPr,
+    #[serde(default)]
+    author: Option<RawLogin>,
+    #[serde(default)]
+    is_merge_queue_enabled: bool,
+    #[serde(default)]
+    merge_commit: Option<MergeCommit>,
+}
+
+pub async fn merge_facts(
+    gh: &Path,
+    dir: &Path,
+    number: u32,
+    overlay: &[(String, String)],
+) -> Result<(Option<MergeFacts>, Option<Quota>)> {
+    let remotes = crate::gitops::lookup_remotes(dir);
+    let vars = [("-F", format!("number={number}"))];
+    let (out, _) = ask_each_remote(gh, dir, MERGE_FACTS, &vars, &remotes, overlay).await?;
+    let data: MergeFactsData = graphql_data(&out)?;
+    let viewer = data.viewer.login;
+    let facts = data
+        .repository
+        .and_then(|r| r.pull_request)
+        .map(|raw| MergeFacts {
+            head_ref: raw.pr.head_ref_name.clone(),
+            fork: raw.pr.is_cross_repository,
+            author: raw.author.map(|a| a.login),
+            viewer,
+            github_queue: raw.is_merge_queue_enabled,
+            merged: raw.merge_commit,
+            status: parse_pr(raw.pr),
+        });
+    Ok((facts, data.rate_limit.map(Quota::from)))
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Push {
+    pub after: String,
+    #[serde(default)]
+    actor: Option<RawLogin>,
+}
+
+const PUSHES_READ: usize = 100;
+
+pub async fn pushes(
+    gh: &Path,
+    dir: &Path,
+    pr_url: &str,
+    head_ref: &str,
+    overlay: &[(String, String)],
+) -> Result<Vec<Push>> {
+    let unreadable = || CoreError::OutputParse {
+        program: "gh api".into(),
+        detail: format!("{pr_url} is not a pull request's address"),
+    };
+    let (host, path) = pr_url
+        .split_once("://")
+        .and_then(|(_, rest)| rest.split_once('/'))
+        .ok_or_else(unreadable)?;
+    let (repo, _) = path.split_once("/pull/").ok_or_else(unreadable)?;
+    let out = Exec::new(gh)
+        .cwd(dir)
+        .args(["api", "--method", "GET", "--hostname", host])
+        .arg(format!("repos/{repo}/activity"))
+        .arg("-f")
+        .arg(format!("ref=refs/heads/{head_ref}"))
+        .arg("-F")
+        .arg(format!("per_page={PUSHES_READ}"))
+        .envs(overlay.iter().cloned())
+        .timeout(Duration::from_secs(30))
+        .run()
+        .await?;
+    serde_json::from_str(&out.stdout).map_err(|e| CoreError::OutputParse {
+        program: "gh api".into(),
+        detail: e.to_string(),
+    })
+}
+
+pub fn pushed_only_by(login: &str, pushes: &[Push], head: &str, trusted: Option<&str>) -> bool {
+    let Some(from) = pushes.iter().position(|p| p.after == head) else {
+        return false;
+    };
+    let since = &pushes[from..];
+    let known = since
+        .iter()
+        .position(|p| Some(p.after.as_str()) == trusted)
+        .or((pushes.len() < PUSHES_READ).then_some(since.len()));
+    known.is_some_and(|known| {
+        since[..known].iter().all(|p| {
+            p.actor
+                .as_ref()
+                .is_some_and(|a| a.login.eq_ignore_ascii_case(login))
+        })
+    })
+}
+
 pub async fn pr_status(
     gh: &Path,
     worktree: &Path,
@@ -797,16 +980,7 @@ pub async fn pr_status(
         (BY_BRANCH, [("-f", format!("branch={pr_ref}"))])
     };
     let remotes = crate::gitops::lookup_remotes(worktree);
-    let mut attempt = 0;
-    let out = loop {
-        let asked = target(&remotes, attempt);
-        match graphql(gh, worktree, query, &vars, asked, overlay).await {
-            Err(e) if attempt + 1 < remotes.len() && !another_host_cannot_help(&e) => {
-                attempt += 1;
-            }
-            out => break out?,
-        }
-    };
+    let (out, attempt) = ask_each_remote(gh, worktree, query, &vars, &remotes, overlay).await?;
     let asked = target(&remotes, attempt);
     let (first, mut quota) = if by_number {
         pr_by_number(&out)?
