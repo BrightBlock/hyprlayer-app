@@ -39,10 +39,25 @@ fn normalize_rel(rel: &Path) -> PathBuf {
         .collect()
 }
 
+fn nfc(name: &str) -> String {
+    icu_normalizer::ComposingNormalizerBorrowed::new_nfc()
+        .normalize(name)
+        .into_owned()
+}
+
+fn nfc_key(rel: &Path) -> Vec<String> {
+    rel.components()
+        .filter_map(|c| match c {
+            Component::Normal(name) => Some(nfc(&name.to_string_lossy())),
+            _ => None,
+        })
+        .collect()
+}
+
 fn folded_key(rel: &Path) -> Vec<String> {
     rel.components()
         .filter_map(|c| match c {
-            Component::Normal(name) => Some(name.to_string_lossy().to_lowercase()),
+            Component::Normal(name) => Some(nfc(&name.to_string_lossy().to_lowercase())),
             _ => None,
         })
         .collect()
@@ -54,15 +69,17 @@ fn folds_case(worktree: &Path) -> bool {
 
 struct TrackedSet {
     exact: HashSet<PathBuf>,
+    nfc: HashSet<Vec<String>>,
     folded: Option<HashSet<Vec<String>>>,
 }
 
 impl TrackedSet {
     fn new(worktree: &Path, tracked: &HashSet<PathBuf>) -> Self {
         let exact: HashSet<PathBuf> = tracked.iter().map(|p| normalize_rel(p)).collect();
+        let nfc = exact.iter().map(|p| nfc_key(p)).collect();
         let folded = folds_case(worktree)
             .then(|| exact.iter().map(|p| folded_key(p)).collect::<HashSet<_>>());
-        Self { exact, folded }
+        Self { exact, nfc, folded }
     }
 
     fn contains_or_ancestor(&self, rel: &Path) -> bool {
@@ -70,6 +87,7 @@ impl TrackedSet {
             .filter(|path| !path.as_os_str().is_empty())
             .any(|path| {
                 self.exact.contains(path)
+                    || self.nfc.contains(&nfc_key(path))
                     || self
                         .folded
                         .as_ref()
@@ -152,6 +170,12 @@ impl<'a> Into<'a> {
 
 pub(super) fn open_real_dir(path: &Path) -> std::io::Result<File> {
     confined::open_real_dir(path)
+}
+
+pub(super) fn is_tracked(worktree: &Path, rel: &Path) -> std::io::Result<bool> {
+    let tracked = read_tracked(worktree)?;
+    let set = TrackedSet::new(worktree, &tracked);
+    Ok(set.contains_or_ancestor(&normalize_rel(rel)))
 }
 
 fn read_tracked(worktree: &Path) -> std::io::Result<HashSet<PathBuf>> {
@@ -515,31 +539,27 @@ mod confined {
         }
     }
 
-    fn open_leaf(parent: &OwnedFd, name: &OsStr, existing: Existing) -> io::Result<File> {
-        let c_name = to_cstring(name)?;
-        let mode_flags = match existing {
-            Existing::Refuse => libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL,
-            Existing::OverwritePlain => libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC,
-        };
-        let flags = mode_flags | libc::O_NOFOLLOW | libc::O_CLOEXEC;
-        // SAFETY: `parent` is an open directory fd, `c_name` is NUL-terminated, and the variadic
+    fn open_exclusive(parent: &OwnedFd, name: &CString) -> io::Result<File> {
+        let flags =
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        // SAFETY: `parent` is an open directory fd, `name` is NUL-terminated, and the variadic
         // mode argument is promoted to `libc::c_uint` when `O_CREAT` is set.
         let fd = unsafe {
             libc::openat(
                 parent.as_raw_fd(),
-                c_name.as_ptr(),
+                name.as_ptr(),
                 flags,
                 0o666 as libc::c_uint,
             )
         };
         if fd < 0 {
-            return Err(map_leaf_error(parent, &c_name, io::Error::last_os_error()));
+            return Err(io::Error::last_os_error());
         }
         // SAFETY: `openat` returned a valid owned file descriptor.
         Ok(File::from(unsafe { OwnedFd::from_raw_fd(fd) }))
     }
 
-    fn is_link_at(parent: &OwnedFd, name: &CString) -> bool {
+    fn lstat_at(parent: &OwnedFd, name: &CString) -> Option<libc::stat> {
         let mut stat = MaybeUninit::<libc::stat>::uninit();
         // SAFETY: `parent` is an open fd, `name` is NUL-terminated, and `stat` is a valid out pointer.
         let rc = unsafe {
@@ -550,12 +570,44 @@ mod confined {
                 libc::AT_SYMLINK_NOFOLLOW,
             )
         };
-        if rc != 0 {
-            return false;
+        // SAFETY: `fstatat` initialized `stat` when `rc == 0`.
+        (rc == 0).then(|| unsafe { stat.assume_init() })
+    }
+
+    fn open_leaf(parent: &OwnedFd, name: &OsStr, existing: Existing) -> io::Result<File> {
+        let c_name = to_cstring(name)?;
+        match open_exclusive(parent, &c_name) {
+            Ok(file) => Ok(file),
+            Err(e)
+                if e.kind() == ErrorKind::AlreadyExists && existing == Existing::OverwritePlain =>
+            {
+                let Some(stat) = lstat_at(parent, &c_name) else {
+                    return open_exclusive(parent, &c_name)
+                        .map_err(|err| map_leaf_error(parent, &c_name, err));
+                };
+                match stat.st_mode & libc::S_IFMT {
+                    libc::S_IFLNK => Err(io::Error::other("destination is a link")),
+                    libc::S_IFREG => {
+                        // SAFETY: `parent` is an open directory fd and `c_name` is NUL-terminated.
+                        let rc = unsafe { libc::unlinkat(parent.as_raw_fd(), c_name.as_ptr(), 0) };
+                        if rc < 0 {
+                            let err = io::Error::last_os_error();
+                            if err.kind() != ErrorKind::NotFound {
+                                return Err(err);
+                            }
+                        }
+                        open_exclusive(parent, &c_name)
+                            .map_err(|err| map_leaf_error(parent, &c_name, err))
+                    }
+                    _ => Err(io::Error::other("destination already exists")),
+                }
+            }
+            Err(e) => Err(map_leaf_error(parent, &c_name, e)),
         }
-        // SAFETY: `fstatat` succeeded and initialized `stat`.
-        let stat = unsafe { stat.assume_init() };
-        (stat.st_mode & libc::S_IFMT) == libc::S_IFLNK
+    }
+
+    fn is_link_at(parent: &OwnedFd, name: &CString) -> bool {
+        lstat_at(parent, name).is_some_and(|stat| (stat.st_mode & libc::S_IFMT) == libc::S_IFLNK)
     }
 
     fn map_root_error(path: &Path, err: io::Error) -> io::Error {
@@ -720,42 +772,57 @@ mod confined {
         opened.is_ok_and(|f| is_reparse_link(&f).unwrap_or(true))
     }
 
+    fn open_exclusive(path: &Path) -> io::Result<File> {
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+    }
+
+    fn map_leaf_error(path: &Path, err: io::Error) -> io::Error {
+        if is_link_path(path) {
+            io::Error::other("destination is a link")
+        } else if err.kind() == ErrorKind::AlreadyExists {
+            io::Error::other("destination already exists")
+        } else {
+            err
+        }
+    }
+
     fn open_leaf(path: &Path, existing: Existing) -> io::Result<File> {
-        match existing {
-            Existing::Refuse => {
-                let opened = OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        match open_exclusive(path) {
+            Ok(file) => Ok(file),
+            Err(e)
+                if e.kind() == ErrorKind::AlreadyExists && existing == Existing::OverwritePlain =>
+            {
+                let existing_file = OpenOptions::new()
+                    .access_mode(0)
+                    .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                    .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
                     .open(path);
-                match opened {
-                    Ok(file) => Ok(file),
-                    Err(_) if is_link_path(path) => Err(io::Error::other("destination is a link")),
-                    Err(e) if e.kind() == ErrorKind::AlreadyExists => {
-                        Err(io::Error::other("destination already exists"))
-                    }
-                    Err(e) => Err(e),
-                }
-            }
-            Existing::OverwritePlain => {
-                let opened = OpenOptions::new()
-                    .write(true)
-                    .create(true)
-                    .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-                    .open(path);
-                let file = match opened {
+                let existing_file = match existing_file {
                     Ok(file) => file,
-                    Err(_) if is_link_path(path) => {
-                        return Err(io::Error::other("destination is a link"));
+                    Err(err) if err.kind() == ErrorKind::NotFound => {
+                        return open_exclusive(path).map_err(|err| map_leaf_error(path, err));
                     }
-                    Err(e) => return Err(e),
+                    Err(err) => return Err(err),
                 };
-                if is_reparse_link(&file)? {
+                if is_reparse_link(&existing_file)? {
                     return Err(io::Error::other("destination is a link"));
                 }
-                file.set_len(0)?;
-                Ok(file)
+                if !existing_file.metadata()?.is_file() {
+                    return Err(io::Error::other("destination already exists"));
+                }
+                drop(existing_file);
+                match std::fs::remove_file(path) {
+                    Ok(()) => {}
+                    Err(err) if err.kind() == ErrorKind::NotFound => {}
+                    Err(err) => return Err(err),
+                }
+                open_exclusive(path).map_err(|err| map_leaf_error(path, err))
             }
+            Err(e) => Err(map_leaf_error(path, e)),
         }
     }
 }

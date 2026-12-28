@@ -44,15 +44,34 @@
       "guards": [
         {
           "evidence": {
+            "created": true,
             "entries": {},
-            "refused": true,
+            "repair_refused": true,
+            "reported": true,
             "thoughts_outside_empty": true
           },
-          "guard": "creating a workstream refuses a thoughts link and writes nothing behind it",
+          "guard": "creating a workstream succeeds with a tracked thoughts link, reports it in seed.errors, writes nothing behind it, and repair refuses",
           "ok": true
         }
       ],
       "step": "create a workstream on a branch whose thoughts path links outside"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "created": true,
+            "repair_ok": true,
+            "still_linked": true,
+            "thoughts_error": false,
+            "untouched_on_create": true,
+            "untouched_on_repair": true
+          },
+          "guard": "an untracked thoughts link into the user's notes is left alone with no error on create and repair",
+          "ok": true
+        }
+      ],
+      "step": "create and repair a workstream with an untracked thoughts link into the user's notes"
     },
     {
       "guards": [
@@ -67,6 +86,21 @@
         }
       ],
       "step": "repair thoughts links when thoughts itself links outside"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "hard_target_kept": true,
+            "plain_replaced": true,
+            "unicode_errored": true,
+            "unicode_kept": true
+          },
+          "guard": "seed_untracked leaves the hard-linked file untouched, writes a fresh copy, and skips the NFC/NFD tracked match",
+          "ok": true
+        }
+      ],
+      "step": "merge queue copy replaces an existing hard link without writing through it and skips Unicode tracked variants"
     }
   ]
 }

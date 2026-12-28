@@ -440,13 +440,106 @@ copy = [
     let thoughts_outside_empty = std::fs::read_dir(&thoughts_outside)
         .map(|mut d| d.next().is_none())
         .unwrap_or(false);
+    let thoughts_error = linked_thoughts.as_ref().ok().and_then(|v| {
+        v["seed"]["errors"]
+            .as_array()?
+            .iter()
+            .find(|e| e["entry"] == json!("thoughts"))
+            .and_then(|e| e["message"].as_str())
+            .filter(|m| !m.is_empty())
+            .map(str::to_string)
+    });
+    let linked_reprovision = match &linked_thoughts {
+        Ok(v) => Some(
+            j.call(
+                &client,
+                Request::ReprovisionWorkstream {
+                    id: text(v, "/item/id"),
+                },
+            )
+            .await
+            .is_err(),
+        ),
+        Err(_) => None,
+    };
+    let still_empty = std::fs::read_dir(&thoughts_outside)
+        .map(|mut d| d.next().is_none())
+        .unwrap_or(false);
     j.guard(
-        "creating a workstream refuses a thoughts link and writes nothing behind it",
-        linked_thoughts.is_err() && thoughts_outside_empty,
+        "creating a workstream succeeds with a tracked thoughts link, reports it in seed.errors, writes nothing behind it, and repair refuses",
+        linked_thoughts.is_ok()
+            && thoughts_error.is_some()
+            && thoughts_outside_empty
+            && linked_reprovision == Some(true)
+            && still_empty,
         json!({
-            "refused": linked_thoughts.is_err(),
-            "thoughts_outside_empty": thoughts_outside_empty,
+            "created": linked_thoughts.is_ok(),
+            "reported": thoughts_error.is_some(),
+            "thoughts_outside_empty": thoughts_outside_empty && still_empty,
+            "repair_refused": linked_reprovision,
             "entries": sandbox.listing(&thoughts_outside),
+        }),
+    );
+
+    j.step("create and repair a workstream with an untracked thoughts link into the user's notes");
+    let notes_demo = sandbox.home.join("thoughts/repos/demo");
+    let before_notes = sandbox.listing(&notes_demo);
+    hyprlayer_core::process::write_executable(&hook, link_as_hook(&notes_demo, "thoughts"))
+        .expect("write the thoughts link hook");
+    let own_thoughts = j
+        .call(
+            &client,
+            Request::CreateWorkstream {
+                project_path: project.clone(),
+                title: "Own thoughts link".into(),
+                base: None,
+                mode: WorktreeMode::Isolated,
+                branch: None,
+                branch_prefix: None,
+            },
+        )
+        .await;
+    std::fs::remove_file(&hook).expect("remove the thoughts link hook");
+    let own_has_thoughts_error = own_thoughts.as_ref().ok().is_some_and(|v| {
+        v["seed"]["errors"]
+            .as_array()
+            .is_some_and(|errs| errs.iter().any(|e| e["entry"] == json!("thoughts")))
+    });
+    let after_create_notes = sandbox.listing(&notes_demo);
+    let own_reprovision = match &own_thoughts {
+        Ok(v) => Some(
+            j.call(
+                &client,
+                Request::ReprovisionWorkstream {
+                    id: text(v, "/item/id"),
+                },
+            )
+            .await
+            .is_ok(),
+        ),
+        Err(_) => None,
+    };
+    let after_repair_notes = sandbox.listing(&notes_demo);
+    let own_still_linked = own_thoughts.as_ref().ok().is_some_and(|v| {
+        let link = PathBuf::from(text(v, "/item/worktreePath")).join("thoughts");
+        link.symlink_metadata().is_ok_and(|m| m.is_symlink())
+            || hyprlayer_e2e::symlinks::is_junction(&link)
+    });
+    j.guard(
+        "an untracked thoughts link into the user's notes is left alone with no error on create and repair",
+        own_thoughts.is_ok()
+            && !own_has_thoughts_error
+            && own_reprovision == Some(true)
+            && own_still_linked
+            && after_create_notes == before_notes
+            && after_repair_notes == before_notes,
+        json!({
+            "created": own_thoughts.is_ok(),
+            "thoughts_error": own_has_thoughts_error,
+            "repair_ok": own_reprovision,
+            "still_linked": own_still_linked,
+            "untouched_on_create": after_create_notes == before_notes,
+            "untouched_on_repair": after_repair_notes == before_notes,
         }),
     );
 
@@ -467,6 +560,42 @@ copy = [
             "refused": reprovision.is_err(),
             "thoughts_outside_empty": thoughts_outside_still_empty,
             "entries": sandbox.listing(&thoughts_outside),
+        }),
+    );
+
+    j.step("merge queue copy replaces an existing hard link without writing through it and skips Unicode tracked variants");
+    let hard_target = outside.join("hardlinked");
+    write(&hard_target, "mine\n");
+    std::fs::remove_file(worktree.join("plain.env")).expect("remove copied plain.env");
+    std::fs::hard_link(&hard_target, worktree.join("plain.env")).expect("plant a hard link");
+    let tracked_nfd = "cafe\u{0301}.env";
+    let copy_nfc = "caf\u{00e9}.env";
+    write(&worktree.join(tracked_nfd), "tracked-unicode\n");
+    write(&repo.join(copy_nfc), "copied\n");
+    let tracked_set: std::collections::HashSet<PathBuf> = [PathBuf::from(tracked_nfd)].into();
+    let queue_report = hyprlayer_core::worktree::seed::seed_untracked(
+        &repo,
+        &worktree,
+        &["plain.env".into(), copy_nfc.into()],
+        &tracked_set,
+    );
+    let hard_target_kept = std::fs::read_to_string(&hard_target).is_ok_and(|s| s == "mine\n");
+    let plain_replaced =
+        std::fs::read_to_string(worktree.join("plain.env")).is_ok_and(|s| s == "copied\n");
+    let unicode_kept =
+        std::fs::read_to_string(worktree.join(tracked_nfd)).is_ok_and(|s| s == "tracked-unicode\n");
+    let unicode_errored = queue_report
+        .errors
+        .iter()
+        .any(|e| e.entry == copy_nfc && !e.message.is_empty());
+    j.guard(
+        "seed_untracked leaves the hard-linked file untouched, writes a fresh copy, and skips the NFC/NFD tracked match",
+        hard_target_kept && plain_replaced && unicode_kept && unicode_errored,
+        json!({
+            "hard_target_kept": hard_target_kept,
+            "plain_replaced": plain_replaced,
+            "unicode_kept": unicode_kept,
+            "unicode_errored": unicode_errored,
         }),
     );
 
@@ -544,10 +673,14 @@ fn unharmed(j: &mut Journey, after: &str, outside: &Path, notes: &Path) {
 }
 
 fn link_hook(target: &Path) -> String {
+    link_as_hook(target, "hooked")
+}
+
+fn link_as_hook(target: &Path, name: &str) -> String {
     let target: PathBuf = target.components().collect();
     let link = match cfg!(windows) {
-        true => format!("cmd //c mklink //J hooked '{}'", target.display()),
-        false => format!("ln -s '{}' hooked", target.display()),
+        true => format!("cmd //c mklink //J {name} '{}'", target.display()),
+        false => format!("ln -s '{}' {name}", target.display()),
     };
     format!(
         "#!/bin/sh\n{link} > /dev/null && touch \"$(git rev-parse --git-common-dir)/../hook-ran\"\n"

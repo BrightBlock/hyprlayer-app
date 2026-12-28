@@ -92,11 +92,20 @@ impl HyprlayerRuntime {
             self.environment.home_dir.clone(),
             checkout.to_path_buf(),
         );
-        blocking(move || {
+        let layout = blocking(move || {
             thoughts_links::refuse_missing_notes(&at, &home)?;
-            thoughts_links::refuse_linked_thoughts(&dir)
+            thoughts_links::inspect_thoughts(&dir, &at, &home)
         })
         .await?;
+        match layout {
+            thoughts_links::ThoughtsLayout::OwnLink => return Ok(String::new()),
+            thoughts_links::ThoughtsLayout::Blocked(_) => {
+                return Err(CoreError::NotesInTheWay {
+                    path: checkout.join(crate::worktree::THOUGHTS_DIR),
+                });
+            }
+            thoughts_links::ThoughtsLayout::Normal => {}
+        }
         HyprCli::new(&self.binaries)
             .thoughts_init(checkout, mapped, effective.profile_name.as_deref())
             .await
