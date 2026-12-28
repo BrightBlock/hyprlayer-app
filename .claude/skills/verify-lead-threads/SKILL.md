@@ -75,7 +75,7 @@ Paths are `crates/hyprlayer-core/src/` unless they name another crate.
 | `Gate` | `gate`, `store/lead_threads.rs` |
 | `Send` | `send_lead_message` in `runtime/agent_control/lead_threads.rs` and `store/lead_threads.rs`: the row, its gate, its place in the order and the count, in one transaction |
 | `Decide`, `Decline` | `decide_lead_review`, `store/lead_threads.rs`. Agents are refused in `hyprlayer-server/src/agent_access.rs` (`DecideLeadReview`, `AllowLeadThread`) |
-| `ChangeRules` | `allow_lead_thread`; `SessionService::set_permission_mode`, a harness reporting its mode or launching, and the settings, read by `lead_mode`. Each holds `lead_clearance` for writing |
+| `ChangeRules` | `allow_lead_thread`; `SessionService::set_permission_mode` and `note_mode_asked`, a harness reporting its mode or launching, and the settings, read by `lead_mode`. Each holds `lead_clearance` for writing. `bypass` is what `lead_mode` returns: a mode above the Lead setting counts only while it is the user's latest choice |
 | `Withdraw` | `replaced`, in `send_lead_message`; `project_removed`, through `Db::delete_project`. Each holds `lead_clearance` for writing |
 | `PullBack` | `pull_back`, `runtime/agent_control/lead_post.rs`: `SessionRegistry::any_handed`, `hold_uncleared_lead_message`, holding `lead_clearance` for writing |
 | `Pick`, `Start` | `post_next`, then `deliver_to_lead` (`lead_threads.rs`), which resumes the sitting Lead or seats one on another engine |
