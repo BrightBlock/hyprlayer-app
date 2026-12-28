@@ -87,8 +87,16 @@ impl HyprlayerRuntime {
         effective: &EffectiveConfig,
         mapped: &str,
     ) -> Result<String> {
-        let (at, home) = (effective.clone(), self.environment.home_dir.clone());
-        blocking(move || thoughts_links::refuse_missing_notes(&at, &home)).await?;
+        let (at, home, dir) = (
+            effective.clone(),
+            self.environment.home_dir.clone(),
+            checkout.to_path_buf(),
+        );
+        blocking(move || {
+            thoughts_links::refuse_missing_notes(&at, &home)?;
+            thoughts_links::refuse_linked_thoughts(&dir)
+        })
+        .await?;
         HyprCli::new(&self.binaries)
             .thoughts_init(checkout, mapped, effective.profile_name.as_deref())
             .await
