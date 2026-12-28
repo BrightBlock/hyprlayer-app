@@ -980,8 +980,7 @@ const WILD: char = '\u{1}';
 // WHY: `find` runs its command on any path under the one before this mark.
 const BELOW: char = '\u{2}';
 // WHY: from the hook's start, whose own 5 s timeout would block the call without a reason.
-#[cfg(unix)]
-const LINK_BUDGET: Duration = Duration::from_secs(4);
+const HOOK_BUDGET: Duration = Duration::from_secs(4);
 
 /// `hyprlayer-server lead-guard <checkout> [--codex]`: the Lead's PreToolUse hook on claude, or on
 /// codex with `--codex`. The Lead writes only in the workstream worktrees it owns and its scratch
@@ -1002,7 +1001,8 @@ pub async fn run_lead_guard(checkout: &str, codex: bool) -> i32 {
             let budget = match codex {
                 true => CODEX_SCOPE_BUDGET,
                 false => SCOPE_BUDGET,
-            };
+            }
+            .min(HOOK_BUDGET.saturating_sub(started.elapsed()));
             let scope = tokio::time::timeout(budget, crate::mcp::lead_write_scope())
                 .await
                 .ok()
@@ -1290,7 +1290,6 @@ struct Guard<'a> {
     checkout: PathBuf,
     /// `None` before the scope is known, when every path counts as shared.
     roots: Option<Roots>,
-    #[cfg_attr(windows, allow(dead_code))]
     started: std::time::Instant,
     asked: bool,
     /// Folders where a write may name a file the guard can't know: scratch and the temp dirs.
@@ -1328,20 +1327,20 @@ struct OwnGit {
 type Config = std::rc::Rc<[ConfigEntry]>;
 
 impl OwnGit {
-    fn config(&self, tree: &Path, env: &Env) -> Option<Config> {
+    fn config(&self, tree: &Path, env: &Env, remaining: Duration) -> Option<Config> {
         let mut configs = self.configs.borrow_mut();
         // WHY: a wrapper that hung once would use up the hook's time on every tree.
         if self.optional && configs.values().any(Option::is_none) {
             return None;
         }
         (configs.entry(tree.to_path_buf()))
-            .or_insert_with(|| read_config(tree, self, env))
+            .or_insert_with(|| read_config(tree, self, env, remaining))
             .clone()
     }
 
-    fn exec_path(&self, tree: &Path) -> Option<PathBuf> {
+    fn exec_path(&self, tree: &Path, remaining: Duration) -> Option<PathBuf> {
         let read = || {
-            let output = git_output(tree, self, &["--exec-path"])?;
+            let output = git_output(tree, self, &["--exec-path"], remaining)?;
             Some(output.trim().to_string())
         };
         let dir = self.exec_path.get_or_init(read).as_ref()?;
@@ -1446,10 +1445,14 @@ impl<'a> Guard<'a> {
         guard
     }
 
+    fn remaining(&self) -> Duration {
+        HOOK_BUDGET.saturating_sub(self.started.elapsed())
+    }
+
     fn configs(&self, tree: &Path) -> Option<Vec<Config>> {
         let gits = Some(self.own_gits()).filter(|gits| !gits.is_empty())?;
         gits.iter()
-            .map(|git| (git.optional, git.config(tree, self.env)))
+            .map(|git| (git.optional, git.config(tree, self.env, self.remaining())))
             .filter(|(optional, config)| !optional || config.is_some())
             .map(|(_, config)| config)
             .collect()
@@ -1699,7 +1702,7 @@ impl<'a> Guard<'a> {
         let home = (self.env)("HOME").or_else(|| (self.env)("USERPROFILE"));
         let planted = |files: Vec<PathBuf>| files.into_iter().find(|f| self.planted_or_linked(f));
         (self.own_gits().iter())
-            .filter_map(|git| Some((git, git.config(tree, self.env)?)))
+            .filter_map(|git| Some((git, git.config(tree, self.env, self.remaining())?)))
             .flat_map(|(git, entries)| {
                 (git_child_commands(self, tree, sub, args, &entries).into_iter())
                     .map(move |program| (git, program))
@@ -1725,7 +1728,10 @@ impl<'a> Guard<'a> {
                     return None;
                 }
                 // WHY: git prepends its exec path to PATH before starting a helper.
-                let own = git.exec_path(tree).and_then(|dir| {
+                let exec_dir = git
+                    .exec_path(tree, self.remaining())
+                    .or_else(|| (self.env)("GIT_EXEC_PATH").map(|dir| tree.join(dir)));
+                let own = exec_dir.and_then(|dir| {
                     files_in(std::slice::from_ref(&dir), &program, &["", ".exe"]).next()
                 });
                 match own {
@@ -2564,12 +2570,16 @@ it isn't in a folder that isn't yours: remove or replace the whole folder it's i
         } = &mut *search;
         let pending = pending.get_or_insert_with(|| roots.shared.clone());
         while !*out_of_time && !linked.contains(&file) {
+            if self.remaining().is_zero() {
+                *out_of_time = true;
+                return true;
+            }
             let Some(folder) = pending.pop() else {
                 return false;
             };
             for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
                 // WHY: one folder can hold a million files itself.
-                if self.started.elapsed() > LINK_BUDGET {
+                if self.remaining().is_zero() {
                     *out_of_time = true;
                     return true;
                 }
@@ -3725,8 +3735,13 @@ struct ConfigEntry {
 
 const GIT_CONFIG_BUDGET: Duration = Duration::from_secs(2);
 
-fn read_config(tree: &Path, git: &OwnGit, env: &Env) -> Option<Config> {
-    let output = git_output(tree, git, &["config", "--list", "--show-origin", "-z"])?;
+fn read_config(tree: &Path, git: &OwnGit, env: &Env, remaining: Duration) -> Option<Config> {
+    let output = git_output(
+        tree,
+        git,
+        &["config", "--list", "--show-origin", "-z"],
+        remaining,
+    )?;
     let fields: Vec<&str> = output.split('\0').collect();
     let home = env("HOME").or_else(|| env("USERPROFILE"));
     Some(
@@ -3748,7 +3763,11 @@ fn read_config(tree: &Path, git: &OwnGit, env: &Env) -> Option<Config> {
     )
 }
 
-fn git_output(tree: &Path, git: &OwnGit, args: &[&str]) -> Option<String> {
+fn git_output(tree: &Path, git: &OwnGit, args: &[&str], remaining: Duration) -> Option<String> {
+    let budget = GIT_CONFIG_BUDGET.min(remaining);
+    if budget.is_zero() {
+        return None;
+    }
     let exec = Exec::new(&git.program)
         .env("PATH", &git.path)
         // WHY: cmd searches its working folder first, so a `git.cmd` run from its own finds itself.
@@ -3757,7 +3776,7 @@ fn git_output(tree: &Path, git: &OwnGit, args: &[&str]) -> Option<String> {
         .arg(tree)
         .args(args.iter().copied())
         .discard_stderr()
-        .timeout(GIT_CONFIG_BUDGET);
+        .timeout(budget);
     let runtime = tokio::runtime::Handle::current();
     let run = std::thread::spawn(move || runtime.block_on(exec.run()));
     Some(run.join().ok()?.ok()?.stdout)
