@@ -196,10 +196,83 @@ impl Onboarding {
 
     pub(super) fn open_developer_mode_dialog(
         &mut self,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.check_active_folder(cx);
+        let entity = cx.entity().downgrade();
+        let weak_window = window.window_handle();
+        let io = self.services.io.clone();
+        hyprlayer_ui::dialog::open(window, cx, move |dialog, window, cx| {
+            let t = tokens(cx);
+            let entity = entity.clone();
+            let io = io.clone();
+            hyprlayer_ui::dialog::sized(dialog, hyprlayer_ui::dialog::Size::Md, window)
+                .title(hyprlayer_ui::dialog::title("Turn on Developer Mode?"))
+                .child(
+                    div()
+                        .typed(Type::Body)
+                        .text_color(t.ink_2)
+                        .child("It changes a setting for the whole computer: any app can make links without an administrator. Windows will ask for permission."),
+                )
+                .footer(hyprlayer_ui::dialog::confirm_footer(
+                    gpui_component::WindowExt::close_dialog,
+                    "setup-dev-mode-confirm",
+                    "Turn on",
+                    hyprlayer_ui::button::Variant::Primary,
+                    move |window, cx| {
+                        gpui_component::WindowExt::close_dialog(window, cx);
+                        let recording = matches!(
+                            cx.try_global::<crate::effects::Effects>(),
+                            Some(crate::effects::Effects::Record { .. })
+                        );
+                        if recording {
+                            if let Some(entity) = entity.upgrade() {
+                                entity.update(cx, |this, cx| {
+                                    this.check_active_folder(cx);
+                                    this.refresh_status(window, cx);
+                                });
+                            }
+                            return;
+                        }
+                        let entity = entity.clone();
+                        let handle = io.handle().clone();
+                        cx.spawn(async move |cx| {
+                            let outcome = handle
+                                .spawn_blocking(hyprlayer_client::developer_mode::turn_on)
+                                .await
+                                .unwrap_or_else(|e| {
+                                    hyprlayer_client::developer_mode::Outcome::Failed(
+                                        e.to_string(),
+                                    )
+                                });
+                            let _ = weak_window.update(cx, |_, window, cx| {
+                                if let Some(entity) = entity.upgrade() {
+                                    entity.update(cx, |this, cx| {
+                                        match outcome {
+                                            hyprlayer_client::developer_mode::Outcome::TurnedOn => {
+                                                this.check_active_folder(cx);
+                                                this.refresh_status(window, cx);
+                                            }
+                                            hyprlayer_client::developer_mode::Outcome::Declined => {}
+                                            hyprlayer_client::developer_mode::Outcome::Failed(msg) => {
+                                                this.thoughts.error = Some(UiError {
+                                                    code: "developer_mode_failed".into(),
+                                                    message: msg,
+                                                    remedy: None,
+                                                });
+                                                this.check_active_folder(cx);
+                                            }
+                                        }
+                                        cx.notify();
+                                    });
+                                }
+                            });
+                        })
+                        .detach();
+                    },
+                    cx,
+                ))
+        });
     }
 
     pub(super) fn thoughts_step(&self, window: &Window, cx: &mut Context<Self>) -> Shell {

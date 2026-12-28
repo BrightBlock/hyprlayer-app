@@ -6,6 +6,7 @@ pub mod attachments;
 pub mod autostart;
 pub mod client;
 pub mod client_identity;
+pub mod developer_mode;
 pub mod diagnostics;
 pub mod editors;
 pub mod error;
