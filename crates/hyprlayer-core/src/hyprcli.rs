@@ -414,7 +414,15 @@ impl<'a> HyprCli<'a> {
             .command(cwd, &args, Duration::from_secs(300))
             .await?
             .finishes_on_stop();
-        let stdout = self.run(exec).await?.stdout;
+        // WHY: the CLI keeps this wording fixed; its exit code is the same for every refusal.
+        const REINSTALL_FIRST: &str = "of the agent files is missing, edited or unreadable";
+        let ran = self.run(exec).await.map_err(|e| match e {
+            CoreError::Exec { stderr_tail, .. } if stderr_tail.contains(REINSTALL_FIRST) => {
+                CoreError::AgentFilesNeedReinstall
+            }
+            e => e,
+        });
+        let stdout = ran?.stdout;
         serde_json::from_str(&stdout).map_err(|e| CoreError::OutputParse {
             program: "hyprlayer ai resolve".into(),
             detail: parse_detail(&e, &stdout),

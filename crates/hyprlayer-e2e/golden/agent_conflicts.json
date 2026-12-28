@@ -95,6 +95,14 @@
           },
           "guard": "its error reaches the person",
           "ok": true
+        },
+        {
+          "evidence": {
+            "error": "agent_files_need_reinstall",
+            "unchanged": true
+          },
+          "guard": "agent files that need a reinstall first have an error of their own",
+          "ok": true
         }
       ],
       "step": "the CLI refuses a choice"

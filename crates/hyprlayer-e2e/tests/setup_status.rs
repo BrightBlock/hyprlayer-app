@@ -31,7 +31,7 @@ impl StandInCli {
              for arg in \"$@\"; do echo \"$arg\" >> '{log}'; done\n\
              echo \"$1 $2: ${{HYPRLAYER_SKIP_AGENT_CHECK:-unset}}\" >> '{checks}'\ncase \"$1 $2\" in\n\
              \"ai status\") cat '{status}' ;;\n\
-             \"ai resolve\") [ -f '{resolve}' ] && cat '{resolve}' || {{ echo 'not a conflict' >&2; exit 1; }} ;;\n\
+             \"ai resolve\") [ -f '{resolve}' ] && cat '{resolve}' || {{ cat '{refusal}' >&2; exit 1; }} ;;\n\
              \"ai reinstall\") [ -f '{reinstall}' ] && {{ echo 'Saved 2 edited agent files' >&2; exit 0; }}\n\
              echo 'files are in the way' >&2; exit 1 ;;\n\"self-update \") touch '{updating}'; while [ -f '{updating}' ]; do sleep 0.1; done ;;\n*) echo 'not in this stand-in' >&2; exit 1 ;;\nesac\n",
             log = own("ran"),
@@ -39,6 +39,7 @@ impl StandInCli {
             status = own("status.json"),
             resolve = own("resolve.json"),
             reinstall = own("reinstall.json"),
+            refusal = own("refusal"),
             updating = own("updating"),
         );
         let run = sandbox.write_script(&dir.join("hyprlayer"), &script);
@@ -548,10 +549,19 @@ async fn agent_conflicts() {
 
     j.step("the CLI refuses a choice");
     std::fs::remove_file(cli.dir.join("resolve.json")).expect("make the CLI refuse");
+    std::fs::write(cli.dir.join("refusal"), "not a conflict\n").expect("write why");
     let refused = resolve(&mut j, &client, &[&own], &[], true).await;
     j.guard(
         "its error reaches the person",
         refused == json!("exec_failed") && theirs() == before,
+        json!({ "error": refused, "unchanged": theirs() == before }),
+    );
+    let reinstall_first = "Error: Version 1.6.6 of the agent files is missing, edited or unreadable, so conflicts can't be listed. Run 'hyprlayer ai reinstall' first. It backs up your edits.\n";
+    std::fs::write(cli.dir.join("refusal"), reinstall_first).expect("write why");
+    let refused = resolve(&mut j, &client, &[&own], &[], true).await;
+    j.guard(
+        "agent files that need a reinstall first have an error of their own",
+        refused == json!("agent_files_need_reinstall") && theirs() == before,
         json!({ "error": refused, "unchanged": theirs() == before }),
     );
 

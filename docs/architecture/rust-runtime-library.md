@@ -448,7 +448,9 @@ On Windows it can answer `NeedsDeveloperMode`; to find out, it makes a link in
 the temporary folder and removes it. `run_onboarding` makes the same check.
 
 `resolve_agent_conflicts(replace, keep, backup)` takes the paths as `conflicts`
-gave them and needs CLI 1.6.6. It applies all of them or none.
+gave them and needs CLI 1.6.6. It applies all of them or none. When the
+installed agent files are missing, edited or unreadable it changes nothing and
+fails with `AgentFilesNeedReinstall`: call `repair_bundle()` first.
 
 ### `SkillService`
 
