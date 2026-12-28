@@ -63,7 +63,18 @@ impl Git {
             .await
     }
 
-    pub async fn fetch(&self, remote: &str, what: &[String]) -> Result<()> {
+    pub async fn fetch_commit(&self, remotes: &[String], commit: &str) -> Result<()> {
+        let mut first = None;
+        for remote in remotes {
+            match self.fetch(remote, &[commit.to_string()]).await {
+                Ok(()) => return Ok(()),
+                Err(e) => first.get_or_insert(e),
+            };
+        }
+        first.map_or(Ok(()), Err)
+    }
+
+    async fn fetch(&self, remote: &str, what: &[String]) -> Result<()> {
         let mut args = vec![
             "-c",
             "core.askPass=",

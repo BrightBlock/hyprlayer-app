@@ -30,6 +30,22 @@
         }
       ],
       "step": "another remote leads there, by an ssh alias and an old name"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "merges": [
+              "#1 --squash main",
+              "#2 --squash main"
+            ],
+            "two": "merged"
+          },
+          "guard": "the line gets the commit from the other one and merges it",
+          "ok": true
+        }
+      ],
+      "step": "the first remote has the newest main, and only the other has the pull request's commit"
     }
   ]
 }

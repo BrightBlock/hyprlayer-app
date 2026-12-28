@@ -522,15 +522,15 @@ impl Runner {
                 .await?;
         }
         let git = git(&self.rt, &self.project).await?;
-        let (remote, onto) = self.fetch_target(&git, &line.repo, &facts).await?;
-        let mut missing = Vec::new();
+        let (dir, of) = (PathBuf::from(&self.project), line.repo.clone());
+        let remotes = blocking(move || Ok(gitops::remotes_by_guess(&dir, &of))).await?;
+        let onto = self
+            .fetch_target(&git, &line.repo, &facts, &remotes)
+            .await?;
         for s in seen.values().filter(|s| s.state == PrState::Open) {
             if !git.has(&s.head).await {
-                missing.push(s.head.clone());
+                git.fetch_commit(&remotes, &s.head).await?;
             }
-        }
-        if !missing.is_empty() {
-            git.fetch(&remote, &missing).await?;
         }
         self.apart.store(0, Ordering::SeqCst);
         let queue = facts
@@ -580,7 +580,8 @@ impl Runner {
         git: &Git,
         repo: &Repository,
         facts: &HashMap<u32, MergeFacts>,
-    ) -> Outcome<(String, String)> {
+        remotes: &[String],
+    ) -> Outcome<String> {
         let target = &self.target;
         let mut known: Vec<String> = facts
             .values()
@@ -592,16 +593,14 @@ impl Runner {
         if known.is_empty() {
             return Err(Trouble::Apart(format!("{repo} has no branch {target}.")));
         }
-        let (dir, of) = (PathBuf::from(&self.project), repo.clone());
-        let remotes = blocking(move || Ok(gitops::remotes_by_guess(&dir, &of))).await?;
         let mut first = None;
         for remote in remotes {
-            let trouble = match git.fetch_target(&remote, target).await {
-                Ok(onto) if known.contains(&onto) => return Ok((remote, onto)),
+            let trouble = match git.fetch_target(remote, target).await {
+                Ok(onto) if known.contains(&onto) => return Ok(onto),
                 Ok(onto) => {
                     known.extend(self.target_head(repo).await?);
                     if known.contains(&onto) {
-                        return Ok((remote, onto));
+                        return Ok(onto);
                     }
                     Trouble::Apart(format!(
                         "{target} is at {} on the remote {remote}, but at {} on {repo}.",

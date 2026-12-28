@@ -1648,8 +1648,10 @@ async fn merge_line_wrong_remote() {
     let gh = stage(&mut sandbox, &[("README.md", "# demo\n")]);
     let theirs = fake_gh::upstream(&mut sandbox, &gh.state, &gh.repo);
     let mut j = Journey::new("merge_line_wrong_remote", &sandbox);
-    gh.push(&sandbox, "one", "main", &[("one", "work\n")]);
-    open_pr(&gh.state, "one", ready(1));
+    for (at, branch) in ["one", "two"].into_iter().enumerate() {
+        gh.push(&sandbox, branch, "main", &[(branch, "work\n")]);
+        open_pr(&gh.state, branch, ready(at as u32 + 1));
+    }
     let work = gh.aside(&sandbox, &[("elsewhere", "")]);
     let bare = gh.bare.display().to_string();
     sandbox.git(&theirs, &["fetch", "--quiet", &bare, "aside"]);
@@ -1713,6 +1715,31 @@ async fn merge_line_wrong_remote() {
         "the line carries on by itself and tests the pull request's own main",
         kind(&line, "one") == "merged" && gh.checks() == 1 && !gh.beside("wrong.log").exists(),
         json!({ "checks": gh.checks(), "merges": fake_gh::merges(&gh.state) }),
+    );
+
+    j.step(
+        "the first remote has the newest main, and only the other has the pull request's commit",
+    );
+    sandbox.git(&theirs, &["fetch", "--quiet", &bare, "+main:main"]);
+    let two = workstream(&mut j, &c, &project, "two").await;
+    let args = [
+        "commit-tree",
+        "two^{tree}",
+        "-p",
+        "two",
+        "-m",
+        "From elsewhere",
+    ];
+    let newest = sandbox.git(&gh.bare, &args);
+    sandbox.git(&gh.bare, &["update-ref", "refs/heads/two", &newest]);
+    join(&mut j, &c, &two, MergePlace::Back).await;
+    let line = until(&c, &project, |line| !token(line).is_empty()).await;
+    let _ = approve(&c, &project, &token(&line)).await;
+    let line = until(&c, &project, |line| kind(line, "two") == "merged").await;
+    j.guard(
+        "the line gets the commit from the other one and merges it",
+        kind(&line, "two") == "merged",
+        json!({ "two": kind(&line, "two"), "merges": fake_gh::merges(&gh.state) }),
     );
     server.shutdown(&c).await;
     j.finish();
