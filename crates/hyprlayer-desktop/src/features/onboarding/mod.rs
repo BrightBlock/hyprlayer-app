@@ -5,12 +5,14 @@ mod view;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
     App, AppContext as _, BorrowAppContext as _, Context, Entity, EventEmitter, FocusHandle,
-    Focusable as _, PathPromptOptions, Subscription, Task, Window,
+    Focusable as _, Subscription, Task, WeakEntity, Window,
 };
+use gpui_component::WindowExt as _;
 use gpui_component::input::{InputEvent, InputState};
 use hyprlayer_client::hosts::Target;
 use hyprlayer_client::setup::{
@@ -36,7 +38,9 @@ use serde_json::{Value, json};
 use crate::connection::{Focused, Notice};
 use crate::error::UiError;
 use crate::features::hosts::Hosts;
+use crate::features::projects::path;
 use crate::features::terminal::{Kind, SetupCommand, TerminalView};
+use crate::navigation::Navigation;
 use crate::query::Query;
 use crate::services::Services;
 
@@ -149,6 +153,7 @@ pub struct Onboarding {
     pub(super) services: Services,
     pub(super) bootstrap: Entity<Query<(), BootstrapResult>>,
     pub(super) hosts: Entity<Hosts>,
+    pub(super) nav: WeakEntity<Navigation>,
     pub(super) status: Option<SetupStatus>,
     pub(super) status_error: Option<UiError>,
     pub(super) cli_updating: bool,
@@ -184,12 +189,33 @@ pub(super) fn value(input: &Entity<InputState>, cx: &App) -> String {
     input.read(cx).value().to_string()
 }
 
-fn first_path<E>(picked: Result<gpui::Result<Option<Vec<PathBuf>>>, E>) -> Option<PathBuf> {
-    picked
-        .ok()
-        .and_then(Result::ok)
-        .flatten()
-        .and_then(|paths| paths.into_iter().next())
+fn browse_start(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.ends_with(['/', '\\']) {
+        return Some(trimmed.to_string());
+    }
+    let cut = trimmed.rfind(['/', '\\'])?;
+    let parent = &trimmed[..=cut];
+    if parent == "~/" || parent == r"~\" {
+        return None;
+    }
+    Some(parent.to_string())
+}
+
+fn locate_title(kind: BinaryKind) -> &'static str {
+    match kind {
+        BinaryKind::Hyprlayer => "Locate hyprlayer",
+        BinaryKind::Git => "Locate git",
+        BinaryKind::Claude => "Locate claude",
+        BinaryKind::Codex => "Locate codex",
+        BinaryKind::Antigravity => "Locate agy",
+        BinaryKind::OpenCode => "Locate opencode",
+        BinaryKind::Gh => "Locate gh",
+        BinaryKind::Ollama => "Locate ollama",
+    }
 }
 
 fn parse_edited_from_message(message: &str) -> Vec<String> {
@@ -211,6 +237,7 @@ impl Onboarding {
         services: Services,
         bootstrap: Entity<Query<(), BootstrapResult>>,
         hosts: Entity<Hosts>,
+        nav: WeakEntity<Navigation>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -262,6 +289,9 @@ impl Onboarding {
                     Notice::Connected | Notice::EventsMissed => {
                         this.refresh_status(window, cx);
                         this.ensure_methods(cx);
+                        if this.step == SetupStep::Thoughts {
+                            this.check_active_folder(cx);
+                        }
                     }
                     Notice::Runtime(event) => match event.as_ref() {
                         RuntimeEvent::BinariesChanged => {
@@ -273,7 +303,10 @@ impl Onboarding {
                         }
                         _ => {}
                     },
-                    Notice::Lost => cx.notify(),
+                    Notice::Lost => {
+                        this.thoughts.checking_path = false;
+                        cx.notify();
+                    }
                 },
             ),
             cx.subscribe_in(&connection, window, |this, _, _: &Focused, window, cx| {
@@ -295,6 +328,9 @@ impl Onboarding {
                 },
             ),
             cx.intercept_keystrokes(move |event, window, cx| {
+                if window.has_active_dialog(cx) || window.has_active_sheet(cx) {
+                    return;
+                }
                 let k = &event.keystroke;
                 let bare = !k.modifiers.modified();
                 let Some(me) = me.upgrade() else { return };
@@ -361,6 +397,7 @@ impl Onboarding {
             services,
             bootstrap,
             hosts,
+            nav,
             status: None,
             status_error: None,
             cli_updating: false,
@@ -1516,22 +1553,11 @@ impl Onboarding {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let prompt = format!("Locate {}", kind.command_name());
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(prompt.into()),
+        let me = cx.entity().downgrade();
+        let on_pick = Rc::new(move |picked: String, _: &mut Window, cx: &mut App| {
+            let _ = me.update(cx, |this, cx| this.set_override(kind, picked, cx));
         });
-        cx.spawn_in(window, async move |this, cx| {
-            let Some(path) = first_path(picked.await) else {
-                return;
-            };
-            let _ = this.update(cx, |this, cx| {
-                this.set_override(kind, path.display().to_string(), cx)
-            });
-        })
-        .detach();
+        path::browse_file(locate_title(kind), None, &self.nav, on_pick, window, cx);
     }
 
     pub fn set_override(&mut self, kind: BinaryKind, path: String, cx: &mut Context<Self>) {
@@ -1911,7 +1937,26 @@ impl Onboarding {
                 }
                 this.thoughts.checking_path = false;
                 this.thoughts.checked_path = Some(queried);
-                this.thoughts.folder_problem = result.ok().flatten();
+                match result {
+                    Ok(problem) => {
+                        this.thoughts.folder_problem = problem;
+                        if this
+                            .thoughts
+                            .error
+                            .as_ref()
+                            .is_some_and(|e| e.code == "folder_check_failed")
+                        {
+                            this.thoughts.error = None;
+                        }
+                    }
+                    Err(e) => {
+                        this.thoughts.error = Some(UiError {
+                            code: "folder_check_failed".into(),
+                            message: e.message,
+                            remedy: e.remedy,
+                        });
+                    }
+                }
                 cx.notify();
             },
             cx,
@@ -1925,20 +1970,11 @@ impl Onboarding {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some(title.into()),
+        let start = browse_start(&value(&field, cx));
+        let on_pick = Rc::new(move |picked: String, window: &mut Window, cx: &mut App| {
+            path::pick(&field, picked, window, cx);
         });
-        cx.spawn_in(window, async move |this, cx| {
-            if let Some(path) = first_path(picked.await) {
-                let text = path.display().to_string();
-                let _ = field.update_in(cx, |f, window, cx| f.set_value(text.clone(), window, cx));
-                let _ = this.update(cx, |this, cx| this.check_folder_path(text, cx));
-            }
-        })
-        .detach();
+        path::browse_folder(title, start, &self.nav, on_pick, window, cx);
     }
 
     pub fn set_up(&mut self, cx: &mut Context<Self>) {
@@ -2065,6 +2101,8 @@ impl Onboarding {
         json!({
             "step": self.step.index(),
             "stepName": self.step.as_str(),
+            "server": self.server_name(cx),
+            "remote": !self.is_local_server(cx),
             "unsupported": self.unsupported,
             "cliUpdating": self.cli_updating,
             "config": config,

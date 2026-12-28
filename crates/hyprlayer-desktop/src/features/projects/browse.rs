@@ -26,7 +26,7 @@ use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
-use crate::connection::Connection;
+use crate::connection::{Connection, Notice};
 use crate::error::UiError;
 use crate::io::Io;
 use crate::navigation::Navigation;
@@ -38,6 +38,12 @@ const MAX_ROWS: usize = 200;
 const GHOST_MAX: usize = 56;
 
 pub type Pick = Rc<dyn Fn(String, &mut Window, &mut App)>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PickKind {
+    Folder,
+    File,
+}
 
 /// Last `/` or `\`, so a Windows server's paths split too.
 fn last_sep(value: &str) -> Option<usize> {
@@ -65,6 +71,7 @@ fn split(value: &str) -> (Option<String>, &str) {
 }
 
 struct Picker {
+    kind: PickKind,
     connection: Entity<Connection>,
     io: Io,
     input: Entity<InputState>,
@@ -75,6 +82,7 @@ struct Picker {
     dotfiles: bool,
     nav: WeakEntity<Navigation>,
     pick: Pick,
+    seq: u64,
     _subs: Vec<Subscription>,
 }
 
@@ -117,9 +125,16 @@ impl Picker {
                     .find(|e| e.name.to_lowercase().starts_with(&needle))
             })
             .flatten();
-        // A typed segment that names a real folder is the choice, not its parent.
         let exact = (!segment.is_empty())
-            .then(|| matches.iter().find(|e| e.is_dir && e.name == segment))
+            .then(|| {
+                matches.iter().find(|e| {
+                    let kind_ok = match self.kind {
+                        PickKind::Folder => e.is_dir,
+                        PickKind::File => !e.is_dir,
+                    };
+                    kind_ok && e.name == segment
+                })
+            })
             .flatten();
         let current = self.error.is_none()
             && self
@@ -127,8 +142,11 @@ impl Picker {
                 .as_ref()
                 .is_some_and(|(asked, l)| *asked == dir || Some(l.path.as_str()) == dir.as_deref());
         let chosen = current
-            .then(|| {
-                exact.map_or_else(|| listing.map(|l| l.path.clone()), |e| Some(e.path.clone()))
+            .then(|| match self.kind {
+                PickKind::Folder => {
+                    exact.map_or_else(|| listing.map(|l| l.path.clone()), |e| Some(e.path.clone()))
+                }
+                PickKind::File => exact.map(|e| e.path.clone()),
             })
             .flatten();
         View {
@@ -152,6 +170,8 @@ impl Picker {
             return;
         }
         self.asked = Some(dir.clone());
+        self.seq += 1;
+        let seq = self.seq;
         let asked = dir.clone();
         let landed = self.connection.read(cx).client().map(|c: Arc<RpcClient>| {
             self.io
@@ -163,7 +183,7 @@ impl Picker {
                 None => Err(UiError::disconnected()),
             };
             let _ = this.update_in(cx, |this, window, cx| {
-                if this.asked.as_ref() != Some(&dir) {
+                if this.seq != seq || this.asked.as_ref() != Some(&dir) {
                     return;
                 }
                 match result {
@@ -221,13 +241,17 @@ impl Picker {
             return self.choose(window, cx);
         }
         let value = self.value(cx);
-        let lead = self
-            .view(&value)
-            .lead
-            .filter(|e| e.is_dir)
-            .map(|e| e.path.clone());
-        if let Some(path) = lead {
+        let view = self.view(&value);
+        if let Some(path) = view.lead.filter(|e| e.is_dir).map(|e| e.path.clone()) {
             self.descend(&path, window, cx);
+            return;
+        }
+        if self.kind == PickKind::File {
+            if view.chosen.is_some() {
+                self.choose(window, cx);
+            } else if let Some(path) = view.lead.map(|e| e.path.clone()) {
+                self.set(path, window, cx);
+            }
         }
     }
 
@@ -415,6 +439,30 @@ impl Render for Picker {
                             .when(entry.is_repo, |el| el.child(badge("repo", Tone::Dim, cx))),
                     )
                     .into_any_element()
+                } else if self.kind == PickKind::File {
+                    let path = entry.path.clone();
+                    let selected = view.chosen.as_deref() == Some(entry.path.as_str());
+                    let this = this.clone();
+                    tracked(
+                        id.clone(),
+                        row(ElementId::Name(id), Tier::Compact, cx)
+                            .w_full()
+                            .gap(zpx(8.0))
+                            .px(zpx(8.0))
+                            .typed(Type::Meta)
+                            .text_color(t.ink)
+                            .when(selected, |el| el.bg(t.accent_soft))
+                            .on_click(move |_, window, cx| {
+                                let _ = this.update(cx, |p, cx| p.set(path.clone(), window, cx));
+                            })
+                            .child(
+                                div()
+                                    .text_color(t.ink_dim)
+                                    .child(icon(Key::Doc, IconSize::Xs)),
+                            )
+                            .child(div().min_w_0().flex_1().truncate().child(name)),
+                    )
+                    .into_any_element()
                 } else {
                     tracked(
                         id,
@@ -503,6 +551,29 @@ pub fn open(
     window: &mut Window,
     cx: &mut App,
 ) {
+    open_kind(PickKind::Folder, title, start, nav, pick, window, cx);
+}
+
+pub fn open_file(
+    title: &'static str,
+    start: Option<String>,
+    nav: Entity<Navigation>,
+    pick: Pick,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    open_kind(PickKind::File, title, start, nav, pick, window, cx);
+}
+
+fn open_kind(
+    kind: PickKind,
+    title: &'static str,
+    start: Option<String>,
+    nav: Entity<Navigation>,
+    pick: Pick,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let (connection, io, dotfiles) = {
         let n = nav.read(cx);
         (n.connection.clone(), n.io.clone(), n.state.show_dot_files)
@@ -514,16 +585,40 @@ pub fn open(
                 .placeholder("Type a path, or a name to filter this folder")
                 .default_value(start.unwrap_or_default())
         });
-        let subs = vec![cx.subscribe_in(
-            &input,
-            window,
-            |p: &mut Picker, _, e: &InputEvent, window, cx| match e {
-                InputEvent::Change => p.follow(window, cx),
-                InputEvent::PressEnter { secondary, .. } => p.on_enter(*secondary, window, cx),
-                _ => {}
-            },
-        )];
+        let subs = vec![
+            cx.subscribe_in(
+                &input,
+                window,
+                |p: &mut Picker, _, e: &InputEvent, window, cx| match e {
+                    InputEvent::Change => p.follow(window, cx),
+                    InputEvent::PressEnter { secondary, .. } => p.on_enter(*secondary, window, cx),
+                    _ => {}
+                },
+            ),
+            cx.subscribe_in(
+                &connection,
+                window,
+                |p: &mut Picker, _, notice: &Notice, window, cx| match notice {
+                    Notice::Connected | Notice::EventsMissed => {
+                        if p.error.is_some() || p.listed.is_none() {
+                            p.asked = None;
+                            p.follow(window, cx);
+                        }
+                    }
+                    Notice::Lost => {
+                        p.seq += 1;
+                        if p.listed.is_none() {
+                            p.asked = None;
+                            p.error = Some(UiError::disconnected());
+                            cx.notify();
+                        }
+                    }
+                    Notice::Runtime(_) => {}
+                },
+            ),
+        ];
         let mut picker = Picker {
+            kind,
             connection,
             io,
             input,
@@ -533,11 +628,16 @@ pub fn open(
             dotfiles,
             nav,
             pick,
+            seq: 0,
             _subs: subs,
         };
         picker.follow(window, cx);
         picker
     });
+    let choose_label = match kind {
+        PickKind::Folder => "Choose this folder",
+        PickKind::File => "Choose this file",
+    };
     let first = Rc::new(std::cell::Cell::new(true));
     hyprlayer_ui::dialog::open(window, cx, move |dialog, window, cx| {
         let t = tokens(cx);
@@ -616,7 +716,7 @@ pub fn open(
                             ))
                             .child(hyprlayer_ui::button::primary_button(
                                 "browse-choose",
-                                "Choose this folder",
+                                choose_label,
                                 !chosen,
                                 false,
                                 choose,

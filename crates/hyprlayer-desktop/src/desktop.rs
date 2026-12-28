@@ -413,12 +413,14 @@ impl Desktop {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (services, bootstrap, hosts) = (
+        let (services, bootstrap, hosts, nav) = (
             self.services.clone(),
             self.bootstrap.clone(),
             self.hosts.clone(),
+            self.navigation.downgrade(),
         );
-        let wizard = cx.new(|cx| Onboarding::new(start, services, bootstrap, hosts, window, cx));
+        let wizard =
+            cx.new(|cx| Onboarding::new(start, services, bootstrap, hosts, nav, window, cx));
         let closed = cx.subscribe_in(
             &wizard,
             window,

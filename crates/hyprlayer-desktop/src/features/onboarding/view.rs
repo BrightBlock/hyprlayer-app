@@ -7,6 +7,7 @@ use gpui::{
 };
 use gpui_component::spinner::Spinner;
 use gpui_component::{Sizable as _, TitleBar};
+use hyprlayer_client::hosts::Target;
 use hyprlayer_client::setup::{SetupStep, is_last_step, show_back, step_done};
 use hyprlayer_core::Harness;
 use hyprlayer_ui::art;
@@ -327,7 +328,15 @@ impl Onboarding {
                             .text_color(t.ink)
                             .child("Hyprlayer"),
                     )
-                    .child(div().typed(Type::Ui).text_color(t.ink_4).child("· setup")),
+                    .child(tracked(
+                        "setup-server-label",
+                        div().relative().typed(Type::Ui).text_color(t.ink_4).child(
+                            match self.services.connection.read(cx).target() {
+                                Target::Remote(host) => format!("· {}", host.label),
+                                Target::Own | Target::LocalProfile(_) => "· setup".into(),
+                            },
+                        ),
+                    )),
             )
             .child(div().flex_1())
             .child(tracked(
