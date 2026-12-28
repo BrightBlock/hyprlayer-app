@@ -323,15 +323,35 @@ fn unlink(link: &Path) -> Result<()> {
     })?)
 }
 
-// WHY: a mapped network drive only shows as one once its path is resolved.
-fn on_local_drive(target: &Path) -> bool {
+// WHY: a mapped network drive only shows as one once resolved or queried by drive type.
+#[cfg(windows)]
+pub(super) fn on_local_drive(target: &Path) -> bool {
     use std::path::{Component, Prefix};
-    let resolved = std::fs::canonicalize(target);
-    matches!(
-        resolved.as_deref().unwrap_or(target).components().next(),
-        Some(Component::Prefix(drive))
-            if matches!(drive.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
-    )
+    use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+    const DRIVE_REMOTE: u32 = 4;
+
+    let resolved = target
+        .ancestors()
+        .find_map(|dir| std::fs::canonicalize(dir).ok());
+    let path = resolved.as_deref().unwrap_or(target);
+    match path.components().next() {
+        Some(Component::Prefix(drive)) => match drive.kind() {
+            Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => {
+                let root: Vec<u16> = format!("{}:\\\0", char::from(letter))
+                    .encode_utf16()
+                    .collect();
+                // SAFETY: `root` ends in a NUL and outlives the call.
+                unsafe { GetDriveTypeW(root.as_ptr()) != DRIVE_REMOTE }
+            }
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+#[cfg(not(windows))]
+fn on_local_drive(_target: &Path) -> bool {
+    true
 }
 
 #[cfg(unix)]
