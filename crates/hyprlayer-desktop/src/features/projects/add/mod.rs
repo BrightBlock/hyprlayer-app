@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use gpui::Focusable as _;
 use gpui::{
-    App, AppContext as _, Context, Entity, FocusHandle, FontWeight, ParentElement as _,
+    App, AppContext as _, Context, Entity, EntityId, FocusHandle, FontWeight, ParentElement as _,
     Styled as _, Subscription, Task, WeakEntity, Window, div,
 };
 use gpui_component::WindowExt as _;
@@ -1094,14 +1094,19 @@ impl AddProject {
         cx.notify();
     }
 
+    pub(super) fn dismiss(&self, window: &mut Window, cx: &mut Context<Self>) {
+        clear_add_dialog(&self.nav, cx.entity_id(), cx);
+        window.close_dialog(cx);
+    }
+
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.busy() {
-            window.close_dialog(cx);
+            self.dismiss(window, cx);
         }
     }
 
     fn succeed(&mut self, project: ProjectView, window: &mut Window, cx: &mut Context<Self>) {
-        window.close_dialog(cx);
+        self.dismiss(window, cx);
         let _ = self.nav.update(cx, |n, cx| {
             n.services.bootstrap.update(cx, |q, cx| q.invalidate(cx));
             n.leads.update(cx, |q, cx| q.invalidate(cx));
@@ -1509,7 +1514,8 @@ impl Navigation {
         }
         let reads = self.add_reads(cx).clone();
         reads.refresh(cx);
-        let wizard = cx.new(|cx| AddProject::new(self, weak, reads, mode, url, window, cx));
+        let wizard = cx.new(|cx| AddProject::new(self, weak.clone(), reads, mode, url, window, cx));
+        let wizard_id = wizard.entity_id();
         self.add_dialog = Some(wizard.downgrade());
         let first = Rc::new(Cell::new(true));
         hyprlayer_ui::dialog::open(window, cx, move |dialog, window, cx| {
@@ -1522,6 +1528,7 @@ impl Navigation {
                 (w.busy(), w.subtitle(&w.form(cx)))
             };
             let t = tokens(cx);
+            let close_nav = weak.clone();
             // `Dialog`'s header is `py-3` over a `p-4` body.
             sized(dialog, Size::Md, window)
                 .centered()
@@ -1530,6 +1537,7 @@ impl Navigation {
                 .rounded(zpx(5.0))
                 .keyboard(!busy)
                 .overlay_closable(!busy)
+                .on_close(move |_, _, cx| clear_add_dialog(&close_nav, wizard_id, cx))
                 .pt(zpx(12.0))
                 .title(
                     div()
@@ -1557,4 +1565,12 @@ impl Navigation {
                 .child(wizard.clone())
         });
     }
+}
+
+fn clear_add_dialog(nav: &WeakEntity<Navigation>, id: EntityId, cx: &mut App) {
+    let _ = nav.update(cx, |n, _| {
+        if n.add_dialog.as_ref().is_some_and(|w| w.entity_id() == id) {
+            n.add_dialog = None;
+        }
+    });
 }
