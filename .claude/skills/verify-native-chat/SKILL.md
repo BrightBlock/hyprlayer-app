@@ -1093,13 +1093,13 @@ sets or clears `Stop.stands`, or counts as a new instruction.
 
 | Model action | Code |
 |---|---|
-| `Send`, `Revive` | `message_agent` (`send_message` → `send_past_exit`) and `Waiter::run` → `deliver`: `SessionService::send`, and on `session_not_found` `past_exit` (`await_exit` on the driver that refused, or the server stopping), `revive` (`admit_revive`, then `revive_session`, which refuses a session a person stopped) and another send. The `Waiter` drops the Lead's lock for that wait and looks at the seat again after it. `SendServer` in `SessionTurns` has the send itself |
+| `Send`, `Revive` | `message_agent` (`send_message` → `send_past_exit`) and `Waiter::run` → `deliver`: `SessionService::send`, and on `session_not_found` `past_exit` (`await_exit` on the driver that refused, or the server stopping), `revive` (`admit_revive`, then `revive_session`, which refuses a session a person stopped) and another send. The `Waiter` drops the Lead's lock for that wait and looks at the seat again after it; refused again by the same driver, whose process hangs, it stops trying (`give_up` → `keep_or_drop`). That is `status` "gone", a report dropped; a Lead's is kept, which is `LeadNotices`. `SendServer` in `SessionTurns` has the send itself |
 | `Launch` (in `Revive`, `PersonResumes`, `Relaunched`, `Sweep`) | `launch_driver`, then `held::resend` → `send_again`: `is_shown` reserves a message the log holds as a replay. `Inbox` writes a booting claude only the first; the rest follow it |
-| `LastTry` | `Waiter::run`'s `server_stopping` arm → `last_try` → `held::keep_across_restart`; a `Waiter` in `past_exit` comes back to that arm, and one already past it is refused by `revive` and held by `keep_notice` |
+| `LastTry` | `Waiter::run`'s `server_stopping` arm → `last_try` → `held::keep_across_restart`; a `Waiter` in `past_exit` comes back to that arm, and one already past it is refused by `revive` and held by `keep_notice`, which sends nothing while the server stops |
 | `RefusedAsItStops` | the same refusal, returned to `message_agent` |
 | `ClaudeReads` | claude's `started` frame → `Inbox::frame`; `Inbox::read_by` for a claude without frames → `read_message` |
 | `Relay` | `spawn_relay` → `read_id` → `held::release`; an echo → `handle_event`, which stores no replay; `Exited` → `registry.remove`, `held::report_undelivered` |
-| `Stop` | `ClaudeDriver::interrupt` → `Inbox::read_by_stop` |
+| `Stop` | `ClaudeDriver::interrupt`: the interrupt line and `Inbox::read_by_stop` under one `Inbox` lock, so no send lands between them |
 | `PersonKills`, `PersonResumes` | `kill_marking` (`person_stopped_at`) and `ResumeSession` |
 | `ServerStops`, `ServerRestarts` | `HyprlayerRuntime::shutdown` → `land_stops`: `ChildNotices::server_stops`, `stops_landed`, `hand_on_all`; then every session is killed |
 | `Sweep` | `held::sweep_after_restart`: `waiting`, `stays_stopped` (the model's `stands`) → `revive_for_held`, else `report_undelivered`, which keeps a report; it skips a goal's session (`is_a_goals`, `GoalSessionLeftToGoal` in verify-goal-runners) |

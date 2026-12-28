@@ -990,18 +990,18 @@ impl ClaudeDriver {
 
     pub fn interrupt(&self) -> Result<()> {
         {
+            // WHY: a message sent after the interrupt is written is not cut by it, so not read by it.
             let mut inbox = lock(&self.inbox);
             inbox.armed = None;
             self.hook_prompts(&mut inbox)?;
             if inbox.busy {
                 inbox.cut = true;
             }
-        }
-        let id = self.next_control_id();
-        self.write_line(protocol::control_request_json(&id, "interrupt", json!({})))?;
-        let read = lock(&self.inbox).read_by_stop();
-        for read in read {
-            let _ = self.events.send(read);
+            let id = self.next_control_id();
+            self.write_line(protocol::control_request_json(&id, "interrupt", json!({})))?;
+            for read in inbox.read_by_stop() {
+                let _ = self.events.send(read);
+            }
         }
         let asks: Vec<(String, PendingAsk)> = lock(&self.pending_permissions).drain().collect();
         for (request_id, ask) in asks {

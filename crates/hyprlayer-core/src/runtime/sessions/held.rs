@@ -69,7 +69,9 @@ pub(crate) async fn keep_for_relaunch(
     author: ClientRef,
 ) {
     let nonce = keep_across_restart(rt, session_id, text, author).await;
-    recover_late_hold(rt, session_id, &nonce).await;
+    if !rt.child_notices.is_server_stopping() {
+        recover_late_hold(rt, session_id, &nonce).await;
+    }
 }
 
 pub(crate) async fn keep_across_restart(
