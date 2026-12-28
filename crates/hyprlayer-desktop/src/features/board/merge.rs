@@ -10,7 +10,8 @@ use gpui::{
 };
 use gpui_component::menu::PopupMenu;
 use hyprlayer_models::{
-    MergeEntry, MergeEntryState, MergeJoinPreview, MergeLine, MergeLineState, MergePlace,
+    MergeApproval, MergeEntry, MergeEntryState, MergeJoinPreview, MergeLine, MergeLineState,
+    MergePlace,
 };
 use hyprlayer_ui::elevation;
 use hyprlayer_ui::fonts;
@@ -108,9 +109,11 @@ pub(super) fn render_merge_foot(
     board: WeakEntity<BoardView>,
     t: &Tokens,
 ) -> AnyElement {
+    let is_resume = matches!(foot.right, MergeCardRight::Resume { .. });
     let left = div()
         .min_w_0()
-        .truncate()
+        .when(is_resume, |el| el.flex_1())
+        .when(!is_resume, |el| el.truncate())
         .typed(Type::UiSm)
         .font_weight(FontWeight::MEDIUM)
         .text_color(tone_color(foot.tone, t))
@@ -187,17 +190,25 @@ pub(super) fn render_merge_foot(
         MergeCardRight::Resume {
             project_path,
             target,
+            approval,
         } => {
-            let (project_path, target) = (project_path.clone(), target.clone());
+            let (project_path, target, approval) =
+                (project_path.clone(), target.clone(), approval.clone());
             let key = format!("card-merge-resume:{workstream_id}");
+            let element_id = match &approval {
+                Some(tok) => {
+                    SharedString::from(format!("card-merge-resume:{workstream_id}:{}", tok.0))
+                }
+                None => SharedString::from(key.clone()),
+            };
             let ink = t.ink;
             let edge = t.edge;
             let panel_2 = t.panel_2;
             Some(
                 tracked(
-                    key.clone(),
+                    key,
                     div()
-                        .id(SharedString::from(key))
+                        .id(element_id)
                         .ml_auto()
                         .flex_none()
                         .relative()
@@ -216,7 +227,12 @@ pub(super) fn render_merge_foot(
                         .on_click(move |_, _, cx| {
                             cx.stop_propagation();
                             let _ = board.update(cx, |b, cx| {
-                                b.queue_resume(project_path.clone(), target.clone(), cx);
+                                b.queue_resume(
+                                    project_path.clone(),
+                                    target.clone(),
+                                    approval.clone(),
+                                    cx,
+                                );
                             });
                         })
                         .child("Resume"),
@@ -226,14 +242,48 @@ pub(super) fn render_merge_foot(
         }
         MergeCardRight::None => None,
     };
-    div()
+    let foot_row = div()
         .mt(zpx(8.0))
         .flex()
         .min_w_0()
         .items_center()
         .gap(zpx(8.0))
         .child(left)
-        .children(right)
+        .children(right);
+    let Some(detail) = foot.detail.as_ref().filter(|d| !d.is_empty()) else {
+        return foot_row.into_any_element();
+    };
+    let lines: Vec<AnyElement> = detail
+        .split('\n')
+        .map(|line| {
+            let text = if line.is_empty() {
+                "\u{a0}".to_string()
+            } else {
+                line.to_string()
+            };
+            div().w_full().min_w_0().child(text).into_any_element()
+        })
+        .collect();
+    div()
+        .flex()
+        .flex_col()
+        .min_w_0()
+        .child(tracked(
+            format!("card-merge-stop-detail:{workstream_id}"),
+            div()
+                .relative()
+                .mt(zpx(6.0))
+                .w_full()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(zpx(2.0))
+                .font_family(fonts::MONO)
+                .typed(Type::Meta)
+                .text_color(t.ink_dim)
+                .children(lines),
+        ))
+        .child(foot_row)
         .into_any_element()
 }
 
@@ -525,6 +575,7 @@ pub(super) struct MenuContext {
 pub(super) struct InLineMenu {
     pub target: String,
     pub line_stopped: bool,
+    pub stop_approval: Option<MergeApproval>,
     pub is_first: bool,
     pub under_test: bool,
     pub needs_ok: bool,
@@ -554,6 +605,10 @@ impl MenuContext {
              }| InLineMenu {
                 target: line.target.clone(),
                 line_stopped: matches!(line.state, MergeLineState::Stopped { .. }),
+                stop_approval: match &line.state {
+                    MergeLineState::Stopped { approval, .. } => approval.clone(),
+                    _ => None,
+                },
                 is_first: entry_idx == 0,
                 under_test: entry_under_test(entry),
                 needs_ok: entry_needs_ok(entry),
@@ -604,11 +659,16 @@ pub(super) fn append_merge_menu_items(
         }
         let mut menu = menu.separator();
         if show_resume {
-            let (board, project, target) = (board.clone(), ctx.project_path, item.target);
+            let (board, project, target, approval) = (
+                board.clone(),
+                ctx.project_path,
+                item.target,
+                item.stop_approval,
+            );
             menu = menu.item(
                 menu_item("menu:merge-resume", "Resume merge line").on_click(move |_, _, cx| {
                     let _ = board.update(cx, |b, cx| {
-                        b.queue_resume(project.clone(), target.clone(), cx);
+                        b.queue_resume(project.clone(), target.clone(), approval.clone(), cx);
                     });
                 }),
             );

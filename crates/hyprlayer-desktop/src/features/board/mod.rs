@@ -501,10 +501,13 @@ impl BoardView {
                 self.project_picker = None;
                 self.drag = merge::BoardDrag::Idle;
                 self.pending_move = None;
+                self.review_scroll = ScrollHandle::new();
                 self.cards.set_project(props.project.as_deref());
                 if props.project.is_none() {
                     self.model_observers.clear();
                 }
+            } else if self.props.view != props.view {
+                self.review_scroll = ScrollHandle::new();
             }
             self.props = props;
             self.sync_signal.update(cx, |_, cx| cx.notify());
@@ -518,6 +521,7 @@ impl BoardView {
         self.active = false;
         self.drag = merge::BoardDrag::Idle;
         self.pending_move = None;
+        self.review_scroll = ScrollHandle::new();
         self.props.project = project.map(str::to_string);
         self.cards.set_project(project);
         self.clear_model_observers();
@@ -1068,6 +1072,7 @@ impl BoardView {
         &mut self,
         project_path: String,
         target: String,
+        approval: Option<MergeApproval>,
         cx: &mut Context<Self>,
     ) {
         let nav = self.nav.clone();
@@ -1075,6 +1080,7 @@ impl BoardView {
             ml.resume(
                 project_path,
                 target,
+                approval,
                 move |result, cx| {
                     if let Err(err) = result {
                         merge::approve_error_toast(&nav, &err, cx);
@@ -1345,7 +1351,10 @@ impl BoardView {
                     )
                 });
                 let list = div()
-                    .id(SharedString::from(format!("column-list:{}", column.key())))
+                    .id(SharedString::from(format!(
+                        "column-list:{project}:{}",
+                        column.key()
+                    )))
                     .relative()
                     .flex_1()
                     .min_h_0()
@@ -1353,7 +1362,7 @@ impl BoardView {
                     .flex_col()
                     .gap(zpx(10.0))
                     .when(has_line, |el| el.pl(zpx(merge::LINE_GUTTER)))
-                    .when(column == Column::Review, |el| {
+                    .when(column == Column::Review && frame.merge_enabled, |el| {
                         el.track_scroll(&self.review_scroll)
                     })
                     .overflow_y_scroll()
@@ -1494,6 +1503,16 @@ impl BoardView {
             })
             .collect();
         let blank = frame.all.is_empty();
+        let stopped_detail = frame.merge_lines.iter().find_map(|l| match &l.state {
+            hyprlayer_models::MergeLineState::Stopped { detail, .. } => Some(detail.clone()),
+            _ => None,
+        });
+        let stopped_approval = frame.merge_lines.iter().find_map(|l| match &l.state {
+            hyprlayer_models::MergeLineState::Stopped { approval, .. } => {
+                approval.as_ref().map(|a| a.0.clone())
+            }
+            _ => None,
+        });
         json!({
             "view": self.props.view,
             "branches": (!blank).then(|| frame.branches_line()).flatten(),
@@ -1508,6 +1527,9 @@ impl BoardView {
                 "pending": self.pending_move.is_some(),
                 "dragging": self.drag.dragged_id(),
                 "hoveredSlot": self.drag.hovered_visual_index(),
+                "reviewScrollY": f32::from(self.review_scroll.offset().y),
+                "stopDetail": stopped_detail,
+                "stopApproval": stopped_approval,
                 "inLine": frame.merge_lines.iter().flat_map(|l| l.in_line.iter().map(|e| e.workstream_id.clone())).collect::<Vec<_>>(),
             },
         })
@@ -1566,6 +1588,9 @@ impl Render for BoardView {
                 segment(id, view == this, cx)
                     .tooltip(tip(name))
                     .on_click(cx.listener(move |board, _, _, cx| {
+                        if board.props.view != this {
+                            board.review_scroll = ScrollHandle::new();
+                        }
                         board.props.view = this;
                         let _ = board.nav.update(cx, |n, _| {
                             n.state.board_view = this;

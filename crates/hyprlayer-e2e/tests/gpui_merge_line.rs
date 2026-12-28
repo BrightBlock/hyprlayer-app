@@ -160,6 +160,16 @@ impl Github {
         git(&["push", "--quiet", "origin", "HEAD:refs/heads/main"]);
         git(&["checkout", "--quiet", "main"]);
     }
+
+    fn settings(&self, check: Option<&str>) {
+        let dir = self.repo.join(".hyprlayer");
+        std::fs::create_dir_all(&dir).expect("create .hyprlayer dir");
+        let text = match check {
+            Some(cmd) => format!("[scripts]\ncheck = {}\n", json!(cmd)),
+            None => String::new(),
+        };
+        std::fs::write(dir.join("settings.toml"), text).expect("write .hyprlayer/settings.toml");
+    }
 }
 
 struct Ws {
@@ -1081,6 +1091,140 @@ fn gpui_merge_line() {
         }),
     );
 
+    j.step("Review scroll position resets on leaving the board or switching projects, with merge_line on and off");
+    shell.resize(1440.0, 620.0);
+    shell.next_frames(4);
+    let other_repo = sandbox.fixture_repo("other-app", &[("README.md", "# other\n")]);
+    let proj2 = io
+        .handle()
+        .block_on(onboard_and_import(&mut j, &client, &sandbox, &other_repo));
+    shell.wait(SETTLE, |d| painted(d, &format!("projects:{proj2}")));
+    let review_col_pt = {
+        let b = shell.bounds_of("column:review").expect("review col bounds");
+        point(b.origin.x + b.size.width * 0.5, b.origin.y + px(140.0))
+    };
+    let scroll_review = |shell: &mut Shell| {
+        dispatch_pointer(
+            shell,
+            [PlatformInput::Scroll(ScrollEvent {
+                position: review_col_pt,
+                delta: ScrollDelta::Pixels(point(px(0.0), px(-220.0))),
+                ..Default::default()
+            })],
+        );
+        shell.next_frames(3);
+    };
+    let rev_on = column(&shell.dump(), "review");
+    let first_on_id = rev_on[0].clone();
+    let first_on_card = format!("card:{first_on_id}");
+    let mid_on_card = format!("card:{}", rev_on[2]);
+    let on_top_y = shell.bounds_of(&first_on_card).expect("on top y").origin.y;
+    let on_mid_top_y = shell.bounds_of(&mid_on_card).expect("on mid y").origin.y;
+    scroll_review(&mut shell);
+    let d_on_scrolled = shell.dump();
+    let on_scrolled = d_on_scrolled["shell"]["board"]["mergeLine"]["reviewScrollY"]
+        .as_f64()
+        .is_some_and(|y| y < -20.0)
+        && shell
+            .bounds_of(&mid_on_card)
+            .is_some_and(|b| b.origin.y < on_mid_top_y - px(20.0));
+    shell.click(&format!("workstreams:{first_on_id}"));
+    shell.wait(SETTLE, |d| page(d) == "workstream");
+    let p_back = project.clone();
+    shell.nav(move |n, _, cx| n.go(Route::project(&p_back), cx));
+    shell.wait(SETTLE, |d| page(d) == "board" && painted(d, &first_on_card));
+    let d_on_returned = shell.dump();
+    let on_reset_after_leave = d_on_returned["shell"]["board"]["mergeLine"]["reviewScrollY"]
+        .as_f64()
+        .is_some_and(|y| y.abs() < 1.0)
+        && shell
+            .bounds_of(&first_on_card)
+            .is_some_and(|b| (f32::from(b.origin.y) - f32::from(on_top_y)).abs() < 2.0);
+    scroll_review(&mut shell);
+    let p2 = proj2.clone();
+    shell.nav(move |n, _, cx| n.go(Route::project(&p2), cx));
+    shell.wait(SETTLE, |d| d["shell"]["board"]["blank"].is_object());
+    let on_reset_other_project = shell.dump()["shell"]["board"]["mergeLine"]["reviewScrollY"]
+        .as_f64()
+        .is_some_and(|y| y.abs() < 1.0);
+    let p_back2 = project.clone();
+    shell.nav(move |n, _, cx| n.go(Route::project(&p_back2), cx));
+    shell.wait(SETTLE, |d| painted(d, &first_on_card));
+    let on_reset_back_project = shell.dump()["shell"]["board"]["mergeLine"]["reviewScrollY"]
+        .as_f64()
+        .is_some_and(|y| y.abs() < 1.0)
+        && shell
+            .bounds_of(&first_on_card)
+            .is_some_and(|b| (f32::from(b.origin.y) - f32::from(on_top_y)).abs() < 2.0);
+
+    seed_merge_state(
+        &mut shell,
+        Some(TestMergeState {
+            enabled: false,
+            ..TestMergeState::default()
+        }),
+    );
+    let rev_off = column(&shell.dump(), "review");
+    let first_off_id = rev_off[0].clone();
+    let first_off_card = format!("card:{first_off_id}");
+    let mid_off_card = format!("card:{}", rev_off[2]);
+    let off_top_y = shell
+        .bounds_of(&first_off_card)
+        .expect("off top y")
+        .origin
+        .y;
+    let off_mid_top_y = shell.bounds_of(&mid_off_card).expect("off mid y").origin.y;
+    scroll_review(&mut shell);
+    let off_scrolled = shell
+        .bounds_of(&mid_off_card)
+        .is_some_and(|b| b.origin.y < off_mid_top_y - px(20.0));
+    shell.click(&format!("workstreams:{first_off_id}"));
+    shell.wait(SETTLE, |d| page(d) == "workstream");
+    let p_back3 = project.clone();
+    shell.nav(move |n, _, cx| n.go(Route::project(&p_back3), cx));
+    shell.wait(SETTLE, |d| {
+        page(d) == "board" && painted(d, &first_off_card)
+    });
+    let off_reset_after_leave = shell
+        .bounds_of(&first_off_card)
+        .is_some_and(|b| (f32::from(b.origin.y) - f32::from(off_top_y)).abs() < 2.0);
+    scroll_review(&mut shell);
+    let p2_off = proj2.clone();
+    shell.nav(move |n, _, cx| n.go(Route::project(&p2_off), cx));
+    shell.wait(SETTLE, |d| d["shell"]["board"]["blank"].is_object());
+    let p_back4 = project.clone();
+    shell.nav(move |n, _, cx| n.go(Route::project(&p_back4), cx));
+    shell.wait(SETTLE, |d| painted(d, &first_off_card));
+    let off_reset_after_switch = shell
+        .bounds_of(&first_off_card)
+        .is_some_and(|b| (f32::from(b.origin.y) - f32::from(off_top_y)).abs() < 2.0);
+    seed_merge_state(&mut shell, None);
+    shell.resize(1440.0, 900.0);
+    shell.next_frames(4);
+    shell.wait(SETTLE, |d| {
+        d["shell"]["board"]["mergeLine"]["enabled"] == true
+            && painted(d, &format!("card:{}", ws[6].id))
+    });
+    j.guard(
+        "Review scroll resets after leaving the board or switching projects, with merge_line on and off",
+        on_scrolled
+            && on_reset_after_leave
+            && on_reset_other_project
+            && on_reset_back_project
+            && off_scrolled
+            && off_reset_after_leave
+            && off_reset_after_switch,
+        json!({
+            "onScrolled": on_scrolled,
+            "onResetAfterLeave": on_reset_after_leave,
+            "onResetOtherProject": on_reset_other_project,
+            "onResetBackProject": on_reset_back_project,
+            "offScrolled": off_scrolled,
+            "offResetAfterLeave": off_reset_after_leave,
+            "offResetAfterSwitch": off_reset_after_switch,
+        }),
+    );
+
     j.step("live engine: plain click opens workstream, Merge joins the line, shows place pill, and Take out removes it");
     io.handle().block_on(async {
         let mut settings = client.get_app_settings().await.expect("get_app_settings");
@@ -1364,6 +1508,157 @@ fn gpui_merge_line() {
             "stopped": live_stopped,
             "stoppedAsksResume": stopped_asks_resume,
             "resumed": live_resumed,
+        }),
+    );
+
+    j.step("live engine: check_changed shows whole multi-line command, Resume approval guard, outdated refresh, and live Resume");
+    let _ = io
+        .handle()
+        .block_on(client.take_out_merge_entry(ws[3].id.clone()));
+    shell.wait(SETTLE, |d| {
+        d["shell"]["board"]["mergeLine"]["inLine"] == json!([])
+    });
+    let ran_log = gh.repo.with_file_name("check-changed-ran.log");
+    let cmd1 = if cfg!(windows) {
+        "Add-Content \"$env:HL_PROJECT_PATH/../check-changed-ran.log\" step1\nAdd-Content \"$env:HL_PROJECT_PATH/../check-changed-ran.log\" step2\nAdd-Content \"$env:HL_PROJECT_PATH/../check-changed-ran.log\" step3"
+    } else {
+        "echo step1 >> \"$HL_PROJECT_PATH/../check-changed-ran.log\"\necho step2 >> \"$HL_PROJECT_PATH/../check-changed-ran.log\"\necho step3 >> \"$HL_PROJECT_PATH/../check-changed-ran.log\""
+    };
+    let cmd2 = if cfg!(windows) {
+        "Add-Content \"$env:HL_PROJECT_PATH/../check-changed-ran.log\" next1\nAdd-Content \"$env:HL_PROJECT_PATH/../check-changed-ran.log\" next2\nAdd-Content \"$env:HL_PROJECT_PATH/../check-changed-ran.log\" next3"
+    } else {
+        "echo next1 >> \"$HL_PROJECT_PATH/../check-changed-ran.log\"\necho next2 >> \"$HL_PROJECT_PATH/../check-changed-ran.log\"\necho next3 >> \"$HL_PROJECT_PATH/../check-changed-ran.log\""
+    };
+    gh.settings(Some(cmd1));
+    io.handle()
+        .block_on(client.join_merge_line(ws[3].id.clone(), MergePlace::Back, None))
+        .expect("join ws3 for check_changed");
+    let detail_key = format!("card-merge-stop-detail:{}", ws[3].id);
+    let (cc_shown, d_cc1) = shell.wait(Duration::from_secs(30), |d| {
+        painted(d, &detail_key)
+            && painted(d, &resume_btn)
+            && d["shell"]["board"]["mergeLine"]["stopDetail"] == json!(cmd1)
+            && d["shell"]["board"]["mergeLine"]["stopApproval"].is_string()
+    });
+    let detail_bounds = shell.bounds_of(&detail_key);
+    let card_bounds = shell.bounds_of(&format!("card:{}", ws[3].id));
+    let detail_multiline_fit = detail_bounds.zip(card_bounds).is_some_and(|(d, c)| {
+        d.size.height >= px(36.0)
+            && d.origin.x + d.size.width <= c.origin.x + c.size.width + px(1.0)
+    });
+    let tok1 = d_cc1["shell"]["board"]["mergeLine"]["stopApproval"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let stale_line_tok1 = io
+        .handle()
+        .block_on(client.list_merge_lines(project.clone()))
+        .expect("list merge lines tok1")
+        .into_iter()
+        .find(|l| l.target == "main")
+        .expect("main line tok1");
+    let nothing_ran_before_approve = !ran_log.exists();
+
+    gh.settings(Some(cmd2));
+    let resume_pt = center_of(&mut shell, &resume_btn);
+    dispatch_pointer(
+        &mut shell,
+        [
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: resume_pt,
+                pressed_button: None,
+                modifiers: Modifiers::default(),
+            }),
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: resume_pt,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+        ],
+    );
+    let _ = io.handle().block_on(client.resume_merge_line(
+        project.clone(),
+        "main".to_string(),
+        Some(MergeApproval(tok1.clone())),
+    ));
+    let (cc_changed_mid_click, d_cc2) = shell.wait(Duration::from_secs(30), |d| {
+        d["shell"]["board"]["mergeLine"]["stopDetail"] == json!(cmd2)
+            && d["shell"]["board"]["mergeLine"]["stopApproval"]
+                .as_str()
+                .is_some_and(|t| !t.is_empty() && t != tok1)
+    });
+    let tok2 = d_cc2["shell"]["board"]["mergeLine"]["stopApproval"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let resume_still_under_ptr = shell
+        .bounds_of(&resume_btn)
+        .is_some_and(|b| b.contains(&resume_pt));
+    release_drag(&mut shell, resume_pt);
+    shell.next_frames(4);
+    std::thread::sleep(Duration::from_millis(200));
+    let release_approved_nothing = resume_still_under_ptr
+        && shell.dump()["shell"]["board"]["mergeLine"]["stopDetail"] == json!(cmd2)
+        && !ran_log.exists();
+
+    let stale_apply = stale_line_tok1;
+    shell.nav(move |n, _, cx| {
+        n.services
+            .merge_lines
+            .update(cx, |ml, cx| ml.apply_line(stale_apply, cx));
+    });
+    let (stale_seeded, _) = shell.wait(Duration::from_secs(5), |d| {
+        d["shell"]["board"]["mergeLine"]["stopApproval"] == json!(tok1)
+    });
+    shell.click(&resume_btn);
+    let (outdated_refreshed, _) = shell.wait(Duration::from_secs(15), |d| {
+        d["shell"]["board"]["mergeLine"]["stopDetail"] == json!(cmd2)
+            && d["shell"]["board"]["mergeLine"]["stopApproval"] == json!(tok2)
+            && !ran_log.exists()
+    });
+
+    shell.click(&resume_btn);
+    let (cc_resumed_and_ran, _) = shell.wait(Duration::from_secs(60), |d| {
+        !painted(d, &resume_btn) && painted(d, &format!("card-merge-ok:{}", ws[3].id))
+    });
+    let ran_lines: Vec<String> = std::fs::read_to_string(&ran_log)
+        .unwrap_or_default()
+        .lines()
+        .map(|l| l.trim().to_string())
+        .collect();
+    let ran_exact_cmd2 = ran_lines == ["next1", "next2", "next3"];
+    io.handle()
+        .block_on(client.set_scripts(
+            project.clone(),
+            ScriptSettings {
+                check: Some(LIVE_CHECK.to_string()),
+                ..Default::default()
+            },
+        ))
+        .expect("restore live check");
+    j.guard(
+        "check_changed shows full multi-line command, guards Resume between press and release, refreshes on outdated approval, and runs approved command",
+        cc_shown
+            && detail_multiline_fit
+            && nothing_ran_before_approve
+            && cc_changed_mid_click
+            && release_approved_nothing
+            && stale_seeded
+            && outdated_refreshed
+            && cc_resumed_and_ran
+            && ran_exact_cmd2,
+        json!({
+            "ccShown": cc_shown,
+            "detailMultilineFit": detail_multiline_fit,
+            "nothingRanBeforeApprove": nothing_ran_before_approve,
+            "ccChangedMidClick": cc_changed_mid_click,
+            "releaseApprovedNothing": release_approved_nothing,
+            "staleSeeded": stale_seeded,
+            "outdatedRefreshed": outdated_refreshed,
+            "ccResumedAndRan": cc_resumed_and_ran,
+            "ranLines": ran_lines,
         }),
     );
 
@@ -1768,7 +2063,8 @@ mod capture {
     use hyprlayer_client::hosts::Target;
     use hyprlayer_client::paths::AppPaths;
     use hyprlayer_core::models::{
-        MergeHold, MergeJoinPreview, MergeLineState, MergeMethod, MergePlaces, MergeStop,
+        MergeApproval, MergeHold, MergeJoinPreview, MergeLineState, MergeMethod, MergePlaces,
+        MergeStop,
     };
     use hyprlayer_desktop::appearance::ThemeMode;
     use hyprlayer_desktop::config::Config;
@@ -2219,10 +2515,24 @@ mod capture {
                 stop: MergeStop::TargetChanged,
                 detail: String::new(),
                 since: now - 60_000.0,
+                approval: None,
             },
             now,
         ))));
         shell.save_pair(&out, "board-stopped");
+
+        shell.set_state(Some(make_state(sample_unshown_states_line(
+            &project,
+            &ws,
+            MergeLineState::Stopped {
+                stop: MergeStop::CheckChanged,
+                detail: "cargo fmt --all --check\ncargo clippy --workspace --all-targets -- -D warnings\ncargo nextest run -p storefront-e2e".to_string(),
+                since: now - 60_000.0,
+                approval: Some(MergeApproval("tok-check-1".to_string())),
+            },
+            now,
+        ))));
+        shell.save_pair(&out, "board-check-changed");
 
         shell.set_state(Some(make_state(sample_unshown_states_line(
             &project,

@@ -62,6 +62,7 @@ pub fn stop_label(stop: MergeStop, target: &str) -> String {
         MergeStop::TargetFails => format!("{target} fails its check"),
         MergeStop::CheckBroken => "Check can't run".to_string(),
         MergeStop::GithubQueue => "GitHub's queue is on".to_string(),
+        MergeStop::CheckChanged => "Check changed".to_string(),
     }
 }
 
@@ -99,6 +100,7 @@ pub enum MergeCardRight {
     Resume {
         project_path: String,
         target: String,
+        approval: Option<MergeApproval>,
     },
     None,
 }
@@ -106,6 +108,7 @@ pub enum MergeCardRight {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MergeCardFoot {
     pub text: String,
+    pub detail: Option<String>,
     pub tone: MergeCardTone,
     pub right: MergeCardRight,
 }
@@ -234,6 +237,7 @@ pub fn merge_foot(matched: EntryMatch<'_>, waiting_card: bool, now_ms: f64) -> M
             MergeLineState::CheckingTarget { .. } => {
                 return MergeCardFoot {
                     text: format!("Checking {} again", line.target),
+                    detail: None,
                     tone: MergeCardTone::Dim,
                     right: MergeCardRight::Pr(entry.pr_number),
                 };
@@ -241,17 +245,26 @@ pub fn merge_foot(matched: EntryMatch<'_>, waiting_card: bool, now_ms: f64) -> M
             MergeLineState::Held { hold, .. } => {
                 return MergeCardFoot {
                     text: hold_label(*hold).to_string(),
+                    detail: None,
                     tone: MergeCardTone::Warn,
                     right: MergeCardRight::Pr(entry.pr_number),
                 };
             }
-            MergeLineState::Stopped { stop, .. } => {
+            MergeLineState::Stopped {
+                stop,
+                detail,
+                approval,
+                ..
+            } => {
                 return MergeCardFoot {
                     text: stop_label(*stop, &line.target),
+                    detail: (*stop == MergeStop::CheckChanged && !detail.is_empty())
+                        .then(|| detail.clone()),
                     tone: MergeCardTone::Bad,
                     right: MergeCardRight::Resume {
                         project_path: line.project_path.clone(),
                         target: line.target.clone(),
+                        approval: approval.clone(),
                     },
                 };
             }
@@ -264,6 +277,7 @@ pub fn merge_foot(matched: EntryMatch<'_>, waiting_card: bool, now_ms: f64) -> M
     match &entry.state {
         MergeEntryState::Waiting { place } => MergeCardFoot {
             text: ordinal_place(*place),
+            detail: None,
             tone: MergeCardTone::Ink,
             right: MergeCardRight::Pr(entry.pr_number),
         },
@@ -276,6 +290,7 @@ pub fn merge_foot(matched: EntryMatch<'_>, waiting_card: bool, now_ms: f64) -> M
             };
             MergeCardFoot {
                 text,
+                detail: None,
                 tone: MergeCardTone::Info,
                 right: MergeCardRight::Pr(entry.pr_number),
             }
@@ -296,12 +311,14 @@ pub fn merge_foot(matched: EntryMatch<'_>, waiting_card: bool, now_ms: f64) -> M
                 });
             MergeCardFoot {
                 text: "Needs your OK".to_string(),
+                detail: None,
                 tone: MergeCardTone::Warn,
                 right: approve.unwrap_or(MergeCardRight::Pr(entry.pr_number)),
             }
         }
         MergeEntryState::Merging { .. } => MergeCardFoot {
             text: "Merging".to_string(),
+            detail: None,
             tone: MergeCardTone::Ok,
             right: MergeCardRight::Pr(entry.pr_number),
         },
@@ -314,6 +331,7 @@ pub fn merge_foot(matched: EntryMatch<'_>, waiting_card: bool, now_ms: f64) -> M
             };
             MergeCardFoot {
                 text,
+                detail: None,
                 tone: MergeCardTone::Ok,
                 right: MergeCardRight::Pr(entry.pr_number),
             }
@@ -324,6 +342,7 @@ pub fn merge_foot(matched: EntryMatch<'_>, waiting_card: bool, now_ms: f64) -> M
             } else {
                 format!("Failed: {check}")
             },
+            detail: None,
             tone: MergeCardTone::Bad,
             right: fixing(entry.agent_fixing_since).unwrap_or(MergeCardRight::Pr(entry.pr_number)),
         },
@@ -332,6 +351,7 @@ pub fn merge_foot(matched: EntryMatch<'_>, waiting_card: bool, now_ms: f64) -> M
                 Some(party) => format!("Conflict with {}", party.title),
                 None => "Conflict".to_string(),
             },
+            detail: None,
             tone: if waiting_card {
                 MergeCardTone::Warn
             } else {
@@ -341,16 +361,19 @@ pub fn merge_foot(matched: EntryMatch<'_>, waiting_card: bool, now_ms: f64) -> M
         },
         MergeEntryState::WaitsForBase { base, .. } => MergeCardFoot {
             text: format!("After {}", base.title),
+            detail: None,
             tone: MergeCardTone::Dim,
             right: MergeCardRight::Pr(entry.pr_number),
         },
         MergeEntryState::Blocked { block, .. } => MergeCardFoot {
             text: block_label(*block).to_string(),
+            detail: None,
             tone: MergeCardTone::Warn,
             right: fixing(entry.agent_fixing_since).unwrap_or(MergeCardRight::Pr(entry.pr_number)),
         },
         MergeEntryState::Unknown => MergeCardFoot {
             text: "In merge line".to_string(),
+            detail: None,
             tone: MergeCardTone::Dim,
             right: MergeCardRight::Pr(entry.pr_number),
         },
@@ -729,14 +752,15 @@ pub async fn rpc_approve(
 
 pub async fn rpc_resume(
     client: Arc<RpcClient>,
-    project_path: String,
+    project: String,
     target: String,
+    approval: Option<MergeApproval>,
 ) -> Result<MergeLine, WireError> {
     if !client.server_features().merge_line {
         return Err(unavailable());
     }
     // server-compat: gated on merge_line
-    client.resume_merge_line(project_path, target).await
+    client.resume_merge_line(project, target, approval).await
 }
 
 impl MergeLines {
@@ -864,6 +888,13 @@ impl MergeLines {
         }
     }
 
+    pub fn invalidate_project(&mut self, project_path: &str, cx: &mut Context<Self>) {
+        if let Some((query, _)) = self.queries.get(project_path) {
+            query.update(cx, |q, cx| q.invalidate(cx));
+        }
+        cx.notify();
+    }
+
     pub fn join(
         &mut self,
         req: JoinRequest,
@@ -900,7 +931,12 @@ impl MergeLines {
             }
         }
         let _ = (title, pr_number);
-        self.run_mutation(move |c| rpc_join(c, workstream_id, place, method), done, cx);
+        self.run_mutation(
+            None,
+            move |c| rpc_join(c, workstream_id, place, method),
+            done,
+            cx,
+        );
     }
 
     pub fn move_entry(
@@ -936,7 +972,7 @@ impl MergeLines {
                 return;
             }
         }
-        self.run_mutation(move |c| rpc_move(c, workstream_id, place), done, cx);
+        self.run_mutation(None, move |c| rpc_move(c, workstream_id, place), done, cx);
     }
 
     pub fn take_out(
@@ -975,7 +1011,7 @@ impl MergeLines {
                 return;
             }
         }
-        self.run_mutation(move |c| rpc_take_out(c, workstream_id), done, cx);
+        self.run_mutation(None, move |c| rpc_take_out(c, workstream_id), done, cx);
     }
 
     pub fn approve(
@@ -1027,7 +1063,9 @@ impl MergeLines {
                 return;
             }
         }
+        let refresh_project = project_path.clone();
         self.run_mutation(
+            Some(refresh_project),
             move |c| rpc_approve(c, project_path, target, approval),
             done,
             cx,
@@ -1038,24 +1076,53 @@ impl MergeLines {
         &mut self,
         project_path: String,
         target: String,
+        approval: Option<MergeApproval>,
         done: impl FnOnce(Result<MergeLine, UiError>, &mut App) + 'static,
         cx: &mut Context<Self>,
     ) {
         #[cfg(feature = "test-support")]
         {
-            let payload = json!({ "projectPath": project_path, "target": target });
-            let (proj, tgt) = (project_path.clone(), target.clone());
-            if let Some(res) = self.test_mutate(
+            let payload = json!({
+                "projectPath": project_path,
+                "target": target,
+                "approval": approval,
+            });
+            let (proj, tgt, tok) = (project_path.clone(), target.clone(), approval.clone());
+            let mut outdated = false;
+            let res = self.test_mutate(
                 "resume",
                 payload,
-                move |test| {
+                |test| {
                     let lines = test.lines.get_mut(&proj)?;
                     let line = lines.iter_mut().find(|l| l.target == tgt)?;
+                    if let MergeLineState::Stopped {
+                        stop: MergeStop::CheckChanged,
+                        approval: expected,
+                        ..
+                    } = &line.state
+                        && expected.as_ref() != tok.as_ref()
+                    {
+                        outdated = true;
+                        return None;
+                    }
                     line.state = MergeLineState::Running;
                     Some(line.clone())
                 },
                 cx,
-            ) {
+            );
+            if outdated {
+                let err = UiError {
+                    code: "merge_approval_outdated".into(),
+                    message: "The check command changed again.".into(),
+                    remedy: Some("Look at the line again.".into()),
+                };
+                cx.spawn(async move |_, cx| {
+                    cx.update(|cx| done(Err(err), cx));
+                })
+                .detach();
+                return;
+            }
+            if let Some(res) = res {
                 cx.spawn(async move |_, cx| {
                     cx.update(|cx| done(res, cx));
                 })
@@ -1063,11 +1130,18 @@ impl MergeLines {
                 return;
             }
         }
-        self.run_mutation(move |c| rpc_resume(c, project_path, target), done, cx);
+        let refresh_project = project_path.clone();
+        self.run_mutation(
+            Some(refresh_project),
+            move |c| rpc_resume(c, project_path, target, approval),
+            done,
+            cx,
+        );
     }
 
     fn run_mutation<Fut>(
         &self,
+        refresh_on_outdated: Option<String>,
         call: impl FnOnce(Arc<RpcClient>) -> Fut + Send + 'static,
         done: impl FnOnce(Result<MergeLine, UiError>, &mut App) + 'static,
         cx: &mut Context<Self>,
@@ -1084,8 +1158,18 @@ impl MergeLines {
         cx.spawn(async move |this, cx| {
             let result = landed.await.unwrap_or_else(|_| Err(UiError::cancelled()));
             cx.update(|cx| {
-                if let Ok(line) = &result {
-                    let _ = this.update(cx, |this, cx| this.apply_line(line.clone(), cx));
+                match &result {
+                    Ok(line) => {
+                        let _ = this.update(cx, |this, cx| this.apply_line(line.clone(), cx));
+                    }
+                    Err(err) if err.code == "merge_approval_outdated" => {
+                        if let Some(project) = refresh_on_outdated {
+                            let _ = this.update(cx, |this, cx| {
+                                this.invalidate_project(&project, cx);
+                            });
+                        }
+                    }
+                    Err(_) => {}
                 }
                 done(result, cx);
             });

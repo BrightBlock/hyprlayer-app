@@ -75,6 +75,24 @@
       "guards": [
         {
           "evidence": {
+            "offResetAfterLeave": true,
+            "offResetAfterSwitch": true,
+            "offScrolled": true,
+            "onResetAfterLeave": true,
+            "onResetBackProject": true,
+            "onResetOtherProject": true,
+            "onScrolled": true
+          },
+          "guard": "Review scroll resets after leaving the board or switching projects, with merge_line on and off",
+          "ok": true
+        }
+      ],
+      "step": "Review scroll position resets on leaving the board or switching projects, with merge_line on and off"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "autoLabel": "Merge",
             "autoWordingOk": true,
             "behindCanJoin": true,
@@ -137,6 +155,30 @@
         }
       ],
       "step": "live engine: Failed check, Blocked review, Stopped on broken target, and live Resume"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "ccChangedMidClick": true,
+            "ccResumedAndRan": true,
+            "ccShown": true,
+            "detailMultilineFit": true,
+            "nothingRanBeforeApprove": true,
+            "outdatedRefreshed": true,
+            "ranLines": [
+              "next1",
+              "next2",
+              "next3"
+            ],
+            "releaseApprovedNothing": true,
+            "staleSeeded": true
+          },
+          "guard": "check_changed shows full multi-line command, guards Resume between press and release, refreshes on outdated approval, and runs approved command",
+          "ok": true
+        }
+      ],
+      "step": "live engine: check_changed shows whole multi-line command, Resume approval guard, outdated refresh, and live Resume"
     },
     {
       "guards": [
