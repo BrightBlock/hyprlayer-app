@@ -32,7 +32,7 @@ Designs == {"current", "no_look", "no_pin", "no_retarget", "no_settle", "blind_o
             "free_order", "no_lock", "no_verify", "blame_last", "save_blind",
             "void_named", "any_push", "no_last_run", "no_unblock",
             "late_method", "begin_blind", "keep_group", "trust_file", "old_check", "resume_any",
-            "stuck_test", "stale_target", "check_apart"}
+            "stuck_test", "stale_target", "check_apart", "trust_name"}
 ASSUME Design \in Designs
 
 Flat(p) == 0
@@ -106,7 +106,7 @@ FlawSet ==
       two(k) == IF k \in Flaws THEN {[k |-> k, p |-> p, q |-> q] : p, q \in PRs} ELSE {}
       any(k) == IF k \in Flaws THEN {[k |-> k, p |-> 0, q |-> 0]} ELSE {}
   IN any("none") \cup any("target") \cup one("bad") \cup one("refused")
-     \cup any("push") \cup {f \in one("squash") : Base(f.p) # 0}
+     \cup any("push") \cup any("remote") \cup {f \in one("squash") : Base(f.p) # 0}
      \cup {f \in two("pair") \cup two("conflict") : f.p < f.q}
 Has(T, p) == \E x \in T : x[1] = p /\ x[2] = 1
 Passes(T) ==
@@ -123,6 +123,11 @@ Conflicts(T, p, v) ==
   /\ flaw.k = "conflict" /\ v = 1
   /\ \/ p = flaw.p /\ Has(T, flaw.q)
      \/ p = flaw.q /\ Has(T, flaw.p)
+
+(* What a fetch brings as the target. The project's remotes can lead to another repository, whatever
+   their names say, so it counts only when it is the commit GitHub names. *)
+Fetched == IF flaw.k = "remote" THEN Elsewhere ELSE target
+RightRemote == Fetched = target \/ Design = "trust_name"
 
 Stranger(pl) == \E i \in 1..Len(pl.es) : <<pl.es[i], pl.vs[i]>> \in strange
 Go == plan.ok \/ (mode = "bypass" /\ (Design = "any_push" \/ ~Stranger(plan)))
@@ -215,11 +220,11 @@ TopGone ==
   /\ UNCHANGED <<rule, draft, meth, github, flight, intent, stopped, owe, drivers, pc, local, kick, people, counts, ghosts>>
 
 Fresh ==
-  /\ target = plan.onto
+  /\ Fetched = plan.onto
   /\ \A i \in 1..Size : gh[plan.es[i]] = "open" /\ head[plan.es[i]] = plan.vs[i]
 
 TopStale ==
-  /\ pc = "top" /\ ~AnyGone /\ plan.phase = "ready" /\ ~Fresh /\ Design # "no_look"
+  /\ pc = "top" /\ ~AnyGone /\ plan.phase = "ready" /\ RightRemote /\ ~Fresh /\ Design # "no_look"
   /\ plan' = NoPlan
   /\ UNCHANGED <<rule, draft, meth, github, flight, rows, intent, stopped, owe, drivers, pc, local, kick, people, counts, ghosts>>
 
@@ -228,10 +233,10 @@ TopStale ==
    before it, and once the one below has merged it keeps its place until its branch is brought up
    to date. *)
 TopCombine ==
-  /\ pc = "top" /\ ~AnyGone /\ ~stopped /\ CheckFine /\ owe # "now" /\ plan.phase = "none" /\ Ready # <<>>
+  /\ pc = "top" /\ ~AnyGone /\ ~stopped /\ RightRemote /\ CheckFine /\ owe # "now" /\ plan.phase = "none" /\ Ready # <<>>
   /\ LET k == Min(MaxGroup, Len(Ready)) IN
      made' = [phase |-> "test", es |-> SubSeq(Ready, 1, k), vs |-> [i \in 1..k |-> head[Ready[i]]],
-              ms |-> [i \in 1..k |-> meth[Ready[i]]], onto |-> target, c |-> Command, ok |-> FALSE]
+              ms |-> [i \in 1..k |-> meth[Ready[i]]], onto |-> Fetched, c |-> Command, ok |-> FALSE]
   /\ pc' = "begin"
   /\ UNCHANGED <<rule, troubles, meth, github, flight, rows, plan, intent, stopped, owe, drivers, local, kick,
                  people, counts, ghosts>>
@@ -298,9 +303,9 @@ TopOldCheck ==
    stops the line and is checked again when a person starts it. A verdict of a command that was
    replaced while it ran counts for nothing: the target is still owed its check. *)
 TopTarget ==
-  /\ pc = "top" /\ ~AnyGone /\ ~stopped /\ CheckFine /\ plan.phase = "none"
+  /\ pc = "top" /\ ~AnyGone /\ ~stopped /\ RightRemote /\ CheckFine /\ plan.phase = "none"
   /\ owe = "now" \/ (owe = "later" /\ Ready = <<>> /\ Design # "no_last_run")
-  /\ pc' = "target" /\ made' = [NoPlan EXCEPT !.onto = target, !.c = Command]
+  /\ pc' = "target" /\ made' = [NoPlan EXCEPT !.onto = Fetched, !.c = Command]
   /\ bad' = bad \cup Unseen(Command)
   /\ UNCHANGED <<rule, troubles, meth, github, flight, rows, plan, intent, stopped, owe, drivers, local, kick, people,
                  counts, good, ran, okd, left, surprise>>
@@ -367,7 +372,7 @@ TestTrouble ==
 (* The last look: fetch the target and read the heads. A stacked entry whose base has merged is
    moved onto the target first (gh pr edit --base). *)
 TopGo ==
-  /\ pc = "top" /\ ~AnyGone /\ ~stopped /\ CheckFine /\ plan.phase = "ready" /\ Current(plan) /\ Go
+  /\ pc = "top" /\ ~AnyGone /\ ~stopped /\ RightRemote /\ CheckFine /\ plan.phase = "ready" /\ Current(plan) /\ Go
   /\ Fresh \/ Design = "no_look"
   /\ LET p == plan.es[1] IN
      IF ~onTarget[p] /\ gh[Base(p)] = "merged" /\ Design # "no_retarget"
@@ -539,9 +544,9 @@ PushHead(p) ==
   /\ UNCHANGED <<rule, draft, meth, target, gh, onTarget, landTree, flight, rows, plan, intent, stopped, owe, drivers, pc,
                  local, kick, mode, seen, removed, flaw, acts, outside, crashes, lost, ghosts>>
 
-(* The review came in, or the branch's rule changed. *)
+(* The review came in, the branch's rule changed, or a remote leads to the repository again. *)
 ReasonGone ==
-  /\ Outside /\ flaw.k = "refused" /\ flaw' = [k |-> "none", p |-> 0, q |-> 0]
+  /\ Outside /\ flaw.k \in {"refused", "remote"} /\ flaw' = [k |-> "none", p |-> 0, q |-> 0]
   /\ UNCHANGED <<rule, draft, meth, github, flight, rows, plan, intent, stopped, owe, drivers, pc, local, kick, people,
                  acts, pushes, crashes, lost, ghosts>>
 
@@ -669,10 +674,10 @@ TargetTried ==
   pc = "off" /\ ~kick /\ ~stopped /\ (\E p \in PRs : st[p] = "done" /\ landTree[p] = target) => target \in ran
 
 (* Nothing is left that the server should do: each entry has merged or left, or waits for a person
-   (the OK, a stopped line) or an agent (a fix). *)
+   (the OK, a stopped line, a remote) or an agent (a fix). *)
 Settled ==
   /\ intent = NoAsk /\ flight = {}
-  /\ \A p \in PRs : st[p] = "wait" => \/ stopped \/ (plan.phase = "ready" /\ ~Go /\ Fresh /\ CheckFine /\ Current(plan))
+  /\ \A p \in PRs : st[p] = "wait" => \/ stopped \/ ~RightRemote \/ (plan.phase = "ready" /\ ~Go /\ Fresh /\ CheckFine /\ Current(plan))
                                       \/ \E q \in PRs : Above(p, q) /\ st[q] = "fix"
   /\ \A p \in PRs : ~Rejoins(p) /\ ~(st[p] \in Out \cup {"fix"} /\ gh[p] # "open")
 NeverStuck == []<>Settled

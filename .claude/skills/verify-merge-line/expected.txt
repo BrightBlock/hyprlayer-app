@@ -68,6 +68,8 @@ PASS current-live_people TypeOK
 PASS current-live_people NeverStuck
 PASS current-live_race TypeOK
 PASS current-live_race NeverStuck
+PASS current-live_remote TypeOK
+PASS current-live_remote NeverStuck
 PASS current-live_stack TypeOK
 PASS current-live_stack NeverStuck
 PASS current-live_trouble TypeOK
@@ -116,6 +118,20 @@ PASS current-race TestsTheFront
 PASS current-race MergesAsChosen
 PASS current-race OnlyApprovedRuns
 PASS current-race CheckedAsApproved
+PASS current-remote TypeOK
+PASS current-remote TestedAsMerged
+PASS current-remote StopsAfterUntested
+PASS current-remote MergedOnce
+PASS current-remote OkWhereNeeded
+PASS current-remote BaseFirst
+PASS current-remote OneRunner
+PASS current-remote RightOneOut
+PASS current-remote TakenOutStaysOut
+PASS current-remote TargetTried
+PASS current-remote TestsTheFront
+PASS current-remote MergesAsChosen
+PASS current-remote OnlyApprovedRuns
+PASS current-remote CheckedAsApproved
 PASS current-stack TypeOK
 PASS current-stack TestedAsMerged
 PASS current-stack StopsAfterUntested
@@ -162,4 +178,5 @@ FAIL stale_target-check CheckedAsApproved
 PASS stuck_test-live TypeOK
 FAIL stuck_test-live NeverStuck
 FAIL trust_file-check OnlyApprovedRuns
+FAIL trust_name-remote TestedAsMerged
 FAIL void_named-stack TakenOutStaysOut
