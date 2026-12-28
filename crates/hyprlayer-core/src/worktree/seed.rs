@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -28,14 +29,29 @@ fn safe_rel(rel: &str) -> Option<&Path> {
     crate::gitops::is_confined(p).then_some(p)
 }
 
-fn copy_file(src: &Path, dst: &Path) -> std::io::Result<()> {
-    if let Some(parent) = dst.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    std::fs::copy(src, dst).map(|_| ())
+#[derive(Clone, Copy)]
+struct Into<'a> {
+    worktree: &'a Path,
+    kept: Option<&'a HashSet<PathBuf>>,
 }
 
-fn copy_tree(repo: &Path, worktree: &Path, dir_rel: &Path, report: &mut SeedReport) {
+impl Into<'_> {
+    fn copy(&self, src: &Path, rel: &Path) -> std::io::Result<bool> {
+        if self
+            .kept
+            .is_some_and(|kept| rel.ancestors().any(|path| kept.contains(path)))
+        {
+            return Ok(false);
+        }
+        let dst = self.worktree.join(rel);
+        if let Some(parent) = dst.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::copy(src, dst).map(|_| true)
+    }
+}
+
+fn copy_tree(repo: &Path, into: Into, dir_rel: &Path, report: &mut SeedReport) {
     let src_dir = repo.join(dir_rel);
     let walker = walkdir::WalkDir::new(&src_dir)
         .follow_links(false)
@@ -70,9 +86,9 @@ fn copy_tree(repo: &Path, worktree: &Path, dir_rel: &Path, report: &mut SeedRepo
             Ok(r) => r.to_path_buf(),
             Err(_) => continue,
         };
-        let dst = worktree.join(&file_rel);
-        match copy_file(entry.path(), &dst) {
-            Ok(_) => report.copied.push(file_rel.display().to_string()),
+        match into.copy(entry.path(), &file_rel) {
+            Ok(true) => report.copied.push(file_rel.display().to_string()),
+            Ok(false) => {}
             Err(e) => report.errors.push(SeedError {
                 entry: file_rel.display().to_string(),
                 message: e.to_string(),
@@ -82,14 +98,31 @@ fn copy_tree(repo: &Path, worktree: &Path, dir_rel: &Path, report: &mut SeedRepo
 }
 
 pub fn seed_worktree(repo: &Path, worktree: &Path, patterns: &[String]) -> SeedReport {
-    run(repo, Some(worktree), patterns)
+    let into = Into {
+        worktree,
+        kept: None,
+    };
+    run(repo, Some(into), patterns)
+}
+
+pub fn seed_untracked(
+    repo: &Path,
+    worktree: &Path,
+    patterns: &[String],
+    tracked: &HashSet<PathBuf>,
+) -> SeedReport {
+    let into = Into {
+        worktree,
+        kept: Some(tracked),
+    };
+    run(repo, Some(into), patterns)
 }
 
 pub fn check_worktree_patterns(repo: &Path, patterns: &[String]) -> SeedReport {
     run(repo, None, patterns)
 }
 
-fn run(repo: &Path, dst: Option<&Path>, patterns: &[String]) -> SeedReport {
+fn run(repo: &Path, dst: Option<Into>, patterns: &[String]) -> SeedReport {
     let mut report = SeedReport::default();
     if patterns.is_empty() {
         return report;
@@ -117,20 +150,18 @@ fn run(repo: &Path, dst: Option<&Path>, patterns: &[String]) -> SeedReport {
                         message: e.to_string(),
                     }),
                     Ok(meta) if meta.is_dir() => match dst {
-                        Some(worktree) => copy_tree(repo, worktree, rel, &mut report),
+                        Some(into) => copy_tree(repo, into, rel, &mut report),
                         None => report.copied.push(lit.to_string()),
                     },
                     Ok(_) => match dst {
-                        Some(worktree) => {
-                            let out = worktree.join(rel);
-                            match copy_file(&src, &out) {
-                                Ok(_) => report.copied.push(lit.to_string()),
-                                Err(e) => report.errors.push(SeedError {
-                                    entry: lit.to_string(),
-                                    message: e.to_string(),
-                                }),
-                            }
-                        }
+                        Some(into) => match into.copy(&src, rel) {
+                            Ok(true) => report.copied.push(lit.to_string()),
+                            Ok(false) => {}
+                            Err(e) => report.errors.push(SeedError {
+                                entry: lit.to_string(),
+                                message: e.to_string(),
+                            }),
+                        },
                         None => report.copied.push(lit.to_string()),
                     },
                 }
@@ -203,14 +234,13 @@ fn run(repo: &Path, dst: Option<&Path>, patterns: &[String]) -> SeedReport {
         for ge in matchers.iter_mut() {
             if ge.matcher.is_match(&file_rel) {
                 ge.hit = true;
-                if let Some(worktree) = dst
+                if let Some(into) = dst
                     && !already_copied
                 {
                     let rel_str = file_rel.display().to_string();
-                    let out = worktree.join(&file_rel);
-                    match copy_file(entry.path(), &out) {
-                        Ok(_) => {
-                            report.copied.push(rel_str);
+                    match into.copy(entry.path(), &file_rel) {
+                        Ok(copied) => {
+                            report.copied.extend(copied.then_some(rel_str));
                             already_copied = true;
                         }
                         Err(e) => {

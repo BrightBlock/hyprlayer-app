@@ -14,8 +14,8 @@ use super::pr_watcher::{PrBudget, failure_cause};
 use super::scripts::StartedBy;
 use super::workstreams::WorkstreamPrStatusRequest;
 use crate::error::{CoreError, Result};
-use crate::merge_line::{Entry, Line, Note, Status, refused};
-use crate::pr::{self, MergeFacts, PrLookup, PrLookupFailure, PrState};
+use crate::merge_line::{Check, Entry, Line, Note, Status, refused};
+use crate::pr::{self, MergeFacts, PrLookup, PrLookupFailure, PrState, PrStatus, Repository};
 use crate::process::binaries::BinaryKind;
 use crate::repo_settings;
 use crate::store::{Workstream, now_ms};
@@ -103,6 +103,7 @@ impl MergeLineService<'_> {
         if pr.state != PrState::Open || pr.is_draft {
             return Ok(refusal(MergeRefusal::NotOpen, base));
         }
+        let repo = Repository::of_pr(&pr.url)?;
         let entry = Entry {
             workstream_id: item.id.clone(),
             pr: pr.number,
@@ -130,7 +131,10 @@ impl MergeLineService<'_> {
         let line = stacked
             .or_else(|| lines.iter().find(|line| line.target == base))
             .cloned()
-            .unwrap_or_else(|| Line::new(&item.project_path, &base));
+            .unwrap_or_else(|| Line::new(&item.project_path, repo.clone(), &base));
+        if !line.takes(&repo) {
+            return Ok(refusal(MergeRefusal::OtherRepository, base));
+        }
         Ok(MergeJoinPreview {
             places: line.places(&entry),
             target: line.target,
@@ -154,12 +158,13 @@ impl MergeLineService<'_> {
             Some(method) => method,
             None => self.method(&item.project_path).await?,
         };
-        let number = self.pr_number(&item).await?;
-        let facts = self.facts(&item.project_path, number).await?;
-        let target = self.target_of(&item, &facts).await?;
+        let status = self.pr_of(&item).await?;
+        let (number, repo) = (status.number, Repository::of_pr(&status.url)?);
+        let facts = self.facts(&item.project_path, &repo, number).await?;
+        let target = self.target_of(&item, &repo, &facts).await?;
         if by == StartedBy::Lead
             && !self
-                .is_the_users_own(&item.project_path, &facts, None)
+                .is_the_users_own(&item.project_path, &repo, &facts, None)
                 .await
         {
             return Err(refused(
@@ -194,10 +199,20 @@ impl MergeLineService<'_> {
             let line = match lines.iter().position(|line| line.target == target) {
                 Some(at) => &mut lines[at],
                 None => {
-                    lines.push(Line::new(&path, &target));
+                    lines.push(Line::new(&path, repo.clone(), &target));
                     lines.last_mut().expect("the line just added")
                 }
             };
+            if !line.takes(&repo) {
+                return Err(refused(
+                    MergeRefusal::OtherRepository,
+                    format!(
+                        "This line merges in {}, and #{number} is in {repo}.",
+                        line.repo
+                    ),
+                ));
+            }
+            line.repo = repo;
             line.put(entry, &place)?;
             Ok(target)
         })
@@ -251,15 +266,70 @@ impl MergeLineService<'_> {
         .await
     }
 
-    pub async fn resume(&self, project_path: &str, target: &str) -> Result<MergeLine> {
-        let target = target.to_string();
+    pub async fn resume(
+        &self,
+        project_path: &str,
+        target: &str,
+        approval: Option<MergeApproval>,
+    ) -> Result<MergeLine> {
+        let (db, path, target) = (
+            self.runtime.db.clone(),
+            project_path.to_string(),
+            target.to_string(),
+        );
+        let (named, given) = (target.clone(), approval.clone());
+        blocking(move || {
+            let lines = db.merge_lines(&path)?;
+            let line = lines.iter().find(|line| line.target == named);
+            let command = line.map(|line| line.approves(given.as_ref())).transpose()?;
+            match command.flatten() {
+                Some(command) => db.approve_check(&path, command),
+                None => Ok(()),
+            }
+        })
+        .await?;
         self.edit(project_path, move |lines| {
             if let Some(line) = lines.iter_mut().find(|line| line.target == target) {
-                line.resume();
+                line.resume(approval.as_ref())?;
             }
             Ok(target)
         })
         .await
+    }
+
+    pub(crate) async fn check(&self, project_path: &str) -> Result<Check> {
+        let _saving = self.runtime.merge_runners.check.lock().await;
+        let (db, path) = (self.runtime.db.clone(), project_path.to_string());
+        blocking(move || {
+            let file = repo_settings::read(Path::new(&path))?.scripts.check;
+            Ok(Check::new(db.approved_check(&path)?, file))
+        })
+        .await
+    }
+
+    pub(crate) async fn save_check(
+        &self,
+        project_path: &str,
+        check: Option<String>,
+        write: impl Future<Output = Result<()>>,
+    ) -> Result<()> {
+        let saving = self.runtime.merge_runners.check.lock().await;
+        write.await?;
+        let Some(check) = check else {
+            return Ok(());
+        };
+        let (db, path) = (self.runtime.db.clone(), project_path.to_string());
+        let lines = blocking(move || {
+            db.approve_check(&path, &check)?;
+            db.merge_lines(&path)
+        })
+        .await?;
+        drop(saving);
+        lines
+            .iter()
+            .filter(|line| line.has_work())
+            .for_each(|line| self.kick(&line.project_path, &line.target));
+        Ok(())
     }
 
     fn kick(&self, project: &str, target: &str) {
@@ -397,7 +467,7 @@ impl MergeLineService<'_> {
             .await?
             .into_iter()
             .find(|line| line.target == target);
-        Ok(line.unwrap_or_else(|| view::line(&Line::new(project_path, &target), &[])))
+        Ok(line.unwrap_or_else(|| view::empty(project_path.to_string(), target)))
     }
 
     pub(crate) async fn change<T: Send + 'static>(
@@ -419,7 +489,7 @@ impl MergeLineService<'_> {
         Ok(out)
     }
 
-    async fn pr_number(&self, item: &Workstream) -> Result<u32> {
+    async fn pr_of(&self, item: &Workstream) -> Result<PrStatus> {
         let lookup = self
             .runtime
             .workstreams()
@@ -429,7 +499,7 @@ impl MergeLineService<'_> {
             .await?;
         match lookup {
             PrLookup::Failed { cause, last: None } => Err(lookup_failed(&cause)),
-            lookup => lookup.known().map(|pr| pr.number).ok_or_else(|| {
+            lookup => lookup.known().cloned().ok_or_else(|| {
                 refused(
                     MergeRefusal::NoPr,
                     format!("{} has no pull request.", item.title),
@@ -438,7 +508,12 @@ impl MergeLineService<'_> {
         }
     }
 
-    pub(crate) async fn facts(&self, project_path: &str, number: u32) -> Result<MergeFacts> {
+    pub(crate) async fn facts(
+        &self,
+        project_path: &str,
+        repo: &Repository,
+        number: u32,
+    ) -> Result<MergeFacts> {
         let gh = self.runtime.binaries.require(BinaryKind::Gh).await?;
         let budget: &PrBudget = &self.runtime.watchers.pr_budget;
         if let Some(resumes) = budget.held(now_ms(), false) {
@@ -447,7 +522,7 @@ impl MergeLineService<'_> {
             }));
         }
         let overlay = self.runtime.child_env().await;
-        let (facts, quota) = pr::merge_facts(&gh, Path::new(project_path), number, &overlay)
+        let (facts, quota) = pr::merge_facts(&gh, Path::new(project_path), repo, number, &overlay)
             .await
             .inspect_err(|e| {
                 failure_cause(e, budget);
@@ -461,7 +536,12 @@ impl MergeLineService<'_> {
         })
     }
 
-    async fn target_of(&self, item: &Workstream, facts: &MergeFacts) -> Result<String> {
+    async fn target_of(
+        &self,
+        item: &Workstream,
+        repo: &Repository,
+        facts: &MergeFacts,
+    ) -> Result<String> {
         let status = &facts.status;
         if status.state != PrState::Open || status.is_draft {
             return Err(refused(
@@ -481,10 +561,8 @@ impl MergeLineService<'_> {
         }
         let gh = self.runtime.binaries.require(BinaryKind::Gh).await?;
         let overlay = self.runtime.child_env().await;
-        let below = pr::pr_status(&gh, Path::new(&item.project_path), &base, &overlay)
-            .await?
-            .pr
-            .filter(|pr| pr.state == PrState::Open);
+        let dir = Path::new(&item.project_path);
+        let below = pr::open_pr_of(&gh, dir, repo, &base, &overlay).await?;
         if let Some(below) = below {
             return Err(refused(
                 MergeRefusal::BaseNotInLine,
@@ -506,6 +584,7 @@ impl MergeLineService<'_> {
     pub(crate) async fn is_the_users_own(
         &self,
         project_path: &str,
+        repo: &Repository,
         facts: &MergeFacts,
         trusted: Option<&str>,
     ) -> bool {
@@ -525,7 +604,7 @@ impl MergeLineService<'_> {
         };
         let overlay = self.runtime.child_env().await;
         let dir = Path::new(project_path);
-        match pr::pushes(&gh, dir, &facts.status.url, &facts.head_ref, &overlay).await {
+        match pr::pushes(&gh, dir, repo, &facts.head_ref, &overlay).await {
             Ok(pushes) => pr::pushed_only_by(&facts.viewer, &pushes, head, trusted),
             Err(e) => {
                 tracing::info!("who pushed {} is unknown: {e}", facts.head_ref);

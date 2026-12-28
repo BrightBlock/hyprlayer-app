@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -237,6 +238,25 @@ impl Git {
         .run()
         .await?;
         Ok(true)
+    }
+
+    async fn paths(&self, dir: &Path, args: &[&str]) -> Result<HashSet<PathBuf>> {
+        let there = Git {
+            repo: dir.to_path_buf(),
+            ..self.clone()
+        };
+        let out = there.exec(args).run().await?;
+        let paths = out.stdout.split('\0').filter(|path| !path.is_empty());
+        Ok(paths.map(PathBuf::from).collect())
+    }
+
+    pub async fn tracked(&self, dir: &Path) -> Result<HashSet<PathBuf>> {
+        self.paths(dir, &["ls-files", "-z"]).await
+    }
+
+    pub async fn changed(&self, dir: &Path) -> Result<HashSet<PathBuf>> {
+        self.paths(dir, &["diff", "--name-only", "--no-ext-diff", "-z", "HEAD"])
+            .await
     }
 
     pub async fn forget(&self, dir: &Path, target: &str) {

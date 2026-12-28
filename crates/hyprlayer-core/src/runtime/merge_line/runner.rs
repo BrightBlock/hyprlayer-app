@@ -15,10 +15,10 @@ use super::blocking;
 use super::combine::{Combined, Git, Made, Pick};
 use crate::error::{CoreError, Result};
 use crate::merge_line::{
-    Asked, Entry, Group, Hold, Landing, Line, Owe, Phase, Ready, Seen, Status, Step, WentOut,
+    Ask, Asked, Entry, Group, Hold, Landing, Line, Owe, Phase, Ready, Seen, Status, Step, WentOut,
 };
 use crate::pr::{
-    self, ChecksState, MergeFacts, MergeState, PrLookupFailure, PrState, ReviewDecision,
+    self, ChecksState, MergeFacts, MergeState, PrLookupFailure, PrState, Repository, ReviewDecision,
 };
 use crate::process::binaries::BinaryKind;
 use crate::process::login_shell::LoginCommand;
@@ -48,6 +48,7 @@ type Key = (String, String);
 
 #[derive(Default)]
 pub(crate) struct MergeRunners {
+    pub(super) check: tokio::sync::Mutex<()>,
     live: Mutex<HashMap<Key, Live>>,
     generations: AtomicU64,
 }
@@ -217,6 +218,7 @@ type Outcome<T> = std::result::Result<T, Trouble>;
 struct Look {
     seen: HashMap<u32, Seen>,
     onto: String,
+    check: Option<String>,
     line: Line,
 }
 
@@ -266,13 +268,7 @@ impl Runner {
         let started = self
             .change(|line| {
                 line.hold = None;
-                if line
-                    .group
-                    .as_ref()
-                    .is_some_and(|g| matches!(g.phase, Phase::Testing { .. }))
-                {
-                    line.group = None;
-                }
+                line.cut_test_off();
             })
             .await;
         if let Err(e) = started {
@@ -395,7 +391,12 @@ impl Runner {
             detail,
             retry_at,
         };
-        let _ = self.change(move |line| line.hold = Some(hold)).await;
+        let _ = self
+            .change(move |line| {
+                line.hold = Some(hold);
+                line.cut_test_off();
+            })
+            .await;
     }
 
     async fn hold(&self, e: &CoreError) -> Duration {
@@ -428,18 +429,24 @@ impl Runner {
 
     async fn turn(&self, line: Line) -> Outcome<Turn> {
         if let Some(ask) = line.ask {
-            self.settle(ask.pr, ask.since, Answer::Unknown).await?;
+            self.settle(&line.repo, ask.pr, Answer::Unknown).await?;
             return Ok(Turn::Again);
         }
-        let look = self.look().await?;
+        let Some(look) = self.look().await? else {
+            return Ok(Turn::Again);
+        };
         self.hand_off().await?;
         if look.line.stop.is_some() {
             return Ok(Turn::Wait(LOOK));
         }
         if matches!(look.line.owe, Owe::CheckNow { .. }) {
-            return self.check_target(&look.onto).await;
+            return self.check_target(&look).await;
         }
         if let Some(group) = &look.line.group {
+            if matches!(group.phase, Phase::Testing { .. }) {
+                self.change(Line::cut_test_off).await?;
+                return Ok(Turn::Again);
+            }
             return self.go(group, &look).await;
         }
         let ready = look.line.candidates(&look.seen, MOST_TOGETHER);
@@ -447,31 +454,32 @@ impl Runner {
             return self.plan(ready, &look).await;
         }
         match look.line.owe {
-            Owe::CheckIfLeftOver => self.check_target(&look.onto).await,
+            Owe::CheckIfLeftOver => self.check_target(&look).await,
             _ => Ok(Turn::Wait(LOOK)),
         }
     }
 
-    async fn look(&self) -> Outcome<Look> {
-        let line = self
-            .line()
-            .await?
-            .unwrap_or_else(|| Line::new(&self.project, &self.target));
+    async fn look(&self) -> Outcome<Option<Look>> {
+        let Some(line) = self.line().await? else {
+            return Ok(None);
+        };
         let service = self.rt.merge_lines();
+        let check = service.check(&self.project).await?;
         let mut facts: HashMap<u32, MergeFacts> = HashMap::new();
         for pr in line.watched() {
-            facts.insert(pr, service.facts(&self.project, pr).await?);
+            facts.insert(pr, service.facts(&self.project, &line.repo, pr).await?);
         }
-        for e in line.entries.iter().filter(|e| e.was_on.is_some()) {
+        let quiet = line.stop.is_some() || check.changed.is_some();
+        for e in line.entries.iter().filter(|e| e.was_on.is_some() && !quiet) {
             let elsewhere = facts.get(&e.pr).is_some_and(|f| {
                 f.status.state == PrState::Open && f.status.base_ref_name != self.target
             });
             if elsewhere {
-                self.retarget(e).await?;
-                facts.insert(e.pr, service.facts(&self.project, e.pr).await?);
+                self.retarget(&line.repo, e).await?;
+                facts.insert(e.pr, service.facts(&self.project, &line.repo, e.pr).await?);
             }
         }
-        let checks = self.check_command().await?.is_some();
+        let checks = check.approved.is_some();
         let mut seen = HashMap::new();
         for (pr, f) in &facts {
             let trusted = line
@@ -482,7 +490,7 @@ impl Runner {
                 .and_then(|e| e.trusted.clone());
             let own = f.status.state == PrState::Open
                 && service
-                    .is_the_users_own(&self.project, f, trusted.as_deref())
+                    .is_the_users_own(&self.project, &line.repo, f, trusted.as_deref())
                     .await;
             seen.insert(*pr, saw(f, own, checks));
         }
@@ -493,11 +501,14 @@ impl Runner {
                 missing.push(s.head.clone());
             }
         }
-        let onto = git.fetch(&self.remote(), &self.target, &missing).await?;
+        let onto = git
+            .fetch(&self.remote(&line.repo), &self.target, &missing)
+            .await?;
         let queue = facts
             .values()
             .any(|f| f.github_queue && f.status.base_ref_name == self.target);
         let (known, at, target) = (seen.clone(), onto.clone(), self.target.clone());
+        let approved = check.approved.clone();
         let line = self
             .change(move |line| {
                 let now = now_ms();
@@ -515,34 +526,31 @@ impl Runner {
                         format!("{target} merges through GitHub's own queue now."),
                         now,
                     ),
-                    false if on_queue(line) => line.resume(),
+                    false if on_queue(line) => line.stop = None,
                     _ => {}
                 }
+                line.use_check(&check, line.needs_check(&known), now);
                 line.clone()
             })
-            .await?
-            .unwrap_or_else(|| Line::new(&self.project, &self.target));
-        Ok(Look { seen, onto, line })
+            .await?;
+        Ok(line.map(|line| Look {
+            seen,
+            onto,
+            check: approved,
+            line,
+        }))
     }
 
-    fn remote(&self) -> String {
-        gitops::lookup_remotes(std::path::Path::new(&self.project))
-            .into_iter()
-            .next()
-            .map_or_else(|| "origin".to_string(), |remote| remote.name)
+    fn remote(&self, repo: &Repository) -> String {
+        gitops::remote_for(std::path::Path::new(&self.project), repo)
+            .unwrap_or_else(|| "origin".to_string())
     }
 
-    async fn retarget(&self, e: &Entry) -> Result<()> {
+    async fn retarget(&self, repo: &Repository, e: &Entry) -> Result<()> {
         let gh = self.rt.binaries.require(BinaryKind::Gh).await?;
         let overlay = self.rt.child_env().await;
         let dir = PathBuf::from(&self.project);
-        pr::edit_pr_base(&gh, &dir, &e.pr.to_string(), &self.target, &overlay).await
-    }
-
-    async fn check_command(&self) -> Result<Option<String>> {
-        let repo = PathBuf::from(&self.project);
-        let settings = blocking(move || repo_settings::read(&repo)).await?;
-        Ok(settings.scripts.check.filter(|c| !c.trim().is_empty()))
+        pr::retarget(&gh, &dir, repo, e.pr, &self.target, &overlay).await
     }
 
     async fn hand_off(&self) -> Result<()> {
@@ -591,7 +599,15 @@ impl Runner {
                 };
                 let kept = e.was_on.is_some() && clash.with.is_none();
                 let with = clash.with.map(|i| ready[i].party());
+                let picks: Vec<_> = ready[..=at]
+                    .iter()
+                    .map(|e| (e.workstream_id.clone(), e.pr, e.method))
+                    .collect();
+                let seen = look.seen.clone();
                 self.change(move |line| {
+                    if !line.still_picks(&picks, &seen, MOST_TOGETHER) {
+                        return;
+                    }
                     let now = now_ms();
                     if kept {
                         return line.keep_conflicted(&id, clash.files, out, now);
@@ -615,6 +631,7 @@ impl Runner {
                 workstream_id: e.workstream_id.clone(),
                 pr: e.pr,
                 head: s.head.clone(),
+                method: e.method,
                 tree: m.tree.clone(),
                 ran: false,
                 strange: e.trusted.as_deref() != Some(&s.head),
@@ -623,18 +640,20 @@ impl Runner {
         let group = Group {
             id: uuid::Uuid::new_v4().to_string(),
             onto: look.onto.clone(),
+            check: look.check.clone(),
             steps,
             phase: Phase::Testing { since: now_ms() },
         };
-        let id = group.id.clone();
-        match self.change(move |line| line.begin(group)).await? {
+        let (id, seen) = (group.id.clone(), look.seen.clone());
+        let begun = self.change(move |line| line.begin(group, &seen, MOST_TOGETHER));
+        match begun.await? {
             Some(true) => self.test(&id, &made, look).await,
             _ => Ok(Turn::Again),
         }
     }
 
     async fn test(&self, group: &str, made: &[Made], look: &Look) -> Outcome<Turn> {
-        let Some(command) = self.check_command().await? else {
+        let Some(command) = look.check.clone() else {
             let id = group.to_string();
             self.change(move |line| line.passed(&id, now_ms())).await?;
             return Ok(Turn::Again);
@@ -711,8 +730,8 @@ impl Runner {
         Ok(Turn::Again)
     }
 
-    async fn check_target(&self, onto: &str) -> Outcome<Turn> {
-        let Some(command) = self.check_command().await? else {
+    async fn check_target(&self, look: &Look) -> Outcome<Turn> {
+        let Some(command) = &look.check else {
             self.change(|line| line.owe = Owe::Nothing).await?;
             return Ok(Turn::Again);
         };
@@ -722,7 +741,7 @@ impl Runner {
             }
         })
         .await?;
-        match self.run_check(&command, onto, None).await? {
+        match self.run_check(command, &look.onto, None).await? {
             Verdict::Passed => {
                 self.change(|line| line.owe = Owe::Nothing).await?;
             }
@@ -742,12 +761,7 @@ impl Runner {
         let dir = self.dir();
         let git = git(&self.rt, &self.project).await?;
         git.check_out(&dir, commit).await.map_err(broken)?;
-        let (repo, copy) = (PathBuf::from(&self.project), dir.clone());
-        blocking(move || {
-            let patterns = repo_settings::read(&repo)?.worktree.copy;
-            Ok(worktree::seed::seed_worktree(&repo, &copy, &patterns))
-        })
-        .await?;
+        self.seed(&git, &dir, commit).await?;
         let path = self.rt.binaries.augmented_path().await;
         let env = [
             ("PATH", path.to_string_lossy().into_owned()),
@@ -761,7 +775,8 @@ impl Runner {
             .cwd(&dir)
             .envs(env)
             .envs(git.overlay.iter().cloned())
-            .timeout(CHECK_LIMIT);
+            .timeout(CHECK_LIMIT)
+            .ends_with_child();
         let cancel = Notify::new();
         let run = exec.run_bounded(CHECK_RING, &cancel);
         tokio::pin!(run);
@@ -799,6 +814,23 @@ impl Runner {
             Some(_) => Verdict::Failed(tail),
             None => Verdict::Broken("The check was ended by a signal.".into()),
         })
+    }
+
+    async fn seed(&self, git: &Git, dir: &std::path::Path, commit: &str) -> Outcome<()> {
+        let (tracked, before) = (git.tracked(dir).await?, git.changed(dir).await?);
+        let (repo, copy) = (PathBuf::from(&self.project), dir.to_path_buf());
+        blocking(move || {
+            let patterns = repo_settings::read(&repo)?.worktree.copy;
+            Ok(worktree::seed::seed_untracked(
+                &repo, &copy, &patterns, &tracked,
+            ))
+        })
+        .await?;
+        // WHY: where names ignore case, a copied file can still land on a tracked one spelled otherwise.
+        if git.changed(dir).await? != before {
+            git.check_out(dir, commit).await.map_err(broken)?;
+        }
+        Ok(())
     }
 
     async fn still_wanted(&self, group: Option<&str>) -> bool {
@@ -845,16 +877,21 @@ impl Runner {
         let gh = self.rt.binaries.require(BinaryKind::Gh).await?;
         let overlay = self.rt.child_env().await;
         let id = group.to_string();
+        let check = self.rt.merge_lines().check(&self.project).await?;
         let asked = self
-            .change(move |line| line.ask(&id, bypass, now_ms()))
+            .change(move |line| {
+                line.use_check(&check, true, now_ms());
+                let asked = line.ask(&id, bypass, now_ms())?;
+                Some((line.repo.clone(), asked))
+            })
             .await?
             .flatten();
-        let Some(Asked { ask, method }) = asked else {
+        let Some((repo, Asked { ask, method })) = asked else {
             return Ok(Turn::Wait(SOON));
         };
-        let said = self.ask(&gh, ask.pr, &ask.head, method, &overlay).await;
+        let said = self.ask(&gh, &repo, &ask, method, &overlay).await;
         let refused = !matches!(said, Answer::Said);
-        self.settle(ask.pr, ask.since, said).await?;
+        self.settle(&repo, ask.pr, said).await?;
         self.rt.watchers.pr_kick.kick(&ask.workstream_id);
         Ok(match refused {
             true => Turn::Wait(SOON),
@@ -865,14 +902,15 @@ impl Runner {
     async fn ask(
         &self,
         gh: &std::path::Path,
-        pr: u32,
-        head: &str,
+        repo: &Repository,
+        ask: &Ask,
         method: MergeMethod,
         overlay: &[(String, String)],
     ) -> Answer {
+        let pr = ask.pr;
         tracing::info!("merge line {}: asking GitHub to merge #{pr}", self.target);
         let dir = PathBuf::from(&self.project);
-        match pr::merge_pinned(gh, &dir, &pr.to_string(), method, head, overlay).await {
+        match pr::merge_pinned(gh, &dir, repo, pr, method, &ask.head, overlay).await {
             Ok(()) => Answer::Said,
             Err(CoreError::Exec {
                 exit: Some(_),
@@ -887,15 +925,13 @@ impl Runner {
         }
     }
 
-    async fn settle(&self, pr: u32, since: f64, answer: Answer) -> Outcome<()> {
+    async fn settle(&self, repo: &Repository, pr: u32, answer: Answer) -> Outcome<()> {
         if matches!(answer, Answer::Unknown | Answer::Unclear(_)) {
-            let left = since + STILL_LANDING.as_millis() as f64 - now_ms();
-            tokio::time::sleep(Duration::from_millis(left.max(0.0) as u64)).await;
+            tokio::time::sleep(STILL_LANDING).await;
         }
-        let checks = self.check_command().await?.is_some();
         let mut read = 1;
         let landing = loop {
-            let facts = self.rt.merge_lines().facts(&self.project, pr).await?;
+            let facts = self.rt.merge_lines().facts(&self.project, repo, pr).await?;
             let last = read >= READS_BACK;
             match (facts.status.state, &answer) {
                 (PrState::Merged, _) if facts.merged.is_some() || last => {
@@ -930,7 +966,7 @@ impl Runner {
             read += 1;
             tokio::time::sleep(READ_BACK).await;
         };
-        self.change(move |line| line.settle(landing, checks, now_ms()))
+        self.change(move |line| line.settle(landing, now_ms()))
             .await?;
         Ok(())
     }

@@ -7,7 +7,8 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use hyprlayer_e2e::fake_gh::{
-    DROP_AFTER, GITHUB, HANG_AFTER, MERGES, ORG, OWNER, PUSH_FIRST, REFUSE,
+    DROP_AFTER, ELSEWHERE, GITHUB, HANG_AFTER, LAND_LATE, LATE_MERGE, MERGES, ORG, OWNER,
+    PUSH_FIRST, REFUSE,
 };
 use serde_json::{Value, json};
 
@@ -22,6 +23,7 @@ fn main() -> ExitCode {
         .expect("the stub sits in the sandbox's bin")
         .join("gh-state");
     log_call(&dir, &args);
+    land_late(&dir);
     let (out, err, code) = answer(&dir, &args);
     print!("{out}");
     eprint!("{err}");
@@ -90,7 +92,13 @@ fn answer(dir: &Path, args: &[String]) -> Reply {
             None => fail("", "e2e gh stub: unsupported api call\n"),
         },
         ("repo", "create") => create_repo(dir, arg(2), flag(args, "--source").unwrap_or("")),
-        ("pr", "merge") if dir.join(GITHUB).exists() => merge(dir, arg(2), args),
+        ("pr", "merge") if dir.join(GITHUB).exists() => match lands_elsewhere(args) {
+            true => {
+                append(dir, ELSEWHERE, &args.join(" "));
+                ok(String::new())
+            }
+            false => merge(dir, arg(2), args),
+        },
         ("pr", "merge") => {
             let number = arg(2).rsplit('/').next().unwrap_or("");
             rewrite_prs(dir, number, |node| {
@@ -164,7 +172,9 @@ fn graphql(dir: &Path, args: &[String]) -> Reply {
             .unwrap_or("")
     };
     let (number, branch) = (field("number"), field("branch"));
-    if flag(args, "--hostname").is_some_and(|host| !host.is_empty() && host != "github.invalid") {
+    if flag(args, "--hostname")
+        .is_some_and(|host| !host.is_empty() && !["github.invalid", "github.com"].contains(&host))
+    {
         return fail(
             "",
             "gh: No such type PullRequest, so it can't be a fragment condition\nField 'rateLimit' doesn't exist on type 'Query'\nField 'repository' doesn't exist on type 'Query'\n",
@@ -322,6 +332,14 @@ fn merge(dir: &Path, number: &str, args: &[String]) -> Reply {
             &format!("X Pull request #{number} is not mergeable: {why}\n"),
         );
     }
+    let late = dir.join(LAND_LATE);
+    if let Some(after) = read(&late).and_then(|s| s.trim().parse::<f64>().ok()) {
+        let _ = std::fs::remove_file(&late);
+        let request = format!("{}\n{}", seconds() + after, args.join("\n"));
+        std::fs::write(dir.join(LATE_MERGE), request).expect("hold the merge back");
+        std::thread::sleep(Duration::from_secs(120));
+        return ok(String::new());
+    }
     let (base, head_ref) = (
         pr["baseRefName"].as_str().unwrap_or("").to_string(),
         pr["headRefName"].as_str().unwrap_or("").to_string(),
@@ -357,12 +375,7 @@ fn merge(dir: &Path, number: &str, args: &[String]) -> Reply {
     pr["mergeCommit"] = json!({ "oid": oid, "tree": { "oid": tree } });
     let merged = pr.to_string();
     rewrite_prs(dir, number, |_| merged.clone());
-    let mut log = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(dir.join(MERGES))
-        .expect("open merges.log");
-    writeln!(log, "#{number} {method} {base}").expect("log the merge");
+    append(dir, MERGES, &format!("#{number} {method} {base}"));
     let dropped = dir.join(DROP_AFTER);
     if read(&dropped).is_some_and(|n| n.trim() == number) {
         let _ = std::fs::remove_file(&dropped);
@@ -374,6 +387,48 @@ fn merge(dir: &Path, number: &str, args: &[String]) -> Reply {
         std::thread::sleep(Duration::from_secs(120));
     }
     ok(String::new())
+}
+
+fn append(dir: &Path, file: &str, line: &str) {
+    let mut log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join(file))
+        .expect("open a log");
+    writeln!(log, "{line}").expect("write a log");
+}
+
+// WHY: real gh without `--repo` merges into its first remote's repository, and `upstream` ranks first.
+fn lands_elsewhere(args: &[String]) -> bool {
+    match flag(args, "--repo") {
+        Some(repo) => !repo.ends_with("e2e/demo"),
+        None => {
+            git2::Repository::discover(".").is_ok_and(|repo| repo.find_remote("upstream").is_ok())
+        }
+    }
+}
+
+fn seconds() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64())
+}
+
+// WHY: GitHub finishes a request whose gh was killed; here the first call after its time does.
+fn land_late(dir: &Path) {
+    let path = dir.join(LATE_MERGE);
+    let Some((at, args)) = read(&path).and_then(|text| {
+        let (at, args) = text.split_once('\n')?;
+        Some((at.parse::<f64>().ok()?, args.to_string()))
+    }) else {
+        return;
+    };
+    if seconds() < at || std::fs::remove_file(&path).is_err() {
+        return;
+    }
+    let args: Vec<String> = args.lines().map(str::to_string).collect();
+    let number = args.get(2).cloned().unwrap_or_default();
+    merge(dir, &number, &args);
 }
 
 fn land(

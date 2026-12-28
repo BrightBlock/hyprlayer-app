@@ -616,7 +616,7 @@ const NON_GITHUB_FORGES: [&str; 6] = [
 ];
 
 pub(crate) struct GitHubRemote {
-    pub(crate) name: String,
+    name: String,
     host: String,
     pub(crate) path: String,
 }
@@ -665,6 +665,21 @@ fn github_remotes(remotes: &[(String, String, bool)]) -> Vec<GitHubRemote> {
 
 pub(crate) fn lookup_remotes(dir: &Path) -> Vec<GitHubRemote> {
     one_per_host(&remotes_of(dir).unwrap_or_default())
+}
+
+// WHY: a renamed repository answers under its new name while the remote keeps the old one, and an ssh
+// alias hides the host, so the nearest match stands in.
+pub(crate) fn remote_for(dir: &Path, repo: &crate::pr::Repository) -> Option<String> {
+    let remotes = github_remotes(&remotes_of(dir)?);
+    let path = format!("{}/{}", repo.owner, repo.name);
+    let same_path = |r: &&GitHubRemote| r.path.eq_ignore_ascii_case(&path);
+    remotes
+        .iter()
+        .find(|r| r.host == repo.host && same_path(r))
+        .or_else(|| remotes.iter().find(same_path))
+        .or_else(|| remotes.iter().find(|r| r.host == repo.host))
+        .or_else(|| remotes.first())
+        .map(|r| r.name.clone())
 }
 
 fn one_per_host(remotes: &[(String, String, bool)]) -> Vec<GitHubRemote> {

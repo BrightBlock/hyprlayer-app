@@ -1952,10 +1952,11 @@ impl Dispatch for Server {
         &self,
         project_path: String,
         target: String,
+        approval: Option<MergeApproval>,
     ) -> Result<MergeLine, WireError> {
         self.runtime
             .merge_lines()
-            .resume(&project_path, &target)
+            .resume(&project_path, &target, approval)
             .await
             .wire()
     }

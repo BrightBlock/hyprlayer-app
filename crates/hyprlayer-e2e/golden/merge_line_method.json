@@ -1,0 +1,53 @@
+{
+  "scenario": "merge_line_method",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "combining": true,
+            "commits": [
+              5
+            ],
+            "group": [
+              "$WS_ZERO",
+              "$WS_ONE",
+              "$WS_TWO"
+            ]
+          },
+          "guard": "the group checked is the front as it is now, made the way it will merge",
+          "ok": true
+        }
+      ],
+      "step": "while the group is combined, one changes its method and another goes in front"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "code": null,
+            "commits": [
+              5,
+              6
+            ],
+            "stale": "merge_approval_outdated"
+          },
+          "guard": "it is checked again in its new form, and the old OK no longer counts",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "merges": [
+              "#3 --squash main",
+              "#1 --rebase main",
+              "#2 --merge main"
+            ]
+          },
+          "guard": "each merges the way it was checked",
+          "ok": true
+        }
+      ],
+      "step": "a method changed after the check voids the group and its OK"
+    }
+  ]
+}

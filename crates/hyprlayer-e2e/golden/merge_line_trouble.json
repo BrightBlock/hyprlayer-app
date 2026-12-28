@@ -1,0 +1,39 @@
+{
+  "scenario": "merge_line_trouble",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "held": "waiting",
+            "then": "needs_ok"
+          },
+          "guard": "nobody is to blame, and once there is room the group is checked again by itself",
+          "ok": true
+        }
+      ],
+      "step": "the disk fills up while the group is checked"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "quiet": true,
+            "stop": "check_broken"
+          },
+          "guard": "a stopped line sees it and writes nothing to GitHub",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "edits": 1,
+            "upper": "needs_ok"
+          },
+          "guard": "started again, it moves the upper one onto main and checks it",
+          "ok": true
+        }
+      ],
+      "step": "the line is stopped when the lower one is merged by hand"
+    }
+  ]
+}

@@ -115,6 +115,17 @@ fn running(line: &Line) -> MergeLineState {
     }
 }
 
+pub fn empty(project_path: String, target: String) -> MergeLine {
+    MergeLine {
+        project_path,
+        target,
+        state: MergeLineState::Running,
+        groups: Vec::new(),
+        in_line: Vec::new(),
+        out: Vec::new(),
+    }
+}
+
 pub fn line(line: &Line, workstreams: &[Workstream]) -> MergeLine {
     MergeLine {
         project_path: line.project_path.clone(),
@@ -124,6 +135,7 @@ pub fn line(line: &Line, workstreams: &[Workstream]) -> MergeLine {
                 stop: stop.reason,
                 detail: stop.detail.clone(),
                 since: stop.since,
+                approval: stop.shown.as_ref().map(|shown| shown.approval.clone()),
             },
             None => running(line),
         },
