@@ -744,7 +744,7 @@ impl CoreError {
                 Some("Move its files somewhere safe, then repair the thoughts links.".into())
             }
             CoreError::NotesMissing { folder, .. } => Some(format!(
-                "Reconnect the drive they are on, or run `git restore -- \"{folder}\"` in the notes \
+                "Reconnect the drive they are on, or run `git --literal-pathspecs restore -- \"{folder}\"` in the notes \
                  repository. If you deleted them on purpose, commit that there. Then try again."
             )),
             CoreError::NotesUnreadable { .. } => {

@@ -30,7 +30,7 @@
             "refused": {
               "code": "notes_missing",
               "names_folder": true,
-              "remedy": "Reconnect the drive they are on, or run `git restore -- \"repos/demo\"` in the notes repository. If you deleted them on purpose, commit that there. Then try again."
+              "remedy": "Reconnect the drive they are on, or run `git --literal-pathspecs restore -- \"repos/demo\"` in the notes repository. If you deleted them on purpose, commit that there. Then try again."
             }
           },
           "guard": "the repair says which notes are missing and makes nothing",
@@ -42,7 +42,7 @@
             "refused": {
               "code": "notes_missing",
               "names_folder": true,
-              "remedy": "Reconnect the drive they are on, or run `git restore -- \"repos/demo\"` in the notes repository. If you deleted them on purpose, commit that there. Then try again."
+              "remedy": "Reconnect the drive they are on, or run `git --literal-pathspecs restore -- \"repos/demo\"` in the notes repository. If you deleted them on purpose, commit that there. Then try again."
             }
           },
           "guard": "the document is refused and makes nothing",
@@ -59,7 +59,7 @@
             "refused": {
               "code": "notes_missing",
               "names_folder": true,
-              "remedy": "Reconnect the drive they are on, or run `git restore -- \"repos\"` in the notes repository. If you deleted them on purpose, commit that there. Then try again."
+              "remedy": "Reconnect the drive they are on, or run `git --literal-pathspecs restore -- \"repos\"` in the notes repository. If you deleted them on purpose, commit that there. Then try again."
             }
           },
           "guard": "the setup is refused and the folder stays empty",
