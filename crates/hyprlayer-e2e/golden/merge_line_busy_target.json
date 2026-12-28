@@ -1,0 +1,27 @@
+{
+  "scenario": "merge_line_busy_target",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "main": [
+              "README.md",
+              "one",
+              "push-0",
+              "push-1",
+              "push-2",
+              "push-3",
+              "push-4"
+            ],
+            "one": "merged",
+            "pushed": true
+          },
+          "guard": "the line isn't held, and merges on the newest main",
+          "ok": true
+        }
+      ],
+      "step": "somebody pushes to main right after each time GitHub says where it is"
+    }
+  ]
+}

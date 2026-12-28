@@ -16,6 +16,24 @@
         }
       ],
       "step": "main is owed a check, and the user saves another command while it runs"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "ran": [
+              "first",
+              "first",
+              "second",
+              "third"
+            ],
+            "reached": true
+          },
+          "guard": "the old one never starts, and the group is checked with the new one",
+          "ok": true
+        }
+      ],
+      "step": "the user saves another command after the checkout and before the check starts"
     }
   ]
 }

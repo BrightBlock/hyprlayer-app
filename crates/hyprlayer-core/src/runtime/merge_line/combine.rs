@@ -55,9 +55,26 @@ impl Git {
         Ok(self.exec(args).run().await?.stdout.trim().to_string())
     }
 
-    pub async fn fetch(&self, remote: &str, target: &str, heads: &[String]) -> Result<String> {
+    pub async fn fetch_target(&self, remote: &str, target: &str) -> Result<String> {
         let kept = kept_ref(target);
-        let spec = format!("+refs/heads/{target}:{kept}");
+        self.fetch(remote, &[format!("+refs/heads/{target}:{kept}")])
+            .await?;
+        self.line(&["rev-parse", "--verify", &format!("{kept}^{{commit}}")])
+            .await
+    }
+
+    pub async fn fetch_commit(&self, remotes: &[String], commit: &str) -> Result<()> {
+        let mut first = None;
+        for remote in remotes {
+            match self.fetch(remote, &[commit.to_string()]).await {
+                Ok(()) => return Ok(()),
+                Err(e) => first.get_or_insert(e),
+            };
+        }
+        first.map_or(Ok(()), Err)
+    }
+
+    async fn fetch(&self, remote: &str, what: &[String]) -> Result<()> {
         let mut args = vec![
             "-c",
             "core.askPass=",
@@ -68,9 +85,8 @@ impl Git {
             "--no-tags",
             "--no-write-fetch-head",
             remote,
-            &spec,
         ];
-        args.extend(heads.iter().map(String::as_str));
+        args.extend(what.iter().map(String::as_str));
         worktree::git_in(
             &self.program,
             &self.repo,
@@ -79,9 +95,8 @@ impl Git {
         )
         .timeout(Duration::from_secs(120))
         .run()
-        .await?;
-        self.line(&["rev-parse", "--verify", &format!("{kept}^{{commit}}")])
-            .await
+        .await
+        .map(drop)
     }
 
     pub async fn has(&self, commit: &str) -> bool {

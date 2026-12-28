@@ -9,10 +9,10 @@ description: Model-check the merge line with TLA+. It is the server's queue that
 branch. It has the line's rows, the runner that tests and merges the front of it, GitHub, the
 people and agents who change things meanwhile, and server crashes.
 
-The model matches the code at commit `fbcfcfb0bfd808f2bc4b8f86cfe4de5f7153e067`. To see what changed since:
+The model matches the code at commit `fdc133df1554f927ad587bc98e0bef342fe379eb`. To see what changed since:
 
 ```sh
-git diff fbcfcfb0bfd808f2bc4b8f86cfe4de5f7153e067..HEAD -- crates/hyprlayer-core/src/merge_line crates/hyprlayer-core/src/runtime/merge_line \
+git diff fdc133df1554f927ad587bc98e0bef342fe379eb..HEAD -- crates/hyprlayer-core/src/merge_line crates/hyprlayer-core/src/runtime/merge_line \
   crates/hyprlayer-core/src/store/merge_lines.rs
 ```
 
@@ -68,6 +68,7 @@ one exception: the first finding below.
 | `current-method` | three entries; two acts, one of which may change how an entry merges |
 | `current-check` | two entries; the settings file changed twice, never approved or approved before, with two acts and a crash |
 | `current-target` | two entries; the target moves at the last moment and is owed a check, while the check command is changed or saved |
+| `current-remote` | two entries, while the project's remote leads to another repository, until somebody mends it |
 | `current-live_*` | `NeverStuck`, with two entries, or three in a stack |
 
 Every other design breaks one step, and must keep failing its rule:
@@ -96,6 +97,7 @@ Every other design breaks one step, and must keep failing its rule:
 | `old_check` | keeps a group that was tested with another command | `CheckedAsApproved` |
 | `check_apart` | saves a merge by the check it read in the last look, not together with it | `CheckedAsApproved` |
 | `stale_target` | clears the check the target is owed on the word of a command that was replaced while it ran | `CheckedAsApproved` |
+| `trust_name` | takes the target from the remote with the right name, whatever commit it gives | `TestedAsMerged` |
 | `stuck_test` | leaves the group as being tested when a full disk ends the test | `NeverStuck` |
 | `lost_wake` | lets go of an empty line without asking whether somebody joined | `NeverStuck` |
 
@@ -123,7 +125,7 @@ GitHub, or a section under the registry's lock.
 |---|---|
 | `Start`, `Exit` | the registry holds at most one runner per line and a flag that somebody joined; it also takes a lock file in the repository's common git folder, which the system frees when the process dies |
 | `TopGone`, `WatchGone` | drops a pull request that was merged or closed at GitHub |
-| `TopCombine`, `Begin` | fetches the target and the heads and combines the front entries. Then, in one transaction, saves the group if the line's front and its methods are still what was combined, and starts over if not. A stacked entry that conflicts only because the one below is squashed ends the group before it. Once the one below has merged, it keeps its place and is passed over until its head changes |
+| `TopCombine`, `Begin` | fetches the target and the heads, goes on only if the target is the commit GitHub names, and combines the front entries. Then, in one transaction, saves the group if the line's front and its methods are still what was combined, and starts over if not. A stacked entry that conflicts only because the one below is squashed ends the group before it. Once the one below has merged, it keeps its place and is passed over until its head changes |
 | `TopTarget`, `TargetChecked` | runs the check on the target alone, and counts the verdict only if its command is still the approved one: at once after a merge gave another tree than expected, and when a group was cut short and nothing in line would test the target |
 | `CheckChanged`, `CheckShown`, `CheckSettled`, `TopOldCheck` | in the transaction after each look: stops the line when the file's command isn't the approved one, shows the new one when the file changes again, starts the line when they agree again, and voids a group tested with another command |
 | `EditCheck`, `SaveCheck` | somebody changes the settings file; the user saves the command in the settings |
@@ -166,14 +168,20 @@ GitHub, or a section under the registry's lock.
   is seen on the next look.
 - The approval of a shown command names one stop, so a second press can't approve the next command.
   The model has one press per stop.
+- A check and its start are one step here. The engine makes a checkout first, so it reads the approved command
+  again just before the check starts. `merge_line_check_replaced` covers a save in between.
 - `current-check` and `current-target` leave `TargetTried` out: a project without a check
   has nothing to try a target with. `current-target` also leaves out `TestedAsMerged` and
   `StopsAfterUntested`, for the two findings above.
-- Which repository the line reads and writes, and what files the check finds in its checkout, are not in
-  the model. The `merge_line_two_remotes`, `merge_line_renamed_repo`, `merge_line_own_files` and
-  `merge_line_linked_copy` scenarios cover them.
+- The target's commit is read from GitHub and from the remote in one step. The engine reads GitHub, fetches,
+  and on a difference reads GitHub once more, so only a push on each side of the fetch makes it look again.
+  `merge_line_busy_target` covers a target that moves on every read, `merge_line_wrong_remote` a wrong one.
+- Which repository the line writes to, and what files the check finds in its checkout, are not in
+  the model. The `merge_line_two_remotes`, `merge_line_own_files` and `merge_line_linked_copy` scenarios
+  cover them.
 - The engine moves a stacked entry onto the target in the look, before it counts as ready. The model does it
-  at the last look. Both write to GitHub only while the check is the approved one. `merge_line_trouble` covers a line that is stopped, or shows a changed check, meanwhile.
+  at the last look. Both write to GitHub only while the check is the approved one. `merge_line_trouble`
+  covers a line that is stopped, or shows a changed check, meanwhile.
 - GitHub's answers are never stale, and the tree combined here is the tree GitHub makes.
 - The check always gives the same answer for the same tree.
 - A passing group counts every step on the way to it as tested, though the check ran only on the whole.

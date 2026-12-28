@@ -823,50 +823,34 @@ impl Repository {
     }
 }
 
-const CURRENT_NAME: &str = "query CurrentName($owner: String!, $repo: String!) {
-  repository(owner: $owner, name: $repo) { nameWithOwner }
-}
-";
-
-// WHY: GitHub follows a rename when it is asked for the old name.
-pub(crate) async fn current_name(
+pub(crate) async fn branch_head(
     gh: &Path,
     dir: &Path,
-    remote: &GitHubRemote,
+    repo: &Repository,
+    branch: &str,
     overlay: &[(String, String)],
 ) -> Result<Option<String>> {
     #[derive(Deserialize)]
     struct Data {
-        repository: Option<Named>,
+        repository: RawBranch,
     }
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Named {
-        name_with_owner: String,
-    }
-    let asked = Target {
-        host: Some(&remote.host),
-        repo: remote.path.split_once('/'),
-    };
-    match graphql(gh, dir, CURRENT_NAME, &[], asked, overlay).await {
-        Ok(out) => Ok(graphql_data::<Data>(&out)?
-            .repository
-            .map(|named| named.name_with_owner)),
-        Err(CoreError::Exec { stderr_tail, .. })
-            if stderr_tail.contains("Could not resolve to a Repository") =>
-        {
-            Ok(None)
-        }
-        Err(e) => Err(e),
-    }
+    let vars = [("-f", format!("target=refs/heads/{branch}"))];
+    let out = graphql(gh, dir, BRANCH_HEAD, &vars, repo.target(), overlay).await?;
+    Ok(graphql_data::<Data>(&out)?.repository.head())
 }
+
+const BRANCH_HEAD: &str = "query BranchHead($owner: String!, $repo: String!, $target: String!) {
+  repository(owner: $owner, name: $repo) { ref(qualifiedName: $target) { target { oid } } }
+}
+";
 
 const MERGE_FACTS: &str = concat!(
     pr_fragment!(),
-    "query MergeFacts($owner: String!, $repo: String!, $number: Int!, $after: String) {
+    "query MergeFacts($owner: String!, $repo: String!, $number: Int!, $target: String!, $after: String) {
   rateLimit { limit remaining resetAt }
   viewer { login }
-  repository(owner: $owner, name: $repo) { pullRequest(number: $number) {
+  repository(owner: $owner, name: $repo) { ref(qualifiedName: $target) { target { oid } }
+    pullRequest(number: $number) {
     ...Pr author { login } isMergeQueueEnabled mergeCommit { oid tree { oid } } } }
 }
 "
@@ -881,6 +865,7 @@ pub struct MergeFacts {
     pub viewer: String,
     pub github_queue: bool,
     pub merged: Option<MergeCommit>,
+    pub target_head: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -922,7 +907,25 @@ struct MergeFactsData {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RawRepoFacts {
+    #[serde(flatten)]
+    target: RawBranch,
     pull_request: Option<RawFacts>,
+}
+
+#[derive(Deserialize)]
+struct RawBranch {
+    r#ref: Option<RawTip>,
+}
+
+#[derive(Deserialize)]
+struct RawTip {
+    target: RawOid,
+}
+
+impl RawBranch {
+    fn head(self) -> Option<String> {
+        self.r#ref.map(|tip| tip.target.oid)
+    }
 }
 
 #[derive(Deserialize)]
@@ -943,16 +946,22 @@ pub async fn merge_facts(
     dir: &Path,
     repo: &Repository,
     number: u32,
+    target: Option<&str>,
     overlay: &[(String, String)],
 ) -> Result<(Option<MergeFacts>, Option<Quota>)> {
-    let vars = [("-F", format!("number={number}"))];
+    let target = target.map_or(String::new(), |branch| format!("refs/heads/{branch}"));
+    let vars = [
+        ("-F", format!("number={number}")),
+        ("-f", format!("target={target}")),
+    ];
     let out = graphql(gh, dir, MERGE_FACTS, &vars, repo.target(), overlay).await?;
     let data: MergeFactsData = graphql_data(&out)?;
     let viewer = data.viewer.login;
     let facts = data
         .repository
-        .and_then(|r| r.pull_request)
-        .map(|raw| MergeFacts {
+        .and_then(|r| Some((r.pull_request?, r.target.head())))
+        .map(|(raw, target_head)| MergeFacts {
+            target_head,
             head_ref: raw.pr.head_ref_name.clone(),
             fork: raw.pr.is_cross_repository,
             author: raw.author.map(|a| a.login),
