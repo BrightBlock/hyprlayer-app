@@ -27,7 +27,7 @@ impl Merge {
 }
 
 /// `PrStatusBar`'s `canMerge`, `queuesAuto` and `mergeTitle`.
-pub fn merge(pr: &PrStatus, automerge: bool, pending: bool) -> Merge {
+pub fn merge(pr: &PrStatus, automerge: bool, pending: bool, merge_line: bool) -> Merge {
     let review_required = pr.review_decision == Some(ReviewDecision::ReviewRequired);
     let changes_requested = pr.review_decision == Some(ReviewDecision::ChangesRequested);
     let checks = pr.checks.state;
@@ -36,15 +36,17 @@ pub fn merge(pr: &PrStatus, automerge: bool, pending: bool) -> Merge {
         && !review_required
         && !changes_requested
         && pr.merge_state != MergeState::Blocked;
-    let queues = automerge
+    let wait_for_ready = automerge
         && checks != ChecksState::Failing
         && (checks == ChecksState::Pending || review_required);
+    let queues = !merge_line && wait_for_ready;
     let mergeable = !pr.is_draft
         && !matches!(
             pr.merge_state,
-            MergeState::Dirty | MergeState::Behind | MergeState::Unknown | MergeState::Draft
-        );
-    let can = pr.state == PrState::Open && mergeable && (direct_ok || queues) && !pending;
+            MergeState::Dirty | MergeState::Unknown | MergeState::Draft
+        )
+        && (merge_line || pr.merge_state != MergeState::Behind);
+    let can = pr.state == PrState::Open && mergeable && (direct_ok || wait_for_ready) && !pending;
     let base = match pr.base_ref_name.as_str() {
         "" => "the base branch",
         b => b,
@@ -56,13 +58,17 @@ pub fn merge(pr: &PrStatus, automerge: bool, pending: bool) -> Merge {
         _ if pr.merge_state == MergeState::Dirty => {
             format!("Merge conflicts with {base}. Resolve them before merging")
         }
-        _ if pr.merge_state == MergeState::Behind => {
+        _ if !merge_line && pr.merge_state == MergeState::Behind => {
             format!("This branch is behind {base}. Update it before merging")
         }
         _ if pr.merge_state == MergeState::Unknown => {
             "GitHub is still computing whether this can merge".into()
         }
         _ if queues => "Queue auto-merge. GitHub merges once requirements are met".into(),
+        _ if merge_line && wait_for_ready => {
+            "Put in the merge line. Merges once requirements are met".into()
+        }
+        _ if merge_line && can => "Put this pull request in the merge line".into(),
         _ if can => "Merge this pull request".into(),
         _ if checks == ChecksState::Pending => "Waiting for checks to finish".into(),
         _ if checks == ChecksState::Failing => "Fix the failing checks before merging".into(),

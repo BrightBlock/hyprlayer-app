@@ -2222,6 +2222,10 @@ impl Navigation {
     /// `useEscape`: the layer opened last closes first, so an overlay raised over a drawer takes
     /// Escape and the drawer stays.
     fn on_dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
+        if self.board.read(cx).is_dragging() {
+            self.board.update(cx, |b, cx| b.cancel_drag(cx));
+            return;
+        }
         if crate::features::review::shown(self) && !keys::once(cx) {
             return;
         }

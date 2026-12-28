@@ -7,7 +7,7 @@ use gpui::{
     Stateful, StatefulInteractiveElement as _, Styled as _, StyledText, Window, div,
 };
 use gpui_component::WindowExt as _;
-use hyprlayer_core::ScriptKind;
+use hyprlayer_core::pr::MergeMethod;
 use hyprlayer_core::runtime::projects::{BackendHealthCheck, HealthStatus, ProjectInspection};
 use hyprlayer_models::Harness;
 use hyprlayer_ui::badge::{Tone, badge};
@@ -19,14 +19,14 @@ use hyprlayer_ui::theme::{Ground, tokens};
 use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
-use super::{ProjectSettings, script};
+use super::{ProjectSettings, ScriptSlot, script};
 use crate::error::UiError;
 use crate::features::lead::harness::parse_lead_harness;
 use crate::features::library::spine;
 use crate::features::settings::branch_types::row_button;
 
 struct Row {
-    kind: ScriptKind,
+    kind: ScriptSlot,
     name: &'static str,
     trigger: &'static str,
     icon: Key,
@@ -34,11 +34,12 @@ struct Row {
     pill: &'static str,
     pill_icon: Option<Key>,
     placeholder: &'static str,
+    runs_in: &'static str,
 }
 
-const ROWS: [Row; 3] = [
+const ROWS: [Row; 4] = [
     Row {
-        kind: ScriptKind::Setup,
+        kind: ScriptSlot::Setup,
         name: "Setup",
         trigger: "Runs once when a workstream is created.",
         icon: Key::Tool,
@@ -46,9 +47,10 @@ const ROWS: [Row; 3] = [
         pill: "On create",
         pill_icon: None,
         placeholder: "# install deps & prepare the worktree\nnpm install",
+        runs_in: "Runs in the workstream shell",
     },
     Row {
-        kind: ScriptKind::Run,
+        kind: ScriptSlot::Run,
         name: "Run",
         trigger: "Runs each time you press ▶. The previous process is stopped first.",
         icon: Key::Run,
@@ -56,9 +58,10 @@ const ROWS: [Row; 3] = [
         pill: "On press",
         pill_icon: Some(Key::Run),
         placeholder: "# start the dev server for this agent\nnpm run dev -- --port $HL_PORT",
+        runs_in: "Runs in the workstream shell",
     },
     Row {
-        kind: ScriptKind::Archive,
+        kind: ScriptSlot::Archive,
         name: "Archive",
         trigger: "Runs before a workstream is archived.",
         icon: Key::Archive,
@@ -66,16 +69,28 @@ const ROWS: [Row; 3] = [
         pill: "Before archive",
         pill_icon: None,
         placeholder: "# tear down resources before archiving\ndocker compose down",
+        runs_in: "Runs in the workstream shell",
+    },
+    Row {
+        kind: ScriptSlot::Check,
+        name: "Check",
+        trigger: "Runs before a pull request merges.",
+        icon: Key::Check,
+        tone: Tone::Dim,
+        pill: "Before merge",
+        pill_icon: None,
+        placeholder: "# test the combined tree before merging\ncargo test",
+        runs_in: "Runs in the server's combined checkout",
     },
 ];
 
-fn row(kind: ScriptKind) -> &'static Row {
+fn row(kind: ScriptSlot) -> &'static Row {
     ROWS.iter()
         .find(|r| r.kind == kind)
         .expect("a row per script kind")
 }
 
-pub(super) fn placeholder(kind: ScriptKind) -> &'static str {
+pub(super) fn placeholder(kind: ScriptSlot) -> &'static str {
     row(kind).placeholder
 }
 
@@ -173,6 +188,7 @@ fn pill(label: &str, glyph: Option<Key>, tone: Tone, cx: &App) -> Div {
 pub(super) enum Page {
     #[default]
     Scripts,
+    Merge,
     Lead,
     Files,
     Branches,
@@ -184,6 +200,7 @@ impl Page {
     pub fn id(self) -> &'static str {
         match self {
             Page::Lead => "lead",
+            Page::Merge => "merge",
             Page::Files => "files",
             Page::Branches => "branches",
             Page::Icon => "icon",
@@ -195,6 +212,7 @@ impl Page {
     fn label(self) -> &'static str {
         match self {
             Page::Lead => "Lead Engineer",
+            Page::Merge => "Merge",
             Page::Files => "Worktree files",
             Page::Branches => "Branch types",
             Page::Icon => "Icon",
@@ -204,10 +222,11 @@ impl Page {
     }
 }
 
-pub(super) fn pages(git: bool, icons: bool) -> Vec<Page> {
+pub(super) fn pages(git: bool, icons: bool, merge_line: bool) -> Vec<Page> {
     let git_only = [Page::Lead, Page::Files, Page::Branches];
     [Page::Scripts]
         .into_iter()
+        .chain([Page::Merge].into_iter().filter(|_| git && merge_line))
         .chain(git_only.into_iter().filter(|_| git))
         .chain([Page::Icon].into_iter().filter(|_| icons))
         .chain([Page::Health])
@@ -604,7 +623,7 @@ impl ProjectSettings {
         )
     }
 
-    fn render_script(&self, i: usize, kind: ScriptKind, cx: &App) -> Option<Div> {
+    fn render_script(&self, i: usize, kind: ScriptSlot, cx: &App) -> Option<Div> {
         let t = tokens(cx);
         let row = row(kind);
         let state = self
@@ -687,16 +706,88 @@ impl ProjectSettings {
                         .typed(Type::Ui)
                         .text_color(t.ink_dim.opacity(0.7))
                         .child(icon(Key::Terminal, Size::Xs))
-                        .child("Runs in the workstream shell")
-                        .child(
-                            div()
-                                .ml_auto()
-                                .flex()
-                                .font_family(fonts::MONO)
-                                .child("working dir: ")
-                                .child(div().text_color(t.ink_dim).child("./")),
-                        ),
+                        .child(row.runs_in)
+                        .when(kind != ScriptSlot::Check, |el| {
+                            el.child(
+                                div()
+                                    .ml_auto()
+                                    .flex()
+                                    .font_family(fonts::MONO)
+                                    .child("working dir: ")
+                                    .child(div().text_color(t.ink_dim).child("./")),
+                            )
+                        }),
                 ),
+        )
+    }
+
+    fn render_merge_method(&self, cx: &App) -> Option<Div> {
+        let card = self.merge_method.as_ref()?;
+        let current = card.read.ready().copied().unwrap_or(MergeMethod::Squash);
+        let value = match current {
+            MergeMethod::Squash => "squash",
+            MergeMethod::Merge => "merge",
+            MergeMethod::Rebase => "rebase",
+        };
+        let options = [
+            ("squash", "Squash"),
+            ("merge", "Merge commit"),
+            ("rebase", "Rebase"),
+        ];
+        let control = hyprlayer_ui::segmented::segmented(
+            "psettings-merge:method",
+            &options,
+            value,
+            hyprlayer_ui::segmented::pick({
+                let this = self.this.clone();
+                move |v, window, cx| {
+                    let next = match v {
+                        "squash" => MergeMethod::Squash,
+                        "merge" => MergeMethod::Merge,
+                        "rebase" => MergeMethod::Rebase,
+                        _ => return,
+                    };
+                    let _ = this.update(cx, |this, cx| this.save_merge_method(next, window, cx));
+                }
+            }),
+            Ground::Panel,
+            cx,
+        );
+        Some(
+            section("psettings-merge")
+                .child(section_heading("Merge", cx))
+                .child(card_copy(
+                    "How pull requests merge when they reach the front of the line.",
+                    cx,
+                ))
+                .when(matches!(card.read, super::Load::Loading), |el| {
+                    el.child(spinner(Size::Md, cx))
+                })
+                .children(
+                    card.read
+                        .error()
+                        .map(|e| self.note("psettings-merge-error", e, None, cx)),
+                )
+                .children(card.save.error().map(|e| {
+                    self.note(
+                        "psettings-merge-save-error",
+                        e,
+                        Some(self.on(|this, _, cx| {
+                            if let Some(card) = this.merge_method.as_mut() {
+                                card.save = super::Save::Idle;
+                            }
+                            cx.notify();
+                        })),
+                        cx,
+                    )
+                }))
+                .child(hyprlayer_ui::card::rows(
+                    [
+                        hyprlayer_ui::card::row("Default merge method", None, control, cx)
+                            .into_any_element(),
+                    ],
+                    cx,
+                )),
         )
     }
 
@@ -723,15 +814,28 @@ impl ProjectSettings {
                     }),
             )
         });
-        let lead = "Commands that run automatically in ";
-        let strong = "every workstream";
-        let copy = StyledText::new(format!("{lead}{strong}.")).with_highlights([(
-            lead.len()..lead.len() + strong.len(),
-            HighlightStyle {
-                color: Some(t.ink),
-                ..Default::default()
-            },
-        )]);
+        let has_check = s.editors.iter().any(|(k, _)| *k == ScriptSlot::Check);
+        let copy = if has_check {
+            let lead = "Commands that run automatically for ";
+            let strong = "this project and its workstreams";
+            StyledText::new(format!("{lead}{strong}.")).with_highlights([(
+                lead.len()..lead.len() + strong.len(),
+                HighlightStyle {
+                    color: Some(t.ink),
+                    ..Default::default()
+                },
+            )])
+        } else {
+            let lead = "Commands that run automatically in ";
+            let strong = "every workstream";
+            StyledText::new(format!("{lead}{strong}.")).with_highlights([(
+                lead.len()..lead.len() + strong.len(),
+                HighlightStyle {
+                    color: Some(t.ink),
+                    ..Default::default()
+                },
+            )])
+        };
         section("psettings-scripts")
             .child(
                 div()
@@ -892,6 +996,7 @@ impl ProjectSettings {
     fn render_page(&self, page: Page, window: &Window, cx: &App) -> Option<Div> {
         match page {
             Page::Lead => Some(self.render_lead(cx)),
+            Page::Merge => self.render_merge_method(cx),
             Page::Files => self.render_files(window, cx),
             Page::Branches => self.render_types(cx),
             Page::Icon => Some(self.render_icon(cx)),

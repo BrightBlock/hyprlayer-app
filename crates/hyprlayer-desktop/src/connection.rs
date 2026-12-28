@@ -173,6 +173,11 @@ impl Connection {
             .is_some_and(|client| client.server_features().antigravity_harness)
     }
 
+    pub fn merge_line_supported(&self) -> bool {
+        self.client()
+            .is_some_and(|client| client.server_features().merge_line)
+    }
+
     /// The generation reads must match to count as current; `None` unless connected.
     pub fn live_generation(&self) -> Option<u64> {
         self.client.as_ref().map(|_| self.generation)

@@ -251,7 +251,8 @@
           "evidence": {
             "activity": "needs-you",
             "kept": true,
-            "line": "Permission"
+            "line": "Permission",
+            "mergeFilter": true
           },
           "guard": "it reads needs-you, names the ask, and the needs-you filter keeps it",
           "ok": true

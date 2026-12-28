@@ -11,6 +11,7 @@ use hyprlayer_ui::track::tracked_with;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use crate::features::dashboard::fleet::Activity;
+use crate::state::merge_line::SidebarBadge;
 
 const HEIGHT: f32 = 50.0;
 const RADIUS: f32 = 8.0;
@@ -21,7 +22,7 @@ const TITLE_BESIDE_PIN: f32 = 60.0;
 const CHIP_LEADING: f32 = 1.7;
 
 pub(super) struct Status {
-    pub(super) activity: Activity,
+    pub(super) badge: SidebarBadge,
     pub(super) ask: Option<String>,
 }
 
@@ -149,7 +150,7 @@ fn yielding(title: Div, width: f32, mark: Option<AnyElement>) -> Div {
 }
 
 fn below(row: &str, status: Option<Status>, place: Place, t: Tokens) -> Div {
-    let (activity, ask) = status.map_or((None, None), |s| (Some(s.activity), s.ask));
+    let (badge, ask) = status.map_or((None, None), |s| (Some(s.badge), s.ask));
     let (mark, text, ink) = match ask {
         Some(ask) => (None, ask, t.tints.q_label),
         None => (place.mark, place.text, t.ink_dim),
@@ -159,7 +160,7 @@ fn below(row: &str, status: Option<Status>, place: Place, t: Tokens) -> Div {
         .flex()
         .items_center()
         .gap(zpx(6.0))
-        .children(activity.map(|a| chip(a, t)))
+        .children(badge.map(|b| tracked_badge_chip(row, b, t)))
         .children(mark)
         .child(tracked_with(
             || format!("sidebar-line:{row}:{text}"),
@@ -176,7 +177,7 @@ fn below(row: &str, status: Option<Status>, place: Place, t: Tokens) -> Div {
 
 #[derive(Clone, Copy)]
 pub(super) struct Tone {
-    word: &'static str,
+    pub(super) word: &'static str,
     pub(super) ink: Hsla,
     pub(super) fill: Hsla,
 }
@@ -196,12 +197,60 @@ pub(super) fn tone(activity: Activity, t: Tokens) -> Tone {
     Tone { word, ink, fill }
 }
 
+pub(super) fn merge_tone(t: Tokens) -> Tone {
+    Tone {
+        word: "MERGE",
+        ink: t.commit,
+        fill: t.commit.opacity(0.14),
+    }
+}
+
+pub(super) fn badge_parts(badge: SidebarBadge, t: Tokens) -> (SharedString, Hsla, Hsla) {
+    match badge {
+        SidebarBadge::NeedsYou => {
+            let Tone { word, ink, fill } = tone(Activity::NeedsYou, t);
+            (word.into(), ink, fill)
+        }
+        SidebarBadge::Failed => {
+            let Tone { word, ink, fill } = tone(Activity::Error, t);
+            (word.into(), ink, fill)
+        }
+        SidebarBadge::Working => {
+            let Tone { word, ink, fill } = tone(Activity::Working, t);
+            (word.into(), ink, fill)
+        }
+        SidebarBadge::Merge(chip) => (chip.label().into(), t.commit, t.commit.opacity(0.14)),
+        SidebarBadge::Background => {
+            let Tone { word, ink, fill } = tone(Activity::Background, t);
+            (word.into(), ink, fill)
+        }
+        SidebarBadge::Finished => {
+            let Tone { word, ink, fill } = tone(Activity::Review, t);
+            (word.into(), ink, fill)
+        }
+    }
+}
+
+fn tracked_badge_chip(row: &str, badge: SidebarBadge, t: Tokens) -> Div {
+    let (word, ink, fill) = badge_parts(badge, t);
+    let label = word.clone();
+    let row = row.to_string();
+    tracked_with(
+        move || format!("sidebar-chip:{row}:{label}"),
+        tag_owned(word, ink, fill).relative(),
+    )
+}
+
 pub(crate) fn chip(activity: Activity, t: Tokens) -> Div {
     let Tone { word, ink, fill } = tone(activity, t);
     tag(word, ink, fill)
 }
 
 pub(crate) fn tag(word: &'static str, ink: Hsla, fill: Hsla) -> Div {
+    tag_owned(SharedString::from(word), ink, fill)
+}
+
+pub(super) fn tag_owned(word: SharedString, ink: Hsla, fill: Hsla) -> Div {
     div()
         .flex_none()
         .h(Type::Tag.leading(CHIP_LEADING))

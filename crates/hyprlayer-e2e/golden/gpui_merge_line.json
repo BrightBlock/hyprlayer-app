@@ -1,0 +1,253 @@
+{
+  "scenario": "gpui_merge_line",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "inLine1": [
+              "$WS_2"
+            ],
+            "inLine2": [
+              "$WS_2",
+              "$WS_3"
+            ]
+          },
+          "guard": "live join_merge_line and MergeLineChanged update Review order and MERGE 1 / MERGE 2 chips",
+          "ok": true
+        }
+      ],
+      "step": "live engine: right-click joins the line, announces MergeLineChanged, and updates board order and sidebar MERGE chips"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "dragJoinedLive": true,
+            "dragMovedLive": true,
+            "escCancelled": true,
+            "midDragOk": true,
+            "movedNext": true,
+            "stackedDragRefused": true,
+            "stackedNoNext": true,
+            "takenOutLive": true
+          },
+          "guard": "live menu move, stacked preview/refusal, Escape cancel, drag move, drag join, and take out all work",
+          "ok": true
+        }
+      ],
+      "step": "live engine: right-click Merge next, drag reorder, stacked PR refusal, Escape cancel, and drag join all persist"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "midDragTakeOut": true,
+            "obsAttachOnly": true,
+            "outsideCancels": true,
+            "slip5NotLifted": true,
+            "slip5Opened": true,
+            "slip6NoJoin": true
+          },
+          "guard": "observed PR omits Detach, 6px slip does not join, 5px slip opens card, outside drops cancel, and mid-drag take-out stays out",
+          "ok": true
+        }
+      ],
+      "step": "regressions 1, 2, 4, 5: observed PR menu, slip clicks, drop outside Review, and mid-drag take-out"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "leadPanelCancelled": true,
+            "scrollDuringDrag": true,
+            "scrolledDrop": true,
+            "scrolledHover": true,
+            "titleBarCancelled": true
+          },
+          "guard": "scrolled drop works, title bar 73px above cancels, scroll during drag agrees with drop, and open Lead panel cancels",
+          "ok": true
+        }
+      ],
+      "step": "recheck 1, 3, 4: scrolled Review drop + title bar cancel, scroll during drag agrees with drop, and open Lead panel cancels drag"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "offResetAfterLeave": true,
+            "offResetAfterSwitch": true,
+            "offScrolled": true,
+            "onResetAfterLeave": true,
+            "onResetBackProject": true,
+            "onResetOtherProject": true,
+            "onScrolled": true
+          },
+          "guard": "Review scroll resets after leaving the board or switching projects, with merge_line on and off",
+          "ok": true
+        }
+      ],
+      "step": "Review scroll position resets on leaving the board or switching projects, with merge_line on and off"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "autoLabel": "Merge",
+            "autoWordingOk": true,
+            "behindCanJoin": true,
+            "inLineMenu": true,
+            "joinedLabel": "4th to merge",
+            "takenOut": true
+          },
+          "guard": "plain click opens workstream, automerge wording/behind-base join work, and live Merge joins and takes out",
+          "ok": true
+        }
+      ],
+      "step": "live engine: plain click opens workstream, Merge joins the line, shows place pill, and Take out removes it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "hasCheck": true,
+            "mergeTab": true,
+            "persisted": "rebase"
+          },
+          "guard": "Check script renders and Default merge method saves to the live server",
+          "ok": true
+        }
+      ],
+      "step": "live engine: Project Settings shows Check script and reads/saves Default merge method"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "checking": true,
+            "chkDragIgnored": true,
+            "chkOnlyTakeOut": true,
+            "mergeFilter": true,
+            "merges": [
+              "#412 --squash main",
+              "#415 --squash main"
+            ],
+            "merging": true,
+            "needsOk": true
+          },
+          "guard": "live Checking, checking menu/drag lock, MERGE filter, NeedsOk, Merging, and Merged all work",
+          "ok": true
+        }
+      ],
+      "step": "live engine: Checking group, checking menu/drag lock, MERGE filter, NeedsOk in Waiting, and approve to Merging and Merged"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "failedAndBlocked": true,
+            "resumed": true,
+            "stopped": true,
+            "stoppedAsksResume": true
+          },
+          "guard": "live Failed, Blocked, Stopped, and Resume all work against the real engine",
+          "ok": true
+        }
+      ],
+      "step": "live engine: Failed check, Blocked review, Stopped on broken target, and live Resume"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "ccChangedMidClick": true,
+            "ccChangedUnderOpenMenu": true,
+            "ccResumedAndRan": true,
+            "ccShown": true,
+            "detailMultilineFit": true,
+            "nothingRanBeforeApprove": true,
+            "openMenuApprovedNothing": true,
+            "outdatedRefreshed": true,
+            "ranLines": [
+              "last1",
+              "last2",
+              "last3"
+            ],
+            "releaseApprovedNothing": true,
+            "staleSeeded": true
+          },
+          "guard": "check_changed shows full multi-line command, guards Resume and open menu between changes, refreshes on outdated approval, and runs approved command",
+          "ok": true
+        }
+      ],
+      "step": "live engine: check_changed shows whole multi-line command, Resume approval guard, outdated refresh, and live Resume"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "checkEditApprovedAndPassed": true,
+            "checkEditSaved": true,
+            "flushSavedSetup": true,
+            "settingsRanLines": [
+              "cmd_c"
+            ],
+            "setupAutosaved": true,
+            "setupEditRanNothing": true,
+            "setupEditStillStopped": true
+          },
+          "guard": "editing Setup leaves changed Check unapproved on both autosave and close flush, while editing Check approves and runs it",
+          "ok": true
+        }
+      ],
+      "step": "live engine: editing Setup in Project Settings never approves a changed Check, while editing Check approves it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "approvalTokGuarded": true,
+            "closedPrNotMerged": true,
+            "githubQueueFellBack": true,
+            "otherRefusalNoFallback": true,
+            "questionBeatsMerged": true,
+            "staleMergedInReview": true,
+            "switchedBranchImplementing": true
+          },
+          "guard": "waiting question beats Merged, stale/no-PR/closed-PR Merged entries ignored, OK release ignores new approval, and GithubQueue falls back even after navigating away",
+          "ok": true
+        }
+      ],
+      "step": "regressions 3, 6, 9: waiting question beats Merged, stale Merged PR ignored, OK button checks approval token, GithubQueue falls back only for github_queue"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "enabled": false,
+            "hasFilter": false,
+            "hasJoin": false
+          },
+          "guard": "feature off hides merge menu items and MERGE filter",
+          "ok": true
+        }
+      ],
+      "step": "with merge_line off, the board, menu, and sidebar filter stay unchanged"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "checkingTargetRendered": true,
+            "fixingWorking": true,
+            "heldRendered": true,
+            "refusedToast": true
+          },
+          "guard": "injected fixing WORKING chip, refused move rollback, Held/WaitsForBase/Conflict, and CheckingTarget render cleanly",
+          "ok": true
+        }
+      ],
+      "step": "injected states: Failed with agent fixing, Held, CheckingTarget, WaitsForBase/Conflict, and server refusal rollback"
+    }
+  ]
+}

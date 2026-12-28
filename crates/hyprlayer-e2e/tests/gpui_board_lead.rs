@@ -343,6 +343,19 @@ fn gpui_board_lead() {
         json!({ "columns": d["shell"]["board"]["columns"], "branches": d["shell"]["board"]["branches"] }),
     );
 
+    j.step("right-clicking a card with no PR omits merge-line items from its context menu");
+    shell.right_click(&format!("card:{board}"));
+    let (ctx_open, d_ctx) = shell.wait(SETTLE, |d| painted(d, "menu:attach-pr"));
+    let no_merge_items = !painted(&d_ctx, "menu:merge-join")
+        && !painted(&d_ctx, "menu:merge-next")
+        && !painted(&d_ctx, "menu:merge-take-out");
+    shell.key("escape");
+    j.guard(
+        "the card menu opens with Attach PR and no merge-line actions",
+        ctx_open && no_merge_items,
+        json!({ "open": ctx_open, "noMergeItems": no_merge_items }),
+    );
+
     j.step("the board's columns share its width as `PipelineBoard`'s do, 200 at least");
     let (wide, wide_evidence) = sized(&mut shell, true);
     shell.resize(1180.0, 620.0);

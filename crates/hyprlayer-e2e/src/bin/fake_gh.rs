@@ -326,6 +326,7 @@ fn tip(repo: &git2::Repository, branch: &str) -> Option<String> {
 }
 
 fn merge(dir: &Path, number: &str, args: &[String]) -> Reply {
+    let number = number.rsplit('/').next().unwrap_or(number);
     let Some(mut pr) = read(&dir.join(format!("{number}.json")))
         .and_then(|node| serde_json::from_str::<Value>(&node).ok())
     else {

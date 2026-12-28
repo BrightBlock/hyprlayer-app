@@ -1888,16 +1888,20 @@ exec sleep 600
     let (dialog, _) = wait(&mut cx, &desktop, SETTLE, |d| {
         d["shell"]["projectSettings"]["path"] == json!(project)
             && painted(d, "psettings-scripts")
+            && painted(d, "psettings-script:check")
+            && painted(d, "psettings-nav:merge")
             && !painted(d, "scripts-dock:menu")
     });
+    let opened_merge = click(&mut cx, any, "psettings-nav:merge");
+    let (merge_tab, _) = wait(&mut cx, &desktop, SETTLE, |d| painted(d, "psettings-merge"));
     key(&mut cx, any, "escape");
     let (dismissed, _) = wait(&mut cx, &desktop, SETTLE, |d| {
         d["shell"]["projectSettings"].is_null()
     });
     j.guard(
         "Configure closes the menu and opens this project's settings, Scripts shown",
-        opened_menu && menu && configured && dialog && dismissed,
-        json!({ "menu": opened_menu && menu, "dialog": configured && dialog, "closed": dismissed }),
+        opened_menu && menu && configured && dialog && opened_merge && merge_tab && dismissed,
+        json!({ "menu": opened_menu && menu, "dialog": configured && dialog, "merge": opened_merge && merge_tab, "closed": dismissed }),
     );
 
     j.step("Setup runs from its tab, then shows its status and output, which Clear empties");

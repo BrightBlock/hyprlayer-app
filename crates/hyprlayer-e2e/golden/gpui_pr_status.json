@@ -22,6 +22,7 @@
               "error": null,
               "merge": {
                 "can": false,
+                "inLine": null,
                 "label": "Merge",
                 "queues": false,
                 "reason": "Fix the failing checks before merging"
@@ -71,6 +72,7 @@
               "error": null,
               "merge": {
                 "can": false,
+                "inLine": null,
                 "label": "Merge",
                 "queues": false,
                 "reason": "A reviewer requested changes. Address them before merging"
@@ -95,20 +97,52 @@
               "error": null,
               "merge": {
                 "can": true,
-                "label": "Auto-merge",
-                "queues": true,
-                "reason": "Queue auto-merge. GitHub merges once requirements are met"
+                "inLine": null,
+                "label": "Merge",
+                "queues": false,
+                "reason": "Put in the merge line. Merges once requirements are met"
               },
               "merging": false,
               "number": 7,
               "state": "open"
             }
           },
-          "guard": "the button reads Auto-merge and is enabled, with no reason line",
+          "guard": "with merge_line on, the button reads Merge (not Auto-merge) with merge-line wording",
           "ok": true
         }
       ],
-      "step": "with automerge on, running checks queue an Auto-merge"
+      "step": "with merge_line on and automerge on, running checks keep Merge wording instead of Auto-merge"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "inLine": "Next to merge",
+            "methods": [
+              "squash",
+              "merge",
+              "rebase"
+            ],
+            "takenOut": true
+          },
+          "guard": "Squash joins the live merge line as Next to merge, and Take out of line restores Merge",
+          "ok": true
+        }
+      ],
+      "step": "with merge_line on, Squash puts the PR in line and Take out of line removes it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "behindBlocked": true,
+            "offLabel": "Auto-merge"
+          },
+          "guard": "with merge_line off, Auto-merge and Behind keep today's rules",
+          "ok": true
+        }
+      ],
+      "step": "with merge_line off and automerge on, running checks queue an Auto-merge and Behind disables Merge"
     },
     {
       "guards": [

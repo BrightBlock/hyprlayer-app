@@ -886,10 +886,9 @@ fn gpui_agent_tab() {
     });
     goal_stub::clear(&sandbox, "ask");
     shell.click("projects-filter");
-    let picked = shell
-        .wait(SETTLE, |d| painted(d, "menu:filter:needs-you"))
-        .0
-        && shell.click("menu:filter:needs-you");
+    let (menu_ready, d_filter) = shell.wait(SETTLE, |d| painted(d, "menu:filter:needs-you"));
+    let has_merge_filter = painted(&d_filter, "menu:filter:merge");
+    let picked = menu_ready && shell.click("menu:filter:needs-you");
     shell.nav(|n, _, cx| n.go(Route::project(&project), cx));
     let row = format!("workstreams:{failing}");
     let (filtered, _) = shell.wait(SETTLE, |d| {
@@ -900,8 +899,8 @@ fn gpui_agent_tab() {
     shell.click("projects-filter-clear");
     j.guard(
         "it reads needs-you, names the ask, and the needs-you filter keeps it",
-        asking && picked && filtered && kept,
-        json!({ "activity": activity(&d), "line": sidebar_line(&d, &failing), "kept": kept }),
+        asking && picked && has_merge_filter && filtered && kept,
+        json!({ "activity": activity(&d), "line": sidebar_line(&d, &failing), "kept": kept, "mergeFilter": has_merge_filter }),
     );
 
     j.step("with the multiplexer's CLI default, a fresh Agent tab and a new tab open claude's terminal agent");

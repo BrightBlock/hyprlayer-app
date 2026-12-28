@@ -191,6 +191,10 @@ impl Desktop {
             let (bootstrap, connection, io) = (bootstrap.clone(), connection.clone(), io.clone());
             cx.new(|cx| Settings::new(bootstrap, connection, io, cx))
         };
+        let merge_lines = {
+            let (connection, io, bootstrap) = (connection.clone(), io.clone(), bootstrap.clone());
+            cx.new(|cx| crate::state::merge_line::MergeLines::new(connection, io, bootstrap, cx))
+        };
         let services = crate::services::Services::new(
             connection.clone(),
             io.clone(),
@@ -200,6 +204,7 @@ impl Desktop {
             sessions.clone(),
             ptys.clone(),
             settings,
+            merge_lines,
         );
         cx.set_global(services.clone());
         crate::features::review::register_lifecycle(services.clone(), &config_dir, &host, &io, cx);

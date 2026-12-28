@@ -13,7 +13,7 @@ use gpui_component::WindowExt as _;
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::session::transcript::is_terminal;
 use hyprlayer_core::pr::MergeMethod;
-use hyprlayer_models::{Session, Stage};
+use hyprlayer_models::{MergeApproval, MergePlace, Session, Stage};
 use hyprlayer_proto::WireError;
 use hyprlayer_ui::button::{Variant, button};
 use hyprlayer_ui::dialog::{Size, sized};
@@ -152,6 +152,92 @@ impl ChangesPanel {
         cx: &mut Context<Self>,
     ) {
         self.merge_menu = false;
+        if self.merge_line_enabled(cx) {
+            if self.calls.merge.running() {
+                return;
+            }
+            let Some(services) = cx.try_global::<crate::services::Services>().cloned() else {
+                return;
+            };
+            self.calls.merge = Call::Running;
+            cx.notify();
+            let ws = self.workstream.clone();
+            let title = self
+                .view(cx)
+                .map_or_else(String::new, |v| v.item.title.clone());
+            let pr_number = self.known(cx).map_or(0, |p| p.number);
+            let ws_direct = ws.clone();
+            let (connection, io, nav, workstreams) = (
+                self.services.connection.clone(),
+                self.services.io.clone(),
+                self.services.nav.clone(),
+                self.workstreams.clone(),
+            );
+            let panel = cx.weak_entity();
+            services.merge_lines.update(cx, |ml, cx| {
+                ml.join(
+                    crate::state::merge_line::JoinRequest {
+                        workstream_id: ws,
+                        title,
+                        pr_number,
+                        place: MergePlace::Back,
+                        method: Some(method),
+                    },
+                    move |result, cx| {
+                        if let Err(err) = &result
+                            && err.code == "merge_github_queue"
+                        {
+                            if panel
+                                .update(cx, |this, cx| this.merge_direct(method, cx))
+                                .is_err()
+                            {
+                                let Some(client) = connection.read(cx).client() else {
+                                    let _ = nav.update(cx, |n, cx| {
+                                        n.fail(&UiError::disconnected(), cx);
+                                    });
+                                    return;
+                                };
+                                let handle = io.handle().clone();
+                                cx.spawn(async move |cx| {
+                                    let res = handle
+                                        .spawn(async move {
+                                            client.merge_workstream_pr(ws_direct, method).await
+                                        })
+                                        .await;
+                                    cx.update(|cx| match res {
+                                        Ok(Ok(())) => {
+                                            workstreams.update(cx, |q, cx| q.invalidate(cx));
+                                        }
+                                        Ok(Err(err)) => {
+                                            let ui = UiError::from(err);
+                                            let _ = nav.update(cx, |n, cx| n.fail(&ui, cx));
+                                        }
+                                        Err(_) => {}
+                                    });
+                                })
+                                .detach();
+                            }
+                            return;
+                        }
+                        if panel
+                            .update(cx, |this, cx| {
+                                this.calls.merge = match result {
+                                    Ok(_) => Call::Done(()),
+                                    Err(ref e) => Call::Failed(e.clone()),
+                                };
+                                cx.notify();
+                            })
+                            .is_err()
+                            && let Err(err) = result
+                        {
+                            let _ = nav.update(cx, |n, cx| n.fail(&err, cx));
+                        }
+                    },
+                    cx,
+                );
+            });
+            return;
+        }
         self.mutate(
             |c| &mut c.merge,
             move |c, ws| async move { c.merge_workstream_pr(ws, method).await },
@@ -164,6 +250,119 @@ impl ChangesPanel {
             window,
             cx,
         );
+    }
+
+    fn merge_direct(&mut self, method: MergeMethod, cx: &mut Context<Self>) {
+        let ws = self.workstream.clone();
+        crate::services::call_on(
+            &self.services.connection,
+            &self.services.io,
+            move |c| async move { c.merge_workstream_pr(ws, method).await },
+            |this, result, cx| {
+                let ok = result.is_ok();
+                this.calls.merge = result.map_or_else(Call::Failed, Call::Done);
+                if ok {
+                    this.reread_git(true, cx);
+                }
+                cx.notify();
+            },
+            cx,
+        );
+    }
+
+    pub(super) fn move_in_merge_line(&mut self, place: MergePlace, cx: &mut Context<Self>) {
+        self.merge_menu = false;
+        if self.calls.merge.running() {
+            return;
+        }
+        let Some(services) = cx.try_global::<crate::services::Services>().cloned() else {
+            return;
+        };
+        self.calls.merge = Call::Running;
+        cx.notify();
+        let ws = self.workstream.clone();
+        let panel = cx.weak_entity();
+        services.merge_lines.update(cx, |ml, cx| {
+            ml.move_entry(
+                ws,
+                place,
+                move |result, cx| {
+                    let _ = panel.update(cx, |this, cx| {
+                        this.calls.merge = match result {
+                            Ok(_) => Call::Done(()),
+                            Err(e) => Call::Failed(e),
+                        };
+                        cx.notify();
+                    });
+                },
+                cx,
+            );
+        });
+    }
+
+    pub(super) fn take_out_of_merge_line(&mut self, cx: &mut Context<Self>) {
+        self.merge_menu = false;
+        if self.calls.merge.running() {
+            return;
+        }
+        let Some(services) = cx.try_global::<crate::services::Services>().cloned() else {
+            return;
+        };
+        self.calls.merge = Call::Running;
+        cx.notify();
+        let ws = self.workstream.clone();
+        let panel = cx.weak_entity();
+        services.merge_lines.update(cx, |ml, cx| {
+            ml.take_out(
+                ws,
+                move |result, cx| {
+                    let _ = panel.update(cx, |this, cx| {
+                        this.calls.merge = match result {
+                            Ok(_) => Call::Done(()),
+                            Err(e) => Call::Failed(e),
+                        };
+                        cx.notify();
+                    });
+                },
+                cx,
+            );
+        });
+    }
+
+    pub(super) fn approve_in_merge_line(
+        &mut self,
+        project_path: String,
+        target: String,
+        approval: MergeApproval,
+        cx: &mut Context<Self>,
+    ) {
+        self.merge_menu = false;
+        if self.calls.merge.running() {
+            return;
+        }
+        let Some(services) = cx.try_global::<crate::services::Services>().cloned() else {
+            return;
+        };
+        self.calls.merge = Call::Running;
+        cx.notify();
+        let panel = cx.weak_entity();
+        services.merge_lines.update(cx, |ml, cx| {
+            ml.approve(
+                project_path,
+                target,
+                approval,
+                move |result, cx| {
+                    let _ = panel.update(cx, |this, cx| {
+                        this.calls.merge = match result {
+                            Ok(_) => Call::Done(()),
+                            Err(e) => Call::Failed(e),
+                        };
+                        cx.notify();
+                    });
+                },
+                cx,
+            );
+        });
     }
 
     /// `addressPrFeedback`: the Ship tab's live session takes it, else a new Revise session.

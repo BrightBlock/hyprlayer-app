@@ -28,6 +28,7 @@ use crate::events::{self, Topic};
 use crate::io::Io;
 use crate::query::{Fetch, Query, fetch, sign_in_stale};
 use crate::settings_store::Settings;
+use crate::state::merge_line::MergeLines;
 
 #[derive(Default)]
 struct SharedCache {
@@ -48,6 +49,7 @@ pub struct Services {
     pub sessions: Entity<Query<(), Vec<ActiveSession>>>,
     pub ptys: Entity<Query<(), Vec<PtyAgent>>>,
     pub settings: Entity<Settings>,
+    pub merge_lines: Entity<MergeLines>,
     cache: Rc<RefCell<SharedCache>>,
 }
 
@@ -88,6 +90,7 @@ impl Services {
         sessions: Entity<Query<(), Vec<ActiveSession>>>,
         ptys: Entity<Query<(), Vec<PtyAgent>>>,
         settings: Entity<Settings>,
+        merge_lines: Entity<MergeLines>,
     ) -> Self {
         Self {
             connection,
@@ -98,6 +101,7 @@ impl Services {
             sessions,
             ptys,
             settings,
+            merge_lines,
             cache: Rc::new(RefCell::new(SharedCache::default())),
         }
     }

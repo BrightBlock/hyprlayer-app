@@ -26,6 +26,19 @@
       "guards": [
         {
           "evidence": {
+            "noMergeItems": true,
+            "open": true
+          },
+          "guard": "the card menu opens with Attach PR and no merge-line actions",
+          "ok": true
+        }
+      ],
+      "step": "right-clicking a card with no PR omits merge-line items from its context menu"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "1180": {
               "first": true,
               "gaps": true,

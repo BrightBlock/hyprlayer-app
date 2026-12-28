@@ -1,0 +1,2781 @@
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use gpui::{
+    AppContext as _, Focusable as _, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent, point, px,
+};
+use hyprlayer_core::models::{
+    MergeApproval, MergeBlock, MergeEntry, MergeEntryState, MergeGroup, MergeHold,
+    MergeJoinPreview, MergeLine, MergeLineState, MergeMethod, MergeParty, MergePlace, MergePlaces,
+};
+use hyprlayer_core::repo_settings::ScriptSettings;
+use hyprlayer_core::{Harness, Stage, WorktreeMode};
+use hyprlayer_desktop::error::UiError;
+use hyprlayer_desktop::io::Io;
+use hyprlayer_desktop::navigation::Route;
+use hyprlayer_desktop::state::merge_line::TestMergeState;
+use hyprlayer_e2e::desktop::{Shell, page, painted, sidebar_line};
+use hyprlayer_e2e::fake_gh::{self, FakePr, open_pr};
+use hyprlayer_e2e::flows::onboard_and_import;
+use hyprlayer_e2e::goal_stub;
+use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, json, text};
+use hyprlayer_server::client::RpcClient;
+use hyprlayer_server::streams::StreamStartOpts;
+
+const SETTLE: Duration = Duration::from_secs(30);
+
+fn column(dump: &Value, key: &str) -> Vec<String> {
+    (dump["shell"]["board"]["columns"][key]
+        .as_array()
+        .into_iter())
+    .flatten()
+    .filter_map(|id| id.as_str().map(str::to_string))
+    .collect()
+}
+
+fn now_ms() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_millis() as f64)
+}
+
+fn passing_ci() -> Vec<Value> {
+    vec![json!({
+        "__typename": "CheckRun",
+        "name": "ci",
+        "status": "COMPLETED",
+        "conclusion": "SUCCESS",
+        "startedAt": "2026-01-01T00:00:00Z",
+        "checkSuite": { "workflowRun": { "event": "pull_request", "workflow": { "name": "ci" } } },
+    })]
+}
+
+fn pending_ci() -> Vec<Value> {
+    vec![json!({
+        "__typename": "CheckRun",
+        "name": "ci",
+        "status": "IN_PROGRESS",
+        "conclusion": null,
+        "startedAt": "2026-01-01T00:00:00Z",
+        "checkSuite": { "workflowRun": { "event": "pull_request", "workflow": { "name": "ci" } } },
+    })]
+}
+
+fn not_yet_pr(number: u32, base: &'static str) -> FakePr {
+    FakePr {
+        base,
+        merge_state: "BLOCKED",
+        checks: pending_ci(),
+        ..FakePr::new(number, "OPEN")
+    }
+}
+
+fn ready_pr(number: u32, base: &'static str) -> FakePr {
+    FakePr {
+        base,
+        merge_state: "CLEAN",
+        review_decision: "APPROVED",
+        checks: passing_ci(),
+        ..FakePr::new(number, "OPEN")
+    }
+}
+
+const LIVE_CHECK: &str = if cfg!(windows) {
+    "while (Test-Path \"$env:HL_PROJECT_PATH/../hold-check\") { Start-Sleep -Milliseconds 100 }\nif (Test-Path bad) { 'BAD ' + 'FILE'; exit 1 }"
+} else {
+    "while [ -f \"$HL_PROJECT_PATH/../hold-check\" ]; do sleep 0.1; done\nif [ -f bad ]; then printf 'BAD %s\\n' FILE; exit 1; fi"
+};
+
+struct Github {
+    state: PathBuf,
+    repo: PathBuf,
+    bare: PathBuf,
+}
+
+fn stage_repo(sandbox: &mut Sandbox) -> Github {
+    let state = fake_gh::stage(sandbox, env!("CARGO_BIN_EXE_fake_gh"));
+    let repo = sandbox.fixture_repo("storefront", &[("README.md", "# storefront\n")]);
+    let bare = fake_gh::github(sandbox, &state, &repo);
+    Github { state, repo, bare }
+}
+
+impl Github {
+    fn push(&self, sandbox: &Sandbox, branch: &str, onto: &str) {
+        let name = format!("{}.txt", branch.replace('/', "_"));
+        let body = format!("work on {branch}\n");
+        self.push_files(sandbox, branch, onto, &[(&name, &body)]);
+    }
+
+    fn push_files(&self, sandbox: &Sandbox, branch: &str, onto: &str, files: &[(&str, &str)]) {
+        let git = |args: &[&str]| sandbox.git(&self.repo, args);
+        git(&["checkout", "--quiet", "-B", branch, onto]);
+        for (path, content) in files {
+            std::fs::write(self.repo.join(path), content).expect("write branch file");
+        }
+        let paths: Vec<&str> = std::iter::once("add")
+            .chain(files.iter().map(|(path, _)| *path))
+            .collect();
+        git(&paths);
+        git(&[
+            "commit",
+            "--quiet",
+            "--message",
+            &format!("Work on {branch}"),
+        ]);
+        git(&["push", "--quiet", "--force", "origin", branch]);
+        git(&["checkout", "--quiet", "main"]);
+    }
+
+    fn aside(&self, sandbox: &Sandbox, files: &[(&str, &str)]) -> String {
+        let git = |args: &[&str]| sandbox.git(&self.repo, args);
+        git(&["fetch", "--quiet", "origin", "main"]);
+        git(&["checkout", "--quiet", "--detach", "FETCH_HEAD"]);
+        for (path, content) in files {
+            std::fs::write(self.repo.join(path), content).expect("write aside file");
+        }
+        let paths: Vec<&str> = std::iter::once("add")
+            .chain(files.iter().map(|(path, _)| *path))
+            .collect();
+        git(&paths);
+        git(&["commit", "--quiet", "--message", "Aside push"]);
+        git(&[
+            "push",
+            "--quiet",
+            "--force",
+            "origin",
+            "HEAD:refs/heads/aside",
+        ]);
+        git(&["checkout", "--quiet", "main"]);
+        sandbox.git(&self.bare, &["rev-parse", "aside"])
+    }
+
+    fn remove_from_main(&self, sandbox: &Sandbox, path: &str) {
+        let git = |args: &[&str]| sandbox.git(&self.repo, args);
+        git(&["fetch", "--quiet", "origin", "main"]);
+        git(&["checkout", "--quiet", "--detach", "FETCH_HEAD"]);
+        git(&["rm", "--quiet", path]);
+        git(&["commit", "--quiet", "--message", "Fix main"]);
+        git(&["push", "--quiet", "origin", "HEAD:refs/heads/main"]);
+        git(&["checkout", "--quiet", "main"]);
+    }
+
+    fn settings(&self, check: Option<&str>) {
+        let dir = self.repo.join(".hyprlayer");
+        std::fs::create_dir_all(&dir).expect("create .hyprlayer dir");
+        let text = match check {
+            Some(cmd) => format!("[scripts]\ncheck = {}\n", json!(cmd)),
+            None => String::new(),
+        };
+        std::fs::write(dir.join("settings.toml"), text).expect("write .hyprlayer/settings.toml");
+    }
+}
+
+struct Ws {
+    id: String,
+    title: String,
+    pr: u32,
+    worktree: PathBuf,
+}
+
+fn create_branch_ws(
+    io: &Io,
+    j: &mut Journey,
+    client: &RpcClient,
+    project: &str,
+    spec: (&str, &'static str, u32),
+    attach: bool,
+) -> Ws {
+    let (title, branch, pr) = spec;
+    let created = io
+        .handle()
+        .block_on(j.call(
+            client,
+            Request::CreateWorkstream {
+                project_path: project.to_string(),
+                title: title.to_string(),
+                base: None,
+                mode: WorktreeMode::Existing,
+                branch: Some(branch.to_string()),
+                branch_prefix: None,
+            },
+        ))
+        .expect("create_workstream");
+    let id = text(&created, "/item/id");
+    let worktree = PathBuf::from(text(&created, "/item/worktreePath"));
+    if attach {
+        io.handle()
+            .block_on(j.call(
+                client,
+                Request::AttachWorkstreamPr {
+                    id: id.clone(),
+                    pr_number: pr,
+                },
+            ))
+            .expect("attach_workstream_pr");
+    } else {
+        let _ = io
+            .handle()
+            .block_on(client.workstream_pr_status(id.clone()));
+    }
+    Ws {
+        id,
+        title: title.to_string(),
+        pr,
+        worktree,
+    }
+}
+
+fn entry(
+    ws: &Ws,
+    state: MergeEntryState,
+    group_id: Option<&str>,
+    next: bool,
+    after: Vec<&str>,
+    fixing_since: Option<f64>,
+) -> MergeEntry {
+    MergeEntry {
+        workstream_id: ws.id.clone(),
+        title: ws.title.clone(),
+        pr_number: ws.pr,
+        pr_url: format!("https://github.com/e2e/demo/pull/{}", ws.pr),
+        method: MergeMethod::Squash,
+        state,
+        group_id: group_id.map(str::to_string),
+        stacked_on: None,
+        places: MergePlaces {
+            next,
+            after: after.into_iter().map(str::to_string).collect(),
+        },
+        agent_fixing_since: fixing_since,
+    }
+}
+
+fn sample_main_line(project: &str, ws: &[Ws], now: f64) -> MergeLine {
+    let six_m = now - 6.0 * 60_000.0;
+    let two_m = now - 2.0 * 60_000.0;
+    MergeLine {
+        project_path: project.to_string(),
+        target: "main".to_string(),
+        state: MergeLineState::Running,
+        groups: vec![MergeGroup {
+            id: "g1".to_string(),
+            workstream_ids: vec![ws[0].id.clone(), ws[1].id.clone()],
+            needs_ok: None,
+        }],
+        in_line: vec![
+            entry(
+                &ws[0],
+                MergeEntryState::Checking { since: six_m },
+                Some("g1"),
+                false,
+                vec![],
+                None,
+            ),
+            entry(
+                &ws[1],
+                MergeEntryState::Checking { since: six_m },
+                Some("g1"),
+                false,
+                vec![],
+                None,
+            ),
+            entry(
+                &ws[2],
+                MergeEntryState::Waiting { place: 1 },
+                None,
+                true,
+                vec![&ws[3].id, &ws[4].id],
+                None,
+            ),
+            entry(
+                &ws[3],
+                MergeEntryState::Waiting { place: 2 },
+                None,
+                true,
+                vec![&ws[2].id, &ws[4].id],
+                None,
+            ),
+            entry(
+                &ws[4],
+                MergeEntryState::Waiting { place: 3 },
+                None,
+                false,
+                vec![&ws[3].id],
+                None,
+            ),
+        ],
+        out: vec![entry(
+            &ws[5],
+            MergeEntryState::Failed {
+                check: "tests".to_string(),
+                output_tail: String::new(),
+                since: two_m,
+            },
+            None,
+            false,
+            vec![],
+            Some(two_m),
+        )],
+    }
+}
+
+fn sample_needs_ok_line(project: &str, ws: &[Ws], now: f64) -> MergeLine {
+    let two_m = now - 2.0 * 60_000.0;
+    MergeLine {
+        project_path: project.to_string(),
+        target: "main".to_string(),
+        state: MergeLineState::Running,
+        groups: vec![MergeGroup {
+            id: "g-ok".to_string(),
+            workstream_ids: vec![ws[0].id.clone(), ws[1].id.clone()],
+            needs_ok: Some(MergeApproval("tok-1".to_string())),
+        }],
+        in_line: vec![
+            entry(
+                &ws[0],
+                MergeEntryState::NeedsOk { since: two_m },
+                Some("g-ok"),
+                false,
+                vec![],
+                None,
+            ),
+            entry(
+                &ws[1],
+                MergeEntryState::NeedsOk { since: two_m },
+                Some("g-ok"),
+                false,
+                vec![],
+                None,
+            ),
+            entry(
+                &ws[2],
+                MergeEntryState::Waiting { place: 1 },
+                None,
+                true,
+                vec![&ws[3].id, &ws[4].id],
+                None,
+            ),
+            entry(
+                &ws[3],
+                MergeEntryState::Waiting { place: 2 },
+                None,
+                true,
+                vec![&ws[2].id, &ws[4].id],
+                None,
+            ),
+            entry(
+                &ws[4],
+                MergeEntryState::Waiting { place: 3 },
+                None,
+                true,
+                vec![&ws[2].id, &ws[3].id],
+                None,
+            ),
+        ],
+        out: Vec::new(),
+    }
+}
+
+fn sample_unshown_states_line(
+    project: &str,
+    ws: &[Ws],
+    line_state: MergeLineState,
+    now: f64,
+) -> MergeLine {
+    let two_m = now - 2.0 * 60_000.0;
+    MergeLine {
+        project_path: project.to_string(),
+        target: "main".to_string(),
+        state: line_state,
+        groups: Vec::new(),
+        in_line: vec![
+            entry(
+                &ws[0],
+                MergeEntryState::Waiting { place: 1 },
+                None,
+                true,
+                vec![],
+                None,
+            ),
+            entry(
+                &ws[1],
+                MergeEntryState::WaitsForBase {
+                    base: MergeParty {
+                        pr_number: ws[0].pr,
+                        workstream_id: Some(ws[0].id.clone()),
+                        title: ws[0].title.clone(),
+                    },
+                    since: two_m,
+                },
+                None,
+                false,
+                vec![&ws[0].id],
+                None,
+            ),
+        ],
+        out: vec![
+            entry(
+                &ws[2],
+                MergeEntryState::Blocked {
+                    block: MergeBlock::NeedsReview,
+                    detail: String::new(),
+                    since: two_m,
+                },
+                None,
+                false,
+                vec![],
+                None,
+            ),
+            entry(
+                &ws[3],
+                MergeEntryState::Conflict {
+                    with: Some(MergeParty {
+                        pr_number: ws[1].pr,
+                        workstream_id: Some(ws[1].id.clone()),
+                        title: ws[1].title.clone(),
+                    }),
+                    files: vec!["src/cart.rs".to_string()],
+                    since: two_m,
+                },
+                None,
+                false,
+                vec![],
+                None,
+            ),
+        ],
+    }
+}
+
+fn seed_merge_state(shell: &mut Shell, state: Option<TestMergeState>) {
+    shell.nav(move |n, _, cx| {
+        n.services
+            .merge_lines
+            .update(cx, |ml, cx| ml.set_test_state(state, cx));
+    });
+    shell.next_frames(2);
+}
+
+fn dispatch_pointer(shell: &mut Shell, events: impl IntoIterator<Item = PlatformInput>) {
+    shell.cx.run_until_parked();
+    let _ = shell
+        .cx
+        .update_window(shell.window.into(), |_, window, cx| {
+            for event in events {
+                window.dispatch_event(event, cx);
+            }
+        });
+    shell.cx.run_until_parked();
+    shell.next_frames(2);
+}
+
+fn begin_drag(shell: &mut Shell, from: Point<Pixels>, to: Point<Pixels>) {
+    let (button, modifiers) = (MouseButton::Left, Modifiers::default());
+    let mid = point((from.x + to.x) * 0.5, (from.y + to.y) * 0.5);
+    dispatch_pointer(
+        shell,
+        [
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: from,
+                pressed_button: None,
+                modifiers,
+            }),
+            PlatformInput::MouseDown(MouseDownEvent {
+                button,
+                position: from,
+                modifiers,
+                click_count: 1,
+                first_mouse: false,
+            }),
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: mid,
+                pressed_button: Some(button),
+                modifiers,
+            }),
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: to,
+                pressed_button: Some(button),
+                modifiers,
+            }),
+        ],
+    );
+}
+
+fn release_drag(shell: &mut Shell, at: Point<Pixels>) {
+    dispatch_pointer(
+        shell,
+        [PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Left,
+            position: at,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+        })],
+    );
+}
+
+fn center_of(shell: &mut Shell, id: &str) -> Point<Pixels> {
+    let b = shell.bounds_of(id).expect("element bounds");
+    point(
+        b.origin.x + b.size.width * 0.5,
+        b.origin.y + b.size.height * 0.5,
+    )
+}
+
+#[test]
+fn gpui_merge_line() {
+    let io = Io::start();
+    #[cfg(feature = "render-capture")]
+    if std::env::var("HYPRLAYER_CAPTURE_MERGE_LINE").is_ok() {
+        capture::run(&io);
+        return;
+    }
+    let mut sandbox = Sandbox::new();
+    goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
+    let gh = stage_repo(&mut sandbox);
+    let mut j = Journey::new("gpui_merge_line", &sandbox);
+
+    let specs: [(&str, &'static str, &'static str, u32); 7] = [
+        ("Cart totals rounding", "cart-totals", "main", 412),
+        ("Saved addresses", "saved-addresses", "main", 415),
+        ("Guest checkout", "guest-checkout", "main", 420),
+        ("Order history page", "order-history", "main", 417),
+        ("Search filters", "search-filters", "order-history", 409),
+        ("Checkout retries", "checkout-retries", "main", 421),
+        ("Gift cards", "gift-cards", "main", 418),
+    ];
+    for (i, (_, branch, base, pr_num)) in specs.iter().enumerate() {
+        if i == 5 {
+            gh.push_files(&sandbox, branch, base, &[("bad", "fails check\n")]);
+        } else {
+            gh.push(&sandbox, branch, base);
+        }
+        open_pr(&gh.state, branch, not_yet_pr(*pr_num, base));
+    }
+
+    let server = io.handle().block_on(Server::start(&sandbox));
+    let client = server.client();
+    let project = io
+        .handle()
+        .block_on(onboard_and_import(&mut j, &client, &sandbox, &gh.repo));
+    let mut ws = Vec::new();
+    for (i, (title, branch, _, pr_num)) in specs.iter().enumerate() {
+        let item = create_branch_ws(
+            &io,
+            &mut j,
+            &client,
+            &project,
+            (title, branch, *pr_num),
+            i != 6,
+        );
+        j.alias(&item.id, format!("$WS_{i}"));
+        ws.push(item);
+    }
+
+    let mut shell = Shell::open(&io, &sandbox);
+    shell.resize(1440.0, 900.0);
+    let project_tile = format!("projects:{project}");
+    shell.wait(SETTLE, |d| painted(d, &project_tile));
+    shell.click(&project_tile);
+    let card0 = format!("card:{}", ws[0].id);
+    shell.wait(SETTLE, |d| painted(d, &card0));
+
+    j.step("live engine: right-click joins the line, announces MergeLineChanged, and updates board order and sidebar MERGE chips");
+    shell.wait(SETTLE, |d| {
+        d["shell"]["board"]["mergeLine"]["enabled"] == true
+    });
+    shell.right_click(&format!("card:{}", ws[2].id));
+    let (live_join_item, _) = shell.wait(SETTLE, |d| painted(d, "menu:merge-join"));
+    shell.click("menu:merge-join");
+    let (live_joined, d_live1) = shell.wait(SETTLE, |d| {
+        d["shell"]["board"]["mergeLine"]["inLine"] == json!([ws[2].id])
+            && painted(d, &format!("sidebar-chip:{}:MERGE 1", ws[2].id))
+    });
+    io.handle()
+        .block_on(j.call(
+            &client,
+            Request::JoinMergeLine {
+                workstream_id: ws[3].id.clone(),
+                place: MergePlace::Back,
+                method: None,
+            },
+        ))
+        .expect("join ws3");
+    let (event_synced, d_live2) = shell.wait(SETTLE, |d| {
+        d["shell"]["board"]["mergeLine"]["inLine"] == json!([ws[2].id, ws[3].id])
+            && painted(d, &format!("sidebar-chip:{}:MERGE 2", ws[3].id))
+    });
+    j.guard(
+        "live join_merge_line and MergeLineChanged update Review order and MERGE 1 / MERGE 2 chips",
+        live_join_item
+            && live_joined
+            && event_synced
+            && column(&d_live2, "review")[..2] == [ws[2].id.clone(), ws[3].id.clone()],
+        json!({
+            "inLine1": d_live1["shell"]["board"]["mergeLine"]["inLine"],
+            "inLine2": d_live2["shell"]["board"]["mergeLine"]["inLine"],
+        }),
+    );
+
+    j.step("live engine: right-click Merge next, drag reorder, stacked PR refusal, Escape cancel, and drag join all persist");
+    shell.right_click(&format!("card:{}", ws[3].id));
+    let (has_next, _) = shell.wait(SETTLE, |d| painted(d, "menu:merge-next"));
+    shell.click("menu:merge-next");
+    let (moved_next, _) = shell.wait(SETTLE, |d| {
+        d["shell"]["board"]["mergeLine"]["inLine"] == json!([ws[3].id, ws[2].id])
+    });
+
+    shell.right_click(&format!("card:{}", ws[4].id));
+    let (stacked_preview, d_stacked_menu) = shell.wait(SETTLE, |d| painted(d, "menu:merge-join"));
+    let stacked_no_next = !painted(&d_stacked_menu, "menu:merge-next");
+    shell.click("menu:merge-join");
+    let (stacked_joined, _) = shell.wait(SETTLE, |d| {
+        d["shell"]["board"]["mergeLine"]["inLine"] == json!([ws[3].id, ws[2].id, ws[4].id])
+    });
+
+    let ws4_pt = center_of(&mut shell, &format!("card:{}", ws[4].id));
+    let ws3_b = shell
+        .bounds_of(&format!("card:{}", ws[3].id))
+        .expect("ws3 bounds");
+    let above_ws3 = point(
+        ws3_b.origin.x + ws3_b.size.width * 0.5,
+        ws3_b.origin.y + px(8.0),
+    );
+    begin_drag(&mut shell, ws4_pt, above_ws3);
+    let stacked_drag_refused = shell.dump()["shell"]["board"]["mergeLine"]["hoveredSlot"].is_null();
+    release_drag(&mut shell, above_ws3);
+
+    let ws2_pt = center_of(&mut shell, &format!("card:{}", ws[2].id));
+    begin_drag(&mut shell, ws2_pt, above_ws3);
+    let d_mid = shell.dump();
+    let mid_drag_ok = d_mid["shell"]["board"]["mergeLine"]["dragging"] == json!(ws[2].id)
+        && painted(&d_mid, "merge-drag-gap")
+        && painted(&d_mid, "merge-drag-lifted");
+    shell.key("escape");
+    shell.next_frames(2);
+    let esc_cancelled = shell.dump()["shell"]["board"]["mergeLine"]["dragging"].is_null()
+        && column(&shell.dump(), "review")[..3]
+            == [ws[3].id.clone(), ws[2].id.clone(), ws[4].id.clone()];
+    release_drag(&mut shell, above_ws3);
+
+    let ws2_pt = center_of(&mut shell, &format!("card:{}", ws[2].id));
+    begin_drag(&mut shell, ws2_pt, above_ws3);
+    release_drag(&mut shell, above_ws3);
+    let (drag_moved_live, _) = shell.wait(SETTLE, |d| {
+        d["shell"]["board"]["mergeLine"]["pending"] == false
+            && d["shell"]["board"]["mergeLine"]["inLine"] == json!([ws[2].id, ws[3].id, ws[4].id])
+    });
+
+    let ws6_pt = center_of(&mut shell, &format!("card:{}", ws[6].id));
+    let ws2_b = shell
+        .bounds_of(&format!("card:{}", ws[2].id))
+        .expect("ws2 bounds");
+    let above_ws2 = point(
+        ws2_b.origin.x + ws2_b.size.width * 0.5,
+        ws2_b.origin.y + px(8.0),
+    );
+    begin_drag(&mut shell, ws6_pt, above_ws2);
+    release_drag(&mut shell, above_ws2);
+    let (drag_joined_live, _) = shell.wait(SETTLE, |d| {
+        d["shell"]["board"]["mergeLine"]["pending"] == false
+            && d["shell"]["board"]["mergeLine"]["inLine"]
+                == json!([ws[6].id, ws[2].id, ws[3].id, ws[4].id])
+    });
+
+    shell.right_click(&format!("card:{}", ws[6].id));
+    shell.wait(SETTLE, |d| painted(d, "menu:merge-take-out"));
+    shell.click("menu:merge-take-out");
+    let (taken_out_live, _) = shell.wait(SETTLE, |d| {
+        d["shell"]["board"]["mergeLine"]["inLine"] == json!([ws[2].id, ws[3].id, ws[4].id])
+    });
+    j.guard(
+        "live menu move, stacked preview/refusal, Escape cancel, drag move, drag join, and take out all work",
+        has_next
+            && moved_next
+            && stacked_preview
+            && stacked_no_next
+            && stacked_joined
+            && stacked_drag_refused
+            && mid_drag_ok
+            && esc_cancelled
+            && drag_moved_live
+            && drag_joined_live
+            && taken_out_live,
+        json!({
+            "movedNext": moved_next,
+            "stackedNoNext": stacked_no_next,
+            "stackedDragRefused": stacked_drag_refused,
+            "midDragOk": mid_drag_ok,
+            "escCancelled": esc_cancelled,
+            "dragMovedLive": drag_moved_live,
+            "dragJoinedLive": drag_joined_live,
+            "takenOutLive": taken_out_live,
+        }),
+    );
+
+    j.step("regressions 1, 2, 4, 5: observed PR menu, slip clicks, drop outside Review, and mid-drag take-out");
+    shell.right_click(&format!("card:{}", ws[6].id));
+    let (obs_menu_open, d_obs) = shell.wait(SETTLE, |d| painted(d, "menu:merge-join"));
+    let obs_attach_only = obs_menu_open
+        && painted(&d_obs, "menu:attach-pr")
+        && !painted(&d_obs, "menu:change-pr")
+        && !painted(&d_obs, "menu:detach-pr");
+    shell.key("escape");
+
+    let review_now = column(&shell.dump(), "review");
+    let first_below = review_now[3].clone();
+    shell.right_click(&format!("card:{first_below}"));
+    shell.wait(SETTLE, |d| painted(d, "menu:merge-join"));
+    shell.key("escape");
+
+    let fb_pt = center_of(&mut shell, &format!("card:{first_below}"));
+    let slip_6 = point(fb_pt.x, fb_pt.y + px(6.0));
+    begin_drag(&mut shell, fb_pt, slip_6);
+    release_drag(&mut shell, slip_6);
+    shell.next_frames(5);
+    let slip6_did_not_join = shell.dump()["shell"]["board"]["mergeLine"]["inLine"]
+        == json!([ws[2].id, ws[3].id, ws[4].id]);
+    if !slip6_did_not_join {
+        let _ = io
+            .handle()
+            .block_on(client.take_out_merge_entry(first_below.clone()));
+        shell.wait(SETTLE, |d| {
+            d["shell"]["board"]["mergeLine"]["inLine"] == json!([ws[2].id, ws[3].id, ws[4].id])
+        });
+    }
+
+    let fb_pt = center_of(&mut shell, &format!("card:{first_below}"));
+    let slip_5 = point(fb_pt.x + px(5.0), fb_pt.y);
+    dispatch_pointer(
+        &mut shell,
+        [
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: fb_pt,
+                pressed_button: None,
+                modifiers: Modifiers::default(),
+            }),
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: fb_pt,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: slip_5,
+                pressed_button: Some(MouseButton::Left),
+                modifiers: Modifiers::default(),
+            }),
+        ],
+    );
+    let slip5_not_lifted = shell.dump()["shell"]["board"]["mergeLine"]["dragging"].is_null();
+    release_drag(&mut shell, slip_5);
+    let (slip5_opened, _) = shell.wait(Duration::from_secs(3), |d| page(d) == "workstream");
+    let proj_back = project.clone();
+    shell.nav(move |n, _, cx| n.go(Route::project(&proj_back), cx));
+    shell.wait(SETTLE, |d| painted(d, &format!("card:{}", ws[3].id)));
+
+    let ws3_pt = center_of(&mut shell, &format!("card:{}", ws[3].id));
+    let ws2_b = shell
+        .bounds_of(&format!("card:{}", ws[2].id))
+        .expect("ws2 bounds");
+    let over_ws2 = point(
+        ws2_b.origin.x + ws2_b.size.width * 0.5,
+        ws2_b.origin.y + px(8.0),
+    );
+    let sidebar_pt = center_of(&mut shell, &project_tile);
+    let merged_b = shell.bounds_of("column:merged").expect("merged bounds");
+    let over_merged = point(
+        merged_b.origin.x + px(40.0),
+        merged_b.origin.y + merged_b.size.height * 0.3,
+    );
+    let lead_pt = center_of(&mut shell, "lead-dock");
+    let review_b = shell.bounds_of("column:review").expect("review bounds");
+    let above_review = point(
+        review_b.origin.x + review_b.size.width * 0.5,
+        (review_b.origin.y - px(24.0)).max(px(4.0)),
+    );
+    let mut outside_ok = true;
+    for outside in [sidebar_pt, over_merged, lead_pt, above_review] {
+        begin_drag(&mut shell, ws3_pt, over_ws2);
+        dispatch_pointer(
+            &mut shell,
+            [PlatformInput::MouseMove(MouseMoveEvent {
+                position: outside,
+                pressed_button: Some(MouseButton::Left),
+                modifiers: Modifiers::default(),
+            })],
+        );
+        let cleared = shell.dump()["shell"]["board"]["mergeLine"]["hoveredSlot"].is_null()
+            && !painted(&shell.dump(), "merge-drag-gap");
+        release_drag(&mut shell, outside);
+        shell.next_frames(4);
+        let unchanged = shell.dump()["shell"]["board"]["mergeLine"]["inLine"]
+            == json!([ws[2].id, ws[3].id, ws[4].id]);
+        if !cleared || !unchanged {
+            outside_ok = false;
+            let _ = io
+                .handle()
+                .block_on(client.move_merge_entry(ws[2].id.clone(), MergePlace::Next));
+            shell.wait(SETTLE, |d| {
+                d["shell"]["board"]["mergeLine"]["inLine"] == json!([ws[2].id, ws[3].id, ws[4].id])
+            });
+        }
+    }
+
+    let ws3_pt = center_of(&mut shell, &format!("card:{}", ws[3].id));
+    begin_drag(&mut shell, ws3_pt, over_ws2);
+    let _ = io
+        .handle()
+        .block_on(client.take_out_merge_entry(ws[3].id.clone()));
+    shell.wait(SETTLE, |d| {
+        d["shell"]["board"]["mergeLine"]["inLine"] == json!([ws[2].id])
+    });
+    release_drag(&mut shell, over_ws2);
+    shell.next_frames(5);
+    let mid_drag_takeout_stayed_out =
+        shell.dump()["shell"]["board"]["mergeLine"]["inLine"] == json!([ws[2].id]);
+    if !mid_drag_takeout_stayed_out {
+        let _ = io
+            .handle()
+            .block_on(client.take_out_merge_entry(ws[3].id.clone()));
+    }
+    let _ = io
+        .handle()
+        .block_on(client.join_merge_line(ws[3].id.clone(), MergePlace::Back, None));
+    let _ = io
+        .handle()
+        .block_on(client.join_merge_line(ws[4].id.clone(), MergePlace::Back, None));
+    shell.wait(SETTLE, |d| {
+        d["shell"]["board"]["mergeLine"]["inLine"] == json!([ws[2].id, ws[3].id, ws[4].id])
+    });
+
+    j.guard(
+        "observed PR omits Detach, 6px slip does not join, 5px slip opens card, outside drops cancel, and mid-drag take-out stays out",
+        obs_attach_only
+            && slip6_did_not_join
+            && slip5_not_lifted
+            && slip5_opened
+            && outside_ok
+            && mid_drag_takeout_stayed_out,
+        json!({
+            "obsAttachOnly": obs_attach_only,
+            "slip6NoJoin": slip6_did_not_join,
+            "slip5NotLifted": slip5_not_lifted,
+            "slip5Opened": slip5_opened,
+            "outsideCancels": outside_ok,
+            "midDragTakeOut": mid_drag_takeout_stayed_out,
+        }),
+    );
+
+    j.step("recheck 1, 3, 4: scrolled Review drop + title bar cancel, scroll during drag agrees with drop, and open Lead panel cancels drag");
+    io.handle().block_on(async {
+        for idx in [0, 1, 5] {
+            let _ = client
+                .join_merge_line(ws[idx].id.clone(), MergePlace::Back, None)
+                .await;
+        }
+        let _ = client
+            .move_merge_entry(ws[0].id.clone(), MergePlace::Next)
+            .await;
+        let _ = client
+            .move_merge_entry(
+                ws[1].id.clone(),
+                MergePlace::After {
+                    workstream_id: ws[0].id.clone(),
+                },
+            )
+            .await;
+        let _ = client
+            .move_merge_entry(
+                ws[2].id.clone(),
+                MergePlace::After {
+                    workstream_id: ws[1].id.clone(),
+                },
+            )
+            .await;
+        let _ = client
+            .move_merge_entry(
+                ws[3].id.clone(),
+                MergePlace::After {
+                    workstream_id: ws[2].id.clone(),
+                },
+            )
+            .await;
+        let _ = client
+            .move_merge_entry(
+                ws[4].id.clone(),
+                MergePlace::After {
+                    workstream_id: ws[3].id.clone(),
+                },
+            )
+            .await;
+        let _ = client
+            .move_merge_entry(ws[5].id.clone(), MergePlace::Back)
+            .await;
+    });
+    let six_order = json!([ws[0].id, ws[1].id, ws[2].id, ws[3].id, ws[4].id, ws[5].id]);
+    shell.wait(SETTLE, |d| {
+        d["shell"]["board"]["mergeLine"]["inLine"] == six_order
+    });
+    shell.resize(1440.0, 620.0);
+    shell.next_frames(4);
+
+    let ws0_pt = center_of(&mut shell, &format!("card:{}", ws[0].id));
+    let ws2_pt = center_of(&mut shell, &format!("card:{}", ws[2].id));
+    begin_drag(&mut shell, ws0_pt, ws2_pt);
+    let slot_before_scroll = shell.dump()["shell"]["board"]["mergeLine"]["hoveredSlot"].as_u64();
+    let rev_center = center_of(&mut shell, "column:review");
+    dispatch_pointer(
+        &mut shell,
+        [PlatformInput::Scroll(ScrollEvent {
+            position: rev_center,
+            delta: ScrollDelta::Pixels(point(px(0.0), px(-180.0))),
+            ..Default::default()
+        })],
+    );
+    shell.next_frames(4);
+    let slot_after_scroll = shell.dump()["shell"]["board"]["mergeLine"]["hoveredSlot"].as_u64();
+    release_drag(&mut shell, ws2_pt);
+    shell.wait(SETTLE, |d| {
+        d["shell"]["board"]["mergeLine"]["pending"] == false
+    });
+    let landed_after_scroll = shell.dump()["shell"]["board"]["mergeLine"]["inLine"]
+        .as_array()
+        .and_then(|arr| arr.iter().position(|v| v == &json!(ws[0].id)))
+        .map(|i| i as u64);
+    let scroll_during_drag_agrees = slot_after_scroll.is_some()
+        && slot_after_scroll != slot_before_scroll
+        && slot_after_scroll == landed_after_scroll;
+    io.handle()
+        .block_on(client.move_merge_entry(ws[0].id.clone(), MergePlace::Next))
+        .expect("restore ws0 first");
+    shell.wait(SETTLE, |d| {
+        d["shell"]["board"]["mergeLine"]["inLine"] == six_order
+    });
+
+    let rev_center = center_of(&mut shell, "column:review");
+    for _ in 0..3 {
+        dispatch_pointer(
+            &mut shell,
+            [PlatformInput::Scroll(ScrollEvent {
+                position: rev_center,
+                delta: ScrollDelta::Pixels(point(px(0.0), px(-300.0))),
+                ..Default::default()
+            })],
+        );
+    }
+    shell.next_frames(4);
+    let ws5_pt = center_of(&mut shell, &format!("card:{}", ws[5].id));
+    let ws4_b = shell
+        .bounds_of(&format!("card:{}", ws[4].id))
+        .expect("ws4 bounds scrolled");
+    let above_ws4 = point(
+        ws4_b.origin.x + ws4_b.size.width * 0.5,
+        ws4_b.origin.y + px(8.0),
+    );
+    begin_drag(&mut shell, ws5_pt, above_ws4);
+    let scrolled_hover_ok = shell.dump()["shell"]["board"]["mergeLine"]["hoveredSlot"] == json!(4);
+    release_drag(&mut shell, above_ws4);
+    let (scrolled_drop_ok, _) = shell.wait(Duration::from_secs(5), |d| {
+        d["shell"]["board"]["mergeLine"]["pending"] == false
+            && d["shell"]["board"]["mergeLine"]["inLine"]
+                == json!([ws[0].id, ws[1].id, ws[2].id, ws[3].id, ws[5].id, ws[4].id])
+    });
+
+    let before_title_drop = shell.dump()["shell"]["board"]["mergeLine"]["inLine"].clone();
+    let ws5_pt = center_of(&mut shell, &format!("card:{}", ws[5].id));
+    let ws4_b = shell
+        .bounds_of(&format!("card:{}", ws[4].id))
+        .expect("ws4 bounds for title drop");
+    let over_ws4 = point(
+        ws4_b.origin.x + ws4_b.size.width * 0.5,
+        ws4_b.origin.y + px(8.0),
+    );
+    let rev_b_scrolled = shell.bounds_of("column:review").expect("review bounds");
+    let title_bar_73 = point(
+        rev_b_scrolled.origin.x + rev_b_scrolled.size.width * 0.5,
+        (rev_b_scrolled.origin.y - px(73.0)).max(px(4.0)),
+    );
+    begin_drag(&mut shell, ws5_pt, over_ws4);
+    dispatch_pointer(
+        &mut shell,
+        [PlatformInput::MouseMove(MouseMoveEvent {
+            position: title_bar_73,
+            pressed_button: Some(MouseButton::Left),
+            modifiers: Modifiers::default(),
+        })],
+    );
+    let title_bar_cleared = shell.dump()["shell"]["board"]["mergeLine"]["hoveredSlot"].is_null();
+    release_drag(&mut shell, title_bar_73);
+    shell.next_frames(4);
+    let title_bar_cancelled = title_bar_cleared
+        && shell.dump()["shell"]["board"]["mergeLine"]["inLine"] == before_title_drop;
+
+    shell.resize(1440.0, 900.0);
+    io.handle().block_on(async {
+        for idx in [0, 1, 5] {
+            let _ = client.take_out_merge_entry(ws[idx].id.clone()).await;
+        }
+    });
+    shell.wait(SETTLE, |d| {
+        d["shell"]["board"]["mergeLine"]["inLine"] == json!([ws[2].id, ws[3].id, ws[4].id])
+    });
+
+    shell.nav(|n, window, cx| {
+        if let Some(a) = n.lead_ask(cx) {
+            a.read(cx).input.read(cx).focus_handle(cx).focus(window, cx);
+        }
+    });
+    shell.type_text("E2E_LEAD");
+    shell.key("enter");
+    shell.wait(Duration::from_secs(30), |d| {
+        d["shell"]["lead"]["dock"] == "open" && painted(d, "lead-dock-panel")
+    });
+    shell.click("lead-dock-minimize");
+    shell.wait(SETTLE, |d| {
+        d["shell"]["lead"]["dock"] == "closed" && painted(d, &format!("card:{}", ws[3].id))
+    });
+    let ws3_pt = center_of(&mut shell, &format!("card:{}", ws[3].id));
+    let ws2_b = shell
+        .bounds_of(&format!("card:{}", ws[2].id))
+        .expect("ws2 bounds for lead overlay");
+    let over_ws2 = point(
+        ws2_b.origin.x + ws2_b.size.width * 0.5,
+        ws2_b.origin.y + px(8.0),
+    );
+    begin_drag(&mut shell, ws3_pt, over_ws2);
+    shell.chord("lead.open");
+    shell.wait(SETTLE, |d| {
+        d["shell"]["lead"]["dock"] == "open" && painted(d, "lead-dock-panel")
+    });
+    let over_lead = point(over_ws2.x + px(2.0), over_ws2.y + px(2.0));
+    dispatch_pointer(
+        &mut shell,
+        [PlatformInput::MouseMove(MouseMoveEvent {
+            position: over_lead,
+            pressed_button: Some(MouseButton::Left),
+            modifiers: Modifiers::default(),
+        })],
+    );
+    let lead_cleared = shell.dump()["shell"]["board"]["mergeLine"]["hoveredSlot"].is_null();
+    release_drag(&mut shell, over_lead);
+    shell.next_frames(4);
+    let lead_panel_cancelled = lead_cleared
+        && shell.dump()["shell"]["board"]["mergeLine"]["inLine"]
+            == json!([ws[2].id, ws[3].id, ws[4].id]);
+    if !lead_panel_cancelled {
+        let _ = io
+            .handle()
+            .block_on(client.move_merge_entry(ws[2].id.clone(), MergePlace::Next));
+    }
+    shell.click("lead-dock-minimize");
+    shell.wait(SETTLE, |d| {
+        d["shell"]["lead"]["dock"] == "closed"
+            && d["shell"]["board"]["mergeLine"]["inLine"] == json!([ws[2].id, ws[3].id, ws[4].id])
+    });
+
+    j.guard(
+        "scrolled drop works, title bar 73px above cancels, scroll during drag agrees with drop, and open Lead panel cancels",
+        scrolled_hover_ok
+            && scrolled_drop_ok
+            && title_bar_cancelled
+            && scroll_during_drag_agrees
+            && lead_panel_cancelled,
+        json!({
+            "scrolledHover": scrolled_hover_ok,
+            "scrolledDrop": scrolled_drop_ok,
+            "titleBarCancelled": title_bar_cancelled,
+            "scrollDuringDrag": scroll_during_drag_agrees,
+            "leadPanelCancelled": lead_panel_cancelled,
+        }),
+    );
+
+    j.step("Review scroll position resets on leaving the board or switching projects, with merge_line on and off");
+    shell.resize(1440.0, 620.0);
+    shell.next_frames(4);
+    let other_repo = sandbox.fixture_repo("other-app", &[("README.md", "# other\n")]);
+    let proj2 = io
+        .handle()
+        .block_on(onboard_and_import(&mut j, &client, &sandbox, &other_repo));
+    shell.wait(SETTLE, |d| painted(d, &format!("projects:{proj2}")));
+    let review_col_pt = {
+        let b = shell.bounds_of("column:review").expect("review col bounds");
+        point(b.origin.x + b.size.width * 0.5, b.origin.y + px(140.0))
+    };
+    let scroll_review = |shell: &mut Shell| {
+        dispatch_pointer(
+            shell,
+            [PlatformInput::Scroll(ScrollEvent {
+                position: review_col_pt,
+                delta: ScrollDelta::Pixels(point(px(0.0), px(-220.0))),
+                ..Default::default()
+            })],
+        );
+        shell.next_frames(3);
+    };
+    let rev_on = column(&shell.dump(), "review");
+    let first_on_id = rev_on[0].clone();
+    let first_on_card = format!("card:{first_on_id}");
+    let mid_on_card = format!("card:{}", rev_on[2]);
+    let on_top_y = shell.bounds_of(&first_on_card).expect("on top y").origin.y;
+    let on_mid_top_y = shell.bounds_of(&mid_on_card).expect("on mid y").origin.y;
+    scroll_review(&mut shell);
+    let d_on_scrolled = shell.dump();
+    let on_scrolled = d_on_scrolled["shell"]["board"]["mergeLine"]["reviewScrollY"]
+        .as_f64()
+        .is_some_and(|y| y < -20.0)
+        && shell
+            .bounds_of(&mid_on_card)
+            .is_some_and(|b| b.origin.y < on_mid_top_y - px(20.0));
+    shell.click(&format!("workstreams:{first_on_id}"));
+    shell.wait(SETTLE, |d| page(d) == "workstream");
+    let p_back = project.clone();
+    shell.nav(move |n, _, cx| n.go(Route::project(&p_back), cx));
+    shell.wait(SETTLE, |d| page(d) == "board" && painted(d, &first_on_card));
+    let d_on_returned = shell.dump();
+    let on_reset_after_leave = d_on_returned["shell"]["board"]["mergeLine"]["reviewScrollY"]
+        .as_f64()
+        .is_some_and(|y| y.abs() < 1.0)
+        && shell
+            .bounds_of(&first_on_card)
+            .is_some_and(|b| (f32::from(b.origin.y) - f32::from(on_top_y)).abs() < 2.0);
+    scroll_review(&mut shell);
+    let p2 = proj2.clone();
+    shell.nav(move |n, _, cx| n.go(Route::project(&p2), cx));
+    shell.wait(SETTLE, |d| d["shell"]["board"]["blank"].is_object());
+    let on_reset_other_project = shell.dump()["shell"]["board"]["mergeLine"]["reviewScrollY"]
+        .as_f64()
+        .is_some_and(|y| y.abs() < 1.0);
+    let p_back2 = project.clone();
+    shell.nav(move |n, _, cx| n.go(Route::project(&p_back2), cx));
+    shell.wait(SETTLE, |d| painted(d, &first_on_card));
+    let on_reset_back_project = shell.dump()["shell"]["board"]["mergeLine"]["reviewScrollY"]
+        .as_f64()
+        .is_some_and(|y| y.abs() < 1.0)
+        && shell
+            .bounds_of(&first_on_card)
+            .is_some_and(|b| (f32::from(b.origin.y) - f32::from(on_top_y)).abs() < 2.0);
+
+    seed_merge_state(
+        &mut shell,
+        Some(TestMergeState {
+            enabled: false,
+            ..TestMergeState::default()
+        }),
+    );
+    let rev_off = column(&shell.dump(), "review");
+    let first_off_id = rev_off[0].clone();
+    let first_off_card = format!("card:{first_off_id}");
+    let mid_off_card = format!("card:{}", rev_off[2]);
+    let off_top_y = shell
+        .bounds_of(&first_off_card)
+        .expect("off top y")
+        .origin
+        .y;
+    let off_mid_top_y = shell.bounds_of(&mid_off_card).expect("off mid y").origin.y;
+    scroll_review(&mut shell);
+    let off_scrolled = shell
+        .bounds_of(&mid_off_card)
+        .is_some_and(|b| b.origin.y < off_mid_top_y - px(20.0));
+    shell.click(&format!("workstreams:{first_off_id}"));
+    shell.wait(SETTLE, |d| page(d) == "workstream");
+    let p_back3 = project.clone();
+    shell.nav(move |n, _, cx| n.go(Route::project(&p_back3), cx));
+    shell.wait(SETTLE, |d| {
+        page(d) == "board" && painted(d, &first_off_card)
+    });
+    let off_reset_after_leave = shell
+        .bounds_of(&first_off_card)
+        .is_some_and(|b| (f32::from(b.origin.y) - f32::from(off_top_y)).abs() < 2.0);
+    scroll_review(&mut shell);
+    let p2_off = proj2.clone();
+    shell.nav(move |n, _, cx| n.go(Route::project(&p2_off), cx));
+    shell.wait(SETTLE, |d| d["shell"]["board"]["blank"].is_object());
+    let p_back4 = project.clone();
+    shell.nav(move |n, _, cx| n.go(Route::project(&p_back4), cx));
+    shell.wait(SETTLE, |d| painted(d, &first_off_card));
+    let off_reset_after_switch = shell
+        .bounds_of(&first_off_card)
+        .is_some_and(|b| (f32::from(b.origin.y) - f32::from(off_top_y)).abs() < 2.0);
+    seed_merge_state(&mut shell, None);
+    shell.resize(1440.0, 900.0);
+    shell.next_frames(4);
+    shell.wait(SETTLE, |d| {
+        d["shell"]["board"]["mergeLine"]["enabled"] == true
+            && painted(d, &format!("card:{}", ws[6].id))
+    });
+    j.guard(
+        "Review scroll resets after leaving the board or switching projects, with merge_line on and off",
+        on_scrolled
+            && on_reset_after_leave
+            && on_reset_other_project
+            && on_reset_back_project
+            && off_scrolled
+            && off_reset_after_leave
+            && off_reset_after_switch,
+        json!({
+            "onScrolled": on_scrolled,
+            "onResetAfterLeave": on_reset_after_leave,
+            "onResetOtherProject": on_reset_other_project,
+            "onResetBackProject": on_reset_back_project,
+            "offScrolled": off_scrolled,
+            "offResetAfterLeave": off_reset_after_leave,
+            "offResetAfterSwitch": off_reset_after_switch,
+        }),
+    );
+
+    j.step("live engine: plain click opens workstream, Merge joins the line, shows place pill, and Take out removes it");
+    io.handle().block_on(async {
+        let mut settings = client.get_app_settings().await.expect("get_app_settings");
+        settings.git.automerge = true;
+        client
+            .set_app_settings(settings)
+            .await
+            .expect("set_app_settings");
+    });
+    shell.click(&format!("card:{}", ws[6].id));
+    let (auto_wording_ok, d_auto) = shell.wait(Duration::from_secs(5), |d| {
+        page(d) == "workstream"
+            && d["shell"]["changes"]["pr"]["merge"]["can"] == true
+            && d["shell"]["changes"]["pr"]["merge"]["label"] == "Merge"
+            && d["shell"]["changes"]["pr"]["merge"]["queues"] == false
+            && !d["shell"]["changes"]["pr"]["merge"]["reason"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("GitHub")
+    });
+    open_pr(
+        &gh.state,
+        "gift-cards",
+        FakePr {
+            base: "main",
+            merge_state: "BEHIND",
+            review_decision: "APPROVED",
+            checks: passing_ci(),
+            ..FakePr::new(418, "OPEN")
+        },
+    );
+    io.handle()
+        .block_on(client.attach_workstream_pr(ws[6].id.clone(), 418))
+        .expect("refresh behind pr");
+    let (behind_can_join, _) = shell.wait(Duration::from_secs(5), |d| {
+        d["shell"]["changes"]["pr"]["merge"]["can"] == true
+            && d["shell"]["changes"]["pr"]["merge"]["label"] == "Merge"
+    });
+    open_pr(&gh.state, "gift-cards", ready_pr(418, "main"));
+    io.handle()
+        .block_on(client.attach_workstream_pr(ws[6].id.clone(), 418))
+        .expect("refresh ws6 pr");
+    let (opened_ws, _) = shell.wait(SETTLE, |d| {
+        page(d) == "workstream"
+            && painted(d, "changes-pr-merge")
+            && d["shell"]["changes"]["pr"]["merge"]["can"] == true
+    });
+    shell.click("changes-pr-merge");
+    let (squash_shown, _) = shell.wait(SETTLE, |d| painted(d, "changes-pr-merge:squash"));
+    shell.click("changes-pr-merge:squash");
+    let (joined_ws, d_in_line) = shell.wait(SETTLE, |d| {
+        d["shell"]["changes"]["pr"]["merge"]["inLine"] == json!("4th to merge")
+    });
+    shell.click("changes-pr-merge");
+    let (in_line_menu, _) = shell.wait(SETTLE, |d| {
+        painted(d, "changes-pr-merge:next") && painted(d, "changes-pr-merge:take-out")
+    });
+    shell.click("changes-pr-merge:take-out");
+    let (taken_out_ws, _) = shell.wait(SETTLE, |d| {
+        d["shell"]["changes"]["pr"]["merge"]["inLine"].is_null()
+    });
+    j.guard(
+        "plain click opens workstream, automerge wording/behind-base join work, and live Merge joins and takes out",
+        auto_wording_ok
+            && behind_can_join
+            && opened_ws
+            && squash_shown
+            && joined_ws
+            && in_line_menu
+            && taken_out_ws,
+        json!({
+            "autoWordingOk": auto_wording_ok,
+            "autoLabel": d_auto["shell"]["changes"]["pr"]["merge"]["label"],
+            "behindCanJoin": behind_can_join,
+            "joinedLabel": d_in_line["shell"]["changes"]["pr"]["merge"]["inLine"],
+            "inLineMenu": in_line_menu,
+            "takenOut": taken_out_ws,
+        }),
+    );
+
+    j.step("live engine: Project Settings shows Check script and reads/saves Default merge method");
+    let proj_for_settings = project.clone();
+    shell.nav(move |n, window, cx| {
+        n.go(Route::project(&proj_for_settings), cx);
+        n.project_settings(&proj_for_settings, window, cx);
+    });
+    let (settings_open, d_set) = shell.wait(SETTLE, |d| {
+        painted(d, "psettings-script:check") && painted(d, "psettings-nav:merge")
+    });
+    shell.click("psettings-nav:merge");
+    let (merge_tab, _) = shell.wait(SETTLE, |d| {
+        painted(d, "psettings-merge")
+            && d["shell"]["projectSettings"]["mergeMethod"]["value"] == json!("squash")
+    });
+    shell.click("psettings-merge:method:rebase");
+    let (method_saved, _) = shell.wait(SETTLE, |d| {
+        d["shell"]["projectSettings"]["mergeMethod"]["value"] == json!("rebase")
+    });
+    shell.key("escape");
+    let persisted = io
+        .handle()
+        .block_on(client.get_merge_method(project.clone()))
+        .ok();
+    j.guard(
+        "Check script renders and Default merge method saves to the live server",
+        settings_open && merge_tab && method_saved && persisted == Some(MergeMethod::Rebase),
+        json!({
+            "hasCheck": painted(&d_set, "psettings-script:check"),
+            "mergeTab": merge_tab,
+            "persisted": persisted,
+        }),
+    );
+
+    j.step("live engine: Checking group, checking menu/drag lock, MERGE filter, NeedsOk in Waiting, and approve to Merging and Merged");
+    io.handle().block_on(async {
+        client
+            .set_merge_method(project.clone(), MergeMethod::Squash)
+            .await
+            .expect("restore squash");
+        client
+            .set_scripts(
+                project.clone(),
+                ScriptSettings {
+                    check: Some(LIVE_CHECK.to_string()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("set check script");
+        for idx in [2, 3, 4] {
+            let _ = client.take_out_merge_entry(ws[idx].id.clone()).await;
+        }
+    });
+    shell.wait(SETTLE, |d| {
+        d["shell"]["board"]["mergeLine"]["inLine"] == json!([])
+    });
+    let hold_check = gh.repo.with_file_name("hold-check");
+    std::fs::write(&hold_check, "1").expect("create hold-check");
+    io.handle().block_on(async {
+        client
+            .join_merge_line(ws[0].id.clone(), MergePlace::Back, None)
+            .await
+            .expect("join ws0");
+        client
+            .join_merge_line(ws[1].id.clone(), MergePlace::Back, None)
+            .await
+            .expect("join ws1");
+    });
+    open_pr(&gh.state, "cart-totals", ready_pr(412, "main"));
+    open_pr(&gh.state, "saved-addresses", ready_pr(415, "main"));
+    io.handle()
+        .block_on(client.move_merge_entry(ws[1].id.clone(), MergePlace::Back))
+        .expect("nudge ws1");
+    let (live_checking, _) = shell.wait(SETTLE, |d| {
+        painted(d, &format!("sidebar-chip:{}:CHECKING", ws[0].id))
+            && painted(d, &format!("sidebar-chip:{}:CHECKING", ws[1].id))
+    });
+    shell.right_click(&format!("card:{}", ws[0].id));
+    let (chk_menu, d_chk) = shell.wait(SETTLE, |d| painted(d, "menu:merge-take-out"));
+    let chk_only_take_out =
+        chk_menu && !painted(&d_chk, "menu:merge-next") && !painted(&d_chk, "menu:merge-join");
+    shell.key("escape");
+    let c0_pt = center_of(&mut shell, &format!("card:{}", ws[0].id));
+    let c2_pt = center_of(&mut shell, &format!("card:{}", ws[2].id));
+    begin_drag(&mut shell, c0_pt, c2_pt);
+    let chk_drag_ignored = shell.dump()["shell"]["board"]["mergeLine"]["dragging"].is_null();
+    release_drag(&mut shell, c2_pt);
+
+    shell.click("projects-filter");
+    let (has_merge_filter, _) = shell.wait(SETTLE, |d| painted(d, "menu:filter:merge"));
+    shell.click("menu:filter:merge");
+    let (bar_shown, d_filt) = shell.wait(SETTLE, |d| painted(d, "projects-filter-bar"));
+    let kept_in_line = painted(&d_filt, &format!("workstreams:{}", ws[0].id));
+    let hid_non_member = !painted(&d_filt, &format!("workstreams:{}", ws[6].id));
+    shell.click("projects-filter-clear");
+    shell.wait(SETTLE, |d| !painted(d, "projects-filter-bar"));
+
+    std::fs::remove_file(&hold_check).expect("release hold-check");
+    let (live_needs_ok, d_ok) = shell.wait(SETTLE, |d| {
+        column(d, "waiting") == vec![ws[0].id.clone(), ws[1].id.clone()]
+            && painted(d, &format!("card-merge-ok:{}", ws[0].id))
+    });
+    let one_button = !painted(&d_ok, &format!("card-merge-ok:{}", ws[1].id));
+    let sidebar_asks_merge = sidebar_line(&d_ok, &ws[0].id).as_deref() == Some("Merge")
+        && sidebar_line(&d_ok, &ws[1].id).as_deref() == Some("Merge");
+
+    std::fs::write(gh.state.join(fake_gh::DROP_AFTER), "412").expect("hold merging on #412");
+    shell.click(&format!("card-merge-ok:{}", ws[0].id));
+    let (live_merging, _) = shell.wait(SETTLE, |d| {
+        column(d, "waiting").is_empty() && painted(d, &format!("sidebar-chip:{}:MERGING", ws[0].id))
+    });
+    let (live_merged, _) = shell.wait(Duration::from_secs(60), |d| {
+        d["shell"]["board"]["mergeLine"]["inLine"] == json!([])
+            && fake_gh::merges(&gh.state).len() == 2
+    });
+    j.guard(
+        "live Checking, checking menu/drag lock, MERGE filter, NeedsOk, Merging, and Merged all work",
+        live_checking
+            && chk_only_take_out
+            && chk_drag_ignored
+            && has_merge_filter
+            && bar_shown
+            && kept_in_line
+            && hid_non_member
+            && live_needs_ok
+            && one_button
+            && sidebar_asks_merge
+            && live_merging
+            && live_merged,
+        json!({
+            "checking": live_checking,
+            "chkOnlyTakeOut": chk_only_take_out,
+            "chkDragIgnored": chk_drag_ignored,
+            "mergeFilter": has_merge_filter && bar_shown && kept_in_line && hid_non_member,
+            "needsOk": live_needs_ok && one_button && sidebar_asks_merge,
+            "merging": live_merging,
+            "merges": fake_gh::merges(&gh.state),
+        }),
+    );
+
+    j.step("live engine: Failed check, Blocked review, Stopped on broken target, and live Resume");
+    open_pr(&gh.state, "checkout-retries", ready_pr(421, "main"));
+    open_pr(
+        &gh.state,
+        "gift-cards",
+        FakePr {
+            base: "main",
+            merge_state: "BLOCKED",
+            review_decision: "REVIEW_REQUIRED",
+            ..FakePr::new(418, "OPEN")
+        },
+    );
+    io.handle().block_on(async {
+        client
+            .join_merge_line(ws[5].id.clone(), MergePlace::Back, None)
+            .await
+            .expect("join bad ws5");
+        client
+            .join_merge_line(ws[6].id.clone(), MergePlace::Back, None)
+            .await
+            .expect("join blocked ws6");
+    });
+    let (live_failed_and_blocked, _) = shell.wait(Duration::from_secs(60), |d| {
+        painted(d, &format!("sidebar-chip:{}:FAILED", ws[5].id))
+            && d["shell"]["board"]["mergeLine"]["inLine"] == json!([])
+    });
+
+    open_pr(&gh.state, "guest-checkout", ready_pr(420, "main"));
+    io.handle().block_on(async {
+        client
+            .join_merge_line(ws[2].id.clone(), MergePlace::Back, None)
+            .await
+            .expect("join ws2");
+        client
+            .join_merge_line(ws[3].id.clone(), MergePlace::Back, None)
+            .await
+            .expect("join ws3");
+    });
+    let (ws2_ready, _) = shell.wait(SETTLE, |d| {
+        painted(d, &format!("card-merge-ok:{}", ws[2].id))
+    });
+    let bad_aside = gh.aside(&sandbox, &[("bad", "breaks main\n")]);
+    std::fs::write(gh.state.join(fake_gh::PUSH_FIRST), bad_aside).expect("push bad to main");
+    open_pr(&gh.state, "order-history", ready_pr(417, "main"));
+    shell.click(&format!("card-merge-ok:{}", ws[2].id));
+    let resume_btn = format!("card-merge-resume:{}", ws[3].id);
+    let (live_stopped, d_stopped) = shell.wait(Duration::from_secs(60), |d| {
+        painted(d, &resume_btn) && painted(d, &format!("sidebar-chip:{}:NEEDS YOU", ws[3].id))
+    });
+    let stopped_asks_resume = sidebar_line(&d_stopped, &ws[3].id).as_deref() == Some("Resume");
+    gh.remove_from_main(&sandbox, "bad");
+    shell.click(&resume_btn);
+    let (live_resumed, _) = shell.wait(Duration::from_secs(60), |d| {
+        !painted(d, &resume_btn) && painted(d, &format!("card-merge-ok:{}", ws[3].id))
+    });
+    j.guard(
+        "live Failed, Blocked, Stopped, and Resume all work against the real engine",
+        live_failed_and_blocked && ws2_ready && live_stopped && stopped_asks_resume && live_resumed,
+        json!({
+            "failedAndBlocked": live_failed_and_blocked,
+            "stopped": live_stopped,
+            "stoppedAsksResume": stopped_asks_resume,
+            "resumed": live_resumed,
+        }),
+    );
+
+    j.step("live engine: check_changed shows whole multi-line command, Resume approval guard, outdated refresh, and live Resume");
+    let _ = io
+        .handle()
+        .block_on(client.take_out_merge_entry(ws[3].id.clone()));
+    shell.wait(SETTLE, |d| {
+        d["shell"]["board"]["mergeLine"]["inLine"] == json!([])
+    });
+    let ran_log = gh.repo.with_file_name("check-changed-ran.log");
+    let cmd1 = if cfg!(windows) {
+        "Add-Content \"$env:HL_PROJECT_PATH/../check-changed-ran.log\" step1\nAdd-Content \"$env:HL_PROJECT_PATH/../check-changed-ran.log\" step2\nAdd-Content \"$env:HL_PROJECT_PATH/../check-changed-ran.log\" step3"
+    } else {
+        "echo step1 >> \"$HL_PROJECT_PATH/../check-changed-ran.log\"\necho step2 >> \"$HL_PROJECT_PATH/../check-changed-ran.log\"\necho step3 >> \"$HL_PROJECT_PATH/../check-changed-ran.log\""
+    };
+    let cmd2 = if cfg!(windows) {
+        "Add-Content \"$env:HL_PROJECT_PATH/../check-changed-ran.log\" next1\nAdd-Content \"$env:HL_PROJECT_PATH/../check-changed-ran.log\" next2\nAdd-Content \"$env:HL_PROJECT_PATH/../check-changed-ran.log\" next3"
+    } else {
+        "echo next1 >> \"$HL_PROJECT_PATH/../check-changed-ran.log\"\necho next2 >> \"$HL_PROJECT_PATH/../check-changed-ran.log\"\necho next3 >> \"$HL_PROJECT_PATH/../check-changed-ran.log\""
+    };
+    let cmd3 = if cfg!(windows) {
+        "Add-Content \"$env:HL_PROJECT_PATH/../check-changed-ran.log\" last1\nAdd-Content \"$env:HL_PROJECT_PATH/../check-changed-ran.log\" last2\nAdd-Content \"$env:HL_PROJECT_PATH/../check-changed-ran.log\" last3"
+    } else {
+        "echo last1 >> \"$HL_PROJECT_PATH/../check-changed-ran.log\"\necho last2 >> \"$HL_PROJECT_PATH/../check-changed-ran.log\"\necho last3 >> \"$HL_PROJECT_PATH/../check-changed-ran.log\""
+    };
+    gh.settings(Some(cmd1));
+    io.handle()
+        .block_on(client.join_merge_line(ws[3].id.clone(), MergePlace::Back, None))
+        .expect("join ws3 for check_changed");
+    let detail_key = format!("card-merge-stop-detail:{}", ws[3].id);
+    let (cc_shown, d_cc1) = shell.wait(Duration::from_secs(30), |d| {
+        painted(d, &detail_key)
+            && painted(d, &resume_btn)
+            && d["shell"]["board"]["mergeLine"]["stopDetail"] == json!(cmd1)
+            && d["shell"]["board"]["mergeLine"]["stopApproval"].is_string()
+    });
+    let detail_bounds = shell.bounds_of(&detail_key);
+    let card_bounds = shell.bounds_of(&format!("card:{}", ws[3].id));
+    let detail_multiline_fit = detail_bounds.zip(card_bounds).is_some_and(|(d, c)| {
+        d.size.height >= px(36.0)
+            && d.origin.x + d.size.width <= c.origin.x + c.size.width + px(1.0)
+    });
+    let tok1 = d_cc1["shell"]["board"]["mergeLine"]["stopApproval"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let stale_line_tok1 = io
+        .handle()
+        .block_on(client.list_merge_lines(project.clone()))
+        .expect("list merge lines tok1")
+        .into_iter()
+        .find(|l| l.target == "main")
+        .expect("main line tok1");
+    let nothing_ran_before_approve = !ran_log.exists();
+
+    gh.settings(Some(cmd2));
+    let resume_pt = center_of(&mut shell, &resume_btn);
+    dispatch_pointer(
+        &mut shell,
+        [
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: resume_pt,
+                pressed_button: None,
+                modifiers: Modifiers::default(),
+            }),
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: resume_pt,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+        ],
+    );
+    let _ = io.handle().block_on(client.resume_merge_line(
+        project.clone(),
+        "main".to_string(),
+        Some(MergeApproval(tok1.clone())),
+    ));
+    let (cc_changed_mid_click, d_cc2) = shell.wait(Duration::from_secs(30), |d| {
+        d["shell"]["board"]["mergeLine"]["stopDetail"] == json!(cmd2)
+            && d["shell"]["board"]["mergeLine"]["stopApproval"]
+                .as_str()
+                .is_some_and(|t| !t.is_empty() && t != tok1)
+    });
+    let tok2 = d_cc2["shell"]["board"]["mergeLine"]["stopApproval"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let resume_still_under_ptr = shell
+        .bounds_of(&resume_btn)
+        .is_some_and(|b| b.contains(&resume_pt));
+    release_drag(&mut shell, resume_pt);
+    shell.next_frames(4);
+    std::thread::sleep(Duration::from_millis(200));
+    let release_approved_nothing = resume_still_under_ptr
+        && shell.dump()["shell"]["board"]["mergeLine"]["stopDetail"] == json!(cmd2)
+        && !ran_log.exists();
+
+    let stale_apply = stale_line_tok1;
+    shell.nav(move |n, _, cx| {
+        n.services
+            .merge_lines
+            .update(cx, |ml, cx| ml.apply_line(stale_apply, cx));
+    });
+    let (stale_seeded, _) = shell.wait(Duration::from_secs(5), |d| {
+        d["shell"]["board"]["mergeLine"]["stopApproval"] == json!(tok1)
+    });
+    shell.click(&resume_btn);
+    let (outdated_refreshed, _) = shell.wait(Duration::from_secs(15), |d| {
+        d["shell"]["board"]["mergeLine"]["stopDetail"] == json!(cmd2)
+            && d["shell"]["board"]["mergeLine"]["stopApproval"] == json!(tok2)
+            && !ran_log.exists()
+    });
+
+    shell.right_click(&format!("card:{}", ws[3].id));
+    shell.wait(SETTLE, |d| painted(d, "menu:merge-resume"));
+    gh.settings(Some(cmd3));
+    let _ = io.handle().block_on(client.resume_merge_line(
+        project.clone(),
+        "main".to_string(),
+        Some(MergeApproval(tok2.clone())),
+    ));
+    let (cc_changed_under_open_menu, d_cc3) = shell.wait(Duration::from_secs(30), |d| {
+        d["shell"]["board"]["mergeLine"]["stopDetail"] == json!(cmd3)
+            && d["shell"]["board"]["mergeLine"]["stopApproval"]
+                .as_str()
+                .is_some_and(|t| !t.is_empty() && t != tok2)
+    });
+    let tok3 = d_cc3["shell"]["board"]["mergeLine"]["stopApproval"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    shell.click("menu:merge-resume");
+    shell.next_frames(4);
+    std::thread::sleep(Duration::from_millis(200));
+    let open_menu_approved_nothing = shell.dump()["shell"]["board"]["mergeLine"]["stopDetail"]
+        == json!(cmd3)
+        && shell.dump()["shell"]["board"]["mergeLine"]["stopApproval"] == json!(tok3)
+        && !ran_log.exists();
+
+    shell.right_click(&format!("card:{}", ws[3].id));
+    shell.wait(SETTLE, |d| painted(d, "menu:merge-resume"));
+    shell.click("menu:merge-resume");
+    let (cc_resumed_and_ran, _) = shell.wait(Duration::from_secs(60), |d| {
+        !painted(d, &resume_btn) && painted(d, &format!("card-merge-ok:{}", ws[3].id))
+    });
+    let ran_lines: Vec<String> = std::fs::read_to_string(&ran_log)
+        .unwrap_or_default()
+        .lines()
+        .map(|l| l.trim().to_string())
+        .collect();
+    let ran_exact_cmd3 = ran_lines == ["last1", "last2", "last3"];
+    io.handle()
+        .block_on(client.set_scripts(
+            project.clone(),
+            ScriptSettings {
+                check: Some(LIVE_CHECK.to_string()),
+                ..Default::default()
+            },
+        ))
+        .expect("restore live check");
+    j.guard(
+        "check_changed shows full multi-line command, guards Resume and open menu between changes, refreshes on outdated approval, and runs approved command",
+        cc_shown
+            && detail_multiline_fit
+            && nothing_ran_before_approve
+            && cc_changed_mid_click
+            && release_approved_nothing
+            && stale_seeded
+            && outdated_refreshed
+            && cc_changed_under_open_menu
+            && open_menu_approved_nothing
+            && cc_resumed_and_ran
+            && ran_exact_cmd3,
+        json!({
+            "ccShown": cc_shown,
+            "detailMultilineFit": detail_multiline_fit,
+            "nothingRanBeforeApprove": nothing_ran_before_approve,
+            "ccChangedMidClick": cc_changed_mid_click,
+            "releaseApprovedNothing": release_approved_nothing,
+            "staleSeeded": stale_seeded,
+            "outdatedRefreshed": outdated_refreshed,
+            "ccChangedUnderOpenMenu": cc_changed_under_open_menu,
+            "openMenuApprovedNothing": open_menu_approved_nothing,
+            "ccResumedAndRan": cc_resumed_and_ran,
+            "ranLines": ran_lines,
+        }),
+    );
+
+    j.step("live engine: editing Setup in Project Settings never approves a changed Check, while editing Check approves it");
+    let _ = io
+        .handle()
+        .block_on(client.take_out_merge_entry(ws[3].id.clone()));
+    shell.wait(SETTLE, |d| {
+        d["shell"]["board"]["mergeLine"]["inLine"] == json!([])
+    });
+    let settings_ran_log = gh.repo.with_file_name("settings-check-ran.log");
+    let log_cmd = |tag: &str| {
+        if cfg!(windows) {
+            format!("Add-Content \"$env:HL_PROJECT_PATH/../settings-check-ran.log\" {tag}")
+        } else {
+            format!("echo {tag} >> \"$HL_PROJECT_PATH/../settings-check-ran.log\"")
+        }
+    };
+    let (cmd_a, cmd_b, cmd_c) = (log_cmd("cmd_a"), log_cmd("cmd_b"), log_cmd("cmd_c"));
+    io.handle()
+        .block_on(client.set_scripts(
+            project.clone(),
+            ScriptSettings {
+                check: Some(cmd_a),
+                ..Default::default()
+            },
+        ))
+        .expect("approve cmd_a");
+    gh.settings(Some(&cmd_b));
+
+    let p_set = project.clone();
+    shell.nav(move |n, window, cx| n.project_settings(&p_set, window, cx));
+    shell.wait(SETTLE, |d| {
+        painted(d, "psettings-script:setup")
+            && d["shell"]["projectSettings"]["scripts"]["saved"]["check"] == json!(cmd_b)
+    });
+    shell.click("psettings-script:setup");
+    shell.type_text("echo setup");
+    let (setup_autosaved, _) = shell.wait(SETTLE, |d| {
+        d["shell"]["projectSettings"]["scripts"]["status"] == json!("saved")
+            && d["shell"]["projectSettings"]["scripts"]["saved"]["setup"] == json!("echo setup")
+            && d["shell"]["projectSettings"]["scripts"]["saved"]["check"] == json!(cmd_b)
+    });
+    shell.type_text(" && true");
+    shell.key("escape");
+    shell.wait(SETTLE, |d| d["shell"]["projectSettings"].is_null());
+    let (flush_saved_setup, _) = shell.wait(SETTLE, |_| {
+        io.handle()
+            .block_on(client.get_scripts(project.clone()))
+            .is_ok_and(|s| s.setup == "echo setup && true" && s.check.as_deref() == Some(&cmd_b))
+    });
+
+    io.handle()
+        .block_on(client.join_merge_line(ws[3].id.clone(), MergePlace::Back, None))
+        .expect("join ws3 after editing setup");
+    let (setup_edit_settled, d_after_setup) = shell.wait(Duration::from_secs(30), |d| {
+        (painted(d, &resume_btn) && d["shell"]["board"]["mergeLine"]["stopDetail"] == json!(cmd_b))
+            || painted(d, &format!("card-merge-ok:{}", ws[3].id))
+    });
+    let setup_edit_still_stopped = setup_edit_settled
+        && painted(&d_after_setup, &resume_btn)
+        && d_after_setup["shell"]["board"]["mergeLine"]["stopDetail"] == json!(cmd_b);
+    let setup_edit_ran_nothing = !settings_ran_log.exists();
+
+    let p_set2 = project.clone();
+    shell.nav(move |n, window, cx| n.project_settings(&p_set2, window, cx));
+    shell.wait(SETTLE, |d| {
+        painted(d, "psettings-scripts")
+            && d["shell"]["projectSettings"]["scripts"]["saved"]["check"] == json!(cmd_b)
+    });
+    let scripts_b = shell
+        .bounds_of("psettings-scripts")
+        .expect("psettings-scripts bounds");
+    dispatch_pointer(
+        &mut shell,
+        [PlatformInput::Scroll(ScrollEvent {
+            position: point(
+                scripts_b.origin.x + scripts_b.size.width * 0.5,
+                scripts_b.origin.y + px(200.0),
+            ),
+            delta: ScrollDelta::Pixels(point(px(0.0), px(-360.0))),
+            ..Default::default()
+        })],
+    );
+    shell.wait(SETTLE, |d| painted(d, "psettings-script:check"));
+    shell.click("psettings-script:check");
+    shell.key(if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    });
+    shell.type_text(&cmd_c);
+    let (check_edit_saved, _) = shell.wait(SETTLE, |d| {
+        d["shell"]["projectSettings"]["scripts"]["status"] == json!("saved")
+            && d["shell"]["projectSettings"]["scripts"]["saved"]["check"] == json!(cmd_c)
+    });
+    shell.key("escape");
+    shell.wait(SETTLE, |d| d["shell"]["projectSettings"].is_null());
+    let (check_edit_approved_and_passed, _) = shell.wait(Duration::from_secs(60), |d| {
+        !painted(d, &resume_btn) && painted(d, &format!("card-merge-ok:{}", ws[3].id))
+    });
+    let settings_ran_lines: Vec<String> = std::fs::read_to_string(&settings_ran_log)
+        .unwrap_or_default()
+        .lines()
+        .map(|l| l.trim().to_string())
+        .collect();
+    let ran_only_cmd_c = settings_ran_lines == ["cmd_c"];
+    io.handle()
+        .block_on(client.set_scripts(
+            project.clone(),
+            ScriptSettings {
+                check: Some(LIVE_CHECK.to_string()),
+                ..Default::default()
+            },
+        ))
+        .expect("restore live check after settings proof");
+    j.guard(
+        "editing Setup leaves changed Check unapproved on both autosave and close flush, while editing Check approves and runs it",
+        setup_autosaved
+            && flush_saved_setup
+            && setup_edit_still_stopped
+            && setup_edit_ran_nothing
+            && check_edit_saved
+            && check_edit_approved_and_passed
+            && ran_only_cmd_c,
+        json!({
+            "setupAutosaved": setup_autosaved,
+            "flushSavedSetup": flush_saved_setup,
+            "setupEditStillStopped": setup_edit_still_stopped,
+            "setupEditRanNothing": setup_edit_ran_nothing,
+            "checkEditSaved": check_edit_saved,
+            "checkEditApprovedAndPassed": check_edit_approved_and_passed,
+            "settingsRanLines": settings_ran_lines,
+        }),
+    );
+
+    j.step("regressions 3, 6, 9: waiting question beats Merged, stale Merged PR ignored, OK button checks approval token, GithubQueue falls back only for github_queue");
+    let _ = io
+        .handle()
+        .block_on(client.take_out_merge_entry(ws[3].id.clone()));
+    shell.wait(SETTLE, |d| {
+        d["shell"]["board"]["mergeLine"]["inLine"] == json!([])
+    });
+
+    goal_stub::control(&sandbox, "ask", "");
+    let asking_session = io.handle().block_on(async {
+        let (session, _, _, events) = client
+            .start_stage_session_stream(
+                ws[0].id.clone(),
+                Stage::General,
+                "E2E_ASK".into(),
+                Vec::new(),
+                StreamStartOpts {
+                    harness: Some(Harness::Claude),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("start_stage_session");
+        j.call(
+            &client,
+            Request::LaunchAndConverse {
+                session_id: session.id.clone(),
+            },
+        )
+        .await
+        .expect("launch_and_converse");
+        drop(events);
+        session.id
+    });
+    let (question_beats_merged, _) = shell.wait(Duration::from_secs(10), |d| {
+        column(d, "waiting").contains(&ws[0].id)
+    });
+    goal_stub::clear(&sandbox, "ask");
+    let _ = io.handle().block_on(client.kill_session(asking_session));
+
+    open_pr(&gh.state, "search-filters", ready_pr(409, "order-history"));
+    io.handle()
+        .block_on(client.attach_workstream_pr(ws[4].id.clone(), 409))
+        .expect("refresh ws4 pr");
+    shell.click(&format!("workstreams:{}", ws[4].id));
+    shell.wait(SETTLE, |d| {
+        page(d) == "workstream" && d["shell"]["changes"]["pr"]["merge"]["can"] == true
+    });
+    let merges_before_non_queue = fake_gh::merges(&gh.state).len();
+    shell.click("changes-pr-merge");
+    shell.wait(SETTLE, |d| painted(d, "changes-pr-merge:squash"));
+    shell.click("changes-pr-merge:squash");
+    let (other_refusal_no_fallback, _) = shell.wait(SETTLE, |d| {
+        painted(d, "changes-pr-merge-error")
+            && fake_gh::merges(&gh.state).len() == merges_before_non_queue
+    });
+
+    open_pr(
+        &gh.state,
+        "gift-cards",
+        FakePr {
+            github_queue: true,
+            ..ready_pr(418, "main")
+        },
+    );
+    io.handle()
+        .block_on(client.attach_workstream_pr(ws[6].id.clone(), 418))
+        .expect("refresh github_queue pr");
+    shell.click(&format!("workstreams:{}", ws[6].id));
+    shell.wait(SETTLE, |d| {
+        page(d) == "workstream"
+            && d["shell"]["changes"]["pr"]["number"] == 418
+            && d["shell"]["changes"]["pr"]["merge"]["can"] == true
+    });
+    shell.next_frames(3);
+    for _ in 0..3 {
+        if !painted(&shell.dump(), "changes-pr-merge:squash") {
+            shell.click("changes-pr-merge");
+            shell.wait(SETTLE, |d| painted(d, "changes-pr-merge:squash"));
+        }
+        shell.click("changes-pr-merge:squash");
+        if shell.dump()["shell"]["changes"]["pr"]["merging"] == true
+            || !fake_gh::merges(&gh.state)
+                .iter()
+                .all(|m| m != "#418 --squash main")
+        {
+            break;
+        }
+    }
+    let proj_away = project.clone();
+    shell.nav(move |n, _, cx| {
+        n.changes = None;
+        n.go(Route::project(&proj_away), cx);
+    });
+    let (github_queue_fell_back, _) = shell.wait(SETTLE, |_| {
+        fake_gh::merges(&gh.state)
+            .iter()
+            .any(|m| m == "#418 --squash main")
+    });
+    shell.wait(SETTLE, |d| painted(d, &format!("card:{}", ws[4].id)));
+
+    io.handle().block_on(async {
+        client
+            .detach_workstream_pr(ws[0].id.clone())
+            .await
+            .expect("detach ws0 pr");
+    });
+    sandbox.git(&ws[0].worktree, &["switch", "-c", "next-work"]);
+    std::fs::write(ws[0].worktree.join("next.txt"), "new work\n").expect("write next.txt");
+    sandbox.git(&ws[0].worktree, &["add", "next.txt"]);
+    sandbox.git(
+        &ws[0].worktree,
+        &["commit", "--quiet", "--message", "Next work"],
+    );
+    let _ = io
+        .handle()
+        .block_on(client.workstream_pr_status(ws[0].id.clone()));
+
+    io.handle().block_on(async {
+        client
+            .detach_workstream_pr(ws[2].id.clone())
+            .await
+            .expect("detach ws2 pr");
+    });
+    open_pr(&gh.state, "guest-checkout", FakePr::new(419, "CLOSED"));
+    let _ = io
+        .handle()
+        .block_on(client.workstream_pr_status(ws[2].id.clone()));
+    shell.nav(|n, _, cx| n.services.workstreams.update(cx, |q, cx| q.invalidate(cx)));
+    shell.next_frames(4);
+
+    let now_r = now_ms();
+    let mut stale_merged_line = sample_needs_ok_line(&project, &ws, now_r);
+    stale_merged_line
+        .in_line
+        .retain(|e| e.workstream_id != ws[4].id && e.workstream_id != ws[2].id);
+    for (idx, pr_num) in [(4usize, 400u32), (0, 412), (2, 420)] {
+        stale_merged_line.out.push(MergeEntry {
+            workstream_id: ws[idx].id.clone(),
+            title: ws[idx].title.clone(),
+            pr_number: pr_num,
+            pr_url: format!("https://github.com/e2e/demo/pull/{pr_num}"),
+            method: MergeMethod::Squash,
+            state: MergeEntryState::Merged {
+                at: now_r - 60_000.0,
+            },
+            group_id: None,
+            stacked_on: None,
+            places: MergePlaces::default(),
+            agent_fixing_since: None,
+        });
+    }
+    let mut no_pr_merged_line = stale_merged_line.clone();
+    no_pr_merged_line
+        .in_line
+        .retain(|e| e.workstream_id != ws[0].id);
+    seed_merge_state(
+        &mut shell,
+        Some(TestMergeState {
+            enabled: true,
+            lines: HashMap::from([(project.clone(), vec![no_pr_merged_line])]),
+            previews: HashMap::new(),
+            methods: HashMap::from([(project.clone(), MergeMethod::Squash)]),
+            refuse_next: None,
+            actions: Vec::new(),
+        }),
+    );
+    let d_no_pr = shell.dump();
+    let switched_branch_implementing = column(&d_no_pr, "implementing").contains(&ws[0].id)
+        && !column(&d_no_pr, "merged").contains(&ws[0].id);
+    let closed_pr_not_merged = !column(&d_no_pr, "merged").contains(&ws[2].id);
+    let stale_merged_stayed_review = column(&d_no_pr, "review").contains(&ws[4].id);
+
+    seed_merge_state(
+        &mut shell,
+        Some(TestMergeState {
+            enabled: true,
+            lines: HashMap::from([(project.clone(), vec![stale_merged_line.clone()])]),
+            previews: HashMap::new(),
+            methods: HashMap::from([(project.clone(), MergeMethod::Squash)]),
+            refuse_next: None,
+            actions: Vec::new(),
+        }),
+    );
+
+    let ok_pt = center_of(&mut shell, &format!("card-merge-ok:{}", ws[0].id));
+    dispatch_pointer(
+        &mut shell,
+        [
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: ok_pt,
+                pressed_button: None,
+                modifiers: Modifiers::default(),
+            }),
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: ok_pt,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+        ],
+    );
+    let mut changed_tok = stale_merged_line;
+    changed_tok.groups[0].needs_ok = Some(MergeApproval("tok-2".to_string()));
+    seed_merge_state(
+        &mut shell,
+        Some(TestMergeState {
+            enabled: true,
+            lines: HashMap::from([(project.clone(), vec![changed_tok])]),
+            previews: HashMap::new(),
+            methods: HashMap::from([(project.clone(), MergeMethod::Squash)]),
+            refuse_next: None,
+            actions: Vec::new(),
+        }),
+    );
+    release_drag(&mut shell, ok_pt);
+    shell.next_frames(4);
+    let approval_tok_guarded =
+        shell.nav(|n, _, cx| n.services.merge_lines.read(cx).test_actions().is_empty());
+    j.guard(
+        "waiting question beats Merged, stale/no-PR/closed-PR Merged entries ignored, OK release ignores new approval, and GithubQueue falls back even after navigating away",
+        question_beats_merged
+            && stale_merged_stayed_review
+            && switched_branch_implementing
+            && closed_pr_not_merged
+            && approval_tok_guarded
+            && other_refusal_no_fallback
+            && github_queue_fell_back,
+        json!({
+            "questionBeatsMerged": question_beats_merged,
+            "staleMergedInReview": stale_merged_stayed_review,
+            "switchedBranchImplementing": switched_branch_implementing,
+            "closedPrNotMerged": closed_pr_not_merged,
+            "approvalTokGuarded": approval_tok_guarded,
+            "otherRefusalNoFallback": other_refusal_no_fallback,
+            "githubQueueFellBack": github_queue_fell_back,
+        }),
+    );
+
+    j.step("with merge_line off, the board, menu, and sidebar filter stay unchanged");
+    seed_merge_state(
+        &mut shell,
+        Some(TestMergeState {
+            enabled: false,
+            ..TestMergeState::default()
+        }),
+    );
+    let off_dump = shell.dump();
+    shell.right_click(&format!("card:{}", ws[3].id));
+    let (_, menu_off) = shell.wait(SETTLE, |d| painted(d, "menu:change-pr"));
+    shell.key("escape");
+    shell.click("projects-filter");
+    let (_, filter_off) = shell.wait(SETTLE, |d| painted(d, "menu:filter:working"));
+    shell.key("escape");
+    j.guard(
+        "feature off hides merge menu items and MERGE filter",
+        off_dump["shell"]["board"]["mergeLine"]["enabled"] == false
+            && !painted(&menu_off, "menu:merge-join")
+            && !painted(&menu_off, "menu:merge-next")
+            && !painted(&filter_off, "menu:filter:merge"),
+        json!({
+            "enabled": off_dump["shell"]["board"]["mergeLine"]["enabled"],
+            "hasJoin": painted(&menu_off, "menu:merge-join"),
+            "hasFilter": painted(&filter_off, "menu:filter:merge"),
+        }),
+    );
+
+    j.step("injected states: Failed with agent fixing, Held, CheckingTarget, WaitsForBase/Conflict, and server refusal rollback");
+    let now = now_ms();
+    let main_line = sample_main_line(&project, &ws, now);
+    let mut previews = HashMap::new();
+    previews.insert(
+        ws[6].id.clone(),
+        MergeJoinPreview {
+            target: "main".to_string(),
+            method: MergeMethod::Squash,
+            places: MergePlaces {
+                next: true,
+                after: vec![ws[2].id.clone(), ws[3].id.clone(), ws[4].id.clone()],
+            },
+            refusal: None,
+        },
+    );
+    seed_merge_state(
+        &mut shell,
+        Some(TestMergeState {
+            enabled: true,
+            lines: HashMap::from([(project.clone(), vec![main_line])]),
+            previews: previews.clone(),
+            methods: HashMap::from([(project.clone(), MergeMethod::Squash)]),
+            refuse_next: None,
+            actions: Vec::new(),
+        }),
+    );
+    let has_fixing_working = painted(&shell.dump(), &format!("sidebar-chip:{}:WORKING", ws[5].id));
+    let order_before_refusal = column(&shell.dump(), "review");
+    shell.nav(|n, _, cx| {
+        n.services.merge_lines.update(cx, |ml, cx| {
+            ml.update_test_state(
+                |t| {
+                    t.refuse_next = Some(UiError {
+                        code: "above_base".to_string(),
+                        message: "Can't move above its base branch.".to_string(),
+                        remedy: None,
+                    });
+                },
+                cx,
+            );
+        });
+    });
+    let ws3_pt = center_of(&mut shell, &format!("card:{}", ws[3].id));
+    let ws4_b = shell
+        .bounds_of(&format!("card:{}", ws[4].id))
+        .expect("ws4 bounds");
+    let below_ws4 = point(
+        ws4_b.origin.x + ws4_b.size.width * 0.5,
+        ws4_b.origin.y + ws4_b.size.height - px(6.0),
+    );
+    begin_drag(&mut shell, ws3_pt, below_ws4);
+    release_drag(&mut shell, below_ws4);
+    let (refused_toast, _) = shell.wait(SETTLE, |d| {
+        !d["shell"]["toast"].is_null() && column(d, "review") == order_before_refusal
+    });
+
+    let held_line = sample_unshown_states_line(
+        &project,
+        &ws,
+        MergeLineState::Held {
+            hold: MergeHold::RateLimited,
+            detail: String::new(),
+            retry_at: None,
+        },
+        now,
+    );
+    seed_merge_state(
+        &mut shell,
+        Some(TestMergeState {
+            enabled: true,
+            lines: HashMap::from([(project.clone(), vec![held_line])]),
+            previews: previews.clone(),
+            methods: HashMap::from([(project.clone(), MergeMethod::Squash)]),
+            refuse_next: None,
+            actions: Vec::new(),
+        }),
+    );
+    let d_held = shell.dump();
+    let held_keeps_merge_1 = painted(&d_held, &format!("sidebar-chip:{}:MERGE 1", ws[0].id));
+    let waits_for_base_chip = painted(&d_held, &format!("sidebar-chip:{}:MERGE 2", ws[1].id));
+    shell.click("projects-filter");
+    shell.wait(SETTLE, |d| painted(d, "menu:filter:merge"));
+    shell.click("menu:filter:merge");
+    let (_, d_held_filt) = shell.wait(SETTLE, |d| painted(d, "projects-filter-bar"));
+    let waits_in_merge_filter = painted(&d_held_filt, &format!("workstreams:{}", ws[1].id));
+    shell.click("projects-filter-clear");
+    shell.wait(SETTLE, |d| !painted(d, "projects-filter-bar"));
+    let held_rendered = painted(&d_held, &format!("card:{}", ws[0].id))
+        && painted(&d_held, &format!("sidebar-chip:{}:FAILED", ws[3].id))
+        && held_keeps_merge_1
+        && waits_for_base_chip
+        && waits_in_merge_filter
+        && hyprlayer_desktop::state::merge_line::hold_label(MergeHold::NoRemote)
+            == "Held: no matching remote";
+
+    let checking_target_line = sample_unshown_states_line(
+        &project,
+        &ws,
+        MergeLineState::CheckingTarget {
+            since: now - 30_000.0,
+        },
+        now,
+    );
+    seed_merge_state(
+        &mut shell,
+        Some(TestMergeState {
+            enabled: true,
+            lines: HashMap::from([(project.clone(), vec![checking_target_line])]),
+            previews,
+            methods: HashMap::from([(project.clone(), MergeMethod::Squash)]),
+            refuse_next: None,
+            actions: Vec::new(),
+        }),
+    );
+    let checking_target_rendered = painted(&shell.dump(), &format!("card:{}", ws[0].id));
+    j.guard(
+        "injected fixing WORKING chip, refused move rollback, Held/WaitsForBase/Conflict, and CheckingTarget render cleanly",
+        has_fixing_working && refused_toast && held_rendered && checking_target_rendered,
+        json!({
+            "fixingWorking": has_fixing_working,
+            "refusedToast": refused_toast,
+            "heldRendered": held_rendered,
+            "checkingTargetRendered": checking_target_rendered,
+        }),
+    );
+
+    j.finish();
+    shell.quit();
+    let _ = (Instant::now(), MergeHold::RateLimited);
+}
+
+#[cfg(feature = "render-capture")]
+mod capture {
+    use std::collections::HashMap;
+    use std::path::{Path, PathBuf};
+    use std::time::{Duration, Instant};
+
+    use gpui::{
+        AppContext as _, Entity, HeadlessAppContext, Modifiers, MouseButton, MouseDownEvent,
+        MouseMoveEvent, MouseUpEvent, PlatformInput, ScrollDelta, ScrollEvent, WindowHandle, point,
+        px, size,
+    };
+    use gpui_component::Root;
+    use hyprlayer_client::hosts::Target;
+    use hyprlayer_client::paths::AppPaths;
+    use hyprlayer_core::models::{
+        MergeApproval, MergeHold, MergeJoinPreview, MergeLineState, MergeMethod, MergePlaces,
+        MergeStop,
+    };
+    use hyprlayer_desktop::appearance::ThemeMode;
+    use hyprlayer_desktop::config::Config;
+    use hyprlayer_desktop::desktop::Desktop;
+    use hyprlayer_desktop::drive;
+    use hyprlayer_desktop::io::Io;
+    use hyprlayer_desktop::navigation::Route;
+    use hyprlayer_desktop::shell;
+    use hyprlayer_desktop::state::merge_line::TestMergeState;
+    use hyprlayer_e2e::desktop::{painted, settle};
+    use hyprlayer_e2e::fake_gh::{FakePr, open_pr};
+    use hyprlayer_e2e::flows::onboard_and_import;
+    use hyprlayer_e2e::proxy::Proxy;
+    use hyprlayer_e2e::{Journey, Sandbox, Server, Value};
+    use hyprlayer_ui::track::Tracker;
+
+    use super::{
+        SETTLE, create_branch_ws, now_ms, passing_ci, sample_main_line, sample_needs_ok_line,
+        sample_unshown_states_line, stage_repo,
+    };
+
+    fn headless_text_system() -> std::sync::Arc<dyn gpui::PlatformTextSystem> {
+        #[cfg(target_os = "macos")]
+        {
+            std::sync::Arc::new(gpui_apple::AppleTextSystem::new())
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            gpui_platform::current_platform(true).text_system()
+        }
+    }
+
+    fn save_png(image: &image::RgbaImage, path: &Path) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("create screenshot dir");
+        }
+        image.save(path).expect("save screenshot png");
+    }
+
+    struct HeadlessShell {
+        cx: HeadlessAppContext,
+        window: WindowHandle<Root>,
+        desktop: Entity<Desktop>,
+        _proxy: Proxy,
+    }
+
+    impl HeadlessShell {
+        fn open(io: &Io, sandbox: &Sandbox, width: f32, height: f32) -> Self {
+            let proxy_dir = sandbox.root.join("cap-proxy");
+            let proxy = Proxy::start(io.handle(), &proxy_dir, sandbox.socket());
+            let dir = sandbox.root.join("cap-desktop");
+            let paths = AppPaths {
+                config: dir.join("config"),
+                data: dir.join("data"),
+                log: dir.join("logs"),
+            };
+            let config = settle(
+                Config::new(
+                    "ai.brightblock.hyprlayer.e2e".into(),
+                    paths,
+                    Some(Target::LocalProfile(proxy_dir)),
+                )
+                .expect("prepare capture profile"),
+            );
+            let mut cx = HeadlessAppContext::with_platform(
+                headless_text_system(),
+                std::sync::Arc::new(hyprlayer_ui::art::Assets),
+                gpui_platform::current_headless_renderer,
+            );
+            cx.allow_parking();
+            cx.update(shell::init);
+            let mut desktop = None;
+            let io = io.clone();
+            let window = cx
+                .open_window(size(px(width), px(height)), |window, cx| {
+                    let view = cx.new(|cx| Desktop::new(config, io, window, cx));
+                    desktop = Some(view.clone());
+                    cx.new(|cx| Root::new(view, window, cx))
+                })
+                .expect("open headless window");
+            cx.simulate_window_scale_factor_change(window.into(), 2.0);
+            cx.run_until_parked();
+            Self {
+                cx,
+                window,
+                desktop: desktop.expect("desktop root"),
+                _proxy: proxy,
+            }
+        }
+
+        fn dump(&mut self) -> Value {
+            let _ = self.cx.update_window(self.window.into(), |_, window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            self.cx.run_until_parked();
+            let desktop = self.desktop.clone();
+            self.cx.read_entity(&desktop, |d, cx| d.dump(cx))
+        }
+
+        fn wait(&mut self, within: Duration, done: impl Fn(&Value) -> bool) -> Value {
+            let deadline = Instant::now() + within;
+            loop {
+                let d = self.dump();
+                if done(&d) {
+                    return d;
+                }
+                assert!(Instant::now() < deadline, "capture wait timed out");
+                std::thread::sleep(Duration::from_millis(50));
+                self.cx.advance_clock(Duration::from_millis(50));
+            }
+        }
+
+        fn click(&mut self, id: &str) {
+            self.dump();
+            let _ = self.cx.update_window(self.window.into(), |_, window, cx| {
+                drive::press_id(window, id, MouseButton::Left, cx)
+            });
+            self.cx.run_until_parked();
+        }
+
+        fn right_click(&mut self, id: &str) {
+            self.dump();
+            let _ = self.cx.update_window(self.window.into(), |_, window, cx| {
+                drive::press_id(window, id, MouseButton::Right, cx)
+            });
+            self.cx.run_until_parked();
+        }
+
+        fn key(&mut self, ks: &str) {
+            let os = if cfg!(target_os = "macos") {
+                gpui::OperatingSystem::Mac
+            } else {
+                gpui::OperatingSystem::Linux
+            };
+            let k = gpui::Keystroke::parse_with_os(ks, os).expect("keystroke");
+            let _ = self.cx.update_window(self.window.into(), |_, window, cx| {
+                window.dispatch_keystroke(k, cx)
+            });
+            self.cx.run_until_parked();
+        }
+
+        fn bounds(&mut self, id: &str) -> gpui::Bounds<gpui::Pixels> {
+            self.dump();
+            self.cx
+                .update(|cx| Tracker::find(cx, id))
+                .expect("tracked bounds")
+        }
+
+        fn dispatch(&mut self, events: impl IntoIterator<Item = PlatformInput>) {
+            let _ = self.cx.update_window(self.window.into(), |_, window, cx| {
+                for event in events {
+                    window.dispatch_event(event, cx);
+                }
+            });
+            self.cx.run_until_parked();
+        }
+
+        fn set_theme(&mut self, mode: ThemeMode) {
+            let nav = self
+                .cx
+                .read_entity(&self.desktop, |d, _| d.navigation.clone());
+            self.cx.update_entity(&nav, |n, cx| {
+                n.set_appearance(|a| a.set_theme(mode), cx);
+            });
+            self.cx.run_until_parked();
+            self.dump();
+        }
+
+        fn set_state(&mut self, state: Option<TestMergeState>) {
+            let nav = self
+                .cx
+                .read_entity(&self.desktop, |d, _| d.navigation.clone());
+            self.cx.update_entity(&nav, |n, cx| {
+                n.services
+                    .merge_lines
+                    .update(cx, |ml, cx| ml.set_test_state(state, cx));
+            });
+            self.cx.run_until_parked();
+            self.dump();
+        }
+
+        fn save(&mut self, out: &Path, name: &str) -> image::RgbaImage {
+            self.cx.advance_clock(Duration::from_millis(200));
+            self.dump();
+            let image = self
+                .cx
+                .capture_screenshot(self.window.into())
+                .expect("render offscreen screenshot");
+            save_png(&image, &out.join(format!("{name}.png")));
+            image
+        }
+
+        fn save_pair(&mut self, out: &Path, stem: &str) -> (image::RgbaImage, image::RgbaImage) {
+            self.set_theme(ThemeMode::Dark);
+            let dark = self.save(out, &format!("{stem}-dark"));
+            self.set_theme(ThemeMode::Light);
+            let light = self.save(out, &format!("{stem}-light"));
+            self.set_theme(ThemeMode::Dark);
+            (dark, light)
+        }
+    }
+
+    fn save_zoomed_crop(
+        img: &image::RgbaImage,
+        x: u32,
+        y: u32,
+        w: u32,
+        h: u32,
+        scale: u32,
+        path: &Path,
+    ) {
+        let x = x.min(img.width().saturating_sub(1));
+        let y = y.min(img.height().saturating_sub(1));
+        let w = w.min(img.width() - x);
+        let h = h.min(img.height() - y);
+        let cropped = image::imageops::crop_imm(img, x, y, w, h).to_image();
+        let zoomed = image::imageops::resize(
+            &cropped,
+            w * scale,
+            h * scale,
+            image::imageops::FilterType::Nearest,
+        );
+        save_png(&zoomed, path);
+    }
+
+    pub fn run(io: &Io) {
+        let out =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/e2e/merge-line-pics");
+        let mut sandbox = Sandbox::new();
+        let gh = stage_repo(&mut sandbox);
+        let mut j = Journey::new("gpui_merge_line_capture", &sandbox);
+
+        let specs: [(&str, &'static str, &'static str, u32); 7] = [
+            ("Cart totals rounding", "cart-totals", "main", 412),
+            ("Saved addresses", "saved-addresses", "main", 415),
+            ("Guest checkout", "guest-checkout", "main", 420),
+            ("Order history page", "order-history", "main", 417),
+            ("Search filters", "search-filters", "main", 409),
+            ("Checkout retries", "checkout-retries", "main", 421),
+            ("Gift cards", "gift-cards", "main", 418),
+        ];
+        for (_, branch, base, pr_num) in specs {
+            gh.push(&sandbox, branch, base);
+            open_pr(
+                &gh.state,
+                branch,
+                FakePr {
+                    base,
+                    merge_state: "CLEAN",
+                    review_decision: "APPROVED",
+                    checks: passing_ci(),
+                    ..FakePr::new(pr_num, "OPEN")
+                },
+            );
+        }
+
+        let server = io.handle().block_on(Server::start(&sandbox));
+        let client = server.client();
+        let project = io
+            .handle()
+            .block_on(onboard_and_import(&mut j, &client, &sandbox, &gh.repo));
+        let mut ws = Vec::new();
+        for (title, branch, _, pr_num) in specs {
+            ws.push(create_branch_ws(
+                io,
+                &mut j,
+                &client,
+                &project,
+                (title, branch, pr_num),
+                true,
+            ));
+        }
+
+        let mut shell = HeadlessShell::open(io, &sandbox, 1440.0, 900.0);
+        let tile = format!("projects:{project}");
+        shell.wait(SETTLE, |d| painted(d, &tile));
+        shell.click(&tile);
+        let card0 = format!("card:{}", ws[0].id);
+        shell.wait(SETTLE, |d| painted(d, &card0));
+
+        let now = now_ms();
+        let mut previews = HashMap::new();
+        previews.insert(
+            ws[6].id.clone(),
+            MergeJoinPreview {
+                target: "main".to_string(),
+                method: MergeMethod::Squash,
+                places: MergePlaces {
+                    next: true,
+                    after: vec![ws[2].id.clone(), ws[3].id.clone(), ws[4].id.clone()],
+                },
+                refusal: None,
+            },
+        );
+        let make_state = |line| TestMergeState {
+            enabled: true,
+            lines: HashMap::from([(project.clone(), vec![line])]),
+            previews: previews.clone(),
+            methods: HashMap::from([(project.clone(), MergeMethod::Squash)]),
+            refuse_next: None,
+            actions: Vec::new(),
+        };
+
+        shell.set_state(Some(make_state(sample_main_line(&project, &ws, now))));
+        shell.dispatch([PlatformInput::MouseMove(MouseMoveEvent {
+            position: point(px(600.0), px(100.0)),
+            pressed_button: None,
+            modifiers: Modifiers::default(),
+        })]);
+        let (main_dark, main_light) = shell.save_pair(&out, "board-main");
+        let review_card = shell.bounds(&format!("card:{}", ws[0].id));
+        let crop_x = ((f32::from(review_card.origin.x) - 24.0).max(0.0) * 2.0) as u32;
+        let crop_y = ((f32::from(review_card.origin.y) - 8.0).max(0.0) * 2.0) as u32;
+        save_zoomed_crop(
+            &main_dark,
+            crop_x,
+            crop_y,
+            160,
+            700,
+            2,
+            &out.join("board-line-closeup-dark.png"),
+        );
+        save_zoomed_crop(
+            &main_light,
+            crop_x,
+            crop_y,
+            160,
+            700,
+            2,
+            &out.join("board-line-closeup-light.png"),
+        );
+
+        shell.right_click(&format!("card:{}", ws[3].id));
+        shell.wait(SETTLE, |d| painted(d, "menu:merge-next"));
+        let next_b = shell.bounds("menu:merge-next");
+        shell.dispatch([PlatformInput::MouseMove(MouseMoveEvent {
+            position: point(
+                next_b.origin.x + next_b.size.width * 0.5,
+                next_b.origin.y + next_b.size.height + px(14.0),
+            ),
+            pressed_button: None,
+            modifiers: Modifiers::default(),
+        })]);
+        let sub_item = format!("menu:merge-after:{}", ws[2].id);
+        shell.wait(SETTLE, |d| painted(d, &sub_item));
+        shell.save_pair(&out, "board-menu-waiting");
+        shell.key("escape");
+
+        shell.right_click(&format!("card:{}", ws[6].id));
+        shell.wait(SETTLE, |d| painted(d, "menu:merge-join"));
+        shell.save_pair(&out, "board-menu-new");
+        shell.key("escape");
+
+        shell.right_click(&format!("card:{}", ws[0].id));
+        shell.wait(SETTLE, |d| painted(d, "menu:merge-take-out"));
+        shell.save_pair(&out, "board-menu-checking");
+        shell.key("escape");
+
+        let drag_from_b = shell.bounds(&format!("card:{}", ws[3].id));
+        let drag_to_b = shell.bounds(&format!("card:{}", ws[2].id));
+        let from = point(
+            drag_from_b.origin.x + drag_from_b.size.width * 0.5,
+            drag_from_b.origin.y + drag_from_b.size.height * 0.5,
+        );
+        let to = point(
+            drag_to_b.origin.x + drag_to_b.size.width * 0.5,
+            drag_to_b.origin.y + px(8.0),
+        );
+        let mid = point((from.x + to.x) * 0.5, (from.y + to.y) * 0.5);
+        shell.dispatch([
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: from,
+                pressed_button: None,
+                modifiers: Modifiers::default(),
+            }),
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: from,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: mid,
+                pressed_button: Some(MouseButton::Left),
+                modifiers: Modifiers::default(),
+            }),
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: to,
+                pressed_button: Some(MouseButton::Left),
+                modifiers: Modifiers::default(),
+            }),
+        ]);
+        shell.wait(SETTLE, |d| painted(d, "merge-drag-gap"));
+        shell.save_pair(&out, "board-drag");
+        shell.dispatch([PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Left,
+            position: to,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+        })]);
+        shell.save_pair(&out, "board-moved");
+
+        shell.click("projects-filter");
+        shell.wait(SETTLE, |d| painted(d, "menu:filter:merge"));
+        shell.save_pair(&out, "sidebar-filter-menu");
+        shell.click("menu:filter:merge");
+        shell.wait(SETTLE, |d| painted(d, "projects-filter-bar"));
+        shell.save_pair(&out, "sidebar-filter-active");
+        shell.click("projects-filter-clear");
+        shell.wait(SETTLE, |d| !painted(d, "projects-filter-bar"));
+
+        shell.set_state(Some(make_state(sample_needs_ok_line(&project, &ws, now))));
+        shell.wait(SETTLE, |d| {
+            painted(d, &format!("card-merge-ok:{}", ws[0].id))
+        });
+        let (ok_dark, _) = shell.save_pair(&out, "board-needs-ok");
+        let wait_card = shell.bounds(&format!("card:{}", ws[0].id));
+        let ok_x = ((f32::from(wait_card.origin.x) - 24.0).max(0.0) * 2.0) as u32;
+        let ok_y = ((f32::from(wait_card.origin.y) - 8.0).max(0.0) * 2.0) as u32;
+        save_zoomed_crop(
+            &ok_dark,
+            ok_x,
+            ok_y,
+            160,
+            420,
+            2,
+            &out.join("board-needs-ok-closeup-dark.png"),
+        );
+
+        shell.set_state(Some(make_state(sample_unshown_states_line(
+            &project,
+            &ws,
+            MergeLineState::Held {
+                hold: MergeHold::RateLimited,
+                detail: String::new(),
+                retry_at: None,
+            },
+            now,
+        ))));
+        shell.save_pair(&out, "board-held-waits-blocked");
+
+        shell.set_state(Some(make_state(sample_unshown_states_line(
+            &project,
+            &ws,
+            MergeLineState::Stopped {
+                stop: MergeStop::TargetChanged,
+                detail: String::new(),
+                since: now - 60_000.0,
+                approval: None,
+            },
+            now,
+        ))));
+        shell.save_pair(&out, "board-stopped");
+
+        shell.set_state(Some(make_state(sample_unshown_states_line(
+            &project,
+            &ws,
+            MergeLineState::Stopped {
+                stop: MergeStop::CheckChanged,
+                detail: "cargo fmt --all --check\ncargo clippy --workspace --all-targets -- -D warnings\ncargo nextest run -p storefront-e2e".to_string(),
+                since: now - 60_000.0,
+                approval: Some(MergeApproval("tok-check-1".to_string())),
+            },
+            now,
+        ))));
+        shell.save_pair(&out, "board-check-changed");
+
+        shell.set_state(Some(make_state(sample_unshown_states_line(
+            &project,
+            &ws,
+            MergeLineState::CheckingTarget {
+                since: now - 30_000.0,
+            },
+            now,
+        ))));
+        shell.save_pair(&out, "board-checking-target");
+
+        shell.set_state(Some(make_state(sample_main_line(&project, &ws, now))));
+        shell.click(&format!("workstreams:{}", ws[6].id));
+        shell.wait(SETTLE, |d| painted(d, "changes-pr-merge"));
+        shell.click("changes-pr-merge");
+        shell.wait(SETTLE, |d| painted(d, "changes-pr-merge:squash"));
+        shell.save_pair(&out, "workstream-merge");
+
+        shell.click("changes-pr-merge:squash");
+        shell.wait(SETTLE, |d| {
+            d["shell"]["changes"]["pr"]["merge"]["inLine"].is_string()
+        });
+        shell.click("changes-pr-merge");
+        shell.wait(SETTLE, |d| painted(d, "changes-pr-merge:take-out"));
+        shell.save_pair(&out, "workstream-in-line");
+        shell.key("escape");
+
+        shell.set_state(None);
+        let nav = shell
+            .cx
+            .read_entity(&shell.desktop, |d, _| d.navigation.clone());
+        let p = project.clone();
+        let _ = shell
+            .cx
+            .update_window(shell.window.into(), |_, window, cx| {
+                nav.update(cx, |n, cx| {
+                    n.go(Route::project(&p), cx);
+                    n.project_settings(&p, window, cx);
+                });
+            });
+        shell.wait(SETTLE, |d| {
+            painted(d, "psettings-script:check") && painted(d, "psettings-nav:merge")
+        });
+        shell.save_pair(&out, "project-settings-scripts");
+        let scripts_b = shell.bounds("psettings-scripts");
+        shell.dispatch([PlatformInput::Scroll(ScrollEvent {
+            position: point(
+                scripts_b.origin.x + scripts_b.size.width * 0.5,
+                scripts_b.origin.y + px(200.0),
+            ),
+            delta: ScrollDelta::Pixels(point(px(0.0), px(-300.0))),
+            ..Default::default()
+        })]);
+        shell.save_pair(&out, "project-settings-scripts-check");
+        shell.click("psettings-nav:merge");
+        shell.wait(SETTLE, |d| painted(d, "psettings-merge"));
+        shell.save_pair(&out, "project-settings-merge");
+        shell.key("escape");
+
+        eprintln!("saved merge-line captures to {}", out.display());
+    }
+}
