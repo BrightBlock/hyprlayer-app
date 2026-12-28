@@ -161,6 +161,7 @@ impl Run {
                 harness: Some(harness),
                 mcp_servers: &folded.mcp_servers,
                 cwd,
+                titles: None,
             },
             harness_label: harness_label(Some(harness)),
             auth_open: store::open_auth_prompt(folded),
@@ -1300,10 +1301,11 @@ fn gpui_session() {
         run.wait(Duration::from_millis(100), |_| false);
     }
     let (behind, dump) = run.wait(SETTLE, |d| d["session"]["phase"] == "behind");
+    let notice_count = dump["session"]["composer"]["noticeCount"].as_u64();
     j.guard(
-        "the desktop holds it: behind, and none of it shown",
-        behind && run.items().len() == before,
-        json!({ "phase": dump["session"]["phase"] }),
+        "the desktop holds it: behind, counting one new turn, and none of it shown",
+        behind && notice_count == Some(1) && run.items().len() == before,
+        json!({ "phase": dump["session"]["phase"], "noticeCount": notice_count }),
     );
     run.act(|m, cx| m.pull_now(cx));
     let pulled = run.settle(&s1, at_rest);
@@ -2104,6 +2106,16 @@ fn gpui_session() {
         !d["session"]["pendingPermission"].is_null()
             && sidebar_line(d, &ws).as_deref() == Some("Wants to run sleep 8")
     });
+    let ask_group = waiting["session"]["rows"]
+        .as_array()
+        .and_then(|rows| {
+            rows.iter()
+                .rev()
+                .find(|row| row["kind"] == "group")
+                .and_then(|row| row["text"].as_str())
+        })
+        .unwrap_or_default()
+        .to_string();
     let past = "E2E_NOW never mind the ask";
     let held = run.dump_after_enter(past, false)["session"].clone();
     run.wait(Duration::from_millis(500), |_| false);
@@ -2111,15 +2123,17 @@ fn gpui_session() {
     let elsewhere = run.open_asks_elsewhere(&s5);
     let still_asks = !run.dump()["session"]["pendingPermission"].is_null();
     j.guard(
-        "it waits here while the ask is open, and the harness is not sent it",
+        "it waits here while the ask is open, the pending shell group reads running, and the harness is not sent it",
         asked
             && still_asks
+            && ask_group.starts_with("Running 1 shell command…")
             && elsewhere == Some(1)
             && held["queued"][0]["text"] == past
             && held["queued"][0]["clientMessageId"].is_null()
             && !log.contains(past),
         json!({
             "sidebar": sidebar_line(&waiting, &ws),
+            "askGroup": ask_group,
             "queued": held["queued"].as_array().map(Vec::len),
             "stillAsks": still_asks,
             "openAsksElsewhere": elsewhere,
@@ -2132,13 +2146,20 @@ fn gpui_session() {
     });
     let after = answers(&cut.live, past);
     let elsewhere = run.open_asks_elsewhere(&s5);
+    let denied_rows = cut
+        .painted
+        .iter()
+        .flatten()
+        .filter(|row| row.kind() == "permission")
+        .count();
     j.guard(
-        "the message is answered once, and the ask is gone here, in the sidebar and on another device",
-        after == [past, "E2E_HEARD_NOW"] && cleared && elsewhere == Some(0),
+        "the message is answered once, the withdrawn ask does not read denied, and it is gone everywhere",
+        after == [past, "E2E_HEARD_NOW"] && cleared && elsewhere == Some(0) && denied_rows == 0,
         json!({
             "after": after,
             "sidebar": sidebar_line(&dump, &ws),
             "openAsksElsewhere": elsewhere,
+            "deniedRows": denied_rows,
             "interruptedRows": cut.interrupted_rows(),
         }),
     );
@@ -2803,6 +2824,280 @@ fn gpui_session() {
             && replies_and_streaming(&live)[3] == (half, false)
             && without_ids_and_origin(json!(live)) == without_ids_and_origin(json!(folded)),
         json!({ "live": kinds(&live), "log": kinds(&folded), "replies": replies_and_streaming(&live) }),
+    );
+
+    j.step("Clear keeps the model for an adopted OpenCode session opened from the sessions list");
+    std::fs::write(stub.join("control.json"), "{}").expect("reset opencode stub control");
+    let (oc_ws, oc_worktree) = run.workstream(&mut j, &project, "Adopted opencode");
+    let s13 = run.start_on(
+        &mut j,
+        &oc_ws,
+        Stage::General,
+        "E2E_OC_ADOPT",
+        None,
+        (Harness::Opencode, Some("opencode/stub-other-free")),
+    );
+    run.worktrees.insert(s13.clone(), oc_worktree);
+    j.alias(&s13, "$SESSION_13");
+    let (oc_opened, _) = run.open(&s13);
+    let (oc_ready, _) = run.wait(SETTLE, |d| {
+        at_rest(&d["session"])
+            && d["shell"]["controls"]["harness"] == json!("opencode")
+            && d["shell"]["controls"]["model"]["active"]
+                == json!("opencode:opencode/stub-other-free")
+    });
+    let oc_cleared = run.compose("/clear");
+    let (oc_confirm, _) = run.wait(SETTLE, |d| painted(d, "clear-context-confirm"));
+    let oc_confirmed = !oc_confirm || run.press("clear-context-confirm");
+    let (oc_unbound, d_oc_unbound) = run.wait(SETTLE, |d| {
+        d["session"].is_null() && painted(d, "composer:input")
+    });
+    let oc_unbound_kept = d_oc_unbound["shell"]["controls"]["harness"] == json!("opencode")
+        && d_oc_unbound["shell"]["controls"]["model"]["active"]
+            == json!("opencode:opencode/stub-other-free");
+    let oc_typed = run.tab().is_some_and(|tab| {
+        let composer = run.cx.read(|cx| tab.read(cx).composer(cx));
+        composer.is_some_and(|composer| {
+            run.window
+                .update(&mut run.cx, |_, window, cx| {
+                    composer.update(cx, |c, cx| c.type_text("E2E_OC_AFTER_CLEAR", window, cx))
+                })
+                .is_ok()
+        })
+    });
+    let oc_sent = oc_typed && run.press("composer:send");
+    let (oc_restarted, d_oc_after) = run.wait(SETTLE, |d| {
+        d["session"]["link"] == json!("attached")
+            && d["session"]["id"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty() && id != s13)
+            && at_rest(&d["session"])
+            && d["session"]["rows"].as_array().is_some_and(|rows| {
+                rows.iter().any(|r| {
+                    r["kind"] == "assistant"
+                        && r["text"]
+                            .as_str()
+                            .is_some_and(|t| t.contains("model=stub-other-free"))
+                })
+            })
+    });
+    let oc_after_id = text(&d_oc_after, "/session/id");
+    let oc_after_row = io
+        .handle()
+        .block_on(client.list_sessions(oc_ws.clone()))
+        .ok()
+        .and_then(|rows| rows.into_iter().find(|r| r.id == oc_after_id));
+    j.guard(
+        "/clear on an adopted OpenCode chat keeps its harness and model",
+        oc_opened
+            && oc_ready
+            && oc_cleared
+            && oc_confirmed
+            && oc_unbound
+            && oc_unbound_kept
+            && oc_sent
+            && oc_restarted
+            && oc_after_row.as_ref().is_some_and(|r| {
+                r.harness == Harness::Opencode
+                    && r.model.as_deref() == Some("opencode/stub-other-free")
+            }),
+        json!({
+            "unboundKept": oc_unbound_kept,
+            "after": oc_after_row.as_ref().map(|r| json!({
+                "harness": r.harness.as_str(),
+                "model": r.model,
+            })),
+        }),
+    );
+
+    j.step("the bar names the model a chat runs when the Ollama model picked for it leaves Settings before its first message");
+    let select_ollama = |run: &mut Run, models: &[&str]| {
+        let models = models.iter().map(|m| m.to_string()).collect();
+        io.handle()
+            .block_on(client.ollama_set_selected_models(models))
+            .expect("select Ollama models");
+        let nav = run.cx.read(|cx| run.desktop.read(cx).navigation.clone());
+        nav.update(&mut run.cx, |n, cx| {
+            n.services.settings.update(cx, |s, cx| s.refresh(cx))
+        });
+    };
+    let active = |d: &Value| d["shell"]["controls"]["model"]["active"].clone();
+    let clear = |run: &mut Run| {
+        run.compose("/clear")
+            && run.wait(SETTLE, |d| painted(d, "clear-context-confirm")).0
+            && run.press("clear-context-confirm")
+            && run
+                .wait(SETTLE, |d| {
+                    d["session"].is_null()
+                        && painted(d, "composer:input")
+                        && !painted(d, "clear-context-confirm")
+                })
+                .0
+    };
+    let send = |run: &mut Run, ws: &str, message: &str| {
+        let composer = run
+            .tab()
+            .and_then(|tab| run.cx.read(|cx| tab.read(cx).composer(cx)));
+        let typed = composer.is_some_and(|composer| {
+            run.window
+                .update(&mut run.cx, |_, window, cx| {
+                    composer.update(cx, |c, cx| c.type_text(message, window, cx))
+                })
+                .is_ok()
+        });
+        let sent = typed && run.press("composer:send");
+        let (answered, d) = run.wait(SETTLE, |d| {
+            d["session"]["link"] == json!("attached")
+                && at_rest(&d["session"])
+                && d["session"]["rows"]
+                    .as_array()
+                    .is_some_and(|rows| rows.iter().any(|r| r["kind"] == "assistant"))
+        });
+        let id = text(&d, "/session/id");
+        let row = io
+            .handle()
+            .block_on(client.list_sessions(ws.to_string()))
+            .ok()
+            .and_then(|rows| rows.into_iter().find(|r| r.id == id));
+        (sent && answered, active(&d), row)
+    };
+    VisualTestContext::from_window(run.window, &run.cx)
+        .simulate_resize(gpui::size(px(1400.), px(1800.)));
+    io.handle().block_on(async {
+        let mut settings = client.get_app_settings().await.expect("get_app_settings");
+        settings.providers.opencode.selected_models = vec!["opencode/stub-free".into()];
+        client
+            .set_app_settings(settings)
+            .await
+            .expect("select an OpenCode model");
+    });
+    let picked = "opencode:ollama/e2e-llama";
+    select_ollama(&mut run, &["e2e-llama"]);
+    let picked_row = format!("status:model:{picked}");
+    let bar_picked = clear(&mut run)
+        && run.press("status:model")
+        && run.wait(SETTLE, |d| painted(d, &picked_row)).0
+        && run.press(&picked_row)
+        && run.wait(SETTLE, |d| active(d) == json!(picked)).0;
+    select_ollama(&mut run, &[]);
+    let (fell_back, d_fell_back) = run.wait(SETTLE, |d| active(d) != json!(picked));
+    let (started, shown, row) = send(&mut run, &oc_ws, "E2E_OC_FALLBACK");
+    let ran = row.and_then(|r| r.model);
+    select_ollama(&mut run, &["e2e-llama"]);
+    let relisted = run.press("status:model") && run.wait(SETTLE, |d| painted(d, &picked_row)).0;
+    let shown_relisted = active(&run.dump());
+    run.press("status:model");
+    let cleared = clear(&mut run);
+    let shown_cleared = active(&run.dump());
+    let (started_again, shown_again, row_again) = send(&mut run, &oc_ws, "E2E_OC_FALLBACK_AGAIN");
+    let ran_again = row_again.and_then(|r| r.model);
+    let names = |shown: &Value, ran: &Option<String>| {
+        ran.as_ref()
+            .is_some_and(|m| *shown == json!(format!("opencode:{m}")))
+    };
+    j.guard(
+        "the bar and the session agree after the send, with the model back in Settings, and after /clear",
+        bar_picked
+            && fell_back
+            && started
+            && names(&shown, &ran)
+            && ran.as_deref() == Some("opencode/stub-free")
+            && active(&d_fell_back) == shown
+            && relisted
+            && shown_relisted == shown
+            && cleared
+            && shown_cleared == shown
+            && started_again
+            && names(&shown_again, &ran_again)
+            && ran_again == ran,
+        json!({
+            "beforeSend": active(&d_fell_back),
+            "answered": started && started_again,
+            "shown": shown,
+            "ran": ran,
+            "shownRelisted": shown_relisted,
+            "shownCleared": shown_cleared,
+            "shownAgain": shown_again,
+            "ranAgain": ran_again,
+        }),
+    );
+
+    j.step("a chat another device takes out of Bypass clears to a chat that asks");
+    let mode = |d: &Value| d["shell"]["controls"]["permission"]["mode"].clone();
+    let bypass = Some(PermissionMode::BypassPermissions);
+    let open_in_bypass = |run: &mut Run, j: &mut Journey, title: &str, alias: &str| {
+        let (ws, worktree) = run.workstream(j, &project, title);
+        let id = run.start(j, &ws, Stage::General, "E2E_BYPASS", bypass);
+        run.worktrees.insert(id.clone(), worktree);
+        j.alias(&id, alias);
+        let opened = run.open(&id).0
+            && run
+                .wait(SETTLE, |d| {
+                    at_rest(&d["session"]) && mode(d) == json!("bypassPermissions")
+                })
+                .0;
+        (ws, id, opened)
+    };
+    let (ws, s14, opened) = open_in_bypass(&mut run, &mut j, "Bypass taken back", "$SESSION_14");
+    io.handle()
+        .block_on((run.oracle).set_session_permission_mode(s14, Some(PermissionMode::Default)))
+        .expect("another device's change");
+    let (asks, _) = run.wait(SETTLE, |d| mode(d) == json!("default"));
+    let cleared = clear(&mut run);
+    let after_clear = mode(&run.dump());
+    let (started, _, row) = send(&mut run, &ws, "E2E_AFTER_BYPASS");
+    let next = row.map(|r| (r.harness, r.requested_permission_mode));
+    j.guard(
+        "with nothing picked here, the next chat does not start in Bypass again",
+        opened
+            && asks
+            && cleared
+            && after_clear == json!("default")
+            && started
+            && next == Some((Harness::Claude, None)),
+        json!({ "afterClear": after_clear, "nextAsked": next.and_then(|n| n.1) }),
+    );
+
+    j.step(
+        "an opened chat still in Bypass clears to Bypass, which does not outlive an OpenCode chat",
+    );
+    let (ws, _, opened) = open_in_bypass(&mut run, &mut j, "Bypass kept", "$SESSION_15");
+    let cleared = clear(&mut run);
+    let kept = mode(&run.dump());
+    let pick = |run: &mut Run, model: &str| {
+        let row = format!("status:model:{model}");
+        run.press("status:model")
+            && run.wait(SETTLE, |d| painted(d, &row)).0
+            && run.press(&row)
+            && run.wait(SETTLE, |d| active(d) == json!(model)).0
+    };
+    let to_opencode = pick(&mut run, "opencode:opencode/stub-free");
+    let (ran_opencode, _, row) = send(&mut run, &ws, "E2E_OC_BETWEEN");
+    let between = row.map(|r| (r.harness, r.requested_permission_mode));
+    let cleared_again = clear(&mut run);
+    let to_claude = pick(&mut run, "claude:haiku");
+    let back = mode(&run.dump());
+    let (started, _, row) = send(&mut run, &ws, "E2E_BACK_ON_CLAUDE");
+    let next = row.map(|r| (r.harness, r.requested_permission_mode));
+    j.guard(
+        "the chat after it keeps Bypass, OpenCode does not run in it, and Claude asks again afterwards",
+        opened
+            && cleared
+            && kept == json!("bypassPermissions")
+            && to_opencode
+            && ran_opencode
+            && between == Some((Harness::Opencode, None))
+            && cleared_again
+            && to_claude
+            && back == json!("default")
+            && started
+            && next == Some((Harness::Claude, None)),
+        json!({
+            "afterClear": kept,
+            "openCodeAsked": between.and_then(|b| b.1),
+            "backOnClaude": back,
+            "nextAsked": next.and_then(|n| n.1),
+        }),
     );
 
     j.step("shutdown");

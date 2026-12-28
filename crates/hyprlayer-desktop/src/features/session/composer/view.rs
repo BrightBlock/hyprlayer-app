@@ -18,6 +18,7 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use super::super::complete::{self, TriggerKind};
 use super::super::handoff;
+use super::super::lead_sign_in;
 use super::super::store::{self, Timing};
 use super::super::sync::SyncPhase;
 use super::super::transcript::attachments;
@@ -27,6 +28,8 @@ use super::{Composer, ComposerEvent, DocChip};
 use crate::format;
 use crate::keymap::format_chord;
 use crate::navigation::toast::keep_clear;
+
+const INPUT_BASIS: f32 = 120.0;
 
 impl Render for Composer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -335,7 +338,9 @@ impl Render for Composer {
                 .text_color(mode_ink)
                 .cursor_pointer()
                 .hover(|s| s.opacity(0.8))
-                .tooltip(move |window, cx| mode_tooltip(stage, harness, window, cx))
+                .when(self.open != Popup::Mode, |el| {
+                    el.tooltip(move |window, cx| mode_tooltip(stage, harness, window, cx))
+                })
                 .child(icon(mode_icon(self.stage), Size::Md)),
         );
         let mode = self.menu_popover(Popup::Mode, menu_tile(mode_tile), Anchor::BottomLeft, cx);
@@ -372,7 +377,9 @@ impl Render for Composer {
         let attach_tile = tracked(
             "composer:attach",
             ghost("composer:attach")
-                .tooltip(|window, cx| Tooltip::new("Attach context").build(window, cx))
+                .when(self.open != Popup::Attach, |el| {
+                    el.tooltip(|window, cx| Tooltip::new("Attach context").build(window, cx))
+                })
                 .child(icon(Key::Add, Size::Md)),
         );
         let attach = self.menu_popover(
@@ -412,6 +419,7 @@ impl Render for Composer {
                         .text_color(t.accent_ink)
                         .hover(move |s| s.bg(t.accent.opacity(0.9)))
                         .on_click(cx.listener(|this, _, window, cx| {
+                            this.focus(window, cx);
                             this.submit(Timing::NextStep, window, cx)
                         })),
                     false => el.bg(t.edge.opacity(0.7)).text_color(t.ink_dim),
@@ -434,18 +442,31 @@ impl Render for Composer {
                 .flex()
                 .flex_col()
                 .map(keep_clear)
-                .when_some(self.error.clone(), |el, e| {
-                    el.child(
-                        div()
-                            .mb(zpx(8.))
-                            .typed(Type::Ui)
-                            .child(div().text_color(t.bad).child(e.message))
-                            .children(
-                                e.remedy
-                                    .map(|remedy| div().text_color(t.ink_dim).child(remedy)),
-                            ),
-                    )
-                })
+                .children(self.lead_signed_out(cx).then(|| {
+                    let retry = cx.listener(|this, _, window, cx| this.retry_lead(window, cx));
+                    div().mb(zpx(8.)).child(lead_sign_in::card(
+                        "composer:lead-sign-in",
+                        Box::new(retry),
+                        &self.connection,
+                        &self.io,
+                        cx,
+                    ))
+                }))
+                .when_some(
+                    self.error.clone().filter(|e| !lead_sign_in::needed(e)),
+                    |el, e| {
+                        el.child(
+                            div()
+                                .mb(zpx(8.))
+                                .typed(Type::Ui)
+                                .child(div().text_color(t.bad).child(e.message))
+                                .children(
+                                    e.remedy
+                                        .map(|remedy| div().text_color(t.ink_dim).child(remedy)),
+                                ),
+                        )
+                    },
+                )
                 .when_some(banner, |el, b| el.child(b))
                 .when_some(self.question.clone(), |el, q| el.child(q))
                 .when_some(above, |el, n| el.child(n))
@@ -529,7 +550,9 @@ impl Render for Composer {
                         .child(
                             div()
                                 .flex()
+                                .flex_wrap()
                                 .items_end()
+                                .justify_end()
                                 .gap(zpx(4.))
                                 .pr(zpx(4.))
                                 .child(div().flex_shrink_0().pb(zpx(4.)).pl(zpx(4.)).child(mode))
@@ -538,6 +561,7 @@ impl Render for Composer {
                                     div()
                                         .relative()
                                         .flex_1()
+                                        .flex_basis(zpx(INPUT_BASIS))
                                         .min_w_0()
                                         .px(zpx(2.))
                                         .py(zpx(2.))
@@ -547,8 +571,11 @@ impl Render for Composer {
                                 .child(
                                     div()
                                         .flex_shrink_0()
+                                        .max_w_full()
                                         .flex()
+                                        .flex_wrap()
                                         .items_center()
+                                        .justify_end()
                                         .gap(zpx(4.))
                                         .pb(zpx(4.))
                                         .when_some(pending_arg, |el, arg| {

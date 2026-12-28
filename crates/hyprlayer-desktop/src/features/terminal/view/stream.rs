@@ -640,16 +640,17 @@ impl TerminalView {
             return;
         }
         self.fit = Some(fit);
+        let unfed = matches!(self.kind, Kind::Output { .. }) || self.exited.is_some();
         if !self.started {
             self.start(cx);
-        } else if matches!(self.kind, Kind::Output { .. }) {
+        } else if unfed {
             self.invalidate_hover();
             let _ = self.screen.resize(fit.0, fit.1);
         } else {
             self.resize_pty(fit.0, fit.1, cx);
         }
         // Output fills its screen here, after this frame painted it; nothing else asks for the next.
-        if matches!(self.kind, Kind::Output { .. }) {
+        if unfed {
             cx.notify();
         }
     }
@@ -732,6 +733,11 @@ async fn open_fresh(
             .map_err(wire),
         Kind::Setup(SetupCommand::Cli(args)) => client
             .spawn_cli_terminal_stream(args, cols, rows)
+            .await
+            .map(fresh)
+            .map_err(wire),
+        Kind::Setup(SetupCommand::LeadCodexSignIn) => client
+            .spawn_lead_codex_sign_in_stream(cols, rows)
             .await
             .map(fresh)
             .map_err(wire),

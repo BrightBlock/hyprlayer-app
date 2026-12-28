@@ -44,7 +44,7 @@ use crate::keymap::Dismiss;
 use crate::list::changed_span;
 use crate::navigation::{Drawer, NavEvent, Navigation, Route};
 use crate::query::{Query, fetch};
-use crate::services::Services;
+use crate::services::{Services, agent_title};
 
 pub(crate) mod add;
 pub mod browse;
@@ -1668,6 +1668,7 @@ impl Navigation {
             self.workstream(id, cx)
                 .is_some_and(|w| w.item.project_path == path)
         });
+        let on_board = last.is_none();
         let route = match last {
             Some(id) => Route::workstream(path, &id),
             None => Route::project(path),
@@ -1679,7 +1680,9 @@ impl Navigation {
         if docked {
             self.fold_panel(false, cx);
         }
-        cx.emit(NavEvent::ProjectClicked(path.to_string()));
+        if on_board {
+            cx.emit(NavEvent::ProjectClicked(path.to_string()));
+        }
     }
 
     pub fn open_lead(&mut self, path: &str, cx: &mut Context<Self>) {
@@ -1697,22 +1700,39 @@ impl Navigation {
         cx.notify();
     }
 
+    fn sitting_lead(&self, workstream: &str, cx: &App) -> Option<String> {
+        self.leads
+            .read(cx)
+            .last()?
+            .iter()
+            .find(|l| l.workstream_id.as_deref() == Some(workstream))
+            .and_then(|l| l.session_id.clone())
+    }
+
     /// The sidebar row dot's activity: `WorkstreamActivityDot`'s open-session and server candidates.
     pub fn row_activity(&self, workstream: &str, cx: &App) -> Option<Activity> {
         let registry = self.sessions.read(cx).last().map_or(&[][..], Vec::as_slice);
+        let sitting = self.sitting_lead(workstream, cx);
         let open = (self.tab_views().into_iter())
             .filter_map(SessionTab::of)
             .filter_map(|tab| {
-                let entry = (tab.read(cx).model()?.read(cx).entry())
-                    .filter(|e| e.workstream_id == workstream)?;
+                let model = tab.read(cx).model()?.read(cx);
+                let entry = model.entry().filter(|e| {
+                    e.workstream_id == workstream
+                        && !dashboard::fleet::stale_lead(sitting.as_deref(), model.is_lead(), &e.id)
+                })?;
                 let goal = (registry.iter())
                     .find(|a| a.session.id == entry.id)
                     .and_then(|a| a.session.goal.as_ref());
                 dashboard::fleet::classify(entry, goal)
             })
             .max();
-        let server =
-            dashboard::fleet::server_activity(registry, dashboard::ptys(self, cx), workstream);
+        let server = dashboard::fleet::server_activity(
+            registry,
+            dashboard::ptys(self, cx),
+            workstream,
+            sitting.as_deref(),
+        );
         let review =
             (self.lead_reviews.read(cx).lead_ask(workstream, cx)).map(|_| Activity::NeedsYou);
         [open, server, review]
@@ -1722,17 +1742,30 @@ impl Navigation {
     }
 
     pub(crate) fn row_ask(&self, workstream: &str, cx: &App) -> Option<String> {
+        let sitting = self.sitting_lead(workstream, cx);
         let sessions: Vec<_> = (self.sessions.read(cx).last().into_iter().flatten())
             .map(|a| &a.session)
-            .filter(|s| s.workstream_id == workstream)
+            .filter(|s| {
+                s.workstream_id == workstream
+                    && !dashboard::fleet::stale_lead(sitting.as_deref(), s.lead, &s.id)
+            })
             .collect();
         let open = || {
             (self.tab_views().into_iter())
                 .filter_map(SessionTab::of)
                 .find_map(|tab| {
-                    (tab.read(cx).model()?.read(cx).entry())
-                        .filter(|e| e.workstream_id == workstream)
-                        .and_then(dashboard::fleet::entry_ask)
+                    let model = tab.read(cx).model()?.read(cx);
+                    model
+                        .entry()
+                        .filter(|e| {
+                            e.workstream_id == workstream
+                                && !dashboard::fleet::stale_lead(
+                                    sitting.as_deref(),
+                                    model.is_lead(),
+                                    &e.id,
+                                )
+                        })
+                        .and_then(|e| dashboard::fleet::entry_ask(e, &|id| agent_title(id, cx)))
                 })
         };
         let hooked = || {

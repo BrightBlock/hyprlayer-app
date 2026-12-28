@@ -20,6 +20,13 @@
         },
         {
           "evidence": {
+            "turnDone": true
+          },
+          "guard": "a turn with a background task open is stopped",
+          "ok": true
+        },
+        {
+          "evidence": {
             "background": true,
             "idle": false
           },
@@ -39,7 +46,8 @@
             "$ENDED": "killed",
             "$IDLE": "running",
             "$LOOP": "running",
-            "$PARKED": "awaiting_permission"
+            "$PARKED": "awaiting_permission",
+            "$STOPPED": "running"
           },
           "guard": "the rows record a parked and an ended session",
           "ok": true
@@ -166,6 +174,33 @@
         },
         {
           "evidence": {
+            "wakes": 0
+          },
+          "guard": "a stop still landing as the server stops is kept: nothing wakes the session",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "carryOn": false,
+            "laterTurnReminded": true,
+            "wakeNamesTask": true,
+            "wakeSaysStopped": true
+          },
+          "guard": "a stopped session's wake says what ended but not to carry on, and is not taken for the user writing",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "carryOn": true,
+            "laterTurnReminded": false,
+            "wakeNamesTask": true,
+            "wakeSaysStopped": false
+          },
+          "guard": "one nobody stopped is still told to carry on",
+          "ok": true
+        },
+        {
+          "evidence": {
             "live": [
               "background",
               "loop",
@@ -183,7 +218,7 @@
           "ok": true
         }
       ],
-      "step": "restart after a clean shutdown"
+      "step": "restart after a clean shutdown, right after a stop"
     },
     {
       "guards": [

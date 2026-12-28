@@ -11,6 +11,7 @@ use gpui::{
 use gpui_component::input::{EditorState, InputEvent};
 use gpui_component::text::TextViewState;
 use hyprlayer_client::client::RpcClient;
+use hyprlayer_core::models::RuntimeEvent;
 use hyprlayer_core::runtime::library::Document;
 use hyprlayer_core::runtime::workstreams::ProjectMemory;
 use hyprlayer_ui::button::{Look as ButtonLook, Scale, icon_button, web_button, web_button_state};
@@ -26,13 +27,14 @@ use serde_json::{Value, json};
 use super::card::{self, frontmatter_card};
 use super::model::doc_title;
 use super::{Doc, scroll_area};
+use crate::connection::Notice;
 use crate::error::UiError;
 use crate::events::Topic;
 use crate::features::files::Save;
 use crate::features::files::editor::{self, Edited, TextEditor, save_status};
 use crate::navigation::ShellServices;
 use crate::query::{Query, fetch};
-use crate::tabs::kinds::{TabKind, TabPlace};
+use crate::tabs::kinds::{self, TabKind, TabPlace, TabUpdate};
 
 const CONFLICT: &str = "doc_conflict";
 
@@ -93,6 +95,7 @@ impl Global for Drafts {}
 pub struct DocPreviewTab {
     place: TabPlace,
     id: String,
+    loaded_id: Option<String>,
     services: ShellServices,
     doc: Entity<Query<String, Document>>,
     memory: Entity<Query<String, ProjectMemory>>,
@@ -105,20 +108,30 @@ pub struct DocPreviewTab {
     gutter: bool,
     /// A dirty editor Done left: the next Edit resumes it, as the Library detail's Done does.
     held: Option<Entity<TextEditor>>,
+    _doc_sub: Subscription,
     _editing: Vec<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl DocPreviewTab {
+    fn open_doc_query(
+        services: &ShellServices,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) -> Entity<Query<String, Document>> {
+        let (connection, io) = (services.connection.clone(), services.io.clone());
+        let id = id.to_string();
+        cx.new(|cx| {
+            let read = fetch(|c: Arc<RpcClient>, id: String| async move { c.get_doc(id).await });
+            Query::new(id.clone(), &[Topic::Docs], read, connection, io, cx)
+                .with_scope(crate::events::for_doc(id))
+        })
+    }
+
     fn new(place: TabPlace, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let services = cx.global::<ShellServices>().clone();
         let id = place.spec.key.clone().unwrap_or_default();
-        let (connection, io) = (services.connection.clone(), services.io.clone());
-        let doc = cx.new(|cx| {
-            let read = fetch(|c: Arc<RpcClient>, id: String| async move { c.get_doc(id).await });
-            Query::new(id.clone(), &[Topic::Docs], read, connection, io, cx)
-                .with_scope(crate::events::for_doc(id.clone()))
-        });
+        let doc = Self::open_doc_query(&services, &id, cx);
         let (connection, io) = (services.connection.clone(), services.io.clone());
         let memory = cx.new(|cx| {
             let read =
@@ -127,10 +140,18 @@ impl DocPreviewTab {
                 );
             Query::new(place.workstream.clone(), &[], read, connection, io, cx)
         });
+        let doc_sub = cx.observe_in(&doc, window, |this, _, window, cx| this.landed(window, cx));
         let subscriptions = vec![
-            cx.observe_in(&doc, window, |this, _, window, cx| this.landed(window, cx)),
             cx.observe_in(&memory, window, |this, _, window, cx| {
                 this.landed(window, cx)
+            }),
+            cx.subscribe(&services.connection, |this, _, notice: &Notice, cx| {
+                if let Notice::Runtime(event) = notice
+                    && matches!(event.as_ref(), RuntimeEvent::ThoughtsIndexUpdated { .. })
+                    && this.doc.read(cx).error().is_some()
+                {
+                    this.doc.update(cx, |q, cx| q.invalidate(cx));
+                }
             }),
         ];
         let kept = cx
@@ -140,6 +161,7 @@ impl DocPreviewTab {
         let mut this = Self {
             place,
             id,
+            loaded_id: None,
             services,
             doc,
             memory,
@@ -150,6 +172,7 @@ impl DocPreviewTab {
             scroll: ScrollHandle::new(),
             gutter: false,
             held: None,
+            _doc_sub: doc_sub,
             _editing: Vec::new(),
             _subscriptions: subscriptions,
         };
@@ -185,6 +208,30 @@ impl DocPreviewTab {
         let Some(doc) = self.read(cx) else {
             return cx.notify();
         };
+        let renamed = self
+            .loaded_id
+            .as_deref()
+            .is_some_and(|prev| prev != doc.meta.id);
+        self.loaded_id = Some(doc.meta.id.clone());
+        if doc.meta.id != self.id {
+            self.id = doc.meta.id.clone();
+            if renamed {
+                self.place.spec.key = Some(self.id.clone());
+                kinds::update(
+                    &self.place,
+                    TabUpdate {
+                        key: Some(self.id.clone()),
+                        title: Some(doc_title(&doc.meta)),
+                        ..Default::default()
+                    },
+                    cx,
+                );
+            }
+            let next = Self::open_doc_query(&self.services, &self.id, cx);
+            self._doc_sub =
+                cx.observe_in(&next, window, |this, _, window, cx| this.landed(window, cx));
+            self.doc = next;
+        }
         if doc.body != self.shown {
             self.preview.update(cx, |p, cx| p.set_text(&doc.body, cx));
             self.shown = doc.body.clone();
@@ -224,9 +271,7 @@ impl DocPreviewTab {
     fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.source(cx) {
             Some(Source::Doc) => {
-                let source = Rc::new(Doc {
-                    id: self.id.clone(),
-                });
+                let source = Rc::new(Doc::new(self.id.clone()));
                 let services = self.services.clone();
                 let held = self.held.take();
                 // A resumed editor has opened already, so it never sends `Opened` again.
@@ -268,6 +313,14 @@ impl DocPreviewTab {
         }
         self._editing.clear();
         cx.notify();
+    }
+
+    fn is_dirty(&self, cx: &App) -> bool {
+        match &self.mode {
+            Mode::Editing(editor) => editor.read(cx).is_dirty(),
+            Mode::MemoryEditing(draft) => draft.changed(cx),
+            Mode::Preview => self.held.is_some(),
+        }
     }
 
     /// What a closing tab keeps: a dirty buffer, or the memory draft whatever its state.
@@ -711,6 +764,12 @@ impl TabKind for Kind {
         if let Some(tab) = view.and_then(|v| v.clone().downcast::<DocPreviewTab>().ok()) {
             tab.update(cx, |t, cx| t.keep(cx));
         }
+    }
+
+    fn dirty(&self, view: &AnyView, cx: &App) -> bool {
+        view.clone()
+            .downcast::<DocPreviewTab>()
+            .is_ok_and(|t| t.read(cx).is_dirty(cx))
     }
 
     fn dump(&self, view: &AnyView, cx: &App) -> Value {

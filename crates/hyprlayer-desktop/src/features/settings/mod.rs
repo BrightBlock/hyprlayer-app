@@ -13,6 +13,7 @@ mod general;
 mod git;
 mod goals;
 mod harnesses;
+pub(crate) use harnesses::open_lead_codex_login;
 mod keyboard;
 mod lead;
 mod models;

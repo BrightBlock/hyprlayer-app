@@ -141,6 +141,7 @@ fn dot_color(state: RowState, t: &Tokens) -> Hsla {
     match state {
         RowState::NeedsYou => t.warn,
         RowState::Working => t.info,
+        RowState::Background => t.tints.background,
         RowState::Failed => t.bad,
         RowState::Finished => t.ok,
         RowState::Idle => t.ink_4,
@@ -152,6 +153,7 @@ fn state_label(state: RowState, t: &Tokens) -> Div {
     match state {
         RowState::NeedsYou => label.text_color(t.warn).font_weight(FontWeight::SEMIBOLD),
         RowState::Working => label.text_color(t.ink),
+        RowState::Background => label.text_color(t.tints.background),
         RowState::Failed => label.text_color(t.bad),
         RowState::Finished => label.text_color(t.ink_2),
         RowState::Idle => label.text_color(t.ink_dim),
@@ -486,7 +488,11 @@ impl BoardView {
             .iter()
             .map(|row| {
                 let brand = row.agent.as_ref().and_then(|a| a.brand);
-                let shown = json!({ "now": row.now(), "brand": brand.map(|b| format!("{b:?}")) });
+                let shown = json!({
+                    "state": row.state.label(),
+                    "now": row.now(),
+                    "brand": brand.map(|b| format!("{b:?}")),
+                });
                 (row.key.clone(), shown)
             })
             .collect::<Map<_, _>>()
@@ -542,7 +548,6 @@ impl BoardView {
                 tracked(
                     key.clone(),
                     row(SharedString::from(key), Tier::Standard, cx)
-                        .flex_none()
                         .min_w(zpx(columns.least_width()))
                         .gap(zpx(GAP))
                         .typed(Type::Ui)
@@ -641,7 +646,13 @@ impl BoardView {
             .flex_wrap()
             .gap_x(zpx(6.0))
             .child(row.workstream.clone())
-            .child(mono(div()).text_color(t.ink_4).child(row.branch.clone()));
+            .child(
+                mono(div())
+                    .min_w_0()
+                    .truncate()
+                    .text_color(t.ink_4)
+                    .child(row.branch.clone()),
+            );
         let close = cx.listener(|board, event: &ClickEvent, _, cx| {
             board.set_details_hidden(true, Trigger::of("close button", event), cx)
         });

@@ -14,7 +14,7 @@ use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use hyprlayer_ui::{fonts, markdown};
 
-use super::super::rows::{self, Body, Incoming, IncomingKind, IncomingLink, Row, User};
+use super::super::rows::{self, Body, Incoming, IncomingKind, IncomingLink, Row, StartedBy, User};
 use super::image_cache::Picture;
 use super::widgets::{
     attachments, boundary, chevron, notice, rule, show_goal_checks, step, step_static, strip_text,
@@ -108,7 +108,7 @@ impl Transcript {
                 auth_prompt,
             } => {
                 let text = self.assistant(id, text, *streaming, cx);
-                if !auth_prompt {
+                if !auth_prompt || !self.model.read(cx).draws_sign_in_card(cx) {
                     return text;
                 }
                 div()
@@ -142,7 +142,12 @@ impl Transcript {
                 let t = tokens(cx);
                 boundary(label, t.ink_dim.opacity(0.7), t.edge, cx)
             }
-            Body::QueuedCommand { label, detail } => {
+            Body::Sent(sent) => self.sent(id, sent, cx),
+            Body::Started { by, label, detail } => {
+                let glyph = match by {
+                    StartedBy::Wakeup => Key::Wake,
+                    StartedBy::Task => Key::Tasks,
+                };
                 let t = tokens(cx);
                 step_static(cx)
                     .typed(Type::Ui)
@@ -153,10 +158,11 @@ impl Transcript {
                             .rounded_full()
                             .bg(t.accent),
                     )
-                    .child(icon(Key::Retry, Size::Xs).text_color(t.ink_dim))
+                    .child(icon(glyph, Size::Xs).text_color(t.ink_dim))
                     .child(
                         div()
-                            .flex_shrink_0()
+                            .min_w_0()
+                            .truncate()
                             .font_family(fonts::mono().family)
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(t.ink)
@@ -205,12 +211,13 @@ impl Transcript {
                 auth_prompt,
                 cut_off,
             } => {
-                let auth = auth_prompt.then(|| {
-                    div().flex().justify_center().child(tracked_with(
-                        || format!("auth:{id}"),
-                        self.auth_actions(id, *cut_off, cx),
-                    ))
-                });
+                let auth =
+                    (*auth_prompt && self.model.read(cx).draws_sign_in_card(cx)).then(|| {
+                        div().flex().justify_center().child(tracked_with(
+                            || format!("auth:{id}"),
+                            self.auth_actions(id, *cut_off, cx),
+                        ))
+                    });
                 self.exit(
                     id,
                     label,
@@ -328,7 +335,7 @@ impl Transcript {
             .flex()
             .flex_col()
             .child(row)
-            .child(self.user_toolbar(id, &user.text, created_at, group, cx))
+            .child(self.user_toolbar(id, user, created_at, group, cx))
             .into_any_element()
     }
 
@@ -414,12 +421,13 @@ impl Transcript {
     fn user_toolbar(
         &self,
         id: &str,
-        text: &str,
+        user: &User,
         created_at: Option<f64>,
         group: SharedString,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let t = tokens(cx);
+        let text = user.text.as_str();
         let button = |suffix: &str, key: Key, tip: &'static str| {
             let tracker = format!("row:{id}:{suffix}");
             let hover = group.clone();
@@ -462,7 +470,7 @@ impl Transcript {
                     }
                 },
             )))
-            .when(self.can_rewind, |el| {
+            .when(self.can_rewind && user.can_rewind, |el| {
                 el.child(button("rewind", Key::Rewind, "Rewind to here").on_click(
                     move |_, _, cx| model.update(cx, |m, cx| m.rewind(&item, &prompt, cx)),
                 ))

@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use hyprlayer_models::{
     AgentCaller, AgentControlLevel, ClientRef, PrWakeUntil, PtyAgentState, RuntimeEvent,
-    SessionState, WaitUntil, Wake, WakeCondition,
+    SessionState, UiRequest, WaitUntil, Wake, WakeCondition,
 };
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{OwnedMutexGuard, broadcast, oneshot};
@@ -17,6 +17,7 @@ use super::spawn::{
     Observed, PROMPT_ACK, holds_mode, observe_pty, paste, paste_refusal, quiet_spell, session_label,
 };
 use super::{AgentControlService, AgentIdentity, blocking, denied};
+use crate::agent::AgentDriver;
 use crate::error::{CoreError, Result};
 use crate::gitops;
 use crate::pr::{ChecksState, PrLookup, PrState, PrStatus};
@@ -897,24 +898,66 @@ fn pty_readiness(rt: &HyprlayerRuntime, terminal_id: &str) -> Readiness {
     }
 }
 
-// WHY: only a Lead is sure to relaunch or be replaced; for any other session a kept row might never be read.
-async fn keep_notice(rt: &HyprlayerRuntime, session_id: &str, text: &str, why: &CoreError) -> bool {
+fn is_launch_failure(why: &CoreError) -> bool {
+    !matches!(
+        why,
+        CoreError::AgentControlDenied { .. } | CoreError::SessionNotFound { .. }
+    )
+}
+
+fn notify_lead_relaunch_failed(
+    rt: &HyprlayerRuntime,
+    session_id: &str,
+    workstream_id: String,
+    why: &CoreError,
+) {
+    if !is_launch_failure(why) {
+        return;
+    }
+    let _ = rt.events.send(RuntimeEvent::UiRequested {
+        request: UiRequest::Notify {
+            workstream_id,
+            title: "Lead couldn't relaunch".into(),
+            body: why.to_string(),
+            session_id: Some(session_id.to_string()),
+            terminal_id: None,
+            from_lead: true,
+        },
+    });
+}
+
+async fn lead_workstream(rt: &HyprlayerRuntime, session_id: &str) -> Option<String> {
     let (db, id) = (rt.db.clone(), session_id.to_string());
-    let kept = blocking(move || Ok(db.get_session(&id)?.is_some_and(|s| s.lead)))
-        .await
-        .unwrap_or_else(|e| {
-            tracing::warn!("session {session_id}: its row is unreadable: {e}");
-            false
-        });
-    if kept {
+    blocking(move || {
+        Ok(db
+            .get_session(&id)?
+            .filter(|s| s.lead)
+            .map(|s| s.workstream_id))
+    })
+    .await
+    .unwrap_or_else(|e| {
+        tracing::warn!("session {session_id}: its row is unreadable: {e}");
+        None
+    })
+}
+
+// WHY: only a Lead, or any session the next server resumes, is sure to read a kept row.
+async fn keep_notice(rt: &HyprlayerRuntime, session_id: &str, text: &str, why: &CoreError) -> bool {
+    let workstream_id = lead_workstream(rt, session_id).await;
+    let stopping = rt.child_notices.is_server_stopping();
+    if workstream_id.is_some() || stopping {
         tracing::warn!(
             "a message from hyprlayer waits for session {session_id} to relaunch: {why}"
         );
         held::keep_for_relaunch(rt, session_id, text, author()).await;
+        if let Some(workstream_id) = workstream_id.filter(|_| !stopping) {
+            notify_lead_relaunch_failed(rt, session_id, workstream_id, why);
+        }
+        true
     } else {
         tracing::warn!("a message from hyprlayer was dropped: session {session_id}: {why}");
+        false
     }
-    kept
 }
 
 pub(crate) fn author() -> ClientRef {
@@ -924,7 +967,23 @@ pub(crate) fn author() -> ClientRef {
     }
 }
 
+async fn server_stopping(runtime: Weak<HyprlayerRuntime>) {
+    let notices = runtime.upgrade().map(|rt| rt.child_notices.clone());
+    if let Some(notices) = notices {
+        notices.server_stopping().await;
+    }
+}
+
 const STALE: &str = "its spawner is waiting on it or already knows, or its ask moved on";
+
+enum Delivery {
+    Over,
+    CallerMoved,
+    Refused {
+        by: Option<Arc<dyn AgentDriver>>,
+        why: CoreError,
+    },
+}
 
 struct Waiter {
     runtime: Weak<HyprlayerRuntime>,
@@ -978,13 +1037,19 @@ impl Waiter {
             true => report,
             false => format!("[from hyprlayer · wake {}]\n\n{report}", self.wake.id),
         };
+        let mut refused_by: Option<Arc<dyn AgentDriver>> = None;
         loop {
+            let runtime = self.runtime.clone();
             let ready = tokio::select! {
+                biased;
                 _ = &mut cancelled => return,
+                () = server_stopping(runtime), if self.notice => {
+                    return self.last_try(text).await;
+                }
                 ready = self.caller_ready() => ready,
             };
             // A Lead switching engines holds this until its successor stands.
-            let _switch = self.wait_out_lead_switch().await;
+            let switch = self.wait_out_lead_switch().await;
             if self.is_stale().await {
                 return self.dropped(STALE);
             }
@@ -997,9 +1062,37 @@ impl Waiter {
             if !ready && !self.lead_between_launches().await {
                 return self.clear();
             }
-            if self.deliver(&text).await {
-                return;
+            match self.deliver(&text).await {
+                Delivery::Over => return,
+                Delivery::CallerMoved => {}
+                Delivery::Refused { by, why } => {
+                    let still_there = (refused_by.as_ref().zip(by.as_ref()))
+                        .is_some_and(|(before, now)| Arc::ptr_eq(before, now));
+                    if still_there {
+                        return self.give_up(&text, &why).await;
+                    }
+                    drop(switch);
+                    refused_by.clone_from(&by);
+                    tokio::select! {
+                        _ = &mut cancelled => return,
+                        () = self.past_exit(by) => {}
+                    }
+                }
             }
+        }
+    }
+
+    async fn give_up(&self, text: &str, why: &CoreError) {
+        if let Some(rt) = self.runtime.upgrade() {
+            self.keep_or_drop(&rt, self.caller.id(), text, why).await;
+        }
+    }
+
+    async fn past_exit(&self, leaving: Option<Arc<dyn AgentDriver>>) {
+        if let Some(rt) = self.runtime.upgrade() {
+            rt.agent_control()
+                .past_exit(self.caller.id(), leaving)
+                .await;
         }
     }
 
@@ -1238,41 +1331,43 @@ impl Waiter {
         }
     }
 
-    /// `false` when the caller moved on before the claim, so the wait goes on.
-    async fn deliver(&self, text: &str) -> bool {
+    async fn deliver(&self, text: &str) -> Delivery {
         let Some(rt) = self.runtime.upgrade() else {
-            return true;
+            return Delivery::Over;
         };
         let control = rt.agent_control();
         let id = &self.wake.id;
         match &self.caller {
             AgentCaller::Session { session_id } => {
                 if !self.notice && !rt.wakes.take(session_id, id) {
-                    return true;
+                    return Delivery::Over;
                 }
                 if self.notice {
                     if self.is_stale().await {
                         self.dropped(STALE);
-                        return true;
+                        return Delivery::Over;
                     }
                     let ctx = SendContext {
                         author: Some(author()),
                         ..SendContext::default()
                     };
                     let relayed = self.relaying(&rt);
-                    let sent = rt
-                        .sessions()
-                        .send(session_id, text, &[], None, None, ctx)
-                        .await;
+                    let sessions = rt.sessions();
+                    let by = sessions.live_driver(session_id).await;
+                    let sent = sessions.send(session_id, text, &[], None, None, ctx).await;
+                    if let Err(why @ CoreError::SessionNotFound { .. }) = sent {
+                        self.relayed(&rt, relayed, false).await;
+                        return Delivery::Refused { by, why };
+                    }
                     match &sent {
                         Ok(()) => self.told(&rt),
                         Err(e) => self.keep_or_drop(&rt, session_id, text, e).await,
                     }
                     self.relayed(&rt, relayed, sent.is_ok()).await;
-                    return true;
+                    return Delivery::Over;
                 }
                 let Ok(Some(session)) = rt.sessions().get(session_id).await else {
-                    return true;
+                    return Delivery::Over;
                 };
                 let label = session_label(&session);
                 if let Err(e) = control
@@ -1280,7 +1375,7 @@ impl Waiter {
                     .await
                 {
                     tracing::warn!("wake {id}: dropped for session {session_id}: {e}");
-                    return true;
+                    return Delivery::Over;
                 }
                 let ctx = SendContext {
                     author: Some(author()),
@@ -1304,22 +1399,22 @@ impl Waiter {
             AgentCaller::Terminal { terminal_id } => {
                 let Some(snapshot) = rt.pty_agents.snapshot(terminal_id) else {
                     rt.wakes.clear(terminal_id);
-                    return true;
+                    return Delivery::Over;
                 };
                 if self.notice && self.is_stale().await {
                     self.dropped(STALE);
-                    return true;
+                    return Delivery::Over;
                 }
                 let _input = snapshot.input.lock().await;
                 // Again under the lock: a message or bar change that held it may have moved the agent on.
                 if snapshot.agent.hooked
                     && !matches!(pty_readiness(&rt, terminal_id), Readiness::Ready)
                 {
-                    return false;
+                    return Delivery::CallerMoved;
                 }
                 if self.notice {
                     if !self.claimed(&rt) {
-                        return true;
+                        return Delivery::Over;
                     }
                     rt.pty_agents.owe_prompt(terminal_id, PROMPT_ACK);
                     let relayed = self.relaying(&rt);
@@ -1330,10 +1425,10 @@ impl Waiter {
                         );
                     }
                     self.relayed(&rt, relayed, sent.is_ok()).await;
-                    return true;
+                    return Delivery::Over;
                 }
                 if !rt.wakes.take(terminal_id, id) {
-                    return true;
+                    return Delivery::Over;
                 }
                 if let Err(e) = control
                     .admit_hop(
@@ -1344,7 +1439,7 @@ impl Waiter {
                     .await
                 {
                     tracing::warn!("wake {id}: dropped for terminal {terminal_id}: {e}");
-                    return true;
+                    return Delivery::Over;
                 }
                 let agents = &rt.pty_agents;
                 agents.owe_prompt(terminal_id, PROMPT_ACK);
@@ -1356,7 +1451,7 @@ impl Waiter {
                 }
             }
         }
-        true
+        Delivery::Over
     }
 
     fn claimed(&self, rt: &HyprlayerRuntime) -> bool {
@@ -1408,10 +1503,37 @@ impl Waiter {
         else {
             return tracing::warn!("a child's notice was dropped: {} is gone", self.caller.id());
         };
-        if let Err(e) = rt.agent_control().revive_spawner(session_id).await {
+        if let Err(e) = rt.agent_control().revive(None, session_id).await {
             return self.keep_or_drop(&rt, session_id, text, &e).await;
         }
-        self.deliver(text).await;
+        if let Delivery::Refused { why, .. } = self.deliver(text).await {
+            self.keep_or_drop(&rt, session_id, text, &why).await;
+        }
+    }
+
+    async fn last_try(&mut self, text: String) {
+        if self.is_stale().await {
+            return self.dropped(STALE);
+        }
+        if let Some(successor) = self.successor().await {
+            return self.forward_to(successor, text);
+        }
+        let Some(rt) = self.runtime.upgrade() else {
+            return;
+        };
+        match &self.caller {
+            // WHY: a harness given it now is killed before it reads it.
+            AgentCaller::Session { session_id } => {
+                held::keep_across_restart(&rt, session_id, &text, author()).await;
+                self.told(&rt);
+            }
+            AgentCaller::Terminal { terminal_id } => {
+                match observe_agent(&rt, &Agent::Terminal(terminal_id.clone())).await {
+                    Observed::Idle => drop(self.deliver(&text).await),
+                    _ => self.dropped("the server is stopping"),
+                }
+            }
+        }
     }
 
     async fn keep_or_drop(&self, rt: &HyprlayerRuntime, to: &str, text: &str, why: &CoreError) {
@@ -1461,8 +1583,11 @@ impl Waiter {
             return true;
         };
         let session_id = self.caller.id();
-        if !ready && let Err(e) = rt.agent_control().revive_spawner(session_id).await {
+        if !ready && let Err(e) = rt.agent_control().revive(None, session_id).await {
             tracing::warn!("session {session_id}: not resumed for its held notices: {e}");
+            if let Some(workstream_id) = lead_workstream(&rt, session_id).await {
+                notify_lead_relaunch_failed(&rt, session_id, workstream_id, &e);
+            }
             return false;
         }
         held::send_notices(&rt, session_id).await

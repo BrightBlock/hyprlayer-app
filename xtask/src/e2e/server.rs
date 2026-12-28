@@ -1,6 +1,7 @@
 use super::select::{changed, say};
 use crate::cmd::Cmd;
 use crate::config::{env, home};
+use crate::sweep::Mode;
 use anyhow::Result;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime};
@@ -21,7 +22,7 @@ const INPUTS: [&str; 11] = [
 const KEEP: usize = 3;
 const BIN: &str = "hyprlayer-server";
 
-fn cache() -> PathBuf {
+pub fn cache() -> PathBuf {
     env("XDG_CACHE_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| home().join(".cache"))
@@ -178,9 +179,17 @@ fn build(root: &Path, key: &str) -> Result<Option<i32>> {
         })
         .collect();
     built.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    built.iter().skip(KEEP).try_for_each(|(_, d)| {
-        say(format!("pruning server {d}"));
-        std::fs::remove_dir_all(cache.join("server").join(d))
+    let mode = Mode::now().unwrap_or(Mode::Off);
+    built.iter().skip(KEEP).try_for_each(|(_, d)| match mode {
+        Mode::Off => Ok(()),
+        Mode::List => {
+            say(format!("would prune server {d}"));
+            Ok(())
+        }
+        Mode::Remove => {
+            say(format!("pruning server {d}"));
+            std::fs::remove_dir_all(cache.join("server").join(d))
+        }
     })?;
     Ok(None)
 }

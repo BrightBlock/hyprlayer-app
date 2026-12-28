@@ -13,6 +13,8 @@ mod opencode;
 mod providers_dialog;
 mod sign_in;
 
+pub(crate) use login::open_lead_codex as open_lead_codex_login;
+
 use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
@@ -469,22 +471,13 @@ fn link(
     )
 }
 
-/// An `<a target="_blank">`: the system default browser, not the Browser card's.
 fn docs(id: impl Into<SharedString>, url: &'static str, cx: &App) -> Stateful<Div> {
     link(
         id,
         "Docs",
         Some(Key::External),
         false,
-        ui::click(move |_, cx| {
-            effects::run(
-                Effect::OpenUrl {
-                    url: url.into(),
-                    browser: None,
-                },
-                cx,
-            )
-        }),
+        ui::click(move |_, cx| effects::open_link(url.into(), cx)),
         cx,
     )
 }
@@ -507,7 +500,7 @@ fn reveal_binary<T: 'static>(
         .and_then(|s| s.path.clone())?;
     Some(link(
         id,
-        "Open in Finder",
+        hyprlayer_client::editors::open_in_file_manager_label(),
         Some(Key::External),
         false,
         on(this, move |t, _, cx| {

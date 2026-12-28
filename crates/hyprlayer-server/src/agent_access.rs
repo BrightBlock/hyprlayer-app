@@ -458,6 +458,7 @@ pub(crate) fn access(request: &Request) -> Access {
         | Request::GetSessionContext { .. }
         | Request::GetSessionContextBreakdown { .. }
         | Request::RefreshSessionContext { .. }
+        | Request::GetLeadCodexSignIn { .. }
         | Request::ReadToolImage { .. }
         // Release notes are for the person updating the app.
         | Request::GetReleaseNotes { .. } => Access::Denied,

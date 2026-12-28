@@ -99,6 +99,13 @@
           "ok": true
         },
         {
+          "evidence": {
+            "clearOfDock": true
+          },
+          "guard": "in a short window, the dock step's card stays above the dock instead of covering its expand control",
+          "ok": true
+        },
+        {
           "evidence": {},
           "guard": "Put it in the Lead's box puts the safe first task in the dock",
           "ok": true
@@ -134,6 +141,13 @@
             "tryIt": "waiting"
           },
           "guard": "it is anchored at the expand arrow, with the coach mark above it, waiting for a click",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "clearOfExpand": true
+          },
+          "guard": "in a short window, the coach card does not cover the expand control",
           "ok": true
         },
         {
@@ -328,6 +342,19 @@
           },
           "guard": "Start over runs first run again from its intro",
           "ok": true
+        }
+      ],
+      "step": "Start over and Skip tour"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "onBoardTryIt": "done",
+            "onWorkstreamTryIt": "waiting"
+          },
+          "guard": "the step stays waiting on the workstream and ticks only when the board opens",
+          "ok": true
         },
         {
           "evidence": {
@@ -337,7 +364,7 @@
           "ok": true
         }
       ],
-      "step": "Start over and Skip tour"
+      "step": "clicking a project that opens a remembered workstream does not tick the Lead dock step"
     }
   ]
 }

@@ -1,0 +1,357 @@
+{
+  "scenario": "lead_codex_sign_in",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "claudeLive": true,
+            "claudeSits": true,
+            "code": "lead_codex_signed_out",
+            "logins": 0,
+            "usersKept": true
+          },
+          "guard": "the message is refused for want of the Lead's own sign-in, and the claude Lead stays",
+          "ok": true
+        }
+      ],
+      "step": "a claude Lead moves to codex, whose own sign-in is not made yet"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "exit": 0,
+            "home": true,
+            "login": [
+              {
+                "ended": null,
+                "file": true,
+                "own": true
+              }
+            ],
+            "status": {
+              "own": true,
+              "signedIn": true
+            },
+            "turns": 1,
+            "usersKept": true
+          },
+          "guard": "codex signs in to the Lead's own home and nowhere else, and the Lead runs there",
+          "ok": true
+        }
+      ],
+      "step": "the person signs in once and sends again"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "logins": 1,
+            "sameLead": [
+              true,
+              true
+            ],
+            "turns": 3
+          },
+          "guard": "it resumes its conversation each time with no new sign-in",
+          "ok": true
+        }
+      ],
+      "step": "the Lead is stopped, then the server restarts, and it is messaged after each"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "home": true,
+            "logins": 1
+          },
+          "guard": "it uses the same sign-in",
+          "ok": true
+        }
+      ],
+      "step": "a second project starts its codex Lead"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "home": true,
+            "logins": 1,
+            "newLead": true
+          },
+          "guard": "the new Lead uses the sign-in the deleted one used",
+          "ok": true
+        }
+      ],
+      "step": "the first project replaces its codex Lead, and the old one is deleted"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "asked": true,
+            "askedAfter": false,
+            "exit": 0,
+            "logins": [
+              {
+                "ended": null,
+                "file": true,
+                "own": true
+              },
+              {
+                "ended": "its own",
+                "file": true,
+                "own": true
+              }
+            ],
+            "reached": [
+              true,
+              true
+            ],
+            "usersKept": true
+          },
+          "guard": "its turn asks for a sign-in, and signing in again ends only the Lead's old one",
+          "ok": true
+        }
+      ],
+      "step": "the Lead's sign-in expires mid-conversation"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "code": "lead_codex_signed_out",
+            "exit": 0,
+            "leadSits": true,
+            "resent": true,
+            "status": {
+              "own": true,
+              "signedIn": false
+            },
+            "turns": 4
+          },
+          "guard": "the message is refused, the Lead stays, and it resumes once signed in",
+          "ok": true
+        }
+      ],
+      "step": "the Lead's sign-in is gone when a stopped Lead is messaged"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "keptHome": true,
+            "keptOn": true,
+            "keptTurns": 5,
+            "newFollowsUser": true,
+            "newLogins": 0,
+            "newStatus": {
+              "own": false,
+              "signedIn": false
+            },
+            "ownKept": true,
+            "usersKept": true
+          },
+          "guard": "a Lead with a conversation keeps its own sign-in, a new one uses the user's, and both stay signed in",
+          "ok": true
+        }
+      ],
+      "step": "links work from now on, as after turning on Developer Mode"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "followsUser": true,
+            "logins": 0,
+            "sameLead": true,
+            "status": {
+              "own": false,
+              "signedIn": false
+            },
+            "turns": 2
+          },
+          "guard": "a Lead whose link is already made keeps the user's sign-in and is asked for nothing",
+          "ok": true
+        }
+      ],
+      "step": "links are refused again, as after turning Developer Mode off"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "exit": 0,
+            "newLogins": 0,
+            "ownKept": true,
+            "usersKept": true
+          },
+          "guard": "it starts no second codex login and leaves the working login intact",
+          "ok": true
+        }
+      ],
+      "step": "signing in again while the shared home already has a working login"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "afterTotal": 2,
+            "exits": [
+              0,
+              0
+            ],
+            "freshAfterVanish": true,
+            "joinedSame": true,
+            "logins": 2,
+            "ownKept": true
+          },
+          "guard": "the vanished attempt is cleared, concurrent callers join one terminal, and closing one keeps it running",
+          "ok": true
+        }
+      ],
+      "step": "two clients open sign-in at once, and a vanished client never blocks the next"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "ownKept": true,
+            "signInExit": 0,
+            "signInLogins": 1,
+            "staleCardExit": 0,
+            "staleCardLogins": 0,
+            "status": {
+              "own": true,
+              "signedIn": true
+            }
+          },
+          "guard": "an older Lead's stale auth error after restart never starts codex login over a newer login",
+          "ok": true
+        }
+      ],
+      "step": "a stale auth error from another Lead does not revoke a newer login after restart"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "newLogins": 1,
+            "nextPressExit": 0,
+            "ownKept": true,
+            "status": {
+              "own": true,
+              "signedIn": true
+            }
+          },
+          "guard": "a login saved before cancel stays signed in and the next press starts no second codex login",
+          "ok": true
+        }
+      ],
+      "step": "cancelling sign-in after it saves the login does not cause the next press to replace it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "loginsAfter": 1,
+            "loginsBefore": 1,
+            "pressAfter": 0,
+            "pressBefore": 0,
+            "signInExit": 0,
+            "statusAfter": {
+              "own": true,
+              "signedIn": true
+            },
+            "statusBefore": {
+              "own": true,
+              "signedIn": true
+            }
+          },
+          "guard": "a failure from an older Lead process never marks a newer shared login rejected",
+          "ok": true
+        }
+      ],
+      "step": "a late auth error from an older Lead process does not revoke a newer login"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "loginsAfterPress1": 0,
+            "loginsAfterPress2": 1,
+            "loginsAfterPress3": 1,
+            "press1Exit": 0,
+            "press2Exit": 0,
+            "press3Exit": 0,
+            "statusAfterPress2": {
+              "own": true,
+              "signedIn": true
+            },
+            "statusBeforePress2": {
+              "own": true,
+              "signedIn": false
+            }
+          },
+          "guard": "a refusal after a token refresh runs codex login on the second press and clears after",
+          "ok": true
+        }
+      ],
+      "step": "a token refresh before refusal still gets a sign-in by the second press"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "loginsAfterPress1": 0,
+            "loginsAfterPress2": 1,
+            "loginsAfterRestartPress1": 1,
+            "loginsAfterRestartPress2": 2,
+            "press1Exit": 0,
+            "press2Exit": 0,
+            "restartPress1Exit": 0,
+            "restartPress2Exit": 0,
+            "statusBeforePress2": {
+              "own": true,
+              "signedIn": false
+            }
+          },
+          "guard": "a refusal with auth.json dated ahead runs codex login by the second press, before and after restart",
+          "ok": true
+        }
+      ],
+      "step": "a clock set back behind auth.json still gets a sign-in by the second press"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "loginCode": "lead_codex_sign_in",
+            "msgCode": "lead_codex_sign_in",
+            "newLogins": 0,
+            "usersKept": true
+          },
+          "guard": "a linked shared home is refused before any login starts, leaving the user's sign-in intact",
+          "ok": true
+        }
+      ],
+      "step": "the shared home is a link to the user's codex home"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "loginCode": "lead_codex_sign_in",
+            "newLogins": 0,
+            "usersKept": true
+          },
+          "guard": "a shared home resolving to the user's CODEX_HOME is refused before any login starts",
+          "ok": true
+        }
+      ],
+      "step": "the user's CODEX_HOME points at the shared sign-in folder"
+    }
+  ]
+}

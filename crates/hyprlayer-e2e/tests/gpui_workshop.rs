@@ -6,6 +6,8 @@ use std::time::Duration;
 
 use gpui::AssetSource as _;
 use hyprlayer_core::agents::AgentFile;
+use hyprlayer_core::process::binaries::BinaryKind;
+use hyprlayer_core::runtime::agents::{BundleInstall, BundleReport};
 use hyprlayer_core::settings::{AppSettings, CustomPrompt};
 use hyprlayer_desktop::features::agents::AgentTab;
 use hyprlayer_desktop::features::workshop::{Section, WorkshopRequest};
@@ -530,6 +532,315 @@ fn gpui_workshop() {
         shown && gone && grown["agents"] != global["agents"],
         json!({ "shownOnSwitch": shown, "goneOnReopen": gone, "agents": counts(&d)["agents"] == global["agents"] }),
     );
+
+    j.step("installing, unpinning, and updating agent files confirm success, and a failure still reports");
+    let bundle_state = sandbox.root.join("bundle-cli-state");
+    std::fs::create_dir_all(&bundle_state).expect("create bundle stub state dir");
+    let assets_file = bundle_state.join("assets");
+    let pinned_file = bundle_state.join("pinned");
+    std::fs::write(&assets_file, "1.6.5").expect("seed assets version");
+    std::fs::write(&pinned_file, "").expect("seed pinned version");
+    let state_sh = bundle_state.display().to_string().replace('\\', "/");
+    let store_json = serde_json::to_string(
+        &sandbox
+            .cli_config()
+            .parent()
+            .expect("cli config dir")
+            .join("agents")
+            .display()
+            .to_string(),
+    )
+    .expect("json store path");
+    let claude_json = serde_json::to_string(&sandbox.home.join(".claude").display().to_string())
+        .expect("json claude path");
+    let codex_json = serde_json::to_string(&sandbox.home.join(".codex").display().to_string())
+        .expect("json codex path");
+    let cli_stub_script = format!(
+        r#"#!/bin/sh
+STATE="{state_sh}"
+case "$1" in
+  --version)
+    printf 'hyprlayer 1.6.5 (ba003ea)\n'
+    exit 0
+    ;;
+  self-update)
+    printf 'hyprlayer is up to date (1.6.5).\n'
+    exit 0
+    ;;
+  ai)
+    shift
+    case "$1" in
+      status)
+        ASSETS=$(cat "$STATE/assets")
+        PIN=$(cat "$STATE/pinned")
+        if [ -n "$PIN" ]; then
+          PIN_JSON="\"$PIN\""
+          DESIRED="$PIN"
+        else
+          PIN_JSON="null"
+          DESIRED="1.6.5"
+        fi
+        printf '{{"agentTool":"Claude + Codex","agentsInstalledSha":null,"assetsVersion":"%s","binaryVersion":"1.6.5","desiredVersion":"%s","installed":true,"lastAgentCheck":null,"location":%s,"pinnedVersion":%s,"platforms":[{{"id":"claude","installed":true,"location":%s,"name":"Claude Code"}},{{"id":"codex","installed":true,"location":%s,"name":"Codex"}}]}}\n' \
+          "$ASSETS" "$DESIRED" '{store_json}' "$PIN_JSON" '{claude_json}' '{codex_json}'
+        exit 0
+        ;;
+      versions)
+        ASSETS=$(cat "$STATE/assets")
+        PIN=$(cat "$STATE/pinned")
+        if [ -n "$PIN" ]; then PIN_JSON="\"$PIN\""; else PIN_JSON="null"; fi
+        C5=false; C4=false; C3=false
+        [ "$ASSETS" = "1.6.5" ] && C5=true
+        [ "$ASSETS" = "1.6.4" ] && C4=true
+        [ "$ASSETS" = "1.6.3" ] && C3=true
+        P5=false; P4=false; P3=false
+        [ "$PIN" = "1.6.5" ] && P5=true
+        [ "$PIN" = "1.6.4" ] && P4=true
+        [ "$PIN" = "1.6.3" ] && P3=true
+        printf '{{"assetsVersion":"%s","binaryVersion":"1.6.5","pinnedVersion":%s,"versions":[{{"current":%s,"pinned":%s,"publishedAt":"2026-12-18T16:27:39Z","version":"1.6.5"}},{{"current":%s,"pinned":%s,"publishedAt":"2026-11-18T21:32:07Z","version":"1.6.4"}},{{"current":%s,"pinned":%s,"publishedAt":"2026-10-26T15:22:27Z","version":"1.6.3"}}]}}\n' \
+          "$ASSETS" "$PIN_JSON" "$C5" "$P5" "$C4" "$P4" "$C3" "$P3"
+        exit 0
+        ;;
+      reinstall)
+        shift
+        case "$1" in
+          --version)
+            VER="$2"
+            if [ "$VER" = "1.6.3" ]; then
+              printf 'Downloading agent files...\n'
+              printf 'Error: The v1.6.3 release does not include the complete Claude + Codex agent bundle.\n' >&2
+              exit 1
+            fi
+            printf '%s' "$VER" > "$STATE/assets"
+            printf '%s' "$VER" > "$STATE/pinned"
+            printf 'Downloading agent files...\n  Agent files installed successfully.\n'
+            exit 0
+            ;;
+          --unpin)
+            printf '1.6.5' > "$STATE/assets"
+            : > "$STATE/pinned"
+            printf '  Agent files installed successfully.\n'
+            exit 0
+            ;;
+          --force)
+            printf 'Downloading agent files...\n  Agent files installed successfully.\n'
+            exit 0
+            ;;
+          *)
+            printf '1.6.5' > "$STATE/assets"
+            printf '  Agent files installed successfully.\n'
+            exit 0
+            ;;
+        esac
+        ;;
+    esac
+    ;;
+esac
+printf 'unexpected hyprlayer args: %s\n' "$*" >&2
+exit 1
+"#
+    );
+    let cli_stub = sandbox.write_script(
+        &sandbox.root.join("hyprlayer-bundle-stub"),
+        &cli_stub_script,
+    );
+    io.handle()
+        .block_on(
+            client.set_binary_override(BinaryKind::Hyprlayer, Some(cli_stub.display().to_string())),
+        )
+        .expect("override hyprlayer CLI with bundle stub");
+    let saved_size = shell.bounds().size;
+    shell.resize(1280.0, 2400.0);
+    quick_link(&mut shell, "all-settings");
+    shell.wait(SETTLE, |d| {
+        page(d) == "settings" && painted(d, "settings-nav:about")
+    });
+    shell.click("settings-nav:about");
+    fn hyprlayer_card(d: &Value) -> &Value {
+        &d["shell"]["settings"]["page"]["hyprlayer"]
+    }
+    let (card_ready, _) = shell.wait(SETTLE, |d| {
+        painted(d, "settings:general:bundle-version")
+            && painted(d, "settings:general:repair")
+            && hyprlayer_card(d)["bundle"]["layout"] == "managed"
+            && hyprlayer_card(d)["bundle"]["value"] == "1.6.5"
+    });
+    shell.click("settings:general:repair");
+    let (repaired, d_repair) = shell.wait(SETTLE, |d| {
+        hyprlayer_card(d)["running"].is_null()
+            && hyprlayer_card(d)["repair"]["result"]["ok"] == true
+    });
+    shell.click("settings:general:bundle-version");
+    let (picked_open, _) = shell.wait(SETTLE, |d| {
+        painted(d, "settings:general:bundle-version:1.6.4")
+    });
+    shell.click("settings:general:bundle-version:1.6.4");
+    let (install_ready, _) = shell.wait(SETTLE, |d| painted(d, "settings:general:bundle-install"));
+    shell.click("settings:general:bundle-install");
+    let (installed, d_install) = shell.wait(SETTLE, |d| {
+        hyprlayer_card(d)["running"].is_null()
+            && hyprlayer_card(d)["install"]["version"] == "1.6.4"
+            && hyprlayer_card(d)["install"]["notice"].is_object()
+    });
+    let install_notice = hyprlayer_card(&d_install)["install"]["notice"].clone();
+    j.guard(
+        "a good version install confirms success instead of warning unverified",
+        card_ready
+            && repaired
+            && picked_open
+            && install_ready
+            && installed
+            && hyprlayer_card(&d_repair)["repair"]["result"]["ok"] == true
+            && install_notice
+                == json!({
+                    "tone": "ok",
+                    "text": "Claude and Codex linked to the published bundle.",
+                }),
+        json!({ "install": install_notice }),
+    );
+    let (clear_ready, _) = shell.wait(SETTLE, |d| painted(d, "settings:general:bundle-clear-pin"));
+    shell.click("settings:general:bundle-clear-pin");
+    let (unpinned, d_unpin) = shell.wait(SETTLE, |d| {
+        hyprlayer_card(d)["running"].is_null()
+            && hyprlayer_card(d)["install"]["version"].is_null()
+            && hyprlayer_card(d)["install"]["notice"].is_object()
+    });
+    let unpin_notice = hyprlayer_card(&d_unpin)["install"]["notice"].clone();
+    j.guard(
+        "clearing a pin confirms success instead of warning about the source",
+        clear_ready
+            && unpinned
+            && unpin_notice
+                == json!({
+                    "tone": "ok",
+                    "text": "Pin cleared — the bundle now tracks the CLI again.",
+                }),
+        json!({ "unpin": unpin_notice }),
+    );
+    std::fs::write(&assets_file, "1.6.4").expect("seed stale assets version");
+    shell.click("settings:general:bundle-version");
+    let (bad_open, _) = shell.wait(SETTLE, |d| {
+        painted(d, "settings:general:bundle-version:1.6.3")
+    });
+    shell.click("settings:general:bundle-version:1.6.3");
+    let (bad_ready, _) = shell.wait(SETTLE, |d| painted(d, "settings:general:bundle-install"));
+    shell.click("settings:general:bundle-install");
+    let (bad_done, d_bad) = shell.wait(SETTLE, |d| {
+        hyprlayer_card(d)["running"].is_null()
+            && hyprlayer_card(d)["install"]["version"] == "1.6.3"
+            && hyprlayer_card(d)["install"]["notice"].is_object()
+    });
+    let bad_result = &hyprlayer_card(&d_bad)["install"]["outcome"]["result"];
+    let bad_notice = hyprlayer_card(&d_bad)["install"]["notice"].clone();
+    j.guard(
+        "a failed install still reports the error and exit code",
+        bad_open
+            && bad_ready
+            && bad_done
+            && bad_result["ok"] == false
+            && bad_result["exit_code"] == 1
+            && bad_notice["tone"] == "bad"
+            && bad_notice["text"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("The reinstall failed (exit 1).")),
+        json!({
+            "ok": bad_result["ok"],
+            "exitCode": bad_result["exit_code"],
+            "notice": bad_notice,
+        }),
+    );
+    shell.click("settings:general:bundle-version");
+    let (pick_current, _) = shell.wait(SETTLE, |d| {
+        painted(d, "settings:general:bundle-version:1.6.4")
+    });
+    shell.click("settings:general:bundle-version:1.6.4");
+    let (update_ready, _) = shell.wait(SETTLE, |d| painted(d, "settings:general:bundle-update"));
+    shell.click("settings:general:bundle-update");
+    let (updated, d_update) = shell.wait(SETTLE, |d| {
+        hyprlayer_card(d)["running"].is_null() && hyprlayer_card(d)["update"]["notice"].is_object()
+    });
+    let update_notice = hyprlayer_card(&d_update)["update"]["notice"].clone();
+    j.guard(
+        "updating from Settings confirms success instead of warning",
+        pick_current
+            && update_ready
+            && updated
+            && update_notice
+                == json!({
+                    "tone": "ok",
+                    "text": "Updated to 1.6.5 — Claude and Codex now point to the published bundle.",
+                }),
+        json!({ "update": update_notice }),
+    );
+    std::fs::write(&assets_file, "1.6.4").expect("seed stale assets version for Workshop");
+    shell.click("settings:general:bundle-manage");
+    shell.wait(SETTLE, |d| {
+        page(d) == "workshop" && painted(d, "bundle-refresh")
+    });
+    shell.click("bundle-refresh");
+    let (footer_ready, _) = shell.wait(SETTLE, |d| painted(d, "bundle-update"));
+    shell.click("bundle-update");
+    let (footer_done, d_footer) = shell.wait(SETTLE, |d| {
+        painted(d, "bundle-report")
+            && workshop(d)["footer"]["outcome"]["kind"] == "report"
+            && workshop(d)["footer"]["updating"] == false
+    });
+    let footer_outcome = json!({
+        "kind": workshop(&d_footer)["footer"]["outcome"]["kind"],
+        "tone": workshop(&d_footer)["footer"]["outcome"]["tone"],
+        "text": workshop(&d_footer)["footer"]["outcome"]["text"],
+    });
+    shell.click("bundle-report-done");
+    shell.wait(SETTLE, |d| !painted(d, "bundle-report"));
+    j.guard(
+        "updating from Workshop confirms success instead of warning",
+        footer_ready
+            && footer_done
+            && footer_outcome
+                == json!({
+                    "kind": "report",
+                    "tone": "ok",
+                    "text": "Claude Code and Codex now point to 1.6.5.",
+                }),
+        json!({ "workshop": footer_outcome }),
+    );
+    let legacy_install = serde_json::from_value::<BundleInstall>(json!({
+        "ok": true,
+        "exit_code": 0,
+        "source": "unknown",
+        "stdout": "  Agent files installed successfully.\n",
+        "stderr": "",
+        "resolved": null,
+    }))
+    .is_ok();
+    let legacy_report = serde_json::from_value::<BundleReport>(json!({
+        "source": "unknown",
+        "stdout": "  Agent files installed successfully.\n",
+    }))
+    .is_ok();
+    let wire_install_source =
+        hyprlayer_card(&d_install)["install"]["outcome"]["result"]["source"].clone();
+    let wire_update_source =
+        hyprlayer_card(&d_update)["update"]["outcome"]["result"]["source"].clone();
+    j.guard(
+        "wire payloads stay compatible with released desktops and older servers",
+        legacy_install
+            && legacy_report
+            && wire_install_source == "releaseAsset"
+            && wire_update_source == "releaseAsset",
+        json!({
+            "legacyInstall": legacy_install,
+            "legacyReport": legacy_report,
+            "wireInstallSource": wire_install_source,
+            "wireUpdateSource": wire_update_source,
+        }),
+    );
+    io.handle()
+        .block_on(client.set_binary_override(
+            BinaryKind::Hyprlayer,
+            Some(sandbox.hyprlayer.display().to_string()),
+        ))
+        .expect("restore hyprlayer CLI override");
+    shell.resize(saved_size.width.into(), saved_size.height.into());
 
     j.step("with the server gone, the page keeps the counts it read and says the link is lost");
     let (ready, d) = shell.wait(SETTLE, |d| same_lists(d, &global));

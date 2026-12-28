@@ -348,23 +348,37 @@
             "table": {
               "$NOW_AGY": {
                 "brand": "Antigravity",
-                "now": "Running 1 shell command, reading 1 file…"
+                "now": "Running 1 shell command, reading 1 file…",
+                "state": "Working"
               },
               "$NOW_ASK": {
                 "brand": "Claude",
-                "now": "Fetch · https://e2e.invalid/first second line"
+                "now": "Fetch · https://e2e.invalid/first second line",
+                "state": "Needs you"
+              },
+              "$NOW_BG": {
+                "brand": "Claude",
+                "now": null,
+                "state": "Background"
               },
               "$NOW_CHAT": {
                 "brand": "Claude",
-                "now": "Running 4 shell commands, reading 1 file…"
+                "now": "Running 4 shell commands, reading 1 file…",
+                "state": "Working"
+              },
+              "$NOW_Q": {
+                "brand": "Claude",
+                "now": "Which database? Use the primary",
+                "state": "Needs you"
               },
               "$NOW_TERMINAL": {
                 "brand": "Claude",
-                "now": "Running 2 shell commands, searching for 1 pattern, calling quarterly_planning_and_forecasting, calling engineering_incident_history_archive…"
+                "now": "Running 2 shell commands, searching for 1 pattern, calling quarterly_planning_and_forecasting, calling engineering_incident_history_archive…",
+                "state": "Working"
               }
             }
           },
-          "guard": "each row counts its turn's actions in the chat's words, the open question stays, and Antigravity shows its mark",
+          "guard": "each row counts its turn's actions in the chat's words, open questions show their text, background tasks read Background, and Antigravity shows its mark",
           "ok": true
         }
       ],
@@ -414,6 +428,58 @@
         }
       ],
       "step": "the table's columns fill any width under their headings, and every row stays one line"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "inside": true,
+            "whole": true
+          },
+          "guard": "both grow as much as New worktree does, not cut short, and it stays in the window",
+          "ok": true
+        }
+      ],
+      "step": "at 1180 wide and the largest text, the board's header still names the project and the Lead"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "after": {
+              "effort": "low",
+              "harness": "codex",
+              "model": "stub-model",
+              "permission": "acceptEdits"
+            },
+            "unboundKept": true
+          },
+          "guard": "/clear on an adopted Codex chat keeps harness, model, effort and permission mode",
+          "ok": true
+        }
+      ],
+      "step": "Clear keeps model, effort and permission mode for an adopted Codex session opened from the sessions list"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "activityAfter": "review",
+            "failedBefore": true
+          },
+          "guard": "the sidebar Lead row shows error on the refused codex Lead, then follows the answering Claude Lead",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "activity": "needs-you",
+            "awaiting": true
+          },
+          "guard": "a non-Lead session asking in the Lead's workstream still shows on the Lead row after replacement",
+          "ok": true
+        }
+      ],
+      "step": "after a refused codex Lead is replaced by a Claude Lead that answers, the sidebar Lead row follows the Claude Lead"
     }
   ]
 }

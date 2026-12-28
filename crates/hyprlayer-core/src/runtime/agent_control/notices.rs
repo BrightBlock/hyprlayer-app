@@ -10,9 +10,9 @@ use hyprlayer_models::{
     AgentCaller, AgentSignal, CutBy, GoalStatus, PendingPrompt, PtyAgentState, RuntimeEvent,
     SessionState,
 };
-use tokio::sync::broadcast::error::RecvError;
-use tokio::sync::oneshot;
-use tokio::sync::oneshot::error::TryRecvError;
+use tokio::sync::broadcast::{self, error::RecvError};
+use tokio::sync::oneshot::{self, error::TryRecvError};
+use tokio::sync::watch;
 
 use super::AgentControlService;
 use super::prompts::shown_prompt;
@@ -28,6 +28,7 @@ use crate::runtime::sessions::wake::open_background_tasks;
 use crate::runtime::shutdown::TrackedTask;
 use crate::store::SessionLogEntry;
 
+const HAND_ON_POLL: std::time::Duration = std::time::Duration::from_millis(10);
 const REPLY_CHARS: usize = 8_000;
 
 type Waits = HashMap<(String, String), Told>;
@@ -163,6 +164,7 @@ pub(crate) struct ChildNotices {
     /// Each child's newest notice, which closes once it is sent or dropped.
     lines: Mutex<HashMap<String, oneshot::Receiver<()>>>,
     continued: Mutex<HashMap<String, Continued>>,
+    stopping: watch::Sender<bool>,
 }
 
 type HeldEnd = (f64, f64);
@@ -262,6 +264,32 @@ impl ChildNotices {
             ahead: lines.insert(child.to_string(), last),
             _gone: gone,
         }
+    }
+
+    pub(crate) async fn server_stopping(&self) {
+        let _ = (self.stopping.subscribe())
+            .wait_for(|stopping| *stopping)
+            .await;
+    }
+
+    pub(crate) fn is_server_stopping(&self) -> bool {
+        *self.stopping.borrow()
+    }
+
+    pub(crate) fn server_stops(&self) {
+        self.stopping.send_replace(true);
+    }
+
+    pub(crate) async fn hand_on_all(&self) {
+        while self.any_in_line() {
+            tokio::time::sleep(HAND_ON_POLL).await;
+        }
+    }
+
+    fn any_in_line(&self) -> bool {
+        locked(&self.lines)
+            .values_mut()
+            .any(|newest| matches!(newest.try_recv(), Err(TryRecvError::Empty)))
     }
 
     pub(crate) fn relay(&self, ask: RelayedAsk, spawner: AgentCaller, project: String) {
@@ -723,10 +751,23 @@ pub(crate) fn spawn_worker(
     let runtime = Arc::downgrade(runtime);
     TrackedTask::spawn(async move |stop| {
         let mut children: HashMap<String, Child> = HashMap::new();
+        let mut stopping = false;
         loop {
-            let event = tokio::select! {
-                event = events.recv() => event,
-                _ = stop.notified() => return,
+            let event = match stopping {
+                true => match events.try_recv() {
+                    Ok(event) => Ok(event),
+                    Err(broadcast::error::TryRecvError::Lagged(missed)) => {
+                        Err(RecvError::Lagged(missed))
+                    }
+                    Err(_) => return,
+                },
+                false => tokio::select! {
+                    event = events.recv() => event,
+                    _ = stop.notified() => {
+                        stopping = true;
+                        continue;
+                    }
+                },
             };
             let Some(rt) = runtime.upgrade() else {
                 return;
@@ -898,6 +939,67 @@ async fn notice_asks(rt: &HyprlayerRuntime, children: &mut HashMap<String, Child
             Some(guard),
             Some(rt.child_notices.line_up(id)),
         );
+    }
+}
+
+pub(crate) async fn notify_stopped_not_resumed(
+    rt: &HyprlayerRuntime,
+    id: &str,
+    stopped_sessions: &HashSet<String>,
+) {
+    let Some((spawner, project, label)) = session_spawner(rt, id).await else {
+        return;
+    };
+    if spawner_stayed_stopped(rt, &spawner, stopped_sessions).await {
+        tracing::info!(
+            "session {id}: stopped, not resumed; no notice for {} (stayed stopped)",
+            spawner.id()
+        );
+        return;
+    }
+    let text = notice(&label, "session", id, "was stopped, not resumed.");
+    tracing::info!(
+        "session {id}: stopped, not resumed; notice raised for {}",
+        spawner.id()
+    );
+    rt.agent_control().notify_spawner_guarded(
+        spawner,
+        project,
+        text,
+        None,
+        Some(rt.child_notices.line_up(id)),
+    );
+}
+
+async fn spawner_stayed_stopped(
+    rt: &HyprlayerRuntime,
+    spawner: &AgentCaller,
+    stopped_sessions: &HashSet<String>,
+) -> bool {
+    match spawner {
+        AgentCaller::Terminal { terminal_id } => rt.pty_agents.snapshot(terminal_id).is_none(),
+        AgentCaller::Session { session_id } => {
+            if stopped_sessions.contains(session_id) {
+                return true;
+            }
+            if rt.sessions().is_live(session_id).await {
+                return false;
+            }
+            let (db, sid) = (rt.db.clone(), session_id.clone());
+            if super::blocking(move || db.session_person_stopped(&sid))
+                .await
+                .unwrap_or(false)
+            {
+                return true;
+            }
+            let Ok(Some(session)) = rt.sessions().get(session_id).await else {
+                return false;
+            };
+            let Ok(log) = rt.sessions().log(session_id).await else {
+                return false;
+            };
+            crate::runtime::sessions::wake::stop_stands(session.harness, &log)
+        }
     }
 }
 
@@ -1169,6 +1271,50 @@ async fn hearer(rt: &HyprlayerRuntime, spawner: AgentCaller) -> AgentCaller {
     }
 }
 
+pub(crate) fn on_pty_ask(
+    rt: &HyprlayerRuntime,
+    terminal_id: &str,
+    tool: Option<(String, Option<String>)>,
+) {
+    let Some(link) = rt.agent_links.get(terminal_id) else {
+        return;
+    };
+    let Some(now) = rt.pty_agents.snapshot(terminal_id) else {
+        return;
+    };
+    if !asking(now.agent.state) {
+        return;
+    }
+    let Some(handle) = rt.handle.upgrade() else {
+        return;
+    };
+    let place = rt.child_notices.line_up(terminal_id);
+    let (terminal_id, spawner) = (terminal_id.to_string(), link.parent);
+    tokio::spawn(async move {
+        let spawner = hearer(&handle, spawner).await;
+        let label = now
+            .agent
+            .title
+            .clone()
+            .unwrap_or_else(|| now.agent.engine_id.clone());
+        let (body, guard) = pty_ask(&now, tool).await;
+        if !guard.still_valid(&handle).await {
+            return;
+        }
+        let Ok(workstream) = handle.workstreams().find(&now.agent.workstream_id).await else {
+            return;
+        };
+        let text = notice(&label, "terminal", &terminal_id, &body);
+        handle.agent_control().notify_spawner_guarded(
+            spawner,
+            workstream.project_path,
+            text,
+            Some(guard),
+            Some(place),
+        );
+    });
+}
+
 /// A PTY child's hook signal, folded already: a new ask, or a `Stop` ending its turn.
 pub(crate) fn on_pty_signal(
     rt: &HyprlayerRuntime,
@@ -1183,6 +1329,14 @@ pub(crate) fn on_pty_signal(
         return;
     };
     let asked = !asking(before) && asking(now.agent.state);
+    if asked {
+        let tool = signal
+            .tool_name
+            .clone()
+            .map(|name| (name, signal.tool_target.clone()));
+        on_pty_ask(rt, terminal_id, tool);
+        return;
+    }
     let ended = signal.event == "Stop"
         && before != PtyAgentState::Idle
         && now.agent.state == PtyAgentState::Idle;
@@ -1190,7 +1344,7 @@ pub(crate) fn on_pty_signal(
         rt.child_notices
             .awaited(terminal_id, link.parent.id(), ChildTurn::Count(now.turn))
     };
-    if !(asked || ended) || (ended && awaited()) {
+    if !ended || awaited() {
         return;
     }
     let Some(handle) = rt.handle.upgrade() else {
@@ -1198,10 +1352,6 @@ pub(crate) fn on_pty_signal(
     };
     let place = rt.child_notices.line_up(terminal_id);
     let (terminal_id, spawner) = (terminal_id.to_string(), link.parent);
-    let tool = signal
-        .tool_name
-        .clone()
-        .map(|name| (name, signal.tool_target.clone()));
     tokio::spawn(async move {
         let spawner = hearer(&handle, spawner).await;
         let label = now
@@ -1209,22 +1359,19 @@ pub(crate) fn on_pty_signal(
             .title
             .clone()
             .unwrap_or_else(|| now.agent.engine_id.clone());
-        let (body, guard) = match asked {
-            true => pty_ask(&now, tool).await,
-            false => (
-                turn_end(
-                    now.agent
-                        .last_reply
-                        .as_deref()
-                        .filter(|_| !now.agent.last_reply_stale),
-                ),
-                NoticeGuard::PtyIdle {
-                    terminal_id: terminal_id.clone(),
-                    spawner_id: spawner.id().to_string(),
-                    turn: now.turn,
-                },
+        let (body, guard) = (
+            turn_end(
+                now.agent
+                    .last_reply
+                    .as_deref()
+                    .filter(|_| !now.agent.last_reply_stale),
             ),
-        };
+            NoticeGuard::PtyIdle {
+                terminal_id: terminal_id.clone(),
+                spawner_id: spawner.id().to_string(),
+                turn: now.turn,
+            },
+        );
         if !guard.still_valid(&handle).await {
             return;
         }

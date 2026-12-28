@@ -86,7 +86,16 @@ pub(crate) fn declined_message(echo: &SessionEvent) -> Option<SessionEvent> {
     Some(SessionEvent::CommandLifecycle {
         command_uuid: id.clone(),
         state: "cancelled".into(),
+        cause: None,
     })
+}
+
+pub(crate) fn read_message(client_message_id: String) -> SessionEvent {
+    SessionEvent::CommandLifecycle {
+        command_uuid: client_message_id,
+        state: "started".into(),
+        cause: None,
+    }
 }
 
 /// The cumulative usage a driver has parsed so far: its process's, or Codex's thread's.
@@ -187,6 +196,10 @@ pub trait AgentDriver: Send + Sync {
 
     fn interrupt(&self) -> Result<()>;
 
+    fn stay_stopped(&self) -> Result<()> {
+        Ok(())
+    }
+
     // WHY: agy can carry a stopped prompt out later, so a Stop is stored with the ones it left open.
     fn open_prompts(&self) -> Vec<OpenPrompt> {
         Vec::new()
@@ -194,6 +207,11 @@ pub trait AgentDriver: Send + Sync {
 
     fn decline_unread(&self) -> Vec<SessionEvent> {
         Vec::new()
+    }
+
+    // WHY: a message can wait unread in claude's stdin, so its echo is no proof that it was read.
+    fn tells_reads(&self) -> bool {
+        false
     }
 
     fn reports_context(&self) -> bool {
@@ -298,6 +316,12 @@ impl AgentDriver for ClaudeDriver {
     }
     fn interrupt(&self) -> Result<()> {
         self.interrupt()
+    }
+    fn stay_stopped(&self) -> Result<()> {
+        self.stay_stopped()
+    }
+    fn tells_reads(&self) -> bool {
+        true
     }
     fn reports_context(&self) -> bool {
         self.reports_context()

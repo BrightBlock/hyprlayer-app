@@ -70,6 +70,7 @@ fn soft_pill(label: impl Into<SharedString>, tone: Tone, ground: Ground, t: &Tok
         .px(zpx(6.0))
         .py(zpx(1.0))
         .rounded(zpx(3.0))
+        .whitespace_nowrap()
         .bg(bg)
         .text_color(ink)
         .child(label.into())

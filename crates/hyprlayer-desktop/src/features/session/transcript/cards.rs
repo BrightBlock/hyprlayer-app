@@ -1,10 +1,11 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, ClickEvent, Context, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, TextOverflow, canvas, div,
-    relative,
+    SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, TextOverflow, canvas,
+    div, relative,
 };
 use hyprlayer_client::session::transcript::ToolResult;
+use hyprlayer_core::SessionState;
 use hyprlayer_ui::button::{Look, Scale, web_button, web_button_state};
 use hyprlayer_ui::icon::{Key, Size, icon, spinner};
 use hyprlayer_ui::scale::zpx;
@@ -13,7 +14,9 @@ use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use hyprlayer_ui::{fonts, markdown};
 
-use super::super::rows::{Ask, Body, Permission, Plan, Row, Status, Tool};
+use super::super::lead_sign_in;
+use super::super::model::SignInAt;
+use super::super::rows::{Ask, Body, Permission, Plan, Row, Sent, Status, Tool};
 use super::super::store::QueuedMessage;
 use super::super::subagents::Left;
 use super::image_cache::Picture;
@@ -160,6 +163,65 @@ impl Transcript {
         block
             .child(body)
             .children(self.tool_images(id, tool, cx))
+            .into_any_element()
+    }
+
+    pub(super) fn sent(&mut self, id: &str, sent: &Sent, cx: &mut Context<Self>) -> AnyElement {
+        let t = tokens(cx);
+        let open = self.open.contains(id);
+        let why = sent.delivery.why();
+        let header = step(&format!("{id}#toggle"), cx)
+            .on_click(self.toggler(id.to_string(), cx))
+            .text_color(t.ink_dim)
+            .child(if sent.delivery.running() {
+                spinner(Size::Xs, t.ink_dim).into_any_element()
+            } else {
+                icon(Key::Agents, Size::Xs).into_any_element()
+            })
+            .child(
+                div()
+                    .max_w(relative(0.6))
+                    .flex_shrink_0()
+                    .truncate()
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(t.ink)
+                    .child(sent.label.clone()),
+            )
+            .when_some(sent.delivery.words(), |el, words| {
+                let words = format!("· {words}");
+                let (line, bad) = match why {
+                    Some(why) => (format!("{words}  · {why}"), Some(0..words.len())),
+                    None => (words, None),
+                };
+                el.child(
+                    div().min_w_0().truncate().child(
+                        StyledText::new(line)
+                            .with_highlights(bad.map(|range| (range, t.bad_ink.into()))),
+                    ),
+                )
+            })
+            .child(chevron(open, None, cx));
+        let body = open.then(|| {
+            div()
+                .mt(zpx(4.))
+                .flex()
+                .flex_col()
+                .gap(zpx(8.))
+                .border_l_1()
+                .border_color(t.edge)
+                .pl(zpx(12.))
+                .child(self.report(&format!("{id}#text"), &sent.text, cx))
+                .children(
+                    (sent.result.as_ref())
+                        .map(|result| self.output(&format!("{id}#result"), result, cx)),
+                )
+        });
+        div()
+            .flex()
+            .flex_col()
+            .typed(Type::Ui)
+            .child(header)
+            .children(body)
             .into_any_element()
     }
 
@@ -568,20 +630,19 @@ impl Transcript {
 
     /// `AuthPromptCard`.
     pub(super) fn auth_card(&self, id: &str, cx: &mut Context<Self>) -> AnyElement {
-        let label = self
-            .model
-            .read(cx)
-            .entry()
-            .map_or("The agent", |e| harness_label(e.harness));
+        let model = self.model.read(cx);
+        let title = match model.sign_in_at(cx) {
+            SignInAt::Lead => lead_sign_in::TITLE.to_string(),
+            SignInAt::Harness | SignInAt::Unknown => {
+                let label = (model.entry()).map_or("The agent", |e| harness_label(e.harness));
+                format!("{label} couldn't sign in")
+            }
+        };
         tracked_with(
             || format!("auth:{id}"),
             q_card(cx)
                 .relative()
-                .child(card_title(
-                    Key::Lock,
-                    &format!("{label} couldn't sign in"),
-                    cx,
-                ))
+                .child(card_title(Key::Lock, &title, cx))
                 .child(self.auth_actions(id, false, cx)),
         )
         .into_any_element()
@@ -603,30 +664,39 @@ impl Transcript {
             true => (Look::Ghost, Look::Primary),
             false => (Look::Primary, Look::Ghost),
         };
-        let settings = tracked(
-            settings.clone(),
-            web_button_state(
-                settings,
-                format!("Open {} settings", harness_label(harness)),
-                settings_look,
-                Scale::Md,
-                false,
-                retrying,
-                cx,
-            )
-            .when(!retrying, |el| {
-                el.on_click(
-                    cx.listener(move |_, _, _, cx| cx.emit(TranscriptEvent::OpenSettings(harness))),
+        let settings = match model.read(cx).sign_in_at(cx) {
+            SignInAt::Lead => {
+                let (connection, io) = model.read(cx).link();
+                let id = format!("auth:{id}:sign-in");
+                lead_sign_in::button(id, settings_look, retrying, &connection, &io, cx)
+            }
+            SignInAt::Harness | SignInAt::Unknown => tracked(
+                settings.clone(),
+                web_button_state(
+                    settings,
+                    format!("Open {} settings", harness_label(harness)),
+                    settings_look,
+                    Scale::Md,
+                    false,
+                    retrying,
+                    cx,
                 )
-            }),
-        );
+                .when(!retrying, |el| {
+                    el.on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(TranscriptEvent::OpenSettings(harness))
+                    }))
+                }),
+            )
+            .into_any_element(),
+        };
         let retry = tracked(
             retry.clone(),
             web_button_state(retry, "Retry", retry_look, Scale::Md, retrying, false, cx)
                 .when(!retrying, |el| {
                     el.on_click(move |_, _, cx| model.update(cx, |m, cx| m.retry_auth(cx)))
                 }),
-        );
+        )
+        .into_any_element();
         let [first, second] = match retry_first {
             true => [retry, settings],
             false => [settings, retry],
@@ -685,13 +755,18 @@ impl Transcript {
                     .on_click(self.toggler(id.to_string(), cx))
                     .child(
                         div()
+                            .min_w_0()
                             .flex()
                             .items_center()
                             .gap(zpx(4.))
                             .typed(Type::Ui)
                             .text_color(t.ink_dim)
-                            .child(icon(Key::Warning, Size::Xs).text_color(t.warn))
-                            .child(detail.to_string()),
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .child(icon(Key::Warning, Size::Xs).text_color(t.warn)),
+                            )
+                            .child(div().min_w_0().child(detail.to_string())),
                     )
                     .child(chevron(open, None, cx)),
             )
@@ -802,8 +877,12 @@ impl Transcript {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = tokens(cx);
-        let state = if message.undelivered && message.client_message_id.is_none() {
-            "Not delivered: the session ended first. Queued to send again"
+        let ended = self.model.read(cx).entry().is_some_and(|e| {
+            e.view.state == SessionState::Crashed
+                || (e.view.state == SessionState::Killed && !e.handed_over)
+        });
+        let state = if message.client_message_id.is_none() && (message.undelivered || ended) {
+            "Not delivered, waiting for you"
         } else {
             "Queued"
         };
@@ -846,7 +925,10 @@ impl Transcript {
                     .typed(Type::UiSm)
                     .text_color(t.ink_dim)
                     .child(icon(Key::Queued, Size::Xs))
-                    .child(state)
+                    .child(tracked_with(
+                        || format!("queued:{index}:state:{state}"),
+                        div().relative().child(state),
+                    ))
                     .when(cancel, |el| {
                         el.child(tracked(
                             cancel_id.clone(),

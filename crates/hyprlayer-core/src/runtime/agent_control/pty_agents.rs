@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, mpsc};
 use std::time::{Duration, Instant};
 
 use hyprlayer_models::{
@@ -22,7 +22,8 @@ use super::pty_controls::{
     codex_dialog, codex_open_elsewhere, codex_ready, covered, folder_trust, footer_mode, ready,
 };
 use super::rollout::RolloutTail;
-use crate::codex::protocol::plan_events;
+use crate::codex::protocol::{is_auto_reviewer, plan_events};
+use crate::runtime::HyprlayerRuntime;
 use crate::runtime::terminal_registry::TerminalRegistry;
 use crate::store::{Db, PtyAgentRow, PtyAgentSync, now_ms};
 use crate::task_list::EventFold;
@@ -35,6 +36,7 @@ pub(crate) const CODEX_ENGINE: &str = "codex";
 /// How long a resumed embedded codex gets to show its composer, past an update or hook prompt.
 const COMPOSER_WAIT: Duration = Duration::from_secs(600);
 const COMPOSER_POLL: Duration = Duration::from_millis(250);
+const DEFERRED_ASK_POLL: Duration = Duration::from_millis(100);
 pub(crate) const ANTIGRAVITY_ENGINE: &str = "antigravity";
 pub(crate) const OPENCODE_ENGINE: &str = "opencode";
 
@@ -108,6 +110,9 @@ struct Entry {
     reply: Option<String>,
     /// The tools whose asks are open, so only one of their own `PostToolUse`s ends an ask.
     asks: Vec<ToolKey>,
+    approvals_reviewer: Option<String>,
+    deferred_asks: Vec<ToolKey>,
+    deferred_watch: bool,
     run: ActionRun,
     /// `Some` while a settle task runs; each input re-arms it rather than spawning another.
     settle: Option<SettleArm>,
@@ -181,6 +186,7 @@ pub struct PtyAgents {
     events: broadcast::Sender<RuntimeEvent>,
     terminals: Arc<TerminalRegistry>,
     links: Arc<AgentLinks>,
+    runtime: Weak<HyprlayerRuntime>,
     launch_root: PathBuf,
     store: PtyStore,
     /// Stopped `(terminal_id, provider_session_id)` pairs whose transcript held no reply,
@@ -285,6 +291,7 @@ impl PtyAgents {
         terminals: Arc<TerminalRegistry>,
         links: Arc<AgentLinks>,
         db: Arc<Db>,
+        runtime: Weak<HyprlayerRuntime>,
     ) -> Self {
         let launch_root = app_data_dir.join("agent-control").join("launch");
         if let Err(e) = std::fs::remove_dir_all(&launch_root)
@@ -301,6 +308,7 @@ impl PtyAgents {
             events,
             terminals,
             links,
+            runtime,
             launch_root,
             store: PtyStore::spawn(db),
             empty_reply_cache: Mutex::new(HashSet::new()),
@@ -517,6 +525,9 @@ impl PtyAgents {
                 ask: 0,
                 reply: None,
                 asks: Vec::new(),
+                approvals_reviewer: None,
+                deferred_asks: Vec::new(),
+                deferred_watch: false,
                 run: ActionRun::default(),
                 settle: None,
                 emitted_at: None,
@@ -813,12 +824,15 @@ impl PtyAgents {
     /// A spawner answered the lone prompt it read as ask `ask`, so a wait right after doesn't still
     /// see it asking. An ask opened since is left alone, and a prompt shown before the session
     /// starts goes back to `Starting`, for `SessionStart` to idle it.
-    pub(crate) fn answered(self: &Arc<Self>, terminal_id: &str, ask: u64) {
+    pub(crate) fn answered(self: &Arc<Self>, terminal_id: &str, ask: u64, hold: Option<&str>) {
         let mut entries = lock(&self.entries);
         let Some(entry) = entries.get_mut(terminal_id) else {
             return;
         };
-        if entry.ask != ask || !asking(entry.agent.state) || entry.asks.len() > 1 {
+        let more_open = entry.remote.as_ref().map_or(entry.asks.len() > 1, |r| {
+            r.has_open_approval(entry.ask, hold)
+        });
+        if entry.ask != ask || !asking(entry.agent.state) || more_open {
             return;
         }
         let before = entry.agent.clone();
@@ -892,29 +906,99 @@ impl PtyAgents {
         self.apply(terminal_id, &signal);
     }
 
-    /// The ask a codex app-server's approval request arrived in.
-    #[cfg(unix)]
-    pub(crate) fn ask_of(&self, terminal_id: &str) -> Option<u64> {
-        lock(&self.entries).get(terminal_id).map(|e| e.ask)
+    pub(crate) fn notify_spawner_asking(&self, terminal_id: &str, tool: Option<ToolKey>) {
+        if let Some(rt) = self.runtime.upgrade() {
+            super::notices::on_pty_ask(&rt, terminal_id, tool);
+        }
     }
 
-    /// A codex app-server's approval, requested in ask `ask`, was answered. Of several open asks
-    /// the oldest goes, as codex shows its approvals one at a time; a later ask is left alone.
+    pub(crate) async fn sync_rollout_before_ask(
+        self: &Arc<Self>,
+        terminal_id: &str,
+        signal: &AgentSignal,
+    ) {
+        if signal.event != "PermissionRequest" {
+            return;
+        }
+        let target = {
+            let entries = lock(&self.entries);
+            let Some(entry) = entries.get(terminal_id) else {
+                return;
+            };
+            if entry.agent.engine_id != CODEX_ENGINE
+                || entry.remote.is_some()
+                || !speaks_for(signal, &entry.agent)
+            {
+                return;
+            }
+            let Some(path) = signal.transcript_path.as_ref() else {
+                return;
+            };
+            let session = signal_session(signal)
+                .or(entry.agent.provider_session_id.as_deref())
+                .map(str::to_string);
+            (entry.rollout.clone(), PathBuf::from(path), session)
+        };
+        let (tail, path, session) = target;
+        let delta = tokio::task::spawn_blocking(move || {
+            let mut tail = lock(&tail);
+            tail.read(&path)
+        })
+        .await;
+        let Ok(Ok(mut delta)) = delta else {
+            return;
+        };
+        let mut entries = lock(&self.entries);
+        let entry = entries
+            .get_mut(terminal_id)
+            .filter(|entry| entry.agent.provider_session_id == session);
+        if let Some(entry) = entry {
+            let before = entry.agent.clone();
+            if let Some(reviewer) = delta.approvals_reviewer.take() {
+                entry.approvals_reviewer = Some(reviewer);
+            }
+            delta.apply(&mut entry.agent.status);
+            self.publish(entry, terminal_id, &before);
+        }
+    }
+
     #[cfg(unix)]
-    pub(crate) fn approval_resolved(self: &Arc<Self>, terminal_id: &str, ask: u64) {
+    pub(crate) fn remote_ask(
+        self: &Arc<Self>,
+        terminal_id: &str,
+        is_question: bool,
+    ) -> Option<(u64, bool)> {
+        let mut entries = lock(&self.entries);
+        let entry = entries.get_mut(terminal_id)?;
+        let before = entry.agent.clone();
+        if !asking(entry.agent.state) {
+            entry.agent.state = match is_question {
+                true => PtyAgentState::AwaitingQuestion,
+                false => PtyAgentState::AwaitingPermission,
+            };
+            entry.agent.last_reply_stale = entry.agent.last_reply.is_some();
+            self.publish(entry, terminal_id, &before);
+            return Some((entry.ask, true));
+        }
+        Some((entry.ask, false))
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn approval_resolved(
+        self: &Arc<Self>,
+        terminal_id: &str,
+        ask: u64,
+        remaining: bool,
+    ) {
         let mut entries = lock(&self.entries);
         let Some(entry) = entries.get_mut(terminal_id) else {
             return;
         };
-        if entry.ask != ask || entry.agent.state != PtyAgentState::AwaitingPermission {
+        if entry.ask != ask || !asking(entry.agent.state) || remaining {
             return;
         }
         let before = entry.agent.clone();
-        if entry.asks.len() > 1 {
-            entry.asks.remove(0);
-        } else {
-            close_ask(entry);
-        }
+        close_ask(entry);
         self.publish(entry, terminal_id, &before);
     }
 
@@ -1080,15 +1164,51 @@ impl PtyAgents {
             unprompt(&mut entry.agent, under);
         }
         let remote = entry.remote.clone();
-        fold(
-            &mut entry.agent,
-            &mut entry.asks,
-            &mut entry.session_id_captured,
-            &mut entry.pending_tasks,
-            &entry.dead_task_ids,
-            &mut entry.finished_task_ids,
-            signal,
-        );
+        let auto_review_ask = entry.agent.engine_id == CODEX_ENGINE
+            && signal.event == "PermissionRequest"
+            && match &remote {
+                Some(remote) => remote.auto_reviews_approvals(),
+                None => {
+                    entry.codex_screen.is_some()
+                        && entry
+                            .approvals_reviewer
+                            .as_deref()
+                            .is_some_and(is_auto_reviewer)
+                }
+            };
+        let keep_asking = remote
+            .as_ref()
+            .is_some_and(|r| r.has_open_approval(entry.ask, None));
+        fold(entry, signal, auto_review_ask, keep_asking);
+        if signal.event == "SessionStart"
+            && entry.agent.provider_session_id != before.provider_session_id
+        {
+            entry.approvals_reviewer = None;
+            entry.deferred_asks.clear();
+        }
+        let mut spawn_deferred_watch = None;
+        if auto_review_ask && remote.is_none() {
+            let key = (
+                signal.tool_name.clone().unwrap_or_default(),
+                signal.tool_target.clone(),
+            );
+            entry.deferred_asks.push(key);
+            if !entry.deferred_watch {
+                entry.deferred_watch = true;
+                spawn_deferred_watch = entry.codex_screen.clone();
+            }
+        } else if signal.event == "PostToolUse"
+            && let Some(key) = signal
+                .tool_name
+                .clone()
+                .map(|name| (name, signal.tool_target.clone()))
+            && let Some(at) = entry.deferred_asks.iter().position(|a| *a == key)
+        {
+            entry.deferred_asks.remove(at);
+        }
+        if !mid_turn(entry.agent.state) {
+            entry.deferred_asks.clear();
+        }
         let finished = (signal.event == "PostToolUse")
             .then(|| signal.tool_name.clone())
             .flatten()
@@ -1146,6 +1266,9 @@ impl PtyAgents {
             self.save(entry);
         }
         drop(entries);
+        if let Some(screen) = spawn_deferred_watch {
+            self.watch_codex_deferred_ask(terminal_id, screen);
+        }
         if let Some((tail, path, session)) = rollout {
             self.read_rollout(terminal_id, tail, path, session);
         }
@@ -1325,7 +1448,7 @@ impl PtyAgents {
         let id = terminal_id.to_string();
         tokio::task::spawn_blocking(move || {
             let mut tail = lock(&tail);
-            let delta = match tail.read(&path) {
+            let mut delta = match tail.read(&path) {
                 Ok(delta) => delta,
                 Err(e) => {
                     tracing::debug!("codex rollout {} unread: {e}", path.display());
@@ -1338,10 +1461,78 @@ impl PtyAgents {
                 .filter(|entry| entry.agent.provider_session_id == session);
             if let Some(entry) = entry {
                 let before = entry.agent.clone();
+                if let Some(reviewer) = delta.approvals_reviewer.take() {
+                    entry.approvals_reviewer = Some(reviewer);
+                }
                 delta.apply(&mut entry.agent.status);
                 agents.publish(entry, &id, &before);
             }
         });
+    }
+
+    fn watch_codex_deferred_ask(self: &Arc<Self>, terminal_id: &str, screen: Arc<Screen>) {
+        let agents = self.clone();
+        let id = terminal_id.to_string();
+        tokio::spawn(async move {
+            loop {
+                let state = {
+                    let mut entries = lock(&agents.entries);
+                    match entries.get_mut(&id) {
+                        Some(entry)
+                            if !entry.deferred_asks.is_empty() && mid_turn(entry.agent.state) =>
+                        {
+                            Some(asking(entry.agent.state))
+                        }
+                        Some(entry) => {
+                            entry.deferred_watch = false;
+                            None
+                        }
+                        None => None,
+                    }
+                };
+                let Some(already_asking) = state else {
+                    return;
+                };
+                if !already_asking && screen.rows().as_deref().is_some_and(codex_dialog) {
+                    agents.promote_deferred_ask(&id);
+                }
+                tokio::time::sleep(DEFERRED_ASK_POLL).await;
+            }
+        });
+    }
+
+    fn promote_deferred_ask(self: &Arc<Self>, terminal_id: &str) {
+        let promoted = {
+            let mut entries = lock(&self.entries);
+            let Some(entry) = entries.get_mut(terminal_id) else {
+                return;
+            };
+            if entry.deferred_asks.is_empty()
+                || asking(entry.agent.state)
+                || !mid_turn(entry.agent.state)
+            {
+                return;
+            }
+            let before = entry.agent.clone();
+            let tool = entry
+                .deferred_asks
+                .last()
+                .filter(|(name, _)| !name.is_empty())
+                .cloned();
+            let keys: Vec<ToolKey> = entry
+                .deferred_asks
+                .drain(..)
+                .filter(|(name, _)| !name.is_empty())
+                .collect();
+            entry.asks.extend(keys);
+            entry.agent.state = PtyAgentState::AwaitingPermission;
+            entry.agent.last_reply_stale = entry.agent.last_reply.is_some();
+            self.publish(entry, terminal_id, &before);
+            Some(tool)
+        };
+        if let Some(tool) = promoted {
+            self.notify_spawner_asking(terminal_id, tool);
+        }
     }
 
     /// Off the async runtime: reads newly appended Claude transcript lines for background tasks
@@ -1882,15 +2073,16 @@ fn settles(state: PtyAgentState, mirrored: bool) -> bool {
     }
 }
 
-fn fold(
-    agent: &mut PtyAgent,
-    asks: &mut Vec<ToolKey>,
-    session_id_captured: &mut bool,
-    pending_tasks: &mut Vec<AgentTask>,
-    dead_task_ids: &HashSet<String>,
-    finished_task_ids: &mut HashSet<String>,
-    signal: &AgentSignal,
-) {
+fn fold(entry: &mut Entry, signal: &AgentSignal, auto_review_ask: bool, keep_asking: bool) {
+    let Entry {
+        agent,
+        asks,
+        session_id_captured,
+        pending_tasks,
+        dead_task_ids,
+        finished_task_ids,
+        ..
+    } = entry;
     let was_asking = asking(agent.state);
     let tool = || {
         signal
@@ -1967,7 +2159,7 @@ fn fold(
         "PostToolUse" if was_asking => {
             if let Some(at) = tool().and_then(|key| asks.iter().position(|a| *a == key)) {
                 asks.remove(at);
-                if asks.is_empty() {
+                if asks.is_empty() && !keep_asking {
                     agent.state = PtyAgentState::Working;
                     agent.activity = tool_activity();
                 }
@@ -1977,6 +2169,12 @@ fn fold(
             agent.state = PtyAgentState::Working;
             agent.activity = tool_activity();
             agent.last_reply_stale = agent.last_reply.is_some();
+        }
+        "PermissionRequest" if auto_review_ask => {
+            if !was_asking {
+                agent.state = PtyAgentState::Working;
+                agent.last_reply_stale = agent.last_reply.is_some();
+            }
         }
         "PermissionRequest" => {
             agent.state = PtyAgentState::AwaitingPermission;

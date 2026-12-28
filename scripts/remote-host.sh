@@ -57,7 +57,6 @@ case "$cmd" in
     docker build --quiet --build-arg "RUST_VERSION=$rust" \
       --tag hyprlayer-builder/windows "$ROOT/scripts/builders/windows" > /dev/null
     args=${*:---workspace --all-targets}
-    "$ROOT/scripts/sweep-target-volumes.sh" "hyprlayer-builder-windows-target-$KEY"
     docker run --rm --init -v "$src:/src:ro" \
       --mount "type=volume,src=hyprlayer-builder-windows-target-$KEY,dst=/target,volume-label=hyprlayer.per-checkout=1" \
       -v hyprlayer-builder-windows-cargo:/usr/local/cargo/registry --entrypoint bash hyprlayer-builder/windows -c \

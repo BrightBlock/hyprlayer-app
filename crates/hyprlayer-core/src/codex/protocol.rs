@@ -24,6 +24,10 @@ pub enum Incoming {
     },
 }
 
+pub(crate) fn is_auto_reviewer(reviewer: &str) -> bool {
+    matches!(reviewer, "auto_review" | "guardian_subagent")
+}
+
 pub fn decode_line(line: &str) -> Option<Incoming> {
     let trimmed = line.trim();
     if trimmed.is_empty() {
@@ -554,6 +558,9 @@ impl Translator {
             "item/commandExecution/outputDelta" => Vec::new(),
             // Codex marks plan deltas experimental and may not match the completed item.
             "item/plan/delta" => Vec::new(),
+            "item/autoApprovalReview/started"
+            | "item/autoApprovalReview/completed"
+            | "autoApprovalReview/strictReviewRequired" => Vec::new(),
             "item/started" => self.item_started(p.get("item").unwrap_or(&Value::Null)),
             "item/completed" => self.item_completed(
                 p.get("item").unwrap_or(&Value::Null),
@@ -607,7 +614,7 @@ impl Translator {
             return vec![SessionEvent::PermissionResolved {
                 request_id,
                 allow: false,
-                withdrawn: false,
+                withdrawn: true,
                 by: None,
             }];
         }
@@ -621,7 +628,7 @@ impl Translator {
                 self.pending_questions.remove(&request_id);
                 SessionEvent::QuestionAnswered {
                     request_id,
-                    withdrawn: false,
+                    withdrawn: true,
                     by: None,
                 }
             })

@@ -1,9 +1,10 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use hyprlayer_models::goal::GoalEndReason;
-use hyprlayer_models::session::QuestionAnswers;
+use hyprlayer_models::session::{CommandCause, QuestionAnswers};
 use hyprlayer_models::{
     AgentCaller, ContextBreakdown, RelaunchReason, SessionContext, SessionGlance, SessionOrigin,
 };
@@ -21,7 +22,7 @@ use crate::claude::{
     ClaudeDriver, ExitOutcome, PermissionMode, SessionEvent, SessionState, SpawnConfig, memory,
 };
 use crate::codex::{
-    CodexDriver, CollabMode, LeadSandbox, PriorTurns, SpawnConfig as CodexSpawnConfig,
+    self, CodexDriver, CollabMode, LeadSandbox, PriorTurns, SpawnConfig as CodexSpawnConfig,
     config_sets_developer_instructions,
 };
 use crate::error::{CoreError, Result};
@@ -32,13 +33,14 @@ use crate::pipeline::{self, Stage};
 use crate::process::binaries::{BinaryKind, parse_semver};
 use crate::review::sidecar;
 use crate::runtime::HyprlayerRuntime;
+use crate::runtime::agent_control::spawn::session_label;
 use crate::runtime::agent_control::{AgentIdentity, TokenGuard, inject, notices};
 use crate::runtime::doc_status;
 use crate::runtime::lead_dirs;
 use crate::skills;
 use crate::store::{
     FirstTurnRecord, HeldMessage, LeadHandoff, LogCursor, NewSession, Session, SessionLogEntry,
-    SessionStart, Workstream,
+    SessionStart, StoredEvent, Workstream, session_event_codec::decode_raw_event,
 };
 use hyprlayer_models::{ClientRef, CutBy, RuntimeEvent, SessionRev, SessionTurns};
 use serde::{Deserialize, Serialize};
@@ -48,16 +50,17 @@ use super::SessionAttachment;
 use super::followup::{self, Followup, FollowupTurn};
 use super::forwarder::{Answers, Halt, Ingress};
 use super::goal_loop::is_idle;
+use super::lead_codex_home::{CodexLeadAuth, LeadCodexHome, auth_mtime, record_last_launch};
 use super::recap;
 use super::registry::LeadLaunch;
-use super::wake::open_background_tasks;
+use super::wake::{open_background_tasks, stop_stands};
 use super::workflow_bridge::{self, WorkflowChannel};
 
 /// How often a cap lift looks again at a session that was mid-turn.
 const LIFT_RETRY: Duration = Duration::from_millis(500);
 
 pub struct SessionService<'a> {
-    runtime: &'a HyprlayerRuntime,
+    pub(super) runtime: &'a HyprlayerRuntime,
 }
 
 impl HyprlayerRuntime {
@@ -627,9 +630,10 @@ impl SessionService<'_> {
         driver: &Arc<dyn AgentDriver>,
         turn: AppTurn<'_>,
     ) -> Result<()> {
+        let shown = super::held::is_shown(self.runtime, session_id, &turn.nonce).await;
         self.runtime
             .session_actors
-            .reserve_user_turn(session_id, turn.nonce.clone(), None, turn.author, false)
+            .reserve_user_turn(session_id, turn.nonce.clone(), None, turn.author, shown)
             .await?;
         let (db, id) = (self.runtime.db.clone(), session_id.to_string());
         if let Err(e) = blocking(move || db.set_session_archived(&id, false)).await {
@@ -1293,7 +1297,7 @@ impl SessionService<'_> {
         if let Some(driver) = self.runtime.session_registry.get(session_id).await {
             tracing::info!("session {session_id}: stopping its harness to relaunch it");
             driver.kill_detached();
-            self.await_exit(session_id).await;
+            self.await_exit(session_id, &driver).await;
         }
     }
 
@@ -1310,7 +1314,7 @@ impl SessionService<'_> {
                 tracing::warn!("session {session_id}: its row keeps the harness's last state: {e}");
             }
             driver.kill_detached();
-            self.await_exit(session_id).await;
+            self.await_exit(session_id, &driver).await;
             super::held::report_undelivered(
                 self.runtime,
                 session_id,
@@ -1321,14 +1325,12 @@ impl SessionService<'_> {
         }
     }
 
-    async fn await_exit(&self, session_id: &str) {
+    pub(crate) async fn await_exit(&self, session_id: &str, driver: &Arc<dyn AgentDriver>) {
         let mut waited_ms = 0u64;
         while self
-            .runtime
-            .session_registry
-            .get(session_id)
+            .live_driver(session_id)
             .await
-            .is_some()
+            .is_some_and(|live| Arc::ptr_eq(&live, driver))
             && waited_ms < 10_000
         {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
@@ -1541,14 +1543,7 @@ impl SessionService<'_> {
         format!("{prompt}\n{}{memory}", lead::CODEX_NOTES)
     }
 
-    /// Everything a codex Lead launches with, refused unless its guarantees can hold.
-    async fn codex_lead(
-        &self,
-        session: &Session,
-        project_path: &str,
-        endpoint: Option<&AgentControlEndpoint>,
-        mode: PermissionMode,
-    ) -> Result<CodexLead> {
+    pub(super) async fn require_lead_codex_version(&self) -> Result<()> {
         let refused = |detail: &str| CoreError::LeadCodexGuard {
             detail: detail.to_string(),
         };
@@ -1570,6 +1565,20 @@ impl SessionService<'_> {
                 }
             }
         }
+        Ok(())
+    }
+
+    async fn codex_lead(
+        &self,
+        session: &Session,
+        project_path: &str,
+        endpoint: Option<&AgentControlEndpoint>,
+        mode: PermissionMode,
+    ) -> Result<CodexLead> {
+        let refused = |detail: &str| CoreError::LeadCodexGuard {
+            detail: detail.to_string(),
+        };
+        self.require_lead_codex_version().await?;
         let endpoint = endpoint.ok_or_else(|| refused("agent control is not available"))?;
         let control = self.runtime.agent_control();
         let scratch = control
@@ -1581,20 +1590,39 @@ impl SessionService<'_> {
             .await?;
         // An app-owned home: the user's exec-policy rules would run commands outside the sandbox,
         // and codex has no switch to ignore them. Only the sign-in is shared.
-        let home = lead_dirs::codex_home(&self.runtime.paths.app_data_dir, &session.id);
-        let auth = self.runtime.paths.codex_home.join("auth.json");
-        let user_config = self.runtime.paths.codex_home.join("config.toml");
-        let home = blocking(move || {
-            link_codex_auth(&auth, &home)?;
-            copy_codex_safe_config(&user_config, &home.join("config.toml"))?;
-            Ok(home)
-        })
-        .await?;
-        if !home.join("auth.json").is_file() {
-            return Err(refused(
-                "the codex Lead needs file-based codex credentials (auth.json); sign in with file storage",
-            ));
-        }
+        let LeadCodexHome {
+            path: home,
+            own_sign_in,
+        } = self.place_lead_codex_home(session).await?;
+        let own_auth = if own_sign_in {
+            self.sync_lead_codex_config(&home).await?;
+            self.require_lead_codex_sign_in(&home).await?;
+            let started_at = SystemTime::now();
+            let launch_seq = self.runtime.lead_codex_sign_in.next_seq();
+            let auth_home = home.clone();
+            let lead_dir = lead_dirs::codex_home(&self.runtime.paths.app_data_dir, &session.id);
+            let auth_mtime = blocking(move || {
+                record_last_launch(&lead_dir, started_at);
+                Ok(auth_mtime(&auth_home))
+            })
+            .await?;
+            Some(CodexLeadAuth {
+                home: home.clone(),
+                started_at,
+                auth_mtime,
+                launch_seq,
+            })
+        } else {
+            let user_config = self.runtime.paths.codex_home.join("config.toml");
+            let config = home.join("config.toml");
+            blocking(move || Ok(copy_codex_safe_config(&user_config, &config)?)).await?;
+            if !home.join("auth.json").is_file() {
+                return Err(refused(
+                    "the codex Lead needs file-based codex credentials (auth.json); sign in with file storage",
+                ));
+            }
+            None
+        };
         let text = |path: &Path| path.to_string_lossy().into_owned();
         Ok(CodexLead {
             env: vec![
@@ -1607,7 +1635,7 @@ impl SessionService<'_> {
                     "projects.{}.trust_level='untrusted'",
                     toml::Value::String(project_path.to_string())
                 ),
-                "cli_auth_credentials_store='file'".to_string(),
+                codex::FILE_SIGN_IN.to_string(),
             ]
             .into_iter()
             .flat_map(|pair| ["-c".to_string(), pair])
@@ -1616,7 +1644,14 @@ impl SessionService<'_> {
                 guard: inject::codex_lead_guard_command(&endpoint.ctl, project_path),
                 writable,
             },
+            own_auth,
         })
+    }
+
+    pub(super) async fn sync_lead_codex_config(&self, home: &Path) -> Result<()> {
+        let user_config = self.runtime.paths.codex_home.join("config.toml");
+        let home = home.to_path_buf();
+        blocking(move || Ok(sync_codex_safe_config(&user_config, &home)?)).await
     }
 
     /// Review notes ride along only for Implement, and never over a user's own instructions.
@@ -2362,7 +2397,7 @@ impl SessionService<'_> {
                 lead_prompt.as_deref(),
             )
             .await;
-        let (driver, rx, launched_mode) = match spawned {
+        let (driver, rx, launched_mode, own_codex_sign_in) = match spawned {
             Ok(spawned) => spawned,
             Err(e) => {
                 tracing::error!("session {session_id}: {described} failed to start: {e}");
@@ -2477,9 +2512,12 @@ impl SessionService<'_> {
             self.runtime.handle.clone(),
             session_id.clone(),
             session.harness,
+            driver.tells_reads(),
+            own_codex_sign_in,
             token,
         );
         if resume {
+            self.stay_stopped(session, driver.as_ref()).await;
             super::held::resend(self.runtime, &session_id, &driver).await;
             let (db, id) = (self.runtime.db.clone(), session_id.clone());
             let _ = blocking(move || db.set_session_person_stopped(&id, false)).await;
@@ -2568,6 +2606,7 @@ impl SessionService<'_> {
         Arc<dyn AgentDriver>,
         broadcast::Receiver<SessionEvent>,
         Option<PermissionMode>,
+        Option<CodexLeadAuth>,
     )> {
         let LaunchSessionParams {
             session,
@@ -2616,7 +2655,7 @@ impl SessionService<'_> {
                         .await
                         .map_err(|detail| CoreError::Opencode { detail })?;
                 let driver: Arc<dyn AgentDriver> = driver;
-                Ok((driver, rx, None))
+                Ok((driver, rx, None, None))
             }
             Harness::Codex => {
                 let bin = self.runtime.binaries.require(BinaryKind::Codex).await?;
@@ -2695,6 +2734,7 @@ impl SessionService<'_> {
                     PriorTurns::default()
                 };
 
+                let own_auth = lead.as_ref().and_then(|lead| lead.own_auth.clone());
                 let (driver, rx) = CodexDriver::spawn(CodexSpawnConfig {
                     codex_bin: bin,
                     cwd: PathBuf::from(&session.cwd),
@@ -2722,7 +2762,7 @@ impl SessionService<'_> {
                     driver.set_collab_mode(Some(CollabMode::Default));
                 }
                 let driver: Arc<dyn AgentDriver> = Arc::new(driver);
-                Ok((driver, rx, Some(permission_mode)))
+                Ok((driver, rx, Some(permission_mode), own_auth))
             }
             Harness::Claude => {
                 let claude = self.runtime.binaries.require(BinaryKind::Claude).await?;
@@ -2842,7 +2882,7 @@ impl SessionService<'_> {
                     claude_version,
                 })?;
                 let driver: Arc<dyn AgentDriver> = Arc::new(driver);
-                Ok((driver, rx, Some(permission_mode)))
+                Ok((driver, rx, Some(permission_mode), None))
             }
             Harness::Antigravity => {
                 let bin = self
@@ -3004,8 +3044,25 @@ impl SessionService<'_> {
                 })
                 .await?;
                 let driver: Arc<dyn AgentDriver> = Arc::new(driver);
-                Ok((driver, rx, Some(permission_mode)))
+                Ok((driver, rx, Some(permission_mode), None))
             }
+        }
+    }
+
+    async fn stay_stopped(&self, session: &Session, driver: &dyn AgentDriver) {
+        let settled = self.runtime.session_actors.settle_arrivals(&session.id);
+        let settled = settled.await;
+        let (db, id, harness) = (self.runtime.db.clone(), session.id.clone(), session.harness);
+        let read = blocking(move || Ok(stop_stands(harness, &db.session_turn_log(&id)?))).await;
+        let told = settled.and(read).and_then(|stands| match stands {
+            true => driver.stay_stopped(),
+            false => Ok(()),
+        });
+        if let Err(e) = told {
+            tracing::warn!(
+                "session {}: not told its stop still stands: {e}",
+                session.id
+            );
         }
     }
 
@@ -3122,6 +3179,9 @@ impl SessionService<'_> {
             live_rewound = outcome.live_rewound,
             "session rewound"
         );
+        for id in outcome.removed.iter().filter_map(sent_id) {
+            super::held::release(self.runtime, &session_id, &id).await;
+        }
 
         if outcome.live_rewound {
             return Ok(RewindSessionOutcome {
@@ -3152,7 +3212,12 @@ impl SessionService<'_> {
             let _ = self
                 .runtime
                 .session_actors
-                .restore_after_failed_relaunch(&session_id, cutoff, outcome.removed)
+                .restore_after_failed_relaunch(
+                    &session_id,
+                    cutoff,
+                    outcome.removed,
+                    outcome.removed_stops,
+                )
                 .await;
             return Err(e);
         }
@@ -3168,50 +3233,7 @@ struct CodexLead {
     env: Vec<(String, String)>,
     args: Vec<String>,
     sandbox: LeadSandbox,
-}
-
-// WHY: one Windows path has several spellings, and remaking a good link needs Developer Mode again.
-fn leads_to(link: &Path, auth: &Path) -> bool {
-    std::fs::read_link(link).is_ok_and(|target| target == auth)
-        || std::fs::canonicalize(link)
-            .and_then(|login| Ok(login == std::fs::canonicalize(auth)?))
-            .unwrap_or(false)
-}
-
-fn link_codex_auth(auth: &Path, home: &Path) -> Result<()> {
-    std::fs::create_dir_all(home)?;
-    let link = home.join("auth.json");
-    match std::fs::symlink_metadata(&link) {
-        Ok(meta) if !meta.file_type().is_symlink() => {
-            return Err(CoreError::LeadCodexSignIn {
-                detail: format!(
-                    "{} is a separate sign-in, not a link to yours. Move it away, then send again.",
-                    link.display()
-                ),
-            });
-        }
-        Ok(_) if leads_to(&link, auth) => return Ok(()),
-        Ok(_) => std::fs::remove_file(&link)?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e.into()),
-    }
-    if !auth.is_file() {
-        return Ok(());
-    }
-    // WHY: never a hard link: codex spends the refresh token, then refuses to save a hard-linked
-    // auth.json, which signs the user out.
-    #[cfg(unix)]
-    let linked = std::os::unix::fs::symlink(auth, &link);
-    #[cfg(windows)]
-    let linked = std::os::windows::fs::symlink_file(auth, &link);
-    linked.map_err(|e| CoreError::LeadCodexSignIn {
-        detail: match crate::skill_sources::repair::refused(&e) {
-            true => "Windows refused to make a symlink to it. Turn on Developer Mode (Settings > \
-                     System > For developers), then send again."
-                .into(),
-            false => format!("Linking to it failed: {e}"),
-        },
-    })
+    own_auth: Option<CodexLeadAuth>,
 }
 
 const CODEX_MODEL_KEYS: [&str; 4] = [
@@ -3230,18 +3252,35 @@ const CODEX_PROVIDER_KEYS: [&str; 5] = [
     "requires_openai_auth",
 ];
 
-fn copy_codex_safe_config(source: &Path, destination: &Path) -> std::io::Result<()> {
+fn safe_config_text(source: &Path) -> std::io::Result<Option<String>> {
     let Ok(text) = std::fs::read_to_string(source) else {
-        return Ok(());
+        return Ok(None);
     };
     let safe = codex_safe_config(&text.parse().map_err(std::io::Error::other)?);
-    if safe.is_empty() {
+    (!safe.is_empty())
+        .then(|| toml::to_string(&safe).map_err(std::io::Error::other))
+        .transpose()
+}
+
+fn copy_codex_safe_config(source: &Path, destination: &Path) -> std::io::Result<()> {
+    match safe_config_text(source)? {
+        Some(text) => std::fs::write(destination, text),
+        None => Ok(()),
+    }
+}
+
+fn sync_codex_safe_config(source: &Path, home: &Path) -> std::io::Result<()> {
+    let wanted = safe_config_text(source)?.unwrap_or_default();
+    let config = home.join("config.toml");
+    if std::fs::read_to_string(&config).unwrap_or_default() == wanted {
         return Ok(());
     }
-    std::fs::write(
-        destination,
-        toml::to_string(&safe).map_err(std::io::Error::other)?,
-    )
+    let next = home.join(format!(".config-{}.toml", uuid::Uuid::new_v4()));
+    let replaced = std::fs::write(&next, wanted).and_then(|()| std::fs::rename(&next, &config));
+    if replaced.is_err() {
+        let _ = std::fs::remove_file(&next);
+    }
+    replaced
 }
 
 /// The user's model and provider choice, with nothing that could carry a literal credential.
@@ -3284,12 +3323,15 @@ fn without_url_credentials(url: &str) -> String {
     parsed.to_string()
 }
 
+#[expect(clippy::too_many_arguments)]
 fn spawn_relay(
     mut rx: broadcast::Receiver<SessionEvent>,
     ingress: Ingress,
     runtime: Weak<HyprlayerRuntime>,
     session_id: String,
     harness: Harness,
+    tells_reads: bool,
+    own_codex_sign_in: Option<CodexLeadAuth>,
     token: Option<TokenGuard>,
 ) {
     // The driver's broadcast drops what a slow reader misses, so it is drained at once
@@ -3316,9 +3358,14 @@ fn spawn_relay(
         // Revoked when the relay ends, not when this function returns.
         let _token = token;
         let mut dropped = Vec::new();
+        let mut shown = HashSet::new();
         let mut came_up = false;
         while let Some(event) = pending.recv().await {
             let rt = runtime.upgrade();
+            let event = match &rt {
+                Some(rt) => name_sender(rt, event).await,
+                None => event,
+            };
             let terminal = matches!(event, SessionEvent::Exited { .. });
             let crashed_at_start = !came_up
                 && matches!(
@@ -3339,6 +3386,7 @@ fn spawn_relay(
             if let SessionEvent::CommandLifecycle {
                 command_uuid,
                 state,
+                ..
             } = &event
                 && state == "cancelled"
             {
@@ -3346,18 +3394,32 @@ fn spawn_relay(
             }
             let turn_ended = matches!(event, SessionEvent::TurnDone { .. });
             if let Some(rt) = &rt {
+                if let Some(auth) = &own_codex_sign_in {
+                    match &event {
+                        SessionEvent::AssistantText {
+                            auth_required: true,
+                            ..
+                        } => rt.lead_codex_sign_in.mark_rejected(auth),
+                        SessionEvent::TurnDone {
+                            turn_status: Some(status),
+                            ..
+                        } if status == "completed" => {
+                            rt.lead_codex_sign_in.mark_working(&auth.home)
+                        }
+                        _ => {}
+                    }
+                }
                 // Keeps a resume asking for the new mode from relaunching.
                 if let SessionEvent::PermissionModeChanged { mode } = event {
                     rt.session_registry
                         .set_permission_mode(&session_id, mode)
                         .await;
                 }
-                if let SessionEvent::UserMessage {
-                    client_message_id: Some(id),
-                    ..
-                } = &event
-                {
-                    super::held::release(rt, &session_id, id).await;
+                if let Some(id) = read_id(&event, tells_reads, &mut shown) {
+                    super::held::release(rt, &session_id, &id).await;
+                    if !matches!(event, SessionEvent::UserMessage { .. }) {
+                        continue;
+                    }
                 }
             }
             // A detach is a relaunch or a server stop, which resends what it held; after any other
@@ -3401,6 +3463,77 @@ fn spawn_relay(
             }
         }
     });
+}
+
+fn sent_id(stored: &StoredEvent) -> Option<String> {
+    match decode_raw_event(&stored.payload).ok()? {
+        SessionEvent::UserMessage {
+            client_message_id, ..
+        } => client_message_id,
+        _ => None,
+    }
+}
+
+fn read_id(event: &SessionEvent, tells_reads: bool, shown: &mut HashSet<String>) -> Option<String> {
+    match event {
+        SessionEvent::UserMessage {
+            client_message_id: Some(id),
+            ..
+        } if tells_reads => {
+            shown.insert(id.clone());
+            None
+        }
+        SessionEvent::UserMessage {
+            client_message_id, ..
+        } => client_message_id.clone(),
+        SessionEvent::CommandLifecycle {
+            command_uuid,
+            state,
+            cause: None,
+        } if state == "started" => shown.take(command_uuid),
+        _ => None,
+    }
+}
+
+async fn name_sender(rt: &HyprlayerRuntime, event: SessionEvent) -> SessionEvent {
+    let SessionEvent::CommandLifecycle {
+        cause: Some(CommandCause::Message { pid: Some(pid), .. }),
+        ..
+    } = &event
+    else {
+        return event;
+    };
+    let Some(id) = rt.session_registry.session_of(*pid).await else {
+        return event;
+    };
+    let label = match rt.sessions().get(&id).await {
+        Ok(Some(session)) => Some(session_label(&session)),
+        _ => None,
+    };
+    match event {
+        SessionEvent::CommandLifecycle {
+            command_uuid,
+            state,
+            cause:
+                Some(CommandCause::Message {
+                    from,
+                    text,
+                    address,
+                    ..
+                }),
+        } => SessionEvent::CommandLifecycle {
+            command_uuid,
+            state,
+            cause: Some(CommandCause::Message {
+                from: label.unwrap_or(from),
+                text,
+                agent_id: Some(id),
+                address,
+                pid: None,
+            }),
+        },
+        other => other,
+    }
 }
 
 const START_CRASH_LIMIT: u32 = 3;

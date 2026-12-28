@@ -89,6 +89,20 @@
       "guards": [
         {
           "evidence": {
+            "hovered": true,
+            "open": true,
+            "over": []
+          },
+          "guard": "a hover shows the tooltip, and a click before it shows leaves the dialog clear",
+          "ok": true
+        }
+      ],
+      "step": "the project row's New workstream button opens the dialog and its own tooltip never covers it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "floor": 380.0,
             "offGrab": 480.0,
             "wider": 520.0

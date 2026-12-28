@@ -125,6 +125,12 @@ fn moved(before: &[TranscriptItem], task_id: &str, id: &str) -> Option<Task> {
     })
 }
 
+pub fn label(items: &[TranscriptItem], tool_use_id: &str) -> Option<String> {
+    moved(items, "", tool_use_id)
+        .map(|task| task.label)
+        .filter(|label| !label.is_empty())
+}
+
 /// `backgroundTasksFromItems`, in spawn order.
 pub fn tasks(items: &[TranscriptItem]) -> Vec<Task> {
     let mut open: Vec<Task> = Vec::new();
@@ -137,6 +143,7 @@ pub fn tasks(items: &[TranscriptItem]) -> Vec<Task> {
                 task_id,
                 tool_use_id: Some(id),
                 status,
+                ..
             } if status == "running" => {
                 if !open.iter().any(|t| &t.tool_use_id == id) {
                     open.extend(moved(&items[..at], task_id, id));
@@ -146,6 +153,7 @@ pub fn tasks(items: &[TranscriptItem]) -> Vec<Task> {
                 task_id,
                 tool_use_id,
                 status,
+                ..
             } if status != "running" => {
                 if let Some(id) = tool_use_id.clone().or_else(|| ids.get(task_id).cloned()) {
                     close(&mut open, &id);

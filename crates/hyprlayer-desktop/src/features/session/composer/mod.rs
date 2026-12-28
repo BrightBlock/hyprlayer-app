@@ -22,6 +22,7 @@ use super::drafts::{self, Drafts};
 use super::drawer::{Drawer, DrawerEvent};
 use super::handoff;
 use super::history::Nav;
+use super::lead_sign_in;
 use super::model::{SessionModel, SessionNotice};
 use super::question::Question;
 use super::store::{self, SessionEntry, Timing};
@@ -31,6 +32,7 @@ use crate::events::Topic;
 use crate::features::goals::{Launch, StartRequest};
 use crate::format;
 use crate::io::Io;
+use crate::navigation::SignIns;
 use crate::query::{Query, fetch};
 use crate::tabs::tree::HANDOFF;
 
@@ -312,6 +314,12 @@ impl Composer {
                 SessionNotice::ErrorCleared if this.error.take().is_some() => cx.notify(),
                 _ => {}
             }),
+            cx.observe_global_in::<SignIns>(window, |this, window, cx| {
+                let target = this.connection.read(cx).target().name();
+                if lead_sign_in::landed_on(&target, cx) && this.lead_signed_out(cx) {
+                    this.retry_lead(window, cx);
+                }
+            }),
         ];
         self.drawer
             .update(cx, |d, cx| d.follow(Some(model.clone()), cx));
@@ -552,6 +560,12 @@ impl Composer {
             "activity": self.activity(cx),
             "background": self.background(cx).iter().map(|(t, _)| &t.label).collect::<Vec<_>>(),
         });
+        if let (Some(count), Some(fields)) = (
+            notice.as_ref().and_then(Notice::count),
+            dump.as_object_mut(),
+        ) {
+            fields.insert("noticeCount".into(), count.into());
+        }
         if let (Popup::Mode, Some(fields)) = (self.open, dump.as_object_mut()) {
             let at = MODES[self.mode_at()].as_str();
             fields.insert("modeCursor".into(), format!("composer:mode:{at}").into());

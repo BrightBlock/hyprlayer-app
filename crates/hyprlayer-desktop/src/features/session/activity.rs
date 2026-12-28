@@ -26,7 +26,8 @@ use super::rows::is_top_level;
 use super::store::{SessionEntry, is_busy};
 use super::sync::TurnAuthor;
 use super::tools::{
-    Naming, base_name, display_name, file_path, is_hidden, parse_input, subagent_type, summary,
+    Naming, base_name, call_label, display_name, file_path, is_hidden, parse_input, sent_message,
+    subagent_type, summary,
 };
 use crate::format;
 
@@ -300,19 +301,20 @@ pub fn status(entry: Option<&SessionEntry>, clock: &Clock, ctx: Ctx) -> Option<A
             .find_map(|it| match &it.kind {
                 ItemKind::Permission {
                     tool_name,
+                    input,
                     decision: None,
                     ..
-                } => Some(tool_name.as_str()),
+                } => Some((tool_name.as_str(), input.as_str())),
                 _ => None,
             })
             .or(view
                 .pending_permission
                 .as_ref()
-                .map(|p| p.tool_name.as_str()));
+                .map(|p| (p.tool_name.as_str(), p.input.as_str())));
         return Some(match other {
             Some(device) => quiet(format!("{device} is waiting for approval"), wait_since),
             None => Activity::new(Tone::Wait, "Waiting for approval", wait_since)
-                .detail(tool.map(|t| display_name(t, ctx.naming))),
+                .detail(tool.map(|(name, input)| call_label(name, input, ctx.naming))),
         });
     }
     if let Some(ItemKind::Relaunched {
@@ -428,7 +430,9 @@ fn tool_activity(
     naming: Naming,
 ) -> Activity {
     if matches!(name, "Agent" | "Task") {
-        if let Some(sub) = running_subagent(items, &clock.tasks).filter(|s| s.tool_use_id == id) {
+        if let Some(sub) =
+            running_subagent(items, &clock.tasks, naming).filter(|s| s.tool_use_id == id)
+        {
             return work(sub.agent, since).detail(sub.last_tool);
         }
         // A later spawn is the latest running subagent; this one still has its own type.
@@ -436,6 +440,9 @@ fn tool_activity(
         if !kind.is_empty() {
             return work(kind, since).detail(Some(summary(name, input, naming)));
         }
+    }
+    if sent_message(name, input).is_some() {
+        return work(call_label(name, input, naming), since);
     }
     let verb = VERBS.iter().find(|(tool, _)| *tool == name).map_or_else(
         || format!("Running {}", display_name(name, naming)),
@@ -455,7 +462,11 @@ struct Subagent {
 
 /// `runningSubagent`, as far as the line reads it. Walks back so the latest spawn wins; nothing
 /// before an exit or relaunch still runs.
-fn running_subagent(items: &[TranscriptItem], tasks: &[(Task, f64)]) -> Option<Subagent> {
+fn running_subagent(
+    items: &[TranscriptItem],
+    tasks: &[(Task, f64)],
+    naming: Naming,
+) -> Option<Subagent> {
     let mut newest: HashMap<&str, (&str, &str)> = HashMap::new();
     let current = items
         .iter()
@@ -499,6 +510,7 @@ fn running_subagent(items: &[TranscriptItem], tasks: &[(Task, f64)]) -> Option<S
         // `describeTool`.
         let last_tool = newest.get(tool_use_id.as_str()).map(|&(name, input)| {
             match target(name, input, Naming::default()) {
+                _ if sent_message(name, input).is_some() => call_label(name, input, naming),
                 detail if detail.is_empty() => name.to_string(),
                 detail => format!("{name} {detail}"),
             }

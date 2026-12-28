@@ -11,7 +11,8 @@ use crate::error::{CoreError, Result};
 use crate::process::Exec;
 use crate::process::binaries::BinaryResolver;
 
-use super::thoughts_links::LinkStatus;
+use super::notes_guard;
+use super::thoughts_links::{LinkStatus, remove_existing_link};
 
 const MOVE_RETRY_BACKOFFS: [Duration; 3] = [
     Duration::from_millis(500),
@@ -223,6 +224,10 @@ impl WorktreeManager {
     ) -> Result<CreatedWorktree> {
         let named = slug.is_some();
         let slug = slug.map_or_else(|| unique_slug(&spec.title), str::to_string);
+        let folder = match named {
+            true => slug.clone(),
+            false => openable_folder(&spec.project_repo, &slug),
+        };
         let overlay = self.child_env().await;
 
         // Best effort: offline still creates, from whatever refs are local.
@@ -245,7 +250,7 @@ impl WorktreeManager {
 
         match &spec.mode {
             CreateMode::Isolated => {
-                let path = self.prepare_worktree_dir(&spec.mapped_name, &slug)?;
+                let path = self.prepare_worktree_dir(&spec.mapped_name, &folder)?;
                 let base = match &spec.base_override {
                     Some(b) => b.clone(),
                     None => detect_base_branch(git, &spec.project_repo, &overlay).await?,
@@ -270,12 +275,12 @@ impl WorktreeManager {
                 Ok(CreatedWorktree {
                     path: path.display().to_string(),
                     branch,
-                    slug,
+                    slug: folder,
                     base_branch: base,
                 })
             }
             CreateMode::Existing { branch } => {
-                let path = self.prepare_worktree_dir(&spec.mapped_name, &slug)?;
+                let path = self.prepare_worktree_dir(&spec.mapped_name, &folder)?;
                 let base = detect_base_branch(git, &spec.project_repo, &overlay)
                     .await
                     .unwrap_or_else(|_| branch.clone());
@@ -285,7 +290,7 @@ impl WorktreeManager {
                 Ok(CreatedWorktree {
                     path: path.display().to_string(),
                     branch: branch.clone(),
-                    slug,
+                    slug: folder,
                     base_branch: base,
                 })
             }
@@ -308,6 +313,7 @@ impl WorktreeManager {
                     if dirty > 0 {
                         return Err(CoreError::CheckoutDirty { count: dirty });
                     }
+                    notes_guard::allow(&spec.project_repo, branch)?;
                     git_in(git, &spec.project_repo, &["checkout", branch], &overlay)
                         .timeout(Duration::from_secs(60))
                         .run()
@@ -427,6 +433,7 @@ impl WorktreeManager {
             if policy == RemovePolicy::Safe {
                 ensure_removable(worktree, base_branch, branch)?;
             }
+            take_out_links(project_repo, worktree)?;
             let wt = worktree.display().to_string();
             git_in(
                 git,
@@ -540,17 +547,47 @@ impl WorktreeManager {
     }
 
     pub async fn clean_ignored(&self, git: &Path, worktree: &Path, keep: &[String]) -> Result<()> {
-        let mut args: Vec<String> = vec!["clean".into(), "-d".into(), "-f".into(), "-X".into()];
-        for pat in keep {
-            args.push("-e".into());
-            args.push(format!("!{pat}"));
-        }
-        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        git_in(git, worktree, &arg_refs, &self.child_env().await)
+        // WHY: on Windows `git clean` empties the folder behind a junction, so git only lists there.
+        let (command, except): (&[&str], &str) = match cfg!(windows) {
+            true => (
+                &[
+                    "ls-files",
+                    "-z",
+                    "--others",
+                    "--ignored",
+                    "--directory",
+                    "--exclude-standard",
+                ],
+                "-x",
+            ),
+            false => (&["clean", "-d", "-f", "-X"], "-e"),
+        };
+        let notes = cfg!(windows).then_some(notes_guard::OUTER_RULE);
+        let keep: Vec<String> = keep
+            .iter()
+            .map(String::as_str)
+            .chain(notes)
+            .map(|pat| format!("!{pat}"))
+            .collect();
+        let args: Vec<&str> = command
+            .iter()
+            .copied()
+            .chain(keep.iter().flat_map(|pat| [except, pat]))
+            .collect();
+        let root = cfg!(windows).then(|| hold_root(worktree)).transpose()?;
+        let ran = git_in(git, worktree, &args, &self.child_env().await)
             .timeout(Duration::from_secs(120))
             .run()
             .await?;
-        Ok(())
+        let Some((root, held)) = root else {
+            return Ok(());
+        };
+        tokio::task::spawn_blocking(move || {
+            prune_listed(&root, &ran.stdout);
+            drop(held);
+        })
+        .await
+        .map_err(|e| CoreError::Io(std::io::Error::other(e)))
     }
 
     pub async fn purge_archive(
@@ -589,6 +626,182 @@ impl WorktreeManager {
             tracing::warn!("purge kept remote branch {branch}: {e}");
         }
         Ok(())
+    }
+}
+
+// WHY: `git worktree remove` before Git for Windows 2.54 empties the folder behind a junction.
+pub fn take_out_links(project_repo: &Path, worktree: &Path) -> Result<()> {
+    if !cfg!(windows) || unfollowed(worktree)?.is_none() {
+        return Ok(());
+    }
+    let (root, _held) = hold_root(worktree)?;
+    ensure_git_removes(project_repo, &root)?;
+    unlink_inside(&root)
+}
+
+fn unlink_inside(dir: &Path) -> Result<()> {
+    let (_held, inside) = enter(dir).map_err(|e| about(dir, e))?;
+    inside.iter().try_for_each(|path| match unfollowed(path)? {
+        Some(meta) if meta.is_symlink() => {
+            remove_existing_link(path, &meta).map_err(|e| about(path, e))
+        }
+        Some(meta) if meta.is_dir() => unlink_inside(path),
+        _ => Ok(()),
+    })
+}
+
+// WHY: git refuses a locked worktree or a folder it doesn't know, and by then the links would be gone.
+fn ensure_git_removes(project_repo: &Path, worktree: &Path) -> Result<()> {
+    let unreadable = |e: git2::Error| CoreError::OutputParse {
+        program: "git2 worktrees".into(),
+        detail: e.message().to_string(),
+    };
+    let refused = |why: String| about(worktree, std::io::Error::other(why).into());
+    let own = std::fs::canonicalize(worktree)?;
+    let repo = crate::gitops::open_repo(project_repo)?;
+    let names = repo.worktrees().map_err(unreadable)?;
+    let registered = names
+        .iter()
+        .flatten()
+        .filter_map(|name| repo.find_worktree(name).ok())
+        .find(|wt| std::fs::canonicalize(wt.path()).is_ok_and(|path| path == own))
+        .ok_or_else(|| refused("git has no worktree registered here".into()))?;
+    match registered.is_locked().map_err(unreadable)? {
+        git2::WorktreeLockStatus::Unlocked => Ok(()),
+        git2::WorktreeLockStatus::Locked(reason) => Err(refused(
+            reason
+                .map(|reason| reason.trim().to_string())
+                .filter(|reason| !reason.is_empty())
+                .map_or("the worktree is locked".into(), |reason| {
+                    format!("the worktree is locked: {reason}")
+                }),
+        )),
+    }
+}
+
+fn prune_listed(root: &Path, listed: &str) {
+    let paths: std::collections::BTreeSet<PathBuf> = listed
+        .split_terminator('\0')
+        .filter(|rel| !rel.contains(char::REPLACEMENT_CHARACTER))
+        .map(|rel| Path::new(rel.trim_end_matches('/')))
+        .filter(|rel| crate::gitops::is_confined(rel))
+        .map(|rel| root.join(rel))
+        .collect();
+    let paths: Vec<&PathBuf> = paths.iter().collect();
+    for (i, path) in paths.iter().enumerate().rev() {
+        let listed_inside = paths.get(i + 1).is_some_and(|next| next.starts_with(path));
+        if let Err(e) = prune_entry(root, path, listed_inside) {
+            tracing::warn!("the prune left some of {}: {e}", path.display());
+        }
+    }
+}
+
+fn prune_entry(root: &Path, path: &Path, listed_inside: bool) -> Result<()> {
+    let _parents = hold_parents(root, path)?;
+    match unfollowed(path)? {
+        Some(meta) if meta.is_symlink() => Ok(()),
+        Some(_) if listed_inside => {
+            let _ = std::fs::remove_dir(path);
+            Ok(())
+        }
+        _ => prune(path),
+    }
+}
+
+fn prune(path: &Path) -> Result<()> {
+    let Some((held, inside)) = delete_or_enter(path).map_err(|e| about(path, e))? else {
+        return Ok(());
+    };
+    let is_git = |entry: &PathBuf| {
+        entry
+            .file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case(".git"))
+    };
+    if inside.iter().any(is_git) {
+        let kept = std::io::Error::other("it is a git repository of its own");
+        return Err(about(path, kept.into()));
+    }
+    inside
+        .iter()
+        .map(|entry| prune(entry))
+        .fold(Ok(()), Result::and)?;
+    drop(held);
+    std::fs::remove_dir(path).map_err(|e| about(path, e.into()))
+}
+
+fn delete_or_enter(path: &Path) -> Result<Option<(std::fs::File, Vec<PathBuf>)>> {
+    match unfollowed(path)? {
+        None => Ok(None),
+        Some(meta) if meta.is_symlink() => remove_existing_link(path, &meta).map(|()| None),
+        Some(meta) if meta.is_dir() => enter(path).map(Some),
+        Some(_) => Ok(std::fs::remove_file(path).map(|()| None)?),
+    }
+}
+
+fn enter(dir: &Path) -> Result<(std::fs::File, Vec<PathBuf>)> {
+    let held = hold(dir)?;
+    let inside = std::fs::read_dir(dir)?
+        .map(|entry| Ok(entry?.path()))
+        .collect::<Result<_>>()?;
+    Ok((held, inside))
+}
+
+fn about(path: &Path, e: CoreError) -> CoreError {
+    let path = dunce::simplified(path).display();
+    CoreError::Io(std::io::Error::other(format!("{path}: {e}")))
+}
+
+pub(super) fn unfollowed(path: &Path) -> Result<Option<std::fs::Metadata>> {
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        meta => Ok(Some(meta?)),
+    }
+}
+
+fn hold_root(dir: &Path) -> Result<(PathBuf, std::fs::File)> {
+    // WHY: a `\\?\` path keeps every name exact, such as one ending in a dot, and takes any length.
+    let root = dir
+        .parent()
+        .zip(dir.file_name())
+        .map(|(parent, name)| Ok::<_, CoreError>(std::fs::canonicalize(parent)?.join(name)))
+        .ok_or_else(|| CoreError::InvalidPath {
+            path: dir.display().to_string(),
+        })??;
+    let held = hold(&root).map_err(|e| about(&root, e))?;
+    Ok((root, held))
+}
+
+fn hold_parents(root: &Path, path: &Path) -> Result<Vec<std::fs::File>> {
+    let parents: Vec<&Path> = path
+        .ancestors()
+        .skip(1)
+        .take_while(|dir| dir.starts_with(root))
+        .collect();
+    parents
+        .into_iter()
+        .rev()
+        .map(|dir| hold(dir).map_err(|e| about(dir, e)))
+        .collect()
+}
+
+pub(super) fn hold(dir: &Path) -> Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    // WHY: opens a link itself, and while the handle is open nothing can swap the folder for a link.
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 0x1;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        options
+            .share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS);
+    }
+    let held = options.open(dir)?;
+    match held.metadata()?.is_symlink() {
+        true => Err(std::io::Error::other("it is a link").into()),
+        false => Ok(held),
     }
 }
 
@@ -717,11 +930,16 @@ fn copy_symlink(src: &Path, dest: &Path) -> std::io::Result<()> {
 
 #[cfg(windows)]
 fn copy_symlink(src: &Path, dest: &Path) -> std::io::Result<()> {
+    use std::path::{Component, Prefix};
     let target = std::fs::read_link(src)?;
-    if std::fs::metadata(src).is_ok_and(|m| m.is_dir()) {
-        std::os::windows::fs::symlink_dir(target, dest)
-    } else {
+    let on_local_drive = matches!(target.components().next(), Some(Component::Prefix(drive))
+        if matches!(drive.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)));
+    if !std::fs::metadata(src).is_ok_and(|m| m.is_dir()) {
         std::os::windows::fs::symlink_file(target, dest)
+    } else if target.is_absolute() && on_local_drive {
+        super::thoughts_links::symlink_or_junction(&target, dest)
+    } else {
+        std::os::windows::fs::symlink_dir(target, dest)
     }
 }
 
@@ -872,6 +1090,7 @@ pub async fn pull_base(
 
     let merge_ref = crate::gitops::open_repo(worktree)
         .map_or_else(|_| base.to_string(), |repo| update_ref(&repo, base));
+    notes_guard::allow(worktree, &merge_ref)?;
 
     let out = git_in(
         git,
@@ -930,6 +1149,7 @@ pub async fn pull_upstream(
     {
         tracing::warn!("fetching {remote}/{branch} failed; merging the local {refname}: {e}");
     }
+    notes_guard::allow(worktree, &refname)?;
 
     let out = git_in(
         git,
@@ -1371,6 +1591,25 @@ fn claim_branch(repo_path: &Path, base: &str, stem: &str) -> Result<(String, boo
 pub fn unique_slug(title: &str) -> String {
     let suffix = &uuid::Uuid::new_v4().simple().to_string()[..4];
     format!("{}-{suffix}", slug_stem(title))
+}
+
+// WHY: libgit2 on Windows caps a git dir at MAX_PATH less its longest pack name (68), whatever
+// `core.longpaths` says.
+fn openable_folder(project_repo: &Path, slug: &str) -> String {
+    const MAX_GIT_DIR: usize = 260 - 68;
+    let common = cfg!(windows)
+        .then(|| crate::gitops::open_repo(project_repo).ok())
+        .flatten()
+        .map(|repo| crate::gitops::common_dir(&repo));
+    let Some((common, (stem, suffix))) = common.zip(slug.rsplit_once('-')) else {
+        return slug.to_string();
+    };
+    let common = dunce::canonicalize(&common).unwrap_or(common);
+    let around = common.join("worktrees").join("-").display().to_string();
+    let taken = around.chars().count() + suffix.len() + 1;
+    let room = MAX_GIT_DIR.saturating_sub(taken).max(1);
+    let kept = stem[..stem.len().min(room)].trim_end_matches('-');
+    format!("{kept}-{suffix}")
 }
 
 pub fn slug_stem(title: &str) -> String {

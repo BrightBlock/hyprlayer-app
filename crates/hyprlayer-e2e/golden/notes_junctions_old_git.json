@@ -1,0 +1,128 @@
+{
+  "scenario": "notes_junctions_old_git",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "guarded": true,
+            "lost": [],
+            "row": {
+              "detail": "Git 2.53.0 can delete your notes when it removes a worktree.",
+              "id": "thoughts.symlinks",
+              "label": "Repository thoughts/ links",
+              "remedy": "Update Git to 2.54 or newer, or turn on Developer Mode (Settings > System > For developers).",
+              "status": "Fail"
+            }
+          },
+          "guard": "they get both guards, and the project's settings still warn",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "error": {
+              "code": "notes_unprotected",
+              "message": "Git 2.53.0 can delete your notes when it removes a worktree.",
+              "remedy": "Update Git to 2.54 or newer, or turn on Developer Mode (Settings > System > For developers)."
+            },
+            "worktrees": 2
+          },
+          "guard": "a new workstream is refused, and leaves no worktree",
+          "ok": true
+        }
+      ],
+      "step": "Git is older than 2.54, and the links have no guards yet"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "exclude": "# mine\r\n*.log",
+            "row": {
+              "detail": "$SANDBOX/home/code/demo/thoughts/.git keeps Git away from your notes, and it couldn't be written: failed to make directory '$SANDBOX/home/code/demo/thoughts/.git/info': directory exists; class=Filesystem (30); code=Exists (-4)",
+              "id": "thoughts.symlinks",
+              "label": "Repository thoughts/ links",
+              "remedy": "Make it writable, or turn on Developer Mode (Settings > System > For developers).",
+              "status": "Fail"
+            }
+          },
+          "guard": "without the repository there is no exclude line either",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "made": [
+              false,
+              false
+            ],
+            "row": {
+              "detail": "$SANDBOX/home/code/demo/.git/info/exclude keeps Git away from your notes, and it couldn't be written: The process cannot access the file because it is being used by another process. (os error 32)",
+              "id": "thoughts.symlinks",
+              "label": "Repository thoughts/ links",
+              "remedy": "Make it writable, or turn on Developer Mode (Settings > System > For developers).",
+              "status": "Fail"
+            }
+          },
+          "guard": "without the line there is no repository either",
+          "ok": true
+        }
+      ],
+      "step": "one of the two guards can't be written"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "archives": 0,
+            "lost": [],
+            "worktree": false
+          },
+          "guard": "both are gone, and every note is there",
+          "ok": true
+        }
+      ],
+      "step": "archive the workstream and delete the archive"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "error": {
+              "code": "notes_unprotected",
+              "message": "Git 2.53.0 can delete your notes when it removes a worktree.",
+              "remedy": "Update Git to 2.54 or newer, or turn on Developer Mode (Settings > System > For developers)."
+            },
+            "worktrees": 1
+          },
+          "guard": "a new workstream is refused, and leaves no worktree",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "linked": true,
+            "lost": [],
+            "reached": 0,
+            "removed": true
+          },
+          "guard": "its links were gone before git removed it, and every note is there",
+          "ok": true
+        }
+      ],
+      "step": "a create that is undone after something else linked the notes"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "guarded": true,
+            "left": false,
+            "lost": []
+          },
+          "guard": "its links go first, and every note is there",
+          "ok": true
+        }
+      ],
+      "step": "claude removes a worktree of its own"
+    }
+  ]
+}

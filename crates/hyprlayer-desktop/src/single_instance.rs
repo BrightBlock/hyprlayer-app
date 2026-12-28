@@ -18,7 +18,7 @@ pub struct Guard {
 
 pub fn acquire(data: &Path) -> std::io::Result<Instance> {
     let lock = std::fs::File::create(data.join("native-instance.lock"))?;
-    let endpoint = endpoint::path(data, "native");
+    let endpoint = endpoint::path(data, endpoint::NATIVE);
     let deadline = crate::relaunch::lock_deadline();
     let mut taken = lock.try_lock();
     while matches!(taken, Err(std::fs::TryLockError::WouldBlock))

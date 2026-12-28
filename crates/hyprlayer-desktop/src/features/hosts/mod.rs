@@ -19,7 +19,7 @@ use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Task};
 use hyprlayer_client::autostart;
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::error::{AppError, SERVER_BUSY};
-use hyprlayer_client::hosts::{self, Host, HostsFile, Target};
+use hyprlayer_client::hosts::{self, Host, HostsChange, HostsFile, Refused, Target, UpdateOutcome};
 use hyprlayer_client::provision::{self, HostProvisioning, ProvisionStep, StopFor};
 use hyprlayer_client::server_version::{self, SERVER_VERSION};
 use hyprlayer_client::ssh::SshPrompt;
@@ -135,6 +135,7 @@ pub struct Hosts {
     save_queue: VecDeque<PendingSave>,
     saving: bool,
     reload_after_save: bool,
+    switch_base: Option<HostsFile>,
     pub save_error: Option<UiError>,
     pub checks: HashMap<String, Check>,
     pub testing: Option<String>,
@@ -193,8 +194,8 @@ pub enum AutostartTarget {
 
 /// A queued `hosts.json` write waiting its turn so concurrent saves never race on disk.
 struct PendingSave {
-    file: HostsFile,
-    rev: u64,
+    base: HostsFile,
+    changes: Vec<HostsChange>,
     done: tokio::sync::oneshot::Sender<bool>,
 }
 
@@ -253,6 +254,7 @@ impl Hosts {
             save_queue: VecDeque::new(),
             saving: false,
             reload_after_save: false,
+            switch_base: None,
             config_dir,
             data_dir,
             save_error: None,
@@ -515,10 +517,87 @@ impl Hosts {
         .detach();
     }
 
+    fn recompute_file(&mut self) {
+        self.file = self.save_queue.iter().flat_map(|p| p.changes.iter()).fold(
+            self.confirmed_file.clone(),
+            |mut file, change| {
+                let _ = hosts::apply(&mut file, change);
+                file
+            },
+        );
+    }
+
+    fn cancel_queued_switches(&mut self) {
+        let mut kept = VecDeque::with_capacity(self.save_queue.len());
+        while let Some(queued) = self.save_queue.pop_front() {
+            if queued
+                .changes
+                .iter()
+                .any(|c| matches!(c, HostsChange::Switch { .. }))
+            {
+                let _ = queued.done.send(false);
+            } else {
+                kept.push_back(queued);
+            }
+        }
+        self.save_queue = kept;
+    }
+
+    fn rollback_queued_targets(&mut self, failed: &[HostsChange]) {
+        for change in failed {
+            match change {
+                HostsChange::Edit { destination, host } if host.destination != *destination => {
+                    for queued in &mut self.save_queue {
+                        for next in &mut queued.changes {
+                            match next {
+                                HostsChange::Edit { destination: d, .. }
+                                    if *d == host.destination =>
+                                {
+                                    *d = destination.clone()
+                                }
+                                HostsChange::Remove(d) if *d == host.destination => {
+                                    *d = destination.clone()
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                HostsChange::Add(host) => {
+                    for queued in &mut self.save_queue {
+                        queued.changes.retain_mut(|next| match next {
+                            HostsChange::Edit {
+                                destination: d,
+                                host: edited,
+                            } if *d == host.destination => {
+                                *next = HostsChange::Add(edited.clone());
+                                true
+                            }
+                            HostsChange::Remove(d) if *d == host.destination => false,
+                            _ => true,
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Updates `self.file` optimistically and serializes disk writes off the UI thread so rapid
     /// edits compose without racing. Refuses writes until the initial load has landed so an early
     /// caller cannot wipe an unread `hosts.json`.
     pub fn save(&mut self, file: HostsFile, cx: &mut Context<Self>) -> Task<bool> {
+        let base = self.file.clone();
+        let changes = hosts::diff(&base, &file);
+        self.save_changes(base, changes, cx)
+    }
+
+    fn save_changes(
+        &mut self,
+        base: HostsFile,
+        changes: Vec<HostsChange>,
+        cx: &mut Context<Self>,
+    ) -> Task<bool> {
         if !self.loaded {
             log::warn!("refusing hosts.json save before initial load completes");
             self.save_error = Some(UiError {
@@ -530,15 +609,14 @@ impl Hosts {
             return Task::ready(false);
         }
         self.file_rev += 1;
-        let rev = self.file_rev;
-        self.file = file.clone();
         self.save_error = None;
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.save_queue.push_back(PendingSave {
-            file,
-            rev,
+            base,
+            changes,
             done: tx,
         });
+        self.recompute_file();
         self.pump_saves(cx);
         cx.notify();
         cx.spawn(async move |_, _| rx.await.unwrap_or(false))
@@ -548,14 +626,13 @@ impl Hosts {
         if self.saving {
             return;
         }
-        let Some(pending) = self.save_queue.pop_front() else {
+        let Some(changes) = self.save_queue.front().map(|p| p.changes.clone()) else {
             return;
         };
         self.saving = true;
         let dir = self.config_dir.clone();
-        let to_write = pending.file.clone();
         let written = self.io.spawn(async move {
-            tokio::task::spawn_blocking(move || hosts::save(&dir, &to_write))
+            tokio::task::spawn_blocking(move || hosts::update(&dir, &changes))
                 .await
                 .map_err(|e| std::io::Error::other(e.to_string()))?
         });
@@ -566,26 +643,55 @@ impl Hosts {
                 .and_then(|res| res);
             let _ = this.update(cx, |this, cx| {
                 this.saving = false;
+                let Some(pending) = this.save_queue.pop_front() else {
+                    return;
+                };
                 match outcome {
-                    Ok(()) => {
+                    Ok(UpdateOutcome::Saved(merged)) => {
                         log::info!(
                             "saved {} host(s); active: {}",
-                            pending.file.hosts.len(),
-                            pending.file.active.as_deref().unwrap_or("this machine")
+                            merged.hosts.len(),
+                            merged.active.as_deref().unwrap_or("this machine")
                         );
-                        this.confirmed_file = pending.file;
+                        this.confirmed_file = merged;
+                        this.recompute_file();
                         this.save_error = None;
                         let _ = pending.done.send(true);
                     }
+                    Ok(UpdateOutcome::Refused { file, refused }) => {
+                        let message = refusal_message(&pending.base, &refused, &pending.changes);
+                        this.confirmed_file = file;
+                        this.cancel_queued_switches();
+                        this.rollback_queued_targets(&pending.changes);
+                        this.recompute_file();
+                        this.save_error = Some(UiError::local(message.clone()));
+                        cx.emit(HostsEvent::Toast { message, bad: true });
+                        let _ = pending.done.send(false);
+                    }
+                    Ok(UpdateOutcome::Damaged) => {
+                        let message = failed_message(
+                            "hosts.json is damaged and was not overwritten.",
+                            &pending.changes,
+                        );
+                        this.cancel_queued_switches();
+                        this.rollback_queued_targets(&pending.changes);
+                        this.recompute_file();
+                        this.save_error = Some(UiError::local(message.clone()));
+                        cx.emit(HostsEvent::Toast { message, bad: true });
+                        let _ = pending.done.send(false);
+                    }
                     Err(e) => {
-                        if this.file_rev == pending.rev {
-                            this.file = this.confirmed_file.clone();
-                        }
+                        let reason = format!("could not write hosts.json: {e}");
+                        let message = failed_message(&reason, &pending.changes);
+                        this.cancel_queued_switches();
+                        this.rollback_queued_targets(&pending.changes);
+                        this.recompute_file();
                         this.save_error = Some(UiError {
                             code: "internal".into(),
-                            message: format!("could not write hosts.json: {e}"),
+                            message: reason,
                             remedy: None,
                         });
+                        cx.emit(HostsEvent::Toast { message, bad: true });
                         let _ = pending.done.send(false);
                     }
                 }
@@ -601,6 +707,7 @@ impl Hosts {
 
     pub fn request_switch(&mut self, file: HostsFile, cx: &mut Context<Self>) {
         self.menu_open = false;
+        self.switch_base = Some(self.file.clone());
         self.confirm = Some(Confirm::Switch(file));
         cx.notify();
     }
@@ -610,7 +717,9 @@ impl Hosts {
         let Some(Confirm::Switch(file)) = self.confirm.take() else {
             return;
         };
-        let saved = self.save(file, cx);
+        let base = self.switch_base.take().unwrap_or_else(|| self.file.clone());
+        let changes = hosts::diff(&base, &file);
+        let saved = self.save_changes(base, changes, cx);
         cx.spawn(async move |_, cx| {
             if saved.await {
                 cx.update(crate::relaunch::relaunch);
@@ -1171,6 +1280,51 @@ async fn stop_if_idle(client: Option<Arc<RpcClient>>, status: &autostart::Status
         }
         Err(e) => log::warn!("autostart off: could not stop the server: {}", e.message),
     }
+}
+
+fn not_saved(host: &Host) -> String {
+    match (host.label.as_str(), host.destination.as_str()) {
+        ("", "") => String::new(),
+        (label, "") => format!("Not saved: {label}."),
+        ("", destination) => format!("Not saved: {destination}."),
+        (label, destination) if label == destination => format!("Not saved: {destination}."),
+        (label, destination) => format!("Not saved: {label} ({destination})."),
+    }
+}
+
+fn failed_message(reason: &str, changes: &[HostsChange]) -> String {
+    let unsaved: Vec<String> = changes
+        .iter()
+        .filter_map(|change| match change {
+            HostsChange::Add(host) | HostsChange::Edit { host, .. } => {
+                let text = not_saved(host);
+                (!text.is_empty()).then_some(text)
+            }
+            _ => None,
+        })
+        .collect();
+    if unsaved.is_empty() {
+        reason.to_string()
+    } else {
+        format!("{reason} {}", unsaved.join(" "))
+    }
+}
+
+fn refusal_message(base: &HostsFile, refused: &Refused, changes: &[HostsChange]) -> String {
+    let reason = match refused {
+        Refused::Gone(destination) => {
+            let name = base
+                .hosts
+                .iter()
+                .find(|h| h.destination == *destination)
+                .map_or(destination.as_str(), domain::host_name);
+            format!("{name} is no longer in the server list.")
+        }
+        Refused::Taken(destination) => {
+            format!("{destination} is already in the server list.")
+        }
+    };
+    failed_message(&reason, changes)
 }
 
 /// The handle every hosts surface reads, made once per window.

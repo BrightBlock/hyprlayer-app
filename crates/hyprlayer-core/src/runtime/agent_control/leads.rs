@@ -379,6 +379,7 @@ impl AgentControlService<'_> {
                 .await?;
             return Ok(id);
         }
+        sessions.check_new_lead_sign_in(harness).await?;
         // With no Lead sitting, the new one takes over what the last archived Lead still holds.
         let from = match &previous {
             Some(previous) => Some(previous.id.clone()),

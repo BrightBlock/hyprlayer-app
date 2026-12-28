@@ -1,7 +1,8 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::runtime::projects::MAX_PROJECT_ICON_MEGAPIXELS;
 use crate::scripts::ScriptKind;
+use crate::worktree::notes_guard;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CoreError {
@@ -65,6 +66,9 @@ pub enum CoreError {
 
     #[error("GitHub Copilot models are no longer supported")]
     OpencodeProviderUnsupported,
+
+    #[error("Antigravity couldn't be checked: {detail}")]
+    AntigravityUnchecked { detail: String },
 
     #[error("OpenCode provider `{provider}` is no longer supported")]
     OpencodeProviderKeyUnsupported { provider: String },
@@ -139,6 +143,9 @@ pub enum CoreError {
 
     #[error("The codex Lead can't use your codex sign-in. {detail}")]
     LeadCodexSignIn { detail: String },
+
+    #[error("The Lead uses its own Codex sign-in on this computer, and it isn't signed in.")]
+    LeadCodexSignedOut,
 
     #[error("Another git command holds the index lock of {path}, so nothing was committed")]
     LeadCommitBusy { path: String },
@@ -360,6 +367,12 @@ pub enum CoreError {
     #[error("The worktree for this workstream is missing ({path}).")]
     WorkstreamWorktreeMissing { path: String },
 
+    #[error(transparent)]
+    NotesUnprotected(#[from] notes_guard::Unprotected),
+
+    #[error("{} should be a link to your notes, but files of yours are there.", .path.display())]
+    NotesInTheWay { path: PathBuf },
+
     #[error("{path} is not a git repository")]
     NotAGitRepo { path: String },
 
@@ -557,6 +570,12 @@ pub enum CoreError {
     Io(#[from] std::io::Error),
 }
 
+fn missing_git_identity(stderr: &str) -> Option<&'static str> {
+    ["user.name", "user.email"]
+        .into_iter()
+        .find(|key| stderr.contains(&format!("config value '{key}' was not found")))
+}
+
 fn thoughts_sync_remedy(stderr: &str) -> Option<String> {
     let behind = ["[rejected]", "non-fast-forward", "fetch first"]
         .iter()
@@ -564,16 +583,24 @@ fn thoughts_sync_remedy(stderr: &str) -> Option<String> {
     let locked = ["index is locked", "index.lock"]
         .iter()
         .any(|m| stderr.contains(m));
+    let lock = stderr
+        .split_once("Unable to create '")
+        .and_then(|(_, rest)| rest.split_once("': File exists"))
+        .map(|(lock, _)| lock);
     match () {
+        _ if lock.is_some_and(|lock| notes_guard::is_guard_lock(Path::new(lock))) => {
+            Some(notes_guard::LEAVE_LOCK.into())
+        }
         _ if locked => Some(format!(
             "Git's index lock{} in the thoughts repo is held, by a git still running there or one \
              that stopped early. If no git is running there, delete that file, then sync again.",
-            stderr
-                .split_once("Unable to create '")
-                .and_then(|(_, rest)| rest.split_once("': File exists"))
-                .map(|(lock, _)| format!(" at {lock}"))
-                .unwrap_or_default()
+            lock.map(|lock| format!(" at {lock}")).unwrap_or_default()
         )),
+        _ if missing_git_identity(stderr).is_some() => Some(
+            "In a terminal, run `git config --global user.name \"Your Name\"` and \
+             `git config --global user.email you@example.com`, then sync again."
+                .into(),
+        ),
         _ if stderr.contains("git pull --rebase") => Some(
             "Pull in the thoughts repo and resolve the conflict there, then sync again.".into(),
         ),
@@ -658,6 +685,13 @@ impl CoreError {
             } if program.contains("gh") && crate::repos::is_github_auth_failure(stderr_tail) => {
                 "GitHub CLI isn't signed in.".into()
             }
+            CoreError::Exec {
+                program,
+                stderr_tail,
+                ..
+            } if program == "hyprlayer" => missing_git_identity(stderr_tail)
+                .map(|key| format!("Git's `{key}` isn't set, so the thoughts can't be committed."))
+                .unwrap_or_else(|| self.to_string()),
             other => other.to_string(),
         }
     }
@@ -689,6 +723,10 @@ impl CoreError {
             }
             CoreError::WorkstreamWorktreeMissing { .. } => {
                 Some("The worktree may have been deleted; archive this workstream.".into())
+            }
+            CoreError::NotesUnprotected(why) => Some(why.remedy()),
+            CoreError::NotesInTheWay { .. } => {
+                Some("Move its files somewhere safe, then repair the thoughts links.".into())
             }
             CoreError::Exec { program, stderr_tail, .. } if program == "hyprlayer" => {
                 thoughts_sync_remedy(stderr_tail)
@@ -736,6 +774,10 @@ impl CoreError {
                 Some("Add the repository as a project first.".into())
             }
             CoreError::ThoughtsUnsettled { remedy, .. } => Some(remedy.clone()),
+            CoreError::AntigravityUnchecked { .. } => Some(
+                "If the network is down, refresh once it is back. `agy models` in a terminal shows the same check."
+                    .into(),
+            ),
             CoreError::OpencodeProviderUnsupported => {
                 Some("Choose a model from a supported OpenCode provider.".into())
             }
@@ -793,6 +835,9 @@ impl CoreError {
             CoreError::LeadCodexSignIn { .. } => Some(
                 "A claude Lead works without it: choose claude in Settings → Lead Engineer.".into(),
             ),
+            CoreError::LeadCodexSignedOut => {
+                Some("Sign in to Codex for the Lead, then send again.".into())
+            }
             CoreError::LeadCommitBusy { .. } => Some(
                 "Wait for that command to finish, then call commit_workstream again.".into(),
             ),
@@ -1030,6 +1075,7 @@ impl CoreError {
             CoreError::SessionEpochAdvanced { .. } => "session_epoch_advanced",
             CoreError::ThoughtsNotConfigured => "config_missing",
             CoreError::ThoughtsUnsettled { .. } => "thoughts_unsettled",
+            CoreError::AntigravityUnchecked { .. } => "antigravity_unchecked",
             CoreError::OpencodeProviderUnsupported => "opencode_provider_unsupported",
             CoreError::OpencodeProviderKeyUnsupported { .. } => "opencode_provider_unsupported",
             CoreError::OpencodeModelUnavailable { .. } => "opencode_model_unavailable",
@@ -1055,6 +1101,7 @@ impl CoreError {
             CoreError::LeadCommitBusy { .. } => "lead_commit_busy",
             CoreError::LeadCodexGuard { .. } => "lead_codex_guard",
             CoreError::LeadCodexSignIn { .. } => "lead_codex_sign_in",
+            CoreError::LeadCodexSignedOut => "lead_codex_signed_out",
             CoreError::LeadScriptUnconfined { .. } => "lead_script_unconfined",
             CoreError::LeadNeedsGit { .. } => "lead_needs_git",
             CoreError::LeadNeedsBranch { .. } => "lead_needs_branch",
@@ -1121,6 +1168,8 @@ impl CoreError {
             CoreError::WorkstreamRestoreTargetInvalid { .. } => "restore_target_invalid",
             CoreError::WorkstreamFolderNoThoughts => "folder_no_thoughts",
             CoreError::WorkstreamWorktreeMissing { .. } => "worktree_missing",
+            CoreError::NotesUnprotected(_) => "notes_unprotected",
+            CoreError::NotesInTheWay { .. } => "notes_in_the_way",
             CoreError::NotAGitRepo { .. } => "not_a_git_repo",
             CoreError::DocConflict => "doc_conflict",
             CoreError::DocNotIndexed { .. } => "doc_not_found",

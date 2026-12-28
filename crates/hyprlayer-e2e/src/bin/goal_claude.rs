@@ -2,6 +2,8 @@
 //! `<its dir>/../goal-control`; `goal_stub` stages it and documents the controls. Every JSON line is
 //! formatted by hand, byte for byte as the goldens recorded it.
 
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -128,6 +130,8 @@ struct Session {
     turn: i64,
     tripped: bool,
     validate: bool,
+    hooked: Cell<bool>,
+    unread: RefCell<VecDeque<String>>,
 }
 
 impl Session {
@@ -161,6 +165,8 @@ impl Session {
             turn: 0,
             tripped: false,
             validate: false,
+            hooked: Cell::new(false),
+            unread: RefCell::default(),
         }
     }
 
@@ -224,22 +230,67 @@ impl Session {
         ));
     }
 
+    fn read_line(&self, stdin: &mut impl BufRead) -> Option<String> {
+        let mut line = Vec::new();
+        match stdin.read_until(b'\n', &mut line) {
+            Ok(_) if line.last() == Some(&b'\n') => {}
+            _ => return None,
+        }
+        append(&self.dir.join("stdin.log"), &line);
+        line.pop();
+        Some(String::from_utf8_lossy(&line).into_owned())
+    }
+
+    fn submit(&self, prompt: &str, stdin: &mut impl BufRead) {
+        // WHY: as 2.1.358, a command claude answers itself never reaches the hook.
+        let answers_itself = ["/context", "/compact", "/cost", "/usage"].contains(&prompt);
+        if !self.hooked.get() || answers_itself {
+            return;
+        }
+        emit(&format!(
+            r#"{{"type":"control_request","request_id":"hook-{}","request":{{"subtype":"hook_callback","callback_id":"stopped","input":{{"prompt":"{}"}}}}}}"#,
+            self.turn,
+            escape(prompt).replace('\n', r"\n")
+        ));
+        let answer = loop {
+            match self.read_line(stdin) {
+                Some(line) if line.contains(r#""request_id":"hook-"#) => break line,
+                Some(line) => self.unread.borrow_mut().push_back(line),
+                None => std::process::exit(0),
+            }
+        };
+        let kind = match answer.contains("do not start or go on with the stopped work") {
+            true => "reminded",
+            false => "plain",
+        };
+        let first = prompt.lines().next().unwrap_or_default();
+        append(
+            &self.dir.join("hooks.log"),
+            format!("{kind} {first}\n").as_bytes(),
+        );
+    }
+
     /// The next stdin line, logged as read; `None` at the end of stdin.
     fn read(&self, stdin: &mut impl BufRead) -> Option<String> {
         loop {
-            let mut line = Vec::new();
-            match stdin.read_until(b'\n', &mut line) {
-                Ok(_) if line.last() == Some(&b'\n') => {}
-                _ => return None,
+            let unread = self.unread.borrow_mut().pop_front();
+            let line = unread.or_else(|| self.read_line(stdin))?;
+            if line.contains(r#""subtype":"initialize""#) {
+                self.hooked.set(true);
+                continue;
             }
-            append(&self.dir.join("stdin.log"), &line);
-            line.pop();
-            let line = String::from_utf8_lossy(&line).into_owned();
             if !line.contains(r#""subtype":"get_context_usage""#) {
                 return Some(line);
             }
             self.context(&line);
         }
+    }
+
+    fn next(&self, stdin: &mut impl BufRead) -> Option<String> {
+        while self.ctl("unread") {
+            std::thread::sleep(SPIN);
+        }
+        self.read(stdin)
     }
 
     fn context(&self, line: &str) {
@@ -265,7 +316,11 @@ impl Session {
     }
 
     fn fill(&self) -> Option<(u64, u64)> {
-        let setting = self.setting("usage");
+        self.pair("usage")
+    }
+
+    fn pair(&self, name: &str) -> Option<(u64, u64)> {
+        let setting = self.setting(name);
         let mut numbers = setting
             .split_whitespace()
             .filter_map(|w| w.parse::<u64>().ok());
@@ -280,8 +335,10 @@ impl Session {
             drain(stdin);
             std::process::exit(0);
         }
+        let boots = self.setting("slow-boot").trim().parse().unwrap_or(0);
+        std::thread::sleep(Duration::from_millis(boots));
         self.init();
-        while let Some(line) = self.read(stdin) {
+        while let Some(line) = self.next(stdin) {
             if line.contains(r#""subtype":"remote_control""#) {
                 remote_control(&line);
                 continue;
@@ -317,9 +374,11 @@ impl Session {
         if self.tripped {
             return self.result("error_max_budget_usd", true, 1, TRIP);
         }
+        echoed(line);
         if self.ctl("lifecycle") {
             lifecycle(line, "started");
         }
+        self.submit(&prompt_of(line), stdin);
         if self.ctl("hold") {
             await_release(&self.base);
         }
@@ -376,16 +435,21 @@ impl Session {
         if self.ctl("crash-after") {
             std::process::exit(1);
         }
+        if let Some((turn, lingers)) = self.pair("leaves")
+            && i64::try_from(turn) == Ok(self.turn)
+        {
+            leave(lingers);
+        }
         if self.ctl("bg-result") {
             std::thread::sleep(Duration::from_millis(500));
             self.result("success", false, 0, "");
         }
         if self.ctl("task-lands") {
-            self.land_task();
+            self.land_task(stdin);
         }
     }
 
-    fn land_task(&self) {
+    fn land_task(&self, stdin: &mut impl BufRead) {
         let sid = &self.sid;
         emit(&format!(
             r#"{{"type":"assistant","message":{{"role":"assistant","content":[{{"type":"text","text":"subagent done"}}]}},"parent_tool_use_id":"toolu-task","session_id":"{sid}"}}"#
@@ -395,6 +459,7 @@ impl Session {
             r#"{{"type":"system","subtype":"task_notification","task_id":"task-1","tool_use_id":"toolu-task","status":"completed","session_id":"{sid}"}}"#
         ));
         self.init();
+        self.submit("<task-notification>", stdin);
         self.reply("the subagent is back");
         self.result("success", false, 1, "");
     }
@@ -412,6 +477,11 @@ impl Session {
                 break;
             }
         }
+        if let Ok(lingers) = self.setting("exits-on-stop").trim().parse() {
+            leave(lingers);
+        }
+        let lands = self.setting("slow-stop").trim().parse().unwrap_or(0);
+        std::thread::sleep(Duration::from_millis(lands));
         emit(&format!(
             r#"{{"type":"user","message":{{"role":"user","content":[{{"type":"text","text":"[Request interrupted by user]"}}]}},"session_id":"{}"}}"#,
             self.sid
@@ -465,6 +535,7 @@ impl Session {
             }
         }
         if self.ctl("queue-crash") {
+            echoed(&next);
             std::process::exit(1);
         }
         if self.ctl("queue-drop") {
@@ -628,6 +699,15 @@ fn unchecked(line: &str) -> bool {
     after.len() < rest.len() && after.starts_with("[ ]")
 }
 
+fn echoed(line: &str) {
+    if std::env::args().any(|arg| arg == "--replay-user-messages") {
+        let line = line.trim_start().trim_start_matches('{');
+        emit(&format!(
+            r#"{{"isReplay":true,"origin":{{"kind":"human"}},{line}"#
+        ));
+    }
+}
+
 /// The last `"uuid":"…"` in `line`, as sed's greedy match finds it; empty when none.
 fn lifecycle(line: &str, state: &str) {
     const KEY: &str = r#""uuid":""#;
@@ -715,6 +795,20 @@ fn remote_control(line: &str) {
     ));
 }
 
+fn prompt_of(line: &str) -> String {
+    let sent: serde_json::Value = serde_json::from_str(line).unwrap_or_default();
+    let content = &sent["message"]["content"];
+    content.as_str().map(str::to_string).unwrap_or_else(|| {
+        content
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|block| block["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+    })
+}
+
 fn request_id(line: &str) -> &str {
     line.split(r#""request_id":""#)
         .nth(1)
@@ -726,6 +820,27 @@ fn emit(line: &str) {
     let mut out = std::io::stdout().lock();
     if writeln!(out, "{line}").and_then(|()| out.flush()).is_err() {
         std::process::exit(1);
+    }
+}
+
+fn leave(lingers: u64) -> ! {
+    close_stdout();
+    std::thread::sleep(Duration::from_millis(lingers));
+    std::process::exit(0);
+}
+
+fn close_stdout() {
+    #[cfg(unix)]
+    unsafe {
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        drop(OwnedFd::from_raw_fd(std::io::stdout().as_raw_fd()));
+    }
+    #[cfg(windows)]
+    unsafe {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+        drop(OwnedHandle::from_raw_handle(
+            std::io::stdout().as_raw_handle(),
+        ));
     }
 }
 

@@ -5,6 +5,7 @@ mod forwarder;
 pub(crate) mod glance;
 pub(crate) mod goal_loop;
 pub(crate) mod held;
+pub(crate) mod lead_codex_home;
 pub(crate) mod lead_summary;
 mod recap;
 pub mod registry;
@@ -17,6 +18,7 @@ mod workflow_bridge;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
+use std::time::Duration;
 
 use tokio::sync::{Mutex as AsyncMutex, broadcast, mpsc};
 
@@ -37,6 +39,8 @@ pub use service::{
     RewindSessionRequest, SendContext, SessionLineage, SessionService, StartStageSessionRequest,
     StartedStageSession,
 };
+
+const STOP_POLL: Duration = Duration::from_millis(20);
 
 pub(crate) struct SessionActors {
     db: Arc<Db>,
@@ -85,6 +89,24 @@ impl SessionActors {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .retain(|id, _| live.contains(id));
+    }
+
+    // WHY: a stop whose turn end is not stored reads after a restart as a turn the server cut off,
+    // and is woken to go on.
+    pub(crate) async fn stops_landed(&self) {
+        while self.a_stop_is_landing().await {
+            tokio::time::sleep(STOP_POLL).await;
+        }
+    }
+
+    async fn a_stop_is_landing(&self) -> bool {
+        let handles = self.handles.lock().await;
+        for handle in handles.values() {
+            if handle.stop_is_landing().await {
+                return true;
+            }
+        }
+        false
     }
 
     pub(crate) fn server_stopping(&self) {
@@ -204,11 +226,23 @@ impl SessionActors {
         session_id: &str,
         cutoff: i64,
         removed: Vec<crate::store::StoredEvent>,
+        removed_stops: Vec<crate::store::SessionStop>,
     ) -> Result<()> {
         let handles = self.handles.lock().await;
         match handles.get(session_id) {
-            Some(handle) => handle.restore_after_failed_relaunch(cutoff, removed).await,
+            Some(handle) => {
+                handle
+                    .restore_after_failed_relaunch(cutoff, removed, removed_stops)
+                    .await
+            }
             None => Ok(()),
+        }
+    }
+
+    pub(crate) async fn record_stop(&self, session_id: &str, driver: Arc<dyn AgentDriver>) {
+        let handles = self.handles.lock().await;
+        if let Some(handle) = handles.get(session_id) {
+            handle.record_stop(driver).await;
         }
     }
 

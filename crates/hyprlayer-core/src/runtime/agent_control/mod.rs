@@ -647,9 +647,13 @@ impl AgentControlService<'_> {
     }
 
     /// Folds a hook signal into its PTY agent; an unknown or revoked token is ignored.
-    pub fn report_signal(&self, token: &str, signal: &AgentSignal) {
+    pub async fn report_signal(&self, token: &str, signal: &AgentSignal) {
         match self.runtime.agent_tokens.lookup(token).map(|i| i.caller) {
             Some(AgentCaller::Terminal { terminal_id }) => {
+                self.runtime
+                    .pty_agents
+                    .sync_rollout_before_ask(&terminal_id, signal)
+                    .await;
                 self.report_pty_signal(&terminal_id, signal);
                 if signal.event == "PostToolUse" && !signal.written_paths.is_empty() {
                     self.credit_writes(&terminal_id, signal.written_paths.clone());
@@ -720,10 +724,11 @@ impl AgentControlService<'_> {
         let Some(AgentCaller::Terminal { terminal_id }) =
             self.runtime.agent_tokens.lookup(token).map(|i| i.caller)
         else {
-            self.report_signal(token, signal);
+            self.report_signal(token, signal).await;
             return None;
         };
         let agents = &self.runtime.pty_agents;
+        agents.sync_rollout_before_ask(&terminal_id, signal).await;
         let before = agents.snapshot(&terminal_id).map(|s| s.agent.state);
         agents.apply(&terminal_id, signal);
         let tool = signal.tool_name.clone().unwrap_or_default();

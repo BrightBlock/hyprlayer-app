@@ -1,0 +1,78 @@
+{
+  "scenario": "notes_junctions_beside_bare",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "guarded": true,
+            "row": {
+              "detail": "$SANDBOX/home/code/project/demo/thoughts",
+              "id": "thoughts.symlinks",
+              "label": "Repository thoughts/ links",
+              "remedy": null,
+              "status": "Pass"
+            }
+          },
+          "guard": "both checkouts get junctions with the guards, and no warning",
+          "ok": true
+        }
+      ],
+      "step": "create a workstream beside the bare repository"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "error": {
+              "code": "notes_unprotected",
+              "message": "This worktree is inside another Git checkout. Once it is removed, Git there can delete your notes.",
+              "remedy": "Put the worktree outside that folder, or turn on Developer Mode (Settings > System > For developers)."
+            },
+            "worktrees": 3
+          },
+          "guard": "a new workstream is refused, and leaves no worktree",
+          "ok": true
+        }
+      ],
+      "step": "the same folder without `core.bare` is a checkout"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "left": [
+              true,
+              true
+            ],
+            "lost": []
+          },
+          "guard": "it leaves their junctions, without the guard repository",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "lost": []
+          },
+          "guard": "`add -A`, `reset --hard` in the checkout",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "lost": []
+          },
+          "guard": "`clean -ffdx` in the checkout",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "lost": []
+          },
+          "guard": "`stash -u` in the checkout",
+          "ok": true
+        }
+      ],
+      "step": "git removes both worktrees"
+    }
+  ]
+}

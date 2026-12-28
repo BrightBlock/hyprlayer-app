@@ -1,4 +1,5 @@
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::sync::{Arc, Weak};
 
 use hyprlayer_models::agent_control::AgentCaller;
 use hyprlayer_models::session::ClientRef;
@@ -10,6 +11,7 @@ use crate::runtime::agent_control::notices::is_stale_notice;
 use crate::store::HeldMessage;
 
 use super::service::blocking;
+use super::wake::{client_environment, is_a_goals, stays_stopped};
 
 const EXCERPT_CHARS: usize = 200;
 
@@ -66,6 +68,18 @@ pub(crate) async fn keep_for_relaunch(
     text: &str,
     author: ClientRef,
 ) {
+    let nonce = keep_across_restart(rt, session_id, text, author).await;
+    if !rt.child_notices.is_server_stopping() {
+        recover_late_hold(rt, session_id, &nonce).await;
+    }
+}
+
+pub(crate) async fn keep_across_restart(
+    rt: &HyprlayerRuntime,
+    session_id: &str,
+    text: &str,
+    author: ClientRef,
+) -> String {
     let nonce = uuid::Uuid::new_v4().to_string();
     let kept = Hold {
         nonce: &nonce,
@@ -76,7 +90,7 @@ pub(crate) async fn keep_for_relaunch(
         sender: None,
     };
     hold(rt, session_id, kept).await;
-    recover_late_hold(rt, session_id, &nonce).await;
+    nonce
 }
 
 pub(crate) async fn has_notices(rt: &HyprlayerRuntime, session_id: &str) -> bool {
@@ -115,7 +129,7 @@ pub(crate) async fn send_notices(rt: &HyprlayerRuntime, session_id: &str) -> boo
 }
 
 /// What hyprlayer itself said, with no sender to tell if it is lost.
-fn is_notice(held: &HeldMessage) -> bool {
+pub(super) fn is_notice(held: &HeldMessage) -> bool {
     held.sender.is_none() && held.author.as_ref() == Some(&notice_author())
 }
 
@@ -242,6 +256,7 @@ async fn send_again(
         // This harness already has it, so finding it again was no second resend.
         return unmark_resent(rt, session_id, &held.nonce).await;
     }
+    let shown = is_shown(rt, session_id, &held.nonce).await;
     let reserved = rt
         .session_actors
         .reserve_user_turn(
@@ -249,7 +264,7 @@ async fn send_again(
             held.nonce.clone(),
             None,
             held.author.clone(),
-            false,
+            shown,
         )
         .await;
     rt.session_actors.sent_docs.record(
@@ -291,6 +306,16 @@ async fn send_again(
     }
 }
 
+pub(super) async fn is_shown(rt: &HyprlayerRuntime, session_id: &str, nonce: &str) -> bool {
+    let (db, sid, nonce) = (rt.db.clone(), session_id.to_string(), nonce.to_string());
+    blocking(move || db.shows_message(&sid, &nonce))
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!("session {session_id}: its log was not checked for a message: {e}");
+            false
+        })
+}
+
 async fn unmark_resent(rt: &HyprlayerRuntime, session_id: &str, nonce: &str) {
     let (db, sid, nonce) = (rt.db.clone(), session_id.to_string(), nonce.to_string());
     if let Err(e) = blocking(move || db.unmark_resent(&sid, &nonce)).await {
@@ -298,29 +323,73 @@ async fn unmark_resent(rt: &HyprlayerRuntime, session_id: &str, nonce: &str) {
     }
 }
 
-/// After a restart's wakes: messages held by a session nothing relaunched will never be read.
-pub(crate) async fn sweep_after_restart(rt: &HyprlayerRuntime) {
+pub(crate) async fn sweep_after_restart(runtime: &Weak<HyprlayerRuntime>, goals: &HashSet<String>) {
+    let Some(rt) = runtime.upgrade() else {
+        return;
+    };
     let db = rt.db.clone();
     let ids = match blocking(move || db.held_session_ids()).await {
+        Ok(ids) if ids.is_empty() => return,
         Ok(ids) => ids,
         Err(e) => {
             tracing::warn!("held messages were not checked after the restart: {e}");
             return;
         }
     };
+    drop(rt);
+    let Some(rt) = client_environment(runtime).await else {
+        return;
+    };
     for id in ids {
-        if !rt.sessions().is_live(&id).await {
-            // A Lead is relaunched by the next message, so what no one would hear about waits.
-            let lead = matches!(rt.sessions().get(&id).await, Ok(Some(s)) if s.lead);
-            report_undelivered(
-                rt,
-                &id,
-                lead,
-                "hyprlayer restarted and did not resume that session",
-            )
-            .await;
+        let relaunchable = match rt.sessions().get(&id).await {
+            Ok(Some(session)) => {
+                if is_a_goals(&session, goals) || rt.sessions().is_live(&id).await {
+                    continue;
+                }
+                let waiting = waiting(&rt, &id).await;
+                let stopped = stays_stopped(&rt, &session).await.unwrap_or(true);
+                if waiting.message || (waiting.notice && !stopped) {
+                    match rt.agent_control().revive_for_held(&id).await {
+                        Ok(()) => continue,
+                        Err(e) => {
+                            tracing::info!("session {id}: not resumed for what it holds: {e}")
+                        }
+                    }
+                }
+                session.lead || (session.archived_at.is_none() && waiting.notice)
+            }
+            _ => false,
+        };
+        report_undelivered(
+            &rt,
+            &id,
+            relaunchable,
+            "hyprlayer restarted and did not resume that session",
+        )
+        .await;
+    }
+}
+
+#[derive(Default)]
+struct Waiting {
+    message: bool,
+    notice: bool,
+}
+
+async fn waiting(rt: &HyprlayerRuntime, session_id: &str) -> Waiting {
+    let (db, sid) = (rt.db.clone(), session_id.to_string());
+    let held = blocking(move || db.held_messages(&sid))
+        .await
+        .unwrap_or_default();
+    let mut waiting = Waiting::default();
+    for held in held {
+        if is_notice(&held) {
+            waiting.notice |= !is_stale_notice(rt, &held.text).await;
+        } else {
+            waiting.message |= held.author.as_ref().is_some_and(ClientRef::is_agent);
         }
     }
+    waiting
 }
 
 fn report(rt: &HyprlayerRuntime, held: Vec<HeldMessage>, why: &str) {

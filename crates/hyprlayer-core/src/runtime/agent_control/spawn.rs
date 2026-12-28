@@ -4,10 +4,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hyprlayer_models::{
-    AgentCaller, ClientRef, Goal, Harness, MessageDelivery, PermissionMode, PtyAgent,
-    PtyAgentState, PtyFirstPrompt, PtyLaunchSession, RuntimeEvent, SessionEvent, SessionOrigin,
-    SpawnPtyAgentRequest, SpawnSessionRequest, SpawnedAgent, UiRequest, WaitOutcome, WaitUntil,
-    WorkstreamStatus,
+    AgentCaller, AgentControlLevel, ClientRef, Goal, Harness, MessageDelivery, PermissionMode,
+    PtyAgent, PtyAgentState, PtyFirstPrompt, PtyLaunchSession, RuntimeEvent, SessionEvent,
+    SessionOrigin, SpawnPtyAgentRequest, SpawnSessionRequest, SpawnedAgent, UiRequest, WaitOutcome,
+    WaitUntil, WorkstreamStatus,
 };
 use tokio::sync::OwnedMutexGuard;
 use tokio::time::Instant;
@@ -20,6 +20,7 @@ use super::pty_agents::{
 use super::pty_controls::{self, POLL as REPAINT_POLL, Paste, SCREEN_WAIT, composing, covered};
 use super::resume::{ResumeCause, Resumed};
 use super::{AgentControlService, AgentIdentity, blocking, denied, in_project};
+use crate::agent::AgentDriver;
 use crate::capability::launch_policy;
 use crate::claude::driver::permission_mode_flag;
 use crate::error::{CoreError, Result};
@@ -232,11 +233,11 @@ impl AgentControlService<'_> {
     /// Reviving an exited spawned session takes a live slot from whoever spawned it.
     async fn admit_revive(
         &self,
-        identity: &AgentIdentity,
+        asker: Option<&AgentCaller>,
         target: &Session,
     ) -> Result<Option<Admission>> {
         Ok(match self.spawner_of(target) {
-            Some(parent) if parent == identity.caller => {
+            Some(parent) if asker == Some(&parent) => {
                 Some(self.admit_child(&parent, "this agent").await?)
             }
             Some(parent) => Some(
@@ -259,8 +260,10 @@ impl AgentControlService<'_> {
             })
     }
 
-    /// Resumes an exited spawner for its child's notice, within its own spawner's live slots.
-    pub(super) async fn revive_spawner(&self, session_id: &str) -> Result<()> {
+    pub(super) async fn revive(&self, asker: Option<&AgentCaller>, session_id: &str) -> Result<()> {
+        if self.runtime.child_notices.is_server_stopping() {
+            return Err(denied("the server is stopping"));
+        }
         let target = self
             .runtime
             .sessions()
@@ -269,14 +272,45 @@ impl AgentControlService<'_> {
             .ok_or_else(|| CoreError::SessionNotFound {
                 session_id: session_id.to_string(),
             })?;
-        let _slot = match self.spawner_of(&target) {
-            Some(parent) => Some(
-                self.admit_child(&parent, "the agent that spawned it")
-                    .await?,
-            ),
-            None => None,
-        };
+        let _slot = self.admit_revive(asker, &target).await?;
         self.revive_session(session_id).await
+    }
+
+    pub(crate) async fn revive_for_held(&self, session_id: &str) -> Result<()> {
+        match self.runtime.settings.get().await.agent_control.level {
+            AgentControlLevel::Off => Err(denied("agent control is off")),
+            _ => self.revive(None, session_id).await,
+        }
+    }
+
+    // WHY: a harness on its way out refuses a message before the registry lets go of it.
+    pub(super) async fn past_exit(&self, session_id: &str, leaving: Option<Arc<dyn AgentDriver>>) {
+        let Some(leaving) = leaving else { return };
+        let sessions = self.runtime.sessions();
+        tokio::select! {
+            () = sessions.await_exit(session_id, &leaving) => {}
+            () = self.runtime.child_notices.server_stopping() => {}
+        }
+    }
+
+    async fn send_past_exit(
+        &self,
+        asker: &AgentCaller,
+        session_id: &str,
+        text: &str,
+        ctx: SendContext,
+    ) -> Result<()> {
+        let sessions = self.runtime.sessions();
+        let driver = sessions.live_driver(session_id).await;
+        let sent = sessions
+            .send(session_id, text, &[], None, None, ctx.clone())
+            .await;
+        if !matches!(sent, Err(CoreError::SessionNotFound { .. })) {
+            return sent;
+        }
+        self.past_exit(session_id, driver).await;
+        self.revive(Some(asker), session_id).await?;
+        sessions.send(session_id, text, &[], None, None, ctx).await
     }
 
     /// A child that names no model runs the user's default for its harness, as a new chat does;
@@ -493,13 +527,14 @@ impl AgentControlService<'_> {
                 .await?;
         }
         if !sessions.is_live(session_id).await {
-            let _slot = self.admit_revive(identity, &target).await?;
-            self.revive_session(session_id).await?;
+            self.revive(Some(&identity.caller), session_id).await?;
         }
         let interrupted = interrupt && !is_idle(&self.runtime.session_actors, session_id).await;
         if interrupted {
-            self.cut(&identity.caller, session_id, Cut::Interrupt)
-                .await?;
+            match self.cut(&identity.caller, session_id, Cut::Interrupt).await {
+                Err(CoreError::SessionNotFound { .. }) => {}
+                cut => cut?,
+            }
             let deadline = Instant::now() + INTERRUPT_SETTLE;
             while !is_idle(&self.runtime.session_actors, session_id).await
                 && Instant::now() < deadline
@@ -511,22 +546,15 @@ impl AgentControlService<'_> {
         }
         let label = self.caller_label(identity).await;
         let text = pipeline::headed(&header(identity, &label), text);
-        sessions
-            .send(
-                session_id,
-                &text,
-                &[],
-                None,
-                None,
-                SendContext {
-                    author: Some(author(identity, label)),
-                    sender: Some(MessageSender {
-                        caller: identity.caller.clone(),
-                        project_path: identity.project_path.clone(),
-                    }),
-                    ..SendContext::default()
-                },
-            )
+        let ctx = SendContext {
+            author: Some(author(identity, label)),
+            sender: Some(MessageSender {
+                caller: identity.caller.clone(),
+                project_path: identity.project_path.clone(),
+            }),
+            ..SendContext::default()
+        };
+        self.send_past_exit(&identity.caller, session_id, &text, ctx)
             .await?;
         if counted {
             self.record_hop(session_id).await;
@@ -1234,7 +1262,7 @@ impl AgentControlService<'_> {
                 let _slot = match &row {
                     Some(row) if !sessions.is_live(&session_id).await => {
                         self.refuse_person_stopped(&session_id).await?;
-                        self.admit_revive(identity, row).await?
+                        self.admit_revive(Some(&identity.caller), row).await?
                     }
                     _ => None,
                 };
@@ -1416,7 +1444,7 @@ pub(super) fn author(identity: &AgentIdentity, label: String) -> ClientRef {
     }
 }
 
-pub(super) fn session_label(session: &Session) -> String {
+pub(crate) fn session_label(session: &Session) -> String {
     session
         .title
         .clone()

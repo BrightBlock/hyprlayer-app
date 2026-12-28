@@ -24,6 +24,7 @@ use hyprlayer_core::runtime::projects::{
     BootstrapResult, ConfigSummary, CreateProjectRequest, GithubOwnersOutcome, GithubTarget,
     ProjectView,
 };
+use hyprlayer_core::storage_path::PathStyle;
 use hyprlayer_proto::WireError;
 use hyprlayer_server::rpc::CreatedProject;
 use hyprlayer_ui::dialog::{Size, sized};
@@ -202,7 +203,7 @@ struct Inputs {
 }
 
 impl Inputs {
-    fn new(window: &mut Window, cx: &mut App) -> Self {
+    fn new(windows_server: bool, window: &mut Window, cx: &mut App) -> Self {
         let mut make = |placeholder: &str, value: &str| {
             let (placeholder, value) = (placeholder.to_string(), value.to_string());
             cx.new(|cx| {
@@ -214,7 +215,14 @@ impl Inputs {
         Self {
             url: make("https://github.com/user/thoughts.git", ""),
             location: make("~/thoughts", ""),
-            path: make("/path/to/repo-or-folder", ""),
+            path: make(
+                if windows_server {
+                    r"C:\path\to\repo-or-folder"
+                } else {
+                    "/path/to/repo-or-folder"
+                },
+                "",
+            ),
             init_branch: make("main", "main"),
             user: make("e.g. jane", ""),
             name: make("my-project", ""),
@@ -707,7 +715,12 @@ impl AddProject {
             profiles,
             recents,
         } = reads;
-        let inputs = Inputs::new(window, cx);
+        let windows_server = connection
+            .read(cx)
+            .client()
+            .and_then(|c| c.server_os().and_then(PathStyle::for_os))
+            == Some(PathStyle::Windows);
+        let inputs = Inputs::new(windows_server, window, cx);
         if let Some(url) = url {
             inputs.url.update(cx, |i, cx| i.set_value(url, window, cx));
         }

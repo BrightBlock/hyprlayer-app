@@ -55,6 +55,7 @@ pub struct Exec {
     writing: Option<Writing>,
     fate: Fate,
     stderr_discarded: bool,
+    ends_with_child: bool,
 }
 
 type Writing = Arc<dyn Fn() -> bool + Send + Sync>;
@@ -87,6 +88,7 @@ impl Exec {
             writing: None,
             fate: Fate::Ends,
             stderr_discarded: false,
+            ends_with_child: false,
         }
     }
 
@@ -175,6 +177,11 @@ impl Exec {
     // open long after it exits.
     pub fn discard_stderr(mut self) -> Self {
         self.stderr_discarded = true;
+        self
+    }
+
+    pub fn ends_with_child(mut self) -> Self {
+        self.ends_with_child = true;
         self
     }
 
@@ -415,6 +422,7 @@ impl Exec {
             window: self.stop_window,
             writing: self.writing.clone(),
             cancel: cancel.clone(),
+            ends_with_child: self.ends_with_child,
             _held: held,
             _holding: self.holding.clone(),
             _repo: repo,
@@ -561,6 +569,7 @@ struct Run {
     window: Option<Duration>,
     writing: Option<Writing>,
     cancel: Arc<Notify>,
+    ends_with_child: bool,
     _held: Option<std::fs::File>,
     _holding: Option<Arc<dyn RunHold>>,
     _repo: Option<holds::RepoHold>,
@@ -580,6 +589,7 @@ impl Run {
             mut window,
             writing,
             cancel,
+            ends_with_child,
             _held,
             _holding,
             _repo,
@@ -601,16 +611,34 @@ impl Run {
                         None => Ok(()),
                     }
                 };
-                let (out_res, err_res, in_res, status) = tokio::join!(
-                    stdout.read_to_end(&mut out),
-                    read_err,
-                    write_stdin,
-                    child.wait(),
+                let exited = Notify::new();
+                let piped = async {
+                    let (out_res, err_res, in_res) =
+                        tokio::join!(stdout.read_to_end(&mut out), read_err, write_stdin);
+                    out_res.map(drop).and(err_res).and(in_res)
+                };
+                let drained = async {
+                    exited.notified().await;
+                    match ends_with_child {
+                        true => tokio::time::sleep(BOUNDED_DRAIN).await,
+                        false => std::future::pending().await,
+                    }
+                };
+                let (read, status) = tokio::join!(
+                    async {
+                        tokio::select! {
+                            read = piped => read,
+                            () = drained => Ok(()),
+                        }
+                    },
+                    async {
+                        let status = child.wait().await;
+                        exited.notify_one();
+                        status
+                    },
                 );
                 let status = status?;
-                out_res?;
-                err_res?;
-                in_res?;
+                read?;
                 Ok(ExecOutput {
                     stdout: String::from_utf8_lossy(&out).into_owned(),
                     stderr: String::from_utf8_lossy(&err).into_owned(),
@@ -642,8 +670,19 @@ impl Run {
         };
         match finished {
             Some(output) => {
+                // WHY: Windows refuses to move a directory a process sits in.
+                #[cfg(windows)]
+                if ends_with_child && let Some(job) = &group.job {
+                    end_tree(job).await;
+                }
                 // WHY: the child has been reaped here, so the guard must not fire on its pid.
                 group.disarm();
+                if ends_with_child {
+                    discard_rest(stdout);
+                    if let Some(stderr) = stderr {
+                        discard_rest(stderr);
+                    }
+                }
                 RunEnded::Exited(output)
             }
             None => {
@@ -653,6 +692,11 @@ impl Run {
             }
         }
     }
+}
+
+// WHY: on Unix a leftover process gets SIGPIPE on its next write once the pipe's read end closes.
+fn discard_rest(mut pipe: impl tokio::io::AsyncRead + Unpin + Send + 'static) {
+    tokio::spawn(async move { tokio::io::copy(&mut pipe, &mut tokio::io::sink()).await });
 }
 
 // WHY: `kill_on_drop` reaches only the child. On Windows the tree is a kill-on-close job, so it ends
@@ -879,6 +923,14 @@ pub struct SupervisedChild {
     job: Option<job::JobObject>,
 }
 
+#[cfg(windows)]
+async fn end_tree(job: &job::JobObject) {
+    job.terminate();
+    if !wait_until(|| job.is_empty(), TREE_EXIT_WAIT).await {
+        tracing::warn!("a child's process tree outlived {TREE_EXIT_WAIT:?}");
+    }
+}
+
 impl SupervisedChild {
     pub fn id(&self) -> Option<u32> {
         self.child.id()
@@ -906,10 +958,7 @@ impl SupervisedChild {
         let status = self.child.wait().await?;
         #[cfg(windows)]
         if let Some(job) = &self.job {
-            job.terminate();
-            if !wait_until(|| job.is_empty(), TREE_EXIT_WAIT).await {
-                tracing::warn!("a child's process tree outlived {TREE_EXIT_WAIT:?}");
-            }
+            end_tree(job).await;
         }
         Ok(status)
     }

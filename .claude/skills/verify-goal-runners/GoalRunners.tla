@@ -27,17 +27,17 @@ VARIABLES
   spc, stries, swait,
   rspc,
   srv, srvStep,
-  waker, cut, woken, goalResumed,
+  waker, cut, woken, goalResumed, handed,
   restarts,
   pauseAcked, sendsSincePause, stopAcked, sendsSinceStop
 
 runnerVars == <<rpc, mode, rstep, earlier, fin, pend, inbox, how>>
 vars == <<status, step, iter, req, liveGen, nextGen, runnerVars, lock,
           ppc, ptries, pwait, spc, stries, swait, rspc, srv, srvStep,
-          waker, cut, woken, goalResumed, restarts,
+          waker, cut, woken, goalResumed, handed, restarts,
           pauseAcked, sendsSincePause, stopAcked, sendsSinceStop>>
 ackVars == <<pauseAcked, sendsSincePause, stopAcked, sendsSinceStop>>
-restartVars == <<srv, srvStep, waker, cut, woken, goalResumed, restarts>>
+restartVars == <<srv, srvStep, waker, cut, woken, goalResumed, handed, restarts>>
 svcVars == <<ppc, ptries, pwait, spc, stries, swait, rspc>>
 
 Init ==
@@ -56,7 +56,7 @@ Init ==
   /\ spc = "idle" /\ stries = 0 /\ swait = 0
   /\ rspc = "idle"
   /\ srv = "off" /\ srvStep = "none"
-  /\ waker = "off" /\ cut = FALSE /\ woken = FALSE /\ goalResumed = FALSE
+  /\ waker = "off" /\ cut = FALSE /\ woken = FALSE /\ goalResumed = FALSE /\ handed = FALSE
   /\ restarts = 0
   /\ pauseAcked = FALSE /\ sendsSincePause = 0
   /\ stopAcked = FALSE /\ sendsSinceStop = 0
@@ -377,7 +377,7 @@ ResumeSpawn ==
   /\ Spawn("normal", "none")
   /\ rspc' = "done" /\ goalResumed' = TRUE
   /\ UNCHANGED <<status, req, step, iter, lock, ppc, ptries, pwait, spc, stries, swait,
-                 srv, srvStep, waker, cut, woken, restarts, ackVars>>
+                 srv, srvStep, waker, cut, woken, handed, restarts, ackVars>>
 
 ----------------------------------------------------------------------------
 (* A server restart: runners, channels, locks and calls in flight are gone;
@@ -399,6 +399,7 @@ Restart ==
   /\ cut' \in BOOLEAN
   /\ woken' = FALSE
   /\ goalResumed' = FALSE
+  /\ handed' = FALSE
   /\ UNCHANGED <<status, req, step, iter, nextGen, mode, rstep, earlier, fin, pend, how,
                  ptries, pwait, stries, swait, srvStep, ackVars>>
 
@@ -408,37 +409,38 @@ SrvLock ==
   /\ srv = "lock" /\ lock = Free
   /\ lock' = SR /\ srv' = "act"
   /\ UNCHANGED <<status, req, step, iter, liveGen, nextGen, runnerVars, svcVars,
-                 srvStep, waker, cut, woken, goalResumed, restarts, ackVars>>
+                 srvStep, waker, cut, woken, goalResumed, handed, restarts, ackVars>>
 
 SrvAct ==
   /\ srv = "act"
   /\ lock' = Free
   /\ IF status = "running" /\ liveGen = 0
-     THEN /\ srvStep' = step /\ step' = "resuming" /\ srv' = "spawn"
-     ELSE /\ srv' = "done" /\ UNCHANGED <<srvStep, step>>
+     THEN /\ srvStep' = step /\ step' = "resuming" /\ srv' = "spawn" /\ UNCHANGED handed
+     ELSE /\ srv' = "done" /\ handed' = (liveGen # 0) /\ UNCHANGED <<srvStep, step>>
   /\ UNCHANGED <<status, req, iter, liveGen, nextGen, runnerVars, svcVars, waker, cut,
                  woken, goalResumed, restarts, ackVars>>
 
 SrvSpawn ==
   /\ srv = "spawn"
   /\ Spawn("resume", srvStep)
-  /\ srv' = "done" /\ goalResumed' = TRUE
+  /\ srv' = "done" /\ goalResumed' = TRUE /\ handed' = TRUE
   /\ UNCHANGED <<status, req, step, iter, lock, svcVars, srvStep, waker, cut, woken,
                  restarts, ackVars>>
 
 (* wake::check, after resume_running's pass in the same task: a session
-   whose goal is running is the goal resumer's *)
+   whose goal is running, or that the pass left with a runner, is the goal's
+   (is_a_goals). The sweep of held messages after it skips the same sessions. *)
 WakerCheck ==
   /\ waker = "check" /\ srv = "done"
-  /\ waker' = IF cut /\ status # "running" THEN "wake" ELSE "done"
+  /\ waker' = IF cut /\ status # "running" /\ ~handed THEN "wake" ELSE "done"
   /\ UNCHANGED <<status, req, step, iter, liveGen, nextGen, runnerVars, lock, svcVars,
-                 srv, srvStep, cut, woken, goalResumed, restarts, ackVars>>
+                 srv, srvStep, cut, woken, goalResumed, handed, restarts, ackVars>>
 
 WakerWake ==
   /\ waker = "wake"
   /\ waker' = "done" /\ woken' = TRUE
   /\ UNCHANGED <<status, req, step, iter, liveGen, nextGen, runnerVars, lock, svcVars,
-                 srv, srvStep, cut, goalResumed, restarts, ackVars>>
+                 srv, srvStep, cut, goalResumed, handed, restarts, ackVars>>
 
 ----------------------------------------------------------------------------
 
@@ -493,5 +495,9 @@ NoStrandedGoal == Quiet => status # "running"
 (* A session cut off by a restart mid-turn is picked up again: woken by the
    waker, or its goal resumed by the goal resumer or by a person. *)
 CutOffSessionPickedUp == (Quiet /\ cut) => (woken \/ goalResumed)
+
+(* The session of a goal a runner took after the restart is that runner's to
+   launch, or to leave down when the goal ends first. *)
+GoalSessionLeftToGoal == ~(woken /\ handed)
 
 =============================================================================

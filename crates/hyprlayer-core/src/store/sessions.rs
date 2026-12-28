@@ -813,7 +813,9 @@ impl Db {
                 params![id, archived, now_ms()],
             )?;
             Ok(())
-        })
+        })?;
+        self.bump_session_events_rev();
+        Ok(())
     }
 
     pub fn delete_session(&self, id: &str) -> Result<()> {
@@ -829,7 +831,9 @@ impl Db {
             )?;
             tx.execute("DELETE FROM sessions WHERE id = ?1", params![id])?;
             tx.commit()
-        })
+        })?;
+        self.bump_session_events_rev();
+        Ok(())
     }
 
     /// A row whose harness the app detached for good: idle like a settled one, with an end time.
@@ -984,7 +988,9 @@ impl Db {
                 )?;
             }
             Ok(tx.commit()?)
-        })
+        })?;
+        self.bump_session_events_rev();
+        Ok(())
     }
 
     pub fn set_session_first_turn(&self, id: &str, turn: &FirstTurnRecord) -> Result<()> {
@@ -1026,7 +1032,9 @@ impl Db {
             )?;
             stmt.execute(params![session_id, seq, kind, payload, now_ms()])?;
             Ok(())
-        })
+        })?;
+        self.bump_session_events_rev();
+        Ok(())
     }
 
     pub fn session_log(&self, session_id: &str) -> Result<Vec<SessionLogEntry>> {
@@ -1350,6 +1358,18 @@ impl Db {
         })
     }
 
+    pub fn shows_message(&self, session_id: &str, client_message_id: &str) -> Result<bool> {
+        self.with(|conn| {
+            conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM session_events
+                                WHERE session_id = ?1 AND kind = 'userMessage'
+                                  AND json_extract(payload, '$.clientMessageId') = ?2)",
+                params![session_id, client_message_id],
+                |row| row.get(0),
+            )
+        })
+    }
+
     pub fn count_user_messages(&self, session_id: &str) -> Result<usize> {
         self.with(|conn| {
             let n: i64 = conn.query_row(
@@ -1464,7 +1484,7 @@ impl Db {
         &self,
         session_id: &str,
         cutoff: i64,
-    ) -> Result<Vec<StoredEvent>> {
+    ) -> Result<(Vec<StoredEvent>, Vec<SessionStop>)> {
         self.with(|conn| {
             let tx = conn.unchecked_transaction()?;
             let removed = {
@@ -1482,6 +1502,19 @@ impl Db {
                 })?;
                 rows.collect::<rusqlite::Result<Vec<_>>>()?
             };
+            let stops = {
+                let mut stmt = tx.prepare(
+                    "SELECT seq, client_message_id FROM session_stops
+                     WHERE session_id = ?1 AND seq >= ?2 ORDER BY seq, rowid",
+                )?;
+                let rows = stmt.query_map(params![session_id, cutoff], |row| {
+                    Ok(SessionStop {
+                        seq: row.get("seq")?,
+                        client_message_id: row.get("client_message_id")?,
+                    })
+                })?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()?
+            };
             tx.execute(
                 "DELETE FROM session_events WHERE session_id = ?1 AND seq >= ?2",
                 params![session_id, cutoff],
@@ -1491,11 +1524,17 @@ impl Db {
                 params![session_id, cutoff],
             )?;
             tx.commit()?;
-            Ok(removed)
+            Ok((removed, stops))
         })
+        .inspect(|_| self.bump_session_events_rev())
     }
 
-    pub fn restore_session_events(&self, session_id: &str, events: &[StoredEvent]) -> Result<()> {
+    pub fn restore_session_events(
+        &self,
+        session_id: &str,
+        events: &[StoredEvent],
+        stops: &[SessionStop],
+    ) -> Result<()> {
         self.with(|conn| {
             let tx = conn.unchecked_transaction()?;
             {
@@ -1513,8 +1552,94 @@ impl Db {
                     ])?;
                 }
             }
+            {
+                let mut insert = tx.prepare(
+                    "INSERT INTO session_stops (session_id, seq, client_message_id)
+                     VALUES (?1, ?2, ?3)",
+                )?;
+                for stop in stops {
+                    insert.execute(params![session_id, stop.seq, stop.client_message_id])?;
+                }
+            }
             tx.commit()?;
             Ok(())
+        })
+        .inspect(|_| self.bump_session_events_rev())
+    }
+
+    pub(crate) fn codex_lead_auth_tails(
+        &self,
+        is_own_home: impl Fn(&str) -> bool,
+    ) -> Result<Vec<(String, SessionAuthTail)>> {
+        self.with(|conn| {
+            let mut list = conn.prepare_cached(
+                "SELECT id FROM sessions
+                  WHERE origin = 'lead' AND harness = 'codex' AND archived_at IS NULL",
+            )?;
+            let ids: Vec<String> = list
+                .query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            let mut working_stmt = conn.prepare_cached(
+                "SELECT created_at FROM session_events
+                  WHERE session_id = ?1
+                    AND kind = 'turnDone'
+                    AND json_extract(payload, '$.turnStatus') = 'completed'
+                  ORDER BY seq DESC
+                  LIMIT 1",
+            )?;
+            let mut tail_stmt = conn.prepare_cached(
+                "SELECT seq, kind, created_at FROM session_events
+                  WHERE session_id = ?1
+                    AND (kind = 'userMessage'
+                         OR (kind = 'turnDone' AND json_extract(payload, '$.turnStatus') = 'completed')
+                         OR (kind = 'assistantText' AND json_extract(payload, '$.authRequired') = 1))
+                  ORDER BY seq DESC
+                  LIMIT 1",
+            )?;
+            let mut boundary_stmt = conn.prepare_cached(
+                "SELECT kind, created_at FROM session_events
+                  WHERE session_id = ?1
+                    AND seq < ?2
+                    AND kind IN ('init', 'exited')
+                  ORDER BY seq DESC
+                  LIMIT 1",
+            )?;
+            ids.into_iter()
+                .filter(|id| is_own_home(id))
+                .map(|id| {
+                    let latest_working_ms: Option<f64> = working_stmt
+                        .query_row(params![&id], |row| row.get(0))
+                        .optional()?;
+                    let tail: Option<(i64, String, f64)> = tail_stmt
+                        .query_row(params![&id], |row| {
+                            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                        })
+                        .optional()?;
+                    let open_rejection = match tail {
+                        Some((rej_seq, ref kind, rejected_at)) if kind == "assistantText" => {
+                            let boundary: Option<(String, f64)> = boundary_stmt
+                                .query_row(params![&id, rej_seq], |row| {
+                                    Ok((row.get(0)?, row.get(1)?))
+                                })
+                                .optional()?;
+                            match boundary {
+                                Some((ref kind, init_at)) if kind == "init" => {
+                                    Some((init_at, rejected_at))
+                                }
+                                _ => None,
+                            }
+                        }
+                        _ => None,
+                    };
+                    Ok((
+                        id,
+                        SessionAuthTail {
+                            latest_working_ms,
+                            open_rejection,
+                        },
+                    ))
+                })
+                .collect()
         })
     }
 
@@ -1730,7 +1855,14 @@ impl Db {
             tx.commit()?;
             Ok(outcome)
         })
+        .inspect(|_| self.bump_session_events_rev())
     }
+}
+
+#[derive(Default, Clone, Copy)]
+pub(crate) struct SessionAuthTail {
+    pub latest_working_ms: Option<f64>,
+    pub open_rejection: Option<(f64, f64)>,
 }
 
 fn next_seq(conn: &Connection, session_id: &str) -> rusqlite::Result<i64> {

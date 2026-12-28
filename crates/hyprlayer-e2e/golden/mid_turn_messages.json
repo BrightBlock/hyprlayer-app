@@ -444,6 +444,50 @@
       "guards": [
         {
           "evidence": {
+            "turns": [
+              "[Request interrupted by user] interrupted",
+              "E2E_OFFERS_1 completed",
+              "E2E_OFFERS_2 completed"
+            ]
+          },
+          "guard": "each command that ends is reported, and the stopped work only offered",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "turns": [
+              "E2E_REPLY completed",
+              "E2E_GOES_ON_3 completed"
+            ]
+          },
+          "guard": "a message ends the stop: neither its turn nor a later command's is held back",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "turns": [
+              "completed",
+              "E2E_GOES_ON_4 completed"
+            ]
+          },
+          "guard": "a turn that ended by itself as the stop landed was not stopped",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "hooks": 1,
+            "shown": false
+          },
+          "guard": "one hook serves every stop, and none of it reaches the log",
+          "ok": true
+        }
+      ],
+      "step": "claude: stopped work stays stopped when background commands end"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "events": [
               "commandLifecycle",
               "exited"
@@ -505,7 +549,6 @@
               "permissionAsk",
               "permissionResolved",
               "toolResult",
-              "permissionResolved",
               "assistantText:[Request interrupted by user for tool use]",
               "turnDone",
               "userMessage:claude-past-ask",
@@ -555,6 +598,35 @@
               "backgroundTaskUpdate",
               "init",
               "assistantText:E2E_REPLY",
+              "turnDone",
+              "userMessage:cut-short",
+              "init",
+              "assistantText:E2E_WRITING",
+              "assistantText:[Request interrupted by user]",
+              "turnDone",
+              "backgroundTaskUpdate",
+              "init",
+              "assistantText:E2E_OFFERS_1",
+              "turnDone",
+              "backgroundTaskUpdate",
+              "init",
+              "assistantText:E2E_OFFERS_2",
+              "turnDone",
+              "userMessage:written-since",
+              "init",
+              "assistantText:E2E_REPLY",
+              "turnDone",
+              "backgroundTaskUpdate",
+              "init",
+              "assistantText:E2E_GOES_ON_3",
+              "turnDone",
+              "userMessage:done-first",
+              "init",
+              "assistantText:E2E_WRITING",
+              "turnDone",
+              "backgroundTaskUpdate",
+              "init",
+              "assistantText:E2E_GOES_ON_4",
               "turnDone",
               "userMessage:hold-turn",
               "init",

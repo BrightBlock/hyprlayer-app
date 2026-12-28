@@ -80,6 +80,7 @@ pub const SEND_NOW: &str = "send_now";
 pub const ANTIGRAVITY_HARNESS: &str = "antigravity_harness";
 pub const SESSION_CONTEXT: &str = "session_context";
 pub const LEAD_THREADS: &str = "lead_threads";
+pub const LEAD_CODEX_SIGN_IN: &str = "lead_codex_sign_in";
 
 /// The hello features a peer announced.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -108,6 +109,7 @@ pub struct Features {
     pub antigravity_harness: bool,
     pub session_context: bool,
     pub lead_threads: bool,
+    pub lead_codex_sign_in: bool,
 }
 
 impl Features {
@@ -136,6 +138,7 @@ impl Features {
         antigravity_harness: true,
         session_context: true,
         lead_threads: true,
+        lead_codex_sign_in: true,
     };
 
     /// Unknown names are a newer peer's, so they are ignored.
@@ -166,6 +169,7 @@ impl Features {
             antigravity_harness: has(ANTIGRAVITY_HARNESS),
             session_context: has(SESSION_CONTEXT),
             lead_threads: has(LEAD_THREADS),
+            lead_codex_sign_in: has(LEAD_CODEX_SIGN_IN),
         }
     }
 
@@ -195,6 +199,7 @@ impl Features {
             (self.antigravity_harness, ANTIGRAVITY_HARNESS),
             (self.session_context, SESSION_CONTEXT),
             (self.lead_threads, LEAD_THREADS),
+            (self.lead_codex_sign_in, LEAD_CODEX_SIGN_IN),
         ]
         .into_iter()
         .filter(|&(on, _)| on)

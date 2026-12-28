@@ -31,6 +31,22 @@
       "guards": [
         {
           "evidence": {
+            "back": true,
+            "error": "Antigravity couldn't be checked: dial tcp: network unreachable",
+            "failedAfterSignedOut": true,
+            "signedOut": true,
+            "status": "Couldn't check"
+          },
+          "guard": "the page says it couldn't check and why, and a refresh connects",
+          "ok": true
+        }
+      ],
+      "step": "A check that can't reach Antigravity isn't shown as signed out"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "commitShipAsDefault": "row",
             "quickSettingsListed": true,
             "resetToClaude": true
@@ -263,6 +279,7 @@
       "guards": [
         {
           "evidence": {
+            "chipState": "Not delivered, waiting for you",
             "live": 0,
             "newLaunches": 0,
             "queued": [
@@ -355,6 +372,66 @@
         }
       ],
       "step": "Clear keeps mid-chat permission mode picks for Antigravity and Claude"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "afterApproval": "default",
+            "afterClear": "plan",
+            "followsTheSetting": true,
+            "nextChatAsked": "plan",
+            "planned": "plan"
+          },
+          "guard": "with plan mode the default and nothing picked, the chat after an approved plan starts in plan mode",
+          "ok": true
+        }
+      ],
+      "step": "Clear starts the next chat in the default plan mode after the agent leaves plan mode"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "agyAfter": {
+              "effort": "low",
+              "harness": "antigravity",
+              "model": "gemini-4-carbon",
+              "permission": "plan"
+            },
+            "agyUnboundKept": true,
+            "claudeAfter": {
+              "effort": "low",
+              "harness": "claude",
+              "model": "haiku",
+              "permission": "acceptEdits"
+            },
+            "claudeUnboundKept": true
+          },
+          "guard": "/clear on adopted Antigravity and Claude chats keeps model, effort and permission mode",
+          "ok": true
+        }
+      ],
+      "step": "Clear keeps model, effort and permission mode for adopted Antigravity and Claude sessions opened from the sessions list"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "endedAsked": false,
+            "endedCleared": true,
+            "endedModel": "claude:haiku",
+            "leftChat": true,
+            "liveAsked": true,
+            "liveCleared": true,
+            "liveKept": true,
+            "restarted": true
+          },
+          "guard": "from outside the chat the shortcut clears an ended chat at once, and a live one once confirmed",
+          "ok": true
+        }
+      ],
+      "step": "Clear Context's shortcut clears an ended and a live chat while focus is outside it"
     },
     {
       "guards": [
