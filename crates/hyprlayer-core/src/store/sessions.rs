@@ -3,6 +3,7 @@ use rusqlite::{Connection, OptionalExtension, Row, ToSql, Transaction, params};
 use serde::{Deserialize, Serialize};
 
 use super::lead_handoffs::{self, LeadHandoff};
+use super::partial_replies::drop_reply_pieces;
 use super::session_event_codec::{decode_raw_event, encode_raw_event};
 use super::{Db, now_ms};
 use crate::agent::Harness;
@@ -128,6 +129,7 @@ pub(crate) struct SessionRowMutation {
     pub ended_at: FieldOp<f64>,
     pub exit_summary: FieldOp<String>,
     pub clear_orphans: bool,
+    pub ends_reply: bool,
 }
 
 /// Kinds whose commit advances `sessions.rev`. Migration 11 backfilled all but `exited`, which a
@@ -260,6 +262,9 @@ fn apply_row_mutation(
             "DELETE FROM orphan_pids WHERE session_id = ?1",
             params![session_id],
         )?;
+    }
+    if mutation.ends_reply {
+        drop_reply_pieces(tx, session_id)?;
     }
     Ok(())
 }
@@ -985,6 +990,7 @@ impl Db {
                     event.kind(),
                     &payload,
                     mutation,
+                    now_ms(),
                 )?;
             }
             Ok(tx.commit()?)
@@ -1523,6 +1529,7 @@ impl Db {
                 "DELETE FROM session_stops WHERE session_id = ?1 AND seq >= ?2",
                 params![session_id, cutoff],
             )?;
+            drop_reply_pieces(&tx, session_id)?;
             tx.commit()?;
             Ok((removed, stops))
         })
@@ -1851,7 +1858,7 @@ impl Db {
     ) -> Result<ApplySessionEventOutcome> {
         self.with_core(|conn| {
             let tx = conn.unchecked_transaction()?;
-            let outcome = apply_event(&tx, session_id, seq, kind, raw_payload, mutation)?;
+            let outcome = apply_event(&tx, session_id, seq, kind, raw_payload, mutation, now_ms())?;
             tx.commit()?;
             Ok(outcome)
         })
@@ -1865,7 +1872,7 @@ pub(crate) struct SessionAuthTail {
     pub open_rejection: Option<(f64, f64)>,
 }
 
-fn next_seq(conn: &Connection, session_id: &str) -> rusqlite::Result<i64> {
+pub(super) fn next_seq(conn: &Connection, session_id: &str) -> rusqlite::Result<i64> {
     let max: Option<i64> = conn.query_row(
         "SELECT MAX(seq) FROM session_events WHERE session_id = ?1",
         params![session_id],
@@ -1874,13 +1881,14 @@ fn next_seq(conn: &Connection, session_id: &str) -> rusqlite::Result<i64> {
     Ok(max.map_or(0, |max| max + 1))
 }
 
-fn apply_event(
+pub(super) fn apply_event(
     tx: &Transaction<'_>,
     session_id: &str,
     seq: i64,
     kind: &str,
     raw_payload: &str,
     mutation: SessionRowMutation,
+    created_at: f64,
 ) -> Result<ApplySessionEventOutcome> {
     let existing: Option<(String, String, f64)> = tx
         .query_row(
@@ -1893,7 +1901,6 @@ fn apply_event(
 
     let outcome = match existing {
         None => {
-            let created_at = now_ms();
             tx.execute(
                 "INSERT INTO session_events (session_id, seq, kind, payload, created_at)
                  VALUES (?1,?2,?3,?4,?5)",

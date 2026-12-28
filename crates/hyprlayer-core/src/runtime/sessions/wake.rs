@@ -22,6 +22,7 @@ use super::held::is_notice;
 use super::service::{AppTurn, blocking};
 
 const CONCURRENT_WAKES: usize = 2;
+const QUOTED_CHARS: usize = 80;
 const STARTED_WAIT: Duration = Duration::from_secs(60);
 
 struct Wake {
@@ -30,6 +31,7 @@ struct Wake {
     tasks: Vec<String>,
     carry_on: bool,
     was_stopped: bool,
+    chat_ends: Option<String>,
 }
 
 enum Checked {
@@ -224,6 +226,7 @@ async fn check(
     let (db, sid) = (rt.db.clone(), id.to_string());
     let (stops, held) =
         blocking(move || Ok((db.session_stops(&sid)?, db.held_messages(&sid)?))).await?;
+    let chat_ends = mid_turn.then(|| chat_ends(&log));
     let carry_on = !stop_unanswered(log, stops);
     if !carry_on && held.iter().all(is_notice) {
         tracing::info!("session {id}: not woken: its turn was stopped");
@@ -247,6 +250,7 @@ async fn check(
         tasks,
         carry_on,
         was_stopped,
+        chat_ends,
     })))
 }
 
@@ -308,6 +312,9 @@ fn wake_text(wake: &Wake, children: &[String], restarted_at: &str) -> String {
     };
     let mut text =
         format!("[from hyprlayer]\n\nhyprlayer restarted at {restarted_at}. {stopped} {next}");
+    if let Some(chat_ends) = &wake.chat_ends {
+        text.push_str(&format!("\n\n{chat_ends}"));
+    }
     if !children.is_empty() {
         text.push_str(&format!(
             "\n\nThe agents you spawned were stopped too and are being woken the same way: {}.",
@@ -315,6 +322,35 @@ fn wake_text(wake: &Wake, children: &[String], restarted_at: &str) -> String {
         ));
     }
     text
+}
+
+// WHY: claude outlives a killed server, finishes its reply and keeps the whole of it as said.
+fn chat_ends(log: &[SessionLogEntry]) -> String {
+    let last_reply = log.iter().rev().find_map(|entry| match &entry.event {
+        SessionEvent::AssistantText {
+            text,
+            parent_id: None,
+            injected: false,
+            ..
+        } => Some(last_words(text)),
+        _ => None,
+    });
+    match last_reply {
+        Some(words) => format!(
+            "The last words of yours in the chat are \"{words}\". If your history shows that you \
+             wrote more after them, it is not in the chat."
+        ),
+        None => "The chat has no reply of yours. If your history shows one, it is not in the chat."
+            .to_string(),
+    }
+}
+
+fn last_words(text: &str) -> String {
+    let said = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    match said.char_indices().rev().nth(QUOTED_CHARS) {
+        Some((at, _)) => format!("…{}", said[at..].trim_start()),
+        None => said,
+    }
 }
 
 pub(crate) fn stop_stands(harness: Harness, log: &[SessionLogEntry]) -> bool {

@@ -118,6 +118,33 @@
       "guards": [
         {
           "evidence": {
+            "kinds": [
+              "user",
+              "assistant",
+              "relaunched",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "user",
+              "assistant",
+              "relaunched",
+              "user",
+              "assistant"
+            ],
+            "shown": 1,
+            "users": 5
+          },
+          "guard": "the half reply is in the tab once, and the restart's wake ran after it",
+          "ok": true
+        }
+      ],
+      "step": "the server is killed while the tab streams a reply, and the tab reconnects"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "offered": true
           },
           "guard": "the card under the failed start puts Retry ahead of the harness's settings",
