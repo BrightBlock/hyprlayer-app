@@ -212,6 +212,81 @@
         }
       ],
       "step": "agentsError, edited agent files, and agent_files_unchecked each offer recovery"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "conflictClosed": true,
+            "corruptClosed": true,
+            "corruptOpensThoughts": true,
+            "finishedStaysClosed": true,
+            "gitHomeSteps": [
+              "CLIs"
+            ],
+            "gitOpens": true,
+            "gitReopens": true,
+            "leadOpens": true,
+            "leadUnreadyClosed": true,
+            "linkClosed": true,
+            "unreachableClosed": true
+          },
+          "guard": "each row of the auto-open and finished tables holds across restarts",
+          "ok": true
+        }
+      ],
+      "step": "auto-open follows both tables across restarts, and Home lists what is left"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "olderWithProjectClosed": true,
+            "setup": false,
+            "setupSteps": [
+              "CLIs"
+            ]
+          },
+          "guard": "config + project keeps setup closed, keeps Home panels, and lists CLIs when Git is missing",
+          "ok": true
+        }
+      ],
+      "step": "with a config and a project, setup stays closed even with no Git or an older server"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "agentsErrShown": true,
+            "conflictsShown": true,
+            "editedReplaced": true,
+            "editedShown": true,
+            "firstBackedUp": true,
+            "keptBytesIntact": true,
+            "keptReplaced": true,
+            "keptShown": true,
+            "secondBackedUp": true
+          },
+          "guard": "Settings settles conflicts, replaces kept and edited files, and handles agentsError",
+          "ok": true
+        }
+      ],
+      "step": "Settings agent files settles conflicts, replaces kept and edited files, and handles agentsError"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "folderPicked": true,
+            "gitLocated": true,
+            "remote": true,
+            "server": "dev-server"
+          },
+          "guard": "remote setup names the server and picks both files and folders through the server browser",
+          "ok": true
+        }
+      ],
+      "step": "remote server setup names the server and uses the server browser for Locate and Browse"
     }
   ]
 }

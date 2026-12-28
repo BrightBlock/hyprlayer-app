@@ -2,14 +2,18 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui::{AppContext as _, Entity};
+use hyprlayer_client::hosts::{Host, Target};
 use hyprlayer_client::setup::{SetupStep, step_done};
+use hyprlayer_client::ssh::Ssh;
 use hyprlayer_core::process::binaries::BinaryKind;
 use hyprlayer_core::runtime::setup::SetupStatus;
+use hyprlayer_desktop::config::Config;
 use hyprlayer_desktop::desktop::Setup;
 use hyprlayer_desktop::features::onboarding::Onboarding;
 use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::keymap::HelpTour;
-use hyprlayer_e2e::desktop::{Shell, painted};
+use hyprlayer_e2e::desktop::{Shell, painted, relayed_ssh};
+use hyprlayer_e2e::flows::onboard_and_import;
 use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, json};
 use hyprlayer_ui::input::focus_ring;
 
@@ -66,6 +70,46 @@ fn remove_override_in_settings(sandbox: &Sandbox, key: &str) {
     let mut settings = sandbox.read_json(&file);
     if let Some(map) = settings["binaryOverrides"].as_object_mut() {
         map.remove(key);
+    }
+    std::fs::write(
+        &file,
+        serde_json::to_vec_pretty(&settings).expect("encode settings"),
+    )
+    .expect("write settings");
+}
+
+fn write_ready_thoughts_config(sandbox: &Sandbox) -> PathBuf {
+    let thoughts_dir = sandbox.home.join("thoughts");
+    std::fs::create_dir_all(&thoughts_dir).expect("create thoughts dir");
+    let mut cli_cfg = sandbox.read_json(&sandbox.cli_config());
+    cli_cfg["thoughts"] = json!({
+        "user": "e2e",
+        "backend": {
+            "kind": "git",
+            "thoughtsRepo": thoughts_dir,
+            "reposDir": "repos",
+            "globalDir": "global"
+        },
+        "repoMappings": {}
+    });
+    std::fs::write(
+        sandbox.cli_config(),
+        serde_json::to_vec_pretty(&cli_cfg).expect("encode cli config"),
+    )
+    .expect("write cli config");
+    thoughts_dir
+}
+
+fn set_lead_harness_in_settings(sandbox: &Sandbox, harness: Option<&str>) {
+    let file = sandbox.app_config.join("settings.json");
+    let mut settings = sandbox.read_json(&file);
+    match harness {
+        Some(h) => settings["agentControl"]["lead"]["harness"] = json!(h),
+        None => {
+            if let Some(obj) = settings["agentControl"]["lead"].as_object_mut() {
+                obj.remove("harness");
+            }
+        }
     }
     std::fs::write(
         &file,
@@ -935,6 +979,11 @@ fn gpui_onboarding() {
         std::fs::remove_file(s8.cli_config()).expect("remove CLI config");
         let standin = StandInSetupCli::stage(&s8, "1.6.6");
         standin.write_status("status", &[], json!([]));
+        standin.write_status(
+            "linked-status",
+            &["claude", "codex", "opencode", "antigravity"],
+            json!([]),
+        );
         let real_git = s8.git.clone();
         let pm8 = StandInPackageManager::stage(&mut s8, &standin.bin, &real_git);
         set_override_in_settings(&s8, "hyprlayer", &standin.bin);
@@ -945,7 +994,16 @@ fn gpui_onboarding() {
             painted(d, "setup")
                 && setup(d)["state"]["loading"] == json!(false)
                 && setup(d)["state"]["linking"] == json!(false)
+                && setup(d)["state"]["agents"][0]["linked"] == json!(true)
         });
+        let settled_deadline = std::time::Instant::now() + SETTLE;
+        while !sh8
+            .cx
+            .read(|cx| sh8.desktop.read(cx).setup_status.read(cx).settled())
+            && std::time::Instant::now() < settled_deadline
+        {
+            sh8.wait(Duration::from_millis(50), |_| false);
+        }
         sh8.link().hide_features(&["setup_status"]);
         let calls_file = standin.state_dir.join("calls.log");
         let pm_log = pm8.log.clone();
@@ -1063,6 +1121,502 @@ fn gpui_onboarding() {
         drop(srv10);
     }
 
+    j.step("auto-open follows both tables across restarts, and Home lists what is left");
+    {
+        let s11 = Sandbox::new();
+        let thoughts_dir = write_ready_thoughts_config(&s11);
+        s11.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
+        let standin = StandInSetupCli::stage(&s11, "1.6.6");
+        standin.write_status(
+            "status",
+            &["claude", "codex", "opencode", "antigravity"],
+            json!([]),
+        );
+        set_override_in_settings(&s11, "hyprlayer", &standin.bin);
+        set_override_in_settings(&s11, "git", &s11.root.join("absent").join("git"));
+        set_lead_harness_in_settings(&s11, Some("claude"));
+
+        let srv11 = io.handle().block_on(Server::start(&s11));
+        let client11 = srv11.client();
+        let mut sh11 = Shell::open_fresh(&io, &s11);
+        let (git_opens, _) = sh11.wait(SETTLE, |d| {
+            step(d) == 1 && setup(d)["state"]["git"]["state"] == json!("Missing")
+        });
+        sh11.click("setup-exit");
+        let (git_home, d_git_home) = sh11.wait(SETTLE, |d| {
+            d["setup"].is_null()
+                && d["shell"]["dashboard"]["firstRun"]["setupSteps"] == json!(["CLIs"])
+                && painted(d, "firstrun:finish-setup")
+        });
+        let mut sh11 = sh11.reopen(&io, &s11);
+        let (git_reopens, _) = sh11.wait(SETTLE, |d| {
+            step(d) == 1 && setup(d)["state"]["git"]["state"] == json!("Missing")
+        });
+
+        io.handle().block_on(async {
+            client11
+                .set_binary_override(BinaryKind::Git, None)
+                .await
+                .expect("restore git override");
+        });
+        std::fs::write(standin.state_dir.join("fail-status"), "1").expect("arm fail-status");
+        let mut sh11 = sh11.reopen(&io, &s11);
+        let (link_closed, _) = sh11.wait(SETTLE, |d| {
+            d["setup"].is_null()
+                && d["shell"]["dashboard"]["firstRun"]["setupSteps"] == json!(["CLIs"])
+                && painted(d, "firstrun:finish-setup")
+        });
+
+        std::fs::remove_file(standin.state_dir.join("fail-status")).expect("clear fail-status");
+        standin.write_status(
+            "status",
+            &["codex"],
+            json!([
+                { "path": "~/.claude/agents/adjudicator.md", "kind": "file", "kept": false, "affects": ["claude"] }
+            ]),
+        );
+        let mut sh11 = sh11.reopen(&io, &s11);
+        let (conflict_closed, _) = sh11.wait(SETTLE, |d| {
+            d["setup"].is_null()
+                && d["shell"]["dashboard"]["firstRun"]["setupSteps"] == json!(["CLIs"])
+        });
+
+        standin.write_status(
+            "status",
+            &["claude", "codex", "opencode", "antigravity"],
+            json!([]),
+        );
+        let codex_bin = s11.stage_tool("codex", "#!/bin/sh\necho 'codex-cli 0.160.0'\n");
+        io.handle().block_on(async {
+            let mut app_settings = client11.get_app_settings().await.expect("get settings");
+            if let Some(lead) = app_settings.agent_control.lead.as_mut() {
+                lead.harness = None;
+            }
+            client11
+                .set_app_settings(app_settings)
+                .await
+                .expect("clear lead harness");
+            client11
+                .set_binary_override(
+                    BinaryKind::Claude,
+                    Some(s11.root.join("absent").join("claude").display().to_string()),
+                )
+                .await
+                .expect("hide claude");
+            client11
+                .set_binary_override(BinaryKind::Codex, Some(codex_bin.display().to_string()))
+                .await
+                .expect("stage old codex");
+            client11.redetect_binaries().await.expect("redetect");
+        });
+        let mut sh11 = sh11.reopen(&io, &s11);
+        let (lead_unready_closed, _) = sh11.wait(SETTLE, |d| {
+            d["setup"].is_null()
+                && d["shell"]["dashboard"]["firstRun"]["setupSteps"] == json!(["Lead Engineer"])
+        });
+
+        io.handle().block_on(async {
+            client11
+                .set_binary_override(BinaryKind::Claude, None)
+                .await
+                .expect("restore claude");
+            client11.redetect_binaries().await.expect("redetect");
+        });
+        let mut sh11 = sh11.reopen(&io, &s11);
+        let (lead_opens, _) = sh11.wait(SETTLE, |d| {
+            step(d) == 2
+                && setup(d)["done"]["clis"] == json!(true)
+                && setup(d)["done"]["thoughts"] == json!(true)
+                && setup(d)["canContinue"] == json!(true)
+        });
+        sh11.click("setup-next");
+        let (lead_finished, _) = sh11.wait(SETTLE, |d| {
+            d["setup"].is_null()
+                && d["shell"]["dashboard"]["firstRun"]["finishSetup"] == json!(false)
+                && d["shell"]["dashboard"]["firstRun"]["setupSteps"] == json!([])
+        });
+        let mut sh11 = sh11.reopen(&io, &s11);
+        let (finished_stays_closed, _) = sh11.wait(SETTLE, |d| {
+            d["setup"].is_null()
+                && painted(d, "firstrun")
+                && d["shell"]["dashboard"]["firstRun"]["finishSetup"] == json!(false)
+        });
+
+        std::fs::remove_dir_all(&thoughts_dir).expect("remove thoughts folder");
+        let mut sh11 = sh11.reopen(&io, &s11);
+        let (unreachable_closed, _) = sh11.wait(SETTLE, |d| {
+            d["setup"].is_null()
+                && d["shell"]["dashboard"]["firstRun"]["setupSteps"] == json!(["Thoughts"])
+        });
+
+        std::fs::write(s11.cli_config(), "{not valid json").expect("corrupt cli config");
+        let mut sh11 = sh11.reopen(&io, &s11);
+        let (corrupt_closed, _) = sh11.wait(SETTLE, |d| {
+            d["setup"].is_null()
+                && d["shell"]["dashboard"]["firstRun"]["setupSteps"] == json!(["Thoughts"])
+                && painted(d, "firstrun:finish-setup")
+        });
+        sh11.click("firstrun:finish-setup");
+        let (corrupt_opens_thoughts, _) = sh11.wait(SETTLE, |d| {
+            step(d) == 3 && setup(d)["state"]["canSubmit"] == json!(false)
+        });
+        sh11.quit();
+        drop(srv11);
+
+        j.guard(
+            "each row of the auto-open and finished tables holds across restarts",
+            git_opens
+                && git_home
+                && git_reopens
+                && link_closed
+                && conflict_closed
+                && lead_unready_closed
+                && lead_opens
+                && lead_finished
+                && finished_stays_closed
+                && unreachable_closed
+                && corrupt_closed
+                && corrupt_opens_thoughts,
+            json!({
+                "gitOpens": git_opens,
+                "gitHomeSteps": d_git_home["shell"]["dashboard"]["firstRun"]["setupSteps"],
+                "gitReopens": git_reopens,
+                "linkClosed": link_closed,
+                "conflictClosed": conflict_closed,
+                "leadUnreadyClosed": lead_unready_closed,
+                "leadOpens": lead_opens,
+                "finishedStaysClosed": finished_stays_closed,
+                "unreachableClosed": unreachable_closed,
+                "corruptClosed": corrupt_closed,
+                "corruptOpensThoughts": corrupt_opens_thoughts,
+            }),
+        );
+    }
+
+    j.step("with a config and a project, setup stays closed even with no Git or an older server");
+    {
+        let s12 = Sandbox::new();
+        s12.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
+        let standin = StandInSetupCli::stage(&s12, "1.6.6");
+        standin.write_status(
+            "status",
+            &["claude", "codex", "opencode", "antigravity"],
+            json!([]),
+        );
+        let repo = s12.fixture_repo("demo", &[("README.md", "# demo\n")]);
+        let srv12 = io.handle().block_on(Server::start(&s12));
+        let client12 = srv12.client();
+        io.handle().block_on(async {
+            onboard_and_import(&mut j, &client12, &s12, &repo).await;
+            client12
+                .set_binary_override(
+                    BinaryKind::Hyprlayer,
+                    Some(standin.bin.display().to_string()),
+                )
+                .await
+                .expect("override hyprlayer");
+            client12
+                .set_binary_override(
+                    BinaryKind::Git,
+                    Some(s12.root.join("absent").join("git").display().to_string()),
+                )
+                .await
+                .expect("override git");
+        });
+        let mut sh12 = Shell::open_fresh(&io, &s12);
+        let (home_keeps_panels, d12) = sh12.wait(SETTLE, |d| {
+            d["setup"].is_null()
+                && d["shell"]["dashboard"]["home"]["setup"] == json!(false)
+                && d["shell"]["dashboard"]["home"]["panels"].is_object()
+                && d["shell"]["dashboard"]["home"]["setupSteps"] == json!(["CLIs"])
+                && painted(d, "dashboard:setup")
+        });
+        sh12.link().hide_features(&["setup_status"]);
+        let mut sh12 = sh12.reopen(&io, &s12);
+        let (older_with_project_closed, _) = sh12.wait(SETTLE, |d| {
+            d["setup"].is_null()
+                && d["shell"]["dashboard"]["home"]["setup"] == json!(false)
+                && d["shell"]["dashboard"]["home"]["panels"].is_object()
+        });
+        j.guard(
+            "config + project keeps setup closed, keeps Home panels, and lists CLIs when Git is missing",
+            home_keeps_panels && older_with_project_closed,
+            json!({
+                "setup": d12["shell"]["dashboard"]["home"]["setup"],
+                "setupSteps": d12["shell"]["dashboard"]["home"]["setupSteps"],
+                "olderWithProjectClosed": older_with_project_closed,
+            }),
+        );
+        sh12.quit();
+        drop(srv12);
+    }
+
+    j.step("Settings agent files settles conflicts, replaces kept and edited files, and handles agentsError");
+    {
+        let s13 = Sandbox::new();
+        s13.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
+        let agents_dir = s13.home.join(".claude").join("agents");
+        let skills_dir = s13.home.join(".claude").join("skills");
+        std::fs::create_dir_all(&agents_dir).expect("agents dir");
+        std::fs::create_dir_all(&skills_dir).expect("skills dir");
+        let file1 = agents_dir.join("adjudicator.md");
+        let file2 = skills_dir.join("create_plan");
+        std::fs::write(&file1, b"settings-personal-1\n").expect("write 1");
+        std::fs::write(&file2, b"settings-personal-2\n").expect("write 2");
+
+        let standin = StandInSetupCli::stage(&s13, "1.6.6");
+        standin.write_status(
+            "status",
+            &["codex"],
+            json!([
+                { "path": "~/.claude/agents/adjudicator.md", "kind": "file", "kept": false, "affects": ["claude"] },
+                { "path": "~/.claude/skills/create_plan", "kind": "file", "kept": false, "affects": ["claude", "opencode", "antigravity"] }
+            ]),
+        );
+        standin.write_status(
+            "resolved-status",
+            &["claude", "codex", "opencode", "antigravity"],
+            json!([
+                { "path": "~/.claude/skills/create_plan", "kind": "file", "kept": true, "affects": ["claude", "opencode", "antigravity"] }
+            ]),
+        );
+        standin.write_status(
+            "linked-status",
+            &["claude", "codex", "opencode", "antigravity"],
+            json!([]),
+        );
+        let repo = s13.fixture_repo("demo", &[("README.md", "# demo\n")]);
+        let srv13 = io.handle().block_on(Server::start(&s13));
+        let client13 = srv13.client();
+        io.handle().block_on(async {
+            onboard_and_import(&mut j, &client13, &s13, &repo).await;
+            client13
+                .set_binary_override(
+                    BinaryKind::Hyprlayer,
+                    Some(standin.bin.display().to_string()),
+                )
+                .await
+                .expect("override hyprlayer");
+        });
+        let mut sh13 = Shell::open(&io, &s13);
+        sh13.resize(1280.0, 2200.0);
+        sh13.nav(|n, _, cx| {
+            n.open_settings(
+                hyprlayer_desktop::features::settings::Section::About,
+                None,
+                cx,
+            );
+        });
+        fn card(d: &Value) -> &Value {
+            &d["shell"]["settings"]["page"]["hyprlayer"]
+        }
+        let (conflicts_shown, _) = sh13.wait(SETTLE, |d| {
+            card(d)["conflicts"]
+                .as_array()
+                .is_some_and(|c| c.len() == 2)
+                && painted(d, "settings:general:conflict-apply")
+        });
+        sh13.click("settings:general:conflict-keep:1");
+        sh13.wait(SETTLE, |d| {
+            card(d)["conflicts"][1]["choice"] == json!("keep")
+        });
+        sh13.click("settings:general:conflict-apply");
+        let (kept_shown, _) = sh13.wait(SETTLE, |d| {
+            card(d)["conflicts"] == json!([])
+                && card(d)["kept"].as_array().is_some_and(|k| k.len() == 1)
+                && painted(d, "settings:general:kept-replace:0")
+                && painted(d, "settings:general:show-backup")
+        });
+        let kept_bytes_intact = bytes(&file2).as_deref() == Some(b"settings-personal-2\n");
+        let backup_dir = s13
+            .cli_config()
+            .parent()
+            .expect("cli config dir")
+            .join("agent-backups")
+            .join("2026-12-27T00-00-00Z");
+        let first_backed_up =
+            bytes(&backup_dir.join("adjudicator.md")).as_deref() == Some(b"settings-personal-1\n");
+
+        standin.write_status(
+            "resolved-status",
+            &["claude", "codex", "opencode", "antigravity"],
+            json!([]),
+        );
+        sh13.click("settings:general:kept-replace:0");
+        let (kept_replaced, _) = sh13.wait(SETTLE, |d| {
+            card(d)["kept"] == json!([]) && card(d)["running"].is_null()
+        });
+        let second_backed_up =
+            bytes(&backup_dir.join("create_plan")).as_deref() == Some(b"settings-personal-2\n");
+
+        standin.write_status_with(
+            "status",
+            &[],
+            json!([]),
+            Some(
+                json!([{ "path": "~/.claude/skills/create_plan/SKILL.md", "affects": ["claude"] }]),
+            ),
+        );
+        sh13.click("settings:general:repair");
+        let (edited_shown, _) = sh13.wait(SETTLE, |d| {
+            card(d)["editedPaths"] == json!(["~/.claude/skills/create_plan/SKILL.md"])
+                && painted(d, "settings:general:replace-edited")
+                && !painted(d, "settings:general:repair")
+        });
+        sh13.click("settings:general:replace-edited");
+        let (edited_replaced, _) = sh13.wait(AGENTS, |d| {
+            card(d)["editedPaths"] == json!([]) && card(d)["running"].is_null()
+        });
+
+        std::fs::write(standin.state_dir.join("fail-status"), "1").expect("arm fail-status");
+        sh13.click("settings:general:repair");
+        let (agents_err_shown, _) = sh13.wait(SETTLE, |d| {
+            card(d)["agentsError"].is_string()
+                && card(d)["conflicts"] == json!([])
+                && card(d)["kept"] == json!([])
+                && painted(d, "settings:general:agents-retry")
+        });
+        j.guard(
+            "Settings settles conflicts, replaces kept and edited files, and handles agentsError",
+            conflicts_shown
+                && kept_shown
+                && kept_bytes_intact
+                && first_backed_up
+                && kept_replaced
+                && second_backed_up
+                && edited_shown
+                && edited_replaced
+                && agents_err_shown,
+            json!({
+                "conflictsShown": conflicts_shown,
+                "keptShown": kept_shown,
+                "keptBytesIntact": kept_bytes_intact,
+                "firstBackedUp": first_backed_up,
+                "keptReplaced": kept_replaced,
+                "secondBackedUp": second_backed_up,
+                "editedShown": edited_shown,
+                "editedReplaced": edited_replaced,
+                "agentsErrShown": agents_err_shown,
+            }),
+        );
+        sh13.quit();
+        drop(srv13);
+    }
+
+    j.step(
+        "remote server setup names the server and uses the server browser for Locate and Browse",
+    );
+    {
+        let s14 = Sandbox::new();
+        std::fs::remove_file(s14.cli_config()).expect("remove CLI config");
+        s14.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
+        let standin = StandInSetupCli::stage(&s14, "1.6.6");
+        standin.write_status(
+            "status",
+            &["claude", "codex", "opencode", "antigravity"],
+            json!([]),
+        );
+        let remote_bin = s14.home.join("remote-bin");
+        let remote_notes = s14.home.join("remote-notes");
+        std::fs::create_dir_all(&remote_bin).expect("create remote-bin");
+        std::fs::create_dir_all(&remote_notes).expect("create remote-notes");
+        let staged_git = s14.write_script(
+            &remote_bin.join("git"),
+            &format!("#!/bin/sh\nexec '{}' \"$@\"\n", s14.git.display()),
+        );
+        let git_entry = staged_git
+            .file_name()
+            .expect("git entry name")
+            .to_string_lossy()
+            .into_owned();
+        set_override_in_settings(&s14, "hyprlayer", &standin.bin);
+        set_override_in_settings(&s14, "git", &s14.root.join("absent").join("git"));
+
+        let srv14 = io.handle().block_on(Server::start(&s14));
+        let ssh = relayed_ssh(
+            &s14,
+            env!("CARGO_BIN_EXE_relay_ssh"),
+            "remote-setup",
+            "Host *\n",
+        );
+        let mut sh14 = Shell::open_as(&io, &s14, "remote-setup", |c| Config {
+            target: Target::Remote(Host {
+                destination: "dev-server".into(),
+                label: "dev-server".into(),
+            }),
+            ssh: Ssh::new(ssh),
+            ..c
+        });
+        sh14.resize(1280.0, 900.0);
+        let (home_ready, _) = sh14.wait(SETTLE, |d| painted(d, "firstrun:finish-setup"));
+        sh14.click("firstrun:finish-setup");
+        let (remote_clis, d_remote) = sh14.wait(SETTLE, |d| {
+            step(d) == 1
+                && setup(d)["remote"] == json!(true)
+                && setup(d)["server"] == json!("dev-server")
+                && painted(d, "setup-server-label")
+                && painted(d, "setup-locate:git")
+        });
+        sh14.click("setup-locate:git");
+        let (locate_opened, _) = sh14.wait(SETTLE, |d| {
+            painted(d, "browse") && painted(d, "browse:remote-bin")
+        });
+        sh14.click("browse:remote-bin");
+        let git_row = format!("browse:{git_entry}");
+        let (file_listed, _) = sh14.wait(SETTLE, |d| painted(d, &git_row));
+        sh14.click(&git_row);
+        sh14.click("browse-choose");
+        let (git_located, _) = sh14.wait(SETTLE, |d| {
+            !painted(d, "browse")
+                && setup(d)["state"]["git"]["state"] == json!("Ok")
+                && setup(d)["canContinue"] == json!(true)
+        });
+        sh14.click("setup-next");
+        sh14.wait(SETTLE, |d| {
+            step(d) == 2 && setup(d)["canContinue"] == json!(true)
+        });
+        sh14.click("setup-next");
+        let (on_thoughts, _) = sh14.wait(SETTLE, |d| {
+            step(d) == 3 && painted(d, "setup-browse") && setup(d)["state"]["probed"] == json!(true)
+        });
+        sh14.click("setup-browse");
+        let (folder_opened, _) = sh14.wait(SETTLE, |d| {
+            painted(d, "browse") && painted(d, "browse:remote-notes")
+        });
+        sh14.click("browse:remote-notes");
+        sh14.wait(SETTLE, |d| {
+            painted(d, "browse") && !painted(d, "browse:remote-notes")
+        });
+        sh14.click("browse-choose");
+        let (folder_picked, d_folder) = sh14.wait(SETTLE, |d| {
+            !painted(d, "browse")
+                && setup(d)["state"]["create"]
+                    .as_str()
+                    .is_some_and(|p| p.ends_with("remote-notes"))
+        });
+        j.guard(
+            "remote setup names the server and picks both files and folders through the server browser",
+            home_ready
+                && remote_clis
+                && locate_opened
+                && file_listed
+                && git_located
+                && on_thoughts
+                && folder_opened
+                && folder_picked,
+            json!({
+                "server": setup(&d_remote)["server"],
+                "remote": setup(&d_remote)["remote"],
+                "gitLocated": git_located,
+                "folderPicked": setup(&d_folder)["state"]["create"]
+                    .as_str()
+                    .is_some_and(|p| p.ends_with("remote-notes")),
+            }),
+        );
+        sh14.quit();
+        drop(srv14);
+    }
+
     j.finish();
 
     #[cfg(feature = "render-capture")]
@@ -1078,22 +1632,25 @@ mod capture {
 
     use gpui::{AppContext as _, Entity, HeadlessAppContext, MouseButton, WindowHandle, px, size};
     use gpui_component::Root;
-    use hyprlayer_client::hosts::Target;
+    use hyprlayer_client::hosts::{Host, Target};
     use hyprlayer_client::paths::AppPaths;
+    use hyprlayer_client::ssh::Ssh;
     use hyprlayer_desktop::appearance::ThemeMode;
     use hyprlayer_desktop::config::Config;
     use hyprlayer_desktop::desktop::Desktop;
     use hyprlayer_desktop::drive;
     use hyprlayer_desktop::io::Io;
     use hyprlayer_desktop::shell;
-    use hyprlayer_e2e::desktop::painted;
+    use hyprlayer_e2e::desktop::{painted, relayed_ssh};
+    use hyprlayer_e2e::flows::onboard_and_import;
     use hyprlayer_e2e::proxy::Proxy;
-    use hyprlayer_e2e::{Sandbox, Server, Value, json};
+    use hyprlayer_e2e::{Journey, Sandbox, Server, Value, json};
     use hyprlayer_ui::track::Tracker;
 
     use super::{
-        AGENTS, PM_ID, SETTLE, StandInPackageManager, StandInSetupCli, set_override_in_settings,
-        setup, step,
+        AGENTS, PM_ID, SETTLE, StandInPackageManager, StandInSetupCli,
+        set_lead_harness_in_settings, set_override_in_settings, setup, step,
+        write_ready_thoughts_config,
     };
 
     fn headless_text_system() -> std::sync::Arc<dyn gpui::PlatformTextSystem> {
@@ -1763,6 +2320,241 @@ mod capture {
             sh.save_pair(&out_dir, "17-update-the-server");
             drop(sh);
             drop(srv);
+        }
+
+        if !lead_only {
+            {
+                let sb = Sandbox::new();
+                std::fs::remove_file(sb.cli_config()).expect("remove CLI config");
+                sb.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
+                let cli = StandInSetupCli::stage(&sb, "1.6.6");
+                cli.write_status(
+                    "status",
+                    &["claude", "codex", "opencode", "antigravity"],
+                    json!([]),
+                );
+                set_override_in_settings(&sb, "hyprlayer", &cli.bin);
+                set_lead_harness_in_settings(&sb, Some("claude"));
+
+                let srv = io.handle().block_on(Server::start(&sb));
+                let mut sh = HeadlessShell::open(io, &sb, "cap11", 1280.0, 800.0);
+                sh.wait(SETTLE, |d| step(d) == 3 && painted(d, "setup-exit"));
+                sh.click("setup-exit");
+                sh.wait(SETTLE, |d| {
+                    d["setup"].is_null()
+                        && d["shell"]["dashboard"]["firstRun"]["setupSteps"] == json!(["Thoughts"])
+                        && painted(d, "firstrun:finish-setup")
+                });
+                sh.save_pair(&out_dir, "23-home-first-run-finish-setup");
+                drop(sh);
+                drop(srv);
+            }
+
+            {
+                let sb = Sandbox::new();
+                sb.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
+                let cli = StandInSetupCli::stage(&sb, "1.6.6");
+                cli.write_status(
+                    "status",
+                    &["claude", "codex", "opencode", "antigravity"],
+                    json!([]),
+                );
+                let repo = sb.fixture_repo("demo", &[("README.md", "# demo\n")]);
+                let srv = io.handle().block_on(Server::start(&sb));
+                let client = srv.client();
+                let mut cap_j = Journey::new("capture-home-panels", &sb);
+                io.handle()
+                    .block_on(onboard_and_import(&mut cap_j, &client, &sb, &repo));
+                drop(srv);
+
+                set_override_in_settings(&sb, "hyprlayer", &cli.bin);
+                set_override_in_settings(&sb, "git", &sb.root.join("absent").join("git"));
+                let srv = io.handle().block_on(Server::start(&sb));
+                let mut sh = HeadlessShell::open(io, &sb, "cap12", 1280.0, 800.0);
+                sh.wait(SETTLE, |d| {
+                    d["setup"].is_null()
+                        && d["shell"]["dashboard"]["home"]["panels"].is_object()
+                        && d["shell"]["dashboard"]["home"]["setupSteps"] == json!(["CLIs"])
+                        && painted(d, "dashboard:setup")
+                });
+                sh.save_pair(&out_dir, "24-home-panels-finish-setup");
+                drop(sh);
+                drop(srv);
+            }
+
+            {
+                let sb = Sandbox::new();
+                let _thoughts = write_ready_thoughts_config(&sb);
+                sb.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
+                set_lead_harness_in_settings(&sb, Some("claude"));
+                let agents_dir = sb.home.join(".claude").join("agents");
+                let skills_dir = sb.home.join(".claude").join("skills");
+                std::fs::create_dir_all(&agents_dir).expect("agents dir");
+                std::fs::create_dir_all(&skills_dir).expect("skills dir");
+                std::fs::write(agents_dir.join("adjudicator.md"), b"user-1\n").expect("write 1");
+                std::fs::write(skills_dir.join("create_plan"), b"user-2\n").expect("write 2");
+
+                let cli = StandInSetupCli::stage(&sb, "1.6.6");
+                cli.write_status(
+                    "status",
+                    &["codex"],
+                    json!([
+                        { "path": "~/.claude/agents/adjudicator.md", "kind": "file", "kept": false, "affects": ["claude"] },
+                        { "path": "~/.claude/skills/create_plan", "kind": "file", "kept": false, "affects": ["claude", "opencode", "antigravity"] }
+                    ]),
+                );
+                cli.write_status(
+                    "resolved-status",
+                    &["claude", "codex", "opencode", "antigravity"],
+                    json!([
+                        { "path": "~/.claude/skills/create_plan", "kind": "file", "kept": true, "affects": ["claude", "opencode", "antigravity"] }
+                    ]),
+                );
+                set_override_in_settings(&sb, "hyprlayer", &cli.bin);
+
+                let srv = io.handle().block_on(Server::start(&sb));
+                let mut sh = HeadlessShell::open(io, &sb, "cap13", 1280.0, 960.0);
+                sh.wait(SETTLE, |d| d["setup"].is_null() && painted(d, "firstrun"));
+                let nav = sh.cx.read_entity(&sh.desktop, |d, _| d.navigation.clone());
+                sh.cx.update_entity(&nav, |n, cx| {
+                    n.open_settings(
+                        hyprlayer_desktop::features::settings::Section::About,
+                        None,
+                        cx,
+                    );
+                });
+                sh.wait(SETTLE, |d| painted(d, "settings:general:conflict-apply"));
+                sh.save_pair(&out_dir, "25-settings-conflicts");
+
+                sh.click("settings:general:conflict-keep:1");
+                sh.wait(SETTLE, |d| {
+                    d["shell"]["settings"]["page"]["hyprlayer"]["conflicts"][1]["choice"]
+                        == json!("keep")
+                });
+                sh.click("settings:general:conflict-apply");
+                sh.wait(SETTLE, |d| {
+                    painted(d, "settings:general:kept-replace:0")
+                        && painted(d, "settings:general:show-backup")
+                });
+                sh.save_pair(&out_dir, "26-settings-kept-files");
+
+                cli.write_status_with(
+                    "status",
+                    &[],
+                    json!([]),
+                    Some(
+                        json!([{ "path": "~/.claude/skills/create_plan/SKILL.md", "affects": ["claude"] }]),
+                    ),
+                );
+                sh.click("settings:general:repair");
+                sh.wait(SETTLE, |d| painted(d, "settings:general:replace-edited"));
+                sh.save_pair(&out_dir, "27-settings-edited-files");
+                drop(sh);
+                drop(srv);
+            }
+
+            {
+                let sb = Sandbox::new();
+                std::fs::remove_file(sb.cli_config()).expect("remove CLI config");
+                sb.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
+                let cli = StandInSetupCli::stage(&sb, "1.6.6");
+                cli.write_status(
+                    "status",
+                    &["claude", "codex", "opencode", "antigravity"],
+                    json!([]),
+                );
+                let remote_bin = sb.home.join("remote-bin");
+                let remote_notes = sb.home.join("remote-notes");
+                std::fs::create_dir_all(&remote_bin).expect("create remote-bin");
+                std::fs::create_dir_all(&remote_notes).expect("create remote-notes");
+                sb.write_script(
+                    &remote_bin.join("git"),
+                    &format!("#!/bin/sh\nexec '{}' \"$@\"\n", sb.git.display()),
+                );
+                set_override_in_settings(&sb, "hyprlayer", &cli.bin);
+                set_override_in_settings(&sb, "git", &sb.root.join("absent").join("git"));
+
+                let srv = io.handle().block_on(Server::start(&sb));
+                let ssh = relayed_ssh(&sb, env!("CARGO_BIN_EXE_relay_ssh"), "cap14", "Host *\n");
+                let dir = sb.root.join("capture-cap14");
+                let paths = AppPaths {
+                    config: dir.join("config"),
+                    data: dir.join("data"),
+                    log: dir.join("logs"),
+                };
+                let config = Config {
+                    setup_gate: true,
+                    ssh: Ssh::new(ssh),
+                    ..Config::new(
+                        "ai.brightblock.hyprlayer.e2e".into(),
+                        paths,
+                        Some(Target::Remote(Host {
+                            destination: "dev-server".into(),
+                            label: "dev-server".into(),
+                        })),
+                    )
+                    .expect("prepare cap14 profile")
+                };
+                let mut cx = HeadlessAppContext::with_platform(
+                    headless_text_system(),
+                    std::sync::Arc::new(hyprlayer_ui::art::Assets),
+                    gpui_platform::current_headless_renderer,
+                );
+                cx.allow_parking();
+                cx.update(shell::init);
+                let mut desktop = None;
+                let io_c = io.clone();
+                let window = cx
+                    .open_window(size(px(1280.0), px(860.0)), |window, cx| {
+                        let view = cx.new(|cx| Desktop::new(config, io_c, window, cx));
+                        desktop = Some(view.clone());
+                        cx.new(|cx| Root::new(view, window, cx))
+                    })
+                    .expect("open headless window");
+                cx.simulate_window_scale_factor_change(window.into(), 2.0);
+                cx.run_until_parked();
+                let proxy_dir = sb.root.join("cap14-unused");
+                let dummy_proxy = Proxy::start(io.handle(), &proxy_dir, sb.socket());
+                let mut sh = HeadlessShell {
+                    cx,
+                    window,
+                    desktop: desktop.expect("desktop root"),
+                    _proxy: dummy_proxy,
+                    width: 1280.0,
+                    height: 860.0,
+                };
+                sh.wait(SETTLE, |d| {
+                    step(d) == 1
+                        && setup(d)["remote"] == json!(true)
+                        && painted(d, "setup-locate:git")
+                });
+                sh.click("setup-locate:git");
+                sh.wait(SETTLE, |d| {
+                    painted(d, "browse") && painted(d, "browse:remote-bin")
+                });
+                sh.click("browse:remote-bin");
+                sh.wait(SETTLE, |d| painted(d, "browse:git"));
+                sh.click("browse:git");
+                sh.save_pair(&out_dir, "28-remote-clis-locate-browser");
+
+                sh.click("browse-choose");
+                sh.wait(SETTLE, |d| {
+                    !painted(d, "browse") && setup(d)["canContinue"] == json!(true)
+                });
+                sh.click("setup-next");
+                sh.wait(SETTLE, |d| {
+                    step(d) == 2 && setup(d)["canContinue"] == json!(true)
+                });
+                sh.click("setup-next");
+                sh.wait(SETTLE, |d| step(d) == 3 && painted(d, "setup-browse"));
+                sh.click("setup-browse");
+                sh.wait(SETTLE, |d| {
+                    painted(d, "browse") && painted(d, "browse:remote-notes")
+                });
+                sh.save_pair(&out_dir, "29-remote-thoughts-folder-browser");
+                drop(sh);
+                drop(srv);
+            }
         }
     }
 }

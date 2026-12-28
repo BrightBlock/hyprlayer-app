@@ -133,6 +133,7 @@ pub struct Dashboard {
     /// What the last frame painted, for the dump.
     shown: Option<Home>,
     first_run: Option<FirstRun>,
+    last_setup_steps: Option<Vec<String>>,
     art: first_run::Art,
     recents: Entity<Recents>,
     /// The open Discover dialog, for the dump.
@@ -191,7 +192,15 @@ impl Dashboard {
                 this.show_graph(cx);
                 cx.notify();
             }),
-            cx.observe(&setup_status, |_, _, cx| cx.notify()),
+            cx.observe(&setup_status, |this, _, cx| {
+                let next = this
+                    .current_setup_status(cx)
+                    .map(|s| model::setup_steps(Some(s)));
+                if next != this.last_setup_steps {
+                    this.last_setup_steps = next;
+                    cx.notify();
+                }
+            }),
             cx.observe(&ptys, |_, _, cx| cx.notify()),
             cx.observe(&docs, |this, docs, cx| {
                 let items = docs.read(cx).last().map_or(&[][..], |r| r.items.as_slice());
@@ -226,6 +235,7 @@ impl Dashboard {
             still: false,
             shown: None,
             first_run: None,
+            last_setup_steps: None,
             art: first_run::Art::default(),
             recents,
             discover: None,

@@ -6,6 +6,9 @@
         {
           "evidence": {
             "setup": true,
+            "setupSteps": [
+              "Thoughts"
+            ],
             "status": {
               "pulse": false,
               "text": "All quiet. No agents running",
@@ -515,6 +518,22 @@
         }
       ],
       "step": "on a fresh launch whose workstreams and docs reads fail, Home reads them as empty"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "hasPanels": true,
+            "setup": false,
+            "setupSteps": [
+              "CLIs"
+            ]
+          },
+          "guard": "Home keeps its panels and shows Finish setup for CLIs while Git is missing",
+          "ok": true
+        }
+      ],
+      "step": "with thoughts set up and a project, missing Git keeps Home panels and lists CLIs"
     }
   ]
 }

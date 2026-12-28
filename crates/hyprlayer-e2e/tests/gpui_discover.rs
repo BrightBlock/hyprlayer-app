@@ -312,6 +312,20 @@ fn gpui_discover() {
         )
         .await
         .expect("init_thoughts_repo");
+        client
+            .update_agent_bundle()
+            .await
+            .expect("link agent bundle");
+        let mut settings = client.get_app_settings().await.expect("get settings");
+        settings
+            .agent_control
+            .lead
+            .get_or_insert_with(Default::default)
+            .harness = Some(hyprlayer_core::Harness::Claude);
+        client
+            .set_app_settings(settings)
+            .await
+            .expect("set lead harness");
     });
     let (gone, d) = shell.wait(SETTLE, |d| {
         first_run(d)["finishSetup"] == json!(false) && painted(d, "firstrun")

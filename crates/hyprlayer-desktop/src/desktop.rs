@@ -159,7 +159,7 @@ impl Desktop {
             cx,
         );
         setup_status.update(cx, |q, cx| {
-            q.reread_on_focus(|_| std::time::Duration::from_secs(5), cx)
+            q.reread_on_focus(|_| std::time::Duration::from_secs(30), cx)
         });
         let workstreams = list(
             &[Topic::Workstreams],
