@@ -2319,6 +2319,7 @@ fn gpui_onboarding() {
             setup_q
                 .read(cx)
                 .last()
+                .and_then(Option::as_ref)
                 .is_some_and(hyprlayer_client::setup::agent_files_known)
         });
         let d_home = sh17.dump();
