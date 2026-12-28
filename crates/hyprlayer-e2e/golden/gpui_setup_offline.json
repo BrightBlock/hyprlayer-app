@@ -128,6 +128,20 @@
         }
       ],
       "step": "install methods error recovers on reconnect while Locate stays available"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "blocked": true,
+            "connected": true,
+            "setupOpened": true
+          },
+          "guard": "a launch blocked behind the connection dialog still opens setup once the server connects",
+          "ok": true
+        }
+      ],
+      "step": "after a failed first connect behind the server dialog, reconnecting opens setup in that same launch"
     }
   ]
 }

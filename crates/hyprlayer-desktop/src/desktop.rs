@@ -262,10 +262,7 @@ impl Desktop {
                 this.follow_setup_gate(window, cx)
             }),
             cx.observe_in(&navigation, window, |this, _, window, cx| {
-                if !this.setup_gate_decided
-                    && (this.navigation.read(cx).route != Route::Home
-                        || this.modals(window, cx) > 0)
-                {
+                if !this.setup_gate_decided && this.user_moved_on(window, cx) {
                     this.setup_gate_decided = true;
                 }
             }),
@@ -380,11 +377,22 @@ impl Desktop {
         cx.notify();
     }
 
+    fn user_moved_on(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.connection.read(cx).client().is_none() {
+            return false;
+        }
+        if window.has_active_dialog(cx) || window.has_active_sheet(cx) {
+            return true;
+        }
+        let nav = self.navigation.read(cx);
+        nav.route != Route::Home || nav.system.read(cx).quitting() || nav.overlay.is_some()
+    }
+
     fn follow_setup_gate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.setup_gate || self.setup_gate_decided || !matches!(self.setup, Setup::Hidden) {
             return;
         }
-        if self.navigation.read(cx).route != Route::Home || self.modals(window, cx) > 0 {
+        if self.user_moved_on(window, cx) {
             self.setup_gate_decided = true;
             return;
         }
@@ -419,7 +427,7 @@ impl Desktop {
         };
         let open = should_auto_open(config, has_projects, status);
         self.setup_gate_decided = true;
-        if open && self.modals(window, cx) == 0 {
+        if open && !self.user_moved_on(window, cx) {
             self.open_setup(SetupStart::Unfinished, window, cx);
         }
     }
