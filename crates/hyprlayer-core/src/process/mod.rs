@@ -451,6 +451,27 @@ impl Exec {
     }
 }
 
+pub fn try_lock_exclusive(lock: &std::path::Path) -> Result<Option<std::fs::File>> {
+    if let Some(parent) = lock.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(lock)?;
+    match file.try_lock() {
+        Ok(()) => {
+            let holder = lock.with_extension("holder");
+            let stamp = format!("{} {:?}", std::process::id(), std::time::SystemTime::now());
+            let _ = std::fs::write(&holder, stamp);
+            Ok(Some(file))
+        }
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(e)) => Err(CoreError::Io(e)),
+    }
+}
+
 pub async fn lock_exclusive(
     lock: &std::path::Path,
     timeout: Duration,

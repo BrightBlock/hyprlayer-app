@@ -56,8 +56,8 @@ fn main() {
         &config.identifier,
         launch.profile_dir.as_deref(),
     );
-    config.cli_auto_update =
-        cfg!(feature = "packaged") || std::env::var_os("HYPRLAYER_AUTO_UPDATE_CLI").is_some();
+    config.cli_auto_update = cfg!(feature = "packaged")
+        || std::env::var("HYPRLAYER_AUTO_UPDATE_CLI").ok().as_deref() == Some("1");
     log::info!(
         "hyprlayer-native starting: pid {}, {}, {} build, {}/{}, protocol {}, server: {}, data {}, logs {}",
         std::process::id(),

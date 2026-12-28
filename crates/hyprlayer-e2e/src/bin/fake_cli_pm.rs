@@ -139,6 +139,10 @@ fn handle_hyprlayer(state_dir: &Path, log: &Path, args: &[String]) -> ExitCode {
             println!(r#"{{"backend":"git","settings":{{}},"projectPath":"","schema":[]}}"#);
             ExitCode::SUCCESS
         }
+        ["thoughts", "init", ..] => {
+            append_line(log, &format!("hyprlayer {}", args.join(" ")));
+            ExitCode::SUCCESS
+        }
         _ => {
             append_line(log, &format!("hyprlayer {}", args.join(" ")));
             ExitCode::SUCCESS
@@ -155,7 +159,21 @@ fn handle_brew(state_dir: &Path, log: &Path, args: &[String]) -> ExitCode {
             let _ = fs::remove_file(state_dir.join("tap_stale.flag"));
             ExitCode::SUCCESS
         }
+        ["fetch", "hyprlayer"] => {
+            maybe_hang(state_dir, "brew", "fetch");
+            ExitCode::SUCCESS
+        }
         ["upgrade", "hyprlayer"] => {
+            for var in [
+                "HOMEBREW_NO_AUTO_UPDATE",
+                "HOMEBREW_NO_INSTALL_CLEANUP",
+                "HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK",
+            ] {
+                if std::env::var(var).ok().as_deref() != Some("1") {
+                    eprintln!("brew upgrade missing {var}=1");
+                    return ExitCode::from(1);
+                }
+            }
             maybe_hang(state_dir, "brew", "upgrade");
             if state_dir.join("upgrade_fail.flag").exists() {
                 eprintln!("simulated brew upgrade failure");
@@ -186,8 +204,13 @@ fn handle_winget(state_dir: &Path, log: &Path, args: &[String]) -> ExitCode {
         "--accept-source-agreements",
         "--disable-interactivity",
     ];
-    if !required.iter().all(|flag| args.iter().any(|a| a == flag)) {
-        eprintln!("winget invoked without required unattended flags: {args:?}");
+    let available = read_trimmed(&state_dir.join("available_version.txt"));
+    let version_pinned = available.as_deref().is_some_and(|want| {
+        args.windows(2)
+            .any(|pair| pair[0] == "--version" && pair[1] == want)
+    });
+    if !required.iter().all(|flag| args.iter().any(|a| a == flag)) || !version_pinned {
+        eprintln!("winget invoked without required unattended/version flags: {args:?}");
         return ExitCode::from(1);
     }
     if state_dir.join("upgrade_fail.flag").exists() {

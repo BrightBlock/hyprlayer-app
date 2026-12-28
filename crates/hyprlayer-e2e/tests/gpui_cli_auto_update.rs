@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use hyprlayer_core::WorktreeMode;
 use hyprlayer_core::process::binaries::BinaryKind;
 use hyprlayer_core::runtime::cli_auto_update::{
     CliAutoUpdateOutcome, CliAutoUpdateSkip, CliInstallOrigin,
@@ -8,6 +9,7 @@ use hyprlayer_core::runtime::cli_auto_update::{
 use hyprlayer_desktop::config::Config;
 use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::desktop::{Shell, release};
+use hyprlayer_e2e::flows::onboard_and_import;
 use hyprlayer_e2e::{Journey, Sandbox, Server, Value, json};
 
 const SETTLE: Duration = Duration::from_secs(30);
@@ -58,7 +60,7 @@ impl FakePm {
 
         set_disable_update_check(sandbox, false);
         sandbox.set_env("FAKE_CLI_PM_DIR", state_dir.as_os_str());
-        sandbox.set_env("HYPRLAYER_CLI_AUTO_UPDATE_TIMEOUT_SECS", "2");
+        sandbox.set_env("HYPRLAYER_CLI_AUTO_UPDATE_TIMEOUT_SECS", "6");
 
         let pm = Self {
             state_dir,
@@ -159,6 +161,17 @@ fn set_disable_update_check(sandbox: &Sandbox, disabled: bool) {
     .expect("write cli config");
 }
 
+fn backdate_below_floor_check(sandbox: &Sandbox) {
+    let path = sandbox.app_data.join(RECORD_FILE);
+    let mut val: Value = serde_json::from_str(
+        &std::fs::read_to_string(&path).expect("read cli-auto-update.json"),
+    )
+    .expect("parse cli-auto-update.json");
+    val["belowFloorCheckedAt"] = json!(1);
+    std::fs::write(&path, serde_json::to_vec_pretty(&val).expect("encode record"))
+        .expect("write backdated record");
+}
+
 fn recorded_app_version(sandbox: &Sandbox) -> Option<String> {
     let raw = std::fs::read_to_string(sandbox.app_data.join(RECORD_FILE)).ok()?;
     let val: Value = serde_json::from_str(&raw).ok()?;
@@ -255,7 +268,7 @@ fn gpui_cli_auto_update() {
     );
     shell.link().hide_features(&[]);
 
-    j.step("available version below 1.6.6 is refused and left for the next launch");
+    j.step("available version below 1.6.6 is refused and backed off for a day");
     pm.set_flag("tap_stale.flag", true);
     pm.set_available("1.6.5");
     let mut shell = shell.reopen_as(&io, &sandbox, "app", app_config("0.11.0", true));
@@ -266,17 +279,35 @@ fn gpui_cli_auto_update() {
     });
     std::thread::sleep(Duration::from_millis(200));
     let log = pm.log_lines();
+    pm.clear_log();
+    let backoff = io
+        .handle()
+        .block_on(client.auto_update_hyprlayer_cli("0.11.0".into()))
+        .expect("backoff rpc");
+    let backoff_log = pm.log_lines();
     j.guard(
-        "refreshes tap, checks version, skips upgrade below 1.6.6, and does not record version",
+        "refreshes tap, skips upgrade below 1.6.6, does not record version, and backs off immediate re-check",
         checked
             && log.iter().any(|l| l == "brew update")
             && !log.iter().any(|l| l.starts_with("brew upgrade"))
             && pm.current() == "1.6.4"
-            && recorded_app_version(&sandbox).is_none(),
-        json!({ "log": log, "current": pm.current(), "recorded": recorded_app_version(&sandbox) }),
+            && recorded_app_version(&sandbox).is_none()
+            && backoff
+                == CliAutoUpdateOutcome::Skipped {
+                    skip: CliAutoUpdateSkip::BelowFloorBackoff,
+                }
+            && backoff_log.is_empty(),
+        json!({
+            "log": log,
+            "current": pm.current(),
+            "recorded": recorded_app_version(&sandbox),
+            "backoff": backoff,
+            "backoffLog": backoff_log,
+        }),
     );
 
     j.step("a failed upgrade does not record the version and retries at the next launch");
+    backdate_below_floor_check(&sandbox);
     pm.clear_log();
     pm.set_available("1.6.6");
     pm.set_flag("tap_stale.flag", true);
@@ -316,6 +347,7 @@ fn gpui_cli_auto_update() {
                 == vec![
                     "brew update",
                     "hyprlayer self-update --check",
+                    "brew fetch hyprlayer",
                     "brew upgrade hyprlayer",
                 ],
         json!({ "log": pm.log_lines(), "current": pm.current(), "detected": detected, "recorded": recorded_app_version(&sandbox) }),
@@ -347,7 +379,7 @@ fn gpui_cli_auto_update() {
     );
     drop(shell);
 
-    j.step("respects disableUpdateCheck and leaves AUR, Unknown, Scoop, Cargo and user overrides alone");
+    j.step("respects disableUpdateCheck and leaves AUR, Unknown, Scoop, Cargo, WindowsInstaller and user overrides alone");
     pm.set_available("1.6.7");
     pm.clear_log();
     set_disable_update_check(&sandbox, true);
@@ -380,6 +412,12 @@ fn gpui_cli_auto_update() {
         .handle()
         .block_on(client.auto_update_hyprlayer_cli("0.17.0".into()))
         .expect("cargo rpc");
+
+    pm.set_marker(Some("windows-installer"));
+    let win_installer = io
+        .handle()
+        .block_on(client.auto_update_hyprlayer_cli("0.17.5".into()))
+        .expect("windows-installer rpc");
 
     pm.set_marker(Some("homebrew"));
     io.handle()
@@ -426,6 +464,12 @@ fn gpui_cli_auto_update() {
                         origin: CliInstallOrigin::Cargo,
                     },
                 }
+            && win_installer
+                == CliAutoUpdateOutcome::Skipped {
+                    skip: CliAutoUpdateSkip::UnsupportedOrigin {
+                        origin: CliInstallOrigin::WindowsInstaller,
+                    },
+                }
             && overridden
                 == CliAutoUpdateOutcome::Skipped {
                     skip: CliAutoUpdateSkip::UserOverride,
@@ -438,12 +482,13 @@ fn gpui_cli_auto_update() {
             "unknown": unknown,
             "scoop": scoop,
             "cargo": cargo,
+            "windowsInstaller": win_installer,
             "overridden": overridden,
             "log": pm.log_lines(),
         }),
     );
 
-    j.step("winget runs with unattended flags and WindowsInstaller uses self-update");
+    j.step("winget runs with unattended flags pinned to the checked version");
     pm.clear_log();
     pm.set_marker(Some("winget"));
     pm.set_available("1.6.7");
@@ -452,38 +497,65 @@ fn gpui_cli_auto_update() {
         .block_on(client.auto_update_hyprlayer_cli("0.19.0".into()))
         .expect("winget rpc");
 
-    pm.set_marker(Some("windows-installer"));
-    pm.set_available("1.6.8");
-    let win_inst_out = io
-        .handle()
-        .block_on(client.auto_update_hyprlayer_cli("0.20.0".into()))
-        .expect("windows-installer rpc");
-
     j.guard(
-        "winget and windows-installer both update unattended",
+        "winget updates unattended with --version pinned",
         winget_out
             == CliAutoUpdateOutcome::Updated {
                 from: Some("1.6.6".into()),
                 to: "1.6.7".into(),
                 origin: CliInstallOrigin::Winget,
             }
-            && win_inst_out
-                == CliAutoUpdateOutcome::Updated {
-                    from: Some("1.6.7".into()),
-                    to: "1.6.8".into(),
-                    origin: CliInstallOrigin::WindowsInstaller,
-                }
-            && pm.current() == "1.6.8",
-        json!({ "winget": winget_out, "windowsInstaller": win_inst_out, "log": pm.log_lines() }),
+            && pm.current() == "1.6.7",
+        json!({ "winget": winget_out, "log": pm.log_lines() }),
     );
 
-    j.step("upgrade serializes with in-flight and queued HyprCli commands");
+    j.step("a newer desktop joining an in-flight check records its own version after");
+    pm.clear_log();
+    pm.set_marker(Some("homebrew"));
+    pm.set_available("1.6.8");
+    pm.set_file("upgrade_delay_ms.txt", Some("800"));
+    let (older_out, newer_out, recorded_after_join) = io.handle().block_on(async {
+        let c1 = server.client();
+        let c2 = server.client();
+        let older =
+            tokio::spawn(async move { c1.auto_update_hyprlayer_cli("0.19.5".into()).await });
+        assert!(
+            wait_until(SETTLE, || pm.events().iter().any(|e| e == "upgrade:start")),
+            "older upgrade started"
+        );
+        let newer =
+            tokio::spawn(async move { c2.auto_update_hyprlayer_cli("0.20.0".into()).await });
+        let r1 = older.await.expect("join older").expect("older rpc");
+        let r2 = newer.await.expect("join newer").expect("newer rpc");
+        (r1, r2, recorded_app_version(&sandbox))
+    });
+    pm.set_file("upgrade_delay_ms.txt", None);
+    j.guard(
+        "newer desktop checks after the older run finishes and records 0.20.0",
+        older_out
+            == CliAutoUpdateOutcome::Updated {
+                from: Some("1.6.7".into()),
+                to: "1.6.8".into(),
+                origin: CliInstallOrigin::Homebrew,
+            }
+            && newer_out
+                == CliAutoUpdateOutcome::UpToDate {
+                    version: "1.6.8".into(),
+                }
+            && recorded_after_join.as_deref() == Some("0.20.0"),
+        json!({
+            "older": older_out,
+            "newer": newer_out,
+            "recorded": recorded_after_join,
+        }),
+    );
+
+    j.step("busy CLI defers auto-update without queuing or blocking other CLI commands");
     pm.clear_log();
     pm.set_marker(Some("homebrew"));
     pm.set_available("1.6.9");
-    pm.set_file("ai_status_delay_ms.txt", Some("500"));
-    pm.set_file("upgrade_delay_ms.txt", Some("500"));
-    let events_order = io.handle().block_on(async {
+    pm.set_file("ai_status_delay_ms.txt", Some("1200"));
+    let (busy_out, second_ai_fast, recorded_after_busy) = io.handle().block_on(async {
         let c1 = server.client();
         let c2 = server.client();
         let c3 = server.client();
@@ -495,33 +567,84 @@ fn gpui_cli_auto_update() {
                 .any(|e| e == "ai_status:start")),
             "first ai status started"
         );
-        let upgrade =
-            tokio::spawn(async move { c2.auto_update_hyprlayer_cli("0.21.0".into()).await });
+        let busy = c2
+            .auto_update_hyprlayer_cli("0.21.0".into())
+            .await
+            .expect("busy rpc");
+        pm.set_file("ai_status_delay_ms.txt", None);
+        let t0 = Instant::now();
+        let second = c3.get_ai_status().await;
+        let fast = second.is_ok() && t0.elapsed() < Duration::from_millis(800);
+        assert!(first_ai.await.expect("join first ai").is_ok());
+        (busy, fast, recorded_app_version(&sandbox))
+    });
+    j.guard(
+        "auto-update defers with cliBusy, never queues readers, and leaves 0.21.0 unrecorded",
+        busy_out
+            == CliAutoUpdateOutcome::Skipped {
+                skip: CliAutoUpdateSkip::CliBusy,
+            }
+            && second_ai_fast
+            && recorded_after_busy.as_deref() == Some("0.20.0")
+            && pm.current() == "1.6.8",
+        json!({
+            "outcome": busy_out,
+            "secondAiFast": second_ai_fast,
+            "recorded": recorded_after_busy,
+        }),
+    );
+
+    j.step("creating a workstream during a slow upgrade completes within the bounded wait");
+    let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
+    let project = io
+        .handle()
+        .block_on(onboard_and_import(&mut j, &client, &sandbox, &repo));
+    pm.clear_log();
+    pm.set_marker(Some("homebrew"));
+    pm.set_available("1.6.9");
+    pm.set_file("upgrade_delay_ms.txt", Some("4000"));
+    let (ws_ok, ws_before_upgrade_end, upgrade_out) = io.handle().block_on(async {
+        let c_up = server.client();
+        let c_ws = server.client();
+        let up_task =
+            tokio::spawn(async move { c_up.auto_update_hyprlayer_cli("0.21.0".into()).await });
         assert!(
             wait_until(SETTLE, || pm.events().iter().any(|e| e == "upgrade:start")),
-            "upgrade started after first ai status"
+            "slow upgrade started"
         );
-        let second_ai = tokio::spawn(async move { c3.get_ai_status().await });
-        let (r1, r2, r3) = tokio::join!(first_ai, upgrade, second_ai);
-        assert!(r1.expect("join 1").is_ok());
-        assert!(r2.expect("join 2").is_ok());
-        assert!(r3.expect("join 3").is_ok());
-        pm.events()
+        let ws = c_ws
+            .create_workstream(
+                project,
+                "During CLI upgrade".into(),
+                None,
+                WorktreeMode::Isolated,
+                None,
+                None,
+            )
+            .await;
+        let finished_before_upgrade = !pm.events().iter().any(|e| e == "upgrade:end");
+        let up = up_task
+            .await
+            .expect("join slow upgrade")
+            .expect("slow upgrade rpc");
+        (ws.is_ok(), finished_before_upgrade, up)
     });
-    pm.set_file("ai_status_delay_ms.txt", None);
     pm.set_file("upgrade_delay_ms.txt", None);
     j.guard(
-        "first CLI command completes before upgrade, and second starts only after upgrade finishes",
-        events_order
-            == vec![
-                "ai_status:start",
-                "ai_status:end",
-                "upgrade:start",
-                "upgrade:end",
-                "ai_status:start",
-                "ai_status:end",
-            ],
-        json!({ "events": events_order }),
+        "workstream creation finishes while the slow upgrade is still running, and the upgrade completes",
+        ws_ok
+            && ws_before_upgrade_end
+            && upgrade_out
+                == CliAutoUpdateOutcome::Updated {
+                    from: Some("1.6.8".into()),
+                    to: "1.6.9".into(),
+                    origin: CliInstallOrigin::Homebrew,
+                },
+        json!({
+            "workstreamCreated": ws_ok,
+            "finishedBeforeUpgradeEnd": ws_before_upgrade_end,
+            "upgrade": upgrade_out,
+        }),
     );
 
     j.step("hanging or prompting package manager does not block other RPCs and its process tree is killed");

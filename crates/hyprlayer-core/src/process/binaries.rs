@@ -9,8 +9,10 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 
-use crate::error::Result;
+use crate::error::{CoreError, Result};
 use crate::process::{Exec, RunHold};
+
+const CLI_UPDATE_WAIT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -209,13 +211,21 @@ impl BinaryResolver {
         which_in_augmented(name, &path, &self.cwd)
     }
 
-    pub async fn enter_cli_command(&self) -> Arc<dyn RunHold> {
-        let guard = self.cli_gate.clone().read_owned().await;
-        Arc::new(CliReadHold(guard))
+    pub async fn enter_cli_command(&self, command_timeout: Duration) -> Result<Arc<dyn RunHold>> {
+        let wait = command_timeout.min(CLI_UPDATE_WAIT);
+        tokio::time::timeout(wait, self.cli_gate.clone().read_owned())
+            .await
+            .map(|guard| Arc::new(CliReadHold(guard)) as Arc<dyn RunHold>)
+            .map_err(|_| CoreError::CliUpdating)
     }
 
-    pub async fn lock_cli_update(&self) -> OwnedRwLockWriteGuard<()> {
-        self.cli_gate.clone().write_owned().await
+    pub fn try_lock_cli_update(&self) -> Option<OwnedRwLockWriteGuard<()>> {
+        self.cli_gate.clone().try_write_owned().ok()
+    }
+
+    pub async fn invalidate(&self, kind: BinaryKind) {
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        self.cache.write().await.remove(&kind);
     }
 
     pub async fn resolve(&self, kind: BinaryKind) -> Option<PathBuf> {

@@ -1,7 +1,7 @@
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use hyprlayer_models::RuntimeEvent;
 use serde::{Deserialize, Serialize};
@@ -10,7 +10,7 @@ use tokio::sync::{Mutex as AsyncMutex, OwnedRwLockWriteGuard, watch};
 use crate::env::RuntimeEnvironment;
 use crate::hyprcli::{HyprCli, parse_self_update_check};
 use crate::process::binaries::{BinaryKind, BinaryResolver, BinaryState};
-use crate::process::{Exec, RunHold, lock_exclusive};
+use crate::process::{Exec, RunHold, try_lock_exclusive};
 use crate::runtime::HyprlayerRuntime;
 
 const MIN_AUTO_UPDATE_CLI: [u64; 3] = [1, 6, 6];
@@ -18,6 +18,7 @@ const MIN_AUTO_UPDATE_CLI_STR: &str = "1.6.6";
 const RECORD_FILE: &str = "cli-auto-update.json";
 const DEFAULT_CHECK_TIMEOUT: Duration = Duration::from_secs(60);
 const DEFAULT_UPGRADE_TIMEOUT: Duration = Duration::from_secs(300);
+const BELOW_FLOOR_RETRY_SECS: u64 = 24 * 60 * 60;
 const TIMEOUT_ENV: &str = "HYPRLAYER_CLI_AUTO_UPDATE_TIMEOUT_SECS";
 const INSTALL_METHOD_ENV: &str = "HYPRLAYER_INSTALL_METHOD";
 const INSTALL_METHOD_MARKER: &str = "hyprlayer.install-method";
@@ -48,7 +49,7 @@ impl CliInstallOrigin {
     }
 
     fn supports_auto_update(self) -> bool {
-        matches!(self, Self::Homebrew | Self::Winget | Self::WindowsInstaller)
+        matches!(self, Self::Homebrew | Self::Winget)
     }
 
     fn parse_marker(raw: &str) -> Option<Self> {
@@ -75,6 +76,7 @@ pub enum CliAutoUpdateSkip {
     InvalidAppVersion,
     AlreadyChecked,
     CliMissing,
+    CliBusy,
     UserOverride,
     DisabledInConfig,
     UnsupportedOrigin {
@@ -85,6 +87,7 @@ pub enum CliAutoUpdateSkip {
         target: String,
         min: String,
     },
+    BelowFloorBackoff,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -115,11 +118,21 @@ pub enum CliAutoUpdateOutcome {
 #[serde(rename_all = "camelCase", default)]
 struct AutoUpdateRecord {
     last_checked_app_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    below_floor_app_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    below_floor_checked_at: Option<u64>,
+}
+
+#[derive(Clone)]
+struct ActiveRun {
+    app_version: String,
+    done: watch::Receiver<Option<CliAutoUpdateOutcome>>,
 }
 
 #[derive(Default)]
 pub(crate) struct CliAutoUpdateSlot {
-    active: AsyncMutex<Option<watch::Receiver<Option<CliAutoUpdateOutcome>>>>,
+    active: AsyncMutex<Option<ActiveRun>>,
 }
 
 struct UpgradeHold {
@@ -223,6 +236,22 @@ fn should_check_for_app_version(recorded: Option<&str>, app_version: &str) -> bo
     }
 }
 
+fn unix_now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+fn below_floor_backed_off(record: &AutoUpdateRecord, app_version: &str, now: u64) -> bool {
+    let Some(checked_at) = record.below_floor_checked_at else {
+        return false;
+    };
+    if record.below_floor_app_version.as_deref() != Some(app_version) || checked_at > now {
+        return false;
+    }
+    now.saturating_sub(checked_at) < BELOW_FLOOR_RETRY_SECS
+}
+
 fn read_record(app_data_dir: &Path) -> AutoUpdateRecord {
     std::fs::read_to_string(app_data_dir.join(RECORD_FILE))
         .ok()
@@ -230,13 +259,10 @@ fn read_record(app_data_dir: &Path) -> AutoUpdateRecord {
         .unwrap_or_default()
 }
 
-fn write_record(app_data_dir: &Path, app_version: &str) {
+fn write_record_file(app_data_dir: &Path, record: &AutoUpdateRecord) {
     let path = app_data_dir.join(RECORD_FILE);
     let tmp = app_data_dir.join(format!("{RECORD_FILE}.{}.tmp", std::process::id()));
-    let record = AutoUpdateRecord {
-        last_checked_app_version: Some(app_version.to_string()),
-    };
-    let Ok(bytes) = serde_json::to_vec_pretty(&record) else {
+    let Ok(bytes) = serde_json::to_vec_pretty(record) else {
         return;
     };
     if let Err(e) = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, &path)) {
@@ -246,6 +272,22 @@ fn write_record(app_data_dir: &Path, app_version: &str) {
             path.display()
         );
     }
+}
+
+fn write_record(app_data_dir: &Path, app_version: &str) {
+    let record = AutoUpdateRecord {
+        last_checked_app_version: Some(app_version.to_string()),
+        below_floor_app_version: None,
+        below_floor_checked_at: None,
+    };
+    write_record_file(app_data_dir, &record);
+}
+
+fn write_below_floor_backoff(app_data_dir: &Path, app_version: &str) {
+    let mut record = read_record(app_data_dir);
+    record.below_floor_app_version = Some(app_version.to_string());
+    record.below_floor_checked_at = Some(unix_now_secs());
+    write_record_file(app_data_dir, &record);
 }
 
 async fn cli_config_disables_update_check(config_path: &Path) -> bool {
@@ -404,6 +446,41 @@ async fn refresh_package_index(
     Ok(())
 }
 
+// WHY: downloading the Homebrew bottle before taking `cli_gate` keeps the
+// exclusive hold limited to unpack and relink rather than the network fetch.
+async fn prefetch_package(
+    origin: CliInstallOrigin,
+    binaries: &BinaryResolver,
+    home_dir: &Path,
+    timeout: Duration,
+) -> std::result::Result<(), String> {
+    if origin != CliInstallOrigin::Homebrew {
+        return Ok(());
+    }
+    let Some(brew) = binaries.resolve_command("brew").await else {
+        return Err("brew not found on PATH".into());
+    };
+    let path = binaries.augmented_path().await;
+    let output = Exec::new(brew)
+        .args(["fetch", "hyprlayer"])
+        .cwd(home_dir)
+        .env("PATH", path)
+        .env("HOMEBREW_NO_AUTO_UPDATE", "1")
+        .env("HOMEBREW_NO_ENV_HINTS", "1")
+        .timeout(timeout)
+        .run_unchecked()
+        .await
+        .map_err(|e| format!("brew fetch failed: {e}"))?;
+    if output.exit_code != Some(0) {
+        return Err(format!(
+            "brew fetch exited {:?}: {}",
+            output.exit_code,
+            first_error_line(&output.stderr, &output.stdout)
+        ));
+    }
+    Ok(())
+}
+
 async fn check_target_version(
     origin: CliInstallOrigin,
     binaries: &BinaryResolver,
@@ -441,7 +518,7 @@ async fn check_target_version(
 // commands here once `hyprlayer self-update` gains an unattended flag.
 async fn build_unattended_upgrade(
     origin: CliInstallOrigin,
-    exe_path: &Path,
+    target_version: &str,
     binaries: &BinaryResolver,
     home_dir: &Path,
     timeout: Duration,
@@ -457,6 +534,8 @@ async fn build_unattended_upgrade(
                 .args(["upgrade", "hyprlayer"])
                 .env("HOMEBREW_NO_AUTO_UPDATE", "1")
                 .env("HOMEBREW_NO_ENV_HINTS", "1")
+                .env("HOMEBREW_NO_INSTALL_CLEANUP", "1")
+                .env("HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK", "1")
         }
         CliInstallOrigin::Winget => {
             let winget = binaries
@@ -468,6 +547,8 @@ async fn build_unattended_upgrade(
                 "--id",
                 "BrightBlock.Hyprlayer",
                 "--exact",
+                "--version",
+                target_version,
                 "--source",
                 "winget",
                 "--silent",
@@ -476,8 +557,8 @@ async fn build_unattended_upgrade(
                 "--disable-interactivity",
             ])
         }
-        CliInstallOrigin::WindowsInstaller => Exec::new(exe_path).arg("self-update"),
-        CliInstallOrigin::Scoop
+        CliInstallOrigin::WindowsInstaller
+        | CliInstallOrigin::Scoop
         | CliInstallOrigin::Cargo
         | CliInstallOrigin::Aur
         | CliInstallOrigin::Unknown => {
@@ -514,38 +595,54 @@ pub(crate) async fn run(runtime: &HyprlayerRuntime, app_version: String) -> CliA
         };
     }
 
-    let mut active = runtime.cli_auto_update.active.lock().await;
-    if let Some(mut rx) = active.clone() {
+    loop {
+        let mut active = runtime.cli_auto_update.active.lock().await;
+        if let Some(running) = active.clone() {
+            drop(active);
+            let mut rx = running.done;
+            let outcome = await_run(&mut rx).await;
+            if should_check_for_app_version(Some(&running.app_version), &app_version) {
+                continue;
+            }
+            return outcome;
+        }
+
+        let record = read_record(&runtime.paths.app_data_dir);
+        if !should_check_for_app_version(record.last_checked_app_version.as_deref(), &app_version) {
+            return CliAutoUpdateOutcome::Skipped {
+                skip: CliAutoUpdateSkip::AlreadyChecked,
+            };
+        }
+        if below_floor_backed_off(&record, &app_version, unix_now_secs()) {
+            return CliAutoUpdateOutcome::Skipped {
+                skip: CliAutoUpdateSkip::BelowFloorBackoff,
+            };
+        }
+
+        let Some(rt) = runtime.handle.upgrade() else {
+            return CliAutoUpdateOutcome::Failed {
+                detail: "runtime is shutting down".into(),
+            };
+        };
+
+        let (tx, mut rx) = watch::channel(None);
+        *active = Some(ActiveRun {
+            app_version: app_version.clone(),
+            done: rx.clone(),
+        });
         drop(active);
+
+        let version_for_task = app_version.clone();
+        // WHY: detached from the RPC caller so quitting the desktop mid-upgrade
+        // never cancels the package manager or leaves a half-replaced CLI.
+        tokio::spawn(async move {
+            let outcome = execute(&rt, &version_for_task).await;
+            *rt.cli_auto_update.active.lock().await = None;
+            let _ = tx.send(Some(outcome));
+        });
+
         return await_run(&mut rx).await;
     }
-
-    let record = read_record(&runtime.paths.app_data_dir);
-    if !should_check_for_app_version(record.last_checked_app_version.as_deref(), &app_version) {
-        return CliAutoUpdateOutcome::Skipped {
-            skip: CliAutoUpdateSkip::AlreadyChecked,
-        };
-    }
-
-    let Some(rt) = runtime.handle.upgrade() else {
-        return CliAutoUpdateOutcome::Failed {
-            detail: "runtime is shutting down".into(),
-        };
-    };
-
-    let (tx, mut rx) = watch::channel(None);
-    *active = Some(rx.clone());
-    drop(active);
-
-    // WHY: detached from the RPC caller so quitting the desktop mid-upgrade
-    // never cancels the package manager or leaves a half-replaced CLI.
-    tokio::spawn(async move {
-        let outcome = execute(&rt, &app_version).await;
-        *rt.cli_auto_update.active.lock().await = None;
-        let _ = tx.send(Some(outcome));
-    });
-
-    await_run(&mut rx).await
 }
 
 async fn await_run(rx: &mut watch::Receiver<Option<CliAutoUpdateOutcome>>) -> CliAutoUpdateOutcome {
@@ -630,6 +727,7 @@ async fn execute(runtime: &HyprlayerRuntime, app_version: &str) -> CliAutoUpdate
         MIN_AUTO_UPDATE_CLI[2],
     );
     if target < floor {
+        write_below_floor_backoff(app_data_dir, app_version);
         tracing::info!(
             "skipping automatic hyprlayer CLI update: available version {target_str} is below {MIN_AUTO_UPDATE_CLI_STR}"
         );
@@ -652,21 +750,33 @@ async fn execute(runtime: &HyprlayerRuntime, app_version: &str) -> CliAutoUpdate
         return CliAutoUpdateOutcome::UpToDate { version };
     }
 
-    let install_lock = match lock_exclusive(
-        &app_data_dir.join("install.lock"),
-        upgrade_timeout,
-        "cli-auto-update",
-    )
-    .await
-    {
-        Ok(lock) => lock,
+    if let Err(detail) = prefetch_package(origin, &runtime.binaries, home_dir, upgrade_timeout).await {
+        tracing::warn!("automatic hyprlayer CLI prefetch failed: {detail}");
+        return CliAutoUpdateOutcome::Failed { detail };
+    }
+
+    let install_lock = match try_lock_exclusive(&app_data_dir.join("install.lock")) {
+        Ok(Some(lock)) => lock,
+        Ok(None) => {
+            tracing::info!("deferring automatic hyprlayer CLI update: another install holds install.lock");
+            return CliAutoUpdateOutcome::Skipped {
+                skip: CliAutoUpdateSkip::CliBusy,
+            };
+        }
         Err(e) => {
             let detail = format!("could not acquire install lock: {e}");
             tracing::warn!("automatic hyprlayer CLI update failed: {detail}");
             return CliAutoUpdateOutcome::Failed { detail };
         }
     };
-    let cli_write = runtime.binaries.lock_cli_update().await;
+    // WHY: non-queuing try_lock so tokio's write-preferring RwLock never stalls
+    // user CLI commands behind a waiting auto-update.
+    let Some(cli_write) = runtime.binaries.try_lock_cli_update() else {
+        tracing::info!("deferring automatic hyprlayer CLI update: a hyprlayer CLI command is running");
+        return CliAutoUpdateOutcome::Skipped {
+            skip: CliAutoUpdateSkip::CliBusy,
+        };
+    };
     let hold: Arc<dyn RunHold> = Arc::new(UpgradeHold {
         _install_lock: install_lock,
         _cli_write: cli_write,
@@ -693,7 +803,7 @@ async fn execute(runtime: &HyprlayerRuntime, app_version: &str) -> CliAutoUpdate
 
     let upgrade_exec = match build_unattended_upgrade(
         origin,
-        &exe_path,
+        &target_str,
         &runtime.binaries,
         home_dir,
         upgrade_timeout,
@@ -709,10 +819,11 @@ async fn execute(runtime: &HyprlayerRuntime, app_version: &str) -> CliAutoUpdate
     };
 
     let ran = upgrade_exec.run_unchecked().await;
+    runtime.binaries.invalidate(BinaryKind::Hyprlayer).await;
+    drop(hold);
     runtime.binaries.redetect().await;
     let _ = runtime.events.send(RuntimeEvent::BinariesChanged);
     let after = runtime.binaries.status(BinaryKind::Hyprlayer).await;
-    drop(hold);
 
     match ran {
         Ok(out) if out.exit_code == Some(0) => {

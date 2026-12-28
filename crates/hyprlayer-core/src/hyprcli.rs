@@ -168,8 +168,13 @@ impl<'a> HyprCli<'a> {
     }
 
     async fn command(&self, cwd: &Path, args: &[&str], timeout: Duration) -> Result<Exec> {
-        let hold = self.resolver.enter_cli_command().await;
-        Ok(self.raw_command(cwd, args, timeout).await?.holding(hold))
+        let started = std::time::Instant::now();
+        let hold = self.resolver.enter_cli_command(timeout).await?;
+        let remaining = timeout.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            return Err(CoreError::CliUpdating);
+        }
+        Ok(self.raw_command(cwd, args, remaining).await?.holding(hold))
     }
 
     async fn exec(&self, cwd: &Path, args: &[&str], timeout: Duration) -> Result<String> {
@@ -338,7 +343,18 @@ impl<'a> HyprCli<'a> {
     pub async fn self_update(&self, cwd: &Path, install_lock: &Path) -> Result<ExecOutput> {
         let timeout = Duration::from_secs(300);
         let held = lock_exclusive(install_lock, timeout, "hyprlayer").await?;
-        let write = self.resolver.lock_cli_update().await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        // WHY: poll try_lock instead of write_owned().await so tokio's write-preferring
+        // RwLock never queues user CLI commands behind a waiting update.
+        let write = loop {
+            if let Some(guard) = self.resolver.try_lock_cli_update() {
+                break guard;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err(CoreError::CliBusy);
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
         let hold: Arc<dyn RunHold> = Arc::new(CliUpdateHold {
             _install_lock: held,
             _cli_write: write,

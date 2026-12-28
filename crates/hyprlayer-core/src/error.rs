@@ -494,6 +494,12 @@ pub enum CoreError {
     #[error("That install method isn't available on this platform.")]
     CliInstallUnsupported,
 
+    #[error("The hyprlayer CLI is updating right now.")]
+    CliUpdating,
+
+    #[error("Another hyprlayer CLI command is running right now.")]
+    CliBusy,
+
     #[error("{action} is not available while connected to the remote host {host}.")]
     RemoteUnsupported { action: String, host: String },
 
@@ -704,6 +710,12 @@ impl CoreError {
             }),
             CoreError::BinaryTooOld { name, min, .. } => {
                 Some(format!("Update `{name}` to version {min} or newer."))
+            }
+            CoreError::CliUpdating => {
+                Some("Wait a few seconds for the CLI update to finish, then try again.".into())
+            }
+            CoreError::CliBusy => {
+                Some("Wait for the running hyprlayer CLI command to finish, then try again.".into())
             }
             CoreError::WorkstreamWorktreeMissing { .. } => {
                 Some("The worktree may have been deleted; archive this workstream.".into())
@@ -1189,6 +1201,8 @@ impl CoreError {
             CoreError::OpencodeInstallFailed { .. } => "opencode_install_failed",
             CoreError::OpencodeUnsupported { .. } => "opencode_unsupported",
             CoreError::CliInstallUnsupported => "cli_install_unsupported",
+            CoreError::CliUpdating => "cli_updating",
+            CoreError::CliBusy => "cli_busy",
             CoreError::RemoteUnsupported { .. } => "remote_unsupported",
             CoreError::WorkstreamFolderNoGit => "folder_no_git",
             CoreError::BranchRenameBlocked { .. } => "branch_rename_blocked",
