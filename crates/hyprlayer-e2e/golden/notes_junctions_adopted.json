@@ -67,6 +67,7 @@
               true,
               true,
               true,
+              true,
               true
             ]
           },
@@ -81,6 +82,7 @@
         {
           "evidence": {
             "left": [
+              true,
               true,
               true,
               true,
@@ -158,6 +160,18 @@
             "lost": []
           },
           "guard": "a workstream in the project doesn't check it out",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "error": {
+              "code": "notes_unprotected",
+              "message": "`old-notes` has files under `thoughts/`. Checking it out or merging it here can overwrite or delete your notes.",
+              "remedy": "Don't check out or merge `old-notes` here, or turn on Developer Mode (Settings > System > For developers)."
+            },
+            "lost": []
+          },
+          "guard": "nor does it when a clean tag has the branch's name",
           "ok": true
         },
         {

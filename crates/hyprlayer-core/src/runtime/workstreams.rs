@@ -2700,8 +2700,9 @@ impl WorkstreamService<'_> {
             });
         }
         let effective = self.effective_for(&item.project_path).await?;
-        let link = self.runtime.link_notes(&worktree, &effective).await?;
-        Ok(ReprovisionWorkstreamResult { item, link })
+        let link = self.runtime.link_notes(&worktree, &effective).await;
+        self.runtime.notes_due();
+        Ok(ReprovisionWorkstreamResult { item, link: link? })
     }
 }
 

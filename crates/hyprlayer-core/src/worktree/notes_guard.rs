@@ -27,7 +27,7 @@ const DEVELOPER_MODE: &str = "turn on Developer Mode (Settings > System > For de
 #[derive(Debug, Clone)]
 pub struct Git {
     pub program: PathBuf,
-    pub version: [u64; 3],
+    pub version: Option<[u64; 3]>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -165,13 +165,18 @@ pub(super) fn real_folder(path: &Path) -> std::io::Result<bool> {
 }
 
 pub(super) fn protect(checkout: &Path, notes: &Path, git: Option<&Git>) -> Checked<()> {
-    let repo = match Repository::open(checkout) {
-        Ok(repo) => repo,
-        Err(e) if e.code() != git2::ErrorCode::NotFound => return Err(unreadable(e)),
-        Err(_) if Repository::discover(checkout).is_ok() => return Err(Unprotected::NotTheTop),
-        Err(_) => return Ok(()),
+    let Some(repo) = repository_at(checkout)? else {
+        let mut above = checkout.ancestors().skip(1);
+        return match above.find_map(|folder| repository_at(folder).transpose()) {
+            None => Ok(()),
+            Some(Ok(_)) => Err(Unprotected::NotTheTop),
+            Some(Err(e)) => Err(e),
+        };
     };
     let new = junctions(checkout).is_empty();
+    if new {
+        safe_git(git)?;
+    }
     let inside = match checkouts_around(&repo, checkout, git) {
         Ok(around) if around.is_empty() => Ok(()),
         Ok(_) if new => return Err(Unprotected::InsideAnother),
@@ -180,6 +185,7 @@ pub(super) fn protect(checkout: &Path, notes: &Path, git: Option<&Git>) -> Check
         Err(e) => Err(e),
     };
     guard(&repo, checkout, notes, git)?;
+    safe_git(git)?;
     inside
 }
 
@@ -190,7 +196,6 @@ fn guard(repo: &Repository, checkout: &Path, notes: &Path, git: Option<&Git>) ->
         lock(&thoughts)?;
         keep_searchable(&thoughts);
     }
-    safe_git(git)?;
     let exclude = exclude_of(repo);
     let rules = read_rules(&exclude)?;
     let addition = (!holds(&rules, OUTER_RULE)).then(|| rule_after(&rules, OUTER_RULE));
@@ -211,14 +216,30 @@ fn guard(repo: &Repository, checkout: &Path, notes: &Path, git: Option<&Git>) ->
     if let Some(found) = in_history(repo).map_err(|e| unread_history(repo, e))? {
         return Err(found);
     }
-    if let Some(addition) = addition {
-        append(&exclude, &addition)?;
+    if let Some(addition) = &addition {
+        append(&exclude, addition)?;
     }
     if guard == Guard::Missing {
-        make_guard(&thoughts)?;
+        make_guard(&thoughts).inspect_err(|_| {
+            if let Some(Err(e)) = addition.as_deref().map(|it| take_back(&exclude, it)) {
+                tracing::warn!("{} keeps its new line: {e}", exclude.display());
+            }
+        })?;
         keep_searchable(&thoughts);
     }
     Ok(())
+}
+
+// WHY: with the line alone, a plain `git worktree remove` no longer refuses, and an old one takes the notes.
+fn take_back(path: &Path, addition: &str) -> std::io::Result<()> {
+    let rules = std::fs::read(path)?;
+    match rules.strip_suffix(addition.as_bytes()) {
+        Some(before) => std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)?
+            .set_len(before.len() as u64),
+        None => Ok(()),
+    }
 }
 
 struct Around {
@@ -240,17 +261,18 @@ fn checkouts_around(repo: &Repository, checkout: &Path, git: Option<&Git>) -> Ch
     if !repo.is_worktree() {
         return Ok(Vec::new());
     }
-    let checkout = dunce::canonicalize(checkout).map_err(unreadable)?;
+    // WHY: `dunce` keeps the `\\?\` of a path over 260 characters only, so the two would share no prefix.
+    let checkout = std::fs::canonicalize(checkout).map_err(unreadable)?;
     let mut around = Vec::new();
     let mut removed = checkout.clone();
     for folder in checkout.ancestors().skip(1) {
-        let Some(found) = repository_at(folder)? else {
+        let Some(found) = repository_at(dunce::simplified(folder))? else {
             continue;
         };
         let Some(top) = found.workdir() else {
             continue;
         };
-        let top = dunce::canonicalize(top).map_err(unreadable)?;
+        let top = std::fs::canonicalize(top).map_err(unreadable)?;
         let Ok(inside) = checkout.strip_prefix(&top) else {
             continue;
         };
@@ -265,14 +287,14 @@ fn checkouts_around(repo: &Repository, checkout: &Path, git: Option<&Git>) -> Ch
                 .skip(1)
                 .filter_map(|dir| Some(dir.strip_prefix(&top).ok()?.join(".gitignore")))
                 .collect(),
-            top,
+            top: dunce::simplified(&top).to_path_buf(),
         };
         let rule = format!("/{rule}{THOUGHTS_DIR}/");
         let rules = read_rules(&place.exclude())?;
         let archived = rule.starts_with(ARCHIVED)
             && holds(&rules, ARCHIVED)
             && place.ignored(&rules, git).unwrap_or(false);
-        removed.clone_from(&place.top);
+        removed = top;
         if !archived {
             around.push(Around { place, rule });
         }
@@ -432,16 +454,27 @@ pub(super) fn allow(checkout: &Path, rev: &str) -> Checked<()> {
     }
     let repo = Repository::open(checkout).map_err(unreadable)?;
     let remotes = repo.remotes().map_err(unreadable)?;
-    let tracking = remotes.iter().flatten().map(|name| format!("{name}/{rev}"));
-    let tip = std::iter::once(rev.to_string())
-        .chain(tracking)
-        .find_map(|name| repo.revparse_single(&name).ok()?.peel_to_commit().ok());
-    match tip {
-        Some(tip) if holds_notes(&tip).map_err(unreadable)? => Err(Unprotected::Branch {
-            branch: rev.trim_prefix("refs/remotes/").to_string(),
-        }),
-        _ => Ok(()),
+    let commit = |name: String| repo.revparse_single(&name).ok()?.peel_to_commit().ok();
+    // WHY: of a tag and a branch with one name, `git merge` takes the tag and `git checkout` the branch.
+    let here = [rev.to_string(), format!("refs/heads/{rev}")];
+    let here: Vec<Commit<'_>> = here.into_iter().filter_map(commit).collect();
+    let tips = match here.is_empty() {
+        true => remotes
+            .iter()
+            .flatten()
+            .find_map(|remote| commit(format!("{remote}/{rev}")))
+            .into_iter()
+            .collect(),
+        false => here,
+    };
+    for tip in &tips {
+        if holds_notes(tip).map_err(unreadable)? {
+            return Err(Unprotected::Branch {
+                branch: rev.trim_prefix("refs/remotes/").to_string(),
+            });
+        }
     }
+    Ok(())
 }
 
 pub(crate) fn is_guard_lock(lock: &Path) -> bool {
@@ -449,7 +482,7 @@ pub(crate) fn is_guard_lock(lock: &Path) -> bool {
 }
 
 fn safe_git(git: Option<&Git>) -> Checked<()> {
-    match git.map(|git| git.version) {
+    match git.and_then(|git| git.version) {
         Some(version) if version >= SAFE_GIT => Ok(()),
         found => Err(Unprotected::GitTooOld {
             found: found.map_or("of an unknown version".into(), |v| {
@@ -518,10 +551,19 @@ fn make_guard(thoughts: &Path) -> Checked<()> {
     // WHY: while the handle is open nothing can swap the folder for a link to the real notes.
     let _held = super::manager::hold(thoughts).map_err(unreadable)?;
     let dot_git = thoughts.join(".git");
+    let there = dot_git.exists();
+    fill_guard(thoughts, &dot_git).inspect_err(|_| {
+        if !there && let Err(e) = std::fs::remove_dir_all(&dot_git) {
+            tracing::warn!("{} is left half made: {e}", dot_git.display());
+        }
+    })
+}
+
+fn fill_guard(thoughts: &Path, dot_git: &Path) -> Checked<()> {
     let mut options = RepositoryInitOptions::new();
     options.external_template(false);
     Repository::init_opts(thoughts, &options)
-        .map_err(|e| unwritable(&dot_git)(std::io::Error::other(e)))?;
+        .map_err(|e| unwritable(dot_git)(std::io::Error::other(e)))?;
     let exclude = dot_git.join("info").join("exclude");
     let rules = read_rules(&exclude)?;
     let last = rules
@@ -615,9 +657,9 @@ fn unread_history(repo: &Repository, e: git2::Error) -> Unprotected {
 }
 
 // WHY: only a clean check is recorded, so without this a repo with such a commit is read in full each time.
-static HOLDERS: Mutex<BTreeMap<PathBuf, (String, Oid)>> = Mutex::new(BTreeMap::new());
+static HOLDERS: Mutex<BTreeMap<PathBuf, (Vec<u8>, Oid)>> = Mutex::new(BTreeMap::new());
 
-fn holders() -> MutexGuard<'static, BTreeMap<PathBuf, (String, Oid)>> {
+fn holders() -> MutexGuard<'static, BTreeMap<PathBuf, (Vec<u8>, Oid)>> {
     HOLDERS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -635,8 +677,8 @@ fn in_history(repo: &Repository) -> Result<Option<Unprotected>, git2::Error> {
     let key = std::fs::canonicalize(&common).unwrap_or_else(|_| common.clone());
     let refs = refs(repo)?;
     let still =
-        |(branch, commit): &(String, Oid)| match refs.iter().find(|(name, _)| name == branch) {
-            Some((_, at)) => reaches(repo, branch, *at, *commit),
+        |(holder, commit): &(Vec<u8>, Oid)| match refs.iter().find(|(name, _)| name == holder) {
+            Some((name, at)) => reaches(repo, shown(name), *at, *commit),
             None => Ok(None),
         };
     let known = holders().get(&key).cloned();
@@ -683,24 +725,23 @@ fn clean_tips(record: &Path) -> BTreeSet<Oid> {
 }
 
 fn write_clean_tips(record: &Path, tips: &BTreeSet<Oid>) -> std::io::Result<()> {
-    let partial = record.with_extension(std::process::id().to_string());
-    std::fs::write(
-        &partial,
-        tips.iter()
-            .map(|tip| format!("{tip}\n"))
-            .collect::<String>(),
-    )?;
-    std::fs::rename(&partial, record)
+    let partial = record.with_extension(uuid::Uuid::new_v4().to_string());
+    let lines: String = tips.iter().map(|tip| format!("{tip}\n")).collect();
+    std::fs::write(&partial, lines)
+        .and_then(|()| std::fs::rename(&partial, record))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&partial);
+        })
 }
 
 fn first_holder(
     repo: &Repository,
-    new: &[(&String, Commit<'_>)],
+    new: &[(&Vec<u8>, Commit<'_>)],
     clean: &BTreeSet<Oid>,
-) -> Result<Option<(String, Oid)>, git2::Error> {
+) -> Result<Option<(Vec<u8>, Oid)>, git2::Error> {
     for (name, tip) in new {
         if holds_notes(tip)? {
-            return Ok(Some((name.to_string(), tip.id())));
+            return Ok(Some((name.to_vec(), tip.id())));
         }
     }
     let mut walk = repo.revwalk()?;
@@ -715,7 +756,7 @@ fn first_holder(
         if holds_notes(&repo.find_commit(commit)?)? {
             for (name, tip) in new {
                 if repo.graph_descendant_of(tip.id(), commit)? {
-                    return Ok(Some((name.to_string(), commit)));
+                    return Ok(Some((name.to_vec(), commit)));
                 }
             }
         }
@@ -725,14 +766,13 @@ fn first_holder(
 
 fn reaches(
     repo: &Repository,
-    branch: &str,
+    branch: String,
     at: Oid,
     commit: Oid,
 ) -> Result<Option<Unprotected>, git2::Error> {
     let Ok(tip) = repo.find_object(at, None)?.peel_to_commit() else {
         return Ok(None);
     };
-    let branch = branch.to_string();
     Ok(if holds_notes(&tip)? {
         Some(Unprotected::Branch { branch })
     } else if repo.graph_descendant_of(tip.id(), commit)? {
@@ -742,22 +782,26 @@ fn reaches(
     })
 }
 
-fn refs(repo: &Repository) -> Result<Vec<(String, Oid)>, git2::Error> {
+fn shown(name: &[u8]) -> String {
+    let name = String::from_utf8_lossy(name);
+    ["refs/heads/", "refs/tags/", "refs/remotes/", "refs/"]
+        .iter()
+        .find_map(|kind| name.strip_prefix(kind))
+        .unwrap_or(&name)
+        .to_string()
+}
+
+fn refs(repo: &Repository) -> Result<Vec<(Vec<u8>, Oid)>, git2::Error> {
     let detached = repo
         .head()
         .ok()
         .filter(|head| !head.is_branch())
         .and_then(|head| head.target())
-        .map(|at| ("HEAD".to_string(), at));
+        .map(|at| (b"HEAD".to_vec(), at));
     Ok(repo
         .references()?
         .flatten()
-        .filter_map(|r| {
-            Some((
-                String::from_utf8_lossy(r.shorthand_bytes()).into(),
-                r.target()?,
-            ))
-        })
+        .filter_map(|r| Some((r.name_bytes().to_vec(), r.target()?)))
         .chain(detached)
         .collect())
 }
