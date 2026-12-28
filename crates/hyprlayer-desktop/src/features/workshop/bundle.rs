@@ -227,9 +227,11 @@ impl BundleFooter {
     pub fn dump(&self, cx: &App) -> Value {
         let chip = self.chip(cx);
         let outcome = self.outcome.as_ref().map(|o| match o {
-            Outcome::Report { report, .. } => json!({
+            Outcome::Report { report, to, .. } => json!({
                 "kind": "report",
                 "source": report.source,
+                "tone": if report.source == BundleSource::ReleaseAsset { "ok" } else { "warn" },
+                "text": source_message(report, to.as_deref()),
             }),
             Outcome::Failure { message, still_on } => json!({
                 "kind": "failure",
