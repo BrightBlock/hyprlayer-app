@@ -45,6 +45,8 @@ pub struct FakePr {
     pub title: Option<&'static str>,
     /// The head branch of a PR keyed by its number, which otherwise has none.
     pub head: Option<&'static str>,
+    pub author: &'static str,
+    pub github_queue: bool,
 }
 
 impl FakePr {
@@ -61,6 +63,8 @@ impl FakePr {
             checks: Vec::new(),
             title: None,
             head: None,
+            author: OWNER,
+            github_queue: false,
         }
     }
 }
@@ -86,6 +90,9 @@ pub fn set_pr(dir: &Path, reference: &str, pr: &FakePr) {
         "mergeStateStatus": pr.merge_state,
         "isCrossRepository": pr.head_owner.is_some(),
         "headRepositoryOwner": pr.head_owner.map(|login| json!({ "login": login })),
+        "author": { "login": pr.author },
+        "isMergeQueueEnabled": pr.github_queue,
+        "mergeCommit": null,
         "latestReviews": { "nodes": [] },
         "commits": { "nodes": [{ "commit": { "statusCheckRollup": { "contexts": {
             "pageInfo": { "hasNextPage": false, "endCursor": null },
@@ -149,4 +156,50 @@ pub fn calls(dir: &Path, reference: &str) -> usize {
         .filter(|line| line.starts_with("api graphql "))
         .filter(|line| line.split(' ').any(|arg| wanted.iter().any(|w| w == arg)))
         .count()
+}
+
+pub const GITHUB: &str = "GITHUB";
+pub const PUSH_FIRST: &str = "PUSH_FIRST";
+pub const HANG_AFTER: &str = "HANG_AFTER";
+pub const REFUSE: &str = "REFUSE";
+pub const MERGES: &str = "merges.log";
+
+pub fn github(sandbox: &mut Sandbox, dir: &Path, repo: &Path) -> PathBuf {
+    let bare = dir.join("github.git");
+    let (source, target) = (repo.display().to_string(), bare.display().to_string());
+    sandbox.git(dir, &["clone", "--quiet", "--bare", &source, &target]);
+    // WHY: git reads these and libgit2 doesn't, so the server sees a GitHub remote and git reaches the local one.
+    sandbox.set_env("GIT_CONFIG_COUNT", "1");
+    sandbox.set_env("GIT_CONFIG_KEY_0", format!("url.{target}.insteadOf"));
+    sandbox.set_env("GIT_CONFIG_VALUE_0", GITHUB_REMOTE);
+    sandbox.git(repo, &["remote", "add", "origin", GITHUB_REMOTE]);
+    sandbox.git(repo, &["fetch", "--quiet", "origin"]);
+    std::fs::write(dir.join(GITHUB), &target).expect("name the bare repository");
+    bare
+}
+
+pub fn open_pr(dir: &Path, branch: &'static str, pr: FakePr) {
+    let pr = FakePr {
+        head: Some(branch),
+        ..pr
+    };
+    set_pr(dir, branch, &pr);
+    set_pr(dir, &pr.number.to_string(), &pr);
+}
+
+pub fn merges(dir: &Path) -> Vec<String> {
+    std::fs::read_to_string(dir.join(MERGES))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+pub fn set_pushes(dir: &Path, branch: &str, pushes: &[(&str, &str)]) {
+    let rows: Vec<Value> = pushes
+        .iter()
+        .map(|(actor, after)| json!({ "after": after, "actor": { "login": actor } }))
+        .collect();
+    let path = dir.join(format!("{}.pushes", branch.replace('/', "_")));
+    std::fs::write(path, Value::Array(rows).to_string()).expect("write the pushes");
 }

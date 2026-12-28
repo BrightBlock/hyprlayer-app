@@ -1,0 +1,113 @@
+{
+  "scenario": "merge_line_order",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "code": "merge_base_not_in_line",
+            "lines": []
+          },
+          "guard": "a stacked pull request is refused while its base isn't in line",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "announced": true,
+            "preview": {
+              "method": "squash",
+              "places": {
+                "after": [
+                  "$WS_ONE",
+                  "$WS_TWO",
+                  "$WS_THREE"
+                ],
+                "next": false
+              },
+              "refusal": null,
+              "target": "main"
+            }
+          },
+          "guard": "joining is announced, and a preview names the places a stacked one can take",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "inLine": [
+              "one",
+              "upper",
+              "two",
+              "three"
+            ]
+          },
+          "guard": "it joins right behind the one named, and says what it sits on",
+          "ok": true
+        }
+      ],
+      "step": "workstreams join at the back, a stacked one behind its base"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "moved": [
+              [
+                "three",
+                "one",
+                "upper",
+                "two"
+              ],
+              "merge_above_base",
+              "merge_above_base",
+              [
+                "three",
+                "one",
+                "two",
+                "upper"
+              ]
+            ]
+          },
+          "guard": "next and back work; a place above its base, or a base below what sits on it, is refused",
+          "ok": true
+        }
+      ],
+      "step": "the order changes, but never above a base"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "inLine": [
+              "three",
+              "one",
+              "two",
+              "upper"
+            ]
+          },
+          "guard": "the order is what it was",
+          "ok": true
+        }
+      ],
+      "step": "a restarted server still holds the line"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "out": [
+              "upper"
+            ],
+            "taken": [
+              "three",
+              "two"
+            ],
+            "waitsFor": "one"
+          },
+          "guard": "both leave together, and the one left without its base says so",
+          "ok": true
+        }
+      ],
+      "step": "taking a base out takes out what sits on it; an archived base leaves it waiting"
+    }
+  ]
+}

@@ -150,7 +150,7 @@ impl Features {
         setup_status: true,
         lead_codex_sign_in: true,
         cli_auto_update: true,
-        merge_line: false,
+        merge_line: true,
     };
 
     /// Unknown names are a newer peer's, so they are ignored.

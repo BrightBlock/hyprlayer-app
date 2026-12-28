@@ -691,6 +691,13 @@ impl WorkstreamService<'_> {
         blocking(move || db.set_workstream_pr(&id, pr_number)).await
     }
 
+    pub async fn detach_pr(&self, id: &str) -> Result<()> {
+        let item = self.find(id).await?;
+        self.set_pr(id, None).await?;
+        self.runtime.merge_lines().pr_changed(&item, None).await;
+        Ok(())
+    }
+
     /// Records the branch a follow-head workstream's worktree has moved onto,
     /// and announces each adoption on the runtime event stream. The caller
     /// supplies the observed head because it has just computed git status for
@@ -1238,6 +1245,10 @@ impl WorkstreamService<'_> {
                 }
             };
         self.set_pr(id, Some(pr_number)).await?;
+        self.runtime
+            .merge_lines()
+            .pr_changed(&item, Some(pr_number))
+            .await;
         self.record_and_settle(&item, &pr_ref, &status).await?;
         store_lookup(
             &self.runtime.watchers.pr_cache,
@@ -1941,6 +1952,7 @@ impl WorkstreamService<'_> {
     ) -> Result<Workstream> {
         let what = format!("archive workstream {}", req.id);
         let archived = logged(&what, self.archive_inner(req, by)).await?;
+        self.runtime.merge_lines().pr_changed(&archived, None).await;
         self.announce_list_change(&archived.project_path);
         Ok(archived)
     }

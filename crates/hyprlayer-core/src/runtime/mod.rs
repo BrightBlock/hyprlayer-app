@@ -12,6 +12,7 @@ pub mod image_paths;
 pub mod image_scale;
 pub(crate) mod lead_dirs;
 pub mod library;
+pub mod merge_line;
 pub mod migrations;
 mod notes;
 mod operation_locks;

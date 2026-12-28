@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
-use hyprlayer_e2e::fake_gh::{ORG, OWNER};
-use serde_json::Value;
+use hyprlayer_e2e::fake_gh::{GITHUB, HANG_AFTER, MERGES, ORG, OWNER, PUSH_FIRST, REFUSE};
+use serde_json::{Value, json};
 
 const DEFAULT_RATE: &str = r#"{"limit":5000,"remaining":5000,"resetAt":"2099-01-01T00:00:00Z"}"#;
 
@@ -83,7 +83,12 @@ fn answer(dir: &Path, args: &[String]) -> Reply {
             ok(format!("[{{\"login\":\"{ORG}\"}}]\n"))
         }
         ("api", "graphql") => graphql(dir, args),
+        ("api", "--method") => match args.iter().find_map(|a| a.strip_prefix("ref=refs/heads/")) {
+            Some(branch) => ok(pushes(dir, branch)),
+            None => fail("", "e2e gh stub: unsupported api call\n"),
+        },
         ("repo", "create") => create_repo(dir, arg(2), flag(args, "--source").unwrap_or("")),
+        ("pr", "merge") if dir.join(GITHUB).exists() => merge(dir, arg(2), args),
         ("pr", "merge") => {
             let number = arg(2).rsplit('/').next().unwrap_or("");
             rewrite_prs(dir, number, |node| {
@@ -167,10 +172,10 @@ fn graphql(dir: &Path, args: &[String]) -> Reply {
         .map(|r| r.trim_end_matches('\n').to_string())
         .unwrap_or_else(|| DEFAULT_RATE.to_string());
     if !number.is_empty() {
-        let oid = head_oid(number);
+        let oid = head_of(dir, number).unwrap_or_else(|| head_oid(number));
         return match read(&dir.join(format!("{}.json", key(number)))) {
             Some(node) => ok(format!(
-                "{{\"data\":{{\"rateLimit\":{rate},\"repository\":{{\"pullRequest\":{}}}}}}}\n",
+                "{{\"data\":{{\"rateLimit\":{rate},\"viewer\":{{\"login\":\"{OWNER}\"}},\"repository\":{{\"pullRequest\":{}}}}}}}\n",
                 with_oid(&node, &oid)
             )),
             None => fail(
@@ -182,7 +187,9 @@ fn graphql(dir: &Path, args: &[String]) -> Reply {
         };
     }
     let key = key(branch);
-    let oid = head_oid(branch);
+    let oid = github(dir)
+        .and_then(|repo| tip(&repo, branch))
+        .unwrap_or_else(|| head_oid(branch));
     let suffix = format!("~{key}.json");
     let own = dir.join(format!("{key}.json"));
     let nodes: Vec<String> = std::iter::once(own)
@@ -271,6 +278,136 @@ fn key(reference: &str) -> String {
 
 fn read(path: &Path) -> Option<String> {
     std::fs::read_to_string(path).ok()
+}
+
+fn github(dir: &Path) -> Option<git2::Repository> {
+    git2::Repository::open_bare(read(&dir.join(GITHUB))?).ok()
+}
+
+fn pushes(dir: &Path, branch: &str) -> String {
+    read(&dir.join(format!("{}.pushes", key(branch)))).unwrap_or_else(|| {
+        let after = github(dir).and_then(|repo| tip(&repo, branch));
+        json!([{ "after": after, "actor": { "login": OWNER } }]).to_string()
+    })
+}
+
+fn head_of(dir: &Path, number: &str) -> Option<String> {
+    let node: Value = serde_json::from_str(&read(&dir.join(format!("{number}.json")))?).ok()?;
+    tip(&github(dir)?, node["headRefName"].as_str()?)
+}
+
+fn tip(repo: &git2::Repository, branch: &str) -> Option<String> {
+    repo.refname_to_id(&format!("refs/heads/{branch}"))
+        .ok()
+        .map(|oid| oid.to_string())
+}
+
+fn merge(dir: &Path, number: &str, args: &[String]) -> Reply {
+    let Some(mut pr) = read(&dir.join(format!("{number}.json")))
+        .and_then(|node| serde_json::from_str::<Value>(&node).ok())
+    else {
+        return fail("", "GraphQL: Could not resolve to a PullRequest\n");
+    };
+    let Some(repo) = github(dir) else {
+        return fail("", "e2e gh stub: no bare repository\n");
+    };
+    if pr["state"] == "MERGED" {
+        return ok(format!("! Pull request #{number} was already merged\n"));
+    }
+    if let Some(why) = read(&dir.join(REFUSE)) {
+        return fail(
+            "",
+            &format!("X Pull request #{number} is not mergeable: {why}\n"),
+        );
+    }
+    let (base, head_ref) = (
+        pr["baseRefName"].as_str().unwrap_or("").to_string(),
+        pr["headRefName"].as_str().unwrap_or("").to_string(),
+    );
+    let head = tip(&repo, &head_ref).unwrap_or_default();
+    if flag(args, "--match-head-commit").is_some_and(|pinned| pinned != head) {
+        return fail(
+            "",
+            "GraphQL: Head branch was modified. Review and try the merge again. (mergePullRequest)\n",
+        );
+    }
+    let first = dir.join(PUSH_FIRST);
+    if let Some(oid) = read(&first).and_then(|oid| git2::Oid::from_str(oid.trim()).ok()) {
+        let _ = std::fs::remove_file(&first);
+        repo.reference(&format!("refs/heads/{base}"), oid, true, "a push")
+            .expect("push to the base first");
+    }
+    let method = ["--squash", "--merge", "--rebase"]
+        .into_iter()
+        .find(|m| args.iter().any(|a| a == m))
+        .unwrap_or("--merge");
+    let title = format!("{} (#{number})", pr["title"].as_str().unwrap_or(""));
+    let Some((oid, tree)) = land(&repo, &base, &head, method, &title) else {
+        return fail(
+            "",
+            &format!(
+                "X Pull request #{number} is not mergeable: the merge commit cannot be cleanly created.\n"
+            ),
+        );
+    };
+    pr["state"] = json!("MERGED");
+    pr["headRefOid"] = json!(head);
+    pr["mergeCommit"] = json!({ "oid": oid, "tree": { "oid": tree } });
+    let merged = pr.to_string();
+    rewrite_prs(dir, number, |_| merged.clone());
+    let mut log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join(MERGES))
+        .expect("open merges.log");
+    writeln!(log, "#{number} {method} {base}").expect("log the merge");
+    let hang = dir.join(HANG_AFTER);
+    if read(&hang).is_some_and(|n| n.trim() == number) {
+        let _ = std::fs::remove_file(&hang);
+        std::thread::sleep(Duration::from_secs(120));
+    }
+    ok(String::new())
+}
+
+fn land(
+    repo: &git2::Repository,
+    base: &str,
+    head: &str,
+    method: &str,
+    title: &str,
+) -> Option<(String, String)> {
+    let name = format!("refs/heads/{base}");
+    let ours = repo.find_reference(&name).ok()?.peel_to_commit().ok()?;
+    let theirs = repo.find_commit(git2::Oid::from_str(head).ok()?).ok()?;
+    let who = git2::Signature::now("GitHub", "noreply@example.invalid").ok()?;
+    let commit = |parents: &[&git2::Commit], message: &str, tree: &git2::Tree| {
+        repo.commit(None, &who, &who, message, tree, parents).ok()
+    };
+    let done = if method == "--rebase" {
+        let mut walk = repo.revwalk().ok()?;
+        walk.set_sorting(git2::Sort::TOPOLOGICAL | git2::Sort::REVERSE)
+            .ok()?;
+        walk.push(theirs.id()).ok()?;
+        walk.hide(ours.id()).ok()?;
+        walk.try_fold(ours, |onto, oid| {
+            let pick = repo.find_commit(oid.ok()?).ok()?;
+            let mut index = repo.cherrypick_commit(&pick, &onto, 0, None).ok()?;
+            let tree = repo.find_tree(index.write_tree_to(repo).ok()?).ok()?;
+            repo.find_commit(commit(&[&onto], pick.message().unwrap_or(""), &tree)?)
+                .ok()
+        })?
+    } else {
+        let mut index = repo.merge_commits(&ours, &theirs, None).ok()?;
+        let tree = repo.find_tree(index.write_tree_to(repo).ok()?).ok()?;
+        let parents: &[&git2::Commit] = if method == "--merge" {
+            &[&ours, &theirs]
+        } else {
+            &[&ours]
+        };
+        repo.find_commit(commit(parents, title, &tree)?).ok()?
+    };
+    repo.reference(&name, done.id(), true, "merge").ok()?;
+    Some((done.id().to_string(), done.tree_id().to_string()))
 }
 
 fn with_oid(node: &str, oid: &str) -> String {

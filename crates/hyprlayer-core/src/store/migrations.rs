@@ -482,6 +482,14 @@ const MIGRATIONS: &[&str] = &[
     );
     ALTER TABLE lead_queue ADD COLUMN handover_id TEXT;
     ",
+    "
+    CREATE TABLE merge_lines (
+        project_path TEXT NOT NULL REFERENCES projects(path) ON DELETE CASCADE,
+        target       TEXT NOT NULL,
+        line         TEXT NOT NULL,
+        PRIMARY KEY (project_path, target)
+    );
+    ",
 ];
 
 pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
