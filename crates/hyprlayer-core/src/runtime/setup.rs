@@ -1,4 +1,6 @@
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
 
 use hyprlayer_models::Harness;
 use serde::{Deserialize, Serialize};
@@ -10,8 +12,11 @@ use crate::agent_bundle::{self, AgentConflict};
 use crate::config::BackendConfig;
 use crate::error::{CoreError, Result};
 use crate::hyprcli::{AiConflict, AiStatus, ConflictResolution, HyprCli, SETUP_CLI};
+use crate::process::RunHold;
 use crate::process::binaries::{BinaryKind, BinaryState, BinaryStatus};
 use crate::settings::LeadSettings;
+
+const CLI_UPDATE_PATIENCE: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -161,12 +166,22 @@ impl SetupService<'_> {
         Ok(())
     }
 
+    // WHY: an update of the CLI in the middle would make it look missing and every agent unlinked, or slip in
+    // between the check for edited files and what replaces them.
+    pub(crate) async fn hold_off_cli_updates(&self) -> Result<Arc<dyn RunHold>> {
+        self.runtime
+            .binaries
+            .enter_cli_command(CLI_UPDATE_PATIENCE)
+            .await
+    }
+
     fn home(&self) -> &Path {
         &self.runtime.environment.home_dir
     }
 
     pub async fn status(&self) -> Result<SetupStatus> {
         self.ensure_running()?;
+        let _cli = self.hold_off_cli_updates().await?;
         let binaries = &self.runtime.binaries;
         let (cli, git, claude, codex, antigravity, opencode) = tokio::join!(
             binaries.status(BinaryKind::Hyprlayer),
@@ -291,6 +306,7 @@ impl SetupService<'_> {
         backup: bool,
     ) -> Result<ConflictResolution> {
         self.ensure_running()?;
+        let _cli = self.hold_off_cli_updates().await?;
         self.require_setup_cli().await?;
         self.refuse_unseen_edits(&[]).await?;
         HyprCli::new(&self.runtime.binaries)
@@ -378,6 +394,9 @@ impl SetupService<'_> {
         profile: Option<&str>,
         error: CoreError,
     ) -> CoreError {
+        if !matches!(error, CoreError::Exec { .. }) {
+            return error;
+        }
         let project = repo.to_path_buf();
         let drive = blocking(move || links::drive_without_links(&project)).await;
         if let Ok(Some(drive)) = drive {

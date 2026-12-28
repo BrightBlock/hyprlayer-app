@@ -422,6 +422,10 @@ the files the person was shown. The CLI saves a copy first. Older CLIs than
 `status()`, `check_thoughts_location(&str)`,
 `resolve_agent_conflicts(&[String], &[String], bool)`.
 
+While the CLI is being updated, `status()`, `resolve_agent_conflicts()` and the
+calls above that link agent files fail with `CliUpdating` after two seconds. Read
+again on `BinariesChanged`. Installs wait for the update instead.
+
 `status()` says in one `SetupStatus` which tools are found, which agents are
 linked, what the Lead needs and whether the thoughts folder can be used. It only
 reads. A CLI older than 1.6.6 isn't asked about agents while it has no config,
@@ -444,7 +448,9 @@ On Windows it can answer `NeedsDeveloperMode`; to find out, it makes a link in
 the temporary folder and removes it. `run_onboarding` makes the same check.
 
 `resolve_agent_conflicts(replace, keep, backup)` takes the paths as `conflicts`
-gave them and needs CLI 1.6.6. It applies all of them or none.
+gave them and needs CLI 1.6.6. It applies all of them or none. When the
+installed agent files are missing, edited or unreadable it changes nothing and
+fails with `AgentFilesNeedReinstall`: call `repair_bundle()` first.
 
 ### `SkillService`
 

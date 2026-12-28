@@ -415,6 +415,11 @@ pub enum CoreError {
     #[error("These agent files may have been edited, and this would replace them: {}", .paths.join(", "))]
     AgentFilesEdited { paths: Vec<String> },
 
+    #[error(
+        "The installed agent files are missing, may have been edited or can't be read, so conflicts can't be settled yet."
+    )]
+    AgentFilesNeedReinstall,
+
     #[error("Bundle versions require both Claude Code and Codex to be provisioned.")]
     AgentBundleNotManageable,
 
@@ -1026,6 +1031,9 @@ impl CoreError {
             CoreError::AgentFilesEdited { .. } => Some(
                 "If another program has one open, close it and try again. Otherwise copy any you want to keep to a new name, then run `hyprlayer ai reinstall` in a terminal.".into(),
             ),
+            CoreError::AgentFilesNeedReinstall => Some(
+                "Reinstall the agent files, then settle the conflicts. Files you may have edited are backed up first.".into(),
+            ),
             CoreError::AgentBundleNotManageable => {
                 Some("Update the Hyprlayer CLI, then run `hyprlayer ai reinstall`.".into())
             }
@@ -1220,6 +1228,7 @@ impl CoreError {
             CoreError::AgentBundleUpdateFailed { .. } => "agent_bundle_update_failed",
             CoreError::AgentBundleNotManageable => "agent_bundle_not_manageable",
             CoreError::AgentFilesEdited { .. } => "agent_files_edited",
+            CoreError::AgentFilesNeedReinstall => "agent_files_need_reinstall",
             CoreError::AgentBundleVersionUnavailable { .. } => "agent_bundle_version_unavailable",
             CoreError::PromptsFileTooLarge => "prompts_file_too_large",
             CoreError::AttachmentTooLarge => "attachment_too_large",
