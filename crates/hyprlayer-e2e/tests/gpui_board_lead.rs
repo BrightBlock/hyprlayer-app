@@ -1540,6 +1540,14 @@ fn gpui_board_lead() {
         ))
         .is_ok();
     shell.nav(|nav, _, cx| {
+        nav.go(hyprlayer_desktop::navigation::Route::project(&project), cx);
+    });
+    if !painted(&shell.dump(), "lead-dock-minimize") {
+        shell.wait(SETTLE, |d| painted(d, "lead-dock-expand"));
+        shell.click("lead-dock-expand");
+    }
+    let (lead_left_open, _) = shell.wait(SETTLE, |d| lead(d)["dock"] == "open");
+    shell.nav(|nav, _, cx| {
         nav.go(
             hyprlayer_desktop::navigation::Route::workstream(&project, &board),
             cx,
@@ -1585,7 +1593,6 @@ fn gpui_board_lead() {
     let files_clicked = shell.click("changes-pane:files");
     let (files_loaded, _) = shell.wait(SETTLE, |d| painted(d, "files-file:extra_00.txt"));
     let files_clear = upper_clear(&mut shell);
-    shell.click("composer:input");
     shell.chord("session.togglePlan");
     let (worker_folded, _) = shell.wait(SETTLE, |d| {
         d["session"]["tasksCollapsed"] == json!(true) && !painted(d, "tasks:row:0")
@@ -1595,8 +1602,9 @@ fn gpui_board_lead() {
         d["session"]["tasksCollapsed"] == json!(false) && painted(d, "tasks:row:0")
     });
     j.guard(
-        "Changes and Files stay above tasks:header at 1180x620, and session.togglePlan still folds and unfolds",
-        worker_idle
+        "Changes and Files stay above tasks:header at 1180x620, and session.togglePlan folds from the Changes panel even with the Lead dock left open",
+        lead_left_open
+            && worker_idle
             && worker_sent
             && worker_ready
             && changes_clear
@@ -1606,6 +1614,7 @@ fn gpui_board_lead() {
             && worker_folded
             && worker_unfolded,
         json!({
+            "leadLeftOpen": lead_left_open,
             "changesClear": changes_clear,
             "filesClear": files_clear,
             "folded": worker_folded,

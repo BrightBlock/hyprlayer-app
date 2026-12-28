@@ -3902,10 +3902,10 @@ impl Dispatch for Server {
             .wire()
     }
 
-    async fn clear_lead_thread(&self, thread_id: String) -> Result<(), WireError> {
+    async fn clear_lead_thread(&self, thread_id: String, up_to_seq: i64) -> Result<(), WireError> {
         self.runtime
             .agent_control()
-            .clear_lead_thread(&thread_id)
+            .clear_lead_thread(&thread_id, up_to_seq)
             .await
             .wire()
     }

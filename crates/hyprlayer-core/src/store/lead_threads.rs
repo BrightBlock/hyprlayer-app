@@ -36,7 +36,9 @@ pub(crate) struct StoredThread {
     pub allowed: bool,
     pub waiting: u32,
     pub handover: Option<LeadHandoverState>,
+    pub active_handover: bool,
     pub working: bool,
+    pub last_seq: i64,
     pub updated_at: f64,
 }
 
@@ -201,8 +203,11 @@ const THREAD: &str = "SELECT t.id, t.project_a, t.project_b,
         AND (m.state = 'waiting' OR m.handover = 'sent_back')),
     (SELECT m.handover FROM lead_messages m WHERE m.thread_id = t.id
         AND m.handover IS NOT NULL ORDER BY m.seq DESC LIMIT 1),
+    EXISTS(SELECT 1 FROM lead_messages m WHERE m.thread_id = t.id
+        AND m.handover IN ('accepted', 'blocked')),
     EXISTS(SELECT 1 FROM lead_queue q JOIN lead_messages m ON m.id = q.handover_id
         WHERE m.thread_id = t.id AND q.state = 'running'),
+    COALESCE((SELECT MAX(m.seq) FROM lead_messages m WHERE m.thread_id = t.id), 0),
     COALESCE((SELECT MAX(m.created_at) FROM lead_messages m WHERE m.thread_id = t.id), t.created_at)
         AS updated
     FROM lead_threads t";
@@ -242,8 +247,10 @@ fn thread(row: &Row) -> rusqlite::Result<StoredThread> {
             .get::<_, Option<String>>(6)?
             .as_deref()
             .map(LeadHandoverState::parse),
-        working: row.get(7)?,
-        updated_at: row.get(8)?,
+        active_handover: row.get(7)?,
+        working: row.get(8)?,
+        last_seq: row.get(9)?,
+        updated_at: row.get(10)?,
     })
 }
 
@@ -883,24 +890,22 @@ impl Db {
         })
     }
 
-    pub(crate) fn clear_lead_thread(&self, id: &str) -> Result<StoredThread> {
+    pub(crate) fn clear_lead_thread(&self, id: &str, up_to_seq: i64) -> Result<StoredThread> {
         self.with_core(|conn| {
             let tx = conn.unchecked_transaction()?;
             let current = get_thread(&tx, id)?.ok_or_else(|| invalid("that thread is gone"))?;
             if current.waiting > 0 {
                 return Err(invalid("a thread waiting for you can't be cleared"));
             }
-            if current.handover == Some(LeadHandoverState::Accepted) || current.working {
+            if current.active_handover || current.working {
                 return Err(invalid("a handover in progress can't be cleared"));
             }
-            let max_seq: i64 = tx.query_row(
-                "SELECT COALESCE(MAX(seq), 0) FROM lead_messages WHERE thread_id = ?1",
-                [id],
-                |row| row.get(0),
-            )?;
+            let capped = up_to_seq.clamp(0, current.last_seq);
             tx.execute(
-                "UPDATE lead_threads SET cleared_seq = ?2 WHERE id = ?1",
-                params![id, max_seq],
+                "UPDATE lead_threads
+                 SET cleared_seq = MAX(COALESCE(cleared_seq, 0), ?2)
+                 WHERE id = ?1",
+                params![id, capped],
             )?;
             tx.commit()?;
             Ok(current)
@@ -943,7 +948,9 @@ impl Db {
             let mut stmt = conn.prepare(&format!(
                 "{THREAD} WHERE ?1 IN (t.project_a, t.project_b)
                  AND (t.cleared_seq IS NULL
-                      OR COALESCE((SELECT MAX(m.seq) FROM lead_messages m WHERE m.thread_id = t.id), 0) > t.cleared_seq)
+                      OR COALESCE((SELECT MAX(m.seq) FROM lead_messages m WHERE m.thread_id = t.id), 0) > t.cleared_seq
+                      OR EXISTS(SELECT 1 FROM lead_messages m WHERE m.thread_id = t.id
+                                AND (m.state = 'waiting' OR m.handover = 'sent_back')))
                  ORDER BY updated DESC"
             ))?;
             stmt.query_map([project], thread)?.collect()

@@ -74,7 +74,13 @@ pub(super) fn plain(text: &str) -> String {
 }
 
 fn can_clear(thread: &LeadThreadBrief) -> bool {
-    thread.waiting == 0 && thread.handover != Some(LeadHandoverState::Accepted) && !thread.working
+    thread.waiting == 0
+        && !thread.active_handover
+        && !matches!(
+            thread.handover,
+            Some(LeadHandoverState::Accepted | LeadHandoverState::Blocked)
+        )
+        && !thread.working
 }
 
 fn brief_line(thread: &LeadThreadBrief) -> String {
@@ -267,7 +273,7 @@ impl LeadThreads {
         cx.notify();
     }
 
-    fn clear(&mut self, id: &str, cx: &mut Context<Self>) {
+    fn clear(&mut self, id: &str, up_to_seq: i64, cx: &mut Context<Self>) {
         if self.page.as_ref().is_some_and(|p| p.id == id) {
             self.page = None;
         }
@@ -278,7 +284,7 @@ impl LeadThreads {
                     return Ok(());
                 }
                 // server-compat: gated on lead_thread_clear
-                c.clear_lead_thread(thread_id).await
+                c.clear_lead_thread(thread_id, up_to_seq).await
             },
             |this: &mut Self, result, cx| {
                 if let Err(e) = result {
@@ -692,7 +698,8 @@ impl LeadDockView {
                 let selected = reading == Some(thread.id.as_str());
                 let clear_btn = (server_can_clear && can_clear(thread)).then(|| {
                     let clear_key = format!("lead-thread-clear:{}", thread.id);
-                    let (threads, id) = (self.threads.downgrade(), thread.id.clone());
+                    let (threads, id, last_seq) =
+                        (self.threads.downgrade(), thread.id.clone(), thread.last_seq);
                     tracked(
                         clear_key.clone(),
                         div()
@@ -706,7 +713,8 @@ impl LeadDockView {
                             .focus_visible(move |s| s.text_color(t.ink))
                             .on_click(move |_, _, cx| {
                                 cx.stop_propagation();
-                                let _ = threads.update(cx, |threads, cx| threads.clear(&id, cx));
+                                let _ = threads
+                                    .update(cx, |threads, cx| threads.clear(&id, last_seq, cx));
                             })
                             .child(icon(Key::Close, Size::Xs)),
                     )

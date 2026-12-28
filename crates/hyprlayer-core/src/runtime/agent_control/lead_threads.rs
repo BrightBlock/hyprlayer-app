@@ -101,7 +101,9 @@ fn brief(thread: &StoredThread, labels: &Labels, with_paths: bool) -> LeadThread
         allowed: thread.allowed,
         waiting: thread.waiting,
         handover: thread.handover,
+        active_handover: thread.active_handover,
         working: thread.working,
+        last_seq: thread.last_seq,
         updated_at: thread.updated_at,
     }
 }
@@ -132,6 +134,15 @@ fn brief_for(
             .filter(|message| message.waits_for().is_some())
             .count() as u32,
         handover: heard.iter().rev().find_map(|message| message.handover),
+        active_handover: heard.iter().any(|message| {
+            matches!(
+                message.handover,
+                Some(
+                    hyprlayer_models::LeadHandoverState::Accepted
+                        | hyprlayer_models::LeadHandoverState::Blocked
+                )
+            )
+        }),
         updated_at: heard.last()?.created_at,
         ..brief(thread, labels, false)
     })
@@ -355,9 +366,9 @@ impl AgentControlService<'_> {
         Ok(threads.iter().map(|t| brief(t, &labels, true)).collect())
     }
 
-    pub async fn clear_lead_thread(&self, thread_id: &str) -> Result<()> {
+    pub async fn clear_lead_thread(&self, thread_id: &str, up_to_seq: i64) -> Result<()> {
         let (db, id) = (self.runtime.db.clone(), thread_id.to_string());
-        let thread = blocking(move || db.clear_lead_thread(&id)).await?;
+        let thread = blocking(move || db.clear_lead_thread(&id, up_to_seq)).await?;
         self.announce_thread(&thread.id, thread.projects.to_vec());
         Ok(())
     }

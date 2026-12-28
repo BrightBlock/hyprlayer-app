@@ -489,12 +489,10 @@ impl BoardView {
     fn board_frame(&self, project: &str, nav: Option<&Navigation>, cx: &App) -> BoardFrame {
         let all = self.project_workstreams(project, cx);
         let lead = self.lead_for(project, cx);
-        let main = lead
-            .as_ref()
-            .and_then(|l| l.session_id.as_ref().and(l.workstream_id.as_ref()));
+        let main = lead.as_ref().and_then(|l| l.workstream_id.as_ref());
         let shown: Vec<WorkstreamView> = all
             .iter()
-            .filter(|w| Some(&w.item.id) != main)
+            .filter(|w| !w.item.lead && Some(&w.item.id) != main)
             .cloned()
             .collect();
         let open = nav

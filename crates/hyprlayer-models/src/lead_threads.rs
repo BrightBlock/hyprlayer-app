@@ -141,7 +141,11 @@ pub struct LeadThreadBrief {
     pub allowed: bool,
     pub waiting: u32,
     pub handover: Option<LeadHandoverState>,
+    #[serde(default)]
+    pub active_handover: bool,
     pub working: bool,
+    #[serde(default)]
+    pub last_seq: i64,
     pub updated_at: f64,
 }
 

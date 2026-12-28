@@ -253,14 +253,20 @@
             "backFromMine": true,
             "backFromOther": true,
             "clearedGone": true,
+            "earlierBlockedNoX": true,
+            "earlierBlockedRefused": true,
             "fromOtherCleared": true,
+            "heldBackSameSeq": true,
+            "heldBackShown": true,
+            "heldBackWaiting": true,
             "inFlightNoX": true,
             "inFlightRefused": true,
             "listedOk": true,
             "readOk": true,
+            "staleClearKept": true,
             "stillAllowed": true
           },
-          "guard": "an accepted handover can't be cleared, clearing hides a settled thread while keeping allowed/read_lead_thread/list_leads, and a reply in either direction brings it back",
+          "guard": "accepted or earlier blocked handovers can't be cleared, stale clears keep newer replies, clearing hides a settled thread while keeping allowed/read_lead_thread/list_leads, and a new reply or pulled-back waiting message brings it back",
           "ok": true
         }
       ],

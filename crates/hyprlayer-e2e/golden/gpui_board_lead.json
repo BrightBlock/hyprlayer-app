@@ -510,9 +510,10 @@
             "changesClear": true,
             "filesClear": true,
             "folded": true,
+            "leadLeftOpen": true,
             "unfolded": true
           },
-          "guard": "Changes and Files stay above tasks:header at 1180x620, and session.togglePlan still folds and unfolds",
+          "guard": "Changes and Files stay above tasks:header at 1180x620, and session.togglePlan folds from the Changes panel even with the Lead dock left open",
           "ok": true
         }
       ],
