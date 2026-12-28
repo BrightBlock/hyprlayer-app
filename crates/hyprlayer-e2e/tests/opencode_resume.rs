@@ -580,6 +580,41 @@ async fn opencode_resume() {
         json!({ "heard": heard_after, "leftWaiting": waiting }),
     );
 
+    j.step("a waiting message taken back as its run fails is not read, and is read if OpenCode keeps it");
+    let mut ends = Vec::new();
+    for (how, refuses) in [("taken back", false), ("kept", true)] {
+        stub_delays(
+            &sandbox,
+            json!({ "failsUnread": true, "start": 800,
+                    "slowCancels": 1200, "refusesCancels": refuses }),
+        );
+        let (first, waits) = (format!("First, {how}."), format!("Waits, {how}."));
+        send(&mut j, &client, &id, &first).await;
+        sent(&mut events, &first).await;
+        send_steer(&mut j, &client, &id, &waits, how).await;
+        let (taken, ()) = tokio::join!(
+            client.cancel_queued_message(id.clone(), how.to_string()),
+            async {
+                tokio::time::sleep(Duration::from_millis(400)).await;
+                stub_delays(&sandbox, json!({}));
+            }
+        );
+        let heard = heard(&mut events, if refuses { 4 } else { 2 }).await;
+        ends.push(
+            json!({ "takenBack": taken.expect("cancel_queued_message"), "heard": heard,
+                          "leftWaiting": stub_inbox(&sandbox, &opened) }),
+        );
+    }
+    j.guard(
+        "it is taken back or read, never both and never neither, and the message before it is read",
+        ends == [
+            json!({ "takenBack": true, "heard": ["reply", "end: completed"], "leftWaiting": 0 }),
+            json!({ "takenBack": false, "leftWaiting": 0,
+                    "heard": ["reply", "sent: Waits, kept.", "reply", "end: completed"] }),
+        ],
+        json!({ "runs": ends }),
+    );
+
     j.step("an answer OpenCode calls settled is no warning, and a prompt it refuses is");
     let warned = |said: &str| {
         sandbox

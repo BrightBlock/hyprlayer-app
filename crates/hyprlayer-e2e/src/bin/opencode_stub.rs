@@ -421,6 +421,12 @@ impl Stub {
                 respond(stream, 200, &json!({ "data": inbox() }))
             }
             ("DELETE", ["session", id, "inbox", message]) => {
+                let control = self.control();
+                std::thread::sleep(control.slow_cancels);
+                if control.refuses_cancels {
+                    let busy = json!({ "message": "busy" });
+                    return respond(stream, 503, &busy);
+                }
                 let order = self.publishing.lock().unwrap();
                 let cancelled = self.commit(id, |session, _| {
                     let inbox = list(session, "inbox");
@@ -1437,6 +1443,8 @@ impl Stub {
             parks: on("parks"),
             fails_unread: on("failsUnread"),
             late_cancels: ms("lateCancels"),
+            slow_cancels: ms("slowCancels"),
+            refuses_cancels: on("refusesCancels"),
             cut_command: on("cutCommand"),
             command_answer: ms("commandAnswer"),
             agent: control["agent"].as_str().unwrap_or("build").to_string(),
@@ -1521,6 +1529,8 @@ struct Control {
     parks: bool,
     fails_unread: bool,
     late_cancels: Duration,
+    slow_cancels: Duration,
+    refuses_cancels: bool,
     cut_command: bool,
     command_answer: Duration,
     agent: String,

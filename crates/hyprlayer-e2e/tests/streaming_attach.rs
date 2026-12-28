@@ -291,10 +291,11 @@ async fn streaming_attach() {
         ask(&client, &id, "Answer this.", is_turn_done).await;
         if relaunched {
             client.kill_session(id.clone()).await.expect("kill_session");
+            exited(&client, &id).await;
             resume(&client, &id).await;
         }
         codex_lead_stub::write_control(&sandbox, "rewind", then);
-        heard.push(json!({ "then": then, "logged": rewind(&client, &id, 2).await }));
+        heard.push((then, rewind(&client, &id, 2).await));
         codex_lead_stub::clear_control(&sandbox, "rewind");
     }
     ask(&client, &id, "E2E_WRITES", |e| {
@@ -306,19 +307,18 @@ async fn streaming_attach() {
         .await
         .expect("rewind_session");
     codex_lead_stub::write_control(&sandbox, "rewind", "the turn goes on");
-    heard.push(json!({ "then": "rewound twice in it, the turn goes on",
-                       "logged": rewind(&client, &id, 1).await }));
+    heard.push(("the turn goes on", rewind(&client, &id, 1).await));
     j.guard(
         "the chat has the later turn's words and none of a removed turn's",
         heard
-            .iter()
-            .map(|run| run["logged"].clone())
-            .collect::<Vec<_>>()
             == [
-                json!(["Later words.", "turnDone"]),
-                json!(["turnDone"]),
-                json!([]),
-                json!(["turnDone"]),
+                (
+                    "a turn starts after",
+                    (true, strings(&["Later words.", "turnDone"])),
+                ),
+                ("a silent turn goes on", (true, strings(&["turnDone"]))),
+                ("refused in a silent turn", (false, strings(&[]))),
+                ("the turn goes on", (true, strings(&["turnDone"]))),
             ],
         json!({ "rewinds": heard }),
     );
@@ -382,6 +382,20 @@ async fn resume(client: &RpcClient, id: &str) -> EventStream<SessionEvent> {
         .3
 }
 
+fn strings(of: &[&str]) -> Vec<String> {
+    of.iter().map(|s| s.to_string()).collect()
+}
+
+async fn exited(client: &RpcClient, id: &str) {
+    let deadline = tokio::time::Instant::now() + IO;
+    while tokio::time::Instant::now() < deadline
+        && (client.list_active_sessions().await)
+            .is_ok_and(|live| live.iter().any(|active| active.session.id == id))
+    {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 async fn ask(client: &RpcClient, id: &str, text: &str, until: fn(&SessionEvent) -> bool) {
     let mut events = resume(client, id).await;
     client
@@ -391,7 +405,7 @@ async fn ask(client: &RpcClient, id: &str, text: &str, until: fn(&SessionEvent) 
     recv_until(&mut events, |seen| seen.iter().any(until)).await;
 }
 
-async fn rewind(client: &RpcClient, id: &str, user_turn: u32) -> Vec<String> {
+async fn rewind(client: &RpcClient, id: &str, user_turn: u32) -> (bool, Vec<String>) {
     let (_, live, _, mut events) = client
         .rewind_session_stream(id.to_string(), user_turn, None)
         .await
@@ -401,14 +415,15 @@ async fn rewind(client: &RpcClient, id: &str, user_turn: u32) -> Vec<String> {
     }
     let log = (client.get_session_log(id.to_string()).await).expect("the log");
     let rewound = (log.iter()).rposition(|row| matches!(row.event, SessionEvent::Rewound {}));
-    log[rewound.map_or(0, |at| at + 1)..]
+    let logged: Vec<String> = log[rewound.map_or(0, |at| at + 1)..]
         .iter()
         .filter_map(|row| match &row.event {
             SessionEvent::AssistantText { text, .. } => Some(text.chars().take(24).collect()),
             SessionEvent::TurnDone { .. } => Some(row.event.kind().to_string()),
             _ => None,
         })
-        .collect()
+        .collect();
+    (live, logged)
 }
 
 async fn long_reply(
