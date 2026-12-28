@@ -9,8 +9,12 @@ description: Model-check the merge line with TLA+. It is the server's queue that
 branch. It has the line's rows, the runner that tests and merges the front of it, GitHub, the
 people and agents who change things meanwhile, and server crashes.
 
-**The engine isn't built yet.** The model came first, so the code column below says what each step
-has to do. When the engine lands, put its paths there and add a sync commit, as the other skills do.
+The model matches the code at commit `f78ba0ce138b29704e3ce0268d83f6411d3f9a86`. To see what changed since:
+
+```sh
+git diff f78ba0ce138b29704e3ce0268d83f6411d3f9a86..HEAD -- crates/hyprlayer-core/src/merge_line crates/hyprlayer-core/src/runtime/merge_line \
+  crates/hyprlayer-core/src/store/merge_lines.rs
+```
 
 ## The rules
 
@@ -109,13 +113,25 @@ GitHub, or a section under the registry's lock.
 | `Join`, `Move`, `TakeOut`, `Approve`, `StartAgain` | the RPCs, one transaction each |
 | `Archive` | archiving, and changing or detaching the pull request |
 
+| Action | Code (at the sync commit) |
+|---|---|
+| `Start`, `Leaving`, `Exit` | `runner.rs` `MergeRunners::kick`, `ends`, `Runner::lock`, `drive` |
+| `TopGone`, `TopStale`, `WatchBack`, `WatchGone` | `run.rs` `Line::observe`, `block`, `bring_back`, called from `Runner::look` |
+| `TopPlan` | `Runner::plan`, `combine.rs` `Git::combine`, `Line::candidates`, `begin`, `keep_conflicted` |
+| `TopTarget` | `Runner::check_target` |
+| `TestStep`, `Blame`, `TestCancelled` | `Runner::test`, `run_check`, `still_wanted`, `Line::ran`, `passed`, `blame` |
+| `TopGo`, `Save` | `Runner::retarget`, `go`, `merge`, `Line::may_go`, `ask` |
+| `Ask` | `pr.rs` `merge_pinned` |
+| `Settle` | `Runner::settle`, `Line::settle`, `after_merge` |
+| `Join`, `Move`, `TakeOut`, `Approve`, `StartAgain`, `Archive` | `MergeLineService`, `Line::put`, `take_out`, `approve`, `resume`, `leave` |
+
 ## What the model leaves out
 
 - A second server has its own database. The model gives both one, so `no_lock` shows only that two
   drive at once. Two computers with a clone each can't see each other's lock. For them the
   last look, the pinned head and the tree check are what is left.
-- `Settle` waits for the request to end. After a crash the engine must kill the old gh and then wait
-  long enough for GitHub to finish what it had received. The wait is an assumption about GitHub.
+- `Settle` waits for the request to end. After a crash the engine kills the old gh and gives
+  GitHub 30 seconds to finish what it had received. The wait is an assumption about GitHub.
 - GitHub's answers are never stale, and the tree combined here is the tree GitHub makes.
 - The check always gives the same answer for the same tree.
 - A passing group counts every step on the way to it as tested, though the check ran only on the whole.
@@ -126,8 +142,8 @@ GitHub, or a section under the registry's lock.
   pushed, and asks for the OK when it can't tell.
 - An entry whose own checks are still running is passed over like one that needs its branch brought up
   to date. The model has only the second kind.
-- `OneRunner` holds here because only `SecondServer` could break it. That the lock file really keeps
-  a second server out is for an E2E scenario to prove.
+- `OneRunner` holds here because only `SecondServer` could break it. The `merge_line_crash` scenario
+  shows that the lock file keeps a second server out.
 - An OK, a mode change and a merge by hand are single steps. The mode is read when the merge is saved,
   so a change after that doesn't stop the merge already asked for.
 - A PASS covers the bounds in the configs only.
@@ -137,6 +153,7 @@ GitHub, or a section under the registry's lock.
 1. Change the actions that mirror the changed code, one action per indivisible step.
 2. Keep every broken design failing its rule. Add one for a new rule.
 3. Run `check.sh`, and change `expected.txt` only for a verdict the change was meant to move.
+4. Move the sync commit above.
 
 For a FAIL, walk the trace in `$OUT/<config>/<rule>/tlc.out` through the code. If every step can
 happen there, it is a bug. Don't weaken the rule to make it pass.
