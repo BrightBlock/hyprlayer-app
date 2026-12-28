@@ -122,6 +122,9 @@ impl WorkshopPage {
         }
         self.visible = visible;
         self.scope.set_visible(visible, cx);
+        if let Some(footer) = &self.footer {
+            footer.update(cx, |f, cx| f.set_visible(visible, cx));
+        }
         if visible {
             self.scope.reread(cx);
         }

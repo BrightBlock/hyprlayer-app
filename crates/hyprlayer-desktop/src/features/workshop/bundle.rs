@@ -26,6 +26,7 @@ use super::Scope;
 use super::chrome::Btn;
 use super::skills::{call_in, relative_time, short_sha};
 use crate::error::UiError;
+use crate::events::Topic;
 use crate::navigation::OpenSettingsPage;
 use crate::query::{Query, fetch};
 use crate::services::Services;
@@ -137,7 +138,7 @@ impl BundleFooter {
     ) -> Self {
         let status = services.query(
             (),
-            &[],
+            &[Topic::Binaries],
             fetch(|c: Arc<RpcClient>, ()| async move { c.agent_bundle_status().await }),
             cx,
         );
@@ -155,6 +156,13 @@ impl BundleFooter {
     pub fn set_scope(&mut self, scope: Scope, cx: &mut Context<Self>) {
         self.scope = scope;
         cx.notify();
+    }
+
+    pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        self.status.update(cx, |q, cx| q.set_active(visible, cx));
+        if visible && !self.updating {
+            self.refresh(cx);
+        }
     }
 
     pub fn chip(&self, cx: &App) -> Chip {

@@ -218,12 +218,20 @@ pub fn all_agents_linked(status: &SetupStatus) -> bool {
         && edited_agent_paths(status).is_empty()
 }
 
+fn agents_settled_for_setup(status: &SetupStatus) -> bool {
+    status.agents_error.is_none()
+        && !status.agents.is_empty()
+        && !has_unsettled_conflicts(status)
+        && (status.agents.iter().all(|agent| agent.linked)
+            || !edited_agent_paths(status).is_empty())
+}
+
 pub fn step_done(step: SetupStep, status: &SetupStatus) -> bool {
     match step {
         SetupStep::Clis => {
             required_clis_ready(status)
                 && any_agent_found(status)
-                && (!agent_files_known(status) || all_agents_linked(status))
+                && (!agent_files_known(status) || agents_settled_for_setup(status))
         }
         SetupStep::Lead => status.lead.chosen && status.lead.needs.is_none(),
         SetupStep::Thoughts => matches!(status.thoughts, ThoughtsStatus::Ready { .. }),

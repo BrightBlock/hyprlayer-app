@@ -2166,7 +2166,12 @@ fn gpui_onboarding() {
             "\"version\":\"1.6.6\",\"required\":false",
         );
         let mut sh16 = sh16.reopen(&io, &s16);
-        sh16.wait(SETTLE, |d| d["setup"].is_null() && painted(d, "firstrun"));
+        let (home_calm_on_165, _) = sh16.wait(SETTLE, |d| {
+            d["setup"].is_null()
+                && painted(d, "firstrun")
+                && d["shell"]["dashboard"]["firstRun"]["finishSetup"] == json!(false)
+                && d["shell"]["dashboard"]["firstRun"]["setupSteps"] == json!([])
+        });
         let desktop16 = sh16.desktop.clone();
         let _ = sh16.cx.update_window(sh16.window.into(), |_, window, cx| {
             desktop16.update(cx, |d, cx| {
@@ -2177,12 +2182,13 @@ fn gpui_onboarding() {
                 );
             });
         });
-        let (calm_on_165, _) = sh16.wait(AGENTS, |d| {
+        let (wizard_calm_on_165, _) = sh16.wait(AGENTS, |d| {
             step(d) == 1
                 && setup(d)["state"]["cli"]["version"] == json!("1.6.5")
                 && setup(d)["canContinue"] == json!(true)
                 && painted(d, &format!("setup-install:{PM_ID}"))
         });
+        let calm_on_165 = home_calm_on_165 && wizard_calm_on_165;
         let no_ai_calls_on_165 = !cli16.calls().iter().any(|line| line.starts_with("ai "));
 
         let (noop_failed, exit1_failed, retried_and_relinked) = {
@@ -2253,7 +2259,7 @@ fn gpui_onboarding() {
         drop(srv16);
     }
 
-    j.step("launching on real CLI 1.6.5 preserves edited agent files and keeps Home and Next calm");
+    j.step("launching on real CLI 1.6.6 preserves edited agent files and keeps Home and Next calm");
     {
         let s17 = Sandbox::new();
         let _thoughts = write_ready_thoughts_config(&s17);
@@ -2266,7 +2272,7 @@ fn gpui_onboarding() {
             client17
                 .update_agent_bundle()
                 .await
-                .expect("link agent bundle with real 1.6.5 CLI");
+                .expect("link agent bundle with real 1.6.6 CLI");
         });
         let first_md = |dir: &Path| {
             std::fs::read_dir(dir)
@@ -2295,7 +2301,12 @@ fn gpui_onboarding() {
         let agent_file = first_md(&s17.home.join(".claude").join("agents"))
             .or_else(|| first_md(&store_agents_dir))
             .expect("at least one linked agent markdown file");
-        let marker = "\n<!-- personal edit 1.6.5 -->\n";
+        let edited_name = agent_file
+            .file_name()
+            .and_then(|n| n.to_str())
+            .expect("agent markdown file name")
+            .to_string();
+        let marker = "\n<!-- personal edit 1.6.6 -->\n";
         let mut edited_body = std::fs::read_to_string(&agent_file).expect("read agent file");
         edited_body.push_str(marker);
         std::fs::write(&agent_file, &edited_body).expect("write personal edit");
@@ -2315,88 +2326,86 @@ fn gpui_onboarding() {
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        let known_agent_files = sh17.cx.read(|cx| {
-            setup_q
-                .read(cx)
-                .last()
-                .and_then(Option::as_ref)
-                .is_some_and(hyprlayer_client::setup::agent_files_known)
-        });
         let d_home = sh17.dump();
         let edit_survived_launch =
             std::fs::read_to_string(&agent_file).is_ok_and(|content| content.contains(marker));
-
-        let (home_calm, wizard_calm, d_home, d_wiz) = if d_home["setup"].is_null() {
-            let calm = painted(&d_home, "firstrun")
-                && (known_agent_files
-                    || (d_home["shell"]["dashboard"]["firstRun"]["finishSetup"] == json!(false)
-                        && d_home["shell"]["dashboard"]["firstRun"]["setupSteps"] == json!([])));
-            let desktop17 = sh17.desktop.clone();
-            let _ = sh17.cx.update_window(sh17.window.into(), |_, window, cx| {
-                desktop17.update(cx, |d, cx| {
-                    d.open_setup(
-                        hyprlayer_client::setup::SetupStart::At(SetupStep::Clis),
-                        window,
-                        cx,
-                    );
-                });
+        let home_calm = d_home["setup"].is_null()
+            && painted(&d_home, "firstrun")
+            && d_home["shell"]["dashboard"]["firstRun"]["finishSetup"] == json!(false)
+            && d_home["shell"]["dashboard"]["firstRun"]["setupSteps"] == json!([]);
+        let desktop17 = sh17.desktop.clone();
+        let _ = sh17.cx.update_window(sh17.window.into(), |_, window, cx| {
+            desktop17.update(cx, |d, cx| {
+                d.open_setup(
+                    hyprlayer_client::setup::SetupStart::At(SetupStep::Clis),
+                    window,
+                    cx,
+                );
             });
-            let (wiz, d_wiz) = sh17.wait(SETTLE, |d| {
-                step(d) == 1
-                    && setup(d)["state"]["loading"] == json!(false)
-                    && setup(d)["canContinue"] == json!(true)
-                    && setup(d)["state"]["agentsError"].is_null()
-                    && setup(d)["state"]["conflicts"] == json!([])
-            });
-            (calm, wiz, d_home, d_wiz)
-        } else {
-            sh17.link().replace_text(
-                "\"version\":\"1.6.6\",\"required\":true",
-                "\"version\":\"1.6.6\",\"required\":false",
-            );
-            let mut sh17_opt = sh17.reopen(&io, &s17);
-            let (calm, d_opt_home) = sh17_opt.wait(AGENTS, |d| {
-                d["setup"].is_null()
-                    && painted(d, "firstrun")
-                    && (known_agent_files
-                        || (d["shell"]["dashboard"]["firstRun"]["finishSetup"] == json!(false)
-                            && d["shell"]["dashboard"]["firstRun"]["setupSteps"] == json!([])))
-            });
-            let desktop17 = sh17_opt.desktop.clone();
-            let _ = sh17_opt
-                .cx
-                .update_window(sh17_opt.window.into(), |_, window, cx| {
-                    desktop17.update(cx, |d, cx| {
-                        d.open_setup(
-                            hyprlayer_client::setup::SetupStart::At(SetupStep::Clis),
-                            window,
-                            cx,
-                        );
-                    });
-                });
-            let (wiz, d_wiz) = sh17_opt.wait(SETTLE, |d| {
-                step(d) == 1
-                    && setup(d)["state"]["loading"] == json!(false)
-                    && setup(d)["canContinue"] == json!(true)
-                    && setup(d)["state"]["agentsError"].is_null()
-                    && setup(d)["state"]["conflicts"] == json!([])
-            });
-            sh17 = sh17_opt;
-            (calm, wiz, d_opt_home, d_wiz)
+        });
+        let lists_edited_file = |paths: &Value| {
+            paths.as_array().is_some_and(|items| {
+                items
+                    .iter()
+                    .any(|p| p.as_str().is_some_and(|s| s.ends_with(&edited_name)))
+            })
         };
+        let (wizard_calm, d_wiz) = sh17.wait(SETTLE, |d| {
+            step(d) == 1
+                && setup(d)["state"]["loading"] == json!(false)
+                && setup(d)["canContinue"] == json!(true)
+                && setup(d)["state"]["agentsError"].is_null()
+                && setup(d)["state"]["conflicts"] == json!([])
+                && (cfg!(windows)
+                    || (lists_edited_file(&setup(d)["state"]["editedPaths"])
+                        && painted(d, "setup-replace-edited")))
+        });
+        let setup_lists_edited = cfg!(windows)
+            || (lists_edited_file(&setup(&d_wiz)["state"]["editedPaths"])
+                && painted(&d_wiz, "setup-replace-edited"));
         let edit_survived_wizard =
             std::fs::read_to_string(&agent_file).is_ok_and(|content| content.contains(marker));
 
+        sh17.click("setup-next");
+        let (closed_setup, _) = sh17.wait(SETTLE, |d| d["setup"].is_null());
+        sh17.resize(1280.0, 2200.0);
+        sh17.nav(|n, _, cx| {
+            n.open_settings(
+                hyprlayer_desktop::features::settings::Section::About,
+                None,
+                cx,
+            );
+        });
+        let (settings_lists_edited, _) = sh17.wait(SETTLE, |d| {
+            let card = &d["shell"]["settings"]["page"]["hyprlayer"];
+            d["shell"]["route"]["page"] == json!("settings")
+                && (cfg!(windows)
+                    || (lists_edited_file(&card["editedPaths"])
+                        && painted(d, "settings:general:replace-edited")))
+        });
+        let edit_survived_settings =
+            std::fs::read_to_string(&agent_file).is_ok_and(|content| content.contains(marker));
+
         j.guard(
-            "real 1.6.5 launch and setup leave edited agent files intact and never flag unknown agent state",
-            home_calm && edit_survived_launch && wizard_calm && edit_survived_wizard,
+            "real CLI 1.6.6 launch, setup, and Settings leave edited agent files intact, keep Home calm, and list the edit",
+            home_calm
+                && edit_survived_launch
+                && wizard_calm
+                && setup_lists_edited
+                && edit_survived_wizard
+                && closed_setup
+                && settings_lists_edited
+                && edit_survived_settings,
             json!({
                 "homeCalm": home_calm,
                 "homeSteps": d_home["shell"]["dashboard"]["firstRun"]["setupSteps"],
                 "editSurvivedLaunch": edit_survived_launch,
                 "wizardCalm": wizard_calm,
                 "wizardCanContinue": setup(&d_wiz)["canContinue"],
+                "setupListsEdited": setup_lists_edited,
                 "editSurvivedWizard": edit_survived_wizard,
+                "settingsListsEdited": settings_lists_edited,
+                "editSurvivedSettings": edit_survived_settings,
             }),
         );
         sh17.quit();
