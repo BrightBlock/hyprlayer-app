@@ -50,6 +50,7 @@ fn notice(d: &Value) -> &Value {
 fn gpui_setup_offline() {
     let io = Io::start();
     let sandbox = Sandbox::new();
+    sandbox.link_agent_bundle();
     sandbox.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
     let mut j = Journey::new("gpui_setup_offline", &sandbox);
     let cli = sandbox.cli_config();

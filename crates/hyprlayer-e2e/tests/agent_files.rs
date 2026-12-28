@@ -15,6 +15,7 @@ use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, json, text};
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn agent_files() {
     let sandbox = Sandbox::new();
+    sandbox.link_agent_bundle();
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
     let mut j = Journey::new("agent_files", &sandbox);
     let server = Server::start(&sandbox).await;

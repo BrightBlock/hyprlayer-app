@@ -13,8 +13,8 @@ use crate::process::binaries::{BinaryKind, BinaryResolver, BinaryState};
 use crate::process::{Exec, RunHold, try_lock_exclusive};
 use crate::runtime::HyprlayerRuntime;
 
-const MIN_AUTO_UPDATE_CLI: [u64; 3] = [1, 6, 6];
-const MIN_AUTO_UPDATE_CLI_STR: &str = "1.6.6";
+const MIN_AUTO_UPDATE_CLI: [u64; 3] = crate::process::binaries::RECOMMENDED_CLI.1;
+const MIN_AUTO_UPDATE_CLI_STR: &str = crate::process::binaries::RECOMMENDED_CLI.0;
 const RECORD_FILE: &str = "cli-auto-update.json";
 const DEFAULT_CHECK_TIMEOUT: Duration = Duration::from_secs(60);
 const DEFAULT_UPGRADE_TIMEOUT: Duration = Duration::from_secs(300);
@@ -135,6 +135,12 @@ struct ActiveRun {
 #[derive(Default)]
 pub(crate) struct CliAutoUpdateSlot {
     active: AsyncMutex<Option<ActiveRun>>,
+}
+
+impl CliAutoUpdateSlot {
+    pub(crate) async fn is_running(&self) -> bool {
+        self.active.lock().await.is_some()
+    }
 }
 
 struct UpgradeHold {
@@ -660,6 +666,7 @@ pub(crate) async fn run(runtime: &HyprlayerRuntime, app_version: String) -> CliA
         tokio::spawn(async move {
             let outcome = execute(&rt, &version_for_task).await;
             *rt.cli_auto_update.active.lock().await = None;
+            let _ = rt.events.send(RuntimeEvent::BinariesChanged);
             let _ = tx.send(Some(outcome));
         });
 
@@ -768,6 +775,8 @@ async fn execute(runtime: &HyprlayerRuntime, app_version: &str) -> CliAutoUpdate
             skip: CliAutoUpdateSkip::UnsupportedOrigin { origin },
         };
     }
+
+    let _ = runtime.events.send(RuntimeEvent::BinariesChanged);
 
     let (current_str, target_str) = match check_target_version(
         origin,
@@ -892,7 +901,6 @@ async fn execute(runtime: &HyprlayerRuntime, app_version: &str) -> CliAutoUpdate
     runtime.binaries.invalidate(BinaryKind::Hyprlayer).await;
     drop(hold);
     runtime.binaries.redetect().await;
-    let _ = runtime.events.send(RuntimeEvent::BinariesChanged);
     let after = runtime.binaries.status(BinaryKind::Hyprlayer).await;
 
     match ran {
