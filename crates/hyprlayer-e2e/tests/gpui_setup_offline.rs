@@ -287,7 +287,8 @@ fn gpui_setup_offline() {
         }
         #[cfg(windows)]
         {
-            let path = std::env::join_paths([pm_dir.as_path(), s_m.bin.as_path()])
+            let bin = s_m.root.join("bin");
+            let path = std::env::join_paths([pm_dir.as_path(), bin.as_path()])
                 .expect("join stand-in pm path");
             s_m.set_env("PATH", path);
         }
