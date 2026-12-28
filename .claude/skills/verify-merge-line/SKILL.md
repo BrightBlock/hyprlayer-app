@@ -9,10 +9,10 @@ description: Model-check the merge line with TLA+. It is the server's queue that
 branch. It has the line's rows, the runner that tests and merges the front of it, GitHub, the
 people and agents who change things meanwhile, and server crashes.
 
-The model matches the code at commit `58be3bc1fde2b7d07959775691c4d38c1b8a366f`. To see what changed since:
+The model matches the code at commit `27bc82ff30f249368fcf951199b7755dce63079c`. To see what changed since:
 
 ```sh
-git diff 58be3bc1fde2b7d07959775691c4d38c1b8a366f..HEAD -- crates/hyprlayer-core/src/merge_line crates/hyprlayer-core/src/runtime/merge_line \
+git diff 27bc82ff30f249368fcf951199b7755dce63079c..HEAD -- crates/hyprlayer-core/src/merge_line crates/hyprlayer-core/src/runtime/merge_line \
   crates/hyprlayer-core/src/store/merge_lines.rs
 ```
 
@@ -159,6 +159,8 @@ GitHub, or a section under the registry's lock.
 - `current-check` leaves `TargetTried` out: a target merged with no check was never tried by one.
 - Which repository the line reads and writes, and what files the check finds in its checkout, are not in
   the model. The `merge_line_two_remotes` and `merge_line_own_files` scenarios cover them.
+- The engine moves a stacked entry onto the target in the look, before it counts as ready. The model does it
+  at the last look. `merge_line_trouble` covers a line that is stopped, or shows a changed check, meanwhile.
 - GitHub's answers are never stale, and the tree combined here is the tree GitHub makes.
 - The check always gives the same answer for the same tree.
 - A passing group counts every step on the way to it as tested, though the check ran only on the whole.
