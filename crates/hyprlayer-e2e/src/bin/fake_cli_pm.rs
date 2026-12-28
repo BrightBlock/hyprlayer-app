@@ -172,7 +172,6 @@ fn handle_hyprlayer(state_dir: &Path, log: &Path, args: &[String]) -> ExitCode {
             ExitCode::SUCCESS
         }
         ["ai", "status", "--json", ..] => {
-            append_line(log, "hyprlayer ai status --json");
             maybe_sleep_ms(state_dir, "ai_status_delay_ms.txt", "ai_status");
             println!(
                 r#"{{"installed":true,"binaryVersion":"{current}","assetsVersion":"{current}","platforms":[]}}"#
