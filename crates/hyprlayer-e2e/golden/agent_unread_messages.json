@@ -214,6 +214,27 @@
         }
       ],
       "step": "a report that waits for its Lead to exit holds up neither the person nor the server's stop"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "crashed": true,
+            "kept": 2,
+            "reads": [
+              1,
+              1
+            ],
+            "shown": [
+              1,
+              1
+            ]
+          },
+          "guard": "both reports are kept while it hangs, and the server's crash loses neither: the relaunched Lead reads each once",
+          "ok": true
+        }
+      ],
+      "step": "a Lead whose harness hangs on its way out holds up neither child's report"
     }
   ]
 }

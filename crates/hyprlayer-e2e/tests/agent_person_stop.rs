@@ -684,7 +684,7 @@ async fn unread_messages_are_read_later() {
     let report = format!("Your agent \"Scout\" (session {scout}) finished its turn.");
     let before = hears(&sandbox, &seat, &report, 1).await;
     settled(&c, &seat).await;
-    report_to_a_leaving_lead(&mut j, &c, &sandbox, &seat, &scout).await;
+    report_to_a_leaving_lead(&mut j, &c, &sandbox, &seat, &[&scout], LEAVES).await;
     let asked = Instant::now();
     let ran = j
         .call(
@@ -704,7 +704,7 @@ async fn unread_messages_are_read_later() {
     );
     settled(&c, &seat).await;
     let before = heard(&sandbox, &seat, &report);
-    report_to_a_leaving_lead(&mut j, &c, &sandbox, &seat, &scout).await;
+    report_to_a_leaving_lead(&mut j, &c, &sandbox, &seat, &[&scout], LEAVES).await;
     server.shutdown(&c).await;
     let server = reboot(&mut j, &sandbox).await;
     let c = server.client();
@@ -716,6 +716,41 @@ async fn unread_messages_are_read_later() {
         reads == 1 && shown == 1,
         json!({ "reads": reads, "shown": shown }),
     );
+
+    j.step("a Lead whose harness hangs on its way out holds up neither child's report");
+    let mut seat_mcp = driver(&mut j, &sandbox, &seat, "$SEAT_TOKEN_2", "").await;
+    let ranger = spawn_child(&mut j, &c, &mut seat_mcp, &ws, "Ranger", "$RANGER").await;
+    drop(seat_mcp);
+    let reports = [
+        report,
+        format!("Your agent \"Ranger\" (session {ranger}) finished its turn."),
+    ];
+    hears(&sandbox, &seat, &reports[1], 1).await;
+    settled(&c, &seat).await;
+    resume(&c, &scout).await;
+    let before = reports.each_ref().map(|r| heard(&sandbox, &seat, r));
+    report_to_a_leaving_lead(&mut j, &c, &sandbox, &seat, &[&scout, &ranger], HANGS).await;
+    let reported = Instant::now();
+    eventually(BOTH_KEPT, || held(&sandbox, &seat) == 2).await;
+    let kept = held(&sandbox, &seat);
+    eprintln!("[e2e] {kept} reports kept after {:?}", reported.elapsed());
+    let crashed = server.crash().await;
+    let server = reboot(&mut j, &sandbox).await;
+    let c = server.client();
+    let mut reads = [0; 2];
+    for (i, report) in reports.iter().enumerate() {
+        reads[i] = hears(&sandbox, &seat, report, before[i] + 1).await - before[i];
+    }
+    settled(&c, &seat).await;
+    let mut shown = [0; 2];
+    for (i, report) in reports.iter().enumerate() {
+        shown[i] = shows(&c, &seat, report).await - before[i];
+    }
+    j.guard(
+        "both reports are kept while it hangs, and the server's crash loses neither: the relaunched Lead reads each once",
+        kept == 2 && crashed && reads == [1, 1] && shown == [1, 1],
+        json!({ "kept": kept, "crashed": crashed, "reads": reads, "shown": shown }),
+    );
     j.finish();
 }
 
@@ -723,30 +758,52 @@ const POLLS_APART: Duration = Duration::from_millis(12);
 const STALLED: Duration = Duration::from_secs(8);
 const HELD_UP: Duration = Duration::from_secs(3);
 
+const LEAVES: Duration = Duration::from_secs(6);
+const HANGS: Duration = Duration::from_secs(120);
+const BOTH_KEPT: Duration = Duration::from_secs(18);
+
 async fn report_to_a_leaving_lead(
     j: &mut Journey,
     c: &RpcClient,
     sandbox: &Sandbox,
     lead: &str,
-    child: &str,
+    children: &[&str],
+    lingers: Duration,
 ) {
-    let turn = goal_stub::turns(sandbox, child) + 1;
-    goal_stub::control_for(sandbox, child, "slow", &turn.to_string());
-    let working = workings(c, child).await;
-    say(j, c, child, "E2E_REPORTS_LATER").await;
-    logs(c, child, working + 1, is_working).await;
+    for child in children {
+        let turn = goal_stub::turns(sandbox, child) + 1;
+        goal_stub::control_for(sandbox, child, "slow", &turn.to_string());
+        let working = workings(c, child).await;
+        say(j, c, child, "E2E_REPORTS_LATER").await;
+        logs(c, child, working + 1, is_working).await;
+    }
     let turn = goal_stub::turns(sandbox, lead) + 1;
-    goal_stub::control_for(sandbox, lead, "leaves", &format!("{turn} 6000"));
+    let leaves = format!("{turn} {}", lingers.as_millis());
+    goal_stub::control_for(sandbox, lead, "leaves", &leaves);
     let done = turns(c, lead).await;
     say(j, c, lead, "E2E_LEAVES").await;
     turns_done(c, lead, done + 1).await;
     tokio::time::sleep(EOF_READ).await;
-    let done = turns(c, child).await;
-    c.interrupt_session(child.to_string())
-        .await
-        .expect("interrupt_session");
-    turns_done(c, child, done + 1).await;
+    for child in children {
+        let done = turns(c, child).await;
+        c.interrupt_session(child.to_string())
+            .await
+            .expect("interrupt_session");
+        turns_done(c, child, done + 1).await;
+    }
     tokio::time::sleep(EOF_READ).await;
+}
+
+fn held(sandbox: &Sandbox, id: &str) -> i64 {
+    rusqlite::Connection::open(sandbox.app_data.join("hyprlayer.db"))
+        .and_then(|db| {
+            db.query_row(
+                "SELECT COUNT(*) FROM held_messages WHERE session_id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+        })
+        .unwrap_or(0)
 }
 
 async fn writes_a_lot(j: &mut Journey, c: &RpcClient, sandbox: &Sandbox, id: &str) {

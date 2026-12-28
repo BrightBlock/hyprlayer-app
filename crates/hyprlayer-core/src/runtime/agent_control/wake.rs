@@ -1037,6 +1037,7 @@ impl Waiter {
             true => report,
             false => format!("[from hyprlayer · wake {}]\n\n{report}", self.wake.id),
         };
+        let mut refused_by: Option<Arc<dyn AgentDriver>> = None;
         loop {
             let runtime = self.runtime.clone();
             let ready = tokio::select! {
@@ -1064,14 +1065,26 @@ impl Waiter {
             match self.deliver(&text).await {
                 Delivery::Over => return,
                 Delivery::CallerMoved => {}
-                Delivery::Refused { by, .. } => {
+                Delivery::Refused { by, why } => {
+                    let still_there = (refused_by.as_ref().zip(by.as_ref()))
+                        .is_some_and(|(before, now)| Arc::ptr_eq(before, now));
+                    if still_there {
+                        return self.give_up(&text, &why).await;
+                    }
                     drop(switch);
+                    refused_by.clone_from(&by);
                     tokio::select! {
                         _ = &mut cancelled => return,
                         () = self.past_exit(by) => {}
                     }
                 }
             }
+        }
+    }
+
+    async fn give_up(&self, text: &str, why: &CoreError) {
+        if let Some(rt) = self.runtime.upgrade() {
+            self.keep_or_drop(&rt, self.caller.id(), text, why).await;
         }
     }
 
