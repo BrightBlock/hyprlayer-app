@@ -5,11 +5,12 @@ mod view;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
     App, AppContext as _, BorrowAppContext as _, Context, Entity, EventEmitter, FocusHandle,
-    Focusable as _, PathPromptOptions, Subscription, Task, Window,
+    Focusable as _, Subscription, Task, WeakEntity, Window,
 };
 use gpui_component::WindowExt as _;
 use gpui_component::input::{InputEvent, InputState};
@@ -37,7 +38,9 @@ use serde_json::{Value, json};
 use crate::connection::{Focused, Notice};
 use crate::error::UiError;
 use crate::features::hosts::{Hosts, HostsEvent};
+use crate::features::projects::path;
 use crate::features::terminal::{Kind, SetupCommand, TerminalView};
+use crate::navigation::Navigation;
 use crate::query::Query;
 use crate::services::Services;
 
@@ -58,6 +61,14 @@ pub(super) struct InstallFailure {
     pub(super) message: String,
     pub(super) output: Option<String>,
     pub(super) show_output: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct PendingCliUpdate {
+    pub(super) method_id: Option<CliInstallMethodId>,
+    pub(super) manager: String,
+    pub(super) target: String,
+    pub(super) output: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -86,7 +97,11 @@ pub(super) struct ClisState {
     pub(super) queue: Vec<InstallItem>,
     pub(super) current: Option<InstallItem>,
     pub(super) failed_method: Option<CliInstallMethodId>,
+    pub(super) failed_self_update: bool,
     pub(super) failures: Vec<InstallFailure>,
+    pub(super) pending_cli_update: Option<PendingCliUpdate>,
+    pub(super) terminal_cli_update: Option<PendingCliUpdate>,
+    pub(super) last_cli_version: Option<String>,
     pub(super) terminal: Option<(String, Entity<TerminalView>)>,
     pub(super) terminal_exited: bool,
     pub(super) apple_poll: Option<Task<()>>,
@@ -128,7 +143,7 @@ pub(super) struct LeadState {
     pub(super) selected: Option<Harness>,
     pub(super) picked_by_user: bool,
     pub(super) installing: Option<Harness>,
-    pub(super) install_error: Option<String>,
+    pub(super) install_error: Option<(Harness, String)>,
     pub(super) saving: bool,
     pub(super) save_error: Option<UiError>,
     pub(super) signing_in: bool,
@@ -153,6 +168,7 @@ pub struct Onboarding {
     pub(super) services: Services,
     pub(super) bootstrap: Entity<Query<(), BootstrapResult>>,
     pub(super) hosts: Entity<Hosts>,
+    pub(super) nav: WeakEntity<Navigation>,
     pub(super) status: Option<SetupStatus>,
     pub(super) status_error: Option<UiError>,
     pub(super) cli_updating: bool,
@@ -189,12 +205,33 @@ pub(super) fn value(input: &Entity<InputState>, cx: &App) -> String {
     input.read(cx).value().to_string()
 }
 
-fn first_path<E>(picked: Result<gpui::Result<Option<Vec<PathBuf>>>, E>) -> Option<PathBuf> {
-    picked
-        .ok()
-        .and_then(Result::ok)
-        .flatten()
-        .and_then(|paths| paths.into_iter().next())
+fn browse_start(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.ends_with(['/', '\\']) {
+        return Some(trimmed.to_string());
+    }
+    let cut = trimmed.rfind(['/', '\\'])?;
+    let parent = &trimmed[..=cut];
+    if parent == "~/" || parent == r"~\" {
+        return None;
+    }
+    Some(parent.to_string())
+}
+
+fn locate_title(kind: BinaryKind) -> &'static str {
+    match kind {
+        BinaryKind::Hyprlayer => "Locate hyprlayer",
+        BinaryKind::Git => "Locate git",
+        BinaryKind::Claude => "Locate claude",
+        BinaryKind::Codex => "Locate codex",
+        BinaryKind::Antigravity => "Locate agy",
+        BinaryKind::OpenCode => "Locate opencode",
+        BinaryKind::Gh => "Locate gh",
+        BinaryKind::Ollama => "Locate ollama",
+    }
 }
 
 fn parse_edited_from_message(message: &str) -> Vec<String> {
@@ -216,6 +253,7 @@ impl Onboarding {
         services: Services,
         bootstrap: Entity<Query<(), BootstrapResult>>,
         hosts: Entity<Hosts>,
+        nav: WeakEntity<Navigation>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -280,6 +318,9 @@ impl Onboarding {
                         this.update_server_error = None;
                         this.refresh_status(window, cx);
                         this.ensure_methods(cx);
+                        if this.step == SetupStep::Thoughts {
+                            this.check_active_folder(cx);
+                        }
                     }
                     Notice::Runtime(event) => match event.as_ref() {
                         RuntimeEvent::BinariesChanged => {
@@ -291,7 +332,10 @@ impl Onboarding {
                         }
                         _ => {}
                     },
-                    Notice::Lost => cx.notify(),
+                    Notice::Lost => {
+                        this.thoughts.checking_path = false;
+                        cx.notify();
+                    }
                 },
             ),
             cx.subscribe_in(&connection, window, |this, _, _: &Focused, window, cx| {
@@ -315,6 +359,9 @@ impl Onboarding {
                 },
             ),
             cx.intercept_keystrokes(move |event, window, cx| {
+                if window.has_active_dialog(cx) || window.has_active_sheet(cx) {
+                    return;
+                }
                 let k = &event.keystroke;
                 let bare = !k.modifiers.modified();
                 let Some(me) = me.upgrade() else { return };
@@ -392,6 +439,7 @@ impl Onboarding {
             services,
             bootstrap,
             hosts,
+            nav,
             status: None,
             status_error: None,
             cli_updating: false,
@@ -532,7 +580,61 @@ impl Onboarding {
         self.clis.ticked.retain(|k| missing(*k));
         if self.clis.failures.is_empty() {
             self.clis.failed_method = None;
+            self.clis.failed_self_update = false;
         }
+        if let Some((harness, _)) = &self.lead.install_error
+            && status
+                .agents
+                .iter()
+                .any(|a| a.harness == *harness && a.binary.state != BinaryState::Missing)
+        {
+            self.lead.install_error = None;
+        }
+    }
+
+    fn note_cli_version(&mut self, status: &SetupStatus) {
+        let Some(version) = status.cli.binary.version.as_deref() else {
+            return;
+        };
+        if let Some(prev) = self.clis.last_cli_version.as_deref() {
+            if prev != version {
+                self.clis.auto_linked = false;
+                self.clis.last_cli_version = Some(version.to_string());
+            }
+        } else {
+            self.clis.last_cli_version = Some(version.to_string());
+        }
+    }
+
+    fn evaluate_pending_cli_update(&mut self, status: &SetupStatus) {
+        let Some(pending) = self.clis.pending_cli_update.take() else {
+            return;
+        };
+        if setup::cli_update_reached(&status.cli, &pending.target) {
+            self.clis.auto_linked = false;
+            return;
+        }
+        let target = pending.target.trim_start_matches('v');
+        let message = match status.cli.binary.version.as_deref() {
+            Some(cur) => format!(
+                "Still on v{} instead of v{target}.",
+                cur.trim_start_matches('v')
+            ),
+            None => format!("Hyprlayer CLI is still older than v{target}."),
+        };
+        self.clis
+            .failures
+            .retain(|f| f.kind != BinaryKind::Hyprlayer);
+        self.clis.failures.push(InstallFailure {
+            kind: BinaryKind::Hyprlayer,
+            is_update: true,
+            manager: pending.manager,
+            message,
+            output: pending.output,
+            show_output: false,
+        });
+        self.clis.failed_method = pending.method_id;
+        self.clis.failed_self_update = pending.method_id.is_none();
     }
 
     fn apply_status(
@@ -542,6 +644,8 @@ impl Onboarding {
         cx: &mut Context<Self>,
     ) {
         self.prune_resolved_failures(&status);
+        self.note_cli_version(&status);
+        self.evaluate_pending_cli_update(&status);
         let apple_finished =
             self.clis.apple_poll.is_some() && status.git.binary.state == BinaryState::Ok;
         if apple_finished {
@@ -831,6 +935,7 @@ impl Onboarding {
         if let Some((_, view)) = self.clis.terminal.take() {
             view.update(cx, |v, cx| v.close(cx));
         }
+        self.clis.terminal_cli_update = None;
         self.clis.apple_poll = None;
     }
 
@@ -883,8 +988,20 @@ impl Onboarding {
         }
         self.clis.failures.clear();
         self.clis.failed_method = None;
+        self.clis.failed_self_update = false;
+        self.clis.pending_cli_update = None;
+        self.clis.terminal_cli_update = None;
         self.clis.active_manager = Some((method.id, method.label.clone()));
         if method.in_terminal {
+            if queue.contains(&InstallItem::CliUpdate) {
+                self.clis.terminal_cli_update =
+                    status.cli.update.as_ref().map(|u| PendingCliUpdate {
+                        method_id: Some(method.id),
+                        manager: method.label.clone(),
+                        target: u.version.clone(),
+                        output: None,
+                    });
+            }
             let commands: Vec<String> = queue
                 .iter()
                 .filter_map(|item| {
@@ -930,8 +1047,25 @@ impl Onboarding {
             other => InstallItem::Tool(other),
         };
         self.clis.failures.retain(|f| f.kind != kind);
+        self.clis.failed_self_update = false;
+        if matches!(item, InstallItem::CliUpdate) {
+            self.clis.pending_cli_update = None;
+            self.clis.terminal_cli_update = None;
+        }
         self.clis.active_manager = Some((method.id, method.label.clone()));
         if method.in_terminal {
+            if matches!(item, InstallItem::CliUpdate) {
+                self.clis.terminal_cli_update = self
+                    .status
+                    .as_ref()
+                    .and_then(|s| s.cli.update.as_ref())
+                    .map(|u| PendingCliUpdate {
+                        method_id: Some(method.id),
+                        manager: method.label.clone(),
+                        target: u.version.clone(),
+                        output: None,
+                    });
+            }
             let cmd = match item {
                 InstallItem::CliUpdate => setup::cli_update_command(&method),
                 _ => method.command.clone(),
@@ -948,7 +1082,24 @@ impl Onboarding {
         self.run_next_install(window, cx);
     }
 
+    pub(super) fn start_cli_self_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clis
+            .failures
+            .retain(|f| f.kind != BinaryKind::Hyprlayer);
+        self.clis.failed_method = None;
+        self.clis.failed_self_update = false;
+        self.clis.pending_cli_update = None;
+        self.clis.terminal_cli_update = None;
+        self.clis.active_manager = None;
+        self.clis.queue = vec![InstallItem::CliUpdate];
+        self.run_next_install(window, cx);
+    }
+
     pub(super) fn retry_failed_installs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.clis.failed_self_update {
+            self.start_cli_self_update(window, cx);
+            return;
+        }
         let Some(method_id) = self.clis.failed_method else {
             return;
         };
@@ -997,7 +1148,10 @@ impl Onboarding {
             self.clis.current = None;
             let had_failure = !self.clis.failures.is_empty();
             if had_failure {
-                self.clis.failed_method = self.clis.active_manager.as_ref().map(|(id, _)| *id);
+                match self.clis.active_manager.as_ref() {
+                    Some((id, _)) => self.clis.failed_method = Some(*id),
+                    None => self.clis.failed_self_update = true,
+                }
             }
             self.clis.active_manager = None;
             self.bootstrap.update(cx, |q, cx| q.invalidate(cx));
@@ -1007,13 +1161,13 @@ impl Onboarding {
         }
         let item = self.clis.queue.remove(0);
         self.clis.current = Some(item);
-        let Some((method_id, label)) = self.clis.active_manager.clone() else {
-            self.clis.current = None;
-            return;
-        };
         let weak_window = window.window_handle();
         match item {
             InstallItem::CliInstall => {
+                let Some((method_id, label)) = self.clis.active_manager.clone() else {
+                    self.clis.current = None;
+                    return;
+                };
                 self.services.call(
                     move |c| async move { c.install_hyprlayer_cli(method_id).await },
                     move |this: &mut Self, result, cx| {
@@ -1029,11 +1183,31 @@ impl Onboarding {
                 );
             }
             InstallItem::CliUpdate => {
+                let (method_id, label) = self
+                    .clis
+                    .active_manager
+                    .clone()
+                    .map(|(id, l)| (Some(id), l))
+                    .unwrap_or_else(|| (None, "Hyprlayer".into()));
+                let target = self
+                    .status
+                    .as_ref()
+                    .and_then(|s| s.cli.update.as_ref())
+                    .map(|u| u.version.clone());
                 self.services.call(
                     |c| async move { c.update_hyprlayer_cli().await },
                     move |this: &mut Self, result, cx| {
                         let mapped = match result {
-                            Ok(r) if r.ok => Ok(()),
+                            Ok(r) if r.ok => {
+                                this.clis.pending_cli_update =
+                                    target.map(|target| PendingCliUpdate {
+                                        method_id,
+                                        manager: label.clone(),
+                                        target,
+                                        output: combined_output(&r.stdout, &r.stderr),
+                                    });
+                                Ok(())
+                            }
                             Ok(r) => {
                                 let out = combined_output(&r.stdout, &r.stderr);
                                 Err(("The update didn't finish.".into(), out))
@@ -1046,6 +1220,10 @@ impl Onboarding {
                 );
             }
             InstallItem::Tool(kind) => {
+                let Some((method_id, label)) = self.clis.active_manager.clone() else {
+                    self.clis.current = None;
+                    return;
+                };
                 let can_tools = self.can_install_tools(cx);
                 if !can_tools {
                     self.finish_install_item(
@@ -1187,11 +1365,42 @@ impl Onboarding {
         });
         let weak_window = window.window_handle();
         cx.observe(&view, move |this, view, cx| {
-            if view.read(cx).exited().is_some() && !this.clis.terminal_exited {
-                this.clis.terminal_exited = true;
-                this.clis.current = None;
-                this.clis.queue.clear();
-                this.clis.active_manager = None;
+            if this.clis.terminal_exited || this.clis.terminal.is_none() {
+                return;
+            }
+            let exited = view.read(cx).exited().is_some();
+            let err = view.read(cx).error().map(str::to_string);
+            if !exited && err.is_none() {
+                return;
+            }
+            this.clis.terminal_exited = true;
+            let current = this.clis.current.take();
+            let queued = std::mem::take(&mut this.clis.queue);
+            let manager = this.clis.active_manager.take();
+            if let Some(err) = err {
+                this.clis.terminal_cli_update = None;
+                let item = current.or_else(|| queued.into_iter().next());
+                if let Some((method_id, label)) = manager {
+                    this.clis.failed_method = Some(method_id);
+                    if let Some(item) = item {
+                        this.clis.failures.push(InstallFailure {
+                            kind: item.kind(),
+                            is_update: matches!(item, InstallItem::CliUpdate),
+                            manager: label,
+                            message: err,
+                            output: None,
+                            show_output: false,
+                        });
+                    }
+                }
+                if let Some((_, view)) = this.clis.terminal.take() {
+                    view.update(cx, |v, cx| v.close(cx));
+                }
+                cx.notify();
+            } else {
+                if let Some(pending) = this.clis.terminal_cli_update.take() {
+                    this.clis.pending_cli_update = Some(pending);
+                }
                 this.redetect_and_refresh(weak_window, cx);
             }
         })
@@ -1497,6 +1706,7 @@ impl Onboarding {
                     Ok(status) => {
                         this.cli_updating = false;
                         this.prune_resolved_failures(&status);
+                        this.note_cli_version(&status);
                         for conflict in unsettled_conflicts(&status) {
                             this.clis
                                 .conflict_choices
@@ -1638,22 +1848,11 @@ impl Onboarding {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let prompt = format!("Locate {}", kind.command_name());
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(prompt.into()),
+        let me = cx.entity().downgrade();
+        let on_pick = Rc::new(move |picked: String, _: &mut Window, cx: &mut App| {
+            let _ = me.update(cx, |this, cx| this.set_override(kind, picked, cx));
         });
-        cx.spawn_in(window, async move |this, cx| {
-            let Some(path) = first_path(picked.await) else {
-                return;
-            };
-            let _ = this.update(cx, |this, cx| {
-                this.set_override(kind, path.display().to_string(), cx)
-            });
-        })
-        .detach();
+        path::browse_file(locate_title(kind), None, &self.nav, on_pick, window, cx);
     }
 
     pub fn set_override(&mut self, kind: BinaryKind, path: String, cx: &mut Context<Self>) {
@@ -1832,13 +2031,13 @@ impl Onboarding {
                         .detach();
                     }
                     Ok(_) => {
-                        this.lead.install_error = Some(format!(
-                            "{} wasn't found after installing.",
-                            setup::tool_name(kind)
+                        this.lead.install_error = Some((
+                            harness,
+                            format!("{} wasn't found after installing.", setup::tool_name(kind)),
                         ));
                     }
                     Err(e) => {
-                        this.lead.install_error = Some(e.message);
+                        this.lead.install_error = Some((harness, e.message));
                     }
                 }
                 cx.notify();
@@ -2053,7 +2252,26 @@ impl Onboarding {
                 }
                 this.thoughts.checking_path = false;
                 this.thoughts.checked_path = Some(queried);
-                this.thoughts.folder_problem = result.ok().flatten();
+                match result {
+                    Ok(problem) => {
+                        this.thoughts.folder_problem = problem;
+                        if this
+                            .thoughts
+                            .error
+                            .as_ref()
+                            .is_some_and(|e| e.code == "folder_check_failed")
+                        {
+                            this.thoughts.error = None;
+                        }
+                    }
+                    Err(e) => {
+                        this.thoughts.error = Some(UiError {
+                            code: "folder_check_failed".into(),
+                            message: e.message,
+                            remedy: e.remedy,
+                        });
+                    }
+                }
                 cx.notify();
             },
             cx,
@@ -2067,20 +2285,11 @@ impl Onboarding {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some(title.into()),
+        let start = browse_start(&value(&field, cx));
+        let on_pick = Rc::new(move |picked: String, window: &mut Window, cx: &mut App| {
+            path::pick(&field, picked, window, cx);
         });
-        cx.spawn_in(window, async move |this, cx| {
-            if let Some(path) = first_path(picked.await) {
-                let text = path.display().to_string();
-                let _ = field.update_in(cx, |f, window, cx| f.set_value(text.clone(), window, cx));
-                let _ = this.update(cx, |this, cx| this.check_folder_path(text, cx));
-            }
-        })
-        .detach();
+        path::browse_folder(title, start, &self.nav, on_pick, window, cx);
     }
 
     pub fn set_up(&mut self, cx: &mut Context<Self>) {
@@ -2146,6 +2355,7 @@ impl Onboarding {
                 "linking": self.clis.linking,
                 "failures": self.clis.failures.iter().map(|f| json!({
                     "kind": f.kind.command_name(),
+                    "isUpdate": f.is_update,
                     "message": f.message,
                 })).collect::<Vec<_>>(),
                 "agentsError": self.status.as_ref().and_then(|s| s.agents_error.as_deref()),
@@ -2193,7 +2403,7 @@ impl Onboarding {
                 "installing": self.lead.installing.map(|h| h.as_str()),
                 "saving": self.lead.saving,
                 "signingIn": self.lead.signing_in,
-                "error": self.lead.save_error.as_ref().map(|e| &e.message).or(self.lead.install_error.as_ref()),
+                "error": self.lead.save_error.as_ref().map(|e| &e.message).or(self.lead.install_error.as_ref().map(|(_, msg)| msg)),
                 "need": self.status.as_ref().and_then(|s| self.lead.selected.and_then(|h| setup::lead_need_for(h, s))),
                 "showSkip": self.status.as_ref().is_some_and(|s| setup::lead_show_skip(self.lead.selected, s)),
             }),
@@ -2221,6 +2431,8 @@ impl Onboarding {
         json!({
             "step": self.step.index(),
             "stepName": self.step.as_str(),
+            "server": self.server_name(cx),
+            "remote": !self.is_local_server(cx),
             "unsupported": self.unsupported,
             "updateServer": {
                 "updating": hosts_read.updating,

@@ -28,14 +28,11 @@ pub fn field(
     let browse = {
         let (input, nav) = (input.clone(), nav.clone());
         hyprlayer_ui::button::click(move |window, cx| {
-            let Some(nav) = nav.upgrade() else {
-                return;
-            };
-            if matches!(nav.read(cx).connection.read(cx).target(), Target::Remote(_)) {
-                server(title, &input, nav, window, cx)
-            } else {
-                native(title, &input, window, cx)
-            }
+            let start = Some(input.read(cx).value().trim().to_string()).filter(|s| !s.is_empty());
+            let target = input.clone();
+            let picked: browse::Pick =
+                Rc::new(move |path, window, cx| pick(&target, path, window, cx));
+            browse_folder(title, start, &nav, picked, window, cx);
         })
     };
     div()
@@ -58,14 +55,56 @@ pub fn field(
         ))
 }
 
-fn native(title: &'static str, input: &Entity<InputState>, window: &mut Window, cx: &mut App) {
+pub fn browse_folder(
+    title: &'static str,
+    start: Option<String>,
+    nav: &WeakEntity<Navigation>,
+    on_pick: browse::Pick,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(nav) = nav.upgrade() else {
+        return;
+    };
+    if matches!(nav.read(cx).connection.read(cx).target(), Target::Remote(_)) {
+        browse::open(title, start, nav, on_pick, window, cx);
+    } else {
+        native(title, false, true, on_pick, window, cx);
+    }
+}
+
+pub fn browse_file(
+    title: &'static str,
+    start: Option<String>,
+    nav: &WeakEntity<Navigation>,
+    on_pick: browse::Pick,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(nav) = nav.upgrade() else {
+        return;
+    };
+    if matches!(nav.read(cx).connection.read(cx).target(), Target::Remote(_)) {
+        browse::open_file(title, start, nav, on_pick, window, cx);
+    } else {
+        native(title, true, false, on_pick, window, cx);
+    }
+}
+
+fn native(
+    title: &'static str,
+    files: bool,
+    directories: bool,
+    on_pick: browse::Pick,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let picked = cx.prompt_for_paths(PathPromptOptions {
-        files: false,
-        directories: true,
+        files,
+        directories,
         multiple: false,
         prompt: Some(title.into()),
     });
-    let input = input.clone();
     window
         .spawn(cx, async move |cx| {
             let Ok(Ok(Some(paths))) = picked.await else {
@@ -73,23 +112,10 @@ fn native(title: &'static str, input: &Entity<InputState>, window: &mut Window, 
             };
             if let Some(path) = paths.into_iter().next() {
                 let path = path.display().to_string();
-                let _ = cx.update(|window, cx| pick(&input, path, window, cx));
+                let _ = cx.update(|window, cx| on_pick(path, window, cx));
             }
         })
         .detach();
-}
-
-fn server(
-    title: &'static str,
-    input: &Entity<InputState>,
-    nav: Entity<Navigation>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let start = Some(input.read(cx).value().trim().to_string()).filter(|s| !s.is_empty());
-    let input = input.clone();
-    let picked: browse::Pick = Rc::new(move |path, window, cx| pick(&input, path, window, cx));
-    browse::open(title, start, nav, picked, window, cx);
 }
 
 /// Fills the field with a Browse pick, heard as typing is: `set_value` emits no `Change`.

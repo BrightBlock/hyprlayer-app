@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use hyprlayer_core::{Harness, SessionEvent, Stage};
 use hyprlayer_desktop::io::Io;
-use hyprlayer_e2e::desktop::{Shell, painted};
+use hyprlayer_e2e::desktop::{Shell, mac, painted};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, codex_lead_stub, json, text};
 use hyprlayer_server::streams::StreamStartOpts;
@@ -110,7 +110,7 @@ fn gpui_mid_turn() {
     shell.key("enter");
     let (waiting, _) = shell.wait(SETTLE, |d| queued(d) == ["first note"]);
     shell.type_text("second note");
-    shell.key("cmd-enter");
+    shell.key(if mac() { "cmd-enter" } else { "ctrl-enter" });
     let stop = shell.click("composer:stop");
     let (returned, _) = shell.wait(SETTLE, |d| {
         idle(d)
@@ -310,7 +310,7 @@ fn gpui_mid_turn() {
     shell.key("enter");
     let (asked_now, _) = shell.wait(SETTLE, |d| !d["session"]["pendingPermission"].is_null());
     shell.type_text("E2E_HELLO skip approval");
-    shell.key("cmd-enter");
+    shell.key(if mac() { "cmd-enter" } else { "ctrl-enter" });
     let (settled_now, d_now) = shell.wait(SETTLE, |d| {
         idle(d)
             && queued(d).is_empty()

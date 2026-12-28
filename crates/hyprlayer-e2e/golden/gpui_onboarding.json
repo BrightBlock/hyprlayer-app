@@ -238,6 +238,84 @@
       "guards": [
         {
           "evidence": {
+            "conflictClosed": true,
+            "corruptClosed": true,
+            "corruptOpensThoughts": true,
+            "finishedStaysClosed": true,
+            "gitHomeSteps": [
+              "CLIs"
+            ],
+            "gitOpens": true,
+            "gitReopens": true,
+            "leadOpens": true,
+            "leadUnreadyClosed": true,
+            "linkClosed": true,
+            "unreachableClosed": true
+          },
+          "guard": "each row of the auto-open and finished tables holds across restarts",
+          "ok": true
+        }
+      ],
+      "step": "auto-open follows both tables across restarts, and Home lists what is left"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "olderWithProjectClosed": true,
+            "setup": false,
+            "setupSteps": [
+              "CLIs"
+            ],
+            "staysClosedMidSession": true
+          },
+          "guard": "config + project keeps setup closed, removing last project never opens setup mid-session, and Home lists CLIs",
+          "ok": true
+        }
+      ],
+      "step": "with a config and a project, setup stays closed even with no Git or an older server"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "agentsErrShown": true,
+            "conflictsShown": true,
+            "editedChangedShown": true,
+            "editedReplaced": true,
+            "editedShown": true,
+            "firstBackedUp": true,
+            "keptBytesIntact": true,
+            "keptReplaced": true,
+            "keptShown": true,
+            "secondBackedUp": true
+          },
+          "guard": "Settings settles conflicts, replaces kept and edited files, flags changed edited list, and handles agentsError",
+          "ok": true
+        }
+      ],
+      "step": "Settings agent files settles conflicts, replaces kept and edited files, and handles agentsError"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "browseRecovered": true,
+            "folderPicked": true,
+            "gitLocated": true,
+            "remote": true,
+            "server": "dev-server"
+          },
+          "guard": "remote setup names the server, recovers browse across a disconnect, and picks files and folders",
+          "ok": true
+        }
+      ],
+      "step": "remote server setup names the server and uses the server browser for Locate and Browse"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "conflictWaitsForCli": true,
             "optionalNextOn": true,
             "optionalOffer": true,
@@ -250,6 +328,40 @@
         }
       ],
       "step": "CLI 1.6.6 update offer: optional leaves Next on beside conflicts, required holds Next, and updating upgrades the CLI"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "calmOn165": true,
+            "exit1Failed": true,
+            "noAiCallsOn165": true,
+            "noopFailed": true,
+            "requiredOpensSetup": true,
+            "retriedAndRelinked": true
+          },
+          "guard": "required update auto-opens setup, zero-exit old version and failed update offer Try again, and retrying to 1.6.6 links agents",
+          "ok": true
+        }
+      ],
+      "step": "CLI update that stays old or fails shows Try again, and retrying to 1.6.6 re-links agents"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "editSurvivedLaunch": true,
+            "editSurvivedWizard": true,
+            "homeCalm": true,
+            "homeSteps": [],
+            "wizardCalm": true,
+            "wizardCanContinue": true
+          },
+          "guard": "real 1.6.5 launch and setup leave edited agent files intact and never flag unknown agent state",
+          "ok": true
+        }
+      ],
+      "step": "launching on real CLI 1.6.5 preserves edited agent files and keeps Home and Next calm"
     }
   ]
 }
