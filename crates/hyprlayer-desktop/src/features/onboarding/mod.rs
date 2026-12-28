@@ -11,6 +11,7 @@ use gpui::{
     App, AppContext as _, BorrowAppContext as _, Context, Entity, EventEmitter, FocusHandle,
     Focusable as _, PathPromptOptions, Subscription, Task, Window,
 };
+use gpui_component::WindowExt as _;
 use gpui_component::input::{InputEvent, InputState};
 use hyprlayer_client::hosts::Target;
 use hyprlayer_client::setup::{
@@ -35,7 +36,7 @@ use serde_json::{Value, json};
 
 use crate::connection::{Focused, Notice};
 use crate::error::UiError;
-use crate::features::hosts::Hosts;
+use crate::features::hosts::{Hosts, HostsEvent};
 use crate::features::terminal::{Kind, SetupCommand, TerminalView};
 use crate::query::Query;
 use crate::services::Services;
@@ -153,6 +154,7 @@ pub struct Onboarding {
     pub(super) status_error: Option<UiError>,
     pub(super) cli_updating: bool,
     pub(super) unsupported: bool,
+    pub(super) update_server_error: Option<String>,
     pub(super) step: SetupStep,
     pub(super) step_resolved: bool,
     pub(super) skipped: HashSet<SetupStep>,
@@ -255,11 +257,24 @@ impl Onboarding {
                 this.prefill(cx);
                 cx.notify();
             }),
+            cx.observe(&hosts, |this, hosts, cx| {
+                if hosts.read(cx).updating {
+                    this.update_server_error = None;
+                }
+                cx.notify();
+            }),
+            cx.subscribe(&hosts, |this, _, event: &HostsEvent, cx| {
+                if let HostsEvent::Toast { message, bad: true } = event {
+                    this.update_server_error = Some(message.clone());
+                    cx.notify();
+                }
+            }),
             cx.subscribe_in(
                 &connection,
                 window,
                 |this, _, notice: &Notice, window, cx| match notice {
                     Notice::Connected | Notice::EventsMissed => {
+                        this.update_server_error = None;
                         this.refresh_status(window, cx);
                         this.ensure_methods(cx);
                     }
@@ -287,7 +302,9 @@ impl Onboarding {
                 window,
                 |this, _, event: &InputEvent, window, cx| match event {
                     InputEvent::Change => cx.notify(),
-                    InputEvent::PressEnter { .. } if this.can_submit_thoughts(cx) => {
+                    InputEvent::PressEnter { .. }
+                        if this.can_submit_thoughts(cx) && !this.thoughts_ready() =>
+                    {
                         this.set_up(cx);
                         let _ = window;
                     }
@@ -299,9 +316,17 @@ impl Onboarding {
                 let bare = !k.modifiers.modified();
                 let Some(me) = me.upgrade() else { return };
                 let (field, terminal) = me.read(cx).typing(window, cx);
-                if !bare || terminal {
+                let dialog_open = window.has_active_dialog(cx)
+                    || window.has_active_sheet(cx)
+                    || me.read(cx).hosts.read(cx).confirm.is_some()
+                    || me.read(cx).hosts.read(cx).dialog_visible(cx);
+                if !bare || terminal || dialog_open {
                     return;
                 }
+                let wizard_focused = window
+                    .focused(cx)
+                    .as_ref()
+                    .is_none_or(|f| *f == me.read(cx).focus);
                 match (k.key.as_str(), field) {
                     ("escape", _) => {
                         me.update(cx, |this, cx| this.exit(cx));
@@ -316,14 +341,17 @@ impl Onboarding {
                         me.update(cx, |this, cx| this.cycle_thoughts_mode(back, window, cx));
                         cx.stop_propagation();
                     }
-                    ("enter", false) => {
+                    ("enter", false) if wizard_focused => {
                         let step = me.read(cx).step;
                         let acted = match step {
                             SetupStep::Clis | SetupStep::Lead if me.read(cx).can_continue(cx) => {
                                 me.update(cx, |this, cx| this.next(window, cx));
                                 true
                             }
-                            SetupStep::Thoughts if me.read(cx).can_submit_thoughts(cx) => {
+                            SetupStep::Thoughts
+                                if me.read(cx).can_submit_thoughts(cx)
+                                    && !me.read(cx).thoughts_ready() =>
+                            {
                                 me.update(cx, |this, cx| this.set_up(cx));
                                 true
                             }
@@ -365,6 +393,7 @@ impl Onboarding {
             status_error: None,
             cli_updating: false,
             unsupported: false,
+            update_server_error: None,
             step: initial,
             step_resolved: false,
             skipped: HashSet::new(),
@@ -1800,26 +1829,46 @@ impl Onboarding {
     }
 
     fn seed_thoughts(&mut self, cx: &mut Context<Self>) {
-        let existing_path = match self.status.as_ref().map(|s| &s.thoughts) {
+        match self.status.as_ref().map(|s| &s.thoughts) {
             Some(ThoughtsStatus::Ready {
-                path: Some(path), ..
-            })
-            | Some(ThoughtsStatus::Unreachable { path, .. }) => Some(path.clone()),
-            _ => None,
-        };
-        let (mode, path) = match (existing_path, &self.thoughts.probe) {
-            (Some(path), _) => (Mode::Disk, path),
-            (None, Some(Ok(p))) if p.is_git_repo => (Mode::Disk, p.default_path.clone()),
-            (None, Some(Ok(p))) => (Mode::Create, p.default_path.clone()),
-            (None, _) => (Mode::Create, "~/thoughts".to_string()),
-        };
-        let field = match mode {
-            Mode::Disk => self.thoughts.disk.clone(),
-            _ => self.thoughts.create.clone(),
-        };
-        self.thoughts.mode = Some(mode);
-        self.pending.push((field, path.clone()));
-        self.check_folder_path(path, cx);
+                backend_kind,
+                path: Some(path),
+            }) if backend_kind == "git" => {
+                let path = path.clone();
+                self.thoughts.mode = Some(Mode::Disk);
+                self.pending
+                    .push((self.thoughts.disk.clone(), path.clone()));
+                self.check_folder_path(path, cx);
+            }
+            Some(ThoughtsStatus::Unreachable { path, .. }) => {
+                let path = path.clone();
+                self.thoughts.mode = Some(Mode::Disk);
+                self.pending
+                    .push((self.thoughts.disk.clone(), path.clone()));
+                self.check_folder_path(path, cx);
+            }
+            Some(ThoughtsStatus::Ready { .. }) => {
+                self.thoughts.mode = Some(Mode::Create);
+                self.pending
+                    .push((self.thoughts.create.clone(), String::new()));
+                self.thoughts.folder_problem = None;
+                self.thoughts.checked_path = None;
+            }
+            _ => {
+                let (mode, path) = match &self.thoughts.probe {
+                    Some(Ok(p)) if p.is_git_repo => (Mode::Disk, p.default_path.clone()),
+                    Some(Ok(p)) => (Mode::Create, p.default_path.clone()),
+                    _ => (Mode::Create, "~/thoughts".to_string()),
+                };
+                let field = match mode {
+                    Mode::Disk => self.thoughts.disk.clone(),
+                    _ => self.thoughts.create.clone(),
+                };
+                self.thoughts.mode = Some(mode);
+                self.pending.push((field, path.clone()));
+                self.check_folder_path(path, cx);
+            }
+        }
         cx.notify();
     }
 
@@ -2062,10 +2111,20 @@ impl Onboarding {
                 "error": self.thoughts.error.as_ref().map(|e| &e.message),
             }),
         };
+        let hosts_read = self.hosts.read(cx);
+        let update_server_error = self
+            .update_server_error
+            .clone()
+            .or_else(|| hosts_read.update_error.as_ref().map(|e| e.message.clone()));
         json!({
             "step": self.step.index(),
             "stepName": self.step.as_str(),
             "unsupported": self.unsupported,
+            "updateServer": {
+                "updating": hosts_read.updating,
+                "work": hosts_read.work_label(),
+                "error": update_server_error,
+            },
             "cliUpdating": self.cli_updating,
             "config": config,
             "user": value(&self.name, cx),
