@@ -19,6 +19,9 @@ CONSTANTS Composer, Agent, Asks,
           MaxLost,       \* answers to an ask that never reach OpenCode
           MaxNows,       \* messages sent now, or waiting ones asked for now
           Refusals,      \* whether a denied ask ends its run
+          MaxTakes,      \* waiting messages the person takes back
+          Commands,      \* messages that are a `/command`, whose inbox item OpenCode names itself
+          SlowAnswers,   \* a prompt's answer reaches the driver a step after OpenCode admits it
           Reads          \* a read-back: "exact" (OpenCode's log stood still under its requests, so
                          \* they are one moment) or "moved" (it never did within the bound: each
                          \* request is its own moment, and only what the log held at the first one
@@ -48,9 +51,17 @@ VARIABLES
   woken, posted,
   \* the messages a stop is withdrawing: those undelivered when it was pressed
   stopTargets,
+  \* the prompt OpenCode has admitted whose answer the driver has yet to read, and the commands
+  \* whose name in the inbox it knows: nothing OpenCode says of any other is matched to it
+  unanswered, named,
   \* waiting messages asked for now: those whose withdrawal has not come back, and those it
   \* brought back, which go out again once none is left
   renow, rewith,
+  \* waiting messages being taken back, those OpenCode withdrew for it, and a wake that waits for the
+  \* last of them; for the rules, whether one ran a message being taken back
+  taking, gotBack, wakeHeld, ranTaken,
+  \* the take-backs that have not returned, those whose DELETE is on its way, and how many there were
+  calls, deletes, takes,
   \* the queued events the last read-back covers, the ends it showed whose events it does not
   \* cover, a stop that found no run and still owes its read-back, and the read-back going on
   older, folded, missed, rb,
@@ -72,13 +83,15 @@ ocCore == <<alive, inbox, running, parkedInbox, runMsgs, cOpen, asked, drops, do
             delivered, answering, replied, fate>>
 ocVars == <<ocCore, out, log>>
 dVars == <<open, turnMsgs, executing, stopping, unended, undel, heldEcho, pending, listed, shown, bus, pipe,
-           doneOwed, stopCancels, woken, renow, rewith, early, misreported>>
+           doneOwed, stopCancels, woken, unanswered, named, renow, rewith, taking, gotBack, wakeHeld,
+           ranTaken, early, misreported>>
+takeVars == <<calls, deletes, takes>>
 rbVars == <<older, folded, missed, rb>>
 drvVars == <<dVars, posted, stopTargets, rbVars>>
 svcVars == <<unclosed, live, inTurn, nextTurn, stored, accepted, failed, held, dropped, resendDue>>
 viewVars == <<vLive, streaming, vOpen, clicked, sends, chip, stopped>>
 stopVars == <<interrupts, droppedStop, stopFor, beforeStop>>
-vars == <<ocVars, drvVars, svcVars, viewVars, stopVars, unheard, nows, cutOwn>>
+vars == <<ocVars, drvVars, svcVars, viewVars, stopVars, unheard, nows, cutOwn, takeVars>>
 
 InSeq(x, s) == \E i \in 1..Len(s) : s[i] = x
 Range(s) == {s[i] : i \in 1..Len(s)}
@@ -87,7 +100,7 @@ Without(s, x) == SelectSeq(s, LAMBDA y : y /= x)
 RECURSIVE SetToSeq(_)
 SetToSeq(S) == IF S = {} THEN <<>> ELSE LET x == CHOOSE y \in S : TRUE IN <<x>> \o SetToSeq(S \ {x})
 
-NoRb == [on |-> FALSE, stop |-> FALSE, todo |-> {}, left |-> {}, log |-> <<>>, ends |-> 0]
+NoRb == [on |-> FALSE, stop |-> FALSE, todo |-> {}, left |-> {}, waits |-> {}, log |-> <<>>, ends |-> 0]
 
 \* The sequence without its first entry that passes.
 RECURSIVE Drop1(_, _)
@@ -113,6 +126,9 @@ Init ==
   /\ open = FALSE /\ turnMsgs = {} /\ executing = FALSE /\ stopping = FALSE
   /\ unended = FALSE /\ undel = {} /\ heldEcho = {} /\ pending = {} /\ listed = {} /\ shown = {}
   /\ bus = <<>> /\ pipe = <<>> /\ doneOwed = FALSE /\ stopCancels = {} /\ woken = {}
+  /\ unanswered = {} /\ named = {}
+  /\ taking = {} /\ gotBack = {} /\ wakeHeld = FALSE /\ ranTaken = FALSE
+  /\ calls = {} /\ deletes = {} /\ takes = 0
   /\ renow = {} /\ rewith = {} /\ nows = 0 /\ cutOwn = FALSE
   /\ early = FALSE /\ misreported = FALSE /\ posted = {} /\ stopTargets = {}
   /\ older = 0 /\ folded = 0 /\ missed = FALSE /\ rb = NoRb
@@ -127,14 +143,18 @@ Init ==
 D == [open |-> open, turnMsgs |-> turnMsgs, executing |-> executing, stopping |-> stopping,
       unended |-> unended, undel |-> undel, heldEcho |-> heldEcho, pending |-> pending,
       listed |-> listed, shown |-> shown, bus |-> bus, pipe |-> pipe, doneOwed |-> doneOwed,
-      stopCancels |-> stopCancels, woken |-> woken, renow |-> renow, rewith |-> rewith, early |-> early, misreported |-> misreported]
+      stopCancels |-> stopCancels, woken |-> woken, unanswered |-> unanswered, named |-> named,
+      taking |-> taking, gotBack |-> gotBack, wakeHeld |-> wakeHeld, ranTaken |-> ranTaken,
+      renow |-> renow, rewith |-> rewith, early |-> early, misreported |-> misreported]
 
 Become(d) ==
   /\ open' = d.open /\ turnMsgs' = d.turnMsgs /\ executing' = d.executing /\ stopping' = d.stopping
   /\ unended' = d.unended /\ undel' = d.undel /\ heldEcho' = d.heldEcho /\ pending' = d.pending
   /\ listed' = d.listed \cap d.pending /\ shown' = d.shown /\ bus' = d.bus /\ pipe' = d.pipe
   /\ doneOwed' = d.doneOwed /\ stopCancels' = d.stopCancels /\ woken' = d.woken
+  /\ unanswered' = d.unanswered /\ named' = d.named \cap d.undel
   /\ renow' = d.renow /\ rewith' = d.rewith
+  /\ taking' = d.taking /\ gotBack' = d.gotBack /\ wakeHeld' = d.wakeHeld /\ ranTaken' = d.ranTaken
   /\ early' = d.early /\ misreported' = d.misreported
 
 Emit(d, ev) == [d EXCEPT !.bus = Append(@, ev)]
@@ -166,21 +186,43 @@ Say(d, m) == IF m \in d.shown THEN d ELSE Show([d EXCEPT !.shown = @ \cup {m}], 
 Decline(d, S) ==
   [d EXCEPT !.bus = @ \o Closes(d.pending \cap S), !.pending = @ \ S]
 
-\* wake_parked: unless a stop is withdrawing them (those undelivered when it was pressed), the
-\* messages OpenCode holds are steered again once, which starts a run for them: a run that never
-\* read them, or one that failed before it did, leaves them parked. One a second run also left
-\* unread is withdrawn and handed back, as a stop would, so a failing run is not woken forever.
+\* own_id: what OpenCode says of an inbox item is about message m only once the driver knows its name.
+Knows(d, m) == m \notin Commands \/ m \in d.named
+
+\* left_to_run: those no stop (one undelivered when it was pressed), no send now and no take-back is
+\* withdrawing.
+LeftToRun(d) == d.undel \ (stopTargets \cup d.renow \cup d.rewith \cup d.taking)
+
+\* wakes: the run a wake starts reads all that waits, so it holds while a message is being taken back.
+Holds(d) == d.taking /= {} \/ d.wakeHeld
+
+\* wake_parked: the messages left to run are woken once, which starts a run for them: a run that never
+\* read them, or one that failed before it did, leaves them parked. One whose prompt is still unanswered
+\* may be parked too. One a second run also left unread is withdrawn and handed back, as a stop would,
+\* so a failing run is not woken forever.
 Wake(d) ==
-  LET parked == {m \in (d.undel \cap posted) \ (stopTargets \cup d.renow \cup d.rewith) :
-                   ~InSeq(<<"prompt", m>>, d.pipe)}
-      again == parked \ d.woken
-      giveUp == parked \cap d.woken
-      e == [d EXCEPT !.pipe = @ \o SetToSeq({<<"wake", m>> : m \in again})
-                               \o SetToSeq({<<"cancel", m>> : m \in giveUp}),
-                     !.woken = @ \cup again,
+  LET left == LeftToRun(d)
+      told == {m \in left \cap posted : ~InSeq(<<"prompt", m>>, d.pipe)}
+      giveUp == told \cap d.woken
+      e == [d EXCEPT !.pipe = @ \o SetToSeq({<<"cancel", m>> : m \in giveUp})
+                               \o (IF (left \ giveUp) \cup d.taking = {} THEN <<>> ELSE <<<<"wake">>>>),
+                     !.woken = @ \cup told,
                      !.stopCancels = @ \cup (giveUp \cap d.heldEcho)]
   \* with no turn left open, a hand-back still needs a TurnDone after it for the relay
   IN [e EXCEPT !.doneOwed = @ \/ (~e.open /\ Pending(e))]
+
+\* adopt_or_withdraw: the next user item the driver does not know is its command's. One a stop, a send
+\* now or a take-back is withdrawing is withdrawn again, now by name.
+Adopt(d, m) ==
+  IF m \notin Commands \cap d.undel \/ m \in d.named THEN d
+  ELSE LET e == [d EXCEPT !.named = @ \cup {m}]
+       IN IF m \in stopTargets \cup d.renow \cup d.taking THEN Post(e, <<"cancel", m>>) ELSE e
+
+RECURSIVE AdoptAll(_, _)
+AdoptAll(d, q) == IF q = <<>> THEN d ELSE AdoptAll(Adopt(d, Head(q)), Tail(q))
+
+\* name_commands: the stored messages and the inbox, asked of OpenCode, name every command posted.
+LookUp(d) == AdoptAll(d, SetToSeq({m \in Commands : InSeq(<<"user", m>>, log) \/ InSeq(m, inbox)}))
 
 \* execution_end: the run's asks close; the turn ends if this run read one of its messages or a
 \* stop was asked; a run outside a turn ends one only if it showed something, or failed.
@@ -213,16 +255,19 @@ ResendNow(d) ==
 
 \* inbox.delivered: the held echo goes out; a delivery opens the turn if none is open.
 Deliver(d, m) ==
-  IF m \notin d.undel THEN d
+  IF m \notin d.undel \/ ~Knows(d, m) THEN d
   ELSE LET e == Owed([d EXCEPT !.undel = @ \ {m}, !.heldEcho = @ \ {m}, !.stopCancels = @ \ {m},
-                               !.renow = @ \ {m}])
+                               !.renow = @ \ {m}, !.taking = @ \ {m}])
        IN ResendNow([(IF m \in d.heldEcho THEN Emit(e, <<"echo", m>>) ELSE e)
              EXCEPT !.open = TRUE, !.turnMsgs = @ \cup {m}])
 
 \* inbox.cancelled: a held one is handed back; the last echoed one of a turn nothing of went to a
 \* run ends it, a run going or not.
 Cancel(d, m) ==
-  IF m \notin d.undel THEN d
+  IF m \notin d.undel \/ ~Knows(d, m) THEN d
+  ELSE IF m \in d.taking
+    THEN ResendNow([d EXCEPT !.taking = @ \ {m}, !.gotBack = @ \cup {m}, !.renow = @ \ {m},
+                             !.undel = @ \ {m}, !.heldEcho = @ \ {m}])
   ELSE IF m \in d.renow THEN ResendNow([d EXCEPT !.renow = @ \ {m}, !.rewith = @ \cup {m}])
   ELSE LET e == [d EXCEPT !.undel = @ \ {m}, !.heldEcho = @ \ {m}, !.stopCancels = @ \ {m}]
            last == d.open /\ d.turnMsgs = {} /\ (e.undel \ e.heldEcho) = {}
@@ -230,10 +275,11 @@ Cancel(d, m) ==
                    [] m \notin d.heldEcho /\ last -> Finish(e)
                    [] OTHER -> e)
 
-\* stop_missed: OpenCode had no run to stop, and the read-back since found none either.
+\* stop_missed: OpenCode had no run to stop, and the read-back since found none either. A message it
+\* handed back needs an end after it, a turn open or not: the relay resends an agent's at one.
 StopMissed(d) ==
   IF d.stopping /\ ~d.executing
-    THEN [(IF d.open THEN Finish(d) ELSE d) EXCEPT !.stopping = FALSE]
+    THEN [(IF d.open \/ LoneEnd(d) \/ Pending(d) THEN Finish(d) ELSE d) EXCEPT !.stopping = FALSE]
     ELSE d
 
 (* ---- send_user_turn: the echo, or the echo held for the delivery; the prompt POST ---- *)
@@ -244,7 +290,7 @@ Send(d, m) ==
   LET e == IF d.open THEN [d EXCEPT !.heldEcho = @ \cup {m}]
            \* a stop pressed with no turn open is not this new turn's
            ELSE [Emit(Owed(d), <<"echo", m>>) EXCEPT !.open = TRUE, !.turnMsgs = {}, !.stopping = FALSE]
-  IN Post([e EXCEPT !.undel = @ \cup {m}, !.woken = @ \ {m}], <<"prompt", m>>)
+  IN Post([e EXCEPT !.undel = @ \cup {m}, !.woken = @ \ {m}, !.named = @ \ {m}], <<"prompt", m>>)
 
 SendFrom(d, m) ==
   /\ live
@@ -252,7 +298,7 @@ SendFrom(d, m) ==
   /\ accepted' = accepted \cup {m}
   \* the code's fresh id per send: nothing said of the last one matches this one
   /\ out' = [i \in 1..Len(out) |->
-               IF out[i] \in {<<"cancelled", m>>, <<"delivered", m>>} THEN <<"enqueued", m>> ELSE out[i]]
+               IF out[i] \in {<<"enqueued", m>>, <<"cancelled", m>>, <<"delivered", m>>} THEN <<"stale">> ELSE out[i]]
   /\ rb' = [rb EXCEPT !.left = @ \ {m}]
   /\ posted' = posted \ {m} /\ stopTargets' = stopTargets \ {m}
   /\ UNCHANGED <<ocCore, log, older, folded, missed, unheard, cutOwn>>
@@ -300,6 +346,34 @@ AgentSend(m) ==
   /\ SendServer(m)
   /\ held' = held \cup {m}
   /\ UNCHANGED <<unclosed, live, inTurn, nextTurn, stored, failed, dropped, resendDue, viewVars, stopVars>>
+
+\* cancel_queued_message: the person takes a waiting message back. Its DELETE goes out beside the POSTs,
+\* not behind them; a command with no name yet is withdrawn once it has one.
+ClientTakeBack(m) ==
+  /\ m \in heldEcho \cap Composer /\ chip[m] = "unechoed" /\ m \notin calls \cup renow \cup rewith
+  /\ vLive /\ live /\ takes < MaxTakes /\ takes' = takes + 1
+  /\ Become([D EXCEPT !.taking = @ \cup {m}])
+  /\ calls' = calls \cup {m} /\ deletes' = deletes \cup (IF Knows(D, m) THEN {m} ELSE {})
+  /\ UNCHANGED <<ocVars, posted, stopTargets, rbVars, svcVars, viewVars, stopVars, unheard, nows, cutOwn>>
+
+\* OpenCode withdraws what its inbox still holds, or the DELETE fails.
+OcTake(m) ==
+  /\ m \in deletes /\ deletes' = deletes \ {m}
+  /\ \/ /\ alive /\ InSeq(m, inbox)
+        /\ inbox' = Without(inbox, m) /\ out' = Append(out, <<"cancelled", m>>) /\ stopFor' = stopFor \ {m}
+     \/ UNCHANGED <<inbox, out, stopFor>>
+  /\ UNCHANGED <<alive, running, parkedInbox, runMsgs, cOpen, asked, drops, downs, wakes, fails, losts,
+                 delivered, answering, replied, fate, log, drvVars, svcVars, viewVars, interrupts,
+                 droppedStop, beforeStop, unheard, nows, cutOwn, calls, takes>>
+
+\* It returns once the message is withdrawn or read, or at its deadline, and a wake held for it goes out.
+TakeEnds(m) ==
+  /\ m \in calls \ deletes /\ calls' = calls \ {m}
+  /\ LET d == [D EXCEPT !.taking = @ \ {m}, !.gotBack = @ \ {m}]
+     IN Become(IF d.taking = {} /\ d.wakeHeld THEN Post([d EXCEPT !.wakeHeld = FALSE], <<"wake">>) ELSE d)
+  /\ chip' = IF m \in gotBack THEN [chip EXCEPT ![m] = "taken"] ELSE chip
+  /\ UNCHANGED <<ocVars, posted, stopTargets, rbVars, svcVars, vLive, streaming, vOpen, clicked, sends,
+                 stopped, stopVars, unheard, nows, cutOwn, deletes, takes>>
 
 (* ---- respond_permission and interrupt ---- *)
 
@@ -354,7 +428,7 @@ RunEnds(outcome) ==
 \* OpenCode handles the driver's POSTs one at a time, in order (`spawn_posts` sends each once
 \* the one before is answered). A dead server fails every one.
 OcPost ==
-  /\ pipe /= <<>>
+  /\ pipe /= <<>> /\ unanswered = {}
   /\ LET p == Head(pipe)
          d == [D EXCEPT !.pipe = Tail(@)]
          \* post_failed: a held echo is handed back; an echoed message's turn fails
@@ -369,7 +443,14 @@ OcPost ==
                                   [] OTHER -> Emit(gone, <<"text">>))
                  ELSE /\ Become(d) /\ UNCHANGED failed
             /\ UNCHANGED <<ocVars, posted, missed, stopFor, unheard, cutOwn>>
-       ELSE /\ Become(d)
+       ELSE /\ Become(CASE p[1] = "prompt" /\ SlowAnswers -> [d EXCEPT !.unanswered = {p[2]}]
+                        \* a command whose name is still on its way is looked up first, and so is one to wake
+                        [] p[1] = "cancel" /\ ~Knows(D, p[2]) -> LookUp(d)
+                        [] p[1] = "wake" ->
+                             [LookUp(d) EXCEPT !.wakeHeld = @ \/ Holds(D),
+                                !.ranTaken = @ \/ (~Holds(D) /\ Range(inbox) \cap LeftToRun(D) /= {}
+                                                   /\ taking \cap Range(inbox) /= {})]
+                        [] OTHER -> d)
             /\ UNCHANGED <<alive, asked, drops, downs, wakes, fails, delivered, replied, failed>>
             /\ cutOwn' = (cutOwn \/ (p[1] = "cut" /\ running /\ p[2] \cap runMsgs /= {}))
             /\ CASE p[1] = "prompt" ->
@@ -378,7 +459,7 @@ OcPost ==
                       /\ inbox' = Append(inbox, p[2]) /\ parkedInbox' = FALSE
                       /\ running' = TRUE /\ runMsgs' = IF running THEN runMsgs ELSE {}
                       /\ out' = out \o <<<<"enqueued", p[2]>>>> \o (IF running THEN <<>> ELSE <<<<"started">>>>)
-                      /\ posted' = posted \cup {p[2]}
+                      /\ posted' = IF SlowAnswers THEN posted ELSE posted \cup {p[2]}
                       /\ UNCHANGED <<cOpen, answering, log, losts, fate, missed, stopFor, unheard>>
                  [] p[1] = "interrupt" /\ running ->
                       \* the run stops; the stop is also for what the inbox still holds
@@ -403,8 +484,8 @@ OcPost ==
                       \* withdrawn, it never runs for this stop; a resend is a new message
                       /\ stopFor' = stopFor \ {p[2]}
                       /\ UNCHANGED <<running, parkedInbox, runMsgs, cOpen, answering, log, losts, fate, posted, missed, unheard>>
-                 [] p[1] = "wake" /\ InSeq(p[2], inbox) ->
-                      \* steering a parked message starts a run for it
+                 [] p[1] = "wake" /\ ~Holds(D) /\ Range(inbox) \cap LeftToRun(D) /= {} ->
+                      \* the newest the inbox holds, queued and then steered: that starts a run for all that waits
                       /\ parkedInbox' = FALSE /\ running' = TRUE
                       /\ runMsgs' = IF running THEN runMsgs ELSE {}
                       /\ out' = IF running THEN out ELSE Append(out, <<"started">>)
@@ -419,6 +500,15 @@ OcPost ==
                          /\ stopFor' = stopFor \ runMsgs
                          /\ out' = out \o <<<<"replied", p[2]>>, <<"ended", "interrupted">>>>
                          /\ UNCHANGED <<inbox, losts, posted, missed>>
+                      \/ \* denied on 2.4, OpenCode itself runs what waits
+                         /\ Refusals /\ running /\ inbox /= <<>>
+                         /\ running' = TRUE /\ runMsgs' = {} /\ cOpen' = {} /\ answering' = {}
+                         /\ parkedInbox' = FALSE /\ unheard' = {}
+                         /\ fate' = [m \in Msgs |-> IF m \in runMsgs THEN "interrupted" ELSE fate[m]]
+                         /\ Store(<<<<"end", "interrupted">>>>)
+                         /\ stopFor' = stopFor \ runMsgs
+                         /\ out' = out \o <<<<"replied", p[2]>>, <<"ended", "interrupted">>, <<"started">>>>
+                         /\ UNCHANGED <<inbox, losts, posted, missed>>
                       \/ \* the answer never arrives, and OpenCode waits on
                          /\ losts < MaxLost /\ losts' = losts + 1
                          /\ unheard' = unheard \cup {p[2]}
@@ -427,6 +517,13 @@ OcPost ==
                       UNCHANGED <<inbox, running, parkedInbox, runMsgs, cOpen, out, answering, log, losts, fate, stopFor, posted, missed, unheard>>
   /\ UNCHANGED <<stopTargets, older, folded, rb, unclosed, live, inTurn, nextTurn, stored, accepted, held, dropped, resendDue,
                  viewVars, interrupts, droppedStop, beforeStop, nows>>
+
+\* The driver reads the answer to the prompt it sent last (`admitted`).
+Answered ==
+  /\ unanswered /= {}
+  /\ Become([D EXCEPT !.unanswered = {}])
+  /\ posted' = posted \cup (unanswered \cap undel)
+  /\ UNCHANGED <<ocVars, stopTargets, rbVars, svcVars, viewVars, stopVars, unheard>>
 
 \* A subagent's result wakes the session with a run no prompt started.
 OcWake ==
@@ -523,9 +620,9 @@ SseDrop ==
 \* old one matches it.
 Renewed == {m \in Msgs : InSeq(<<"prompt", m>>, pipe') /\ ~InSeq(<<"prompt", m>>, pipe)}
 Reposted(q) ==
-  /\ posted' = posted \ Renewed
+  /\ posted' = (posted \cup (named' \ named)) \ Renewed
   /\ out' = [i \in 1..Len(q) |->
-               IF q[i][1] \in {"cancelled", "delivered"} /\ q[i][2] \in Renewed THEN <<"enqueued", q[i][2]>> ELSE q[i]]
+               IF q[i][1] \in {"enqueued", "cancelled", "delivered"} /\ q[i][2] \in Renewed THEN <<"stale">> ELSE q[i]]
 
 \* An event at or before the log position a read-back read is covered: its run's start and end are
 \* already told. Asks carry no position: an old one with no run known to be going is stale, any other
@@ -546,7 +643,8 @@ DriverRead ==
                  [] ev[1] = "ended" -> Drop1(log, Ends)
                  [] OTHER -> log
      /\ Become(
-          CASE ev[1] = "enqueued" -> D
+          CASE ev[1] = "stale" -> D
+            [] ev[1] = "enqueued" -> IF covered THEN D ELSE Adopt(D, ev[2])
             [] ev[1] \in {"started", "step"} -> IF covered THEN D ELSE [D EXCEPT !.executing = TRUE]
             [] ev[1] = "delivered" -> Deliver(D, ev[2])
             [] ev[1] = "text" -> Say(IF covered THEN D ELSE [D EXCEPT !.executing = TRUE], ev[2])
@@ -575,12 +673,14 @@ Fold(d, q) ==
 RECURSIVE CancelAll(_, _)
 CancelAll(d, q) == IF q = <<>> THEN d ELSE CancelAll(Cancel(d, Head(q)), Tail(q))
 
-\* Core::resync over what was read: a message that had left the inbox and is not stored was
+\* Core::resync over what was read: a command not known by name is one of the stored messages or waits
+\* in the inbox. A message that had left the inbox and is not stored was
 \* cancelled; then the stored messages; then, with no run going at that one moment, whatever run the
 \* driver still knows of is over. Its open asks come last: one it does not hold is passed on, one it
 \* holds that OpenCode dropped closes.
 ReadBack(v) ==
-  LET a == CancelAll(D, SetToSeq({m \in undel \cap v.left : ~InSeq(<<"user", m>>, v.log)}))
+  LET known == AdoptAll(D, SetToSeq({m \in Commands : InSeq(<<"user", m>>, v.log) \/ m \in v.waits}))
+      a == CancelAll(known, SetToSeq({m \in undel \cap v.left : ~InSeq(<<"user", m>>, v.log)}))
       b == Fold(a, v.log)
       ended == \E i \in 1..Len(v.log) : v.log[i] \in Ends
       unstored == v.idle /\ (b.executing \/ (b.open /\ b.turnMsgs /= {}))
@@ -618,18 +718,20 @@ RbRead(w) ==
   /\ w = "messages" => rb.todo = {"messages"}
   /\ rb' = [rb EXCEPT !.todo = @ \ {w},
                       !.left = IF w = "inbox" THEN @ \ Range(inbox) ELSE @,
+                      !.waits = IF w = "inbox" THEN Range(inbox) \cap Commands ELSE @,
                       !.log = IF w = "messages" THEN log ELSE @,
                       !.ends = IF w = "messages" THEN EndsIn(SubSeq(out, older + 1, Len(out))) ELSE @]
   /\ UNCHANGED <<ocVars, dVars, posted, stopTargets, older, folded, missed, svcVars, viewVars, stopVars, unheard>>
 
 Resync(stop) ==
   \/ /\ rb.on /\ alive /\ rb.todo = {} /\ stop = rb.stop
-     /\ ReadBack([stop |-> stop, left |-> rb.left, log |-> rb.log, idle |-> FALSE])
+     /\ ReadBack([stop |-> stop, left |-> rb.left, waits |-> rb.waits, log |-> rb.log, idle |-> FALSE])
      /\ rb' = NoRb /\ folded' = rb.ends /\ unheard' = {}
      /\ log' = SubSeq(log, Len(rb.log) + 1, Len(log))
      /\ Reposted(out) /\ UNCHANGED <<ocCore, older, missed, stopTargets, svcVars, viewVars, stopVars>>
   \/ /\ Reads = "exact" /\ Cause(stop) /\ alive
-     /\ ReadBack([stop |-> stop, left |-> (undel \cap posted) \ Range(inbox), log |-> log, idle |-> ~running])
+     /\ ReadBack([stop |-> stop, left |-> (undel \cap posted) \ Range(inbox), waits |-> Range(inbox),
+                  log |-> log, idle |-> ~running])
      /\ older' = Len(Queued(stop)) /\ missed' = (missed /\ ~stop)
      /\ log' = <<>> /\ folded' = 0 /\ unheard' = {}
      /\ Reposted(Queued(stop)) /\ UNCHANGED <<ocCore, rb, stopTargets, svcVars, viewVars, stopVars>>
@@ -713,7 +815,7 @@ ClientReload ==
 (* ---- the rules ---- *)
 
 Quiet ==
-  /\ out = <<>> /\ ~rb.on /\ ~missed /\ bus = <<>> /\ pipe = <<>> /\ resendDue = {} /\ (live => ~doneOwed)
+  /\ calls = {} /\ unanswered = {} /\ out = <<>> /\ ~rb.on /\ ~missed /\ bus = <<>> /\ pipe = <<>> /\ resendDue = {} /\ (live => ~doneOwed)
   /\ alive => (~running /\ (inbox = <<>> \/ parkedInbox))
   /\ alive \/ ~live
 
@@ -722,24 +824,28 @@ Done == Quiet /\ UNCHANGED vars
 \* The steps that send nothing now.
 Frame(A) == A /\ UNCHANGED <<nows, cutOwn>>
 
-Next ==
+Untaken ==
   \/ \E m \in Composer : ClientSend(m) \/ ClientNow(m)
   \/ ClientNowWaiting
   \/ \E m \in Agent : AgentSend(m)
   \/ \E r \in Asks : Frame(ClientAnswer(r) \/ AgentAnswer(r) \/ OcAsk(r) \/ OcElsewhereReply(r))
   \/ Frame(Interrupt)
-  \/ OcPost \/ Frame(OcWake \/ OcDeliver \/ OcReply)
+  \/ OcPost \/ Frame(Answered \/ OcWake \/ OcDeliver \/ OcReply)
   \/ \E outcome \in {"succeeded", "failed"} : Frame(OcFinish(outcome))
   \/ Frame(OcDown \/ ServerExited \/ SseDrop)
   \/ Frame(DriverRead \/ \E stop \in BOOLEAN : RbStart(stop) \/ Resync(stop))
   \/ \E w \in {"inbox", "messages"} : Frame(RbRead(w))
   \/ Frame(Relay \/ RelayExited \/ ClientReload) \/ RelayResend \/ Done
 
+Next ==
+  \/ Untaken /\ UNCHANGED takeVars
+  \/ \E m \in Composer : ClientTakeBack(m) \/ OcTake(m) \/ TakeEnds(m)
+
 Spec == Init /\ [][Next]_vars
 
 \* A parked inbox runs again on a new prompt or a wake, which the driver sends on reading the end
 \* of a run that never read its turn; a run going reads it too.
-Unparks == out /= <<>> \/ rb.on \/ missed \/ \E i \in 1..Len(pipe) : pipe[i][1] \in {"prompt", "wake"}
+Unparks == wakeHeld \/ out /= <<>> \/ rb.on \/ missed \/ \E i \in 1..Len(pipe) : pipe[i][1] \in {"prompt", "wake"}
 
 OnItsWay(m) ==
   \/ InSeq(<<"prompt", m>>, pipe) \/ InSeq(<<"cancel", m>>, pipe)
@@ -763,6 +869,15 @@ Kept(m) ==
 
 NoLostUserMessage == \A m \in Composer : Kept(m)
 NoLostAgentMessage == \A m \in Agent : Kept(m)
+
+\* Once everything is over, OpenCode holds nothing unread, whatever the desktop still shows of it.
+NothingParked == (Quiet /\ live /\ alive) => inbox = <<>>
+
+\* What the person takes back is taken back or read, never both: NothingParked has the rest of it.
+TakenOrRead == \A m \in Composer : chip[m] = "taken" => delivered[m] = 0
+
+\* No wake runs a message being taken back.
+WakeLeavesTaken == ~ranTaken
 
 NoDoubleSend == \A m \in Msgs : delivered[m] <= 1
 
@@ -809,10 +924,12 @@ TypeOK ==
   /\ vOpen \subseteq Asks /\ stored \subseteq Msgs \cup Asks /\ unheard \subseteq Asks
   /\ accepted \subseteq Msgs /\ failed \subseteq Msgs
   /\ undel \subseteq Msgs /\ heldEcho \subseteq undel
-  /\ held \subseteq Agent /\ chip \in [Composer -> {"none", "unechoed", "queued", "returned"}]
+  /\ held \subseteq Agent /\ chip \in [Composer -> {"none", "unechoed", "queued", "returned", "taken"}]
+  /\ taking \subseteq undel /\ wakeHeld \in BOOLEAN /\ deletes \subseteq calls /\ calls \subseteq Composer
   /\ answering \subseteq Msgs /\ replied \subseteq Msgs /\ shown \subseteq Msgs
   /\ older \in Nat /\ (alive => older <= Len(out)) /\ folded \in Nat /\ fate \in [Msgs -> Outcomes \cup {"none"}]
   /\ open \in BOOLEAN /\ executing \in BOOLEAN /\ stopping \in BOOLEAN /\ unended \in BOOLEAN
   /\ doneOwed \in BOOLEAN /\ stopCancels \subseteq Msgs /\ woken \subseteq Msgs /\ posted \subseteq Msgs /\ stopTargets \subseteq Msgs
   /\ fails \in Nat /\ losts \in Nat
+  /\ unanswered \subseteq Msgs /\ named \subseteq undel \cap Commands
 =============================================================================
