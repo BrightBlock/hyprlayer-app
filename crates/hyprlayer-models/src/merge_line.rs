@@ -9,6 +9,7 @@ vocabulary!(MergeHold, unknown reads as Offline, {
     Offline = "offline",
     DiskFull = "disk_full",
     OtherServer = "other_server",
+    NoRemote = "no_remote",
 });
 
 vocabulary!(MergeStop, unknown reads as TargetChanged, {

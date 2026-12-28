@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use hyprlayer_e2e::fake_gh::{
     DROP_AFTER, ELSEWHERE, GITHUB, HANG_AFTER, LAND_LATE, LATE_MERGE, MERGES, ORG, OWNER,
-    PUSH_FIRST, REFUSE,
+    PUSH_FIRST, REFUSE, RENAMED,
 };
 use serde_json::{Value, json};
 
@@ -179,6 +179,14 @@ fn graphql(dir: &Path, args: &[String]) -> Reply {
             "",
             "gh: No such type PullRequest, so it can't be a fragment condition\nField 'rateLimit' doesn't exist on type 'Query'\nField 'repository' doesn't exist on type 'Query'\n",
         );
+    }
+    if field("query").contains("nameWithOwner") {
+        let asked = format!("{}/{}", field("owner"), field("repo"));
+        let renamed: Value = read(&dir.join(RENAMED))
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default();
+        let name = renamed[&asked].as_str().unwrap_or(&asked);
+        return ok(json!({ "data": { "repository": { "nameWithOwner": name } } }).to_string());
     }
     let rate = read(&dir.join("RATE"))
         .map(|r| r.trim_end_matches('\n').to_string())

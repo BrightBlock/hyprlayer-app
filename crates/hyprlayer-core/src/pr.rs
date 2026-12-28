@@ -823,6 +823,44 @@ impl Repository {
     }
 }
 
+const CURRENT_NAME: &str = "query CurrentName($owner: String!, $repo: String!) {
+  repository(owner: $owner, name: $repo) { nameWithOwner }
+}
+";
+
+// WHY: GitHub follows a rename when it is asked for the old name.
+pub(crate) async fn current_name(
+    gh: &Path,
+    dir: &Path,
+    remote: &GitHubRemote,
+    overlay: &[(String, String)],
+) -> Result<Option<String>> {
+    #[derive(Deserialize)]
+    struct Data {
+        repository: Option<Named>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Named {
+        name_with_owner: String,
+    }
+    let asked = Target {
+        host: Some(&remote.host),
+        repo: remote.path.split_once('/'),
+    };
+    match graphql(gh, dir, CURRENT_NAME, &[], asked, overlay).await {
+        Ok(out) => Ok(graphql_data::<Data>(&out)?
+            .repository
+            .map(|named| named.name_with_owner)),
+        Err(CoreError::Exec { stderr_tail, .. })
+            if stderr_tail.contains("Could not resolve to a Repository") =>
+        {
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
+}
+
 const MERGE_FACTS: &str = concat!(
     pr_fragment!(),
     "query MergeFacts($owner: String!, $repo: String!, $number: Int!, $after: String) {

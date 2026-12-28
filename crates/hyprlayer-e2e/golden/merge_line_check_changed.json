@@ -35,13 +35,14 @@
       "guards": [
         {
           "evidence": {
+            "early": "merge_approval_outdated",
             "ran": [
               "first"
             ],
-            "stop": "check_changed",
+            "shows": "echo fourth >> \"$HL_PROJECT_PATH/../ran.log\"",
             "twice": "merge_approval_outdated"
           },
-          "guard": "the line stops again for the third, and the same approval doesn't count twice",
+          "guard": "an approval counts only for the command in the file, and the stopped line shows the newest",
           "ok": true
         }
       ],

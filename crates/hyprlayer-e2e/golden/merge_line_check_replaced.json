@@ -1,0 +1,21 @@
+{
+  "scenario": "merge_line_check_replaced",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "ran": [
+              "first",
+              "first",
+              "second"
+            ]
+          },
+          "guard": "main passed the old one, so the new one still checks it",
+          "ok": true
+        }
+      ],
+      "step": "main is owed a check, and the user saves another command while it runs"
+    }
+  ]
+}

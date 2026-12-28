@@ -333,6 +333,7 @@
 "crates/hyprlayer-e2e/tests/gpui_cli_auto_update.rs" = ["gpui_cli_auto_update"]
 "crates/hyprlayer-e2e/golden/gpui_cli_auto_update.json" = ["gpui_cli_auto_update"]
 "crates/hyprlayer-core/src/worktree/notes_guard.rs" = ["notes_junctions", "notes_links", "sync_on_stop", "workstream_lifecycle", "worktree_links", "gpui_thoughts_sync"]
+"crates/hyprlayer-core/src/worktree/seed.rs" = ["merge_line", "project_management", "workstream_lifecycle"]
 "crates/hyprlayer-core/src/worktree/thoughts_links.rs" = ["notes_folder_missing", "notes_junctions", "notes_links", "project_management", "skill_sources", "workstream_lifecycle", "worktree_links", "gpui_workstreams"]
 "crates/hyprlayer-core/src/runtime/notes.rs" = ["notes_folder_missing", "notes_junctions", "notes_links", "project_management", "workstream_lifecycle"]
 "crates/hyprlayer-core/src/thoughts_repo.rs" = ["notes_folder_missing", "onboarding_input", "project_management", "gpui_onboarding", "gpui_settings"]

@@ -1,0 +1,22 @@
+{
+  "scenario": "merge_line_shutdown",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "left": [
+              false,
+              false,
+              false
+            ],
+            "running": true
+          },
+          "guard": "the check, what it left in the background and what leads its own group all end",
+          "ok": true
+        }
+      ],
+      "step": "the server shuts down while a check runs"
+    }
+  ]
+}
