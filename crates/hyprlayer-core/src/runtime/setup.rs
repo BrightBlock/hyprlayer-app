@@ -192,6 +192,7 @@ impl SetupService<'_> {
             binaries.status(BinaryKind::Antigravity),
             binaries.status(BinaryKind::OpenCode),
         );
+        let cli_update = self.cli_update(&cli).await;
         let (links, agents_error) = match self.ai_status(&cli).await {
             Ok(links) => (links, None),
             Err(e) => (None, Some(e.to_string())),
@@ -235,7 +236,7 @@ impl SetupService<'_> {
         Ok(SetupStatus {
             cli: ToolStatus {
                 binary: cli,
-                update: None,
+                update: cli_update,
             },
             git: ToolStatus {
                 binary: git,
@@ -247,6 +248,18 @@ impl SetupService<'_> {
             lead,
             thoughts: self.thoughts().await?,
             has_projects,
+        })
+    }
+
+    async fn cli_update(&self, cli: &BinaryStatus) -> Option<ToolUpdate> {
+        let version = cli.recommended_update()?;
+        if self.runtime.cli_auto_update.is_running().await {
+            return None;
+        }
+        let required = blocking(links::symlinks_are_refused).await.unwrap_or(false);
+        Some(ToolUpdate {
+            version: version.into(),
+            required,
         })
     }
 

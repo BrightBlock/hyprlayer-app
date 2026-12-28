@@ -1,0 +1,88 @@
+{
+  "scenario": "cli_update_offer",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "state": {
+              "state": "missing"
+            },
+            "update": null
+          },
+          "guard": "missing CLI has no update offer",
+          "ok": true
+        }
+      ],
+      "step": "a missing CLI offers no update"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "gitUpdate": null,
+            "requiredMatchesPlatform": true,
+            "state": "ok",
+            "updateVersion": "1.6.6",
+            "version": "1.6.5"
+          },
+          "guard": "state stays ok, update recommends 1.6.6, and git has no update offer",
+          "ok": true
+        }
+      ],
+      "step": "CLI 1.6.5 offers an update without being marked TooOld"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "ok": true,
+            "update": null,
+            "version": "1.6.6"
+          },
+          "guard": "update_hyprlayer_cli runs on 1.6.5 and the offer clears at 1.6.6",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "update": null,
+            "version": "1.6.6-rc.1"
+          },
+          "guard": "1.6.6-rc.1 offers no update either",
+          "ok": true
+        }
+      ],
+      "step": "manual self-update is not blocked by TooOld and clears the offer"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "afterUpdate": null,
+            "afterVersion": "1.6.6",
+            "before": "1.6.6",
+            "duringCheck": null,
+            "duringUpgrade": "cli_updating"
+          },
+          "guard": "offer hides during check, upgrade reports cli_updating, and 1.6.6 keeps it cleared",
+          "ok": true
+        }
+      ],
+      "step": "an in-flight auto-update suppresses the offer, and completion keeps it clear"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "afterFail": "1.6.6",
+            "afterSkip": "1.6.6",
+            "duringFail": null
+          },
+          "guard": "failed and skipped runs leave 1.6.5 offering 1.6.6 again",
+          "ok": true
+        }
+      ],
+      "step": "failed or skipped auto-update brings the offer back"
+    }
+  ]
+}

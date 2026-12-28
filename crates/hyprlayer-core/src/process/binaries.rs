@@ -14,6 +14,7 @@ use crate::error::{CoreError, Result};
 use crate::process::{Exec, RunHold};
 
 const CLI_UPDATE_WAIT: Duration = Duration::from_secs(2);
+pub const RECOMMENDED_CLI: (&str, [u64; 3]) = ("1.6.6", [1, 6, 6]);
 
 pub type MachinePath = Arc<dyn Fn() -> Option<OsString> + Send + Sync>;
 
@@ -92,6 +93,13 @@ impl BinaryKind {
             BinaryKind::OpenCode => Some(("2.4.0", [2, 4, 0])),
             BinaryKind::Codex => Some(("0.155.1", [0, 155, 1])),
             BinaryKind::Antigravity => Some(("1.6.4", [1, 6, 4])),
+            _ => None,
+        }
+    }
+
+    pub fn recommended_version(self) -> Option<(&'static str, [u64; 3])> {
+        match self {
+            BinaryKind::Hyprlayer => Some(RECOMMENDED_CLI),
             _ => None,
         }
     }
@@ -176,6 +184,11 @@ impl BinaryStatus {
     pub fn is_at_least(&self, min: [u64; 3]) -> bool {
         let version = self.version.as_deref().and_then(parse_semver);
         self.state == BinaryState::Ok && version.is_some_and(|version| version >= min)
+    }
+
+    pub fn recommended_update(&self) -> Option<&'static str> {
+        let (version, min) = self.kind.recommended_version()?;
+        (self.state == BinaryState::Ok && !self.is_at_least(min)).then_some(version)
     }
 }
 

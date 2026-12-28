@@ -1,9 +1,13 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use hyprlayer_core::process::binaries::BinaryKind;
+use hyprlayer_core::runtime::cli_auto_update::{
+    CliAutoUpdateOutcome, CliAutoUpdateSkip, CliInstallOrigin,
+};
 use hyprlayer_core::runtime::projects::ThoughtsSource;
 use hyprlayer_e2e::symlinks::symlink;
 use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, eventually, json, text};
@@ -1034,4 +1038,418 @@ async fn resolve(
         Ok(answer) => answer,
         Err(e) => json!(e.code),
     }
+}
+
+fn wait_for_event(state_dir: &Path, expected: &str) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let path = state_dir.join("events.log");
+    while Instant::now() < deadline {
+        if std::fs::read_to_string(&path)
+            .unwrap_or_default()
+            .lines()
+            .any(|line| line == expected)
+        {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    false
+}
+
+fn symlinks_refused_here() -> bool {
+    #[cfg(windows)]
+    {
+        let temp = std::env::temp_dir();
+        let link = temp.join(format!("hl-e2e-probe-{}", std::process::id()));
+        let made = std::os::windows::fs::symlink_dir(&temp, &link).is_ok();
+        let _ = std::fs::remove_dir(&link);
+        !made
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_update_offer() {
+    let mut sandbox = Sandbox::new();
+    let state_dir = sandbox.root.join("fake-pm");
+    std::fs::create_dir_all(&state_dir).expect("create fake-pm dir");
+    let bin_dir = sandbox.root.join("bin");
+    let source = PathBuf::from(env!("CARGO_BIN_EXE_fake_cli_pm"));
+    let ext = std::env::consts::EXE_SUFFIX;
+    for name in ["hyprlayer", "brew", "winget", "scoop"] {
+        let dest = bin_dir.join(format!("{name}{ext}"));
+        let _ = std::fs::remove_file(&dest);
+        hyprlayer_core::process::copy_executable(&source, &dest).expect("copy fake_cli_pm");
+    }
+    let settings_path = sandbox.app_config.join("settings.json");
+    let mut settings = sandbox.read_json(&settings_path);
+    settings["binaryOverrides"]
+        .as_object_mut()
+        .expect("overrides")
+        .remove("hyprlayer");
+    std::fs::write(
+        &settings_path,
+        serde_json::to_vec_pretty(&settings).expect("encode settings"),
+    )
+    .expect("write settings");
+    let cli_cfg_path = sandbox.cli_config();
+    let mut cli_cfg = sandbox.read_json(&cli_cfg_path);
+    cli_cfg["disableUpdateCheck"] = json!(false);
+    std::fs::write(
+        &cli_cfg_path,
+        serde_json::to_vec_pretty(&cli_cfg).expect("encode cli config"),
+    )
+    .expect("write cli config");
+    sandbox.set_env("FAKE_CLI_PM_DIR", state_dir.as_os_str());
+    sandbox.set_env("FAKE_CLI_CONFIG", cli_cfg_path.as_os_str());
+    sandbox.set_env("HYPRLAYER_CLI_AUTO_UPDATE_TIMEOUT_SECS", "8");
+
+    let set_state = |file: &str, value: Option<&str>| {
+        let path = state_dir.join(file);
+        match value {
+            Some(v) => std::fs::write(&path, format!("{v}\n")).expect("write pm state"),
+            None => {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    };
+    let set_marker = |origin: &str| {
+        std::fs::write(
+            bin_dir.join("hyprlayer.install-method"),
+            format!("{origin}\n"),
+        )
+        .expect("write marker");
+    };
+    set_state("current_version.txt", Some(BEFORE_SETUP));
+    set_state("available_version.txt", Some(WITH_SETUP));
+    set_marker("homebrew");
+
+    let expected_required = symlinks_refused_here();
+    let mut j = Journey::new("cli_update_offer", &sandbox);
+    let server = Server::start(&sandbox).await;
+    let client = server.client();
+
+    j.step("a missing CLI offers no update");
+    pin(
+        &mut j,
+        &client,
+        BinaryKind::Hyprlayer,
+        &sandbox.root.join("absent").join("hyprlayer"),
+    )
+    .await;
+    let missing = j
+        .call(&client, Request::GetSetupStatus {})
+        .await
+        .expect("get_setup_status");
+    j.guard(
+        "missing CLI has no update offer",
+        text(&missing, "/cli/binary/state/state") == "missing"
+            && missing["cli"]["update"].is_null(),
+        json!({ "state": missing["cli"]["binary"]["state"], "update": missing["cli"]["update"] }),
+    );
+
+    j.step("CLI 1.6.5 offers an update without being marked TooOld");
+    j.call(
+        &client,
+        Request::SetBinaryOverride {
+            kind: BinaryKind::Hyprlayer,
+            path: None,
+        },
+    )
+    .await
+    .expect("clear override");
+    let before = j
+        .call(&client, Request::GetSetupStatus {})
+        .await
+        .expect("get_setup_status");
+    let required_matches = before["cli"]["update"]["required"] == json!(expected_required);
+    j.guard(
+        "state stays ok, update recommends 1.6.6, and git has no update offer",
+        text(&before, "/cli/binary/state/state") == "ok"
+            && text(&before, "/cli/binary/version") == BEFORE_SETUP
+            && text(&before, "/cli/update/version") == WITH_SETUP
+            && required_matches
+            && before["git"]["update"].is_null(),
+        json!({
+            "state": text(&before, "/cli/binary/state/state"),
+            "version": text(&before, "/cli/binary/version"),
+            "updateVersion": text(&before, "/cli/update/version"),
+            "requiredMatchesPlatform": required_matches,
+            "gitUpdate": before["git"]["update"],
+        }),
+    );
+
+    j.step("manual self-update is not blocked by TooOld and clears the offer");
+    let updated = j
+        .call(&client, Request::UpdateHyprlayerCli {})
+        .await
+        .expect("update_hyprlayer_cli");
+    let after = j
+        .call(&client, Request::GetSetupStatus {})
+        .await
+        .expect("get_setup_status");
+    j.guard(
+        "update_hyprlayer_cli runs on 1.6.5 and the offer clears at 1.6.6",
+        updated["ok"] == json!(true)
+            && text(&after, "/cli/binary/version") == WITH_SETUP
+            && after["cli"]["update"].is_null(),
+        json!({
+            "ok": updated["ok"],
+            "version": text(&after, "/cli/binary/version"),
+            "update": after["cli"]["update"],
+        }),
+    );
+    set_state("current_version.txt", Some(RELEASE_CANDIDATE));
+    j.call(&client, Request::RedetectBinaries {})
+        .await
+        .expect("redetect");
+    let rc = j
+        .call(&client, Request::GetSetupStatus {})
+        .await
+        .expect("get_setup_status");
+    j.guard(
+        "1.6.6-rc.1 offers no update either",
+        rc["cli"]["update"].is_null(),
+        json!({ "version": text(&rc, "/cli/binary/version"), "update": rc["cli"]["update"] }),
+    );
+
+    j.step("an in-flight auto-update suppresses the offer, and completion keeps it clear");
+    set_state("current_version.txt", Some(BEFORE_SETUP));
+    set_state("available_version.txt", Some(WITH_SETUP));
+    set_state("events.log", None);
+    set_state("check_delay_ms.txt", Some("1200"));
+    set_state("upgrade_delay_ms.txt", Some("2500"));
+    j.call(&client, Request::RedetectBinaries {})
+        .await
+        .expect("redetect");
+    let pre = j
+        .call(&client, Request::GetSetupStatus {})
+        .await
+        .expect("get_setup_status");
+    let c_auto = server.client();
+    let auto_task = tokio::spawn(async move {
+        c_auto
+            .auto_update_hyprlayer_cli("0.11.0".into())
+            .await
+            .expect("auto_update")
+    });
+    let saw_check = wait_for_event(&state_dir, "check:start");
+    let during_check = j
+        .call(&client, Request::GetSetupStatus {})
+        .await
+        .expect("status during check");
+    let saw_upgrade = wait_for_event(&state_dir, "upgrade:start");
+    let during_upgrade = j
+        .call(&client, Request::GetSetupStatus {})
+        .await
+        .err()
+        .map(|e| e.code);
+    let outcome = auto_task.await.expect("join auto_update");
+    let after_auto = j
+        .call(&client, Request::GetSetupStatus {})
+        .await
+        .expect("status after auto_update");
+    j.guard(
+        "offer hides during check, upgrade reports cli_updating, and 1.6.6 keeps it cleared",
+        text(&pre, "/cli/update/version") == WITH_SETUP
+            && saw_check
+            && during_check["cli"]["update"].is_null()
+            && saw_upgrade
+            && during_upgrade.as_deref() == Some("cli_updating")
+            && outcome
+                == CliAutoUpdateOutcome::Updated {
+                    from: Some(BEFORE_SETUP.into()),
+                    to: WITH_SETUP.into(),
+                    origin: CliInstallOrigin::Homebrew,
+                }
+            && text(&after_auto, "/cli/binary/version") == WITH_SETUP
+            && after_auto["cli"]["update"].is_null(),
+        json!({
+            "before": text(&pre, "/cli/update/version"),
+            "duringCheck": during_check["cli"]["update"],
+            "duringUpgrade": during_upgrade,
+            "afterVersion": text(&after_auto, "/cli/binary/version"),
+            "afterUpdate": after_auto["cli"]["update"],
+        }),
+    );
+
+    j.step("failed or skipped auto-update brings the offer back");
+    set_state("current_version.txt", Some(BEFORE_SETUP));
+    set_state("available_version.txt", Some(WITH_SETUP));
+    set_state("events.log", None);
+    set_state("check_delay_ms.txt", Some("600"));
+    set_state("upgrade_delay_ms.txt", None);
+    set_state("upgrade_fail.flag", Some("1"));
+    j.call(&client, Request::RedetectBinaries {})
+        .await
+        .expect("redetect");
+    let c_fail = server.client();
+    let fail_task = tokio::spawn(async move {
+        c_fail
+            .auto_update_hyprlayer_cli("0.12.0".into())
+            .await
+            .expect("auto_update fail")
+    });
+    let saw_fail_check = wait_for_event(&state_dir, "check:start");
+    let during_fail = j
+        .call(&client, Request::GetSetupStatus {})
+        .await
+        .expect("status during failed check");
+    let fail_outcome = fail_task.await.expect("join failed auto_update");
+    let after_fail = j
+        .call(&client, Request::GetSetupStatus {})
+        .await
+        .expect("status after failed auto_update");
+    set_state("upgrade_fail.flag", None);
+    set_state("check_delay_ms.txt", None);
+    set_marker("scoop");
+    let skip_outcome = client
+        .auto_update_hyprlayer_cli("0.13.0".into())
+        .await
+        .expect("auto_update skip");
+    let after_skip = j
+        .call(&client, Request::GetSetupStatus {})
+        .await
+        .expect("status after skipped auto_update");
+    j.guard(
+        "failed and skipped runs leave 1.6.5 offering 1.6.6 again",
+        saw_fail_check
+            && during_fail["cli"]["update"].is_null()
+            && matches!(fail_outcome, CliAutoUpdateOutcome::Failed { .. })
+            && text(&after_fail, "/cli/update/version") == WITH_SETUP
+            && skip_outcome
+                == CliAutoUpdateOutcome::Skipped {
+                    skip: CliAutoUpdateSkip::UnsupportedOrigin {
+                        origin: CliInstallOrigin::Scoop,
+                    },
+                }
+            && text(&after_skip, "/cli/update/version") == WITH_SETUP,
+        json!({
+            "duringFail": during_fail["cli"]["update"],
+            "afterFail": text(&after_fail, "/cli/update/version"),
+            "afterSkip": text(&after_skip, "/cli/update/version"),
+        }),
+    );
+
+    j.finish();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sandbox_cli_routes() {
+    let sandbox = Sandbox::new();
+    let appdata = sandbox.root.join("win-appdata");
+    let config_dir = appdata.join("hyprlayer");
+    let real_log = sandbox.root.join("real-cli.log");
+    let log_path = real_log.display().to_string().replace('\\', "/");
+    let real_cli = sandbox.write_script(
+        &sandbox.root.join("real-hyprlayer"),
+        &format!(
+            "#!/bin/sh\necho \"$*\" >> '{log_path}'\n[ \"$1\" = --version ] && echo 'hyprlayer {WITH_SETUP}'\n",
+        ),
+    );
+    let wrapper = PathBuf::from(env!("CARGO_BIN_EXE_sandbox_cli"));
+    let run = |args: &[&str]| {
+        Command::new(&wrapper)
+            .args(args)
+            .env_clear()
+            .envs(sandbox.server_env())
+            .env("APPDATA", &appdata)
+            .env("HYPRLAYER_E2E_CLI_VERSION", WITH_SETUP)
+            .env("HYPRLAYER_E2E_REAL_CLI", &real_cli)
+            .output()
+            .expect("run sandbox_cli")
+    };
+    let real_calls = || std::fs::read_to_string(&real_log).unwrap_or_default();
+
+    let mut j = Journey::new("sandbox_cli_routes", &sandbox);
+
+    j.step("seeded sandbox answers ai status with four linked providers");
+    std::fs::create_dir_all(
+        config_dir
+            .join(hyprlayer_e2e::windows_cli::STORE_DIR)
+            .join(WITH_SETUP),
+    )
+    .expect("seed e2e-agents");
+    let read_only = run(&["ai", "status", "--json", "--read-only"]);
+    let plain = run(&["ai", "status", "--json"]);
+    let parsed: Value = serde_json::from_slice(&read_only.stdout).expect("parse status json");
+    let providers: Vec<(String, bool)> = parsed["providers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|p| (text(p, "/id"), p["linked"] == json!(true)))
+        .collect();
+    j.guard(
+        "both status forms succeed offline with all four providers linked",
+        read_only.status.success()
+            && plain.status.success()
+            && real_calls().is_empty()
+            && parsed["installed"] == json!(true)
+            && providers
+                == vec![
+                    ("claude".into(), true),
+                    ("codex".into(), true),
+                    ("opencode".into(), true),
+                    ("antigravity".into(), true),
+                ],
+        json!({ "installed": parsed["installed"], "providers": providers, "realCalls": real_calls() }),
+    );
+
+    j.step("empty sandbox reports unlinked and ai reinstall links without invoking the real CLI");
+    std::fs::remove_dir_all(&config_dir).expect("clear sandbox config dir");
+    let empty_status = run(&["ai", "status", "--json", "--read-only"]);
+    let empty_json: Value =
+        serde_json::from_slice(&empty_status.stdout).expect("parse empty status");
+    let untouched = !config_dir.exists();
+    let reinstalls = [
+        run(&["ai", "reinstall"]),
+        run(&["ai", "reinstall", "--force"]),
+        run(&["ai", "reinstall", "--unpin"]),
+        run(&["ai", "reinstall", "--version", WITH_SETUP]),
+    ];
+    let after = run(&["ai", "status", "--json", "--read-only"]);
+    let after_json: Value = serde_json::from_slice(&after.stdout).expect("parse after status");
+    j.guard(
+        "empty status stays read-only and unlinked, and reinstall flips it without touching the real CLI",
+        empty_status.status.success()
+            && untouched
+            && empty_json["installed"] == json!(false)
+            && reinstalls.iter().all(|out| out.status.success())
+            && after_json["installed"] == json!(true)
+            && real_calls().is_empty(),
+        json!({
+            "emptyInstalled": empty_json["installed"],
+            "untouched": untouched,
+            "reinstallsOk": reinstalls.iter().all(|out| out.status.success()),
+            "afterInstalled": after_json["installed"],
+            "realCalls": real_calls(),
+        }),
+    );
+
+    j.step("disallowed flags are refused and --version passes through");
+    let outside = sandbox.root.join("outside.json").display().to_string();
+    let refused = [
+        run(&["ai", "reinstall", "--bogus"]),
+        run(&["ai", "reinstall", "--config-file", &outside]),
+        run(&["ai", "resolve", "--json"]),
+        run(&["thoughts", "init", "--yes", "--directory", "~/bad"]),
+    ];
+    let version = run(&["--version"]);
+    j.guard(
+        "disallowed calls never reach the real CLI, while --version does",
+        refused.iter().all(|out| !out.status.success())
+            && version.status.success()
+            && String::from_utf8_lossy(&version.stdout).trim() == format!("hyprlayer {WITH_SETUP}")
+            && real_calls().trim() == "--version",
+        json!({
+            "allRefused": refused.iter().all(|out| !out.status.success()),
+            "version": String::from_utf8_lossy(&version.stdout).trim(),
+            "realCalls": real_calls().trim(),
+        }),
+    );
+
+    j.finish();
 }

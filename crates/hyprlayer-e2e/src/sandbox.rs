@@ -477,6 +477,21 @@ impl Sandbox {
         self.write_pin("hyprlayer", path);
     }
 
+    pub fn link_agent_bundle(&self) {
+        let output = Command::new(&self.hyprlayer)
+            .args(["ai", "reinstall"])
+            .env_clear()
+            .envs(self.server_env())
+            .current_dir(&self.home)
+            .output()
+            .expect("run hyprlayer ai reinstall");
+        assert!(
+            output.status.success(),
+            "hyprlayer ai reinstall failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
     pub fn leave_out(&mut self, tools: &[&str]) {
         let settings_path = self.app_config.join("settings.json");
         let mut settings = self.read_json(&settings_path);
