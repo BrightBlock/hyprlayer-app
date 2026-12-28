@@ -341,8 +341,9 @@ impl HyprlayerRuntime {
 
         let config_cli =
             config_cli.unwrap_or_else(|| Arc::new(CliConfigCli::new(binaries.clone())));
-        let provider_http: Arc<dyn ProviderHttp + Send + Sync> =
-            Arc::new(ReqwestProviderHttp::new(PROVIDER_HTTP_TIMEOUT));
+        let provider_http: Arc<dyn ProviderHttp + Send + Sync> = Arc::new(
+            ReqwestProviderHttp::new(PROVIDER_HTTP_TIMEOUT, &environment),
+        );
         let cloud = CloudEndpoints::resolve(&environment);
         tracing::info!(
             "Cloud account: {} pool, sign-in at {}",

@@ -4,6 +4,15 @@ use crate::runtime::projects::MAX_PROJECT_ICON_MEGAPIXELS;
 use crate::scripts::ScriptKind;
 use crate::worktree::notes_guard;
 
+const UNTRUSTED_CERT_REMEDY: &str = "Add your network's root certificate to the system trust store, or set SSL_CERT_FILE and restart the Hyprlayer server.";
+
+fn untrusted_cert_remedy(detail: &str) -> String {
+    match crate::runtime::ports::unusable_cert_file_note(detail) {
+        Some(note) => format!("{UNTRUSTED_CERT_REMEDY} {note}."),
+        None => UNTRUSTED_CERT_REMEDY.into(),
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum CoreError {
     #[error("hyprlayer config not found at {path}")]
@@ -726,6 +735,16 @@ impl CoreError {
             } if program == "hyprlayer" => missing_git_identity(stderr_tail)
                 .map(|key| format!("Git's `{key}` isn't set, so the thoughts can't be committed."))
                 .unwrap_or_else(|| self.to_string()),
+            CoreError::AccountUnreachable { detail }
+                if crate::runtime::ports::is_untrusted_certificate(detail) =>
+            {
+                "Couldn't reach Hyprlayer Cloud: its TLS certificate isn't trusted.".into()
+            }
+            CoreError::SkillFetchFailed { detail }
+                if crate::runtime::ports::is_untrusted_certificate(detail) =>
+            {
+                "Couldn't reach the skill source: its TLS certificate isn't trusted.".into()
+            }
             other => other.to_string(),
         }
     }
@@ -1086,6 +1105,11 @@ impl CoreError {
             CoreError::SkillSourceInvalid { .. } => {
                 Some("Paste a github.com link or owner/repo.".into())
             }
+            CoreError::SkillFetchFailed { detail }
+                if crate::runtime::ports::is_untrusted_certificate(detail) =>
+            {
+                Some(untrusted_cert_remedy(detail))
+            }
             CoreError::SkillFetchFailed { .. } => {
                 Some("Check the link and your connection, then try again.".into())
             }
@@ -1107,6 +1131,11 @@ impl CoreError {
             | CoreError::AccountSignInTimedOut => Some("Sign in again.".into()),
             CoreError::AccountPortsBusy { .. } => {
                 Some("Quit whatever is using it, then sign in again.".into())
+            }
+            CoreError::AccountUnreachable { detail }
+                if crate::runtime::ports::is_untrusted_certificate(detail) =>
+            {
+                Some(untrusted_cert_remedy(detail))
             }
             CoreError::AccountUnreachable { .. } => {
                 Some("Check your connection, then sign in again.".into())

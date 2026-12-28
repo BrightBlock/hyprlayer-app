@@ -76,6 +76,7 @@ mod streaming_attach;
 mod sync_on_stop;
 mod terminal_resume;
 mod thoughts_new_dir;
+mod tls_private_ca;
 mod tool_install;
 mod tool_installed_while_away;
 // windows: covered; only a Mac is left out, where Homebrew's own CLI is found whatever PATH says

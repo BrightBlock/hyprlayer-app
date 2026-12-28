@@ -940,9 +940,21 @@ impl ProviderService<'_> {
             .paths
             .app_data_dir
             .join(catalog::CATALOG_CACHE_FILE);
-        let loaded = catalog::load(Some(&cache), force)
-            .await
-            .map_err(|detail| CoreError::Opencode { detail })?;
+        let loaded = catalog::load(Some(&cache), force, |url| async move {
+            let request = ProviderHttpRequest::new(url).timeout(catalog::CATALOG_FETCH_TIMEOUT);
+            let response = self
+                .runtime
+                .provider_http
+                .get(request)
+                .await
+                .map_err(|e| e.to_string())?;
+            if !(200..300).contains(&response.status) {
+                return Err(format!("HTTP {}", response.status));
+            }
+            Ok(response.body)
+        })
+        .await
+        .map_err(|detail| CoreError::Opencode { detail })?;
 
         // models.dev lags the gateways' real rosters, so a running server's own
         // registry decides which of a provider's models actually exist. An explicit
