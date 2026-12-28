@@ -125,6 +125,10 @@ impl SessionRegistry {
         (self.live.lock().await.get(id)).is_some_and(|s| s.handed.contains(nonce))
     }
 
+    pub(crate) async fn any_handed(&self, nonce: &str) -> bool {
+        (self.live.lock().await.values()).any(|s| s.handed.contains(nonce))
+    }
+
     /// For a message the harness refused or dropped, so it may be given it again.
     pub(crate) async fn unclaim(&self, id: &str, nonce: &str) {
         if let Some(session) = self.live.lock().await.get_mut(id) {

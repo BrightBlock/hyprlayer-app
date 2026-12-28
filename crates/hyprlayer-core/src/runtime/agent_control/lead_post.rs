@@ -359,11 +359,9 @@ impl AgentControlService<'_> {
 
     async fn pull_back(&self, message: &StoredMessage) -> Result<bool> {
         let _changing = self.runtime.lead_clearance.write().await;
-        if let Some((_, lead)) = self.seated(&message.to_project).await? {
-            let registry = &self.runtime.session_registry;
-            if registry.was_handed(&lead.id, &message.id).await {
-                return Ok(false);
-            }
+        // WHY: a Lead that is being replaced can still have it.
+        if self.runtime.session_registry.any_handed(&message.id).await {
+            return Ok(false);
         }
         let both_bypass = self
             .both_bypass(&message.from_project, &message.to_project)
