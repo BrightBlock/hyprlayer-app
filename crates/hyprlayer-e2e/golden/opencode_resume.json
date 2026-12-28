@@ -355,6 +355,27 @@
       "guards": [
         {
           "evidence": {
+            "heard": [
+              "end: interrupted",
+              "reply",
+              "handed back",
+              "end: failed",
+              "sent: Sent now, and read.",
+              "reply",
+              "end: completed"
+            ],
+            "leftWaiting": 0
+          },
+          "guard": "each is read or handed back, and OpenCode holds neither",
+          "ok": true
+        }
+      ],
+      "step": "a message sent now is read though the run it went to failed, and one behind it is handed back"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "expectedConflicts": [
               0,
               0,

@@ -350,6 +350,7 @@ impl Core {
             .filter(|sent| returned.contains(&sent.id))
             .map(|sent| {
                 let fresh = message_id();
+                self.known_items.extend(sent.inbox_id.take());
                 sent.post = sent.post.renewed(&fresh);
                 sent.inbox_id = sent.post.inbox_id();
                 sent.id = fresh;
@@ -411,6 +412,21 @@ impl Core {
         if taken_back.iter().any(|ids| ids.contains(&id)) {
             self.post(Post::CancelInbox { id });
         }
+    }
+
+    fn name_commands(&mut self, stored: &[Value], waiting: &[Value]) {
+        for item in self.unsettled(stored).iter().rev().chain(waiting) {
+            if stored_type(item) == "user" {
+                self.adopt_or_withdraw(stored_id(item));
+            }
+        }
+    }
+
+    fn unsettled<'a>(&self, stored: &'a [Value]) -> &'a [Value] {
+        let settled = stored
+            .iter()
+            .position(|message| self.settled.contains(stored_id(message)));
+        &stored[..settled.unwrap_or(stored.len())]
     }
 
     fn sent_as_prompt(&mut self, id: &str) {
@@ -577,10 +593,9 @@ impl Core {
         !self.turn.stop_targets.contains(&sent.id) && !self.turn.recalled.contains(&sent.id)
     }
 
-    fn newest_parked(&self) -> Option<String> {
-        (self.turn.undelivered.iter().rev())
-            .filter(|sent| self.turn.admitted.contains(&sent.id) && self.left_to_run(sent))
-            .find_map(|sent| sent.inbox_id.clone())
+    fn wakes(&self, item: &str) -> bool {
+        (self.turn.undelivered.iter())
+            .any(|sent| sent.inbox_id.as_deref() == Some(item) && self.left_to_run(sent))
     }
 
     // WHY: a message a second run also left unread is handed back, so a run that keeps failing is not
@@ -891,15 +906,8 @@ impl Core {
             *read = seq.max(*read);
         }
         self.xlate.forget_open_text();
-        let new = messages
-            .iter()
-            .take_while(|message| !self.settled.contains(stored_id(message)))
-            .count();
-        for item in messages[..new].iter().rev().chain(&inbox) {
-            if stored_type(item) == "user" {
-                self.adopt_or_withdraw(stored_id(item));
-            }
-        }
+        let new = self.unsettled(&messages).len();
+        self.name_commands(&messages, &inbox);
         let kept: HashSet<&str> = inbox.iter().chain(&messages).map(stored_id).collect();
         // WHY: with older messages unread, one that left the inbox may be among them.
         let older_unread = new == RESYNC_MESSAGES;
@@ -1506,34 +1514,49 @@ async fn send_post(
         Post::CancelInbox { id } => {
             let item = || core.upgrade().and_then(|c| lock(&c).inbox_id(&id));
             // WHY: a stopped command is withdrawn before a later send starts a run that reads it.
-            if item().is_none() {
-                let path = format!("/session/{session}/inbox");
-                let waiting = tokio::time::timeout(RESYNC_WAIT, list(server, &path)).await;
-                for left in waiting.into_iter().flatten().flatten() {
-                    if stored_type(&left) == "user" {
-                        with_core(&|c| drop(c.adopt(stored_id(&left))));
-                    }
-                }
-            }
-            let Some(item) = item() else {
-                return;
+            let looked_up = match item() {
+                Some(_) => Ok(()),
+                None => waiting(server, session, core).await.map(drop),
             };
-            let path = format!("/session/{session}/inbox/{item}");
-            if let Err(e) = sent(server.request(reqwest::Method::DELETE, &path)).await {
+            let found = looked_up
+                .and_then(|()| item().ok_or_else(|| "OpenCode holds no such message".to_string()));
+            let withdrawn = match found {
+                Ok(item) => {
+                    let path = format!("/session/{session}/inbox/{item}");
+                    let request = server.request(reqwest::Method::DELETE, &path);
+                    sent(request).await.map(drop).map_err(|e| e.to_string())
+                }
+                Err(e) => Err(e),
+            };
+            if let Err(e) = withdrawn {
                 tracing::warn!("opencode inbox cancel of {id} failed: {e}");
                 with_core(&|c| c.cancel_failed(&id));
             }
         }
         Post::Wake => {
-            let Some(item) = core.upgrade().and_then(|c| lock(&c).newest_parked()) else {
-                return;
+            let held = match waiting(server, session, core).await {
+                Ok(held) => held,
+                Err(e) => {
+                    tracing::warn!("opencode inbox of {session} could not be read to wake it: {e}");
+                    return;
+                }
             };
             // WHY: only a change of delivery to `steer` starts a run, and what waits is already `steer`.
-            for delivery in ["queue", "steer"] {
+            // One may leave the inbox under this, and a run reads the newest last.
+            for item in held.iter().rev().map(stored_id) {
+                if !core.upgrade().is_some_and(|c| lock(&c).wakes(item)) {
+                    continue;
+                }
                 let path = format!("/session/{session}/inbox/{item}");
-                let change = server.request(reqwest::Method::PATCH, &path);
-                if let Err(e) = sent(change.json(&json!({ "delivery": delivery }))).await {
-                    late_or_failed(&format!("inbox wake of {item}"), &e);
+                let deliver = async |delivery: &str| {
+                    let change = server.request(reqwest::Method::PATCH, &path);
+                    sent(change.json(&json!({ "delivery": delivery })))
+                        .await
+                        .inspect_err(|e| late_or_failed(&format!("inbox wake of {item}"), e))
+                };
+                let _ = deliver("queue").await;
+                if deliver("steer").await.is_ok() {
+                    return;
                 }
             }
         }
@@ -1609,6 +1632,29 @@ async fn note_stop(server: &OpenCodeServer, session: &str, why: NoteFor) -> Opti
         })
         .ok()
         .map(|_| id)
+}
+
+async fn waiting(
+    server: &OpenCodeServer,
+    session: &str,
+    core: &Weak<StdMutex<Core>>,
+) -> Result<Vec<Value>, String> {
+    let read = async {
+        let held = list(server, &format!("/session/{session}/inbox")).await?;
+        let unnamed = core
+            .upgrade()
+            .is_some_and(|c| !lock(&c).turn.adopting.is_empty());
+        if unnamed {
+            let stored = stored_messages(server, session, RESYNC_MESSAGES).await?;
+            if let Some(core) = core.upgrade() {
+                lock(&core).name_commands(&stored, &held);
+            }
+        }
+        Ok(held)
+    };
+    tokio::time::timeout(RESYNC_WAIT, read)
+        .await
+        .unwrap_or_else(|_| Err("no answer in time".to_string()))
 }
 
 async fn parked_note(server: &OpenCodeServer, session: &str) -> Option<String> {
