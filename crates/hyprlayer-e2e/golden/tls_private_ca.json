@@ -62,6 +62,19 @@
       "guards": [
         {
           "evidence": {
+            "fileNotBlamed": true,
+            "version": "9.9.9-ca"
+          },
+          "guard": "a slow SSL_CERT_DIR does not drop SSL_CERT_FILE or blame it",
+          "ok": true
+        }
+      ],
+      "step": "with a slow SSL_CERT_DIR beside a valid SSL_CERT_FILE, the file still works and is not blamed"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "notesEmpty": true,
             "skillError": {
               "code": "skill_fetch_failed",

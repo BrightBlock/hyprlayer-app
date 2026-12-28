@@ -503,6 +503,9 @@ async fn tls_private_ca() {
     let corrupt_path = sandbox.root.join("corrupt-ca.pem");
     std::fs::write(&corrupt_path, CORRUPT_DER_PEM).expect("write corrupt PEM");
     let missing_path = sandbox.root.join("no-such-ca.pem");
+    let slow_dir = sandbox.root.join("slow-ca-dir");
+    std::fs::create_dir_all(&slow_dir).expect("create slow CA dir");
+    populate_slow_cert_dir(&slow_dir);
 
     sandbox.set_env("HTTPS_PROXY", proxy.url());
     sandbox.set_env(
@@ -578,6 +581,35 @@ async fn tls_private_ca() {
         json!({
             "version": version,
             "skill": skill,
+        }),
+    );
+
+    j.step(
+        "with a slow SSL_CERT_DIR beside a valid SSL_CERT_FILE, the file still works and is not blamed",
+    );
+    sandbox.set_env("SSL_CERT_FILE", &ca_a_path);
+    sandbox.set_env("SSL_CERT_DIR", &slow_dir);
+    sandbox.set_env(
+        "HYPRLAYER_SKILLS_API_URL",
+        format!("https://{OTHER_CA_HOST}"),
+    );
+    let (notes, other_skills, _) = probe_endpoints(&mut j, &sandbox).await;
+    let version = first_version(&notes);
+    let file_not_blamed = other_skills.err().is_some_and(|e| {
+        e.code == "skill_fetch_failed"
+            && e.message.contains("certificate")
+            && e.remedy
+                .as_deref()
+                .is_some_and(|r| !r.contains("SSL_CERT_FILE is set to"))
+    });
+    sandbox.set_env("SSL_CERT_DIR", "");
+    sandbox.set_env("HYPRLAYER_SKILLS_API_URL", format!("https://{SKILLS_HOST}"));
+    j.guard(
+        "a slow SSL_CERT_DIR does not drop SSL_CERT_FILE or blame it",
+        version.as_deref() == Some("9.9.9-ca") && file_not_blamed,
+        json!({
+            "version": version,
+            "fileNotBlamed": file_not_blamed,
         }),
     );
 
@@ -737,4 +769,24 @@ async fn tls_private_ca() {
     );
 
     j.finish();
+}
+
+fn populate_slow_cert_dir(dir: &std::path::Path) {
+    use std::io::{BufWriter, Write as _};
+    let first = dir.join("chunk-00.pem");
+    let mut writer = BufWriter::new(std::fs::File::create(&first).expect("create slow PEM file"));
+    let mut bytes = [0u8; 48];
+    for i in 0..50_000u32 {
+        bytes[..4].copy_from_slice(&i.to_le_bytes());
+        let b64 = STANDARD.encode(bytes);
+        writeln!(
+            writer,
+            "-----BEGIN CERTIFICATE-----\n{b64}\n-----END CERTIFICATE-----"
+        )
+        .expect("write slow PEM block");
+    }
+    writer.flush().expect("flush slow PEM file");
+    for n in 1..24u32 {
+        std::fs::copy(&first, dir.join(format!("chunk-{n:02}.pem"))).expect("copy slow PEM file");
+    }
 }

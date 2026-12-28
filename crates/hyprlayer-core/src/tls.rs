@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rustls::client::WebPkiServerVerifier;
 use rustls::pki_types::CertificateDer;
@@ -44,9 +44,14 @@ pub(crate) struct LoadedTls {
 
 type Loaded = (Vec<CertificateDer<'static>>, Option<String>);
 
+enum CertPart {
+    File(Result<Vec<CertificateDer<'static>>, String>),
+    Extra(Vec<CertificateDer<'static>>),
+}
+
 pub(crate) fn load(env: CertEnv) -> LoadedTls {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let (extra_roots, unusable_file) = load_env_with_timeout(env);
+    let (extra_roots, unusable_file) = load_certs_with_timeout(env);
     let mut config = build_client_config(provider, extra_roots);
     // WHY: reqwest's `use_preconfigured_tls` skips ALPN setup, and hyprlayer-core enables HTTP/1.1 only.
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
@@ -56,21 +61,59 @@ pub(crate) fn load(env: CertEnv) -> LoadedTls {
     }
 }
 
-fn load_env_with_timeout(env: CertEnv) -> Loaded {
-    if env.file.is_none() && env.dirs.is_empty() {
-        return (Vec::new(), None);
-    }
-    let timeout_note = env
+fn load_certs_with_timeout(env: CertEnv) -> Loaded {
+    let mut unusable_file = env
         .file
         .as_deref()
         .map(|path| unusable(path, "reading it took too long"));
     let (send, recv) = mpsc::channel();
-    // WHY: bound reading SSL_CERT_FILE/SSL_CERT_DIR on a helper thread so a stalled path cannot hang requests.
-    std::thread::spawn(move || {
-        let _ = send.send(from_env(env));
-    });
-    recv.recv_timeout(LOAD_LIMIT)
-        .unwrap_or_else(|_| (Vec::new(), timeout_note))
+    let mut spawned = false;
+
+    // WHY: read SSL_CERT_FILE, each SSL_CERT_DIR entry, and (on Linux) each system bundle/dir on
+    // separate threads so one stalled folder never drops or blames certificates already loaded.
+    if let Some(path) = env.file {
+        spawned = true;
+        let send = send.clone();
+        std::thread::spawn(move || {
+            let res = read_cert_file(&path).map_err(|e| unusable(&path, &e));
+            let _ = send.send(CertPart::File(res));
+        });
+    }
+    for dir in env.dirs {
+        spawned = true;
+        let send = send.clone();
+        std::thread::spawn(move || {
+            let found = rustls_native_certs::load_certs_from_paths(None, Some(&dir)).certs;
+            let _ = send.send(CertPart::Extra(filter_authorities(found)));
+        });
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        spawned |= spawn_linux_system_sources(&send);
+    }
+    drop(send);
+
+    if !spawned {
+        return (Vec::new(), None);
+    }
+
+    let mut certs = Vec::new();
+    let deadline = Instant::now() + LOAD_LIMIT;
+    while let Ok(part) = recv.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        match part {
+            CertPart::File(Ok(found)) => {
+                certs.extend(found);
+                unusable_file = None;
+            }
+            CertPart::File(Err(why)) => {
+                unusable_file = Some(why);
+            }
+            CertPart::Extra(found) => certs.extend(found),
+        }
+    }
+    certs.sort_unstable_by(|a, b| a.as_ref().cmp(b.as_ref()));
+    certs.dedup();
+    (certs, unusable_file)
 }
 
 #[cfg(any(target_os = "macos", windows))]
@@ -92,17 +135,9 @@ fn build_client_config(
     provider: Arc<rustls::crypto::CryptoProvider>,
     extra_roots: Vec<CertificateDer<'static>>,
 ) -> ClientConfig {
-    let (send, recv) = mpsc::channel();
-    // WHY: load distro certificate paths on a helper thread with a deadline so a stalled mount cannot hang requests.
-    std::thread::spawn(move || {
-        let _ = send.send(linux_system_certs());
-    });
     let mut roots = RootCertStore {
         roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
     };
-    if let Ok(system) = recv.recv_timeout(LOAD_LIMIT) {
-        roots.add_parsable_certificates(system);
-    }
     roots.add_parsable_certificates(extra_roots);
     let verifier = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider.clone())
         .build()
@@ -245,24 +280,6 @@ fn unusable(path: &Path, why: &str) -> String {
     )
 }
 
-fn from_env(env: CertEnv) -> Loaded {
-    let mut certs = Vec::new();
-    let mut why = None;
-    if let Some(path) = &env.file {
-        match read_cert_file(path) {
-            Ok(found) => certs = found,
-            Err(e) => why = Some(unusable(path, &e)),
-        }
-    }
-    for dir in &env.dirs {
-        let found = rustls_native_certs::load_certs_from_paths(None, Some(dir)).certs;
-        certs.extend(filter_authorities(found));
-    }
-    certs.sort_unstable_by(|a, b| a.as_ref().cmp(b.as_ref()));
-    certs.dedup();
-    (certs, why)
-}
-
 fn read_cert_file(path: &Path) -> Result<Vec<CertificateDer<'static>>, String> {
     // WHY: reading a directory, FIFO, or character device can block forever.
     if !std::fs::metadata(path)
@@ -301,7 +318,7 @@ fn filter_authorities(certs: Vec<CertificateDer<'static>>) -> Vec<CertificateDer
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
-fn linux_system_certs() -> Vec<CertificateDer<'static>> {
+fn spawn_linux_system_sources(send: &mpsc::Sender<CertPart>) -> bool {
     const BUNDLES: &[&str] = &[
         "/etc/ssl/certs/ca-certificates.crt",
         "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
@@ -309,17 +326,24 @@ fn linux_system_certs() -> Vec<CertificateDer<'static>> {
         "/etc/ssl/ca-bundle.pem",
         "/etc/ssl/cert.pem",
     ];
-    let mut certs = Vec::new();
+    let mut spawned = false;
     for bundle in BUNDLES.iter().map(Path::new).filter(|p| p.is_file()) {
-        certs.extend(rustls_native_certs::load_certs_from_paths(Some(bundle), None).certs);
+        spawned = true;
+        let send = send.clone();
+        std::thread::spawn(move || {
+            let found = rustls_native_certs::load_certs_from_paths(Some(bundle), None).certs;
+            let _ = send.send(CertPart::Extra(filter_authorities(found)));
+        });
     }
     for dir in openssl_probe::candidate_cert_dirs() {
-        certs.extend(rustls_native_certs::load_certs_from_paths(None, Some(dir)).certs);
+        spawned = true;
+        let send = send.clone();
+        std::thread::spawn(move || {
+            let found = rustls_native_certs::load_certs_from_paths(None, Some(dir)).certs;
+            let _ = send.send(CertPart::Extra(filter_authorities(found)));
+        });
     }
-    certs = filter_authorities(certs);
-    certs.sort_unstable_by(|a, b| a.as_ref().cmp(b.as_ref()));
-    certs.dedup();
-    certs
+    spawned
 }
 
 fn is_certificate_authority(der: &[u8]) -> bool {
