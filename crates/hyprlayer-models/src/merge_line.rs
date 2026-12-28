@@ -37,6 +37,7 @@ vocabulary!(MergeRefusal, unknown reads as NotOpen, {
     Merging = "merging",
     ApprovalOutdated = "approval_outdated",
     GithubQueue = "github_queue",
+    UserOnly = "user_only",
 });
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -146,6 +147,9 @@ pub struct MergeGroup {
 )]
 pub enum MergeLineState {
     Running,
+    CheckingTarget {
+        since: f64,
+    },
     Held {
         hold: MergeHold,
         detail: String,
