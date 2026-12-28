@@ -76,6 +76,7 @@ pub enum SetupCommand {
     Shell(String),
     /// The hyprlayer CLI with these arguments.
     Cli(Vec<String>),
+    LeadCodexSignIn,
 }
 
 impl Kind {
@@ -129,7 +130,9 @@ impl Kind {
     pub(in crate::features::terminal) fn owns_pty(&self) -> bool {
         matches!(
             self,
-            Self::Shell { .. } | Self::Agent { .. } | Self::Setup(_)
+            Self::Shell { .. }
+                | Self::Agent { .. }
+                | Self::Setup(SetupCommand::Shell(_) | SetupCommand::Cli(_))
         )
     }
 }

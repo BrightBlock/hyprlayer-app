@@ -4,7 +4,7 @@
 pub(crate) mod checks;
 pub(crate) mod decide;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
@@ -462,19 +462,22 @@ impl GoalRunners {
 }
 
 /// Re-arms the goals a previous server left running, once a client's environment is back.
-pub(crate) async fn resume_running(runners: &Arc<GoalRunners>, runtime: &Weak<HyprlayerRuntime>) {
+pub(crate) async fn resume_running(
+    runners: &Arc<GoalRunners>,
+    runtime: &Weak<HyprlayerRuntime>,
+) -> HashSet<String> {
     let Some(rt) = runtime.upgrade() else {
-        return;
+        return HashSet::new();
     };
     let mut arrived = rt.overlay_arrived.subscribe();
     let db = rt.db.clone();
     drop(rt);
     match blocking(move || db.goals_with_status(GoalStatus::Running)).await {
-        Ok(running) if running.is_empty() => return,
+        Ok(running) if running.is_empty() => return HashSet::new(),
         Ok(_) => {}
         Err(e) => {
             tracing::warn!("goals a previous run left running were not read: {e}");
-            return;
+            return HashSet::new();
         }
     }
     // Without it a relaunched harness and its checks miss the client's SSH_AUTH_SOCK and LANG.
@@ -485,38 +488,51 @@ pub(crate) async fn resume_running(runners: &Arc<GoalRunners>, runtime: &Weak<Hy
         tracing::info!("no client environment within {OVERLAY_WAIT:?}; resuming goals without it");
     }
     let Some(rt) = runtime.upgrade() else {
-        return;
+        return HashSet::new();
     };
     let db = rt.db.clone();
     let running = match blocking(move || db.goals_with_status(GoalStatus::Running)).await {
         Ok(running) => running,
         Err(e) => {
             tracing::warn!("goals a previous run left running were not read: {e}");
-            return;
+            return HashSet::new();
         }
     };
-    for row in running {
-        let id = row.goal.id.clone();
-        if let Err(e) = resume_one(runners, &rt, &id).await {
-            tracing::warn!("goal {id}: not resumed after the restart: {e}");
+    let mut handed_over = HashSet::new();
+    for Goal { id, session_id, .. } in running.into_iter().map(|row| row.goal) {
+        match resume_one(runners, &rt, &id).await {
+            Ok(Resumed::LeftAlone) => {}
+            Ok(Resumed::HandedOver) => {
+                handed_over.insert(session_id);
+            }
+            Err(e) => tracing::warn!("goal {id}: not resumed after the restart: {e}"),
         }
     }
+    handed_over
+}
+
+enum Resumed {
+    HandedOver,
+    LeftAlone,
 }
 
 async fn resume_one(
     runners: &Arc<GoalRunners>,
     rt: &HyprlayerRuntime,
     goal_id: &str,
-) -> Result<()> {
+) -> Result<Resumed> {
     let step = {
         let _transition = runners.transitions.lock().await;
         let (db, id) = (rt.db.clone(), goal_id.to_string());
         let Some(row) = blocking(move || db.goal(&id)).await? else {
-            return Ok(());
+            return Ok(Resumed::LeftAlone);
         };
         // A client's resume may have got here first.
-        if row.goal.status != GoalStatus::Running || runners.has_runner(goal_id) {
-            return Ok(());
+        if runners.has_runner(goal_id) {
+            return Ok(Resumed::HandedOver);
+        }
+        if row.goal.status != GoalStatus::Running {
+            return Ok(Resumed::LeftAlone);
         }
         let resumes = row.restart_resumes.saturating_add(1);
         // A pause or stop already accepted concludes as soon as the runner opens.
@@ -537,19 +553,20 @@ async fn resume_one(
         };
         let (db, id) = (rt.db.clone(), goal_id.to_string());
         let Some(written) = blocking(move || db.update_goal_state(&id, update)).await? else {
-            return Ok(());
+            return Ok(Resumed::LeftAlone);
         };
         announce(&rt.events, &written.goal);
         if looping {
             tracing::info!("goal {goal_id}: pauses as restart_loop after {resumes} restarts");
-            return Ok(());
+            return Ok(Resumed::LeftAlone);
         }
         tracing::info!(
             "goal {goal_id}: resuming after a server restart ({resumes} of {MAX_RESTART_RESUMES})"
         );
         row.goal.step
     };
-    runners.spawn(goal_id, None, StartMode::Resume { step })
+    runners.spawn(goal_id, None, StartMode::Resume { step })?;
+    Ok(Resumed::HandedOver)
 }
 
 pub struct GoalService<'a> {

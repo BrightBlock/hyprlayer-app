@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use gpui::{App, AppContext as _, Context, Entity};
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::session::transcript::Attachment;
-use hyprlayer_core::models::QuestionAnswers;
+use hyprlayer_core::models::{LeadCodexSignIn, QuestionAnswers};
 use hyprlayer_core::{Harness, PermissionMode};
 use hyprlayer_proto::WireError;
 
@@ -13,14 +13,25 @@ use super::super::question::QuestionDraft;
 use super::super::store::{
     self, Ctx, Effect, Link, Logins, Outgoing, QueuedMessage, SessionEntry, Timing,
 };
-use super::{AUTH_POLL, Ack, Delivery, Job, Msg, SessionModel, SessionNotice, mint, now_ms};
+use super::{
+    AUTH_POLL, Ack, Delivery, Job, Msg, SessionModel, SessionNotice, SignInAt, mint, now_ms,
+};
 use crate::error::UiError;
-use crate::navigation::{HarnessTab, SignIns};
+use crate::features::session::lead_sign_in;
+use crate::navigation::{SignIns, SignedIn};
 
 impl SessionModel {
     pub(super) fn signed_in(&mut self, cx: &mut Context<Self>) {
-        let latest = cx.global::<SignIns>().latest;
-        if self.auth_card().map(HarnessTab::from) == latest && latest.is_some() {
+        let wanted = self
+            .auth_card()
+            .and_then(|harness| match self.sign_in_at(cx) {
+                SignInAt::Harness => Some(SignedIn::Harness(harness.into())),
+                SignInAt::Lead => Some(SignedIn::LeadCodex(
+                    self.connection.read(cx).target().name(),
+                )),
+                SignInAt::Unknown => None,
+            });
+        if wanted.is_some() && wanted == cx.global::<SignIns>().latest && !self.lead_signed_out() {
             self.retry_auth(cx);
         }
     }
@@ -297,6 +308,12 @@ impl SessionModel {
         self.step(cx, |e, _| store::retry_auth(e));
     }
 
+    pub fn retry_lead_auth(&mut self, cx: &mut Context<Self>) {
+        self.clear_error(cx);
+        self.retry_auth(cx);
+        cx.notify();
+    }
+
     /// The window came forward: the user may have just signed in elsewhere.
     pub fn check_auth(&mut self, cx: &mut Context<Self>) {
         self.check_logins(cx);
@@ -315,6 +332,56 @@ impl SessionModel {
         store::open_auth_prompt(&entry.view).and(entry.harness)
     }
 
+    pub fn lead_signed_out(&self) -> bool {
+        self.error.as_ref().is_some_and(lead_sign_in::needed)
+    }
+
+    pub fn sign_in_at(&self, cx: &App) -> SignInAt {
+        let legacy = (self.connection.read(cx).client())
+            .is_some_and(|client| !client.server_features().lead_codex_sign_in);
+        match self.lead && self.auth_card() == Some(Harness::Codex) && !legacy {
+            true => self.sign_in_at,
+            false => SignInAt::Harness,
+        }
+    }
+
+    pub fn draws_sign_in_card(&self, cx: &App) -> bool {
+        self.sign_in_at(cx) != SignInAt::Unknown && !self.lead_signed_out()
+    }
+
+    pub(super) fn sign_in_placed(
+        &mut self,
+        check: u64,
+        result: Result<LeadCodexSignIn, WireError>,
+        cx: &mut Context<Self>,
+    ) {
+        if check != self.auth_check {
+            return;
+        }
+        match result {
+            Ok(LeadCodexSignIn { own: true, .. }) => {
+                self.sign_in_at = SignInAt::Lead;
+                self.structural_rev += 1;
+                cx.notify();
+                self.check_logins(cx);
+            }
+            Ok(_) => {
+                self.sign_in_at = SignInAt::Harness;
+                self.structural_rev += 1;
+                cx.notify();
+                self.check_logins(cx);
+            }
+            Err(e) => {
+                log::warn!("reading {}'s sign-in home failed: {}", self.id, e.message);
+                if self.auth_card().is_some() {
+                    self.after(AUTH_POLL, Msg::AuthDue(check));
+                } else {
+                    self.auth_polling = false;
+                }
+            }
+        }
+    }
+
     /// Starts the poll when a card shows; it stops itself once none does.
     pub(super) fn watch_auth(&mut self, cx: &mut Context<Self>) {
         if !self.auth_polling {
@@ -328,12 +395,25 @@ impl SessionModel {
         };
         self.auth_polling = true;
         self.auth_check += 1;
-        let check = self.auth_check;
-        self.rpc(
-            cx,
-            move |client| async move { logins(&client, harness).await },
-            move |result| Msg::AuthChecked(check, result),
-        );
+        let (check, id) = (self.auth_check, self.id.clone());
+        match self.sign_in_at(cx) {
+            SignInAt::Unknown => self.rpc(
+                cx,
+                // server-compat: gated on lead_codex_sign_in
+                move |client| async move { client.get_lead_codex_sign_in(id).await },
+                move |result| Msg::SignInPlaced(check, result),
+            ),
+            SignInAt::Lead => self.rpc(
+                cx,
+                move |client| async move { lead_login(&client, id).await },
+                move |result| Msg::AuthChecked(check, result),
+            ),
+            SignInAt::Harness => self.rpc(
+                cx,
+                move |client| async move { logins(&client, harness).await },
+                move |result| Msg::AuthChecked(check, result),
+            ),
+        }
     }
 
     pub(super) fn auth_checked(
@@ -357,6 +437,7 @@ impl SessionModel {
             self.after(AUTH_POLL, Msg::AuthDue(check));
         } else {
             self.auth_polling = false;
+            self.sign_in_at = SignInAt::Unknown;
         }
     }
 
@@ -402,7 +483,9 @@ impl SessionModel {
             .is_some_and(|e| store::is_working(&e.view))
         {
             self.worked_at = Some(Instant::now());
-            self.clear_error(cx);
+            if !self.lead_signed_out() {
+                self.clear_error(cx);
+            }
         }
         self.settle_acks();
         self.keep_unsent(cx);
@@ -593,6 +676,16 @@ impl SessionModel {
             let _ = tx.send(msg);
         });
     }
+}
+
+async fn lead_login(client: &RpcClient, id: String) -> Result<Logins, WireError> {
+    // server-compat: gated on lead_codex_sign_in
+    let status = client.get_lead_codex_sign_in(id).await?;
+    Ok(status
+        .signed_in
+        .then(|| "codex-lead".to_string())
+        .into_iter()
+        .collect())
 }
 
 /// The logins `harness`'s sign-in check reports.

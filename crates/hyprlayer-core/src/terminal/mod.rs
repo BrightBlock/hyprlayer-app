@@ -458,6 +458,7 @@ pub struct RingReader {
     cursor: u64,
     done: bool,
     seat: Option<ReaderSeat>,
+    lease: Option<Arc<dyn std::any::Any + Send + Sync>>,
 }
 
 impl Drop for RingReader {
@@ -477,8 +478,14 @@ impl RingReader {
             cursor,
             done: false,
             seat: None,
+            lease: None,
         };
         (reader, resumed)
+    }
+
+    pub fn with_lease(mut self, lease: Arc<dyn std::any::Any + Send + Sync>) -> Self {
+        self.lease = Some(lease);
+        self
     }
 
     /// `viewer`'s reader: it counts toward the pty's size until dropped, and a viewer that
@@ -843,6 +850,10 @@ impl PtySession {
             }
             let _ = s.killer.lock().unwrap().kill();
         });
+    }
+
+    pub fn exited(&self) -> Option<Option<i32>> {
+        self.sizing.ring.inner.lock().unwrap().exited
     }
 
     /// Whether every process the terminal started has exited, so none holds its cwd open.

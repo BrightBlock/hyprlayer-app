@@ -15,6 +15,7 @@ use super::events::{ExitOutcome, SessionEvent};
 use super::protocol::{self, Block, Origin, ParsedLine};
 use crate::agent::{
     AskReply, AskTaken, ContextReply, KillFlag, Message, Pace, UsageSoFar, declined_message,
+    read_message,
 };
 use crate::error::{CoreError, Result};
 use crate::pipeline::from_hyprlayer;
@@ -109,6 +110,7 @@ struct Inbox {
     busy: bool,
     lifecycle: Option<bool>,
     waiting: Vec<Waiting>,
+    shown_unread: HashMap<String, String>,
     calls: Vec<Call>,
     armed: Option<String>,
     cut: bool,
@@ -276,9 +278,50 @@ impl Inbox {
             .collect();
         let echoes = match lifecycle {
             true => Vec::new(),
-            false => self.waiting.drain(..).map(|waiting| waiting.echo).collect(),
+            false => std::mem::take(&mut self.waiting)
+                .into_iter()
+                .map(|waiting| {
+                    self.shown_unread
+                        .extend(message_id(&waiting.echo).map(|id| (waiting.wire, id)));
+                    waiting.echo
+                })
+                .collect(),
         };
         (lines, echoes)
+    }
+
+    // WHY: a claude without lifecycle frames shows that it read a message only by what it puts out
+    // next, and its first `init` can come before that.
+    fn read_by(&mut self, line: &ParsedLine) -> Vec<SessionEvent> {
+        let answers = match line {
+            ParsedLine::Init { .. } => self.lifecycle == Some(false),
+            ParsedLine::Assistant {
+                parent_id: None, ..
+            }
+            | ParsedLine::PartialText {
+                parent_id: None, ..
+            }
+            | ParsedLine::CanUseTool { .. }
+            | ParsedLine::Result { .. } => self.lifecycle != Some(true),
+            _ => false,
+        };
+        match answers {
+            true => self
+                .shown_unread
+                .drain()
+                .map(|(_, id)| read_message(id))
+                .collect(),
+            false => Vec::new(),
+        }
+    }
+
+    // WHY: a message on show is the turn a Stop cuts, so it is not given again; a notice of ours is.
+    fn read_by_stop(&mut self) -> Vec<SessionEvent> {
+        let notices = &self.stop.notices;
+        self.shown_unread
+            .extract_if(|wire, _| !notices.contains_key(wire))
+            .map(|(_, id)| read_message(id))
+            .collect()
     }
 
     fn withdraw_unwritten(&mut self, client_message_id: &str) -> bool {
@@ -312,26 +355,43 @@ impl Inbox {
     }
 
     /// `None` for another command's frame; otherwise what our own frame emits.
-    fn frame(&mut self, wire: &str, state: &str) -> Option<Option<SessionEvent>> {
+    fn frame(&mut self, wire: &str, state: &str) -> Option<Vec<SessionEvent>> {
         if !self.own.contains(wire) {
             return None;
         }
         Some(match state {
-            "queued" => None,
+            "queued" => Vec::new(),
             "started" => {
                 self.busy = true;
                 self.cut = false;
-                self.take(wire)
+                let echo = self.take(wire);
+                let read = echo.as_ref().and_then(message_id);
+                let read = read.or_else(|| self.shown_unread.remove(wire));
+                echo.into_iter().chain(read.map(read_message)).collect()
             }
             _ => {
                 self.own.remove(wire);
                 self.stop.notices.remove(wire);
                 let withdrawn = self.cancelling.remove(wire);
+                let shown = self.shown_unread.remove(wire);
+                let read = shown.filter(|_| state == "completed").map(read_message);
                 self.take(wire)
                     .filter(|_| !withdrawn)
                     .and_then(|echo| declined_message(&echo))
+                    .or(read)
+                    .into_iter()
+                    .collect()
             }
         })
+    }
+}
+
+fn message_id(echo: &SessionEvent) -> Option<String> {
+    match echo {
+        SessionEvent::UserMessage {
+            client_message_id, ..
+        } => client_message_id.clone(),
+        _ => None,
     }
 }
 
@@ -764,6 +824,9 @@ impl ClaudeDriver {
         } else {
             inbox.busy = true;
             inbox.cut = false;
+            inbox
+                .shown_unread
+                .extend(message_id(&echo).map(|id| (wire.clone(), id)));
             let _ = self.events.send(echo);
         }
         let written = match booting {
@@ -772,6 +835,7 @@ impl ClaudeDriver {
         };
         if written.is_err() {
             inbox.own.remove(&wire);
+            inbox.shown_unread.remove(&wire);
             inbox.take(&wire);
             return written;
         }
@@ -926,15 +990,19 @@ impl ClaudeDriver {
 
     pub fn interrupt(&self) -> Result<()> {
         {
+            // WHY: a message sent after the interrupt is written is not cut by it, so not read by it.
             let mut inbox = lock(&self.inbox);
             inbox.armed = None;
             self.hook_prompts(&mut inbox)?;
             if inbox.busy {
                 inbox.cut = true;
             }
+            let id = self.next_control_id();
+            self.write_line(protocol::control_request_json(&id, "interrupt", json!({})))?;
+            for read in inbox.read_by_stop() {
+                let _ = self.events.send(read);
+            }
         }
-        let id = self.next_control_id();
-        self.write_line(protocol::control_request_json(&id, "interrupt", json!({})))?;
         let asks: Vec<(String, PendingAsk)> = lock(&self.pending_permissions).drain().collect();
         for (request_id, ask) in asks {
             let event = match ask.question {
@@ -1288,7 +1356,14 @@ async fn read_and_wait(
         match lines.next_line().await {
             Ok(Some(line)) => {
                 let parsed = protocol::parse_line(&line);
-                lock(&inbox).follow(&parsed);
+                let read = {
+                    let mut inbox = lock(&inbox);
+                    inbox.follow(&parsed);
+                    inbox.read_by(&parsed)
+                };
+                for event in read {
+                    let _ = events.send(event);
+                }
                 match &parsed {
                     ParsedLine::Init { model: m, .. } => {
                         model = m.clone();
@@ -1312,7 +1387,7 @@ async fn read_and_wait(
                                 &events,
                                 &pending_permissions,
                             );
-                            if let Some(event) = emit {
+                            for event in emit {
                                 let _ = events.send(event);
                             }
                             continue;
