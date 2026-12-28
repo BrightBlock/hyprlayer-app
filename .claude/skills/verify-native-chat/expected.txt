@@ -170,6 +170,7 @@ PASS OpenCodeTurns.NowSettles
 PASS OpenCodeTurns-command.TypeOK
 PASS OpenCodeTurns-command.NoLostUserMessage
 PASS OpenCodeTurns-command.NoLostAgentMessage
+PASS OpenCodeTurns-command.NothingParked
 PASS OpenCodeTurns-command.NoDoubleSend
 PASS OpenCodeTurns-command.TurnProgress
 PASS OpenCodeTurns-command.AskResolution
@@ -185,6 +186,7 @@ PASS OpenCodeTurns-command.NowSettles
 PASS OpenCodeTurns-commandmoved.TypeOK
 PASS OpenCodeTurns-commandmoved.NoLostUserMessage
 PASS OpenCodeTurns-commandmoved.NoLostAgentMessage
+PASS OpenCodeTurns-commandmoved.NothingParked
 PASS OpenCodeTurns-commandmoved.NoDoubleSend
 PASS OpenCodeTurns-commandmoved.TurnProgress
 PASS OpenCodeTurns-commandmoved.AskResolution
@@ -215,6 +217,7 @@ PASS OpenCodeTurns-death.NowSettles
 PASS OpenCodeTurns-gap.TypeOK
 PASS OpenCodeTurns-gap.NoLostUserMessage
 PASS OpenCodeTurns-gap.NoLostAgentMessage
+PASS OpenCodeTurns-gap.NothingParked
 PASS OpenCodeTurns-gap.NoDoubleSend
 PASS OpenCodeTurns-gap.TurnProgress
 PASS OpenCodeTurns-gap.AskResolution
@@ -230,6 +233,7 @@ PASS OpenCodeTurns-gap.NowSettles
 PASS OpenCodeTurns-moved.TypeOK
 PASS OpenCodeTurns-moved.NoLostUserMessage
 PASS OpenCodeTurns-moved.NoLostAgentMessage
+PASS OpenCodeTurns-moved.NothingParked
 PASS OpenCodeTurns-moved.NoDoubleSend
 PASS OpenCodeTurns-moved.TurnProgress
 PASS OpenCodeTurns-moved.AskResolution
@@ -245,6 +249,7 @@ PASS OpenCodeTurns-moved.NowSettles
 PASS OpenCodeTurns-now.TypeOK
 PASS OpenCodeTurns-now.NoLostUserMessage
 PASS OpenCodeTurns-now.NoLostAgentMessage
+PASS OpenCodeTurns-now.NothingParked
 PASS OpenCodeTurns-now.NoDoubleSend
 PASS OpenCodeTurns-now.TurnProgress
 PASS OpenCodeTurns-now.AskResolution
@@ -260,6 +265,7 @@ PASS OpenCodeTurns-now.NowSettles
 PASS OpenCodeTurns-nowgap.TypeOK
 PASS OpenCodeTurns-nowgap.NoLostUserMessage
 PASS OpenCodeTurns-nowgap.NoLostAgentMessage
+PASS OpenCodeTurns-nowgap.NothingParked
 PASS OpenCodeTurns-nowgap.NoDoubleSend
 PASS OpenCodeTurns-nowgap.TurnProgress
 PASS OpenCodeTurns-nowgap.AskResolution
@@ -275,6 +281,7 @@ PASS OpenCodeTurns-nowgap.NowSettles
 PASS OpenCodeTurns-stop.TypeOK
 PASS OpenCodeTurns-stop.NoLostUserMessage
 PASS OpenCodeTurns-stop.NoLostAgentMessage
+PASS OpenCodeTurns-stop.NothingParked
 PASS OpenCodeTurns-stop.NoDoubleSend
 PASS OpenCodeTurns-stop.TurnProgress
 PASS OpenCodeTurns-stop.AskResolution
@@ -287,6 +294,22 @@ PASS OpenCodeTurns-stop.EndIsItsRuns
 PASS OpenCodeTurns-stop.EndClosesSomething
 PASS OpenCodeTurns-stop.NowAnswered
 PASS OpenCodeTurns-stop.NowSettles
+PASS OpenCodeTurns-three.TypeOK
+PASS OpenCodeTurns-three.NoLostUserMessage
+PASS OpenCodeTurns-three.NoLostAgentMessage
+PASS OpenCodeTurns-three.NothingParked
+PASS OpenCodeTurns-three.NoDoubleSend
+PASS OpenCodeTurns-three.TurnProgress
+PASS OpenCodeTurns-three.AskResolution
+PASS OpenCodeTurns-three.AskVisible
+PASS OpenCodeTurns-three.InterruptSafe
+PASS OpenCodeTurns-three.InterruptHonored
+PASS OpenCodeTurns-three.StopSettles
+PASS OpenCodeTurns-three.ReplyBeforeEnd
+PASS OpenCodeTurns-three.EndIsItsRuns
+PASS OpenCodeTurns-three.EndClosesSomething
+PASS OpenCodeTurns-three.NowAnswered
+PASS OpenCodeTurns-three.NowSettles
 PASS OpenCodeTurns-twogaps.TypeOK
 PASS OpenCodeTurns-twogaps.NoLostUserMessage
 PASS OpenCodeTurns-twogaps.NoLostAgentMessage
@@ -411,5 +434,6 @@ PASS CutReply.TypeOK
 PASS CutReply.ReplyOnce
 PASS CutReply.SavedIsKept
 PASS CutReply.StopLosesNothing
+PASS CutReply.LetGoStays
 PASS CutReply.NoneLeftOver
 PASS CutReply.PiecesJoin

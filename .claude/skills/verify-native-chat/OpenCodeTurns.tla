@@ -205,6 +205,9 @@ Adopt(d, m) ==
 RECURSIVE AdoptAll(_, _)
 AdoptAll(d, q) == IF q = <<>> THEN d ELSE AdoptAll(Adopt(d, Head(q)), Tail(q))
 
+\* name_commands: the stored messages and the inbox, asked of OpenCode, name every command posted.
+LookUp(d) == AdoptAll(d, SetToSeq({m \in Commands : InSeq(<<"user", m>>, log) \/ InSeq(m, inbox)}))
+
 \* execution_end: the run's asks close; the turn ends if this run read one of its messages or a
 \* stop was asked; a run outside a turn ends one only if it showed something, or failed.
 EndRun(d, outcome) ==
@@ -394,9 +397,8 @@ OcPost ==
                  ELSE /\ Become(d) /\ UNCHANGED failed
             /\ UNCHANGED <<ocVars, posted, missed, stopFor, unheard, cutOwn>>
        ELSE /\ Become(CASE p[1] = "prompt" /\ SlowAnswers -> [d EXCEPT !.unanswered = {p[2]}]
-                        \* a command whose name is still on its way is looked up in the inbox first
-                        [] p[1] = "cancel" /\ p[2] \in Commands /\ InSeq(p[2], inbox) ->
-                             [d EXCEPT !.named = @ \cup {p[2]}]
+                        \* a command whose name is still on its way is looked up first, and so is one to wake
+                        [] p[1] = "wake" \/ (p[1] = "cancel" /\ ~Knows(D, p[2])) -> LookUp(d)
                         [] OTHER -> d)
             /\ UNCHANGED <<alive, asked, drops, downs, wakes, fails, delivered, replied, failed>>
             /\ cutOwn' = (cutOwn \/ (p[1] = "cut" /\ running /\ p[2] \cap runMsgs /= {}))
@@ -431,9 +433,8 @@ OcPost ==
                       \* withdrawn, it never runs for this stop; a resend is a new message
                       /\ stopFor' = stopFor \ {p[2]}
                       /\ UNCHANGED <<running, parkedInbox, runMsgs, cOpen, answering, log, losts, fate, posted, missed, unheard>>
-                 [] p[1] = "wake" /\ {m \in Range(inbox) \cap posted : m \in LeftToRun(D) /\ Knows(D, m)} /= {} ->
-                      \* newest_parked, queued and then steered: that starts a run for all that waits. A run
-                      \* reads the newest last, so if any of them still waits, it does
+                 [] p[1] = "wake" /\ Range(inbox) \cap LeftToRun(D) /= {} ->
+                      \* the newest the inbox holds, queued and then steered: that starts a run for all that waits
                       /\ parkedInbox' = FALSE /\ running' = TRUE
                       /\ runMsgs' = IF running THEN runMsgs ELSE {}
                       /\ out' = IF running THEN out ELSE Append(out, <<"started">>)
@@ -813,6 +814,9 @@ Kept(m) ==
 
 NoLostUserMessage == \A m \in Composer : Kept(m)
 NoLostAgentMessage == \A m \in Agent : Kept(m)
+
+\* Once everything is over, OpenCode holds nothing unread, whatever the desktop still shows of it.
+NothingParked == (Quiet /\ live /\ alive) => inbox = <<>>
 
 NoDoubleSend == \A m \in Msgs : delivered[m] <= 1
 
