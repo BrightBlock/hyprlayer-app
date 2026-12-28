@@ -1568,7 +1568,6 @@ impl Render for AddProject {
                 "binary_too_old" => Some(hyprlayer_client::setup::SetupStep::Clis),
                 _ => None,
             };
-            let nav = self.nav.clone();
             div()
                 .flex()
                 .flex_col()
@@ -1584,14 +1583,16 @@ impl Render for AddProject {
                             hyprlayer_ui::theme::Ground::Panel,
                             cx,
                         )
-                        .on_click(move |_, window, cx| {
-                            gpui_component::WindowExt::close_dialog(window, cx);
-                            let _ = nav.update(cx, |_, cx| {
-                                cx.emit(crate::navigation::NavEvent::OpenSetup(
-                                    hyprlayer_client::setup::SetupStart::At(step),
-                                ));
-                            });
-                        }),
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.dismiss(window, cx);
+                                let _ = this.nav.update(cx, |_, cx| {
+                                    cx.emit(crate::navigation::NavEvent::OpenSetup(
+                                        hyprlayer_client::setup::SetupStart::At(step),
+                                    ));
+                                });
+                            },
+                        )),
                     ))
                 }))
         });
