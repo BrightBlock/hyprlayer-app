@@ -371,6 +371,7 @@ impl Navigation {
             .child(measure.absolute().inset_0())
             .children(ahead_behind.map(|counts| tracked("titlebar-ahead-behind", counts)))
             .children(self.settings_meta(cx))
+            .child(self.lead_reviews.clone())
             .child(self.open_in.clone())
             // "View on GitHub" and `LibrarySyncButton`, ahead of the gear as in `Root.tsx`.
             .children(crate::features::library::title_actions(self, cx))

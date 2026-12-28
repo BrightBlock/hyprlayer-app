@@ -31,6 +31,7 @@ as raw `String`s or ad-hoc enums**.
 | `AgentControlLevel` / `PtyAgentState` / `ActionKind` | `crates/hyprlayer-models/src/agent_control.rs` |
 | `LeadRuleScope` | `crates/hyprlayer-core/src/settings.rs` |
 | `LeadQueueState` | `crates/hyprlayer-models/src/agent_control.rs` |
+| `LeadMessageKind` / `LeadMessageState` / `LeadHandoverState` / `LeadHandoverUpdate` / `LeadReviewReason` / `LeadReviewDecision` / `LeadRisk` / `LeadEvent` | `crates/hyprlayer-models/src/lead_threads.rs` |
 | `LeadNeed` / `ThoughtsStatus` / `FolderProblem` | `crates/hyprlayer-core/src/runtime/setup.rs` |
 | `ConflictKind` | `crates/hyprlayer-core/src/agent_bundle.rs` |
 

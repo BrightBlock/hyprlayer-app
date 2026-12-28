@@ -296,7 +296,7 @@ impl Navigation {
         drawer_width(self.state.aside_width.get(), self.page_width())
     }
 
-    pub(super) fn toast_aside_width(&self) -> f32 {
+    pub(crate) fn toast_aside_width(&self) -> f32 {
         if self.route.item().is_some()
             && !crate::features::review::shown(self)
             && (crate::features::changes::shows(self) || self.drawer == Some(Drawer::Diff))

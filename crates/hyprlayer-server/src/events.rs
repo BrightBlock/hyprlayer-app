@@ -14,7 +14,7 @@ use tokio::task::JoinHandle;
 use crate::outbound::{Collapse, EventPush, EventScope, Outbound};
 
 /// Kinds a released desktop cannot decode; a connection gets one only if it announced it.
-pub const TARGETED_EVENTS: [&str; 15] = [
+pub const TARGETED_EVENTS: [&str; 16] = [
     "SessionRevised",
     "SessionReset",
     "SessionViewers",
@@ -24,6 +24,7 @@ pub const TARGETED_EVENTS: [&str; 15] = [
     "UiRequested",
     "WorkstreamsChanged",
     "LeadQueueChanged",
+    "LeadThreadsChanged",
     "SessionWorking",
     "SessionGlance",
     "WorkstreamArchiving",
@@ -477,6 +478,7 @@ fn audience(event: &RuntimeEvent) -> Audience {
         RuntimeEvent::UiRequested { .. } => Audience::Announced("UiRequested"),
         RuntimeEvent::WorkstreamsChanged { .. } => Audience::Announced("WorkstreamsChanged"),
         RuntimeEvent::LeadQueueChanged { .. } => Audience::Announced("LeadQueueChanged"),
+        RuntimeEvent::LeadThreadsChanged { .. } => Audience::Announced("LeadThreadsChanged"),
         RuntimeEvent::SessionWorking { .. } => Audience::Announced("SessionWorking"),
         RuntimeEvent::SessionGlance { .. } => Audience::Announced("SessionGlance"),
         RuntimeEvent::WorkstreamArchiving { .. } => Audience::Announced("WorkstreamArchiving"),
@@ -517,6 +519,7 @@ fn event_kind(event: &hyprlayer_core::models::RuntimeEvent) -> &'static str {
         E::ProjectsChanged => "ProjectsChanged",
         E::WorkstreamsChanged { .. } => "WorkstreamsChanged",
         E::LeadQueueChanged { .. } => "LeadQueueChanged",
+        E::LeadThreadsChanged { .. } => "LeadThreadsChanged",
         E::PrStatusChanged { .. } => "PrStatusChanged",
         E::WorktreeChanged { .. } => "WorktreeChanged",
         E::ReviewChanged { .. } => "ReviewChanged",

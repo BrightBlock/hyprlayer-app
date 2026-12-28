@@ -31,7 +31,9 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use super::harness;
 use super::phase::{DockEvent, DockPhase, QUICK};
+use super::reviews::LeadReviews;
 use super::state::{WIDTH_MIN, max_beside};
+use super::threads::LeadThreads;
 use crate::events::Topic;
 use crate::features::scripts::Scripts;
 use crate::features::session::model::SessionModel;
@@ -147,6 +149,7 @@ pub struct LeadDockView {
     pub(crate) dock: LeadDock,
     pub(super) lead_queue: Option<(String, LeadQueue, Subscription)>,
     pub(super) lead_asks: HashMap<(String, String), Entity<super::LeadAsk>>,
+    pub(super) threads: Entity<LeadThreads>,
     pub(super) props: LeadDockProps,
     aside_project: Option<String>,
     sync_signal: Entity<()>,
@@ -309,9 +312,14 @@ impl LeadDockView {
         services: Services,
         leads: Entity<Query<(), Vec<LeadView>>>,
         scripts: Entity<Scripts>,
+        reviews: Entity<LeadReviews>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let threads = {
+            let (nav, services) = (nav.clone(), services.clone());
+            cx.new(|cx| LeadThreads::new(nav, services, reviews, cx))
+        };
         let sync_signal = cx.new(|_| ());
         let subscriptions = vec![
             cx.observe_in(&sync_signal, window, |this, _, window, cx| {
@@ -328,12 +336,14 @@ impl LeadDockView {
             }),
             cx.observe(&services.workstreams, |_, _, cx| cx.notify()),
             cx.observe(&services.settings, |_, _, cx| cx.notify()),
+            cx.observe(&threads, |_, _, cx| cx.notify()),
         ];
         Self {
             nav,
             services,
             leads,
             scripts,
+            threads,
             dock: LeadDock::default(),
             lead_queue: None,
             lead_asks: HashMap::new(),
@@ -447,6 +457,16 @@ impl LeadDockView {
         self.dock.board_height.clone()
     }
 
+    pub(crate) fn docked_height(&self) -> Rc<Cell<f32>> {
+        self.dock.dock_height.clone()
+    }
+
+    pub(crate) fn reading(&self, project: &str, cx: &App) -> Option<String> {
+        (self.threads.read(cx).reading(project))
+            .filter(|_| self.dock.phase == DockPhase::Open)
+            .map(str::to_string)
+    }
+
     pub(crate) fn phase(&self) -> DockPhase {
         self.dock.phase
     }
@@ -474,6 +494,7 @@ impl LeadDockView {
     /// Follows the shown project's lead queue, replacing any previous queue observer cleanly.
     pub(crate) fn follow_project(&mut self, project: Option<&str>, cx: &mut Context<Self>) {
         self.dock.stop_host();
+        (self.threads).update(cx, |threads, cx| threads.follow_project(project, cx));
         let Some(path) = project.map(str::to_string) else {
             self.lead_queue = None;
             return;
@@ -587,6 +608,7 @@ impl LeadDockView {
 
     /// Expands the chat as the header's chevron does; an already open chat takes focus instead.
     pub(crate) fn open_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.threads.update(cx, |threads, cx| threads.close(cx));
         if self.dock.phase == DockPhase::Open {
             self.dock.focus_chat = true;
             return self.focus_chat_if_ready(window, cx);
@@ -1375,7 +1397,7 @@ impl LeadDockView {
     }
 
     /// One css px in window px at the current zoom.
-    fn css_px(window: &Window) -> f32 {
+    pub(super) fn css_px(window: &Window) -> f32 {
         f32::from(zpx(1.0).to_pixels(window.rem_size()))
     }
 
@@ -1430,7 +1452,9 @@ impl LeadDockView {
         };
         // A tab still waiting on its row keeps the spinner, not the tab's placeholder.
         let opened = self.lead_model(cx).is_some();
+        let reading = self.reading(project, cx).is_some();
         let chat = match self.dock.chat.as_ref().filter(|_| opened) {
+            _ if reading => self.threads.clone().into_any_element(),
             Some(chat) => chat.view.clone().into_any_element(),
             None => div()
                 .flex_1()

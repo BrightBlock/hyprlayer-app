@@ -31,6 +31,10 @@ pub fn logins(sandbox: &Sandbox) -> Vec<Value> {
         .collect()
 }
 
+pub fn is_starting(sandbox: &Sandbox) -> bool {
+    sandbox.root.join("codex-control").join("starting").exists()
+}
+
 pub fn clear_control(sandbox: &Sandbox, name: &str) {
     std::fs::remove_file(sandbox.root.join("codex-control").join(name)).expect("clear a control");
 }

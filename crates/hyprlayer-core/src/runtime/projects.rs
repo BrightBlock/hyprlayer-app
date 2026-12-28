@@ -1322,7 +1322,11 @@ impl ProjectService<'_> {
         let db = self.runtime.db.clone();
         {
             let key = path.to_string();
-            blocking(move || db.delete_project(&key)).await?;
+            let threads = {
+                let _changing = self.runtime.lead_clearance.write().await;
+                blocking(move || db.delete_project(&key)).await?
+            };
+            self.runtime.agent_control().lead_project_removed(threads);
         }
         self.sweep_icons().await;
 

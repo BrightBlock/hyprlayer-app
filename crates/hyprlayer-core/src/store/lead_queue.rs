@@ -1,11 +1,16 @@
 use hyprlayer_models::{LeadQueueItem, LeadQueueState};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
+use super::lead_threads::{QueueMove, queue_moved};
 use super::{Db, now_ms};
 use crate::error::Result;
 
 const COLUMNS: &str =
-    "id, project_path, title, summary, state, workstream_id, position, created_at";
+    "id, project_path, title, summary, state, workstream_id, position, created_at, handover_id,
+     (SELECT COALESCE(p.name, CASE t.project_a WHEN m.from_project THEN t.removed_a ELSE t.removed_b END)
+        FROM lead_messages m JOIN lead_threads t ON t.id = m.thread_id
+        LEFT JOIN projects p ON p.path = m.from_project
+       WHERE m.id = handover_id)";
 
 fn item(row: &Row) -> rusqlite::Result<LeadQueueItem> {
     Ok(LeadQueueItem {
@@ -17,6 +22,8 @@ fn item(row: &Row) -> rusqlite::Result<LeadQueueItem> {
         workstream_id: row.get(5)?,
         position: row.get(6)?,
         created_at: row.get(7)?,
+        handover_id: row.get(8)?,
+        asked_by: row.get(9)?,
     })
 }
 
@@ -69,12 +76,25 @@ impl Db {
         workstream_id: Option<&str>,
     ) -> Result<Option<LeadQueueItem>> {
         self.with(|conn| {
-            conn.execute(
+            let tx = conn.unchecked_transaction()?;
+            tx.execute(
                 "UPDATE lead_queue SET state = ?3, workstream_id = COALESCE(?4, workstream_id)
                  WHERE project_path = ?1 AND id = ?2",
                 params![project_path, id, state.as_str(), workstream_id],
             )?;
-            get(conn, project_path, id)
+            let item = get(&tx, project_path, id)?;
+            let moved = match state {
+                LeadQueueState::Queued => None,
+                LeadQueueState::Running => Some(QueueMove::Started),
+                LeadQueueState::Done => Some(QueueMove::Done),
+            };
+            if let Some((item, moved)) = item.as_ref().zip(moved)
+                && let Some(handover) = &item.handover_id
+            {
+                queue_moved(&tx, handover, moved, item.workstream_id.is_some())?;
+            }
+            tx.commit()?;
+            Ok(item)
         })
     }
 
@@ -82,13 +102,23 @@ impl Db {
         self.with(|conn| get(conn, project_path, id))
     }
 
-    pub fn remove_lead_queue_item(&self, project_path: &str, id: &str) -> Result<bool> {
+    pub fn remove_lead_queue_item(
+        &self,
+        project_path: &str,
+        id: &str,
+    ) -> Result<Option<LeadQueueItem>> {
         self.with(|conn| {
-            conn.execute(
+            let tx = conn.unchecked_transaction()?;
+            let item = get(&tx, project_path, id)?;
+            if let Some(handover) = item.as_ref().and_then(|item| item.handover_id.as_ref()) {
+                queue_moved(&tx, handover, QueueMove::Removed, false)?;
+            }
+            tx.execute(
                 "DELETE FROM lead_queue WHERE project_path = ?1 AND id = ?2",
                 params![project_path, id],
-            )
-            .map(|n| n > 0)
+            )?;
+            tx.commit()?;
+            Ok(item)
         })
     }
 

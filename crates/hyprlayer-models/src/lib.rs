@@ -8,6 +8,7 @@
 pub mod agent;
 pub mod agent_control;
 pub mod goal;
+pub mod lead_threads;
 pub mod project;
 pub mod release;
 pub mod review;
@@ -33,6 +34,12 @@ pub use goal::{
     Goal, GoalBrief, GoalCheck, GoalCheckKind, GoalCheckOutcome, GoalCheckResult, GoalDetail,
     GoalEndReason, GoalIteration, GoalIterationNote, GoalLimits, GoalPauseReason, GoalSource,
     GoalSpec, GoalStatus, GoalStep,
+};
+pub use lead_threads::{
+    LEAD_UNATTENDED_MAX, LeadEvent, LeadHandover, LeadHandoverState, LeadHandoverUpdate,
+    LeadMessage, LeadMessageDraft, LeadMessageKind, LeadMessageReceipt, LeadMessageState,
+    LeadParty, LeadPeer, LeadReview, LeadReviewDecision, LeadReviewReason, LeadRisk, LeadThread,
+    LeadThreadBrief,
 };
 pub use project::{
     CreateStep, ProjectGlyph, ProjectIcon, ProjectRecord, ProjectSource, StepStatus, TileColor,
