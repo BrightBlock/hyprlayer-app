@@ -46,7 +46,7 @@ type Loaded = (Vec<CertificateDer<'static>>, Option<String>);
 
 enum CertPart {
     File(Result<Vec<CertificateDer<'static>>, String>),
-    Extra(Vec<CertificateDer<'static>>),
+    Extra(String, Vec<CertificateDer<'static>>),
 }
 
 pub(crate) fn load(env: CertEnv) -> LoadedTls {
@@ -79,17 +79,22 @@ fn load_certs_with_timeout(env: CertEnv) -> Loaded {
             let _ = send.send(CertPart::File(res));
         });
     }
+    let mut pending_extra: Vec<String> = Vec::new();
     for dir in env.dirs {
         spawned = true;
+        let label = dir.display().to_string();
+        pending_extra.push(label.clone());
         let send = send.clone();
         std::thread::spawn(move || {
             let found = rustls_native_certs::load_certs_from_paths(None, Some(&dir)).certs;
-            let _ = send.send(CertPart::Extra(filter_authorities(found)));
+            let _ = send.send(CertPart::Extra(label, filter_authorities(found)));
         });
     }
     #[cfg(not(any(target_os = "macos", windows)))]
     {
-        spawned |= spawn_linux_system_sources(&send);
+        let linux_sources = spawn_linux_system_sources(&send);
+        spawned |= !linux_sources.is_empty();
+        pending_extra.extend(linux_sources);
     }
     drop(send);
 
@@ -108,8 +113,19 @@ fn load_certs_with_timeout(env: CertEnv) -> Loaded {
             CertPart::File(Err(why)) => {
                 unusable_file = Some(why);
             }
-            CertPart::Extra(found) => certs.extend(found),
+            CertPart::Extra(label, found) => {
+                if let Some(pos) = pending_extra.iter().position(|p| p == &label) {
+                    pending_extra.swap_remove(pos);
+                }
+                certs.extend(found);
+            }
         }
+    }
+    for source in pending_extra {
+        tracing::warn!(
+            "timed out after {}s reading certificate store {source}; continuing with certificates already loaded",
+            LOAD_LIMIT.as_secs()
+        );
     }
     certs.sort_unstable_by(|a, b| a.as_ref().cmp(b.as_ref()));
     certs.dedup();
@@ -216,13 +232,9 @@ impl rustls::client::danger::ServerCertVerifier for HybridVerifier {
                 now,
             );
         };
-        match platform.verify_server_cert(
-            end_entity,
-            intermediates,
-            server_name,
-            ocsp_response,
-            now,
-        ) {
+        match run_platform_verify(|| {
+            platform.verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)
+        }) {
             Ok(verified) => Ok(verified),
             // WHY: only fall back to built-in webpki roots when the platform store lacked the issuer,
             // never overriding explicit OS distrust, revocation, expiry, or hostname failures.
@@ -273,6 +285,20 @@ impl rustls::client::danger::ServerCertVerifier for HybridVerifier {
     }
 }
 
+#[cfg(any(target_os = "macos", windows))]
+// WHY: macOS SecTrust and Windows CryptoAPI can block for seconds on AIA/OCSP/CRL lookups;
+// block_in_place hands off the Tokio worker core and I/O driver so other clients do not stall,
+// while falling back to a direct call when not on a multi-thread Tokio runtime.
+fn run_platform_verify<T>(f: impl FnOnce() -> T) -> T {
+    let on_multi_thread = tokio::runtime::Handle::try_current()
+        .is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
+    if on_multi_thread {
+        tokio::task::block_in_place(f)
+    } else {
+        f()
+    }
+}
+
 fn unusable(path: &Path, why: &str) -> String {
     format!(
         "{CERT_FILE} is set to {}, but it can't be used: {why}",
@@ -302,7 +328,7 @@ fn read_cert_file(path: &Path) -> Result<Vec<CertificateDer<'static>>, String> {
         .filter(|cert| is_certificate_authority(cert.as_ref()))
         .collect();
     if authorities.is_empty() {
-        return Err("it holds only server certificates, not a certificate authority (CA)".into());
+        return Err("it holds no certificate marked as a certificate authority (CA)".into());
     }
     Ok(authorities)
 }
@@ -318,7 +344,7 @@ fn filter_authorities(certs: Vec<CertificateDer<'static>>) -> Vec<CertificateDer
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
-fn spawn_linux_system_sources(send: &mpsc::Sender<CertPart>) -> bool {
+fn spawn_linux_system_sources(send: &mpsc::Sender<CertPart>) -> Vec<String> {
     const BUNDLES: &[&str] = &[
         "/etc/ssl/certs/ca-certificates.crt",
         "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
@@ -326,24 +352,26 @@ fn spawn_linux_system_sources(send: &mpsc::Sender<CertPart>) -> bool {
         "/etc/ssl/ca-bundle.pem",
         "/etc/ssl/cert.pem",
     ];
-    let mut spawned = false;
+    let mut sources = Vec::new();
     for bundle in BUNDLES.iter().map(Path::new).filter(|p| p.is_file()) {
-        spawned = true;
+        let label = bundle.display().to_string();
+        sources.push(label.clone());
         let send = send.clone();
         std::thread::spawn(move || {
             let found = rustls_native_certs::load_certs_from_paths(Some(bundle), None).certs;
-            let _ = send.send(CertPart::Extra(filter_authorities(found)));
+            let _ = send.send(CertPart::Extra(label, filter_authorities(found)));
         });
     }
     for dir in openssl_probe::candidate_cert_dirs() {
-        spawned = true;
+        let label = dir.display().to_string();
+        sources.push(label.clone());
         let send = send.clone();
         std::thread::spawn(move || {
             let found = rustls_native_certs::load_certs_from_paths(None, Some(dir)).certs;
-            let _ = send.send(CertPart::Extra(filter_authorities(found)));
+            let _ = send.send(CertPart::Extra(label, filter_authorities(found)));
         });
     }
-    spawned
+    sources
 }
 
 fn is_certificate_authority(der: &[u8]) -> bool {

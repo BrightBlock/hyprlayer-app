@@ -185,8 +185,11 @@ fn build_http_client(timeout: std::time::Duration, cert_env: crate::tls::CertEnv
     }
 }
 
+// WHY: macOS SecTrust returns errSecNotTrusted (-67843) when an untrusted root or self-signed leaf
+// is sent in the handshake; rustls-platform-verifier surfaces that as CertificateError::Other.
 pub(crate) fn is_untrusted_certificate(detail: &str) -> bool {
     detail.contains("invalid peer certificate: UnknownIssuer")
+        || (detail.contains("invalid peer certificate:") && detail.contains("-67843"))
 }
 
 pub(crate) fn unusable_cert_file_note(detail: &str) -> Option<&str> {

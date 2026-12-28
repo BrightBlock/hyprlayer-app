@@ -13,7 +13,7 @@ use super::HyprlayerRuntime;
 
 const CHANGELOG_URL: &str = "https://www.hyprlayer.dev/updates/changelog.json";
 
-const FETCH_TIMEOUT: Duration = Duration::from_secs(10);
+const FETCH_TIMEOUT: Duration = Duration::from_secs(18);
 
 /// The whole file is ~100 KB and grows a few KB per release.
 const MAX_BYTES: usize = 2 * 1024 * 1024;

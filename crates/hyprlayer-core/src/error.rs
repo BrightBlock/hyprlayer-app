@@ -4,7 +4,7 @@ use crate::runtime::projects::MAX_PROJECT_ICON_MEGAPIXELS;
 use crate::scripts::ScriptKind;
 use crate::worktree::notes_guard;
 
-const UNTRUSTED_CERT_REMEDY: &str = "Add your network's root certificate to the system trust store, or set SSL_CERT_FILE and restart the Hyprlayer server.";
+const UNTRUSTED_CERT_REMEDY: &str = "Add your network's root certificate to the system trust store (restart the Hyprlayer server on Linux), or set SSL_CERT_FILE and restart the Hyprlayer server.";
 
 fn untrusted_cert_remedy(detail: &str) -> String {
     match crate::runtime::ports::unusable_cert_file_note(detail) {

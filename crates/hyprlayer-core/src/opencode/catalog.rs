@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::opencode::support::opencode_provider_is_supported;
 
 pub(crate) const MODELS_DEV_URL: &str = "https://models.dev/api.json";
-pub(crate) const CATALOG_FETCH_TIMEOUT: Duration = Duration::from_secs(20);
+pub(crate) const CATALOG_FETCH_TIMEOUT: Duration = Duration::from_secs(28);
 const CATALOG_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const CATALOG_SNAPSHOT: &str = include_str!("opencode_catalog_snapshot.json");
 

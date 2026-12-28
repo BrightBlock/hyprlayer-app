@@ -84,7 +84,7 @@ const CONFIG_POLL_INTERVAL: Duration = Duration::from_secs(2);
 const MISSING_BINARY_POLL: Duration = Duration::from_secs(3);
 const BACKGROUND_FETCH: Duration = Duration::from_secs(5 * 60);
 const ARCHIVE_SWEEP_INTERVAL: Duration = Duration::from_secs(60 * 60);
-const PROVIDER_HTTP_TIMEOUT: Duration = Duration::from_secs(20);
+const PROVIDER_HTTP_TIMEOUT: Duration = Duration::from_secs(28);
 const ORPHAN_EXIT_WAIT: Duration = Duration::from_secs(2);
 const ORPHAN_POLL: Duration = Duration::from_millis(50);
 
