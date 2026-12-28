@@ -307,19 +307,21 @@ TakeBack ==
                  lastEngine, unasked, lost>>
 
 (* The server dies at any await. Every harness dies with it, the Lead lock and the
-   in-flight deliver_lead are gone, and settle_stale_sessions (store/sessions.rs:828)
-   queues a wake for each row that was mid-turn: any live one may have been. *)
+   in-flight deliver_lead are gone. settle_stale_sessions (store/sessions.rs:828) queues
+   a wake for each row that was mid-turn, and sweep_after_restart (sessions/held.rs) then
+   resumes each that an agent's message or a report waits for: any row may be either. *)
 Crash ==
   /\ Crashes /\ crashes < MaxCrashes
   /\ crashes' = crashes + 1
-  /\ wake' = {r \in Existing : live[r]}
+  /\ wake' = Existing
   /\ live' = [r \in Rows |-> FALSE]
   /\ pc' = "idle" /\ prev' = 0 /\ new' = 0 /\ kill' = 0
   /\ UNCHANGED <<rows, harness, archived, pstopped, convo, recs, holder, held, setting,
                  changes, lastEngine, unasked, lost>>
 
 (* The restart waker (sessions/wake.rs): check (:159) skips an archived row or one with
-   no conversation, wake_one (:197) one a person stopped. No Lead lock, no newest_lead. *)
+   no conversation, wake_one (:197) one a person stopped. No Lead lock, no newest_lead.
+   The sweep's revive_session (agent_control/spawn.rs) skips the same rows. *)
 RestartWake(r) ==
   /\ r \in wake
   /\ wake' = wake \ {r}

@@ -11,6 +11,7 @@ use hyprlayer_models::{
 };
 
 use crate::claude::driver::permission_mode_flag;
+use crate::codex;
 use crate::error::{CoreError, Result};
 use crate::pipeline::{self, Stage};
 use crate::process::Exec;
@@ -33,6 +34,7 @@ use super::agent_control::pty_agents::{
 use super::agent_control::{
     AgentControlEndpoint, AgentIdentity, antigravity, inject, resume, spawn,
 };
+use super::sessions::lead_codex_home::{ActiveSignIn, LeadCodexHomes};
 
 type CodexGateCell = tokio::sync::OnceCell<CodexGate>;
 
@@ -114,6 +116,11 @@ pub struct OpenCliTerminalRequest {
 
 pub struct OpenShellTerminalRequest {
     pub command: String,
+    pub cols: u16,
+    pub rows: u16,
+}
+
+pub struct OpenLeadCodexSignInRequest {
     pub cols: u16,
     pub rows: u16,
 }
@@ -442,6 +449,92 @@ impl TerminalService<'_> {
         })
         .map_err(|e| io_context("open pty", e))?;
         Ok(self.register(session).await)
+    }
+
+    // WHY: no login shell on Unix, since a profile that exports `CODEX_HOME` would send the login, and
+    // the revocation it starts with, to the user's own home.
+    pub async fn open_lead_codex_sign_in(
+        &self,
+        req: OpenLeadCodexSignInRequest,
+    ) -> Result<Option<TerminalAttachment>> {
+        ensure_running(self.runtime)?;
+        let _op = self.runtime.lead_codex_sign_in.lock_op().await;
+        let homes = LeadCodexHomes::of(self.runtime);
+        let codex_home = blocking(move || homes.own_home()).await?;
+        match self.runtime.lead_codex_sign_in.settle() {
+            ActiveSignIn::Running {
+                terminal_id,
+                session,
+                lease,
+            } => {
+                if self.runtime.terminals.get(&terminal_id).await.is_some() {
+                    let live = session.subscribe().with_lease(lease);
+                    return Ok(Some(TerminalAttachment { terminal_id, live }));
+                }
+                self.runtime.lead_codex_sign_in.clear_attempt(&terminal_id);
+                session.wait_exited().await;
+            }
+            ActiveSignIn::Stopping(session) => {
+                session.wait_exited().await;
+            }
+            ActiveSignIn::None => {}
+        }
+        let bin = self.runtime.binaries.require(BinaryKind::Codex).await?;
+        let path = self.runtime.binaries.augmented_path().await;
+        let signed_in = codex::probe::signed_in_at(&bin, &path, &codex_home).await?;
+        let needs_reauth = self
+            .runtime
+            .sessions()
+            .own_lead_login_rejected(&codex_home)
+            .await?;
+        if signed_in && !needs_reauth {
+            self.runtime
+                .lead_codex_sign_in
+                .note_settled_press(&codex_home);
+            return Ok(None);
+        }
+        let homes = LeadCodexHomes::of(self.runtime);
+        let (codex_home, auth_mtime_before) = blocking(move || {
+            let home = homes.own_home()?;
+            let mtime = crate::runtime::sessions::lead_codex_home::auth_mtime(&home);
+            Ok((home, mtime))
+        })
+        .await?;
+        let args = ["login", "-c", codex::FILE_SIGN_IN].map(str::to_string);
+        let (shell, args) = match cfg!(windows) {
+            true => {
+                let line = agent_command_line(&bin.to_string_lossy(), &args);
+                let LoginCommand { program, args } = login_command(&line);
+                (program, args)
+            }
+            false => (bin, args.to_vec()),
+        };
+        let mut env = self.runtime.child_env().await;
+        env.retain(|(key, _)| !key.eq_ignore_ascii_case("CODEX_HOME"));
+        env.push((
+            "CODEX_HOME".into(),
+            codex_home.to_string_lossy().into_owned(),
+        ));
+        let session = PtySession::spawn(SpawnTerminal {
+            shell,
+            args,
+            cwd: self.home(),
+            cols: req.cols,
+            rows: req.rows,
+            env,
+            workstream_id: "harness".into(),
+        })
+        .map_err(|e| io_context("open pty", e))?;
+        let terminal_id = uuid::Uuid::new_v4().to_string();
+        let lease = self.runtime.lead_codex_sign_in.record_attempt(
+            terminal_id.clone(),
+            codex_home,
+            auth_mtime_before,
+            session.clone(),
+        );
+        let mut attachment = self.register_with_id(terminal_id, session).await;
+        attachment.live = attachment.live.with_lease(lease);
+        Ok(Some(attachment))
     }
 
     pub async fn open_agent(&self, req: OpenAgentTerminalRequest) -> Result<TerminalAttachment> {

@@ -14,7 +14,9 @@ use hyprlayer_ui::track::tracked;
 
 use super::super::Ctx;
 use super::super::ui;
+use crate::connection::Connection;
 use crate::features::terminal::{Kind, SetupCommand, TerminalView};
+use crate::io::Io;
 
 pub struct Spec {
     pub title: &'static str,
@@ -23,9 +25,16 @@ pub struct Spec {
     pub tail: &'static str,
 }
 
+pub const CODEX: Spec = Spec {
+    title: "Sign in to Codex",
+    command: "codex login",
+    tail: "in a terminal; it opens a browser to finish signing in.",
+};
+
 struct Login {
     view: Entity<TerminalView>,
     spec: Spec,
+    settled: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -37,10 +46,44 @@ pub fn open(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let ctx = ctx.clone();
+    let command = SetupCommand::Shell(spec.command.into());
+    show(
+        &ctx.connection,
+        &ctx.io,
+        spec,
+        command,
+        signed_in,
+        window,
+        cx,
+    );
+}
+
+pub(crate) fn open_lead_codex(
+    connection: &Entity<Connection>,
+    io: &Io,
+    signed_in: impl Fn(&mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let command = SetupCommand::LeadCodexSignIn;
+    show(connection, io, CODEX, command, signed_in, window, cx);
+}
+
+fn show(
+    connection: &Entity<Connection>,
+    io: &Io,
+    spec: Spec,
+    command: SetupCommand,
+    signed_in: impl Fn(&mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let (connection, io) = (connection.clone(), io.clone());
     let title = spec.title;
     let signed_in = Rc::new(signed_in);
-    let login = cx.new(|cx| Login::new(&ctx, spec, signed_in, window, cx));
+    let view = cx
+        .new(|cx| TerminalView::new(Kind::Setup(command), None, None, connection, io, window, cx));
+    let login = cx.new(|cx| Login::new(view, spec, signed_in, window, cx));
     let focus = login.read(cx).view.read(cx).focus_handle(cx);
     hyprlayer_ui::dialog::open(window, cx, move |d, window, _| {
         sized(d, Size::X2, window)
@@ -52,18 +95,16 @@ pub fn open(
 
 impl Login {
     fn new(
-        ctx: &Ctx,
+        view: Entity<TerminalView>,
         spec: Spec,
         signed_in: Rc<impl Fn(&mut App) + 'static>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (connection, io) = (ctx.connection.clone(), ctx.io.clone());
-        let command = Kind::Setup(SetupCommand::Shell(spec.command.into()));
-        let view = cx.new(|cx| TerminalView::new(command, None, None, connection, io, window, cx));
         let subs = vec![
-            cx.observe_in(&view, window, move |_, view, window, cx| {
-                if view.read(cx).exited() == Some(Some(0)) {
+            cx.observe_in(&view, window, move |this, view, window, cx| {
+                if !this.settled && view.read(cx).exited() == Some(Some(0)) {
+                    this.settled = true;
                     window.close_dialog(cx);
                     let signed_in = signed_in.clone();
                     cx.defer(move |cx| signed_in(cx));
@@ -74,6 +115,7 @@ impl Login {
         Self {
             view,
             spec,
+            settled: false,
             _subs: subs,
         }
     }

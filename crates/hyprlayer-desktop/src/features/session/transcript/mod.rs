@@ -46,6 +46,7 @@ pub use crate::format::harness_label;
 use sync::{PlanFacts, SyncStamp};
 pub use widgets::attachments;
 use widgets::strip_text;
+pub(super) use widgets::{card_title, q_card};
 
 /// `useCopyFeedback`'s 1200ms.
 const COPIED: Duration = Duration::from_millis(1200);

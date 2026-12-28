@@ -322,6 +322,74 @@
       "guards": [
         {
           "evidence": {
+            "install": {
+              "text": "Claude and Codex linked to the published bundle.",
+              "tone": "ok"
+            }
+          },
+          "guard": "a good version install confirms success instead of warning unverified",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "unpin": {
+              "text": "Pin cleared — the bundle now tracks the CLI again.",
+              "tone": "ok"
+            }
+          },
+          "guard": "clearing a pin confirms success instead of warning about the source",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "exitCode": 1,
+            "notice": {
+              "text": "The reinstall failed (exit 1). The CLI did not confirm a complete Claude and Codex link set; any personal path collision was left untouched.",
+              "tone": "bad"
+            },
+            "ok": false
+          },
+          "guard": "a failed install still reports the error and exit code",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "update": {
+              "text": "Updated to 1.6.5 — Claude and Codex now point to the published bundle.",
+              "tone": "ok"
+            }
+          },
+          "guard": "updating from Settings confirms success instead of warning",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "workshop": {
+              "kind": "report",
+              "text": "Claude Code and Codex now point to 1.6.5.",
+              "tone": "ok"
+            }
+          },
+          "guard": "updating from Workshop confirms success instead of warning",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "legacyInstall": true,
+            "legacyReport": true,
+            "wireInstallSource": "releaseAsset",
+            "wireUpdateSource": "releaseAsset"
+          },
+          "guard": "wire payloads stay compatible with released desktops and older servers",
+          "ok": true
+        }
+      ],
+      "step": "installing, unpinning, and updating agent files confirm success, and a failure still reports"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "kept": true,
             "notice": true,
             "page": "workshop"

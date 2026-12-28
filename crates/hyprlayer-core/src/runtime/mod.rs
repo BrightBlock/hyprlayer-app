@@ -12,6 +12,7 @@ pub mod image_scale;
 pub(crate) mod lead_dirs;
 pub mod library;
 pub mod migrations;
+mod notes;
 mod operation_locks;
 pub mod ports;
 pub mod pr_watcher;
@@ -121,6 +122,7 @@ struct Watchers {
     pr_cache: PrCache,
     pr_kick: Arc<PrKick>,
     pr_budget: Arc<PrBudget>,
+    notes: Arc<notes::NotesWatch>,
 }
 
 pub struct HyprlayerRuntime {
@@ -142,6 +144,7 @@ pub struct HyprlayerRuntime {
     session_titler: Arc<sessions::titles::SessionTitler>,
     lead_summaries: Arc<sessions::lead_summary::LeadSummaries>,
     terminals: Arc<TerminalRegistry>,
+    lead_codex_sign_in: Arc<sessions::lead_codex_home::LeadCodexSignInGate>,
     scripts: Arc<ScriptRegistry>,
     opencode: Arc<OpenCodeManager>,
     watchers: Watchers,
@@ -345,72 +348,77 @@ impl HyprlayerRuntime {
         let terminals = Arc::new(TerminalRegistry::new());
         let agent_links = Arc::new(AgentLinks::default());
         agent_control::resume::restore_links(&db, &agent_links);
-        let pty_agents = Arc::new(PtyAgents::new(
-            &paths.app_data_dir,
-            agent_control
-                .as_ref()
-                .and_then(|endpoint| endpoint.runtime_dir.as_deref()),
-            events.clone(),
-            terminals.clone(),
-            agent_links.clone(),
-            db.clone(),
-        ));
 
-        Ok(Arc::new_cyclic(|handle| Self {
-            handle: handle.clone(),
-            config_cli,
-            provider_http,
-            lifecycle_runner,
-            avatars: avatars::AvatarCache::default(),
-            workstream_locks: WorkstreamLocks::new(),
-            skill_locks: SkillLocks::default(),
-            account_state: account::AccountState::new(cloud, &paths.app_config_dir),
-            agent_control_endpoint: agent_control,
-            agent_tokens: AgentTokens::default(),
-            agent_hops: AgentHops::default(),
-            agent_spawn_locks: SpawnLocks::default(),
-            pty_resume_locks: SpawnLocks::default(),
-            agent_links,
-            pty_agents,
-            wakes: agent_control::wake::Wakes::default(),
-            child_notices: Arc::default(),
-            config,
-            binaries,
-            settings,
-            db,
-            worktrees,
-            index: Arc::new(ThoughtsIndex::new()),
-            session_registry: Arc::new(SessionRegistry::new()),
-            session_actors,
-            goal_runners: Arc::default(),
-            attribution,
-            session_titler: Arc::default(),
-            lead_summaries: Arc::default(),
-            terminals,
-            scripts: Arc::new(ScriptRegistry::new()),
-            opencode: Arc::new(OpenCodeManager::new()),
-            watchers: Watchers {
-                index_watch: AsyncMutex::new(None),
-                worktree_watch: Arc::default(),
-                pr_cache: Arc::default(),
-                pr_kick: Arc::default(),
-                pr_budget: Arc::default(),
-            },
-            focused: Arc::new(AtomicBool::new(true)),
-            indexed_docs: AtomicU32::new(u32::MAX),
-            index_stale: AtomicBool::new(false),
-            focus_changed: Arc::new(Notify::new()),
-            events,
-            overlay_arrived: watch::Sender::new(false),
-            environment,
-            paths,
-            coordinator: ShutdownCoordinator::new(),
-            tasks: AsyncMutex::new(Vec::new()),
-            notice_worker: AsyncMutex::new(None),
-            cut_off: std::sync::Mutex::new(cut_off),
-            host: HostSampler::new().ok().map(Arc::new),
-            remote_control_urls: std::sync::Mutex::default(),
-            profile_lock: std::sync::Mutex::new(Some(profile_lock)),
+        Ok(Arc::new_cyclic(|handle| {
+            let pty_agents = Arc::new(PtyAgents::new(
+                &paths.app_data_dir,
+                agent_control
+                    .as_ref()
+                    .and_then(|endpoint| endpoint.runtime_dir.as_deref()),
+                events.clone(),
+                terminals.clone(),
+                agent_links.clone(),
+                db.clone(),
+                handle.clone(),
+            ));
+            Self {
+                handle: handle.clone(),
+                config_cli,
+                provider_http,
+                lifecycle_runner,
+                avatars: avatars::AvatarCache::default(),
+                workstream_locks: WorkstreamLocks::new(),
+                skill_locks: SkillLocks::default(),
+                account_state: account::AccountState::new(cloud, &paths.app_config_dir),
+                agent_control_endpoint: agent_control,
+                agent_tokens: AgentTokens::default(),
+                agent_hops: AgentHops::default(),
+                agent_spawn_locks: SpawnLocks::default(),
+                pty_resume_locks: SpawnLocks::default(),
+                agent_links,
+                pty_agents,
+                wakes: agent_control::wake::Wakes::default(),
+                child_notices: Arc::default(),
+                config,
+                binaries,
+                settings,
+                db,
+                worktrees,
+                index: Arc::new(ThoughtsIndex::new()),
+                session_registry: Arc::new(SessionRegistry::new()),
+                session_actors,
+                goal_runners: Arc::default(),
+                attribution,
+                session_titler: Arc::default(),
+                lead_summaries: Arc::default(),
+                terminals,
+                lead_codex_sign_in: Arc::default(),
+                scripts: Arc::new(ScriptRegistry::new()),
+                opencode: Arc::new(OpenCodeManager::new()),
+                watchers: Watchers {
+                    index_watch: AsyncMutex::new(None),
+                    worktree_watch: Arc::default(),
+                    pr_cache: Arc::default(),
+                    pr_kick: Arc::default(),
+                    pr_budget: Arc::default(),
+                    notes: Arc::default(),
+                },
+                focused: Arc::new(AtomicBool::new(true)),
+                indexed_docs: AtomicU32::new(u32::MAX),
+                index_stale: AtomicBool::new(false),
+                focus_changed: Arc::new(Notify::new()),
+                events,
+                overlay_arrived: watch::Sender::new(false),
+                environment,
+                paths,
+                coordinator: ShutdownCoordinator::new(),
+                tasks: AsyncMutex::new(Vec::new()),
+                notice_worker: AsyncMutex::new(None),
+                cut_off: std::sync::Mutex::new(cut_off),
+                host: HostSampler::new().ok().map(Arc::new),
+                remote_control_urls: std::sync::Mutex::default(),
+                profile_lock: std::sync::Mutex::new(Some(profile_lock)),
+            }
         }))
     }
 
@@ -495,6 +503,7 @@ impl HyprlayerRuntime {
                     tracing::info!("{} changed; reloading it", path.display());
                     config_poll.config.invalidate().await;
                     let _ = config_poll.events.send(RuntimeEvent::ConfigChanged);
+                    config_poll.notes_due();
                 }
                 if changed || config_poll.index_stale.load(Ordering::Relaxed) {
                     config_poll.rebuild_thoughts_index().await;
@@ -630,7 +639,7 @@ impl HyprlayerRuntime {
                     };
                     let workstreams = runtime.workstreams();
                     tokio::select! {
-                        _ = workstreams.fetch_active_remotes(&mut history, regained) => {}
+                        _ = workstreams.fetch_active_remotes(&mut history, regained) => runtime.notes_due(),
                         _ = stop.notified() => return,
                     }
                     last_fetch = Instant::now();
@@ -642,6 +651,8 @@ impl HyprlayerRuntime {
                 }
             }
         });
+
+        let notes_task = notes::spawn_worker(self);
 
         let host = self.host.clone();
         let host_task = TrackedTask::spawn(async move |stop| {
@@ -673,6 +684,7 @@ impl HyprlayerRuntime {
             restart_task,
             rescan_task,
             fetch_task,
+            notes_task,
         ]);
 
         Ok(())
@@ -857,6 +869,7 @@ impl HyprlayerRuntime {
 
     // WHY: a turn that ends here is not woken after the restart, so its spawner hears of it now or never.
     async fn land_stops(&self, by: std::time::Instant, deadline: std::time::Instant) -> usize {
+        self.child_notices.server_stops();
         let _ = tokio::time::timeout_at(by.into(), self.session_actors.stops_landed()).await;
         let worker = self.notice_worker.lock().await.take();
         let forced = shutdown::stop_tasks(worker.into_iter().collect(), deadline).await;

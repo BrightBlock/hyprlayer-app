@@ -84,6 +84,10 @@ pub enum StreamRequest {
         cols: u16,
         rows: u16,
     },
+    SpawnLeadCodexSignIn {
+        cols: u16,
+        rows: u16,
+    },
     AgentOpen {
         workstream_id: String,
         command: String,
@@ -224,6 +228,7 @@ impl StreamRequest {
             Self::TerminalAttach { .. } => "terminal_attach",
             Self::SpawnCliTerminal { .. } => "spawn_cli_terminal",
             Self::SpawnShellTerminal { .. } => "spawn_shell_terminal",
+            Self::SpawnLeadCodexSignIn { .. } => "spawn_lead_codex_sign_in",
             Self::AgentOpen { .. } => "agent_open",
             Self::PtyLaunch { .. } => "pty_launch",
             Self::ScriptRun { .. } => "script_run",
@@ -597,6 +602,7 @@ pub(crate) enum StreamSource {
         frames: Box<Frames>,
         acks: FrameAcks,
     },
+    Exited(Option<i32>),
     Session {
         session_id: String,
         /// Filled by `attach_session`, and by a resume that names the row
@@ -805,6 +811,30 @@ pub(crate) async fn prepare_stream(
                 },
                 Some(terminal_source(server, attachment.live, stream_id, None).0),
             ))
+        }
+        StreamRequest::SpawnLeadCodexSignIn { cols, rows } => {
+            let attachment = runtime
+                .terminals()
+                .open_lead_codex_sign_in(core_terminals::OpenLeadCodexSignInRequest { cols, rows })
+                .await
+                .wire()?;
+            let stream_id = server.streams().next_id();
+            match attachment {
+                Some(attachment) => Ok((
+                    StreamResponse::Terminal {
+                        terminal_id: attachment.terminal_id,
+                        stream_id,
+                    },
+                    Some(terminal_source(server, attachment.live, stream_id, None).0),
+                )),
+                None => Ok((
+                    StreamResponse::Terminal {
+                        terminal_id: String::new(),
+                        stream_id,
+                    },
+                    Some(StreamSource::Exited(Some(0))),
+                )),
+            }
         }
         StreamRequest::AgentOpen {
             workstream_id,
@@ -1270,6 +1300,12 @@ async fn run_stream(
         StreamSource::Terminal(live) => forward_terminal(stream_id, live, &tx).await,
         StreamSource::Frames { live, frames, acks } => {
             forward_frames(stream_id, live, frames, acks, &tx).await
+        }
+        StreamSource::Exited(code) => {
+            if let Some(ready) = tx.ready().await {
+                ready.send(stream_id, &JsonTerminalEvent::Exited { code });
+            }
+            "already settled"
         }
         StreamSource::Session {
             session_id,
@@ -1842,6 +1878,27 @@ impl RpcClient {
                 TerminalStream::new(expect_stream(rx, "spawn_shell_terminal")?),
             )),
             other => Err(unexpected("spawn_shell_terminal", &other)),
+        }
+    }
+
+    pub async fn spawn_lead_codex_sign_in_stream(
+        &self,
+        cols: u16,
+        rows: u16,
+    ) -> Result<(String, u64, TerminalStream), WireError> {
+        let (response, rx) = self
+            .call_stream(StreamRequest::SpawnLeadCodexSignIn { cols, rows })
+            .await?;
+        match response {
+            StreamResponse::Terminal {
+                terminal_id,
+                stream_id,
+            } => Ok((
+                terminal_id,
+                stream_id,
+                TerminalStream::new(expect_stream(rx, "spawn_lead_codex_sign_in")?),
+            )),
+            other => Err(unexpected("spawn_lead_codex_sign_in", &other)),
         }
     }
 

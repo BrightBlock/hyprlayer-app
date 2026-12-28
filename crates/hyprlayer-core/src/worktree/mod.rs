@@ -1,4 +1,5 @@
 mod manager;
+pub(crate) mod notes_guard;
 pub mod seed;
 pub mod thoughts_links;
 

@@ -54,6 +54,10 @@ impl Server {
         let child = sandbox_job::spawn_in(&sandbox.root, &mut command);
         #[cfg(not(windows))]
         let child = command.spawn().expect("spawn hyprlayer-server");
+        child
+            .id()
+            .into_iter()
+            .for_each(|pid| sandbox.ends_with_test(pid));
         let mut server = Self {
             child,
             socket: sandbox.socket(),

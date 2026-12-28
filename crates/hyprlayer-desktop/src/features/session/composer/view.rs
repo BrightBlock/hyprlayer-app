@@ -18,6 +18,7 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use super::super::complete::{self, TriggerKind};
 use super::super::handoff;
+use super::super::lead_sign_in;
 use super::super::store::{self, Timing};
 use super::super::sync::SyncPhase;
 use super::super::transcript::attachments;
@@ -441,18 +442,31 @@ impl Render for Composer {
                 .flex()
                 .flex_col()
                 .map(keep_clear)
-                .when_some(self.error.clone(), |el, e| {
-                    el.child(
-                        div()
-                            .mb(zpx(8.))
-                            .typed(Type::Ui)
-                            .child(div().text_color(t.bad).child(e.message))
-                            .children(
-                                e.remedy
-                                    .map(|remedy| div().text_color(t.ink_dim).child(remedy)),
-                            ),
-                    )
-                })
+                .children(self.lead_signed_out(cx).then(|| {
+                    let retry = cx.listener(|this, _, window, cx| this.retry_lead(window, cx));
+                    div().mb(zpx(8.)).child(lead_sign_in::card(
+                        "composer:lead-sign-in",
+                        Box::new(retry),
+                        &self.connection,
+                        &self.io,
+                        cx,
+                    ))
+                }))
+                .when_some(
+                    self.error.clone().filter(|e| !lead_sign_in::needed(e)),
+                    |el, e| {
+                        el.child(
+                            div()
+                                .mb(zpx(8.))
+                                .typed(Type::Ui)
+                                .child(div().text_color(t.bad).child(e.message))
+                                .children(
+                                    e.remedy
+                                        .map(|remedy| div().text_color(t.ink_dim).child(remedy)),
+                                ),
+                        )
+                    },
+                )
                 .when_some(banner, |el, b| el.child(b))
                 .when_some(self.question.clone(), |el, q| el.child(q))
                 .when_some(above, |el, n| el.child(n))

@@ -5,6 +5,20 @@ use serde::{Deserialize, Serialize};
 use crate::config::{BackendConfig, EffectiveConfig};
 use crate::error::{CoreError, Result};
 
+use super::manager::unfollowed;
+use super::notes_guard::{self, Git, Unprotected};
+
+// WHY: the CLI's names too, so either side finishes a swap the other was stopped in.
+const NEW_LINK: &str = ".hyprlayer-new-";
+const OLD_LINK: &str = ".hyprlayer-old-";
+const ERROR_PRIVILEGE_NOT_HELD: i32 = 1314;
+
+#[derive(Debug, Clone)]
+pub struct Upkeep {
+    pub git: Option<Git>,
+    pub idle: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LinkStatus {
@@ -48,12 +62,12 @@ pub fn provision_thoughts(
     worktree: &Path,
     effective: &EffectiveConfig,
     home: &Path,
+    upkeep: Upkeep,
 ) -> Result<LinkStatus> {
-    if !effective.backend.kind().uses_filesystem()
-        || effective.backend.thoughts_root(home).is_none()
-    {
+    let notes = effective.backend.thoughts_root(home);
+    let Some(notes) = notes.filter(|_| effective.backend.kind().uses_filesystem()) else {
         return Ok(LinkStatus::Unsupported);
-    }
+    };
     if effective.mapped_name.is_none() {
         return Err(CoreError::OutputParse {
             program: "provision_thoughts".into(),
@@ -74,10 +88,54 @@ pub fn provision_thoughts(
     std::fs::create_dir_all(&thoughts_dir)?;
     for (name, target) in &targets {
         std::fs::create_dir_all(target)?;
-        link_dir(target, &thoughts_dir.join(name))?;
+        let protect = || notes_guard::protect(worktree, &notes, upkeep.git.as_ref());
+        link_dir(target, &thoughts_dir.join(name), protect, |link| {
+            upkeep.idle && made_real(link, &notes)
+        })?;
     }
 
     Ok(check_thoughts(worktree, effective, home))
+}
+
+pub fn look_after(
+    worktree: &Path,
+    effective: &EffectiveConfig,
+    home: &Path,
+    upkeep: Upkeep,
+) -> Result<()> {
+    settle_swaps(&worktree.join(super::THOUGHTS_DIR));
+    let junctions = notes_guard::junctions(worktree);
+    if junctions.is_empty() {
+        return match wiped(worktree, effective, home) {
+            true => provision_thoughts(worktree, effective, home, upkeep).map(drop),
+            false => Ok(()),
+        };
+    }
+    let notes = effective.backend.thoughts_root(home).unwrap_or_default();
+    let protected = notes_guard::protect(worktree, &notes, upkeep.git.as_ref());
+    let left = junctions
+        .iter()
+        .filter(|link| !(upkeep.idle && made_real(link, &notes)))
+        .count();
+    match left {
+        0 => Ok(()),
+        _ => Ok(protected?),
+    }
+}
+
+pub fn read_history(worktree: &Path) {
+    notes_guard::read_history(worktree);
+}
+
+// WHY: `git clean -ffdx` takes the links and the guard repo, but the exclude line only junctions get stays.
+fn wiped(worktree: &Path, effective: &EffectiveConfig, home: &Path) -> bool {
+    let thoughts_dir = worktree.join(super::THOUGHTS_DIR);
+    let gone = |name: &String| unfollowed(&thoughts_dir.join(name)).is_ok_and(|m| m.is_none());
+    worktree.is_dir()
+        && !effective.user.is_empty()
+        && expected_targets(effective, home)
+            .is_some_and(|targets| targets.iter().all(|(name, _)| gone(name)))
+        && notes_guard::excluded(worktree)
 }
 
 pub fn broken_thoughts_links(repo: &Path, effective: &EffectiveConfig, home: &Path) -> Vec<String> {
@@ -119,28 +177,225 @@ pub fn check_thoughts(worktree: &Path, effective: &EffectiveConfig, home: &Path)
     }
 }
 
-fn link_dir(target: &Path, link: &Path) -> Result<()> {
-    match std::fs::symlink_metadata(link) {
-        Ok(meta) => remove_existing_link(link, &meta)?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e.into()),
+fn link_dir(
+    target: &Path,
+    link: &Path,
+    protect: impl Fn() -> Result<(), Unprotected>,
+    made_real: impl Fn(&Path) -> bool,
+) -> Result<()> {
+    settle_swap(link)?;
+    if links_to(link, target) {
+        if !is_junction(link) {
+            return Ok(());
+        }
+        let protected = protect();
+        return match made_real(link) {
+            true => Ok(()),
+            false => Ok(protected?),
+        };
     }
+    let empty = |link: &Path| std::fs::read_dir(link).is_ok_and(|mut d| d.next().is_none());
+    if unfollowed(link)?.is_some_and(|there| !there.is_symlink() && !empty(link)) {
+        return Err(CoreError::NotesInTheWay {
+            path: link.to_path_buf(),
+        });
+    }
+    let new = beside(link, NEW_LINK);
+    match directory_link(target, &new) {
+        Err(e) if e.raw_os_error() == Some(ERROR_PRIVILEGE_NOT_HELD) && cfg!(windows) => {
+            if !on_local_drive(target) {
+                return Err(Unprotected::NotLocal {
+                    path: target.to_path_buf(),
+                }
+                .into());
+            }
+            protect()?;
+            make_junction(target, &new)?;
+        }
+        made => made?,
+    }
+    swap_in(&new, link)
+}
 
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(target, link)?;
-        Ok(())
+fn beside(link: &Path, prefix: &str) -> PathBuf {
+    let mut name = std::ffi::OsString::from(prefix);
+    name.push(link.file_name().unwrap_or_default());
+    link.with_file_name(name)
+}
+
+fn made_real(junction: &Path, notes: &Path) -> bool {
+    make_real(junction, notes).unwrap_or_else(|e| {
+        tracing::warn!("{} stays a junction: {e}", junction.display());
+        false
+    })
+}
+
+fn make_real(junction: &Path, notes: &Path) -> Result<bool> {
+    let new = beside(junction, NEW_LINK);
+    let target = std::fs::read_link(junction)?;
+    let full = |path: &Path| std::fs::canonicalize(path).ok();
+    let inside = full(&target)
+        .zip(full(notes))
+        .is_some_and(|(target, notes)| target.starts_with(notes));
+    if !inside || junction.ends_with(super::THOUGHTS_DIR) {
+        return Ok(false);
     }
-    #[cfg(windows)]
-    {
-        symlink_or_junction(target, link).map_err(CoreError::from)
+    match directory_link(dunce::simplified(&target), &new) {
+        Err(e) if e.raw_os_error() == Some(ERROR_PRIVILEGE_NOT_HELD) => return Ok(false),
+        made => made?,
     }
+    if !links_to(&new, junction) {
+        unlink(&new)?;
+        return Err(CoreError::InvalidPath {
+            path: new.display().to_string(),
+        });
+    }
+    swap_in(&new, junction).map(|()| true)
+}
+
+fn swap_in(new: &Path, link: &Path) -> Result<()> {
+    let old = beside(link, OLD_LINK);
+    let replacing = unfollowed(link)?.is_some();
+    let swapped = match replacing {
+        true => std::fs::rename(link, &old),
+        false => Ok(()),
+    }
+    .and_then(|()| {
+        std::fs::rename(new, link).inspect_err(|_| {
+            if replacing && let Err(e) = std::fs::rename(&old, link) {
+                tracing::error!("{} is left at {}: {e}", link.display(), old.display());
+            }
+        })
+    });
+    if let Err(e) = swapped {
+        unlink(new)?;
+        return Err(e.into());
+    }
+    if replacing && let Err(e) = unlink(&old) {
+        tracing::warn!("{} is left behind: {e}", old.display());
+    }
+    Ok(())
+}
+
+fn settle_swaps(thoughts_dir: &Path) {
+    if !notes_guard::real_folder(thoughts_dir).unwrap_or(false) {
+        return;
+    }
+    let stopped: std::collections::BTreeSet<PathBuf> = std::fs::read_dir(thoughts_dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            let link = name
+                .strip_prefix(NEW_LINK)
+                .or_else(|| name.strip_prefix(OLD_LINK))?;
+            Some(thoughts_dir.join(link))
+        })
+        .collect();
+    for link in stopped {
+        if let Err(e) = settle_swap(&link) {
+            tracing::warn!("a stopped swap of {} is left: {e}", link.display());
+        }
+    }
+}
+
+fn settle_swap(link: &Path) -> Result<()> {
+    let (new, old) = (beside(link, NEW_LINK), beside(link, OLD_LINK));
+    if unfollowed(&old)?.is_some() {
+        match unfollowed(link)? {
+            None => std::fs::rename(&old, link)?,
+            Some(_) => unlink(&old)?,
+        }
+    }
+    match unfollowed(&new)? {
+        Some(_) => unlink(&new),
+        None => Ok(()),
+    }
+}
+
+// WHY: `remove_dir` takes a junction, a folder link or an empty folder, and never what is behind or inside.
+fn unlink(link: &Path) -> Result<()> {
+    let is_link = std::fs::symlink_metadata(link)?.is_symlink();
+    Ok(std::fs::remove_dir(link).or_else(|e| match is_link {
+        true => std::fs::remove_file(link),
+        false => Err(e),
+    })?)
+}
+
+// WHY: a mapped network drive only shows as one once its path is resolved.
+fn on_local_drive(target: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    let resolved = std::fs::canonicalize(target);
+    matches!(
+        resolved.as_deref().unwrap_or(target).components().next(),
+        Some(Component::Prefix(drive))
+            if matches!(drive.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+    )
+}
+
+#[cfg(unix)]
+fn directory_link(target: &Path, link: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(target, link)
+}
+
+#[cfg(windows)]
+fn directory_link(target: &Path, link: &Path) -> std::io::Result<()> {
+    std::os::windows::fs::symlink_dir(target, link)
+}
+
+#[cfg(unix)]
+pub fn is_junction(_path: &Path) -> bool {
+    false
+}
+
+#[cfg(windows)]
+pub fn is_junction(path: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FileAttributeTagInfo, GetFileInformationByHandleEx,
+    };
+    const MOUNT_POINT: u32 = 0xA000_0003;
+
+    // WHY: `junction::exists` fails on a link another program holds open. Asking for no access never does.
+    let link = std::fs::OpenOptions::new()
+        .access_mode(0)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path);
+    link.is_ok_and(|link| {
+        let mut info = FILE_ATTRIBUTE_TAG_INFO::default();
+        // SAFETY: `info` is a local of the size passed, and `link` stays open for the call.
+        let read = unsafe {
+            GetFileInformationByHandleEx(
+                link.as_raw_handle(),
+                FileAttributeTagInfo,
+                (&raw mut info).cast(),
+                size_of_val(&info) as u32,
+            )
+        };
+        read != 0 && info.ReparseTag == MOUNT_POINT
+    })
+}
+
+#[cfg(unix)]
+fn make_junction(_target: &Path, _link: &Path) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(windows)]
+fn make_junction(target: &Path, link: &Path) -> std::io::Result<()> {
+    // WHY: a failed `create` can leave the empty folder it starts from.
+    junction::create(target, link).inspect_err(|_| {
+        let _ = std::fs::remove_dir(link);
+    })
 }
 
 #[cfg(windows)]
 pub(super) fn symlink_or_junction(target: &Path, link: &Path) -> std::io::Result<()> {
-    match std::os::windows::fs::symlink_dir(target, link) {
-        Err(e) if e.raw_os_error() == Some(1314) => junction::create(target, link),
+    match directory_link(target, link) {
+        Err(e) if e.raw_os_error() == Some(ERROR_PRIVILEGE_NOT_HELD) => make_junction(target, link),
         made => made,
     }
 }

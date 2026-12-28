@@ -4,9 +4,11 @@
 //! The lead and its child are `goal_stub`'s claude stand-in.
 
 use std::collections::BTreeMap;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use hyprlayer_core::models::goal::{Goal, GoalCheck, GoalLimits, GoalSource, GoalSpec, GoalStatus};
 use hyprlayer_core::models::{AgentControlLevel, CutBy, PermissionMode};
+use hyprlayer_core::runtime::goals::{GoalTarget, StartGoalRequest};
 use hyprlayer_core::{Harness, SessionEvent, Stage};
 use hyprlayer_e2e::agent_stub::{
     McpDriver, agent_env, env_var, set_level, tool_failed, tool_text, update_settings,
@@ -16,6 +18,7 @@ use hyprlayer_e2e::goal_stub;
 use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, eventually, json, text};
 use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::streams::{StreamRequest, StreamStartOpts};
+use tokio::task::JoinSet;
 
 const IO: Duration = Duration::from_secs(30);
 /// How long a revive that must not come is given to show up anyway.
@@ -293,25 +296,30 @@ async fn agent_person_stop() {
 
     j.step("a child whose stop lands as the server stops is still reported, and a stopped lead not told to carry on");
     cut(&mut j, &c, &sandbox, &lead, "E2E_CUT_3").await;
-    let (server, idle) =
-        stop_as_a_stop_lands(&mut j, &sandbox, server, &lead, &helper, &reported, 5).await;
+    let server = stop_as_a_stop_lands(&mut j, &sandbox, server, &lead, &helper).await;
     let c = server.client();
-    let woken = wake_after(&c, &lead, 1).await;
-    j.guard(
-        "the idle lead has the report, and its wake keeps the stop",
-        idle && woken.contains(KEPT) && !woken.contains(CARRY_ON),
-        json!({ "reported": idle, "keepsTheStop": woken.contains(KEPT), "carryOn": woken.contains(CARRY_ON) }),
-    );
+    tokio::time::sleep(QUIET).await;
+    let revived = live(&c, &lead).await;
+    resume(&c, &lead).await;
+    let idle = arrives(&c, &lead, &reported, 5, IO).await;
+    let prompt = hooked(&sandbox, &lead, 8).await.unwrap_or_default();
     settled(&c, &lead).await;
+    let told = wakes(&c, &lead).await.len();
+    j.guard(
+        "the stopped lead stays down, and is given the report once resumed, which keeps the stop",
+        !revived && idle && prompt == format!("reminded {notice}") && told == 0,
+        json!({ "revived": revived, "reported": idle, "prompt": prompt, "wakes": told }),
+    );
     resume(&c, &helper).await;
     goal_stub::control_for(&sandbox, &lead, "slow", "");
     let working = workings(&c, &lead).await;
     say(&mut j, &c, &lead, "E2E_BUSY").await;
     logs(&c, &lead, working + 1, is_working).await;
-    let (server, busy) =
-        stop_as_a_stop_lands(&mut j, &sandbox, server, &lead, &helper, &reported, 6).await;
+    let server = stop_as_a_stop_lands(&mut j, &sandbox, server, &lead, &helper).await;
     let c = server.client();
-    let woken = wake_after(&c, &lead, 2).await;
+    let busy = arrives(&c, &lead, &reported, 6, IO).await;
+    arrives(&c, &lead, WAKE, 1, IO).await;
+    let woken = wakes(&c, &lead).await.pop().unwrap_or_default();
     j.guard(
         "the busy lead has it after the restart, and carries on, as nobody stopped it",
         busy && woken.contains(CARRY_ON),
@@ -320,7 +328,669 @@ async fn agent_person_stop() {
     j.finish();
 }
 
-const KEPT: &str = "do not start or go on with the stopped work";
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unread_messages_are_read_later() {
+    let sandbox = Sandbox::new();
+    goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
+    let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
+    goal_stub::control(&sandbox, "lifecycle", "");
+    let mut j = Journey::new("agent_unread_messages", &sandbox);
+    let server = Server::start(&sandbox).await;
+    let c = server.client();
+    let project = onboard_and_import(&mut j, &c, &sandbox, &repo).await;
+    let ws = text(
+        &create_workstream(&mut j, &c, &project, "Unread").await,
+        "/item/id",
+    );
+    set_level(&mut j, &c, AgentControlLevel::Full).await;
+    update_settings(&mut j, &c, |s| s.agent_control.max_live_children = 10).await;
+    let lead = start_lead(&mut j, &c, &ws).await;
+    let mut lead_mcp = driver(&mut j, &sandbox, &lead, "$LEAD_TOKEN", "").await;
+
+    j.step(
+        "a message a stopped child had not read when it is relaunched is read by the new harness",
+    );
+    let reader = spawn_child(&mut j, &c, &mut lead_mcp, &ws, "Reader", "$READER").await;
+    for (name, turn) in [("slow", "2"), ("unread", "2"), ("hold", "3")] {
+        goal_stub::control_for(&sandbox, &reader, name, turn);
+    }
+    tell(&mut lead_mcp, &reader, "E2E_READER_BUSY", "queue").await;
+    logs(&c, &reader, 1, is_working).await;
+    let stopped = lead_mcp
+        .call("stop_agent", json!({ "session_id": reader }))
+        .await;
+    let stopped = !tool_failed(&stopped) && turns_done(&c, &reader, 2).await;
+    let sent = tell(&mut lead_mcp, &reader, "E2E_UNREAD", "queue").await;
+    let shown = arrives(&c, &reader, "E2E_UNREAD", 1, IO).await;
+    let before = heard(&sandbox, &reader, "E2E_UNREAD");
+    restart(&c, &reader).await;
+    let after = hears(&sandbox, &reader, "E2E_UNREAD", 1).await;
+    j.guard(
+        "the chat shows it though the stopped harness never read it, and the relaunched one reads it",
+        stopped && sent == "sent" && shown && before == 0 && after == 1,
+        json!({ "stopped": stopped, "sent": sent, "shown": shown, "readsBefore": before, "readsAfter": after }),
+    );
+    restart(&c, &reader).await;
+    let sent = tell(&mut lead_mcp, &reader, "E2E_NEXT", "queue").await;
+    let next = hears(&sandbox, &reader, "E2E_NEXT", 1).await;
+    let reads = heard(&sandbox, &reader, "E2E_UNREAD");
+    let shown = shows(&c, &reader, "E2E_UNREAD").await;
+    j.guard(
+        "relaunched again once it had started on the message, the child is not given it twice",
+        sent == "sent" && next == 1 && reads == 1 && shown == 1,
+        json!({ "sent": sent, "nextReads": next, "reads": reads, "shown": shown }),
+    );
+    settled(&c, &reader).await;
+    stops_reading(&mut j, &c, &sandbox, &reader).await;
+    let sent = tell(&mut lead_mcp, &reader, "E2E_CUT_UNREAD", "queue").await;
+    let shown = arrives(&c, &reader, "E2E_CUT_UNREAD", 1, IO).await;
+    let stopped = lead_mcp
+        .call("stop_agent", json!({ "session_id": reader }))
+        .await;
+    restart(&c, &reader).await;
+    tell(&mut lead_mcp, &reader, "E2E_LATER", "queue").await;
+    let later = hears(&sandbox, &reader, "E2E_LATER", 1).await;
+    let reads = heard(&sandbox, &reader, "E2E_CUT_UNREAD");
+    j.guard(
+        "a message whose turn a stop cut is not given again",
+        sent == "sent" && shown && !tool_failed(&stopped) && later == 1 && reads == 0,
+        json!({ "sent": sent, "shown": shown, "laterReads": later, "reads": reads }),
+    );
+
+    j.step("a child that exits on its spawner's stop takes the next message");
+    let quitter = spawn_child(&mut j, &c, &mut lead_mcp, &ws, "Quitter", "$QUITTER").await;
+    goal_stub::control_for(&sandbox, &quitter, "slow", "2");
+    goal_stub::control_for(&sandbox, &quitter, "exits-on-stop", "1500");
+    tell(&mut lead_mcp, &quitter, "E2E_QUITTER_BUSY", "queue").await;
+    logs(&c, &quitter, 1, is_working).await;
+    let stopped = lead_mcp
+        .call("stop_agent", json!({ "session_id": quitter }))
+        .await;
+    let stopped = !tool_failed(&stopped)
+        && eventually(IO, || {
+            goal_stub::stdin(&sandbox, &quitter)
+                .iter()
+                .any(|line| line["request"]["subtype"] == "interrupt")
+        })
+        .await;
+    tokio::time::sleep(EOF_READ).await;
+    let sent = tell(&mut lead_mcp, &quitter, "E2E_AFTER_EXIT", "queue").await;
+    let reads = hears(&sandbox, &quitter, "E2E_AFTER_EXIT", 1).await;
+    j.guard(
+        "a message sent while its harness is on the way out resumes it and is read",
+        stopped && sent == "sent" && reads == 1,
+        json!({ "stopped": stopped, "sent": sent, "reads": reads }),
+    );
+    settled(&c, &quitter).await;
+    let turn = goal_stub::turns(&sandbox, &quitter) + 1;
+    goal_stub::control_for(&sandbox, &quitter, "slow", &turn.to_string());
+    goal_stub::control_for(&sandbox, &quitter, "exits-on-stop", "0");
+    let working = workings(&c, &quitter).await;
+    tell(&mut lead_mcp, &quitter, "E2E_QUITTER_AGAIN", "queue").await;
+    logs(&c, &quitter, working + 1, is_working).await;
+    let sent = tell(&mut lead_mcp, &quitter, "E2E_INSTEAD", "interrupt").await;
+    let reads = hears(&sandbox, &quitter, "E2E_INSTEAD", 1).await;
+    j.guard(
+        "so is a message whose own stop it exits on",
+        sent.starts_with("interrupted") && reads == 1,
+        json!({ "sent": sent, "reads": reads }),
+    );
+
+    j.step("messages that wait for one exit all go to whoever is resumed by the first");
+    settled(&c, &quitter).await;
+    let turn = goal_stub::turns(&sandbox, &quitter) + 1;
+    goal_stub::control_for(&sandbox, &quitter, "slow", &turn.to_string());
+    goal_stub::control_for(&sandbox, &quitter, "exits-on-stop", "1500");
+    let working = workings(&c, &quitter).await;
+    tell(&mut lead_mcp, &quitter, "E2E_QUITTER_LAST", "queue").await;
+    logs(&c, &quitter, working + 1, is_working).await;
+    let mut senders = Vec::new();
+    for _ in 0..4 {
+        senders.push(driver(&mut j, &sandbox, &lead, "$LEAD_TOKEN", "").await);
+    }
+    let stopped = lead_mcp
+        .call("stop_agent", json!({ "session_id": quitter }))
+        .await;
+    tokio::time::sleep(EOF_READ).await;
+    let asked = Instant::now();
+    let mut waiting: JoinSet<(usize, String)> = (0..)
+        .zip(senders)
+        .map(|(nth, mut sender)| {
+            let quitter = quitter.clone();
+            async move {
+                tokio::time::sleep(POLLS_APART * nth).await;
+                let text = format!("E2E_WAITER_{nth}");
+                (
+                    nth as usize,
+                    tell(&mut sender, &quitter, &text, "queue").await,
+                )
+            }
+        })
+        .collect();
+    let mut sent = BTreeMap::new();
+    while let Some(Ok((nth, outcome))) = waiting.join_next().await {
+        sent.insert(nth, outcome);
+    }
+    let prompt = asked.elapsed() < STALLED;
+    let mut reads = Vec::new();
+    for nth in 0..4 {
+        reads.push(hears(&sandbox, &quitter, &format!("E2E_WAITER_{nth}"), 1).await);
+    }
+    j.guard(
+        "none waits on the harness that took over, and each is read once",
+        !tool_failed(&stopped) && prompt && sent.values().all(|s| s == "sent") && reads == [1; 4],
+        json!({ "prompt": prompt, "sent": sent, "reads": reads }),
+    );
+
+    j.step("a restart leaves a session with a running goal to the goal, whatever waits for it");
+    let runner = spawn_child(&mut j, &c, &mut lead_mcp, &ws, "Runner", "$RUNNER").await;
+    writes_a_lot(&mut j, &c, &sandbox, &runner).await;
+    let goal = holds_a_goal(&mut j, &c, &sandbox, &runner, "$RUNNER_GOAL").await;
+    let sent = tell(&mut lead_mcp, &runner, "E2E_FOR_THE_RUNNER", "queue").await;
+    let launched = goal_stub::launches(&sandbox, &runner).len();
+    let spent = env_var(&agent_env(&sandbox, &lead), "HYPRLAYER_AGENT_TOKEN").to_string();
+    drop(lead_mcp);
+    server.shutdown(&c).await;
+    let server = reboot(&mut j, &sandbox).await;
+    let c = server.client();
+    let reads = hears(&sandbox, &runner, "E2E_FOR_THE_RUNNER", 1).await;
+    let relaunch = goal_stub::launches(&sandbox, &runner)
+        .into_iter()
+        .nth(launched)
+        .unwrap_or_default();
+    let capped = relaunch.contains("--max-budget-usd");
+    let met = goal_over(&c, &goal).await;
+    j.guard(
+        "the goal relaunches it with its spend cap, it reads the message once, and the goal is met",
+        sent == "sent" && capped && reads == 1 && met == GoalStatus::Met,
+        json!({ "sent": sent, "capped": capped, "reads": reads, "goal": met }),
+    );
+    resume(&c, &lead).await;
+    let mut lead_mcp = driver(&mut j, &sandbox, &lead, "$LEAD_TOKEN_2", &spent).await;
+    let ender = spawn_child(&mut j, &c, &mut lead_mcp, &ws, "Ender", "$ENDER").await;
+    let goal = holds_a_goal(&mut j, &c, &sandbox, &ender, "$ENDER_GOAL").await;
+    let sent = tell(&mut lead_mcp, &ender, "E2E_FOR_THE_ENDER", "queue").await;
+    let spent = env_var(&agent_env(&sandbox, &lead), "HYPRLAYER_AGENT_TOKEN").to_string();
+    drop(lead_mcp);
+    j.call(
+        &c,
+        Request::StopGoal {
+            goal_id: goal.clone(),
+        },
+    )
+    .await
+    .expect("stop_goal");
+    server.shutdown(&c).await;
+    let server = reboot(&mut j, &sandbox).await;
+    let c = server.client();
+    let over = goal_over(&c, &goal).await;
+    tokio::time::sleep(QUIET).await;
+    let revived = live(&c, &ender).await;
+    let reads = heard(&sandbox, &ender, "E2E_FOR_THE_ENDER");
+    j.guard(
+        "one whose goal was stopped just before the restart stays down",
+        sent == "sent" && over == GoalStatus::Stopped && !revived && reads == 0,
+        json!({ "sent": sent, "goal": over, "revived": revived, "reads": reads }),
+    );
+    resume(&c, &ender).await;
+    let reads = hears(&sandbox, &ender, "E2E_FOR_THE_ENDER", 1).await;
+    j.guard(
+        "its message is read once the session is resumed",
+        reads == 1,
+        json!({ "reads": reads }),
+    );
+    resume(&c, &lead).await;
+    let mut lead_mcp = driver(&mut j, &sandbox, &lead, "$LEAD_TOKEN_3", &spent).await;
+
+    j.step("what the server's stop overtakes is read once after the restart: a message to an idle child, and a report to an exited spawner");
+    let parked = spawn_child(&mut j, &c, &mut lead_mcp, &ws, "Parked", "$PARKED").await;
+    let helper = spawn_child(&mut j, &c, &mut lead_mcp, &ws, "Helper", "$HELPER").await;
+    let report = format!("Your agent \"Helper\" (session {helper}) finished its turn.");
+    let reports = hears(&sandbox, &lead, &report, 1).await;
+    stops_reading(&mut j, &c, &sandbox, &parked).await;
+    let sent = tell(&mut lead_mcp, &parked, "E2E_OVERTAKEN", "queue").await;
+    let shown = arrives(&c, &parked, "E2E_OVERTAKEN", 1, IO).await;
+    let before = heard(&sandbox, &parked, "E2E_OVERTAKEN");
+    drop(lead_mcp);
+    j.call(
+        &c,
+        Request::ForceStopSession {
+            session_id: lead.clone(),
+        },
+    )
+    .await
+    .expect("force_stop_session");
+    let exited = gone(&c, &lead).await;
+    goal_stub::control_for(&sandbox, &lead, "slow-boot", "5000");
+    let server = restart_as_a_stop_lands(&mut j, &sandbox, server, &helper, |sandbox| {
+        goal_stub::control_for(sandbox, &lead, "slow-boot", "0")
+    })
+    .await;
+    let c = server.client();
+    let after = hears(&sandbox, &parked, "E2E_OVERTAKEN", 1).await;
+    settled(&c, &parked).await;
+    let shows_message = shows(&c, &parked, "E2E_OVERTAKEN").await;
+    j.guard(
+        "the idle child reads the message it had only been shown",
+        sent == "sent" && shown && before == 0 && after == 1 && shows_message == 1,
+        json!({ "sent": sent, "readsBefore": before, "reads": after, "shown": shows_message }),
+    );
+    let after = hears(&sandbox, &lead, &report, reports + 1).await - reports;
+    settled(&c, &lead).await;
+    let shows_report = shows(&c, &lead, &report).await - reports;
+    j.guard(
+        "the exited spawner is resumed for the report and reads it",
+        exited && after == 1 && shows_report == 1,
+        json!({ "exited": exited, "reads": after, "shown": shows_report }),
+    );
+
+    j.step("a report the server's stop overtakes is read once by a spawner that was idle");
+    stops_reading(&mut j, &c, &sandbox, &lead).await;
+    let before = heard(&sandbox, &lead, &report);
+    resume(&c, &helper).await;
+    let server = restart_as_a_stop_lands(&mut j, &sandbox, server, &helper, |_| {}).await;
+    let c = server.client();
+    let after = hears(&sandbox, &lead, &report, before + 1).await - before;
+    settled(&c, &lead).await;
+    let shown = shows(&c, &lead, &report).await - before;
+    j.guard(
+        "the restart resumes it for the report, which it is given once",
+        after == 1 && shown == 1,
+        json!({ "reads": after, "shown": shown }),
+    );
+
+    j.step(
+        "a report the server's stop overtakes leaves a spawner whose turn a person stopped alone",
+    );
+    settled(&c, &lead).await;
+    let before = heard(&sandbox, &lead, &report);
+    let turn = goal_stub::turns(&sandbox, &lead) + 1;
+    goal_stub::control_for(&sandbox, &lead, "slow", &turn.to_string());
+    let working = workings(&c, &lead).await;
+    let done = turns(&c, &lead).await;
+    say(&mut j, &c, &lead, "E2E_STOP_THIS").await;
+    logs(&c, &lead, working + 1, is_working).await;
+    c.interrupt_session(lead.clone())
+        .await
+        .expect("interrupt_session");
+    turns_done(&c, &lead, done + 1).await;
+    resume(&c, &helper).await;
+    let server = restart_as_a_stop_lands(&mut j, &sandbox, server, &helper, |_| {}).await;
+    let c = server.client();
+    tokio::time::sleep(QUIET).await;
+    let revived = live(&c, &lead).await;
+    let reads = heard(&sandbox, &lead, &report) - before;
+    j.guard(
+        "it stays down, as its stopped turn does",
+        !revived && reads == 0,
+        json!({ "revived": revived, "reads": reads }),
+    );
+    resume(&c, &lead).await;
+    let reads = hears(&sandbox, &lead, &report, before + 1).await - before;
+    j.guard(
+        "it reads the report once it is resumed",
+        reads == 1,
+        json!({ "reads": reads }),
+    );
+
+    j.step("a report the server's stop overtakes leaves a spawner a person stopped alone");
+    settled(&c, &lead).await;
+    let before = heard(&sandbox, &lead, &report);
+    j.call(
+        &c,
+        Request::KillSession {
+            session_id: lead.clone(),
+        },
+    )
+    .await
+    .expect("kill_session");
+    let stopped = gone(&c, &lead).await;
+    resume(&c, &helper).await;
+    let server = restart_as_a_stop_lands(&mut j, &sandbox, server, &helper, |_| {}).await;
+    let c = server.client();
+    tokio::time::sleep(QUIET).await;
+    let revived = live(&c, &lead).await;
+    let reads = heard(&sandbox, &lead, &report) - before;
+    j.guard(
+        "it stays down and is given nothing",
+        stopped && !revived && reads == 0,
+        json!({ "stopped": stopped, "revived": revived, "reads": reads }),
+    );
+    resume(&c, &lead).await;
+    let reads = hears(&sandbox, &lead, &report, before + 1).await - before;
+    j.guard(
+        "it reads the report once the person resumes it",
+        reads == 1,
+        json!({ "reads": reads }),
+    );
+
+    j.step("a report that waits for its Lead to exit holds up neither the person nor the server's stop");
+    let seat = j
+        .call(
+            &c,
+            Request::MessageLead {
+                project_path: project.clone(),
+                text: "E2E_SEAT".into(),
+            },
+        )
+        .await
+        .expect("message_lead");
+    let seat = seat.as_str().unwrap_or_default().to_string();
+    j.alias(&seat, "$SEAT");
+    turns_done(&c, &seat, 1).await;
+    let mut seat_mcp = driver(&mut j, &sandbox, &seat, "$SEAT_TOKEN", "").await;
+    let scout = spawn_child(&mut j, &c, &mut seat_mcp, &ws, "Scout", "$SCOUT").await;
+    drop(seat_mcp);
+    let report = format!("Your agent \"Scout\" (session {scout}) finished its turn.");
+    let before = hears(&sandbox, &seat, &report, 1).await;
+    settled(&c, &seat).await;
+    report_to_a_leaving_lead(&mut j, &c, &sandbox, &seat, &[&scout], LEAVES).await;
+    let asked = Instant::now();
+    let ran = j
+        .call(
+            &c,
+            Request::RestartLead {
+                project_path: project.clone(),
+            },
+        )
+        .await
+        .expect("restart_lead");
+    let prompt = asked.elapsed() < HELD_UP;
+    let reads = hears(&sandbox, &seat, &report, before + 1).await - before;
+    j.guard(
+        "the person's Restart goes ahead at once, and the relaunched Lead reads the report once",
+        prompt && ran == json!(true) && reads == 1,
+        json!({ "prompt": prompt, "ran": ran, "reads": reads }),
+    );
+    settled(&c, &seat).await;
+    let before = heard(&sandbox, &seat, &report);
+    report_to_a_leaving_lead(&mut j, &c, &sandbox, &seat, &[&scout], LEAVES).await;
+    server.shutdown(&c).await;
+    let server = reboot(&mut j, &sandbox).await;
+    let c = server.client();
+    let reads = hears(&sandbox, &seat, &report, before + 1).await - before;
+    settled(&c, &seat).await;
+    let shown = shows(&c, &seat, &report).await - before;
+    j.guard(
+        "a server stopped during the wait keeps the report, and the next one gives it once",
+        reads == 1 && shown == 1,
+        json!({ "reads": reads, "shown": shown }),
+    );
+
+    j.step("a Lead whose harness hangs on its way out holds up neither child's report");
+    let mut seat_mcp = driver(&mut j, &sandbox, &seat, "$SEAT_TOKEN_2", "").await;
+    let ranger = spawn_child(&mut j, &c, &mut seat_mcp, &ws, "Ranger", "$RANGER").await;
+    drop(seat_mcp);
+    let reports = [
+        report,
+        format!("Your agent \"Ranger\" (session {ranger}) finished its turn."),
+    ];
+    hears(&sandbox, &seat, &reports[1], 1).await;
+    settled(&c, &seat).await;
+    resume(&c, &scout).await;
+    let before = reports.each_ref().map(|r| heard(&sandbox, &seat, r));
+    report_to_a_leaving_lead(&mut j, &c, &sandbox, &seat, &[&scout, &ranger], HANGS).await;
+    let reported = Instant::now();
+    eventually(BOTH_KEPT, || held(&sandbox, &seat) == 2).await;
+    let kept = held(&sandbox, &seat);
+    eprintln!("[e2e] {kept} reports kept after {:?}", reported.elapsed());
+    let crashed = server.crash().await;
+    let server = reboot(&mut j, &sandbox).await;
+    let c = server.client();
+    let mut reads = [0; 2];
+    for (i, report) in reports.iter().enumerate() {
+        reads[i] = hears(&sandbox, &seat, report, before[i] + 1).await - before[i];
+    }
+    settled(&c, &seat).await;
+    let mut shown = [0; 2];
+    for (i, report) in reports.iter().enumerate() {
+        shown[i] = shows(&c, &seat, report).await - before[i];
+    }
+    j.guard(
+        "both reports are kept while it hangs, and the server's crash loses neither: the relaunched Lead reads each once",
+        kept == 2 && crashed && reads == [1, 1] && shown == [1, 1],
+        json!({ "kept": kept, "crashed": crashed, "reads": reads, "shown": shown }),
+    );
+    j.finish();
+}
+
+const POLLS_APART: Duration = Duration::from_millis(12);
+const STALLED: Duration = Duration::from_secs(8);
+const HELD_UP: Duration = Duration::from_secs(3);
+
+const LEAVES: Duration = Duration::from_secs(6);
+const HANGS: Duration = Duration::from_secs(120);
+const BOTH_KEPT: Duration = Duration::from_secs(18);
+
+async fn report_to_a_leaving_lead(
+    j: &mut Journey,
+    c: &RpcClient,
+    sandbox: &Sandbox,
+    lead: &str,
+    children: &[&str],
+    lingers: Duration,
+) {
+    for child in children {
+        let turn = goal_stub::turns(sandbox, child) + 1;
+        goal_stub::control_for(sandbox, child, "slow", &turn.to_string());
+        let working = workings(c, child).await;
+        say(j, c, child, "E2E_REPORTS_LATER").await;
+        logs(c, child, working + 1, is_working).await;
+    }
+    let turn = goal_stub::turns(sandbox, lead) + 1;
+    let leaves = format!("{turn} {}", lingers.as_millis());
+    goal_stub::control_for(sandbox, lead, "leaves", &leaves);
+    let done = turns(c, lead).await;
+    say(j, c, lead, "E2E_LEAVES").await;
+    turns_done(c, lead, done + 1).await;
+    tokio::time::sleep(EOF_READ).await;
+    for child in children {
+        let done = turns(c, child).await;
+        c.interrupt_session(child.to_string())
+            .await
+            .expect("interrupt_session");
+        turns_done(c, child, done + 1).await;
+    }
+    tokio::time::sleep(EOF_READ).await;
+}
+
+fn held(sandbox: &Sandbox, id: &str) -> i64 {
+    rusqlite::Connection::open(sandbox.app_data.join("hyprlayer.db"))
+        .and_then(|db| {
+            db.query_row(
+                "SELECT COUNT(*) FROM held_messages WHERE session_id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+        })
+        .unwrap_or(0)
+}
+
+async fn writes_a_lot(j: &mut Journey, c: &RpcClient, sandbox: &Sandbox, id: &str) {
+    let line = json!({
+        "type": "assistant",
+        "message": { "role": "assistant", "content": [{ "type": "text", "text": "long ".repeat(50_000) }] },
+        "session_id": id,
+    });
+    goal_stub::control_for(sandbox, id, "script", &format!("{line}\n").repeat(40));
+    let done = turns(c, id).await;
+    say(j, c, id, "E2E_WRITE_A_LOT").await;
+    turns_done(c, id, done + 1).await;
+    goal_stub::control_for(sandbox, id, "script", "");
+}
+
+async fn holds_a_goal(
+    j: &mut Journey,
+    c: &RpcClient,
+    sandbox: &Sandbox,
+    session: &str,
+    alias: &str,
+) -> String {
+    let turn = goal_stub::turns(sandbox, session) + 1;
+    goal_stub::control_for(sandbox, session, "hold", &turn.to_string());
+    let goal = start_goal(j, c, session, alias).await;
+    eventually(IO, || goal_stub::turns(sandbox, session) == turn).await;
+    goal
+}
+
+async fn start_goal(j: &mut Journey, c: &RpcClient, session: &str, alias: &str) -> String {
+    let started = j
+        .call(
+            c,
+            Request::StartGoal {
+                request: StartGoalRequest {
+                    target: GoalTarget::Session {
+                        session_id: session.into(),
+                    },
+                    spec: GoalSpec {
+                        condition: "The check passes.".into(),
+                        work_prompt: "Work toward the goal.".into(),
+                        source: GoalSource::Composer,
+                        source_ref: None,
+                        source_phase: None,
+                        checks: vec![GoalCheck::Command {
+                            command: "true".into(),
+                            timeout_secs: 60,
+                            label: None,
+                            cwd: None,
+                            phases: vec![],
+                        }],
+                        limits: GoalLimits {
+                            max_iterations: 10,
+                            max_cost_usd: Some(10.0),
+                            max_tokens: None,
+                            max_active_secs: 3600,
+                        },
+                    },
+                },
+            },
+        )
+        .await
+        .expect("start_goal");
+    let goal: Goal = serde_json::from_value(started).expect("start_goal answers a goal");
+    j.alias(&goal.id, alias);
+    goal.id
+}
+
+async fn goal_over(c: &RpcClient, goal: &str) -> GoalStatus {
+    let deadline = Instant::now() + IO;
+    loop {
+        let status = c
+            .get_goal(goal.to_string())
+            .await
+            .expect("get_goal")
+            .goal
+            .status;
+        if status != GoalStatus::Running || Instant::now() >= deadline {
+            return status;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+async fn reboot(j: &mut Journey, sandbox: &Sandbox) -> Server {
+    let server = Server::start(sandbox).await;
+    j.call(
+        &server.client(),
+        Request::SetEnvOverlay {
+            vars: BTreeMap::from([("LANG".to_string(), "C.UTF-8".to_string())]),
+        },
+    )
+    .await
+    .expect("set_env_overlay");
+    server
+}
+
+const EOF_READ: Duration = Duration::from_millis(300);
+
+async fn spawn_child(
+    j: &mut Journey,
+    c: &RpcClient,
+    spawner: &mut McpDriver,
+    ws: &str,
+    title: &str,
+    alias: &str,
+) -> String {
+    let spawned = spawner
+        .call(
+            "spawn_agent",
+            json!({ "prompt": "E2E_CHILD", "title": title, "harness": "claude", "workstream_id": ws }),
+        )
+        .await;
+    let child = text(&parsed(&spawned), "/sessionId");
+    j.alias(&child, alias);
+    turns_done(c, &child, 1).await;
+    child
+}
+
+async fn tell(sender: &mut McpDriver, to: &str, text: &str, delivery: &str) -> String {
+    let sent = sender
+        .call(
+            "message_agent",
+            json!({ "session_id": to, "text": text, "delivery": delivery }),
+        )
+        .await;
+    tool_text(&sent).trim_matches('"').to_string()
+}
+
+async fn stops_reading(j: &mut Journey, c: &RpcClient, sandbox: &Sandbox, id: &str) {
+    let done = turns(c, id).await;
+    let turn = goal_stub::turns(sandbox, id) + 1;
+    goal_stub::control_for(sandbox, id, "unread", &turn.to_string());
+    say(j, c, id, "E2E_LAST_READ").await;
+    turns_done(c, id, done + 1).await;
+}
+
+async fn restart_as_a_stop_lands(
+    j: &mut Journey,
+    sandbox: &Sandbox,
+    server: Server,
+    child: &str,
+    while_down: impl FnOnce(&Sandbox),
+) -> Server {
+    let c = server.client();
+    goal_stub::control_for(sandbox, child, "slow", "");
+    goal_stub::control_for(sandbox, child, "slow-stop", "500");
+    let working = workings(&c, child).await;
+    say(j, &c, child, "E2E_SLOW_STOP").await;
+    logs(&c, child, working + 1, is_working).await;
+    c.interrupt_session(child.to_string())
+        .await
+        .expect("interrupt_session");
+    server.shutdown(&c).await;
+    goal_stub::control_for(sandbox, child, "slow", "0");
+    while_down(sandbox);
+    reboot(j, sandbox).await
+}
+
+async fn restart(c: &RpcClient, id: &str) {
+    c.restart_session_stream(id.to_string(), None, None, None)
+        .await
+        .expect("restart_session");
+}
+
+fn heard(sandbox: &Sandbox, id: &str, needle: &str) -> usize {
+    goal_stub::stdin(sandbox, id)
+        .iter()
+        .filter_map(|line| line["message"]["content"].as_str())
+        .filter(|text| text.contains(needle))
+        .count()
+}
+
+async fn hears(sandbox: &Sandbox, id: &str, needle: &str, count: usize) -> usize {
+    eventually(IO, || heard(sandbox, id, needle) >= count).await;
+    heard(sandbox, id, needle)
+}
+
+async fn shows(c: &RpcClient, id: &str, needle: &str) -> usize {
+    log(c, id)
+        .await
+        .iter()
+        .filter(|e| matches!(e, SessionEvent::UserMessage { text, .. } if text.contains(needle)))
+        .count()
+}
+
+const WAKE: &str = "hyprlayer restarted at";
 const CARRY_ON: &str = "carry on";
 
 async fn stop_as_a_stop_lands(
@@ -329,48 +999,23 @@ async fn stop_as_a_stop_lands(
     server: Server,
     lead: &str,
     helper: &str,
-    reported: &str,
-    count: usize,
-) -> (Server, bool) {
-    let c = server.client();
-    goal_stub::control_for(sandbox, helper, "slow", "");
-    goal_stub::control_for(sandbox, helper, "slow-stop", "500");
+) -> Server {
     goal_stub::control_for(sandbox, lead, "slow", "");
-    let working = workings(&c, helper).await;
-    say(j, &c, helper, "E2E_SLOW_STOP").await;
-    logs(&c, helper, working + 1, is_working).await;
-    c.interrupt_session(helper.to_string())
-        .await
-        .expect("interrupt_session");
-    server.shutdown(&c).await;
-    goal_stub::control_for(sandbox, helper, "slow", "0");
-    goal_stub::control_for(sandbox, lead, "slow", "0");
-    let server = Server::start(sandbox).await;
-    let c = server.client();
-    j.call(
-        &c,
-        Request::SetEnvOverlay {
-            vars: BTreeMap::from([("LANG".to_string(), "C.UTF-8".to_string())]),
-        },
-    )
+    restart_as_a_stop_lands(j, sandbox, server, helper, |sandbox| {
+        goal_stub::control_for(sandbox, lead, "slow", "0")
+    })
     .await
-    .expect("set_env_overlay");
-    let arrived = arrives(&c, lead, reported, count, IO).await;
-    (server, arrived)
 }
 
-async fn wake_after(c: &RpcClient, id: &str, nth: usize) -> String {
-    let wake = "hyprlayer restarted at";
-    arrives(c, id, wake, nth, IO).await;
+async fn wakes(c: &RpcClient, id: &str) -> Vec<String> {
     log(c, id)
         .await
         .into_iter()
         .filter_map(|event| match event {
-            SessionEvent::UserMessage { text, .. } if text.contains(wake) => Some(text),
+            SessionEvent::UserMessage { text, .. } if text.contains(WAKE) => Some(text),
             _ => None,
         })
-        .nth(nth - 1)
-        .unwrap_or_default()
+        .collect()
 }
 
 async fn cut(j: &mut Journey, c: &RpcClient, sandbox: &Sandbox, id: &str, text: &str) {

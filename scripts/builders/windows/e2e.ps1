@@ -4,7 +4,8 @@
 # 76 when the disk has less than $MinFreeGB free after pruning.
 param([Parameter(Mandatory)][string]$Work, [Parameter(Mandatory)][string]$Run,
   [Parameter(Mandatory)][string]$LegsB64, [switch]$Filtered,
-  [Parameter(Mandatory)][int]$MaxAgeDays, [Parameter(Mandatory)][int]$MinFreeGB)
+  [Parameter(Mandatory)][int]$MaxAgeDays, [Parameter(Mandatory)][int]$MinFreeGB,
+  [ValidateSet('on', 'list', 'off')][string]$Sweep = 'on')
 $ProgressPreference = 'SilentlyContinue'
 
 function Step($msg) { Write-Host "==> $msg" }
@@ -37,12 +38,14 @@ $lock.SetLength(0)
 $holder = [Text.Encoding]::UTF8.GetBytes("pid $PID, since $((Get-Date).ToUniversalTime().ToString('o')), in $Work`n")
 $lock.Write($holder, 0, $holder.Length); $lock.Flush()
 
-Step 'Pruning the E2E dirs of gone checkouts and idle ones'
-try {
-  & (Join-Path $Run 'prune-e2e.ps1') -Root (Split-Path $Work) -KeepFile (Join-Path $Run 'keep.txt') `
-    -MaxAgeDays $MaxAgeDays -Current (Split-Path -Leaf $Work)
-  if ($LASTEXITCODE) { Step "prune exited $($LASTEXITCODE), going on" }
-} catch { Step "prune failed: $_ (going on)" }
+if ($Sweep -eq 'off') { Step 'HYPRLAYER_SWEEP is off, so nothing is pruned' } else {
+  Step 'Pruning the E2E dirs of archived worktrees and idle ones'
+  try {
+    & (Join-Path $Run 'prune-e2e.ps1') -Root (Split-Path $Work) -ArchivedFile (Join-Path $Run 'archived.txt') `
+      -MaxAgeDays $MaxAgeDays -Current (Split-Path -Leaf $Work) -List:($Sweep -eq 'list')
+    if ($LASTEXITCODE) { Step "prune exited $($LASTEXITCODE), going on" }
+  } catch { Step "prune failed: $_ (going on)" }
+}
 $drive = (Split-Path -Qualifier $Work).TrimEnd(':')
 $free = (Get-PSDrive $drive).Free
 if ($free -lt [int64]$MinFreeGB * 1GB) {
@@ -84,6 +87,7 @@ $env:PATH = (@($zigDir) + ($env:PATH.Split(';') | Where-Object {
 # Every home and temp variable inside $Work, so nothing a run leaves lands in the user's profile.
 if (-not $env:CARGO_HOME) { $env:CARGO_HOME = Join-Path $env:USERPROFILE '.cargo' }
 if (-not $env:RUSTUP_HOME) { $env:RUSTUP_HOME = Join-Path $env:USERPROFILE '.rustup' }
+if (-not $env:XDG_CACHE_HOME) { $env:XDG_CACHE_HOME = Join-Path $env:USERPROFILE '.cache' }
 $home_ = Join-Path $Work 'home'
 $env:CARGO_TARGET_DIR = Join-Path $Work 'target'
 $env:ZIG_GLOBAL_CACHE_DIR = Join-Path $Work 'zig-cache'
@@ -116,6 +120,16 @@ foreach ($leg in $spec.legs) {
   if ($rc -eq 0) { $matched = $true }
   elseif ($rc -eq 4 -and $Filtered) { Step 'the -E filter matches no test in this leg' }
   else { $failed = 1; $matched = $true }
+}
+
+Step "Removing the run's homes, temp files and server copy"
+foreach ($made in $home_, "$Work\tmp", "$Work\server") {
+  if ($Sweep -ne 'on') { Step "HYPRLAYER_SWEEP is $Sweep, so $made stays"; continue }
+  # WHY: rmdir takes the \\?\ form, so it removes paths past 260 characters that Remove-Item gives up on.
+  $before = (Get-PSDrive $drive).Free
+  cmd /c rmdir /s /q "\\?\$made" 2>&1 | Out-Null
+  $freed = '{0:N0} MB' -f (((Get-PSDrive $drive).Free - $before) / 1MB)
+  if (Test-Path -LiteralPath $made) { Step "$made is still in use, the next run removes it" } else { Step "removed $made, freed $freed" }
 }
 
 $reports = @(Get-ChildItem $e2e -Directory -ErrorAction SilentlyContinue |

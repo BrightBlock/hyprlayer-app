@@ -66,6 +66,10 @@ impl Victim {
             .stderr(std::fs::File::create(&stderr).expect("create the victim stderr log"))
             .kill_on_drop(true);
         let child = command.spawn().expect("spawn the victim server");
+        child
+            .id()
+            .into_iter()
+            .for_each(|pid| sandbox.ends_with_test(pid));
         let mut victim = Self { child, stderr };
         let socket = sandbox.socket();
         let started = Instant::now();

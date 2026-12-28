@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::Sandbox;
+use crate::{Sandbox, Value};
 
 /// Stages the `goal_claude` bin (`env!("CARGO_BIN_EXE_goal_claude")`) as the sandbox's claude.
 ///
@@ -41,6 +41,29 @@ pub fn hooks(sandbox: &Sandbox, session_id: &str) -> Vec<String> {
         .lines()
         .map(str::to_string)
         .collect()
+}
+
+pub fn stdin(sandbox: &Sandbox, session_id: &str) -> Vec<Value> {
+    std::fs::read_to_string(control_dir(sandbox).join(session_id).join("stdin.log"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect()
+}
+
+pub fn launches(sandbox: &Sandbox, session_id: &str) -> Vec<String> {
+    std::fs::read_to_string(control_dir(sandbox).join(session_id).join("argv.log"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+pub fn turns(sandbox: &Sandbox, session_id: &str) -> usize {
+    std::fs::read_to_string(control_dir(sandbox).join(session_id).join("turns"))
+        .ok()
+        .and_then(|turns| turns.trim().parse().ok())
+        .unwrap_or_default()
 }
 
 fn write(dir: &Path, name: &str, contents: &str) {

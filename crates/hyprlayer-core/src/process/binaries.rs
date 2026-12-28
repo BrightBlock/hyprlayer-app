@@ -423,6 +423,13 @@ impl BinaryResolver {
         status
     }
 
+    // WHY: probed each time, since a tool can be updated while the server runs and `status` keeps its answer.
+    pub(crate) async fn found(&self, kind: BinaryKind) -> Option<(PathBuf, Option<[u64; 3]>)> {
+        let status = self.probe(kind).await;
+        let version = status.version.as_deref().and_then(parse_semver);
+        status.path.map(|path| (PathBuf::from(path), version))
+    }
+
     async fn still_holds(&self, kind: BinaryKind, hit: &Probed) -> bool {
         match &hit.file {
             None => self.fingerprint(kind).await.is_none(),

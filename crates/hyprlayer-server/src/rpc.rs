@@ -83,11 +83,11 @@ use hyprlayer_core::{
 };
 use hyprlayer_models::{
     AgentSignal, AgentStatusReport, AgentWhoami, ArchiveReport, ChildWorkstream,
-    ClaudeWorktreeAnswer, ClaudeWorktreeEvent, ContextBreakdown, HostStats, LeadMemoryRequest,
-    LeadQueueItem, LeadView, LeadWriteScope, MessageDelivery, PendingPrompt, PermissionDecision,
-    PromptAnswer, PtyAgent, PtyControlOutcome, RevealTarget, ScreenPrompt, ScriptRuntime,
-    SessionContext, SessionRev, SessionTurns, SpawnPtyAgentRequest, SpawnSessionRequest,
-    SpawnedAgent, TerminalTheme, WaitOutcome, WaitUntil, Wake, WakeCondition,
+    ClaudeWorktreeAnswer, ClaudeWorktreeEvent, ContextBreakdown, HostStats, LeadCodexSignIn,
+    LeadMemoryRequest, LeadQueueItem, LeadView, LeadWriteScope, MessageDelivery, PendingPrompt,
+    PermissionDecision, PromptAnswer, PtyAgent, PtyControlOutcome, RevealTarget, ScreenPrompt,
+    ScriptRuntime, SessionContext, SessionRev, SessionTurns, SpawnPtyAgentRequest,
+    SpawnSessionRequest, SpawnedAgent, TerminalTheme, WaitOutcome, WaitUntil, Wake, WakeCondition,
 };
 use hyprlayer_proto::WireError;
 use serde::{Deserialize, Serialize};
@@ -400,6 +400,7 @@ hyprlayer_proto::commands! {
     AntigravityProbe: antigravity_probe() -> AntigravityProbe;
     CodexLoginWithApiKey: codex_login_with_api_key(api_key: String) -> CodexProbe;
     CodexLogout: codex_logout() -> CodexProbe;
+    GetLeadCodexSignIn: get_lead_codex_sign_in(session_id: String) -> LeadCodexSignIn;
     OllamaStatus: ollama_status() -> OllamaStatus;
     OllamaSetEndpoint: ollama_set_endpoint(endpoint: Option<String>) -> OllamaStatus;
     OllamaSetSelectedModels: ollama_set_selected_models(models: Vec<String>) -> ();

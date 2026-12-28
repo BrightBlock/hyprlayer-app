@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::agent_bundle::{self, AgentConflict, BundleSource, CollisionReport};
+use crate::agent_bundle::{self, AgentConflict, CollisionReport};
 use crate::agents::{AgentContextFile, AgentFile, AgentMcpServer, AgentOverlay, HarnessCounts};
 use crate::error::{CoreError, Result};
 use crate::hyprcli::{AiVersions, BundleSelection, HyprCli};
@@ -49,9 +49,26 @@ pub struct BundleStatus {
     pub update_available: bool,
 }
 
+// WHY: released desktops require `source` as `BundleSource`; older servers still send it.
+#[derive(Debug, Clone, Copy, Default)]
+struct WireReleaseAsset;
+
+impl Serialize for WireReleaseAsset {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        s.serialize_str("releaseAsset")
+    }
+}
+
+impl<'de> Deserialize<'de> for WireReleaseAsset {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        serde::de::IgnoredAny::deserialize(d).map(|_| Self)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BundleReport {
-    pub source: BundleSource,
+    #[serde(default)]
+    source: WireReleaseAsset,
     pub stdout: String,
 }
 
@@ -59,7 +76,8 @@ pub struct BundleReport {
 pub struct BundleInstall {
     pub ok: bool,
     pub exit_code: Option<i32>,
-    pub source: BundleSource,
+    #[serde(default)]
+    source: WireReleaseAsset,
     pub stdout: String,
     pub stderr: String,
     pub resolved: Option<CollisionReport>,
@@ -248,7 +266,7 @@ impl AgentService<'_> {
             })?;
 
         Ok(BundleReport {
-            source: agent_bundle::reinstall_source(&stdout),
+            source: WireReleaseAsset,
             stdout,
         })
     }
@@ -283,7 +301,7 @@ impl AgentService<'_> {
         Ok(BundleInstall {
             ok,
             exit_code: output.exit_code,
-            source: agent_bundle::reinstall_source(&output.stdout),
+            source: WireReleaseAsset,
             stdout: output.stdout,
             stderr: output.stderr,
             resolved: None,
@@ -316,7 +334,7 @@ impl AgentService<'_> {
         Ok(BundleInstall {
             ok: output.exit_code == Some(0),
             exit_code: output.exit_code,
-            source: agent_bundle::reinstall_source(&output.stdout),
+            source: WireReleaseAsset,
             stdout: output.stdout,
             stderr: output.stderr,
             resolved: None,
