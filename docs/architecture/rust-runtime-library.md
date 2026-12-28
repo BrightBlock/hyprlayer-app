@@ -746,9 +746,15 @@ waits for the user. A marked risk, a replacement for a sent-back handover and an
 `LEAD_UNATTENDED_MAX` messages with no word from the user and no work moving always wait.
 Otherwise it goes when both Leads run in bypass mode, or, for a message, when the user allowed
 the rest of its thread. `lead_reviews`, `decide_lead_review` and
-`allow_lead_thread` are the user's and closed to agents. `lead_post.rs` hands a project's Lead one
-cleared message at a time, starting it if needed, and calls it delivered once that Lead's stored
-log holds it. An accepted handover joins the project's queue with `handover_id` and `asked_by`.
+`allow_lead_thread` are the user's and closed to agents. A Lead's own tools show it the other
+side's messages only once it has read them (`heard_by`). `lead_post.rs` hands a project's Lead one
+cleared message at a time, starting it if needed. `SessionService::send` with `letter` set makes the
+last check (`clear_letter`) and the hand-off one step under the read side of the runtime's
+`lead_clearance`; whatever changes what may go (a Lead's mode, the settings, the thread's switch, a
+replacement, a removed project) takes the write side. A message is delivered once the harness
+reports it read. An accepted handover joins the project's queue with `handover_id` and `asked_by`.
+Removing a project keeps its threads for the other one under the removed project's name and closes
+what was open in them; adding the same folder again finds them, and they go once both are gone.
 Every change sends `RuntimeEvent::LeadThreadsChanged`. The protocol is model-checked by
 `verify-lead-threads`.
 

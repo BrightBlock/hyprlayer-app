@@ -376,7 +376,27 @@ fn gpui_lead_reviews() {
         json!({ "fits": fits }),
     );
 
+    j.step("once the other project is removed, the thread still reads, with nothing left to allow");
     drop((a, b));
+    shell.chord("view.zoomReset");
+    shell.resize(1440.0, 940.0);
+    io.handle()
+        .block_on(c.remove_project(orders.clone(), false))
+        .expect("remove_project");
+    let removed = |d: &Value| {
+        lines(d)
+            .iter()
+            .any(|line| line.starts_with("Merge the order totals: removed"))
+    };
+    let (kept, d) = shell.wait(SETTLE, |d| painted(d, &thread_row) && removed(d));
+    shell.click(&thread_row);
+    let (reads, open) = shell.wait(SETTLE, |d| messages(d).len() > 7);
+    j.guard(
+        "its row and its messages stay, and the switch is gone",
+        kept && reads && !painted(&open, "lead-thread:allow"),
+        json!({ "row": removed(&d), "reads": reads, "switch": painted(&open, "lead-thread:allow") }),
+    );
+
     shell.quit();
     io.handle().block_on(server.shutdown(&c));
     j.finish();

@@ -202,6 +202,20 @@
         }
       ],
       "step": "in a narrow window and at the largest zoom, the card covers neither the composer nor an ask"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "reads": true,
+            "row": true,
+            "switch": false
+          },
+          "guard": "its row and its messages stay, and the switch is gone",
+          "ok": true
+        }
+      ],
+      "step": "once the other project is removed, the thread still reads, with nothing left to allow"
     }
   ]
 }

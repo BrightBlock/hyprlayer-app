@@ -325,7 +325,8 @@ impl LeadThreads {
         };
         let [a, b] = &brief.parties;
         let allowed = brief.allowed;
-        let switch = (allowed || !done).then(|| {
+        let both_here = brief.parties.iter().all(|party| party.path.is_some());
+        let switch = (both_here && (allowed || !done)).then(|| {
             tracked(
                 "lead-thread:allow",
                 div()
