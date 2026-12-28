@@ -143,7 +143,7 @@ fn codex_commands(released: &str) -> [(&'static str, String); 2] {
         ),
         (
             "codex",
-            format!("#!/bin/sh\nexec \"$(dirname \"$0\")/{released}\" \"$@\"\n"),
+            format!("#!/bin/sh\nexec \"${{0%/*}}/{released}\" \"$@\"\n"),
         ),
     ]
 }
@@ -222,6 +222,7 @@ pub struct BinaryResolver {
     // WHY: only try_write_owned may take the write side; callers such as project
     // removal re-enter read_owned while already holding a read guard.
     cli_gate: Arc<RwLock<()>>,
+    pub(crate) first_agent_install: RwLock<()>,
     changed: OnceLock<broadcast::Sender<RuntimeEvent>>,
 }
 
@@ -251,6 +252,7 @@ impl BinaryResolver {
                 .var("LOCALAPPDATA")
                 .map(|local| Path::new(local).join("Microsoft/WinGet/Packages")),
             cli_gate: Arc::new(RwLock::new(())),
+            first_agent_install: RwLock::new(()),
             changed: OnceLock::new(),
         }
     }
@@ -465,6 +467,16 @@ impl BinaryResolver {
                 name: kind.command_name().into(),
             }),
         }
+    }
+
+    pub(crate) async fn last_answer(
+        &self,
+        kind: BinaryKind,
+    ) -> Option<(Option<BinaryFingerprint>, BinaryState)> {
+        let cache = self.cache.read().await;
+        cache
+            .get(&kind)
+            .map(|hit| (hit.file.clone(), hit.status.state.clone()))
     }
 
     pub async fn status(&self, kind: BinaryKind) -> BinaryStatus {

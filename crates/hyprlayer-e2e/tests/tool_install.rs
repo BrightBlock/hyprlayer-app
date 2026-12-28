@@ -361,9 +361,10 @@ pub mod codex_command {
 
         pub fn shells(&self) -> [PathBuf; 3] {
             let system = PathBuf::from(std::env::var_os("SystemRoot").expect("SystemRoot"));
+            // WHY: cmd looks for switches in its whole command line, and `System32/cmd.exe` holds a `/c`.
             [
-                system.join("System32/cmd.exe"),
-                system.join("System32/WindowsPowerShell/v1.0/powershell.exe"),
+                system.join(r"System32\cmd.exe"),
+                system.join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
                 self.sandbox.sh(),
             ]
         }

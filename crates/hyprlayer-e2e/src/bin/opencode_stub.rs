@@ -39,7 +39,12 @@ const KEYED_MODEL: &str = "stub-keyed";
 const STOP_NOTE: &str = "stop note";
 const NOTE_ANSWERED: &str = "note answered";
 const COMPACTION: &str = "compaction";
+const COMMAND: &str = "stub-hello";
 const JOB_RESULT: &str = "job result: ";
+
+fn is_queued(item: &Value) -> bool {
+    item["delivery"] == "queue"
+}
 
 fn is_note(item: &Value) -> bool {
     item["type"] == "synthetic"
@@ -219,7 +224,8 @@ impl Stub {
                 }
                 respond(stream, 200, &json!({ "data": models }))
             }
-            ("GET", ["command" | "skill"]) => respond(stream, 200, &json!({ "data": [] })),
+            ("GET", ["command"]) => respond(stream, 200, &json!({ "data": [{ "name": COMMAND }] })),
+            ("GET", ["skill"]) => respond(stream, 200, &json!({ "data": [] })),
             ("GET", ["integration"]) => {
                 respond(stream, 200, &json!({ "data": [stub_integration()] }))
             }
@@ -349,15 +355,23 @@ impl Stub {
                     .as_str()
                     .unwrap_or_default()
                     .to_string();
+                if text.contains("E2E_CONFLICT") {
+                    return conflict(stream, "ConflictError", &message);
+                }
                 let entry = json!({ "id": message, "sessionID": id, "type": "user",
                     "payload": { "text": text }, "delivery": "steer" });
-                self.publish(id, "session.inbox.enqueued", |session, _| {
-                    list(session, "inbox").push(json!({ "id": message, "type": "user", "text": text }));
-                    json!({ "sessionID": id, "inboxID": message,
-                        "item": { "type": "user", "payload": { "text": text }, "delivery": "steer" } })
-                });
-                self.wake(id);
+                self.enqueue(id, &message, &text);
                 respond(stream, 200, &json!({ "data": entry }));
+            }
+            ("POST", ["session", id, "command"]) => {
+                let control = self.control();
+                if control.cut_command {
+                    *self.cut.lock().unwrap() = Some("session.inbox.enqueued".into());
+                }
+                let text = format!("{COMMAND} {}", request.body["text"].as_str().unwrap_or(""));
+                self.enqueue(id, &format!("msg_stub{}", self.next()), &text);
+                std::thread::sleep(control.command_answer);
+                respond_empty(stream);
             }
             ("GET", ["experimental", "session", id, "log"]) => {
                 let Some(session) = self.load(id) else {
@@ -407,16 +421,46 @@ impl Stub {
                 respond(stream, 200, &json!({ "data": inbox() }))
             }
             ("DELETE", ["session", id, "inbox", message]) => {
-                self.publish_if(id, "session.inbox.cancelled", |session, _| {
+                let control = self.control();
+                std::thread::sleep(control.slow_cancels);
+                if control.refuses_cancels {
+                    let busy = json!({ "message": "busy" });
+                    return respond(stream, 503, &busy);
+                }
+                let order = self.publishing.lock().unwrap();
+                let cancelled = self.commit(id, |session, _| {
                     let inbox = list(session, "inbox");
                     let at = inbox.iter().position(|m| m["id"] == *message)?;
                     inbox.remove(at);
                     Some((json!({ "sessionID": id, "inboxID": message }), ()))
                 });
                 respond_empty(stream);
+                if let Some((record, ())) = cancelled {
+                    std::thread::sleep(self.control().late_cancels);
+                    self.send("session.inbox.cancelled", record);
+                }
+                drop(order);
             }
-            ("PATCH", ["session", id, "inbox", _]) => {
-                self.wake(id);
+            // WHY: as 2.4.2 and 2.6.7, only a change is taken, and only one to `steer` starts a run.
+            ("PATCH", ["session", id, "inbox", message]) => {
+                let to = request.body["delivery"].as_str().unwrap_or_default();
+                let changed =
+                    self.publish_if(id, "session.inbox.delivery.changed", |session, _| {
+                        let item = (list(session, "inbox").iter_mut()).find(|item| {
+                            item["id"] == *message && is_queued(item) != (to == "queue")
+                        })?;
+                        item["delivery"] = json!(to);
+                        Some((
+                            json!({ "sessionID": id, "inboxID": message, "delivery": to }),
+                            (),
+                        ))
+                    });
+                if changed.is_none() {
+                    return conflict(stream, "ConflictError", message);
+                }
+                if to == "steer" {
+                    self.wake(id);
+                }
                 respond_empty(stream);
             }
             ("POST", ["session", id, "background"]) => {
@@ -476,6 +520,15 @@ impl Stub {
             }
             _ => respond(stream, 404, &json!({ "_tag": "NotFoundError" })),
         }
+    }
+
+    fn enqueue(self: &Arc<Self>, id: &str, item: &str, text: &str) {
+        self.publish(id, "session.inbox.enqueued", |session, _| {
+            list(session, "inbox").push(json!({ "id": item, "type": "user", "text": text }));
+            json!({ "sessionID": id, "inboxID": item,
+                "item": { "type": "user", "payload": { "text": text }, "delivery": "steer" } })
+        });
+        self.wake(id);
     }
 
     fn wait_until(&self, at_once: bool, ready: impl Fn() -> bool) {
@@ -549,7 +602,10 @@ impl Stub {
     /// Reads the inbox until it is empty, answering each message, then ends.
     fn run(self: &Arc<Self>, id: &str, stop: &AtomicBool, moved: &AtomicBool, control: &Control) {
         let deadline = Instant::now() + Duration::from_secs(5);
-        while self.subscribers.lock().unwrap().is_empty() && Instant::now() < deadline {
+        while !control.cut_command
+            && self.subscribers.lock().unwrap().is_empty()
+            && Instant::now() < deadline
+        {
             std::thread::sleep(Duration::from_millis(20));
         }
         self.cut.lock().unwrap().clone_from(&control.cut);
@@ -557,11 +613,17 @@ impl Stub {
             if !pause(control.start, stop) {
                 return self.stopped(id, stop, None);
             }
+            if control.fails_unread {
+                self.live.lock().unwrap().get_mut(id).unwrap().pending = false;
+                let error = json!({ "type": "provider.unknown", "message": "no answer" });
+                return self.end(id, "failed", json!({ "sessionID": id, "error": error }));
+            }
             let Some((model, prompts, asked)) =
                 self.publish_if(id, "session.inbox.delivered", |session, _| {
                     let inbox = list(session, "inbox");
                     // WHY: as 2.6.7, a compaction runs ahead of whatever waits before it.
-                    let next = inbox.iter().position(|item| item["type"] == COMPACTION);
+                    let next = (inbox.iter().position(|item| item["type"] == COMPACTION))
+                        .or_else(|| inbox.iter().position(|item| !is_queued(item)));
                     let read =
                         (!inbox.is_empty()).then(|| inbox.remove(next.unwrap_or_default()))?;
                     if read["type"] == "synthetic" {
@@ -659,10 +721,15 @@ impl Stub {
                     Some(Asked::Stopped) => return self.stopped(id, stop, Some(&assistant)),
                     Some(Asked::Refused) => {
                         self.step_failed(id, &assistant, &aborted());
+                        // WHY: 2.6.7 leaves what waited out a refused ask unread; 2.4 reads it in another run.
+                        let reason = if control.parks { "user" } else { "shutdown" };
+                        if control.parks {
+                            self.live.lock().unwrap().get_mut(id).unwrap().pending = false;
+                        }
                         return self.end(
                             id,
                             "interrupted",
-                            json!({ "sessionID": id, "reason": "shutdown" }),
+                            json!({ "sessionID": id, "reason": reason }),
                         );
                     }
                     _ => {}
@@ -1139,6 +1206,9 @@ impl Stub {
             }
         };
         let Some(waiting) = waiting else {
+            if kind.starts_with("form.") {
+                return conflict(stream, "FormAlreadySettledError", ask);
+            }
             let body = json!({ "_tag": "NotFoundError", "message": format!("No pending request {ask} in {owner}") });
             return respond(stream, 404, &body);
         };
@@ -1370,6 +1440,13 @@ impl Stub {
             deaf: on("deaf"),
             idle_cut: on("idleCut"),
             lose_answer: on("loseAnswer"),
+            parks: on("parks"),
+            fails_unread: on("failsUnread"),
+            late_cancels: ms("lateCancels"),
+            slow_cancels: ms("slowCancels"),
+            refuses_cancels: on("refusesCancels"),
+            cut_command: on("cutCommand"),
+            command_answer: ms("commandAnswer"),
             agent: control["agent"].as_str().unwrap_or("build").to_string(),
             events: control["events"].as_str().unwrap_or_default().to_string(),
             active_waits_for_end: on("activeWaitsForEnd"),
@@ -1449,6 +1526,13 @@ struct Control {
     deaf: bool,
     idle_cut: bool,
     lose_answer: bool,
+    parks: bool,
+    fails_unread: bool,
+    late_cancels: Duration,
+    slow_cancels: Duration,
+    refuses_cancels: bool,
+    cut_command: bool,
+    command_answer: Duration,
     agent: String,
     events: String,
     active_waits_for_end: bool,
@@ -1588,6 +1672,7 @@ fn respond(mut stream: TcpStream, status: u16, body: &Value) {
     let reason = match status {
         200 => "OK",
         401 => "Unauthorized",
+        409 => "Conflict",
         503 => "Service Unavailable",
         _ => "Not Found",
     };
@@ -1600,6 +1685,14 @@ fn respond(mut stream: TcpStream, status: u16, body: &Value) {
 
 fn respond_empty(mut stream: TcpStream) {
     let _ = stream.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+}
+
+fn conflict(stream: TcpStream, tag: &str, id: &str) {
+    respond(
+        stream,
+        409,
+        &json!({ "_tag": tag, "id": id, "message": format!("Conflict on {id}") }),
+    )
 }
 
 fn not_found(stream: TcpStream, id: &str) {

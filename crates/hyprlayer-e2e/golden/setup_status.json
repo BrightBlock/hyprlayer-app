@@ -389,8 +389,8 @@
         {
           "evidence": {
             "broken": "configError",
-            "moved": {
-              "path": "$SANDBOX/home/thoughts",
+            "gone": {
+              "path": "$SANDBOX/home/gone",
               "state": "unreachable",
               "why": {
                 "kind": "notFound"

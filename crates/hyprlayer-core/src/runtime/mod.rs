@@ -294,6 +294,13 @@ impl HyprlayerRuntime {
                 tracing::warn!("could not record sessions a previous run never launched: {e}")
             }
         }
+        match db.settle_partial_replies() {
+            Ok(0) => {}
+            Ok(n) => {
+                tracing::info!("{n} reply(s) a previous run cut off are kept as far as they got")
+            }
+            Err(e) => tracing::warn!("could not keep the replies a previous run cut off: {e}"),
+        }
         // Nothing is live before this runtime spawns it, so no row may claim to be.
         match db.settle_stale_sessions() {
             Ok(0) => {}
@@ -761,6 +768,12 @@ impl HyprlayerRuntime {
         self.binaries.read_machine_path().await;
         let mut appeared = Appeared::Nothing;
         for kind in BinaryKind::INSTALLABLE {
+            // WHY: a client can be told a tool is missing before this loop first looks at it.
+            if !seen.contains_key(&kind)
+                && let Some((file, state)) = self.binaries.last_answer(kind).await
+            {
+                seen.insert(kind, Look { file, state });
+            }
             let file = self.binaries.fingerprint(kind).await;
             if seen.get(&kind).is_some_and(|look| look.file == file) {
                 continue;
@@ -840,6 +853,11 @@ impl HyprlayerRuntime {
                     tracing::warn!("some unread messages were not handed back before the stop");
                 }
                 let sessions = self.session_registry.kill_all_blocking();
+                let saved =
+                    tokio::time::timeout_at(last.into(), self.session_actors.save_replies());
+                if saved.await.is_err() {
+                    tracing::warn!("some unfinished replies were not saved before the stop");
+                }
                 let left = deadline.saturating_duration_since(std::time::Instant::now());
                 if tokio::time::timeout(left, self.opencode.shutdown())
                     .await

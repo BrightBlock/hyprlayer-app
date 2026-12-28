@@ -214,6 +214,11 @@ pub trait AgentDriver: Send + Sync {
         false
     }
 
+    // WHY: claude opens each turn with an `Init`; every other driver sends one as it starts, with no turn.
+    fn has_silent_turn(&self, _after_init: bool) -> bool {
+        false
+    }
+
     fn reports_context(&self) -> bool {
         false
     }
@@ -322,6 +327,9 @@ impl AgentDriver for ClaudeDriver {
     }
     fn tells_reads(&self) -> bool {
         true
+    }
+    fn has_silent_turn(&self, after_init: bool) -> bool {
+        after_init
     }
     fn reports_context(&self) -> bool {
         self.reports_context()
@@ -436,6 +444,9 @@ impl AgentDriver for CodexDriver {
     }
     fn usage_so_far(&self) -> UsageSoFar {
         self.usage_so_far()
+    }
+    fn has_silent_turn(&self, _after_init: bool) -> bool {
+        self.has_silent_turn()
     }
     fn rewind_to_ordinal<'a>(
         &'a self,

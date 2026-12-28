@@ -728,6 +728,10 @@ impl CodexDriver {
         &self.thread_id
     }
 
+    pub fn has_silent_turn(&self) -> bool {
+        self.link.state().active_turn.is_some()
+    }
+
     /// The thread's total, which a resumed driver already knows before its first turn.
     pub fn usage_so_far(&self) -> UsageSoFar {
         UsageSoFar {
