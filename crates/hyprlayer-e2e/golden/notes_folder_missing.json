@@ -5,6 +5,60 @@
       "guards": [
         {
           "evidence": {
+            "config_untouched": true,
+            "links_untouched": true,
+            "refused": {
+              "code": "not_a_thoughts_repo",
+              "message": "$SANDBOX/home/code/plain isn't a thoughts repository.",
+              "remedy": "Pick another folder, or create a new one. If these are your notes, add the missing `repos` and `global` folders there and try again."
+            },
+            "repo_untouched": true
+          },
+          "guard": "a code repo opened is refused, and nothing changes",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "config_untouched": true,
+            "links_untouched": true,
+            "refused": {
+              "code": "not_a_thoughts_repo",
+              "message": "$SANDBOX/home/code/plain isn't a thoughts repository.",
+              "remedy": "Pick another folder, or create a new one. If these are your notes, add the missing `repos` and `global` folders there and try again."
+            },
+            "repo_untouched": true
+          },
+          "guard": "a code repo picked for a new repo is refused, and nothing changes",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "config_untouched": true,
+            "links_untouched": true,
+            "refused": {
+              "code": "not_a_thoughts_repo",
+              "message": "$SANDBOX/home/cloned was cloned, but it isn't a thoughts repository.",
+              "remedy": "To clone another repository, delete that folder or choose another location. If these are your notes, add the missing `repos` folder there. Then open it as an existing folder."
+            },
+            "repo_untouched": true
+          },
+          "guard": "a code repo cloned is refused, and nothing changes",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "message": "a repository already exists at $SANDBOX/home/cloned"
+          },
+          "guard": "cloning there again says the first clone is in the way",
+          "ok": true
+        }
+      ],
+      "step": "before any project, setup is pointed at code repos"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "left_alone": true,
             "links": "broken"
           },
@@ -95,6 +149,124 @@
         }
       ],
       "step": "bring the folders back and repair"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "config_untouched": true,
+            "links_untouched": true,
+            "refused": {
+              "code": "not_a_thoughts_repo",
+              "message": "$SANDBOX/home/code/plain isn't a thoughts repository.",
+              "remedy": "Pick another folder, or create a new one. If these are your notes, add the missing `repos` and `global` folders there and try again."
+            },
+            "repo_untouched": true
+          },
+          "guard": "a code repo opened is refused, and nothing changes",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "config_untouched": true,
+            "links_untouched": true,
+            "refused": {
+              "code": "not_a_thoughts_repo",
+              "message": "$SANDBOX/home/code/plain isn't a thoughts repository.",
+              "remedy": "Pick another folder, or create a new one. If these are your notes, add the missing `repos` and `global` folders there and try again."
+            },
+            "repo_untouched": true
+          },
+          "guard": "a code repo picked for a new repo is refused, and nothing changes",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "config_untouched": true,
+            "links_untouched": true,
+            "refused": {
+              "code": "not_a_thoughts_repo",
+              "message": "$SANDBOX/home/cloned-again was cloned, but it isn't a thoughts repository.",
+              "remedy": "To clone another repository, delete that folder or choose another location. If these are your notes, add the missing `repos` folder there. Then open it as an existing folder."
+            },
+            "repo_untouched": true
+          },
+          "guard": "a code repo cloned is refused, and nothing changes",
+          "ok": true
+        }
+      ],
+      "step": "with a project linked, setup is pointed at code repos"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "links_untouched": true,
+            "repo_untouched": true
+          },
+          "guard": "setting up the real notes links nothing in the code repo",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "links_untouched": true,
+            "repo_untouched": true
+          },
+          "guard": "a new workstream links nothing in the code repo",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "config_untouched": true,
+            "links_untouched": true,
+            "refused": {
+              "code": "not_a_thoughts_repo",
+              "message": "$SANDBOX/home/code/plain isn't a thoughts repository.",
+              "remedy": "Pick another folder, or create a new one. If these are your notes, add the missing `repos` and `global` folders there and try again."
+            },
+            "repo_untouched": true
+          },
+          "guard": "a code repo linked by a repair is refused, and nothing changes",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "links": "broken"
+          },
+          "guard": "the workstream is made without its links",
+          "ok": true
+        }
+      ],
+      "step": "the project's profile already names a code repo"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "linked": true,
+            "refused": null
+          },
+          "guard": "a repo with both folders is taken, and the project links to it",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "linked": true,
+            "refused": null
+          },
+          "guard": "a repo with one folder and a sync commit is taken, and the project links to it",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "linked": true,
+            "refused": null
+          },
+          "guard": "a repo with nothing in it is taken, and the project links to it",
+          "ok": true
+        }
+      ],
+      "step": "setup is pointed at repos the CLI takes"
     }
   ]
 }

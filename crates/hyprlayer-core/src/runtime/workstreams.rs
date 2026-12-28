@@ -1800,7 +1800,10 @@ impl WorkstreamService<'_> {
                         .or_else(|e| match e {
                             CoreError::NotesMissing { .. }
                             | CoreError::NotesUnreadable { .. }
-                            | CoreError::NotesSparseIndex { .. } => Ok(LinkStatus::Broken),
+                            | CoreError::NotesSparseIndex { .. }
+                            | CoreError::NotAThoughtsRepo { .. }
+                            | CoreError::NotAGitRepo { .. }
+                            | CoreError::RepoUnreadable { .. } => Ok(LinkStatus::Broken),
                             e => Err(e),
                         })
                         .and_then(|link| {

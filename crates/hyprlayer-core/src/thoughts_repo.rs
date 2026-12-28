@@ -6,12 +6,19 @@ use crate::error::{CoreError, Result};
 use crate::gitops::git_err;
 use crate::index::fold;
 use crate::process::Exec;
-use crate::repos::{RepoPathStatus, classify_repo_path, commit_empty_initial};
+use crate::repos::{RepoPathStatus, classify_repo_path, commit_empty_initial, unreadable_repo};
 
 const GITIGNORE: &str = "# OS files\n.DS_Store\nThumbs.db\n\n# Editor files\n\
                          .vscode/\n.idea/\n*.swp\n*.swo\n*~\n\n# Temporary files\n*.tmp\n*.bak\n";
 
 const KEEP: &str = ".gitkeep";
+
+// WHY: the CLI knows a clone of notes by these, since Git leaves empty folders out of it.
+const SYNC_COMMITS: &[&str] = &[
+    "Sync thoughts - ",
+    "Auto-sync with commit: ",
+    "Initial thoughts repository setup",
+];
 
 const SYSTEM_FILES: &[&str] = &[".DS_Store", "Thumbs.db", "desktop.ini"];
 
@@ -73,6 +80,50 @@ pub fn classify_root(root: &Path, repos_dir: &str, global_dir: &str) -> RootStat
         return RootState::Scaffoldable;
     }
     RootState::Occupied
+}
+
+// WHY: `hyprlayer thoughts init` refuses any other root, so nothing may be set up or linked there.
+pub fn refuse_foreign(root: &Path, repos_dir: &str, global_dir: &str, cloned: bool) -> Result<()> {
+    let repo = git2::Repository::open(root).map_err(|_| {
+        unreadable_repo(root).unwrap_or_else(|| CoreError::NotAGitRepo {
+            path: root.display().to_string(),
+        })
+    })?;
+    let own = [
+        dir_or_default(repos_dir, "repos"),
+        dir_or_default(global_dir, "global"),
+    ];
+    let missing: Vec<&str> = own
+        .into_iter()
+        .filter(|dir| !root.join(dir).is_dir())
+        .collect();
+    let missing = match missing[..] {
+        [] => return Ok(()),
+        [_] if has_sync_commit(&repo) => return Ok(()),
+        _ if is_effectively_empty(root, &[]) => return Ok(()),
+        [one] => format!("`{one}` folder"),
+        _ => format!("`{}` folders", missing.join("` and `")),
+    };
+    refuse_missing(root, &own.map(|dir| root.join(dir)))?;
+    Err(CoreError::NotAThoughtsRepo {
+        path: root.to_path_buf(),
+        missing,
+        cloned,
+    })
+}
+
+fn has_sync_commit(repo: &git2::Repository) -> bool {
+    let Ok(mut commits) = repo.revwalk() else {
+        return false;
+    };
+    commits.push_head().is_ok()
+        && commits.map_while(|id| id.ok()).any(|id| {
+            repo.find_commit(id).is_ok_and(|commit| {
+                SYNC_COMMITS
+                    .iter()
+                    .any(|start| commit.message_bytes().starts_with(start.as_bytes()))
+            })
+        })
 }
 
 fn dir_or_default<'a>(configured: &'a str, fallback: &'a str) -> &'a str {

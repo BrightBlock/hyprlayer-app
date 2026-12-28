@@ -162,10 +162,11 @@ async fn worktree_links() {
     let hook = repo.join(".git/hooks/post-checkout");
     std::fs::create_dir_all(hook.parent().expect("the hooks folder")).expect("make it");
     hyprlayer_core::process::write_executable(&hook, link_hook(&hooked)).expect("write the hook");
-    std::fs::remove_dir_all(thoughts.join("global")).expect("remove the global folder");
-    write(&thoughts.join("global"), "not a folder\n");
+    let own = thoughts.join("repos/demo/e2e");
+    std::fs::remove_dir_all(&own).expect("remove the user's folder");
+    write(&own, "not a folder\n");
     sandbox.git(&thoughts, &["add", "-A"]);
-    sandbox.git(&thoughts, &["commit", "-qm", "drop the global notes"]);
+    sandbox.git(&thoughts, &["commit", "-qm", "drop the user's notes"]);
     let root = worktree.parent().expect("the worktrees folder").to_owned();
     let failed = fails_to_create(&mut j, &client, &project, "Rolled back").await;
     let folders = folders_in(&root);
