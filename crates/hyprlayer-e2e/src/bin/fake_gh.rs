@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
-use hyprlayer_e2e::fake_gh::{GITHUB, HANG_AFTER, MERGES, ORG, OWNER, PUSH_FIRST, REFUSE};
+use hyprlayer_e2e::fake_gh::{
+    DROP_AFTER, GITHUB, HANG_AFTER, MERGES, ORG, OWNER, PUSH_FIRST, REFUSE,
+};
 use serde_json::{Value, json};
 
 const DEFAULT_RATE: &str = r#"{"limit":5000,"remaining":5000,"resetAt":"2099-01-01T00:00:00Z"}"#;
@@ -361,6 +363,11 @@ fn merge(dir: &Path, number: &str, args: &[String]) -> Reply {
         .open(dir.join(MERGES))
         .expect("open merges.log");
     writeln!(log, "#{number} {method} {base}").expect("log the merge");
+    let dropped = dir.join(DROP_AFTER);
+    if read(&dropped).is_some_and(|n| n.trim() == number) {
+        let _ = std::fs::remove_file(&dropped);
+        return fail("", "error connecting to api.github.com\n");
+    }
     let hang = dir.join(HANG_AFTER);
     if read(&hang).is_some_and(|n| n.trim() == number) {
         let _ = std::fs::remove_file(&hang);

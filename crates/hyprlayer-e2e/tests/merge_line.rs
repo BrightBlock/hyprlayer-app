@@ -1061,3 +1061,69 @@ async fn merge_line_lead_limits() {
     server.shutdown(&c).await;
     j.finish();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn merge_line_blocked() {
+    let mut sandbox = Sandbox::new();
+    let gh = stage(&mut sandbox, &[("README.md", "# demo\n")]);
+    let mut j = Journey::new("merge_line_blocked", &sandbox);
+    gh.push(&sandbox, "one", "main", &[("one", "work\n")]);
+    let unreviewed = FakePr {
+        merge_state: "BLOCKED",
+        review_decision: "REVIEW_REQUIRED",
+        ..FakePr::new(1, "OPEN")
+    };
+    open_pr(&gh.state, "one", unreviewed);
+    let server = Server::start(&sandbox).await;
+    let c = server.client();
+    let project = onboard_and_import(&mut j, &c, &sandbox, &gh.repo).await;
+    let one = workstream(&mut j, &c, &project, "one").await;
+    join(&mut j, &c, &one, MergePlace::Back).await;
+
+    j.step("one that needs a review steps out, and comes back once it has it");
+    let line = until(&c, &project, |line| kind(line, "one") == "blocked").await;
+    let block = entry(&line, "one")["state"]["block"].clone();
+    open_pr(&gh.state, "one", ready(1));
+    look_again(&c, &project).await;
+    let line = until(&c, &project, |line| !token(line).is_empty()).await;
+    j.guard(
+        "nobody had to put it back in line",
+        block == json!("needs_review") && kind(&line, "one") == "needs_ok",
+        json!({ "block": block, "then": kind(&line, "one") }),
+    );
+
+    j.step("GitHub refuses the merge for a reason of its own");
+    std::fs::write(gh.state.join(fake_gh::REFUSE), "a rule says no").expect("refuse merges");
+    approve(&c, &project, &token(&line)).await.expect("approve");
+    let line = until(&c, &project, |line| kind(line, "one") == "blocked").await;
+    let state = entry(&line, "one")["state"].clone();
+    std::fs::remove_file(gh.state.join(fake_gh::REFUSE)).expect("allow merges");
+    let unstable = FakePr {
+        merge_state: "UNSTABLE",
+        ..ready(1)
+    };
+    open_pr(&gh.state, "one", unstable);
+    look_again(&c, &project).await;
+    let line = until(&c, &project, |line| !token(line).is_empty()).await;
+    j.guard(
+        "the entry says what GitHub said, and comes back when its state there changes",
+        state["block"] == json!("refused")
+            && text(&state, "/detail").contains("a rule says no")
+            && kind(&line, "one") == "needs_ok",
+        json!({ "block": state["block"], "detail": state["detail"] }),
+    );
+
+    j.step("the connection drops after GitHub took the request");
+    std::fs::write(gh.state.join(fake_gh::DROP_AFTER), "1").expect("drop the answer");
+    approve(&c, &project, &token(&line)).await.expect("approve");
+    let line = until(&c, &project, |line| kind(line, "one") == "merged").await;
+    let log = std::fs::read_to_string(gh.state.join("calls.log")).expect("read the gh calls");
+    let asked = log.lines().filter(|l| l.starts_with("pr merge 1 ")).count();
+    j.guard(
+        "the line waits, reads that it merged, and doesn't ask again",
+        kind(&line, "one") == "merged" && asked == 2 && fake_gh::merges(&gh.state).len() == 1,
+        json!({ "asked": asked, "merges": fake_gh::merges(&gh.state) }),
+    );
+    server.shutdown(&c).await;
+    j.finish();
+}

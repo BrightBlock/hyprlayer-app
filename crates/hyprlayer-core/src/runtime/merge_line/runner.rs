@@ -223,6 +223,7 @@ struct Look {
 enum Answer {
     Said,
     Refused(String),
+    Unclear(String),
     Unknown,
 }
 
@@ -852,7 +853,7 @@ impl Runner {
             return Ok(Turn::Wait(SOON));
         };
         let said = self.ask(&gh, ask.pr, &ask.head, method, &overlay).await;
-        let refused = matches!(said, Answer::Refused(_));
+        let refused = !matches!(said, Answer::Said);
         self.settle(ask.pr, ask.since, said).await?;
         self.rt.watchers.pr_kick.kick(&ask.workstream_id);
         Ok(match refused {
@@ -877,7 +878,8 @@ impl Runner {
                 exit: Some(_),
                 stderr_tail,
                 ..
-            }) => Answer::Refused(stderr_tail),
+            }) if github_answered(&stderr_tail) => Answer::Refused(stderr_tail),
+            Err(CoreError::Exec { stderr_tail, .. }) => Answer::Unclear(stderr_tail),
             Err(e) => {
                 tracing::warn!("merge line {}: #{pr}: {e}", self.target);
                 Answer::Unknown
@@ -886,7 +888,7 @@ impl Runner {
     }
 
     async fn settle(&self, pr: u32, since: f64, answer: Answer) -> Outcome<()> {
-        if matches!(answer, Answer::Unknown) {
+        if matches!(answer, Answer::Unknown | Answer::Unclear(_)) {
             let left = since + STILL_LANDING.as_millis() as f64 - now_ms();
             tokio::time::sleep(Duration::from_millis(left.max(0.0) as u64)).await;
         }
@@ -908,12 +910,13 @@ impl Runner {
                         for_good: true,
                     };
                 }
-                (PrState::Open, Answer::Refused(why)) => {
+                (PrState::Open, Answer::Refused(why) | Answer::Unclear(why)) => {
                     let entry = self
                         .line()
                         .await?
                         .and_then(|l| l.entries.into_iter().find(|e| e.pr == pr));
-                    let passing = facts.status.merge_state == MergeState::Unknown
+                    let passing = matches!(answer, Answer::Unclear(_))
+                        || facts.status.merge_state == MergeState::Unknown
                         || why.contains("try the merge again");
                     let tries = entry.map_or(0, |e| e.refusals);
                     break Landing::Refused {
@@ -931,6 +934,13 @@ impl Runner {
             .await?;
         Ok(())
     }
+}
+
+// WHY: gh also fails when the connection drops after GitHub took the request, which may still land.
+fn github_answered(stderr: &str) -> bool {
+    ["GraphQL:", "is not mergeable", "HTTP 40", "HTTP 42"]
+        .iter()
+        .any(|sign| stderr.contains(sign))
 }
 
 fn one_line(command: &str) -> String {

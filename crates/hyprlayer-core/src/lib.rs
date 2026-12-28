@@ -93,6 +93,7 @@ pub use runtime::attachments::AttachmentService;
 pub use runtime::avatars::AvatarService;
 pub use runtime::goals::GoalService;
 pub use runtime::library::LibraryService;
+pub use runtime::merge_line::MergeLineService;
 pub use runtime::projects::ProjectService;
 pub use runtime::prompts::PromptService;
 pub use runtime::providers::ProviderService;
