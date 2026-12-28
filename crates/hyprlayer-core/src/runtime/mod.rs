@@ -134,6 +134,7 @@ pub struct HyprlayerRuntime {
     session_titler: Arc<sessions::titles::SessionTitler>,
     lead_summaries: Arc<sessions::lead_summary::LeadSummaries>,
     terminals: Arc<TerminalRegistry>,
+    lead_codex_sign_in: Arc<sessions::lead_codex_home::LeadCodexSignInGate>,
     scripts: Arc<ScriptRegistry>,
     opencode: Arc<OpenCodeManager>,
     watchers: Watchers,
@@ -376,6 +377,7 @@ impl HyprlayerRuntime {
                 session_titler: Arc::default(),
                 lead_summaries: Arc::default(),
                 terminals,
+                lead_codex_sign_in: Arc::default(),
                 scripts: Arc::new(ScriptRegistry::new()),
                 opencode: Arc::new(OpenCodeManager::new()),
                 watchers: Watchers {

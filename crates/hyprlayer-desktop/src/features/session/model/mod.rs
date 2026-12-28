@@ -12,7 +12,7 @@ use gpui::{Context, Entity, EventEmitter, Subscription, Task};
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::session::replay::snapshot;
 use hyprlayer_client::session::transcript::{ItemKind, TranscriptItem};
-use hyprlayer_core::models::{ClientRef, LogCursor, Session, SessionTurns};
+use hyprlayer_core::models::{ClientRef, LeadCodexSignIn, LogCursor, Session, SessionTurns};
 use hyprlayer_core::{Harness, PermissionMode, SessionState};
 use hyprlayer_models::SessionContext;
 use hyprlayer_proto::WireError;
@@ -149,6 +149,13 @@ pub enum SessionNotice {
 
 impl EventEmitter<SessionNotice> for SessionModel {}
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SignInAt {
+    Unknown,
+    Harness,
+    Lead,
+}
+
 pub(super) struct Stream {
     id: u64,
     client: Arc<RpcClient>,
@@ -197,6 +204,7 @@ pub(super) enum Msg {
     RetryDue(u64),
     Unflash(String),
     AuthChecked(u64, Result<Logins, WireError>),
+    SignInPlaced(u64, Result<LeadCodexSignIn, WireError>),
     AuthDue(u64),
     ContextRead(u64, Result<Option<SessionContext>, WireError>),
 }
@@ -233,6 +241,7 @@ pub struct SessionModel {
     /// Only the latest check's result and timer carry the sign-in poll on.
     auth_check: u64,
     auth_polling: bool,
+    sign_in_at: SignInAt,
     returned: Vec<QueuedMessage>,
     /// Where the entry's sends are saved, by `drafts::key`, and what was saved last.
     kept: Entity<Kept>,
@@ -411,6 +420,7 @@ impl SessionModel {
             auth: AuthWatch::default(),
             auth_check: 0,
             auth_polling: false,
+            sign_in_at: SignInAt::Unknown,
             returned: Vec::new(),
             kept,
             kept_key,
@@ -485,6 +495,10 @@ impl SessionModel {
 
     pub fn viewers(&self) -> &[ClientRef] {
         &self.viewers.list
+    }
+
+    pub fn link(&self) -> (Entity<Connection>, Io) {
+        (self.connection.clone(), self.io.clone())
     }
 
     pub fn error(&self) -> Option<&UiError> {

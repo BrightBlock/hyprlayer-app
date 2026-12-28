@@ -31,6 +31,9 @@ impl SessionModel {
             Notice::Connected => {
                 self.tail_reads = true;
                 self.read_context(cx);
+                if self.sign_in_at(cx) == super::SignInAt::Unknown {
+                    self.check_logins(cx);
+                }
                 if self.entry.is_some() {
                     self.liveness(Msg::Reattach, cx);
                 } else if self.meta.is_some() {
@@ -412,6 +415,7 @@ impl SessionModel {
                 Vec::new()
             }),
             Msg::AuthChecked(check, result) => self.auth_checked(check, result, cx),
+            Msg::SignInPlaced(check, result) => self.sign_in_placed(check, result, cx),
             Msg::AuthDue(check) if check == self.auth_check => {
                 self.auth_polling = false;
                 self.watch_auth(cx);
@@ -459,7 +463,7 @@ impl SessionModel {
         cx.notify();
     }
 
-    pub(super) fn clear_error(&mut self, cx: &mut Context<Self>) {
+    pub fn clear_error(&mut self, cx: &mut Context<Self>) {
         if self.error.take().is_some() {
             cx.emit(SessionNotice::ErrorCleared);
         }
