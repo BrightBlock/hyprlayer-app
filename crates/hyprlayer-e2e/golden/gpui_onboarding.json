@@ -298,12 +298,13 @@
       "guards": [
         {
           "evidence": {
+            "browseRecovered": true,
             "folderPicked": true,
             "gitLocated": true,
             "remote": true,
             "server": "dev-server"
           },
-          "guard": "remote setup names the server and picks both files and folders through the server browser",
+          "guard": "remote setup names the server, recovers browse across a disconnect, and picks files and folders",
           "ok": true
         }
       ],
@@ -325,6 +326,22 @@
         }
       ],
       "step": "CLI 1.6.6 update offer: optional leaves Next on beside conflicts, required holds Next, and updating upgrades the CLI"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "exit1Failed": true,
+            "linkedOn165": true,
+            "noopFailed": true,
+            "requiredOpensSetup": true,
+            "retriedAndRelinked": true
+          },
+          "guard": "required update auto-opens setup, zero-exit old version and failed update offer Try again, and retrying to 1.6.6 re-links",
+          "ok": true
+        }
+      ],
+      "step": "CLI update that stays old or fails shows Try again, and retrying to 1.6.6 re-links agents"
     }
   ]
 }

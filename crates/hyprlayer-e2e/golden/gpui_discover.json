@@ -61,13 +61,23 @@
       "guards": [
         {
           "evidence": {
-            "finishSetup": false
+            "setupSteps": [
+              "Lead Engineer"
+            ]
+          },
+          "guard": "missing optional agents beside Claude never count, and only Lead Engineer is left",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "finishSetup": false,
+            "setupSteps": []
           },
           "guard": "no Finish setup, and still no Home",
           "ok": true
         }
       ],
-      "step": "once thoughts are set up, Finish setup goes and the blank stays"
+      "step": "once thoughts and CLIs are set up, Home lists only Lead, then Finish setup goes"
     },
     {
       "guards": [

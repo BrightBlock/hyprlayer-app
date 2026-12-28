@@ -295,7 +295,7 @@ fn gpui_discover() {
     );
     shell.nav(|n, _, cx| n.go(Route::Home, cx));
 
-    j.step("once thoughts are set up, Finish setup goes and the blank stays");
+    j.step("once thoughts and CLIs are set up, Home lists only Lead, then Finish setup goes");
     io.handle().block_on(async {
         let probe = j
             .call(&client, Request::ProbeDefaultThoughts {})
@@ -316,6 +316,18 @@ fn gpui_discover() {
             .update_agent_bundle()
             .await
             .expect("link agent bundle");
+    });
+    let (lead_only, d_lead) = shell.wait(SETTLE, |d| {
+        first_run(d)["finishSetup"] == json!(true)
+            && first_run(d)["setupSteps"] == json!(["Lead Engineer"])
+            && painted(d, "firstrun:finish-setup")
+    });
+    j.guard(
+        "missing optional agents beside Claude never count, and only Lead Engineer is left",
+        lead_only && painted(&d_lead, "firstrun"),
+        json!({ "setupSteps": first_run(&d_lead)["setupSteps"] }),
+    );
+    io.handle().block_on(async {
         let mut settings = client.get_app_settings().await.expect("get settings");
         settings
             .agent_control
@@ -328,12 +340,17 @@ fn gpui_discover() {
             .expect("set lead harness");
     });
     let (gone, d) = shell.wait(SETTLE, |d| {
-        first_run(d)["finishSetup"] == json!(false) && painted(d, "firstrun")
+        first_run(d)["finishSetup"] == json!(false)
+            && first_run(d)["setupSteps"] == json!([])
+            && painted(d, "firstrun")
     });
     j.guard(
         "no Finish setup, and still no Home",
         gone && !painted(&d, "firstrun:finish-setup") && !painted(&d, "dashboard"),
-        json!({ "finishSetup": first_run(&d)["finishSetup"] }),
+        json!({
+            "finishSetup": first_run(&d)["finishSetup"],
+            "setupSteps": first_run(&d)["setupSteps"],
+        }),
     );
 
     j.step("Open a project imports the picked folder, and Home replaces the blank");

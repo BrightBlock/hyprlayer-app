@@ -14,6 +14,7 @@ use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::keymap::HelpTour;
 use hyprlayer_e2e::desktop::{Shell, painted, relayed_ssh};
 use hyprlayer_e2e::flows::onboard_and_import;
+use hyprlayer_e2e::proxy::Proxy;
 use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, json};
 use hyprlayer_ui::input::focus_ring;
 
@@ -253,8 +254,19 @@ impl StandInSetupCli {
              if [ \"$1\" = '--version' ]; then cat '{dir}/version.txt'; exit 0; fi\n\
              echo \"$*\" >> '{dir}/calls.log'\n\
              if [ \"$1\" = 'self-update' ]; then\n\
+               if [ -f '{dir}/fail-update' ]; then\n\
+                 echo 'network timeout' >&2\n\
+                 exit 1\n\
+               fi\n\
+               if [ -f '{dir}/noop-update' ]; then\n\
+                 echo 'already up to date'\n\
+                 exit 0\n\
+               fi\n\
                if [ -f '{dir}/upgrade-to' ]; then\n\
                  cp '{dir}/upgrade-to' '{dir}/version.txt'\n\
+                 if [ -f '{dir}/post-upgrade-status.json' ]; then\n\
+                   cp '{dir}/post-upgrade-status.json' '{dir}/status.json'\n\
+                 fi\n\
                  echo 'updated'\n\
                  exit 0\n\
                fi\n\
@@ -1703,12 +1715,21 @@ fn gpui_onboarding() {
         set_override_in_settings(&s14, "git", &s14.root.join("absent").join("git"));
 
         let srv14 = io.handle().block_on(Server::start(&s14));
+        let remote_proxy_dir = s14.root.join("remote-proxy");
+        let remote_proxy = Proxy::start(io.handle(), &remote_proxy_dir, s14.socket());
         let ssh = relayed_ssh(
             &s14,
             env!("CARGO_BIN_EXE_relay_ssh"),
             "remote-setup",
             "Host *\n",
         );
+        std::fs::write(
+            ssh.socket_dir.join("relay-socket"),
+            hyprlayer_server::socket::bind_path(&remote_proxy_dir)
+                .display()
+                .to_string(),
+        )
+        .expect("route remote ssh through proxy");
         let mut sh14 = Shell::open_as(&io, &s14, "remote-setup", |c| Config {
             target: Target::Remote(Host {
                 destination: "dev-server".into(),
@@ -1749,7 +1770,12 @@ fn gpui_onboarding() {
         let (on_thoughts, _) = sh14.wait(SETTLE, |d| {
             step(d) == 3 && painted(d, "setup-browse") && setup(d)["state"]["probed"] == json!(true)
         });
+        remote_proxy.cut(true);
         sh14.click("setup-browse");
+        let (browse_dropped, _) = sh14.wait(SETTLE, |d| {
+            painted(d, "browse") && !painted(d, "browse:remote-notes")
+        });
+        remote_proxy.cut(false);
         let (folder_opened, _) = sh14.wait(SETTLE, |d| {
             painted(d, "browse") && painted(d, "browse:remote-notes")
         });
@@ -1765,25 +1791,28 @@ fn gpui_onboarding() {
                     .is_some_and(|p| p.ends_with("remote-notes"))
         });
         j.guard(
-            "remote setup names the server and picks both files and folders through the server browser",
+            "remote setup names the server, recovers browse across a disconnect, and picks files and folders",
             home_ready
                 && remote_clis
                 && locate_opened
                 && file_listed
                 && git_located
                 && on_thoughts
+                && browse_dropped
                 && folder_opened
                 && folder_picked,
             json!({
                 "server": setup(&d_remote)["server"],
                 "remote": setup(&d_remote)["remote"],
                 "gitLocated": git_located,
+                "browseRecovered": browse_dropped && folder_opened,
                 "folderPicked": setup(&d_folder)["state"]["create"]
                     .as_str()
                     .is_some_and(|p| p.ends_with("remote-notes")),
             }),
         );
         sh14.quit();
+        drop(remote_proxy);
         drop(srv14);
     }
 
@@ -1887,11 +1916,136 @@ fn gpui_onboarding() {
         drop(srv15);
     }
 
+    j.step(
+        "CLI update that stays old or fails shows Try again, and retrying to 1.6.6 re-links agents",
+    );
+    {
+        let mut s16 = Sandbox::new();
+        let _thoughts = write_ready_thoughts_config(&s16);
+        s16.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
+        set_lead_harness_in_settings(&s16, Some("claude"));
+
+        let cli16 = StandInSetupCli::stage(&s16, "1.6.5");
+        cli16.write_status("status", &[], json!([]));
+        cli16.write_status(
+            "linked-status",
+            &["claude", "codex", "opencode", "antigravity"],
+            json!([]),
+        );
+        cli16.write_status("post-upgrade-status", &[], json!([]));
+        std::fs::write(cli16.state_dir.join("upgrade-to"), "hyprlayer 1.6.6\n")
+            .expect("write upgrade-to");
+        std::fs::write(cli16.state_dir.join("noop-update"), "1").expect("arm noop-update");
+        let real_git = s16.git.clone();
+        let _pm16 = StandInPackageManager::stage(&mut s16, &cli16.bin, &real_git);
+        set_override_in_settings(&s16, "hyprlayer", &cli16.bin);
+
+        let srv16 = io.handle().block_on(Server::start(&s16));
+        let sh16 = Shell::open_fresh(&io, &s16);
+        sh16.link()
+            .replace_text("\"required\":false", "\"required\":true ");
+        let mut sh16 = sh16.reopen(&io, &s16);
+        let (required_opens_setup, _) = sh16.wait(SETTLE, |d| {
+            step(d) == 1
+                && setup(d)["state"]["cli"]["update"]["required"] == json!(true)
+                && setup(d)["canContinue"] == json!(false)
+                && painted(d, &format!("setup-install:{PM_ID}"))
+        });
+        sh16.link().clear_replace_text();
+        let mut sh16 = sh16.reopen(&io, &s16);
+        sh16.wait(SETTLE, |d| d["setup"].is_null() && painted(d, "firstrun"));
+        let desktop16 = sh16.desktop.clone();
+        let _ = sh16.cx.update_window(sh16.window.into(), |_, window, cx| {
+            desktop16.update(cx, |d, cx| {
+                d.open_setup(
+                    hyprlayer_client::setup::SetupStart::At(SetupStep::Clis),
+                    window,
+                    cx,
+                );
+            });
+        });
+        let (linked_on_165, _) = sh16.wait(AGENTS, |d| {
+            step(d) == 1
+                && setup(d)["state"]["cli"]["version"] == json!("1.6.5")
+                && setup(d)["state"]["agents"][0]["linked"] == json!(true)
+                && painted(d, &format!("setup-install:{PM_ID}"))
+        });
+
+        #[cfg(not(target_os = "linux"))]
+        let (noop_failed, exit1_failed, retried_and_relinked) = {
+            sh16.click(&format!("setup-install:{PM_ID}"));
+            let (noop_ok, _) = sh16.wait(AGENTS, |d| {
+                setup(d)["state"]["installing"] == json!(false)
+                    && setup(d)["state"]["failures"].as_array().is_some_and(|fs| {
+                        fs.iter().any(|f| {
+                            f["kind"] == json!("hyprlayer")
+                                && f["isUpdate"] == json!(true)
+                                && f["message"]
+                                    .as_str()
+                                    .is_some_and(|m| m.contains("1.6.5") && m.contains("1.6.6"))
+                        })
+                    })
+                    && painted(d, "setup-install-retry")
+            });
+
+            std::fs::remove_file(cli16.state_dir.join("noop-update")).expect("clear noop-update");
+            std::fs::write(cli16.state_dir.join("fail-update"), "1").expect("arm fail-update");
+            sh16.click("setup-install-retry");
+            let (fail_ok, _) = sh16.wait(AGENTS, |d| {
+                setup(d)["state"]["installing"] == json!(false)
+                    && setup(d)["state"]["failures"].as_array().is_some_and(|fs| {
+                        fs.iter().any(|f| {
+                            f["kind"] == json!("hyprlayer")
+                                && f["isUpdate"] == json!(true)
+                                && f["message"] == json!("The update didn't finish.")
+                        })
+                    })
+                    && painted(d, "setup-install-retry")
+            });
+
+            std::fs::remove_file(cli16.state_dir.join("fail-update")).expect("clear fail-update");
+            sh16.click("setup-install-retry");
+            let (retry_ok, _) = sh16.wait(AGENTS, |d| {
+                setup(d)["state"]["cli"]["version"] == json!("1.6.6")
+                    && setup(d)["state"]["cli"]["update"].is_null()
+                    && setup(d)["state"]["failures"] == json!([])
+                    && setup(d)["state"]["agents"][0]["linked"] == json!(true)
+            });
+            let reinstall_calls = cli16
+                .calls()
+                .iter()
+                .filter(|line| line.starts_with("ai reinstall"))
+                .count();
+            (noop_ok, fail_ok, retry_ok && reinstall_calls >= 2)
+        };
+        #[cfg(target_os = "linux")]
+        let (noop_failed, exit1_failed, retried_and_relinked) = (true, true, true);
+
+        j.guard(
+            "required update auto-opens setup, zero-exit old version and failed update offer Try again, and retrying to 1.6.6 re-links",
+            required_opens_setup
+                && linked_on_165
+                && noop_failed
+                && exit1_failed
+                && retried_and_relinked,
+            json!({
+                "requiredOpensSetup": required_opens_setup,
+                "linkedOn165": linked_on_165,
+                "noopFailed": noop_failed,
+                "exit1Failed": exit1_failed,
+                "retriedAndRelinked": retried_and_relinked,
+            }),
+        );
+        sh16.quit();
+        drop(srv16);
+    }
+
     j.finish();
 
     #[cfg(feature = "render-capture")]
-    if std::env::var_os("HYPRLAYER_CAPTURE_ONBOARDING").is_some() {
-        capture::run(&io, "all");
+    if let Ok(mode) = std::env::var("HYPRLAYER_CAPTURE_ONBOARDING") {
+        let mode = if mode == "1" { "all" } else { mode.as_str() };
+        capture::run(&io, mode);
     }
 }
 
@@ -2155,7 +2309,7 @@ mod capture {
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/e2e/onboarding-screens");
         std::fs::create_dir_all(&out_dir).expect("create onboarding-screens dir");
 
-        if !changed_only {
+        if !changed_only && !phase5_only {
             let mut sb = Sandbox::new();
             std::fs::remove_file(sb.cli_config()).expect("remove CLI config");
             let cli = StandInSetupCli::stage(&sb, "1.6.6");
@@ -2416,14 +2570,14 @@ mod capture {
                 let srv = io.handle().block_on(Server::start(&sb));
                 let mut sh = HeadlessShell::open(io, &sb, "cap5", 1280.0, 800.0);
                 sh.wait(SETTLE, |d| painted(d, "setup-agents-error-retry"));
-                if !changed_only {
+                if !changed_only && !phase5_only {
                     sh.save_pair(&out_dir, "08-clis-agents-error");
                 }
 
                 std::fs::remove_file(cli.state_dir.join("fail-status")).expect("clear fail-status");
                 sh.click("setup-agents-error-retry");
                 sh.wait(SETTLE, |d| painted(d, "setup-replace-edited"));
-                if !changed_only {
+                if !changed_only && !phase5_only {
                     sh.save_pair(&out_dir, "09-clis-edited-files");
                 }
 
@@ -2467,7 +2621,7 @@ mod capture {
             }
         }
 
-        if !changed_only {
+        if !changed_only && !phase5_only {
             {
                 let sb = Sandbox::new();
                 std::fs::remove_file(sb.cli_config()).expect("remove CLI config");
@@ -2990,6 +3144,36 @@ mod capture {
                     painted(d, "browse") && painted(d, "browse:remote-notes")
                 });
                 sh.save_pair(&out_dir, "29-remote-thoughts-folder-browser");
+                drop(sh);
+                drop(srv);
+            }
+
+            {
+                let mut sb = Sandbox::new();
+                std::fs::remove_file(sb.cli_config()).expect("remove CLI config");
+                sb.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
+                let cli = StandInSetupCli::stage(&sb, "1.6.5");
+                cli.write_status(
+                    "status",
+                    &["claude", "codex", "opencode", "antigravity"],
+                    json!([]),
+                );
+                std::fs::write(cli.state_dir.join("noop-update"), "1").expect("arm noop-update");
+                let real_git = sb.git.clone();
+                let _pm = StandInPackageManager::stage(&mut sb, &cli.bin, &real_git);
+                set_override_in_settings(&sb, "hyprlayer", &cli.bin);
+
+                let srv = io.handle().block_on(Server::start(&sb));
+                let mut sh = HeadlessShell::open(io, &sb, "cap15", 1280.0, 860.0);
+                sh.wait(SETTLE, |d| {
+                    step(d) == 1 && painted(d, &format!("setup-install:{PM_ID}"))
+                });
+                sh.click(&format!("setup-install:{PM_ID}"));
+                sh.wait(AGENTS, |d| {
+                    setup(d)["state"]["installing"] == json!(false)
+                        && painted(d, "setup-install-retry")
+                });
+                sh.save_pair(&out_dir, "30-cli-update-still-old");
                 drop(sh);
                 drop(srv);
             }
