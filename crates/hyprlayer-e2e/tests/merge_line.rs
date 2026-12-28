@@ -52,6 +52,7 @@ fn pending() -> Vec<Value> {
 fn ready(number: u32) -> FakePr {
     FakePr {
         merge_state: "CLEAN",
+        host: "github.invalid",
         ..FakePr::new(number, "OPEN")
     }
 }
@@ -60,6 +61,7 @@ fn not_yet(number: u32) -> FakePr {
     FakePr {
         merge_state: "BLOCKED",
         checks: pending(),
+        host: "github.invalid",
         ..FakePr::new(number, "OPEN")
     }
 }
@@ -1327,7 +1329,7 @@ async fn merge_line_two_remotes() {
     j.guard(
         "every write names the repository they were read from, and nothing merged elsewhere",
         asked.len() == 3
-            && asked.iter().all(|a| a.contains("--repo github.com/e2e/demo "))
+            && asked.iter().all(|a| a.contains("--repo github.invalid/e2e/demo "))
             && elsewhere.is_empty()
             && fake_gh::merges(&gh.state) == ["#1 --squash main", "#2 --squash main"],
         json!({ "asked": asked.len(), "elsewhere": elsewhere, "merges": fake_gh::merges(&gh.state) }),
@@ -1648,31 +1650,46 @@ async fn merge_line_renamed_repo() {
     let gh = stage(&mut sandbox, &[("README.md", "# demo\n")]);
     let theirs = fake_gh::upstream(&mut sandbox, &gh.state, &gh.repo);
     let mut j = Journey::new("merge_line_renamed_repo", &sandbox);
-    gh.push(&sandbox, "one", "main", &[("one", "work\n")]);
+    for branch in ["one", "two"] {
+        gh.push(&sandbox, branch, "main", &[(branch, "work\n")]);
+    }
     let work = gh.aside(&sandbox, &[("elsewhere", "")]);
     let bare = gh.bare.display().to_string();
     sandbox.git(&theirs, &["fetch", "--quiet", &bare, "aside"]);
     let main = format!("{work}:refs/heads/main");
     sandbox.git(&theirs, &["push", "--quiet", ".", &main]);
-    let (other, old) = (
+    let (other, old, alias) = (
         "https://github.invalid/other/demo.git",
         "https://github.invalid/old/demo.git",
+        "git@github-work:e2e/demo.git",
     );
-    sandbox.set_env("GIT_CONFIG_COUNT", "2");
+    let elsewhere = "https://ghe.invalid/e2e/demo.git";
+    sandbox.set_env("GIT_CONFIG_COUNT", "4");
+    sandbox.set_env(
+        "GIT_CONFIG_KEY_3",
+        format!("url.{}.insteadOf", theirs.display()),
+    );
+    sandbox.set_env("GIT_CONFIG_VALUE_3", elsewhere);
+    sandbox.set_env("GIT_CONFIG_KEY_2", format!("url.{bare}.insteadOf"));
+    sandbox.set_env("GIT_CONFIG_VALUE_2", alias);
     sandbox.set_env("GIT_CONFIG_VALUE_0", old);
     sandbox.set_env("GIT_CONFIG_VALUE_1", other);
     let remote = |name: &str, url: &str| {
         sandbox.git(&gh.repo, &["remote", "set-url", name, url]);
     };
     remote("upstream", other);
-    remote("origin", "https://github.invalid/another/demo.git");
-    let pr = FakePr {
-        host: "github.invalid",
-        ..ready(1)
-    };
-    open_pr(&gh.state, "one", pr);
-    let renamed = json!({ "old/demo": "e2e/demo" }).to_string();
-    std::fs::write(gh.state.join(fake_gh::RENAMED), renamed).expect("rename the repository");
+    remote("origin", elsewhere);
+    let mirror = "git@ghe.invalid:e2e/demo.git";
+    sandbox.git(&gh.repo, &["remote", "add", "mirror", mirror]);
+    open_pr(&gh.state, "one", ready(1));
+    open_pr(&gh.state, "two", ready(2));
+    let ssh = format!("ssh{}", std::env::consts::EXE_SUFFIX);
+    std::fs::copy(env!("CARGO_BIN_EXE_fake-ssh"), sandbox.bin.join(ssh)).expect("stage ssh");
+    std::fs::write(
+        sandbox.bin.join("ssh-aliases"),
+        "github-work github.invalid\nghe.invalid ghe.invalid\n",
+    )
+    .expect("name the ssh alias");
     let check = match cfg!(windows) {
         true => {
             "Add-Content \"$env:HL_PROJECT_PATH/../checks.log\" run\nif (Test-Path elsewhere) { exit 1 }"
@@ -1690,45 +1707,64 @@ async fn merge_line_renamed_repo() {
             .count()
     };
 
-    j.step("no remote of the project is the pull request's repository");
+    let held = |line: &Value| line["state"]["hold"] == json!("no_remote");
+
+    j.step("two remotes have the repository's name, on another GitHub host");
     let one = workstream(&mut j, &c, &project, "one").await;
     join(&mut j, &c, &one, MergePlace::Back).await;
     let line = until(&c, &project, |line| {
         line["state"]["kind"] != json!("running")
     })
     .await;
-    for _ in 0..3 {
-        nudge(&c, &one).await;
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
     j.guard(
-        "the line waits and says why, runs nothing, and asks GitHub for each name once",
-        line["state"]["hold"] == json!("no_remote")
+        "the line waits and says why, and runs nothing",
+        held(&line)
             && text(&line, "/state/detail").contains("github.invalid/e2e/demo")
-            && gh.checks() == 0
-            && names_asked() == 2,
-        json!({ "state": line["state"]["hold"], "detail": line["state"]["detail"],
-            "checks": gh.checks(), "asked": names_asked() }),
+            && gh.checks() == 0,
+        json!({ "state": line["state"]["hold"], "detail": line["state"]["detail"], "checks": gh.checks() }),
     );
 
-    j.step("a remote with the repository's old name is added");
+    j.step("a remote has a name the repository had, and GitHub says so only later");
+    let before = names_asked();
     remote("origin", old);
     nudge(&c, &one).await;
+    let asked = eventually(IO, || names_asked() >= before + 2).await;
+    let line = until(&c, &project, held).await;
+    let waited = held(&line) && gh.checks() == 0;
+    let renamed = json!({ "old/demo": "e2e/demo" }).to_string();
+    std::fs::write(gh.state.join(fake_gh::RENAMED), renamed).expect("rename the repository");
     let line = until(&c, &project, |line| !token(line).is_empty()).await;
+    let found = names_asked();
     for _ in 0..2 {
         look_again(&c, &project).await;
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
-    let asked = names_asked();
+    let asked_again = names_asked() - found;
     let _ = approve(&c, &project, &token(&line)).await;
     let line = until(&c, &project, |line| kind(line, "one") == "merged").await;
     j.guard(
-        "the line finds it, checks on its main and merges there",
-        kind(&line, "one") == "merged"
-            && gh.checks() == 1
-            && asked == 4
-            && gh.on_main(&sandbox).contains(&"one".to_string()),
-        json!({ "checks": gh.checks(), "asked": asked, "merges": fake_gh::merges(&gh.state) }),
+        "the line goes on by itself, merges there, and doesn't ask again for what it found",
+        asked && waited && asked_again == 0 && kind(&line, "one") == "merged" && gh.checks() == 1,
+        json!({ "waited": waited, "askedAgain": asked_again, "checks": gh.checks(),
+            "merges": fake_gh::merges(&gh.state) }),
+    );
+
+    j.step("the remote goes through an ssh alias, which hides the host");
+    remote("origin", alias);
+    let two = workstream(&mut j, &c, &project, "two").await;
+    join(&mut j, &c, &two, MergePlace::Back).await;
+    let line = until(&c, &project, |line| held(line) || !token(line).is_empty()).await;
+    let _ = approve(&c, &project, &token(&line)).await;
+    let line = until(&c, &project, |line| {
+        held(line) || kind(line, "two") == "merged"
+    })
+    .await;
+    let main = gh.on_main(&sandbox);
+    j.guard(
+        "the line follows the alias to the repository",
+        kind(&line, "two") == "merged"
+            && ["one", "two"].iter().all(|f| main.contains(&f.to_string())),
+        json!({ "two": kind(&line, "two"), "main": main }),
     );
     server.shutdown(&c).await;
     j.finish();
@@ -1803,8 +1839,10 @@ async fn merge_line_check_replaced() {
     let mut sandbox = Sandbox::new();
     let gh = stage(&mut sandbox, &[("README.md", "# demo\n")]);
     let mut j = Journey::new("merge_line_check_replaced", &sandbox);
-    gh.push(&sandbox, "one", "main", &[("one", "work\n")]);
-    open_pr(&gh.state, "one", ready(1));
+    for (at, branch) in ["one", "two"].into_iter().enumerate() {
+        gh.push(&sandbox, branch, "main", &[(branch, "work\n")]);
+        open_pr(&gh.state, branch, ready(at as u32 + 1));
+    }
     let held = match cfg!(windows) {
         true => {
             "$at = \"$env:HL_PROJECT_PATH/..\"\nAdd-Content \"$at/ran.log\" first\nwhile (Test-Path \"$at/hold\") { Start-Sleep -Milliseconds 100 }"
@@ -1813,10 +1851,11 @@ async fn merge_line_check_replaced() {
             "at=\"$HL_PROJECT_PATH/..\"\necho first >> \"$at/ran.log\"\nwhile [ -f \"$at/hold\" ]; do sleep 0.1; done"
         }
     };
-    let second = match cfg!(windows) {
-        true => "Add-Content \"$env:HL_PROJECT_PATH/../ran.log\" second",
-        false => "echo second >> \"$HL_PROJECT_PATH/../ran.log\"",
+    let logs = |word: &str| match cfg!(windows) {
+        true => format!("Add-Content \"$env:HL_PROJECT_PATH/../ran.log\" {word}"),
+        false => format!("echo {word} >> \"$HL_PROJECT_PATH/../ran.log\""),
     };
+    let (second, third) = (logs("second"), logs("third"));
     let ran = || -> Vec<String> {
         std::fs::read_to_string(gh.beside("ran.log"))
             .unwrap_or_default()
@@ -1838,13 +1877,37 @@ async fn merge_line_check_replaced() {
     std::fs::write(gh.state.join(fake_gh::PUSH_FIRST), push).expect("push before the merge");
     approve(&c, &project, &token(&line)).await.expect("approve");
     let started = eventually(MERGES, || ran().len() == 2).await;
-    set_check(&mut j, &c, &project, Some(second)).await;
+    set_check(&mut j, &c, &project, Some(&second)).await;
     std::fs::remove_file(gh.beside("hold")).expect("let the check end");
     let again = eventually(IO, || ran().len() == 3).await;
     j.guard(
         "main passed the old one, so the new one still checks it",
         started && again && ran() == ["first", "first", "second"],
         json!({ "ran": ran() }),
+    );
+
+    j.step("the user saves another command after the checkout and before the check starts");
+    std::fs::write(gh.beside("hold-checkout"), "").expect("hold the checkout");
+    let at = gh.beside("").display().to_string().replace('\\', "/");
+    let hook = gh.repo.join(".git/hooks/post-checkout");
+    let script = format!(
+        "#!/bin/sh\ncase \"$PWD\" in *merge-lines*) : > \"{at}/checked-out\"\nwhile [ -f \"{at}/hold-checkout\" ]; do sleep 0.1; done;; esac\n"
+    );
+    std::fs::create_dir_all(hook.parent().expect("a hooks folder")).expect("create the folder");
+    std::fs::write(&hook, script).expect("write the hook");
+    #[cfg(unix)]
+    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+        .expect("let the hook run");
+    let two = workstream(&mut j, &c, &project, "two").await;
+    join(&mut j, &c, &two, MergePlace::Back).await;
+    let reached = eventually(MERGES, || gh.beside("checked-out").exists()).await;
+    set_check(&mut j, &c, &project, Some(&third)).await;
+    std::fs::remove_file(gh.beside("hold-checkout")).expect("let the checkout end");
+    let line = until(&c, &project, |line| !token(line).is_empty()).await;
+    j.guard(
+        "the old one never starts, and the group is checked with the new one",
+        reached && !token(&line).is_empty() && ran() == ["first", "first", "second", "third"],
+        json!({ "reached": reached, "ran": ran() }),
     );
     server.shutdown(&c).await;
     j.finish();

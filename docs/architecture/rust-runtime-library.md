@@ -672,9 +672,10 @@ StartedBy)`, `move_entry(&str, MergePlace)` and `take_out(&str)` by workstream,
 A merge line holds the pull requests of one project that wait to merge into one target
 branch of one repository. The repository comes from the first pull request's address, every `gh` call names it,
 and one from another repository is refused as `merge_other_repository`. The runner fetches from the remote with that
-address. When none has it, it asks GitHub once for the current name of each remote's repository, since a renamed one
-keeps its old address here. When that finds none either, the line is `held` with `no_remote` and nothing is tested or
-merged until the project's remotes change. `store/merge_lines.rs` keeps each as one JSON row, and every change is one
+address. When none has it, it takes one with the same path whose host is an ssh alias for the repository's (`ssh -G`
+says where it leads), or else the one whose current name at GitHub is the repository's, since a renamed one keeps its
+old address here. It remembers what it found. When it finds none, the line is `held` with `no_remote`, nothing is
+tested or merged, and it asks again at each retry. `store/merge_lines.rs` keeps each as one JSON row, and every change is one
 transaction followed by a `MergeLineChanged`. `merge_line/` holds the transitions as pure
 functions; `runtime/merge_line/runner.rs` has the one task that drives a line, from the first
 join until nothing is left in it. `verify-merge-line` models it.
@@ -713,8 +714,9 @@ request or an agent can change it. The server keeps the command the user approve
 `set_scripts` approves what it saves. While the file holds another command, or none, the line stops as
 `check_changed` with the new command as its detail; nothing runs, merges or changes a pull request's base. When the
 file changes again, the stop shows the newer command with a new `approval`. `resume` takes that `approval` and approves
-that command only, and only while the file still holds it; else it fails as `merge_approval_outdated`. A verdict counts
-only if its command is still the approved one when it is saved. A group remembers the check it passed with, and is tested again if that changes.
+that command only, and only while the file still holds it; else it fails as `merge_approval_outdated`. A check
+starts only if its command is still the approved one once the checkout is ready, and its verdict counts only if it still
+is when that is saved. A group remembers the check it passed with, and is tested again if that changes.
 
 A branch rule that a pull request must be up to date before it merges leaves room for one at
 a time: after each merge the next is `behind` until its branch has the target merged in.

@@ -251,7 +251,7 @@ struct Runner {
 struct Found {
     repo: Repository,
     among: Vec<GitHubRemote>,
-    name: Option<String>,
+    name: String,
 }
 
 pub(super) fn checkout(rt: &HyprlayerRuntime, project: &str, target: &str) -> PathBuf {
@@ -568,8 +568,7 @@ impl Runner {
         let among = blocking(move || Ok(gitops::every_github_remote(&project))).await?;
         let path = format!("{}/{}", repo.owner, repo.name);
         let same = |remote: &&GitHubRemote| remote.path.eq_ignore_ascii_case(&path);
-        let here = among.iter().find(|r| same(r) && r.host == repo.host);
-        if let Some(remote) = here.or_else(|| among.iter().find(same)) {
+        if let Some(remote) = among.iter().find(|r| same(r) && r.host == repo.host) {
             return Ok(remote.name.clone());
         }
         let mut found = self.remote.lock().await;
@@ -577,15 +576,35 @@ impl Runner {
             .take()
             .filter(|found| found.repo == *repo && found.among == among);
         let name = match known {
-            Some(known) => known.name,
-            None => self.renamed(repo, &path, &among).await?,
-        };
+            Some(known) => Some(known.name),
+            None => match self.behind_alias(repo, among.iter().filter(same)).await {
+                Some(name) => Some(name),
+                None => self.renamed(repo, &path, &among).await?,
+            },
+        }
+        .ok_or_else(|| Trouble::NoRemote(repo.clone()))?;
         *found = Some(Found {
             repo: repo.clone(),
             among,
             name: name.clone(),
         });
-        name.ok_or_else(|| Trouble::NoRemote(repo.clone()))
+        Ok(name)
+    }
+
+    async fn behind_alias(
+        &self,
+        repo: &Repository,
+        remotes: impl Iterator<Item = &GitHubRemote>,
+    ) -> Option<String> {
+        let env = self.rt.child_env().await;
+        for remote in remotes {
+            if let Some(alias) = &remote.ssh_host
+                && gitops::ssh_leads_to(alias, &repo.host, &env).await
+            {
+                return Some(remote.name.clone());
+            }
+        }
+        None
     }
 
     async fn renamed(
@@ -859,6 +878,9 @@ impl Runner {
         let git = git(&self.rt, &self.project).await?;
         git.check_out(&dir, commit).await.map_err(broken)?;
         self.seed(&git, &dir, commit).await?;
+        if self.under_check(Some(command), |_| ()).await?.is_none() {
+            return Ok(Verdict::Cancelled);
+        }
         let path = self.rt.binaries.augmented_path().await;
         let env = [
             ("PATH", path.to_string_lossy().into_owned()),
