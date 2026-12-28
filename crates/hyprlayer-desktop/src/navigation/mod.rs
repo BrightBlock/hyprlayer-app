@@ -2638,7 +2638,13 @@ impl Render for Navigation {
                         None => cx.propagate(),
                     }
                 }))
-                .on_action(|_: &SessionTogglePlan, _, cx| tasks::toggle(cx))
+                .on_action(cx.listener(|this, _: &SessionTogglePlan, _, cx| {
+                    if this.lead_main_workstream(cx).is_none()
+                        && !crate::features::changes::is_lead_tab(this, cx)
+                    {
+                        tasks::toggle(cx);
+                    }
+                }))
             })
             .child(self.render_title_bar(window, cx))
             .child(

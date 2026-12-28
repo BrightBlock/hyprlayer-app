@@ -1,9 +1,14 @@
+mod run;
+
 use hyprlayer_models::{
-    MergeApproval, MergeBlock, MergeMethod, MergePlace, MergePlaces, MergeRefusal, MergeStop,
+    MergeApproval, MergeBlock, MergeHold, MergeMethod, MergePlace, MergePlaces, MergeRefusal,
+    MergeStop,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::error::{CoreError, Result};
+
+pub use run::{Asked, Landing, Ready, Seen};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Line {
@@ -14,6 +19,28 @@ pub struct Line {
     pub group: Option<Group>,
     pub ask: Option<Ask>,
     pub stop: Option<Stop>,
+    #[serde(default)]
+    pub hold: Option<Hold>,
+    #[serde(default)]
+    pub owe: Owe,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Hold {
+    pub hold: MergeHold,
+    pub detail: String,
+    pub retry_at: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Owe {
+    #[default]
+    Nothing,
+    CheckIfLeftOver,
+    CheckNow {
+        since: f64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -27,6 +54,27 @@ pub struct Entry {
     pub method: MergeMethod,
     pub status: Status,
     pub trusted: Option<String>,
+    #[serde(default)]
+    pub was_on: Option<Party>,
+    #[serde(default)]
+    pub went_out: Option<WentOut>,
+    #[serde(default)]
+    pub note: Note,
+    #[serde(default)]
+    pub refusals: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WentOut {
+    pub head: String,
+    pub facts: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Note {
+    pub owed: bool,
+    pub told: Option<String>,
+    pub agent_since: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,7 +115,7 @@ pub enum Status {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Group {
     pub id: String,
-    pub onto_tree: String,
+    pub onto: String,
     pub steps: Vec<Step>,
     pub phase: Phase,
 }
@@ -78,14 +126,21 @@ pub struct Step {
     pub pr: u32,
     pub head: String,
     pub tree: String,
+    pub ran: bool,
+    pub strange: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Phase {
-    Testing { since: f64 },
-    Passed { since: f64, approved: bool },
-    Merging { since: f64, approved: bool },
+    Testing {
+        since: f64,
+    },
+    Passed {
+        since: f64,
+        approved: bool,
+        wants_ok: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -95,6 +150,8 @@ pub struct Ask {
     pub head: String,
     pub tree: String,
     pub since: f64,
+    #[serde(default)]
+    pub leaves: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -189,11 +246,17 @@ impl Line {
             group: None,
             ask: None,
             stop: None,
+            hold: None,
+            owe: Owe::Nothing,
         }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty() && self.out.is_empty() && self.ask.is_none() && self.stop.is_none()
+        self.entries.is_empty()
+            && self.out.is_empty()
+            && self.ask.is_none()
+            && self.stop.is_none()
+            && self.owe == Owe::Nothing
     }
 
     pub fn entry(&self, workstream_id: &str) -> Option<&Entry> {
@@ -219,6 +282,12 @@ impl Line {
 
     pub fn below(&self, entry: &Entry) -> Option<&Entry> {
         self.entries.iter().find(|e| entry.sits_on(e))
+    }
+
+    pub fn stack_below(&self, entry: &Entry) -> Vec<&Entry> {
+        std::iter::successors(self.below(entry), |e| self.below(e))
+            .take(self.entries.len())
+            .collect()
     }
 
     pub fn merging(&self, workstream_id: &str) -> bool {
@@ -284,7 +353,7 @@ impl Line {
         }
     }
 
-    pub fn put(&mut self, entry: Entry, place: &MergePlace) -> Result<()> {
+    pub fn put(&mut self, mut entry: Entry, place: &MergePlace) -> Result<()> {
         if self.merging(&entry.workstream_id) {
             return Err(refused(MergeRefusal::Merging, "It is merging now."));
         }
@@ -295,6 +364,15 @@ impl Line {
             ));
         }
         let index = self.room(&entry).index(place)?;
+        let known = self
+            .entries
+            .iter()
+            .chain(&self.out)
+            .find(|e| e.workstream_id == entry.workstream_id && e.pr == entry.pr);
+        if let Some(known) = known {
+            entry.note.told.clone_from(&known.note.told);
+            entry.was_on.clone_from(&known.was_on);
+        }
         self.out.retain(|e| e.workstream_id != entry.workstream_id);
         self.entries
             .retain(|e| e.workstream_id != entry.workstream_id);
@@ -351,7 +429,12 @@ impl Line {
     }
 
     pub fn leave(&mut self, workstream_id: &str, now: f64) {
-        if self.merging(workstream_id) {
+        if let Some(ask) = self
+            .ask
+            .as_mut()
+            .filter(|ask| ask.workstream_id == workstream_id)
+        {
+            ask.leaves = true;
             return;
         }
         let Some(party) = self.entry(workstream_id).map(Entry::party) else {

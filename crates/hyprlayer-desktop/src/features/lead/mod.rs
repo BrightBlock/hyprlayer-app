@@ -324,6 +324,7 @@ impl LeadDockView {
             "remoteUrl": lead.remote_control_url,
             "harness": lead.harness.as_str(),
             "withOthers": self.threads.read(cx).dump(project, cx),
+            "collapsedSections": self.props.lead_state.collapsed_sections,
         })
     }
 }

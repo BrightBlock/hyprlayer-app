@@ -335,6 +335,7 @@ impl LeadDockView {
                 cx.notify();
             }),
             cx.observe(&services.workstreams, |_, _, cx| cx.notify()),
+            cx.observe(&services.ptys, |_, _, cx| cx.notify()),
             cx.observe(&services.settings, |_, _, cx| cx.notify()),
             cx.observe(&threads, |_, _, cx| cx.notify()),
         ];

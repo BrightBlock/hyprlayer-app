@@ -11,6 +11,7 @@ interface Vars {
   plan: Plan;
   intent: { p: number };
   stopped: boolean;
+  owe: string;
   mode: string;
   pc: string;
   bad: string[];
@@ -28,6 +29,7 @@ export const state = (v: Vars) => {
     return v.mode === "bypass" || v.plan.ok
       ? `${names(v.plan.es)} passed and may merge`
       : `${names(v.plan.es)} passed and need your OK`;
+  if (v.owe === "now") return "The target is checked before anything else merges";
   return v.line.length ? `${names(v.line)} in line` : "Nobody is in line";
 };
 
@@ -42,6 +44,7 @@ const labels: Record<string, string> = {
   TopGone: "the server sees a pull request was merged or closed at GitHub",
   TopStale: "something in the group changed, so it is tested again",
   TopPlan: "the server combines the front of the line",
+  TopTarget: "the check runs on the target by itself",
   TestStep: "the check runs on a combination",
   Blame: "the entry that breaks the group goes out",
   TestCancelled: "the check is stopped",
@@ -55,12 +58,13 @@ const labels: Record<string, string> = {
   Refuse: "GitHub refuses the merge",
   Lose: "the merge request never reaches GitHub",
   Crash: "the server dies",
-  WatchBack: "a fixed pull request goes back in line",
+  WatchBack: "a pull request that was fixed or let through goes back in line",
   WatchGone: "the server forgets a pull request that is no longer open",
   PushTarget: "somebody pushes to the target branch",
   MergeByHand: "somebody merges a pull request by hand",
   Close: "somebody closes a pull request",
-  PushHead: "an agent pushes to a pull request",
+  PushHead: "an agent or a stranger pushes to a pull request",
+  ReasonGone: "the reason GitHub refused a merge goes away",
   Join: "you put a pull request in line",
   TakeOut: "you take a pull request out",
   Archive: "you archive a workstream or change its pull request",

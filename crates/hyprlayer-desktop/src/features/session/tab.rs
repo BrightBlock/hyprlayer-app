@@ -1210,7 +1210,11 @@ impl Render for SessionTab {
             })
             .on_action(cx.listener(Self::history_prev))
             .on_action(cx.listener(Self::history_next))
-            .on_action(|_: &SessionTogglePlan, _, cx| tasks::toggle(cx))
+            .on_action(cx.listener(|this, _: &SessionTogglePlan, _, cx| {
+                if !this.model.as_ref().is_some_and(|m| m.read(cx).is_lead()) {
+                    tasks::toggle(cx);
+                }
+            }))
             .child(body)
     }
 }

@@ -1,10 +1,12 @@
+mod combine;
+pub(crate) mod runner;
 mod view;
 
 use std::path::{Path, PathBuf};
 
 use hyprlayer_models::{
-    MergeJoinPreview, MergeLine, MergeMethod, MergePlace, MergePlaces, MergeRefusal, RuntimeEvent,
-    WorkstreamStatus,
+    AgentCaller, AgentControlLevel, MergeApproval, MergeJoinPreview, MergeLine, MergeMethod,
+    MergePlace, MergePlaces, MergeRefusal, RuntimeEvent, Session, WorkstreamStatus,
 };
 
 use super::HyprlayerRuntime;
@@ -12,7 +14,7 @@ use super::pr_watcher::{PrBudget, failure_cause};
 use super::scripts::StartedBy;
 use super::workstreams::WorkstreamPrStatusRequest;
 use crate::error::{CoreError, Result};
-use crate::merge_line::{Entry, Line, Status, refused};
+use crate::merge_line::{Entry, Line, Note, Status, refused};
 use crate::pr::{self, MergeFacts, PrLookup, PrLookupFailure, PrState};
 use crate::process::binaries::BinaryKind;
 use crate::repo_settings;
@@ -26,6 +28,8 @@ pub(crate) async fn blocking<T: Send + 'static>(
         Err(join_err) => Err(CoreError::Io(std::io::Error::other(join_err.to_string()))),
     }
 }
+
+const MERGE_ENDS: std::time::Duration = std::time::Duration::from_secs(90);
 
 pub struct MergeLineService<'a> {
     runtime: &'a HyprlayerRuntime,
@@ -109,6 +113,10 @@ impl MergeLineService<'_> {
             method: default,
             status: Status::Waiting,
             trusted: None,
+            was_on: None,
+            went_out: None,
+            note: Note::default(),
+            refusals: 0,
         };
         let stacked = lines.iter().find(|line| line.below(&entry).is_some());
         let open_below = workstreams.iter().any(|w| {
@@ -169,6 +177,10 @@ impl MergeLineService<'_> {
             method,
             status: Status::Waiting,
             trusted: Some(facts.status.head_ref_oid.clone()),
+            was_on: None,
+            went_out: None,
+            note: Note::default(),
+            refusals: 0,
         };
         let (path, ws) = (item.project_path.clone(), item.id.clone());
         self.edit(&item.project_path, move |lines| {
@@ -221,6 +233,141 @@ impl MergeLineService<'_> {
         .await
     }
 
+    pub async fn approve(
+        &self,
+        project_path: &str,
+        target: &str,
+        approval: MergeApproval,
+    ) -> Result<MergeLine> {
+        let target = target.to_string();
+        self.edit(project_path, move |lines| {
+            lines
+                .iter_mut()
+                .find(|line| line.target == target)
+                .ok_or_else(|| refused(MergeRefusal::NotInLine, "Nothing is in line."))?
+                .approve(&approval)?;
+            Ok(target)
+        })
+        .await
+    }
+
+    pub async fn resume(&self, project_path: &str, target: &str) -> Result<MergeLine> {
+        let target = target.to_string();
+        self.edit(project_path, move |lines| {
+            if let Some(line) = lines.iter_mut().find(|line| line.target == target) {
+                line.resume();
+            }
+            Ok(target)
+        })
+        .await
+    }
+
+    fn kick(&self, project: &str, target: &str) {
+        self.runtime
+            .merge_runners
+            .kick(self.runtime, project, target);
+    }
+
+    pub(crate) async fn kick_all(&self) {
+        let db = self.runtime.db.clone();
+        let lines = blocking(move || {
+            let projects = db.merge_line_projects()?;
+            let lines: Result<Vec<Vec<Line>>> =
+                projects.iter().map(|path| db.merge_lines(path)).collect();
+            Ok(lines?.concat())
+        })
+        .await;
+        match lines {
+            Ok(lines) => lines
+                .iter()
+                .filter(|line| line.has_work())
+                .for_each(|line| self.kick(&line.project_path, &line.target)),
+            Err(e) => tracing::warn!("merge lines were not read: {e}"),
+        }
+    }
+
+    pub(crate) async fn kick_for(&self, workstream_id: &str) {
+        let Ok(item) = self.runtime.workstreams().find(workstream_id).await else {
+            return;
+        };
+        let (db, path) = (self.runtime.db.clone(), item.project_path.clone());
+        for line in blocking(move || db.merge_lines(&path))
+            .await
+            .unwrap_or_default()
+        {
+            if line.has_work() && line.holds(workstream_id) {
+                self.kick(&line.project_path, &line.target);
+            }
+        }
+    }
+
+    pub(crate) async fn project_leaves(&self, project_path: &str) {
+        let read = || {
+            let (db, path) = (self.runtime.db.clone(), project_path.to_string());
+            async {
+                blocking(move || db.merge_lines(&path))
+                    .await
+                    .unwrap_or_default()
+            }
+        };
+        let deadline = tokio::time::Instant::now() + MERGE_ENDS;
+        while read().await.iter().any(|line| line.ask.is_some())
+            && tokio::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
+        let tasks = self.runtime.merge_runners.take(project_path);
+        let by = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        super::shutdown::stop_tasks(tasks, by).await;
+        if let Ok(git) = runner::git(self.runtime, project_path).await {
+            for line in read().await {
+                let dir = runner::checkout(self.runtime, project_path, &line.target);
+                git.forget(&dir, &line.target).await;
+            }
+        }
+    }
+
+    pub(crate) async fn tell_agent(&self, project_path: &str, target: &str, entry: &Entry) -> bool {
+        let settings = self.runtime.settings.get().await;
+        if settings.agent_control.level == AgentControlLevel::Off {
+            return false;
+        }
+        let Some(text) = note(entry, target) else {
+            return false;
+        };
+        let sessions = self
+            .runtime
+            .sessions()
+            .list(&entry.workstream_id)
+            .await
+            .unwrap_or_default();
+        let session = sessions
+            .into_iter()
+            .filter(|s| !s.lead && s.archived_at.is_none() && s.provider_session_id.is_some())
+            .max_by(|a, b| {
+                let at = |s: &Session| s.last_active_at.unwrap_or(s.started_at);
+                at(a).total_cmp(&at(b))
+            })
+            .map(|s| AgentCaller::Session { session_id: s.id });
+        let terminal = || {
+            let agents = self.runtime.pty_agents.list(Some(&entry.workstream_id));
+            agents
+                .into_iter()
+                .rfind(|agent| agent.hooked)
+                .map(|agent| AgentCaller::Terminal {
+                    terminal_id: agent.terminal_id,
+                })
+        };
+        let Some(agent) = session.or_else(terminal) else {
+            return false;
+        };
+        let project = project_path.to_string();
+        self.runtime
+            .agent_control()
+            .notify_spawner_guarded(agent, project, text, None, None);
+        true
+    }
+
     pub(crate) async fn pr_changed(&self, item: &Workstream, now: Option<u32>) {
         let ws = item.id.clone();
         let left = self
@@ -232,8 +379,9 @@ impl MergeLineService<'_> {
                 Ok(())
             })
             .await;
-        if let Err(e) = left {
-            tracing::warn!("{} could not leave its merge line: {e}", item.id);
+        match left {
+            Ok(()) => self.kick_all().await,
+            Err(e) => tracing::warn!("{} could not leave its merge line: {e}", item.id),
         }
     }
 
@@ -243,6 +391,7 @@ impl MergeLineService<'_> {
         edit: impl FnOnce(&mut Vec<Line>) -> Result<String> + Send + 'static,
     ) -> Result<MergeLine> {
         let target = self.change(project_path, edit).await?;
+        self.kick(project_path, &target);
         let line = self
             .list(project_path)
             .await?
@@ -405,4 +554,30 @@ fn lookup_failed(cause: &PrLookupFailure) -> CoreError {
             stderr_tail: "GitHub could not be reached".into(),
         },
     }
+}
+
+fn note(entry: &Entry, target: &str) -> Option<String> {
+    let pr = entry.pr;
+    let then = "Push the fix to this branch. The pull request goes back in line by itself once its new commit is ready; don't merge it yourself.";
+    let said = match &entry.status {
+        Status::Failed { check, tail, .. } => format!(
+            "Pull request #{pr} went out of the merge line for {target}: the check `{check}` passes without it and fails with it. The end of its output:\n\n{tail}\n\nThe check ran on {target} with the pull requests ahead of this one merged in, so merge {target} into this branch before you look for the cause. {then}"
+        ),
+        Status::Conflict { files, .. } if entry.was_on.is_some() => format!(
+            "Pull request #{pr} can't merge into {target} yet. The pull request it was stacked on was squashed there, and this branch still carries its original commits. Merge {target} into this branch and keep this branch's own side of each conflict. Files: {}. It keeps its place in line and is checked again once you push.",
+            files.join(", ")
+        ),
+        Status::Conflict { with, files, .. } => {
+            let with = with.as_ref().map_or_else(
+                || target.to_string(),
+                |p| format!("#{} \"{}\", which is ahead of it in line", p.pr, p.title),
+            );
+            format!(
+                "Pull request #{pr} went out of the merge line for {target}: it conflicts with {with}. Files: {}. Once that is on {target}, merge {target} into this branch and resolve the conflicts. {then}",
+                files.join(", ")
+            )
+        }
+        _ => return None,
+    };
+    Some(format!("[from hyprlayer]\n\n{said}"))
 }

@@ -1937,19 +1937,27 @@ impl Dispatch for Server {
 
     async fn approve_merge_group(
         &self,
-        _project_path: String,
-        _target: String,
-        _approval: MergeApproval,
+        project_path: String,
+        target: String,
+        approval: MergeApproval,
     ) -> Result<MergeLine, WireError> {
-        Err(WireError::unsupported_command())
+        self.runtime
+            .merge_lines()
+            .approve(&project_path, &target, approval)
+            .await
+            .wire()
     }
 
     async fn resume_merge_line(
         &self,
-        _project_path: String,
-        _target: String,
+        project_path: String,
+        target: String,
     ) -> Result<MergeLine, WireError> {
-        Err(WireError::unsupported_command())
+        self.runtime
+            .merge_lines()
+            .resume(&project_path, &target)
+            .await
+            .wire()
     }
 
     async fn send_user_message(
@@ -3985,6 +3993,14 @@ impl Dispatch for Server {
         self.runtime
             .agent_control()
             .allow_lead_thread(&thread_id, allowed)
+            .await
+            .wire()
+    }
+
+    async fn clear_lead_thread(&self, thread_id: String, up_to_seq: i64) -> Result<(), WireError> {
+        self.runtime
+            .agent_control()
+            .clear_lead_thread(&thread_id, up_to_seq)
             .await
             .wire()
     }

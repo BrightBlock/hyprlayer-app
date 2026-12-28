@@ -2,7 +2,7 @@ use hyprlayer_models::{
     MergeEntry, MergeEntryState, MergeGroup, MergeLine, MergeLineState, MergeParty,
 };
 
-use crate::merge_line::{Entry, Line, Party, Phase, Status};
+use crate::merge_line::{Entry, Line, Owe, Party, Phase, Status};
 use crate::store::Workstream;
 
 fn title<'a>(workstreams: &'a [Workstream], id: Option<&str>, fallback: &'a str) -> String {
@@ -57,8 +57,12 @@ fn waiting(line: &Line, entry: &Entry) -> MergeEntryState {
         .map(|group| group.phase);
     match phase {
         Some(Phase::Testing { since }) => MergeEntryState::Checking { since },
-        Some(Phase::Passed { since, .. }) => MergeEntryState::NeedsOk { since },
-        Some(Phase::Merging { since, .. }) => MergeEntryState::Merging { since },
+        Some(Phase::Passed {
+            since,
+            wants_ok: true,
+            ..
+        }) => MergeEntryState::NeedsOk { since },
+        Some(Phase::Passed { since, .. }) => MergeEntryState::Merging { since },
         None => match &line.ask {
             Some(ask) if ask.workstream_id == entry.workstream_id => {
                 MergeEntryState::Merging { since: ask.since }
@@ -95,7 +99,19 @@ fn entry(line: &Line, entry: &Entry, workstreams: &[Workstream]) -> MergeEntry {
         } else {
             Default::default()
         },
-        agent_fixing_since: None,
+        agent_fixing_since: entry.note.agent_since,
+    }
+}
+
+fn running(line: &Line) -> MergeLineState {
+    match (&line.hold, line.owe) {
+        (Some(hold), _) => MergeLineState::Held {
+            hold: hold.hold,
+            detail: hold.detail.clone(),
+            retry_at: hold.retry_at,
+        },
+        (None, Owe::CheckNow { since }) => MergeLineState::CheckingTarget { since },
+        (None, _) => MergeLineState::Running,
     }
 }
 
@@ -109,7 +125,7 @@ pub fn line(line: &Line, workstreams: &[Workstream]) -> MergeLine {
                 detail: stop.detail.clone(),
                 since: stop.since,
             },
-            None => MergeLineState::Running,
+            None => running(line),
         },
         groups: line
             .group
@@ -121,7 +137,8 @@ pub fn line(line: &Line, workstreams: &[Workstream]) -> MergeLine {
                     .iter()
                     .map(|s| s.workstream_id.clone())
                     .collect(),
-                needs_ok: matches!(group.phase, Phase::Passed { .. }).then(|| group.approval()),
+                needs_ok: matches!(group.phase, Phase::Passed { wants_ok: true, .. })
+                    .then(|| group.approval()),
             })
             .collect(),
         in_line: line

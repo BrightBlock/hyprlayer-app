@@ -130,31 +130,54 @@ pub fn panel(
             .flex()
             .flex_col()
             .children(switcher)
-            .child(div().flex_1().min_h_0().child(picked))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .overflow_hidden()
+                    .child(picked),
+            )
             .children(checks),
     )
 }
 
-/// The aside's column: the changes panel, or the Lead's on its own tab, then the focused tab's
-/// session tasks (`SidebarTasksPanel`), which take the room they need below it.
 pub fn column(nav: &mut Navigation, cx: &mut Context<Navigation>) -> Option<gpui::Div> {
     let changes = nav.changes.clone()?;
-    let session = (nav.active_view())
-        .and_then(|v| crate::features::session::tab::SessionTab::of(&v))
-        .and_then(|tab| tab.read(cx).model().cloned());
-    let tasks = session.and_then(|s| crate::features::session::tasks::tasks_panel(&s, cx));
-    let panel = match lead_tab(nav, cx) {
-        Some(_) => nav.lead_panel.clone().into_any_element(),
-        None => changes.into_any_element(),
+    let lead = lead_tab(nav, cx).is_some();
+    let tasks = (!lead)
+        .then(|| {
+            nav.active_view()
+                .and_then(|v| crate::features::session::tab::SessionTab::of(&v))
+                .and_then(|tab| tab.read(cx).model().cloned())
+                .and_then(|s| crate::features::session::tasks::tasks_panel(&s, cx))
+        })
+        .flatten();
+    let panel = match lead {
+        true => nav.lead_panel.clone().into_any_element(),
+        false => changes.into_any_element(),
     };
     Some(
         div()
             .size_full()
             .flex()
             .flex_col()
-            .child(div().flex_1().min_h_0().child(panel))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .overflow_hidden()
+                    .child(panel),
+            )
             .children(tasks),
     )
+}
+
+pub fn is_lead_tab(nav: &Navigation, cx: &App) -> bool {
+    lead_tab(nav, cx).is_some()
 }
 
 /// `leadTab`: the focused tab holds the project's Lead session, so the aside is the Lead's.

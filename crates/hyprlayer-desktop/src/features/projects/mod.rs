@@ -10,7 +10,7 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext as _, BoxShadow, Context, Div, Entity, FocusHandle, FontWeight,
     Hsla, Image, ImageFormat, InteractiveElement as _, IntoElement, ListAlignment, ListState,
-    MouseButton, ParentElement as _, Render, SharedString, Stateful,
+    MouseButton, ParentElement as _, Render, ScrollHandle, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, div, list,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -52,6 +52,7 @@ pub mod browse;
 pub(crate) mod face;
 mod filter;
 pub mod path;
+mod rail_drag;
 pub(crate) mod remove;
 pub(crate) mod row;
 pub(crate) mod settings;
@@ -150,6 +151,10 @@ pub struct Sidebar {
     filter: Option<filter::Filter>,
     renders: u64,
     hovered_tile: Option<SharedString>,
+    rail_scroll: ScrollHandle,
+    rail_press: Option<(String, gpui::Point<gpui::Pixels>)>,
+    rail_drag: Option<rail_drag::RailDrag>,
+    rail_saves: rail_drag::ReorderSaves,
     library_focus: FocusHandle,
     thoughts: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
@@ -273,7 +278,7 @@ fn ring(color: Hsla) -> Vec<BoxShadow> {
     }]
 }
 
-fn rail_pills(group: SharedString, state: TileState, t: Tokens) -> Vec<Div> {
+fn rail_pills(group: SharedString, state: TileState, dragging: bool, t: Tokens) -> Vec<Div> {
     let pill = |height: f32| {
         div()
             .absolute()
@@ -284,13 +289,11 @@ fn rail_pills(group: SharedString, state: TileState, t: Tokens) -> Vec<Div> {
             .rounded_r(zpx(4.0))
             .bg(t.ink)
     };
+    let hover = (!dragging).then(|| pill(16.0).invisible().group_hover(group, |s| s.visible()));
     match state {
         TileState::Active => vec![pill(32.0)],
-        TileState::Activity => vec![
-            pill(8.0),
-            pill(16.0).invisible().group_hover(group, |s| s.visible()),
-        ],
-        TileState::Rest => vec![pill(16.0).invisible().group_hover(group, |s| s.visible())],
+        TileState::Activity => std::iter::once(pill(8.0)).chain(hover).collect(),
+        TileState::Rest => hover.into_iter().collect(),
     }
 }
 
@@ -304,7 +307,8 @@ fn rail_slot<E: IntoElement>(
     build: impl FnOnce(Stateful<Div>) -> E,
 ) -> Div {
     let group = SharedString::from(format!("rail-slot:{id}"));
-    let tip = (hover.hovered.as_ref() == Some(&id)).then(|| beside_tip(glyph, title, t));
+    let tip = (!hover.dragging && hover.hovered.as_ref() == Some(&id))
+        .then(|| beside_tip(glyph, title, t));
     let (sidebar, key) = (hover.sidebar.clone(), id.clone());
     let active = state == TileState::Active;
     let tile = div()
@@ -323,7 +327,7 @@ fn rail_slot<E: IntoElement>(
         .on_hover(move |on, _, cx| {
             let _ = sidebar.update(cx, |this, cx| this.hover_tile(&key, *on, cx));
         })
-        .when(!active, |el| {
+        .when(!active && !hover.dragging, |el| {
             el.group_hover(group.clone(), move |s| s.shadow(ring(t.ink.opacity(0.14))))
         });
     div()
@@ -335,7 +339,7 @@ fn rail_slot<E: IntoElement>(
         .flex()
         .items_center()
         .justify_center()
-        .children(rail_pills(group, state, t))
+        .children(rail_pills(group, state, hover.dragging, t))
         .child(
             div()
                 .relative()
@@ -349,6 +353,7 @@ fn rail_slot<E: IntoElement>(
 #[derive(Clone)]
 struct RailHover {
     hovered: Option<SharedString>,
+    dragging: bool,
     sidebar: WeakEntity<Sidebar>,
 }
 
@@ -488,6 +493,7 @@ impl Sidebar {
     ) -> Self {
         let subscriptions = vec![
             cx.observe(&services.bootstrap, |this, _, cx| {
+                this.reconcile_pending_order(cx);
                 this.sync_pictures(cx);
                 cx.notify();
             }),
@@ -510,6 +516,10 @@ impl Sidebar {
             filter: None,
             renders: 0,
             hovered_tile: None,
+            rail_scroll: ScrollHandle::new(),
+            rail_press: None,
+            rail_drag: None,
+            rail_saves: rail_drag::ReorderSaves::default(),
             library_focus: cx.focus_handle().tab_stop(true),
             thoughts: None,
             _subscriptions: subscriptions,
@@ -1356,6 +1366,9 @@ fn project_menu(
 
 impl Sidebar {
     fn hover_tile(&mut self, key: &SharedString, on: bool, cx: &mut Context<Self>) {
+        if on && self.rail_drag_lifted() {
+            return;
+        }
         if key.as_ref() == "rail-library"
             && let Some(sync) = &self.props.thoughts
         {
@@ -1371,10 +1384,23 @@ impl Sidebar {
         }
     }
 
-    fn render_rail(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_rail(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let ordered = self.ordered_projects(cx);
+        if let Some(drag) = &self.rail_drag {
+            let gone = !ordered.iter().any(|p| p.path == drag.path);
+            if gone || !cx.has_active_drag() {
+                if gone && cx.has_active_drag() {
+                    cx.stop_active_drag(window);
+                }
+                self.rail_drag = None;
+            }
+        }
+        self.sync_rail_drag_scroll(ordered.len(), window);
+        let dragging = self.rail_drag_lifted();
         let t = tokens(cx);
         let hover = RailHover {
             hovered: self.hovered_tile.clone(),
+            dragging,
             sidebar: cx.weak_entity(),
         };
         let nav = self.nav.clone();
@@ -1420,7 +1446,16 @@ impl Sidebar {
             .h(zpx(2.0))
             .rounded(zpx(1.0))
             .bg(t.edge);
-        let projects = self.projects(cx).map(<[_]>::to_vec).unwrap_or_default();
+        let projects = match &self.rail_drag {
+            Some(drag) => rail_drag::preview_order(&ordered, drag),
+            None => ordered,
+        };
+        let can_drag = projects.len() > 1;
+        let dragged_slot = self
+            .rail_drag
+            .as_ref()
+            .filter(|drag| drag.lifted)
+            .map(|drag| (drag.path.as_str(), drag.inside));
         let badges = face::badges(&projects, self.features);
         let all = self
             .services
@@ -1430,6 +1465,7 @@ impl Sidebar {
             .cloned()
             .unwrap_or_default();
         let badges_of = |project: &str, workstream: &str| self.badge(project, workstream, cx);
+        let sidebar = cx.weak_entity();
         let tiles: Vec<AnyElement> = projects
             .iter()
             .map(|project| {
@@ -1451,6 +1487,11 @@ impl Sidebar {
                     (false, true) => TileState::Activity,
                     (false, false) => TileState::Rest,
                 };
+                let key = SharedString::from(format!("projects:{path}"));
+                if let Some((_, inside)) = dragged_slot.filter(|(p, _)| *p == path.as_str()) {
+                    let slot = rail_drag::rail_drop_slot(state, inside, t);
+                    return tracked(key.clone(), anchor(key, slot, cx)).into_any_element();
+                }
                 let face = self.face_of(project, &badges, cx);
                 let body = face::face_body(
                     &face,
@@ -1461,8 +1502,24 @@ impl Sidebar {
                     t,
                 );
                 let badge = face::face_badge(&face, face::Look::RAIL, "project", &path, t);
-                let key = SharedString::from(format!("projects:{path}"));
                 let (nav, menu_nav, menu_path) = (nav.clone(), nav.clone(), path.clone());
+                let (
+                    drag_sidebar,
+                    press_sidebar,
+                    click_sidebar,
+                    drag_face,
+                    drag_name,
+                    drag_path,
+                    press_path,
+                ) = (
+                    sidebar.clone(),
+                    sidebar.clone(),
+                    sidebar.clone(),
+                    face.clone(),
+                    project.mapped_name.clone(),
+                    path.clone(),
+                    path.clone(),
+                );
                 let title = match (state, self.props.compact, self.props.sidebar_collapsed) {
                     (TileState::Active, false, true) => {
                         format!("Show {} panel", project.mapped_name)
@@ -1490,7 +1547,39 @@ impl Sidebar {
                             .size(zpx(TILE))
                             .child(
                                 tile.on_click(move |_, _, cx| {
+                                    let _ = click_sidebar.update(cx, |this, _| {
+                                        this.clear_rail_press();
+                                    });
                                     let _ = nav.update(cx, |n, cx| n.open_project(&path, cx));
+                                })
+                                .when(can_drag, |el| {
+                                    let ghost_sidebar = drag_sidebar.clone();
+                                    el.on_mouse_down(MouseButton::Left, move |e, _, cx| {
+                                        let _ = press_sidebar.update(cx, |this, _| {
+                                            this.record_rail_press(press_path.clone(), e.position);
+                                        });
+                                    })
+                                    .on_drag(
+                                        rail_drag::DraggedProject { path: drag_path },
+                                        move |dragged, _, window, cx| {
+                                            let _ = drag_sidebar.update(cx, |this, cx| {
+                                                this.begin_rail_drag(
+                                                    dragged.path.clone(),
+                                                    window,
+                                                    cx,
+                                                );
+                                            });
+                                            cx.new(|_| {
+                                                rail_drag::DraggedProjectTile::new(
+                                                    ghost_sidebar.clone(),
+                                                    drag_face.clone(),
+                                                    drag_name.clone(),
+                                                    dragged.path.clone(),
+                                                    needs,
+                                                )
+                                            })
+                                        },
+                                    )
                                 })
                                 .context_menu(move |menu, window, _| {
                                     project_menu(
@@ -1627,12 +1716,22 @@ impl Sidebar {
                         .min_h_0()
                         .w_full()
                         .overflow_y_scroll()
+                        .track_scroll(&self.rail_scroll)
                         .flex()
                         .flex_col()
                         .items_center()
-                        .gap(zpx(8.0))
-                        .pt(zpx(4.0))
+                        .gap(zpx(rail_drag::RAIL_GAP))
+                        .pt(zpx(rail_drag::RAIL_TOP_PAD))
                         .pb(zpx(8.0))
+                        .when(dragging, |el| el.cursor_grabbing())
+                        .on_drag_move::<rail_drag::DraggedProject>(
+                            cx.listener(Self::move_rail_drag),
+                        )
+                        .on_drop::<rail_drag::DraggedProject>(cx.listener(Self::drop_rail_drag))
+                        .on_mouse_up_out(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| this.cancel_rail_drag(cx)),
+                        )
                         .children(tiles),
                 )
                 .child(
@@ -1651,9 +1750,9 @@ impl Sidebar {
 }
 
 impl Render for Sidebar {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
-        let rail = self.render_rail(cx);
+        let rail = self.render_rail(window, cx);
         let panel = self
             .props
             .sidebar_width

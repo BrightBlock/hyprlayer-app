@@ -1,0 +1,56 @@
+{
+  "scenario": "merge_line_bad_ones_go_out",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "files": [
+              "shared"
+            ],
+            "with": "one"
+          },
+          "guard": "the conflict names the one ahead of it and the file",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "bad": "BAD FILE",
+            "half2": "TWO HALVES"
+          },
+          "guard": "each failure carries the check and the end of its output",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "merges": [
+              "#1 --squash main",
+              "#3 --squash main",
+              "#6 --squash main"
+            ]
+          },
+          "guard": "the good ones merged in order",
+          "ok": true
+        }
+      ],
+      "step": "a conflict, a failing one and the later half of a bad pair go out"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "merges": [
+              "#1 --squash main",
+              "#3 --squash main",
+              "#6 --squash main",
+              "#4 --squash main"
+            ]
+          },
+          "guard": "its new commit was checked and merged; the others stay out",
+          "ok": true
+        }
+      ],
+      "step": "a fixed one goes back in line by itself"
+    }
+  ]
+}
