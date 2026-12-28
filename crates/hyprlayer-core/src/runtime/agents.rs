@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use super::HyprlayerRuntime;
 use super::ports::ProviderHttpRequest;
 
-const BUNDLE_PROBE_TIMEOUT: Duration = Duration::from_secs(8);
+const BUNDLE_PROBE_TIMEOUT: Duration = Duration::from_secs(16);
 /// A ref advertisement is a few KB; the cap keeps a hostile or runaway response
 /// from being buffered whole just to find one SHA in it.
 const MAX_REFS_BYTES: usize = 1024 * 1024;

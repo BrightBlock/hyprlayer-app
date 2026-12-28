@@ -313,7 +313,10 @@ impl OpenCodeServer {
             crate::process::orphan::record(&pid_file, pid, &orphan_program(&bin, &serve_args));
         }
 
+        // WHY: talks only plaintext HTTP to 127.0.0.1, so skip root certs and proxy env on the async worker.
         let client = reqwest::Client::builder()
+            .tls_built_in_root_certs(false)
+            .no_proxy()
             .build()
             .map_err(|e| e.to_string())?;
         let tasks = Handle::current();

@@ -24,7 +24,7 @@ use crate::skills::{SkillFile, SkillHome};
 use super::HyprlayerRuntime;
 use super::ports::ProviderHttpRequest;
 
-const SEARCH_TIMEOUT: Duration = Duration::from_secs(10);
+const SEARCH_TIMEOUT: Duration = Duration::from_secs(18);
 const SEARCH_MAX_BYTES: usize = 512 * 1024;
 const SEARCH_LIMIT: u32 = 20;
 const SEARCH_MIN_CHARS: usize = 2;

@@ -17,7 +17,7 @@ use super::HyprlayerRuntime;
 /// Far above any real avatar, which is single-digit KB at these sizes.
 const MAX_AVATAR_BYTES: usize = 256 * 1024;
 
-const FETCH_TIMEOUT: Duration = Duration::from_secs(5);
+const FETCH_TIMEOUT: Duration = Duration::from_secs(13);
 
 /// A stale avatar is cosmetic, so a week of it beats weekly traffic per owner.
 const FRESH_FOR: Duration = Duration::from_secs(7 * 24 * 60 * 60);
