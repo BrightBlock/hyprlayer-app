@@ -31,6 +31,11 @@
       "guards": [
         {
           "evidence": {
+            "backoff": {
+              "reason": "belowFloorBackoff",
+              "status": "skipped"
+            },
+            "backoffLog": [],
             "current": "1.6.4",
             "log": [
               "brew update",
@@ -38,11 +43,11 @@
             ],
             "recorded": null
           },
-          "guard": "refreshes tap, checks version, skips upgrade below 1.6.6, and does not record version",
+          "guard": "refreshes tap, skips upgrade below 1.6.6, does not record version, and backs off immediate re-check",
           "ok": true
         }
       ],
-      "step": "available version below 1.6.6 is refused and left for the next launch"
+      "step": "available version below 1.6.6 is refused and backed off for a day"
     },
     {
       "guards": [
@@ -52,6 +57,7 @@
             "log": [
               "brew update",
               "hyprlayer self-update --check",
+              "brew fetch hyprlayer",
               "brew upgrade hyprlayer"
             ],
             "recorded": null
@@ -71,6 +77,7 @@
             "log": [
               "brew update",
               "hyprlayer self-update --check",
+              "brew fetch hyprlayer",
               "brew upgrade hyprlayer"
             ],
             "recorded": "0.11.0"
@@ -141,13 +148,18 @@
               "origin": "unknown",
               "reason": "unsupportedOrigin",
               "status": "skipped"
+            },
+            "windowsInstaller": {
+              "origin": "windowsInstaller",
+              "reason": "unsupportedOrigin",
+              "status": "skipped"
             }
           },
           "guard": "every ineligible origin, disableUpdateCheck, and override is skipped with zero commands",
           "ok": true
         }
       ],
-      "step": "respects disableUpdateCheck and leaves AUR, Unknown, Scoop, Cargo and user overrides alone"
+      "step": "respects disableUpdateCheck and leaves AUR, Unknown, Scoop, Cargo, WindowsInstaller and user overrides alone"
     },
     {
       "guards": [
@@ -155,16 +167,8 @@
           "evidence": {
             "log": [
               "hyprlayer self-update --check",
-              "winget upgrade --id BrightBlock.Hyprlayer --exact --source winget --silent --accept-package-agreements --accept-source-agreements --disable-interactivity",
-              "hyprlayer self-update --check",
-              "hyprlayer self-update"
+              "winget upgrade --id BrightBlock.Hyprlayer --exact --version 1.6.7 --source winget --silent --accept-package-agreements --accept-source-agreements --disable-interactivity"
             ],
-            "windowsInstaller": {
-              "from": "1.6.7",
-              "origin": "windowsInstaller",
-              "status": "updated",
-              "to": "1.6.8"
-            },
             "winget": {
               "from": "1.6.6",
               "origin": "winget",
@@ -172,30 +176,69 @@
               "to": "1.6.7"
             }
           },
-          "guard": "winget and windows-installer both update unattended",
+          "guard": "winget updates unattended with --version pinned",
           "ok": true
         }
       ],
-      "step": "winget runs with unattended flags and WindowsInstaller uses self-update"
+      "step": "winget runs with unattended flags pinned to the checked version"
     },
     {
       "guards": [
         {
           "evidence": {
-            "events": [
-              "ai_status:start",
-              "ai_status:end",
-              "upgrade:start",
-              "upgrade:end",
-              "ai_status:start",
-              "ai_status:end"
-            ]
+            "newer": {
+              "status": "upToDate",
+              "version": "1.6.8"
+            },
+            "older": {
+              "from": "1.6.7",
+              "origin": "homebrew",
+              "status": "updated",
+              "to": "1.6.8"
+            },
+            "recorded": "0.20.0"
           },
-          "guard": "first CLI command completes before upgrade, and second starts only after upgrade finishes",
+          "guard": "newer desktop checks after the older run finishes and records 0.20.0",
           "ok": true
         }
       ],
-      "step": "upgrade serializes with in-flight and queued HyprCli commands"
+      "step": "a newer desktop joining an in-flight check records its own version after"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "outcome": {
+              "reason": "cliBusy",
+              "status": "skipped"
+            },
+            "recorded": "0.20.0",
+            "secondAiFast": true
+          },
+          "guard": "auto-update defers with cliBusy, never queues readers, and leaves 0.21.0 unrecorded",
+          "ok": true
+        }
+      ],
+      "step": "busy CLI defers auto-update without queuing or blocking other CLI commands"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "finishedBeforeUpgradeEnd": true,
+            "upgrade": {
+              "from": "1.6.8",
+              "origin": "homebrew",
+              "status": "updated",
+              "to": "1.6.9"
+            },
+            "workstreamCreated": true
+          },
+          "guard": "workstream creation finishes while the slow upgrade is still running, and the upgrade completes",
+          "ok": true
+        }
+      ],
+      "step": "creating a workstream during a slow upgrade completes within the bounded wait"
     },
     {
       "guards": [

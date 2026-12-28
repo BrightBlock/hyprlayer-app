@@ -60,6 +60,7 @@ impl FakePm {
 
         set_disable_update_check(sandbox, false);
         sandbox.set_env("FAKE_CLI_PM_DIR", state_dir.as_os_str());
+        sandbox.set_env("FAKE_CLI_CONFIG", sandbox.cli_config().as_os_str());
         sandbox.set_env("HYPRLAYER_CLI_AUTO_UPDATE_TIMEOUT_SECS", "6");
 
         let pm = Self {
@@ -163,13 +164,15 @@ fn set_disable_update_check(sandbox: &Sandbox, disabled: bool) {
 
 fn backdate_below_floor_check(sandbox: &Sandbox) {
     let path = sandbox.app_data.join(RECORD_FILE);
-    let mut val: Value = serde_json::from_str(
-        &std::fs::read_to_string(&path).expect("read cli-auto-update.json"),
-    )
-    .expect("parse cli-auto-update.json");
+    let mut val: Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).expect("read cli-auto-update.json"))
+            .expect("parse cli-auto-update.json");
     val["belowFloorCheckedAt"] = json!(1);
-    std::fs::write(&path, serde_json::to_vec_pretty(&val).expect("encode record"))
-        .expect("write backdated record");
+    std::fs::write(
+        &path,
+        serde_json::to_vec_pretty(&val).expect("encode record"),
+    )
+    .expect("write backdated record");
 }
 
 fn recorded_app_version(sandbox: &Sandbox) -> Option<String> {

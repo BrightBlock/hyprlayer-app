@@ -141,6 +141,31 @@ fn handle_hyprlayer(state_dir: &Path, log: &Path, args: &[String]) -> ExitCode {
         }
         ["thoughts", "init", ..] => {
             append_line(log, &format!("hyprlayer {}", args.join(" ")));
+            if let Some(cfg_path) = std::env::var_os("FAKE_CLI_CONFIG")
+                && let Ok(cwd) = std::env::current_dir()
+                && let Ok(raw) = fs::read_to_string(&cfg_path)
+                && let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&raw)
+            {
+                let dir_name = args
+                    .windows(2)
+                    .find(|w| w[0] == "--directory")
+                    .map(|w| w[1].as_str())
+                    .unwrap_or("repo");
+                let key = dunce::canonicalize(&cwd)
+                    .unwrap_or(cwd)
+                    .display()
+                    .to_string();
+                if let Some(mappings) = val
+                    .get_mut("thoughts")
+                    .and_then(|t| t.get_mut("repoMappings"))
+                    .and_then(|m| m.as_object_mut())
+                {
+                    mappings.insert(key, serde_json::Value::String(dir_name.to_string()));
+                    if let Ok(bytes) = serde_json::to_vec_pretty(&val) {
+                        let _ = fs::write(&cfg_path, bytes);
+                    }
+                }
+            }
             ExitCode::SUCCESS
         }
         _ => {

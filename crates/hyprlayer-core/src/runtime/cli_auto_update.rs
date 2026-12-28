@@ -750,7 +750,9 @@ async fn execute(runtime: &HyprlayerRuntime, app_version: &str) -> CliAutoUpdate
         return CliAutoUpdateOutcome::UpToDate { version };
     }
 
-    if let Err(detail) = prefetch_package(origin, &runtime.binaries, home_dir, upgrade_timeout).await {
+    if let Err(detail) =
+        prefetch_package(origin, &runtime.binaries, home_dir, upgrade_timeout).await
+    {
         tracing::warn!("automatic hyprlayer CLI prefetch failed: {detail}");
         return CliAutoUpdateOutcome::Failed { detail };
     }
@@ -758,7 +760,9 @@ async fn execute(runtime: &HyprlayerRuntime, app_version: &str) -> CliAutoUpdate
     let install_lock = match try_lock_exclusive(&app_data_dir.join("install.lock")) {
         Ok(Some(lock)) => lock,
         Ok(None) => {
-            tracing::info!("deferring automatic hyprlayer CLI update: another install holds install.lock");
+            tracing::info!(
+                "deferring automatic hyprlayer CLI update: another install holds install.lock"
+            );
             return CliAutoUpdateOutcome::Skipped {
                 skip: CliAutoUpdateSkip::CliBusy,
             };
@@ -772,7 +776,9 @@ async fn execute(runtime: &HyprlayerRuntime, app_version: &str) -> CliAutoUpdate
     // WHY: non-queuing try_lock so tokio's write-preferring RwLock never stalls
     // user CLI commands behind a waiting auto-update.
     let Some(cli_write) = runtime.binaries.try_lock_cli_update() else {
-        tracing::info!("deferring automatic hyprlayer CLI update: a hyprlayer CLI command is running");
+        tracing::info!(
+            "deferring automatic hyprlayer CLI update: a hyprlayer CLI command is running"
+        );
         return CliAutoUpdateOutcome::Skipped {
             skip: CliAutoUpdateSkip::CliBusy,
         };
