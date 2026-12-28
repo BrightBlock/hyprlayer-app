@@ -59,7 +59,7 @@ pub struct Sandbox {
     pub git: PathBuf,
     pub hyprlayer: PathBuf,
     pub user_path: PathBuf,
-    pub bin: PathBuf,
+    bin: PathBuf,
     tmp: PathBuf,
     run: PathBuf,
     extra_env: Vec<(&'static str, OsString)>,

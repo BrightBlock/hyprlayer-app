@@ -1,0 +1,35 @@
+{
+  "scenario": "merge_line_wrong_remote",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "checks": 0,
+            "merges": [],
+            "says": true,
+            "state": "no_remote"
+          },
+          "guard": "the line waits, says both commits, and tests and merges nothing",
+          "ok": true
+        }
+      ],
+      "step": "git's own settings send the remote with the right name to another repository"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "checks": 1,
+            "merges": [
+              "#1 --squash main"
+            ]
+          },
+          "guard": "the line carries on by itself and tests the pull request's own main",
+          "ok": true
+        }
+      ],
+      "step": "another remote leads there, by an ssh alias and an old name"
+    }
+  ]
+}

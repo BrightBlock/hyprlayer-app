@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use hyprlayer_e2e::fake_gh::{
     DROP_AFTER, ELSEWHERE, GITHUB, HANG_AFTER, LAND_LATE, LATE_MERGE, MERGES, ORG, OWNER,
-    PUSH_FIRST, REFUSE, RENAMED,
+    PUSH_FIRST, PUSH_ON_READ, REFUSE,
 };
 use serde_json::{Value, json};
 
@@ -180,13 +180,16 @@ fn graphql(dir: &Path, args: &[String]) -> Reply {
             "gh: No such type PullRequest, so it can't be a fragment condition\nField 'rateLimit' doesn't exist on type 'Query'\nField 'repository' doesn't exist on type 'Query'\n",
         );
     }
-    if field("query").contains("nameWithOwner") {
-        let asked = format!("{}/{}", field("owner"), field("repo"));
-        let renamed: Value = read(&dir.join(RENAMED))
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default();
-        let name = renamed[&asked].as_str().unwrap_or(&asked);
-        return ok(json!({ "data": { "repository": { "nameWithOwner": name } } }).to_string());
+    let target = field("target").strip_prefix("refs/heads/").map(|branch| {
+        let head = github(dir).and_then(|repo| tip(&repo, branch));
+        push_next(dir, branch);
+        json!({ "target": { "oid": head } })
+    });
+    let target = target
+        .filter(|tip| tip["target"]["oid"].is_string())
+        .unwrap_or_default();
+    if field("query").contains("BranchHead") {
+        return ok(json!({ "data": { "repository": { "ref": target } } }).to_string());
     }
     let rate = read(&dir.join("RATE"))
         .map(|r| r.trim_end_matches('\n').to_string())
@@ -195,7 +198,7 @@ fn graphql(dir: &Path, args: &[String]) -> Reply {
         let oid = head_of(dir, number).unwrap_or_else(|| head_oid(number));
         return match read(&dir.join(format!("{}.json", key(number)))) {
             Some(node) => ok(format!(
-                "{{\"data\":{{\"rateLimit\":{rate},\"viewer\":{{\"login\":\"{OWNER}\"}},\"repository\":{{\"pullRequest\":{}}}}}}}\n",
+                "{{\"data\":{{\"rateLimit\":{rate},\"viewer\":{{\"login\":\"{OWNER}\"}},\"repository\":{{\"ref\":{target},\"pullRequest\":{}}}}}}}\n",
                 with_oid(&node, &oid)
             )),
             None => fail(
@@ -395,6 +398,17 @@ fn merge(dir: &Path, number: &str, args: &[String]) -> Reply {
         std::thread::sleep(Duration::from_secs(120));
     }
     ok(String::new())
+}
+
+fn push_next(dir: &Path, branch: &str) {
+    let queue = dir.join(PUSH_ON_READ);
+    let Some(oids) = read(&queue) else { return };
+    let (next, rest) = oids.split_once('\n').unwrap_or((&oids, ""));
+    std::fs::write(&queue, rest).expect("keep the later pushes");
+    if let Some((repo, oid)) = github(dir).zip(git2::Oid::from_str(next).ok()) {
+        repo.reference(&format!("refs/heads/{branch}"), oid, true, "a push")
+            .expect("push after the read");
+    }
 }
 
 fn append(dir: &Path, file: &str, line: &str) {

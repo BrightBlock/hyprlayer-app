@@ -160,7 +160,7 @@ impl MergeLineService<'_> {
         };
         let status = self.pr_of(&item).await?;
         let (number, repo) = (status.number, Repository::of_pr(&status.url)?);
-        let facts = self.facts(&item.project_path, &repo, number).await?;
+        let facts = self.facts(&item.project_path, &repo, number, None).await?;
         let target = self.target_of(&item, &repo, &facts).await?;
         if by == StartedBy::Lead
             && !self
@@ -534,6 +534,7 @@ impl MergeLineService<'_> {
         project_path: &str,
         repo: &Repository,
         number: u32,
+        target: Option<&str>,
     ) -> Result<MergeFacts> {
         let gh = self.runtime.binaries.require(BinaryKind::Gh).await?;
         let budget: &PrBudget = &self.runtime.watchers.pr_budget;
@@ -543,11 +544,12 @@ impl MergeLineService<'_> {
             }));
         }
         let overlay = self.runtime.child_env().await;
-        let (facts, quota) = pr::merge_facts(&gh, Path::new(project_path), repo, number, &overlay)
-            .await
-            .inspect_err(|e| {
-                failure_cause(e, budget);
-            })?;
+        let (facts, quota) =
+            pr::merge_facts(&gh, Path::new(project_path), repo, number, target, &overlay)
+                .await
+                .inspect_err(|e| {
+                    failure_cause(e, budget);
+                })?;
         if let Some(quota) = quota {
             budget.record(quota);
         }

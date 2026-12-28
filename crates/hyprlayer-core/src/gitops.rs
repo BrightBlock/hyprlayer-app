@@ -556,12 +556,6 @@ pub fn linked_head_detached(worktree: &Path) -> bool {
 }
 
 pub fn remote_to_web_url(raw: &str) -> Option<String> {
-    host_and_path(raw)
-        .filter(|(host, _)| host.contains('.'))
-        .map(|(host, path)| format!("https://{host}/{path}"))
-}
-
-fn host_and_path(raw: &str) -> Option<(String, String)> {
     let raw = raw.trim();
     let (host, path) = if let Some(rest) = raw
         .strip_prefix("ssh://")
@@ -583,9 +577,15 @@ fn host_and_path(raw: &str) -> Option<(String, String)> {
         return None;
     };
 
+    if !host.contains('.') {
+        return None;
+    }
     let path = path.trim_start_matches('/').trim_end_matches('/');
     let path = path.trim_suffix(".git");
-    (!path.is_empty()).then(|| (host, path.to_string()))
+    if path.is_empty() {
+        return None;
+    }
+    Some(format!("https://{host}/{path}"))
 }
 
 fn remotes_of(dir: &Path) -> Option<Vec<(String, String, bool)>> {
@@ -615,12 +615,10 @@ const NON_GITHUB_FORGES: [&str; 6] = [
     "sr.ht",
 ];
 
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct GitHubRemote {
-    pub(crate) name: String,
-    pub(crate) host: String,
+    name: String,
+    host: String,
     pub(crate) path: String,
-    pub(crate) ssh_host: Option<String>,
 }
 
 impl GitHubRemote {
@@ -638,19 +636,12 @@ fn web_host_and_path(url: &str) -> Option<(String, String)> {
 
 fn on_other_forge(host: &str) -> bool {
     NON_GITHUB_FORGES.iter().any(|forge| {
-        host.to_ascii_lowercase()
-            .strip_suffix(forge)
+        host.strip_suffix(forge)
             .is_some_and(|sub| sub.is_empty() || sub.ends_with('.'))
     })
 }
 
 fn github_remotes(remotes: &[(String, String, bool)]) -> Vec<GitHubRemote> {
-    let mut found = with_aliases(remotes);
-    found.retain(|remote| remote.host.contains('.'));
-    found
-}
-
-fn with_aliases(remotes: &[(String, String, bool)]) -> Vec<GitHubRemote> {
     let rank = |name: &str| match name.to_ascii_lowercase().as_str() {
         "upstream" => 0,
         "github" => 1,
@@ -662,13 +653,10 @@ fn with_aliases(remotes: &[(String, String, bool)]) -> Vec<GitHubRemote> {
     ranked
         .into_iter()
         .filter_map(|(name, url, _)| {
-            let (host, path) = host_and_path(url)?;
-            let ssh = url.starts_with("ssh://") || !url.contains("://");
-            let known = (ssh || host.contains('.')) && !on_other_forge(&host);
-            known.then(|| GitHubRemote {
+            let (host, path) = web_host_and_path(url)?;
+            (!on_other_forge(&host)).then(|| GitHubRemote {
                 name: name.clone(),
-                ssh_host: ssh.then(|| host.clone()),
-                host: host.to_ascii_lowercase(),
+                host,
                 path,
             })
         })
@@ -679,24 +667,17 @@ pub(crate) fn lookup_remotes(dir: &Path) -> Vec<GitHubRemote> {
     one_per_host(&remotes_of(dir).unwrap_or_default())
 }
 
-pub(crate) fn every_github_remote(dir: &Path) -> Vec<GitHubRemote> {
-    with_aliases(&remotes_of(dir).unwrap_or_default())
-}
-
-// WHY: only ssh's own config knows where an alias leads; `-G` reads it and connects to nothing.
-pub(crate) async fn ssh_leads_to(alias: &str, host: &str, env: &[(String, String)]) -> bool {
-    let config = crate::process::Exec::new("ssh")
-        .args(["-G", "--", alias])
-        .envs(env.iter().cloned())
-        .timeout(std::time::Duration::from_secs(10))
-        .run()
-        .await;
-    config.is_ok_and(|out| {
-        out.stdout
-            .lines()
-            .filter_map(|line| line.trim().strip_prefix("hostname "))
-            .any(|name| name.strip_prefix("ssh.").unwrap_or(name) == host)
-    })
+// WHY: a rename, an ssh alias or git's own config can hide where a remote leads, so this only orders
+// the guesses, and the caller checks what a fetch brought.
+pub(crate) fn remotes_by_guess(dir: &Path, repo: &crate::pr::Repository) -> Vec<String> {
+    let path = format!("/{}/{}", repo.owner, repo.name).to_ascii_lowercase();
+    let mut remotes = remotes_of(dir).unwrap_or_default();
+    remotes.sort_by_key(|(_, url, _)| {
+        let url = url.to_ascii_lowercase().replace(':', "/");
+        let same_path = url.trim_suffix(".git").ends_with(&path);
+        (!same_path, !url.contains(&repo.host))
+    });
+    remotes.into_iter().map(|(name, ..)| name).collect()
 }
 
 fn one_per_host(remotes: &[(String, String, bool)]) -> Vec<GitHubRemote> {

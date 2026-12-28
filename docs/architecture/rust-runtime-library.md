@@ -671,11 +671,11 @@ StartedBy)`, `move_entry(&str, MergePlace)` and `take_out(&str)` by workstream,
 
 A merge line holds the pull requests of one project that wait to merge into one target
 branch of one repository. The repository comes from the first pull request's address, every `gh` call names it,
-and one from another repository is refused as `merge_other_repository`. The runner fetches from the remote with that
-address. When none has it, it takes one with the same path whose host is an ssh alias for the repository's (`ssh -G`
-says where it leads), or else the one whose current name at GitHub is the repository's, since a renamed one keeps its
-old address here. It remembers what it found. When it finds none, the line is `held` with `no_remote`, nothing is
-tested or merged, and it asks again at each retry. `store/merge_lines.rs` keeps each as one JSON row, and every change is one
+and one from another repository is refused as `merge_other_repository`. Names don't say
+where a remote leads (a rename, an ssh alias, git's own settings), so the runner tries the project's remotes, best guess
+first, and uses the one whose target branch is at the commit GitHub gives for the pull requests' repository. When none
+is, it looks again a few times, since a push can land between the two reads. Then the line is `held` with `no_remote`
+and says what differs, and nothing is tested or merged until a retry finds them equal. `store/merge_lines.rs` keeps each as one JSON row, and every change is one
 transaction followed by a `MergeLineChanged`. `merge_line/` holds the transitions as pure
 functions; `runtime/merge_line/runner.rs` has the one task that drives a line, from the first
 join until nothing is left in it. `verify-merge-line` models it.

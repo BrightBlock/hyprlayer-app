@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -14,7 +14,6 @@ use tokio::time::Instant;
 use super::blocking;
 use super::combine::{Combined, Git, Made, Pick};
 use crate::error::{CoreError, Result};
-use crate::gitops::GitHubRemote;
 use crate::merge_line::{
     Ask, Asked, Entry, Group, Hold, Landing, Line, Owe, Phase, Ready, Seen, Status, Step, WentOut,
 };
@@ -34,6 +33,7 @@ use crate::{gitops, repo_settings, scripts, worktree};
 
 const LOOK: Duration = Duration::from_secs(60);
 const SOON: Duration = Duration::from_secs(5);
+const LOOKS_APART: u8 = 3;
 const RETRY: Duration = Duration::from_secs(30);
 const MOST_TOGETHER: usize = 8;
 const CHECK_LIMIT: Duration = Duration::from_secs(60 * 60);
@@ -111,7 +111,7 @@ impl MergeRunners {
             project: key.0.clone(),
             target: key.1.clone(),
             wake: wake.clone(),
-            remote: Default::default(),
+            apart: AtomicU8::new(0),
         };
         let task = TrackedTask::spawn(async move |stop| {
             let _registration = registration;
@@ -195,7 +195,7 @@ enum Turn {
 enum Trouble {
     Passing(CoreError),
     Broken(CoreError),
-    NoRemote(Repository),
+    Apart(String),
 }
 
 impl From<CoreError> for Trouble {
@@ -245,13 +245,7 @@ struct Runner {
     project: String,
     target: String,
     wake: Arc<Notify>,
-    remote: tokio::sync::Mutex<Option<Found>>,
-}
-
-struct Found {
-    repo: Repository,
-    among: Vec<GitHubRemote>,
-    name: String,
+    apart: AtomicU8,
 }
 
 pub(super) fn checkout(rt: &HyprlayerRuntime, project: &str, target: &str) -> PathBuf {
@@ -306,8 +300,12 @@ impl Runner {
                 Ok(Turn::Again) => None,
                 Ok(Turn::Wait(wait)) => Some(wait),
                 Err(Trouble::Passing(e)) => Some(self.hold(&e).await),
-                Err(Trouble::NoRemote(repo)) => {
-                    let detail = format!("None of this project's remotes is {repo}.");
+                Err(Trouble::Apart(_))
+                    if self.apart.fetch_add(1, Ordering::SeqCst) + 1 < LOOKS_APART =>
+                {
+                    Some(SOON)
+                }
+                Err(Trouble::Apart(detail)) => {
                     self.held(MergeHold::NoRemote, detail, RETRY).await;
                     Some(RETRY)
                 }
@@ -479,11 +477,12 @@ impl Runner {
             return Ok(None);
         };
         let service = self.rt.merge_lines();
-        let remote = self.remote(&line.repo).await?;
         let check = service.check(&self.project).await?;
         let mut facts: HashMap<u32, MergeFacts> = HashMap::new();
+        let target = Some(self.target.as_str());
         for pr in line.watched() {
-            facts.insert(pr, service.facts(&self.project, &line.repo, pr).await?);
+            let of_pr = service.facts(&self.project, &line.repo, pr, target).await?;
+            facts.insert(pr, of_pr);
         }
         let stopped = line.stop.is_some();
         for e in line
@@ -496,7 +495,10 @@ impl Runner {
             });
             if elsewhere && service.check(&self.project).await?.changed.is_none() {
                 self.retarget(&line.repo, e).await?;
-                facts.insert(e.pr, service.facts(&self.project, &line.repo, e.pr).await?);
+                let of_pr = service
+                    .facts(&self.project, &line.repo, e.pr, target)
+                    .await?;
+                facts.insert(e.pr, of_pr);
             }
         }
         let checks = check.approved.is_some();
@@ -514,14 +516,23 @@ impl Runner {
                     .await;
             seen.insert(*pr, saw(f, own, checks));
         }
+        if !facts.is_empty() && facts.values().all(|f| f.target_head.is_none()) {
+            let known = seen.clone();
+            self.change(move |line| line.observe(&known, "", now_ms()))
+                .await?;
+        }
         let git = git(&self.rt, &self.project).await?;
+        let (remote, onto) = self.fetch_target(&git, &line.repo, &facts).await?;
         let mut missing = Vec::new();
         for s in seen.values().filter(|s| s.state == PrState::Open) {
             if !git.has(&s.head).await {
                 missing.push(s.head.clone());
             }
         }
-        let onto = git.fetch(&remote, &self.target, &missing).await?;
+        if !missing.is_empty() {
+            git.fetch(&remote, &missing).await?;
+        }
+        self.apart.store(0, Ordering::SeqCst);
         let queue = facts
             .values()
             .any(|f| f.github_queue && f.status.base_ref_name == self.target);
@@ -563,66 +574,58 @@ impl Runner {
         }))
     }
 
-    async fn remote(&self, repo: &Repository) -> Outcome<String> {
-        let project = PathBuf::from(&self.project);
-        let among = blocking(move || Ok(gitops::every_github_remote(&project))).await?;
-        let path = format!("{}/{}", repo.owner, repo.name);
-        let same = |remote: &&GitHubRemote| remote.path.eq_ignore_ascii_case(&path);
-        if let Some(remote) = among.iter().find(|r| same(r) && r.host == repo.host) {
-            return Ok(remote.name.clone());
-        }
-        let mut found = self.remote.lock().await;
-        let known = found
-            .take()
-            .filter(|found| found.repo == *repo && found.among == among);
-        let name = match known {
-            Some(known) => Some(known.name),
-            None => match self.behind_alias(repo, among.iter().filter(same)).await {
-                Some(name) => Some(name),
-                None => self.renamed(repo, &path, &among).await?,
-            },
-        }
-        .ok_or_else(|| Trouble::NoRemote(repo.clone()))?;
-        *found = Some(Found {
-            repo: repo.clone(),
-            among,
-            name: name.clone(),
-        });
-        Ok(name)
-    }
-
-    async fn behind_alias(
+    // WHY: only the commit says that a remote is the pull requests' repository, whatever its name.
+    async fn fetch_target(
         &self,
+        git: &Git,
         repo: &Repository,
-        remotes: impl Iterator<Item = &GitHubRemote>,
-    ) -> Option<String> {
-        let env = self.rt.child_env().await;
+        facts: &HashMap<u32, MergeFacts>,
+    ) -> Outcome<(String, String)> {
+        let target = &self.target;
+        let mut known: Vec<String> = facts
+            .values()
+            .filter_map(|f| f.target_head.clone())
+            .collect();
+        if facts.is_empty() {
+            known.extend(self.target_head(repo).await?);
+        }
+        if known.is_empty() {
+            return Err(Trouble::Apart(format!("{repo} has no branch {target}.")));
+        }
+        let (dir, of) = (PathBuf::from(&self.project), repo.clone());
+        let remotes = blocking(move || Ok(gitops::remotes_by_guess(&dir, &of))).await?;
+        let mut first = None;
         for remote in remotes {
-            if let Some(alias) = &remote.ssh_host
-                && gitops::ssh_leads_to(alias, &repo.host, &env).await
-            {
-                return Some(remote.name.clone());
-            }
+            let trouble = match git.fetch_target(&remote, target).await {
+                Ok(onto) if known.contains(&onto) => return Ok((remote, onto)),
+                Ok(onto) => {
+                    known.extend(self.target_head(repo).await?);
+                    if known.contains(&onto) {
+                        return Ok((remote, onto));
+                    }
+                    Trouble::Apart(format!(
+                        "{target} is at {} on the remote {remote}, but at {} on {repo}.",
+                        short(&onto),
+                        known.last().map_or("", |oid| short(oid)),
+                    ))
+                }
+                Err(e) if e.to_string().contains("couldn't find remote ref") => Trouble::Apart(
+                    format!("The remote {remote} has no {target}, but {repo} does."),
+                ),
+                Err(e) => e.into(),
+            };
+            first.get_or_insert(trouble);
         }
-        None
+        Err(first.unwrap_or_else(|| {
+            Trouble::Apart(format!("This project has no remote to fetch {repo} from."))
+        }))
     }
 
-    async fn renamed(
-        &self,
-        repo: &Repository,
-        path: &str,
-        among: &[GitHubRemote],
-    ) -> Result<Option<String>> {
+    async fn target_head(&self, repo: &Repository) -> Result<Option<String>> {
         let gh = self.rt.binaries.require(BinaryKind::Gh).await?;
         let overlay = self.rt.child_env().await;
         let dir = PathBuf::from(&self.project);
-        for remote in among.iter().filter(|remote| remote.host == repo.host) {
-            let name = pr::current_name(&gh, &dir, remote, &overlay).await?;
-            if name.is_some_and(|name| name.eq_ignore_ascii_case(path)) {
-                return Ok(Some(remote.name.clone()));
-            }
-        }
-        Ok(None)
+        pr::branch_head(&gh, &dir, repo, &self.target, &overlay).await
     }
 
     async fn retarget(&self, repo: &Repository, e: &Entry) -> Result<()> {
@@ -1052,7 +1055,11 @@ impl Runner {
         }
         let mut read = 1;
         let landing = loop {
-            let facts = self.rt.merge_lines().facts(&self.project, repo, pr).await?;
+            let facts = self
+                .rt
+                .merge_lines()
+                .facts(&self.project, repo, pr, None)
+                .await?;
             let last = read >= READS_BACK;
             match (facts.status.state, &answer) {
                 (PrState::Merged, _) if facts.merged.is_some() || last => {
@@ -1098,6 +1105,10 @@ fn github_answered(stderr: &str) -> bool {
     ["GraphQL:", "is not mergeable", "HTTP 40", "HTTP 42"]
         .iter()
         .any(|sign| stderr.contains(sign))
+}
+
+fn short(oid: &str) -> &str {
+    oid.get(..10).unwrap_or(oid)
 }
 
 fn one_line(command: &str) -> String {
