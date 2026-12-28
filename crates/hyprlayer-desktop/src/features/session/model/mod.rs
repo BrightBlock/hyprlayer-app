@@ -196,7 +196,7 @@ pub(super) enum Msg {
     Answered(Undo, &'static str, Result<(), WireError>),
     Cancelled(String, bool),
     Withdrawn(Vec<String>),
-    StopDue,
+    StopDue(f64),
     Reload(Result<bool, WireError>),
     Reattach(Result<bool, WireError>),
     /// Whether the server runs a session that turned working while this tab was detached.

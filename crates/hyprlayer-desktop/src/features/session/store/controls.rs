@@ -134,7 +134,7 @@ fn open_permission_request_ids(entry: &SessionEntry, tool: Option<&str>) -> Vec<
 pub fn interrupt_session(_entry: &mut SessionEntry) -> Vec<Effect> {
     vec![Effect::Interrupt {
         declines: Vec::new(),
-        check: false,
+        check: None,
     }]
 }
 
@@ -187,7 +187,7 @@ pub fn withdrawn(entry: &mut SessionEntry, taken: &[String], ctx: &Ctx) -> Vec<E
 }
 
 fn stop_interrupt(entry: &mut SessionEntry, ctx: &Ctx) -> Vec<Effect> {
-    entry.stop_unsettled = true;
+    let stop = *entry.stop_unsettled.get_or_insert(ctx.now);
     let mut declines = Vec::new();
     if is_busy(&entry.view) && !is_working(&entry.view) {
         let question = entry
@@ -213,7 +213,7 @@ fn stop_interrupt(entry: &mut SessionEntry, ctx: &Ctx) -> Vec<Effect> {
     }
     vec![Effect::Interrupt {
         declines,
-        check: true,
+        check: Some(stop),
     }]
 }
 
@@ -226,8 +226,8 @@ fn holds_turn_end(entry: &SessionEntry) -> bool {
 }
 
 /// `STOP_ESCALATION` after Stop's interrupt.
-pub fn stop_check(entry: &mut SessionEntry, ctx: &Ctx) -> Vec<Effect> {
-    if !entry.stop_unsettled || !is_working(&entry.view) || holds_turn_end(entry) {
+pub fn stop_check(entry: &mut SessionEntry, stop: f64, ctx: &Ctx) -> Vec<Effect> {
+    if entry.stop_unsettled != Some(stop) || !is_working(&entry.view) || holds_turn_end(entry) {
         return Vec::new();
     }
     log::info!("{} did not stop after an interrupt; killing it", entry.id);

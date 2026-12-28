@@ -320,7 +320,7 @@ pub fn deliver_message(
     // Busy from here on, so this turn's end may flush the next queued message.
     entry.flushing = false;
     entry.hold = Hold::None;
-    entry.stop_unsettled = false;
+    entry.stop_unsettled = None;
     stamp(entry, ctx.now);
     vec![Effect::Send(Outgoing {
         client_message_id: id,

@@ -377,7 +377,7 @@ impl SessionModel {
                 Vec::new()
             }),
             Msg::Withdrawn(taken) => self.step(cx, |e, ctx| store::withdrawn(e, &taken, ctx)),
-            Msg::StopDue => self.step(cx, store::stop_check),
+            Msg::StopDue(stop) => self.step(cx, |e, ctx| store::stop_check(e, stop, ctx)),
             Msg::Reload(Ok(live)) => self.step(cx, |e, _| store::reload(e, live)),
             Msg::Reload(Err(error)) => self.step(cx, |e, ctx| store::reload_failed(e, error, ctx)),
             Msg::Reattach(Ok(live)) => self.step(cx, |e, _| store::resync(e, live, true)),

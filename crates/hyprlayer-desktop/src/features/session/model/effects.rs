@@ -234,13 +234,13 @@ impl SessionModel {
                     if let Err(e) = client.interrupt_session(id.clone()).await {
                         log::warn!("interrupting {id} failed: {}", e.message);
                     }
-                    if check {
+                    if let Some(stop) = check {
                         #[cfg(feature = "test-support")]
                         if HOLD_STOP_CHECKS.load(std::sync::atomic::Ordering::Relaxed) {
                             return;
                         }
                         tokio::time::sleep(store::STOP_ESCALATION).await;
-                        let _ = tx.send(Msg::StopDue);
+                        let _ = tx.send(Msg::StopDue(stop));
                     }
                 });
             }
