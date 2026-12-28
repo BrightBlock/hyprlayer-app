@@ -210,6 +210,7 @@ impl Dashboard {
             .children(chord(&f.settings_chord, "settings"))
             .child("setup wizard runs on first open");
         let finish = f.finish_setup.then(|| {
+            let label = super::model::finish_setup_label(&f.setup_steps);
             let el = div()
                 .id("firstrun:finish-setup")
                 .relative()
@@ -222,7 +223,7 @@ impl Dashboard {
                 .text_color(t.ink_dim)
                 .cursor_pointer()
                 .hover(move |s| s.text_color(t.ink).underline())
-                .child("Finish setup")
+                .child(label)
                 .child(icon(Key::ArrowRight, Size::Xs));
             let go: Go = Arc::new(|n, _, cx| open_onboarding(n, cx));
             tracked("firstrun:finish-setup", on_click(el, nav, go))
