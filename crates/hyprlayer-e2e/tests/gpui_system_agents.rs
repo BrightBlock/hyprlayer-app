@@ -41,6 +41,7 @@ fn list(io: &Io, j: &mut Journey, client: &RpcClient) -> Vec<AgentFile> {
 fn gpui_system_agents() {
     let io = Io::start();
     let sandbox = Sandbox::new();
+    sandbox.link_agent_bundle();
     let mut j = Journey::new("gpui_system_agents", &sandbox);
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
     let server = io.handle().block_on(Server::start(&sandbox));
