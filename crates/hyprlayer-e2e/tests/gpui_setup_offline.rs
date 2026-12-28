@@ -285,6 +285,12 @@ fn gpui_setup_offline() {
             hyprlayer_core::process::write_executable(&sh, &body).expect("write shell");
             s_m.set_env("SHELL", sh);
         }
+        #[cfg(windows)]
+        {
+            let path = std::env::join_paths([pm_dir.as_path(), s_m.bin.as_path()])
+                .expect("join stand-in pm path");
+            s_m.set_env("PATH", path);
+        }
 
         let mut srv_m = io.handle().block_on(Server::start(&s_m));
         let mut sh_m = Shell::open_fresh(&io, &s_m);
