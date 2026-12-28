@@ -111,6 +111,14 @@ GitHub, or a section under the registry's lock.
   long enough for GitHub to finish what it had received. The wait is an assumption about GitHub.
 - GitHub's answers are never stale, and the tree combined here is the tree GitHub makes.
 - The check always gives the same answer for the same tree.
+- A passing group counts every step on the way to it as tested, though the check ran only on the whole.
+  So a group cut short after its first merge leaves a target the check never ran on by itself, and
+  `TestedAsMerged` doesn't see it.
+- `NeverStuck` treats two waits as a person's. An entry GitHub refuses, for example for a missing
+  review, rejoins here only when its head changes. The engine must also bring it back when the reason
+  is gone. An entry whose base was closed stays held until a person takes it out or merges the base.
+- `OneRunner` holds here because only `SecondServer` could break it. That the lock file really keeps
+  a second server out is for an E2E scenario to prove.
 - An OK, a mode change and a merge by hand are single steps. The mode is read when the merge is saved,
   so a change after that doesn't stop the merge already asked for.
 - A stacked entry whose base was squashed can conflict at GitHub. Here that is an ordinary conflict.
