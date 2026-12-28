@@ -425,6 +425,15 @@ const MIGRATIONS: &[&str] = &[
     CREATE INDEX idx_session_stops ON session_stops(session_id, seq);
     ",
     "
+    CREATE TABLE partial_replies (
+        session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+        start INTEGER NOT NULL,
+        text TEXT NOT NULL,
+        saved_at REAL NOT NULL,
+        PRIMARY KEY (session_id, start)
+    ) WITHOUT ROWID;
+    ",
+    "
     CREATE TABLE lead_threads (
         id         TEXT PRIMARY KEY,
         project_a  TEXT NOT NULL,

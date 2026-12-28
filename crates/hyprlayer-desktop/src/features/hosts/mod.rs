@@ -24,6 +24,7 @@ use hyprlayer_client::provision::{self, HostProvisioning, ProvisionStep, StopFor
 use hyprlayer_client::server_version::{self, SERVER_VERSION};
 use hyprlayer_client::ssh::SshPrompt;
 use hyprlayer_client::supervisor::{self, LocalServer};
+use hyprlayer_core::runtime::cli_auto_update::{CliAutoUpdateOutcome, CliAutoUpdateSkip};
 use hyprlayer_models::PtyAgent;
 use serde_json::{Value, json};
 use tokio::sync::mpsc::unbounded_channel;
@@ -165,6 +166,7 @@ pub struct Hosts {
     /// The idle terminal agents the server being replaced ran.
     swapped: Vec<PtyAgent>,
     pub auto: AutoUpdate,
+    cli_auto_update_attempted: bool,
     /// The person leaves this machine's server, and each host's, to start at login.
     pub autostart_on: bool,
     /// Where the connected server's autostart stands, once a connect has applied it; `None`
@@ -281,6 +283,7 @@ impl Hosts {
             settle_gen: 0,
             swapped: Vec::new(),
             auto: AutoUpdate::default(),
+            cli_auto_update_attempted: false,
             autostart_on,
             autostart: None,
             _tasks: vec![watch],
@@ -407,7 +410,39 @@ impl Hosts {
         }
         self.resume_agents(cx);
         self.apply_autostart(false, cx);
+        self.maybe_auto_update_cli(cx);
         cx.notify();
+    }
+
+    fn maybe_auto_update_cli(&mut self, cx: &mut Context<Self>) {
+        if self.cli_auto_update_attempted {
+            return;
+        }
+        let c = self.connection.read(cx);
+        if !c.config().cli_auto_update
+            || !matches!(c.status(), Status::Connected { outdated: false })
+        {
+            return;
+        }
+        let Some(client) = c.client() else {
+            return;
+        };
+        if !client.server_features().cli_auto_update {
+            return;
+        }
+        let app_version = c.config().release.version.clone();
+        let target = c.target().name().to_string();
+        self.cli_auto_update_attempted = true;
+        self.io.spawn(async move {
+            // server-compat: gated on cli_auto_update
+            match client.auto_update_hyprlayer_cli(app_version).await {
+                Ok(outcome) => log_cli_auto_update(&target, &outcome),
+                Err(e) => log::warn!(
+                    "automatic hyprlayer CLI update on {target} failed: {}",
+                    e.message
+                ),
+            }
+        });
     }
 
     /// Settings' switch: installs or removes the service now, and the choice holds for every
@@ -1325,6 +1360,27 @@ fn refusal_message(base: &HostsFile, refused: &Refused, changes: &[HostsChange])
         }
     };
     failed_message(&reason, changes)
+}
+
+fn log_cli_auto_update(target: &str, outcome: &CliAutoUpdateOutcome) {
+    match outcome {
+        CliAutoUpdateOutcome::Updated { from, to, origin } => log::info!(
+            "hyprlayer CLI on {target} updated automatically ({} -> {}, {})",
+            from.as_deref().unwrap_or("unknown"),
+            to,
+            origin.as_str()
+        ),
+        CliAutoUpdateOutcome::UpToDate { version } => {
+            log::info!("hyprlayer CLI on {target} is already up to date ({version})")
+        }
+        CliAutoUpdateOutcome::Skipped { skip } => match skip {
+            CliAutoUpdateSkip::AlreadyChecked => {}
+            other => log::info!("automatic hyprlayer CLI update on {target} skipped: {other:?}"),
+        },
+        CliAutoUpdateOutcome::Failed { detail } => {
+            log::warn!("automatic hyprlayer CLI update on {target} failed: {detail}")
+        }
+    }
 }
 
 /// The handle every hosts surface reads, made once per window.

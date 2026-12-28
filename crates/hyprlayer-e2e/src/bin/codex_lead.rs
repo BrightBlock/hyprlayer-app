@@ -178,6 +178,12 @@ fn app_server(args: &[String]) {
             } }));
             continue;
         }
+        if method == "thread/rollback"
+            && let Ok(then) = fs::read_to_string(control("rewind"))
+        {
+            held = rewound(id, &then, held, &mut turns);
+            continue;
+        }
         let result = match method {
             "account/read" => account(),
             "hooks/list" => json!({ "data": [{ "hooks": guard.iter().map(|command| json!({
@@ -246,6 +252,51 @@ fn app_server(args: &[String]) {
             (_, held) => held,
         };
     }
+}
+
+fn rewound(
+    id: &Value,
+    then: &str,
+    held: Option<(Turn, Held)>,
+    turns: &mut u32,
+) -> Option<(Turn, Held)> {
+    let mut begin = || {
+        *turns += 1;
+        let turn = Turn(*turns);
+        turn.notify("turn/started", json!({ "turn": { "id": turn.id() } }));
+        turn
+    };
+    let accept = || {
+        emit(&json!({ "id": id, "result": {} }));
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    };
+    let (turn, says) = match then {
+        "a turn starts after" => {
+            accept();
+            (begin(), "Later words.")
+        }
+        "a silent turn goes on" => {
+            let turn = begin();
+            accept();
+            (turn, "Removed words.")
+        }
+        "refused in a silent turn" => {
+            let turn = begin();
+            emit(&json!({ "id": id, "error": { "code": -32600, "message": "a turn is running" } }));
+            for _ in 0..200 {
+                turn.notify("item/agentMessage/delta", json!({ "delta": "Removed " }));
+            }
+            return Some((turn, Held::Text));
+        }
+        _ => {
+            accept();
+            (held?.0, "Removed words.")
+        }
+    };
+    turn.notify("item/agentMessage/delta", json!({ "delta": says }));
+    turn.reply(says);
+    turn.complete("completed");
+    None
 }
 
 #[derive(Clone, Copy)]

@@ -4,6 +4,7 @@ pub mod agents;
 pub mod attachments;
 mod attribution;
 pub mod avatars;
+pub mod cli_auto_update;
 mod doc_status;
 pub mod goals;
 pub mod image_format;
@@ -154,6 +155,7 @@ pub struct HyprlayerRuntime {
     lifecycle_runner: Option<Arc<dyn LifecycleRunner + Send + Sync>>,
     workstream_locks: WorkstreamLocks,
     skill_locks: SkillLocks,
+    cli_auto_update: cli_auto_update::CliAutoUpdateSlot,
     account_state: account::AccountState,
     agent_control_endpoint: Option<AgentControlEndpoint>,
     agent_tokens: AgentTokens,
@@ -281,6 +283,13 @@ impl HyprlayerRuntime {
                 tracing::warn!("could not record sessions a previous run never launched: {e}")
             }
         }
+        match db.settle_partial_replies() {
+            Ok(0) => {}
+            Ok(n) => {
+                tracing::info!("{n} reply(s) a previous run cut off are kept as far as they got")
+            }
+            Err(e) => tracing::warn!("could not keep the replies a previous run cut off: {e}"),
+        }
         // Nothing is live before this runtime spawns it, so no row may claim to be.
         match db.settle_stale_sessions() {
             Ok(0) => {}
@@ -307,6 +316,7 @@ impl HyprlayerRuntime {
 
         let (events, _) = broadcast::channel(EVENT_CAP);
         settings.announce_to(events.clone());
+        binaries.announce_to(events.clone());
         let attribution = Arc::new(DocAttribution::new(
             db.clone(),
             config.clone(),
@@ -358,6 +368,7 @@ impl HyprlayerRuntime {
                 avatars: avatars::AvatarCache::default(),
                 workstream_locks: WorkstreamLocks::new(),
                 skill_locks: SkillLocks::default(),
+                cli_auto_update: cli_auto_update::CliAutoUpdateSlot::default(),
                 account_state: account::AccountState::new(cloud, &paths.app_config_dir),
                 agent_control_endpoint: agent_control,
                 agent_tokens: AgentTokens::default(),
@@ -852,6 +863,11 @@ impl HyprlayerRuntime {
                     tracing::warn!("some unread messages were not handed back before the stop");
                 }
                 let sessions = self.session_registry.kill_all_blocking();
+                let saved =
+                    tokio::time::timeout_at(last.into(), self.session_actors.save_replies());
+                if saved.await.is_err() {
+                    tracing::warn!("some unfinished replies were not saved before the stop");
+                }
                 let left = deadline.saturating_duration_since(std::time::Instant::now());
                 if tokio::time::timeout(left, self.opencode.shutdown())
                     .await

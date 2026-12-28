@@ -109,6 +109,13 @@ impl SessionActors {
         false
     }
 
+    pub(crate) async fn save_replies(&self) {
+        let handles = self.handles.lock().await;
+        for handle in handles.values() {
+            let _ = handle.save_reply().await;
+        }
+    }
+
     pub(crate) fn server_stopping(&self) {
         self.stopping.store(true, Ordering::SeqCst);
     }

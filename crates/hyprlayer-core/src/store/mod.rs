@@ -4,6 +4,7 @@ mod lead_queue;
 mod lead_threads;
 mod library;
 mod migrations;
+mod partial_replies;
 mod projects;
 mod pty_agents;
 mod reviews;
