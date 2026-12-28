@@ -175,9 +175,15 @@ impl From<hyprlayer_core::Harness> for HarnessTab {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SignedIn {
+    Harness(HarnessTab),
+    LeadCodex(String),
+}
+
 #[derive(Default)]
 pub struct SignIns {
-    pub latest: Option<HarnessTab>,
+    pub latest: Option<SignedIn>,
 }
 
 impl Global for SignIns {}

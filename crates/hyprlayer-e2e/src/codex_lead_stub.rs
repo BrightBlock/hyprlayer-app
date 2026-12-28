@@ -4,7 +4,8 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::Sandbox;
+use crate::agent_stub::lines;
+use crate::{Sandbox, Value};
 
 /// Stages the `codex_lead` bin (`env!("CARGO_BIN_EXE_codex_lead")`) as the sandbox's codex.
 ///
@@ -16,7 +17,26 @@ pub fn stage(sandbox: &Sandbox, exe: &str) -> PathBuf {
 }
 
 pub fn distrust_hooks(sandbox: &Sandbox) {
+    set_control(sandbox, "distrust");
+}
+
+pub fn expire_sign_in(sandbox: &Sandbox) {
+    set_control(sandbox, "expired");
+}
+
+pub fn logins(sandbox: &Sandbox) -> Vec<Value> {
+    lines(&sandbox.root.join("codex-control").join("logins.jsonl"))
+        .iter()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect()
+}
+
+pub fn clear_control(sandbox: &Sandbox, name: &str) {
+    std::fs::remove_file(sandbox.root.join("codex-control").join(name)).expect("clear a control");
+}
+
+pub fn set_control(sandbox: &Sandbox, name: &str) {
     let dir = sandbox.root.join("codex-control");
     std::fs::create_dir_all(&dir).expect("create the control dir");
-    std::fs::write(dir.join("distrust"), "").expect("write a control");
+    std::fs::write(dir.join(name), "").expect("write a control");
 }

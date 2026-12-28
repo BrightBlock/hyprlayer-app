@@ -5,7 +5,7 @@ use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::session::transcript::is_terminal;
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_core::settings::CustomPrompt;
-use hyprlayer_models::{GoalSource, Stage, Workstream};
+use hyprlayer_models::{GoalSource, Session, Stage, Workstream};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::streams::{StreamRequest, StreamResponse, StreamStartOpts};
 
@@ -170,6 +170,18 @@ impl Composer {
         self.entry(cx)
             .and_then(|e| e.sync.as_ref())
             .is_some_and(|s| !s.can_send())
+    }
+
+    pub(super) fn lead_signed_out(&self, cx: &App) -> bool {
+        (self.session.as_ref()).is_some_and(|m| m.read(cx).lead_signed_out())
+    }
+
+    pub(super) fn retry_lead(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.text(cx).trim().is_empty() && self.attachments.is_empty() {
+            self.update_session(cx, |m, cx| m.retry_lead_auth(cx));
+        } else {
+            self.submit(Timing::NextStep, window, cx);
+        }
     }
 
     pub(super) fn submit(&mut self, timing: Timing, window: &mut Window, cx: &mut Context<Self>) {
@@ -337,6 +349,7 @@ impl Composer {
         self.unmark_after_pull = self.sync_blocks(cx);
         model.update(cx, |m, cx| {
             m.clear_divider(cx);
+            m.clear_error(cx);
             m.send_armed(text, attachments, prompt_name, timing, cx);
         });
         self.set_text("", 0, window, cx);
@@ -462,7 +475,7 @@ async fn start(
         attached_docs,
         opts: StreamStartOpts {
             harness: Some(launch.harness),
-            model: launch.model,
+            model: launch.model.clone(),
             effort: launch.effort,
             permission_mode: launch.permission,
             prompt_name,
@@ -491,7 +504,10 @@ async fn start(
     };
     Ok((
         ActiveSession {
-            session,
+            session: Session {
+                model: session.model.or(launch.model),
+                ..session
+            },
             workstream,
             background_pending: false,
             glance: None,

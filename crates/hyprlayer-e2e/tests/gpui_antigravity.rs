@@ -1,11 +1,12 @@
 use std::time::Duration;
 
-use hyprlayer_core::{Harness, PermissionMode};
+use hyprlayer_core::{Harness, PermissionMode, Stage};
 use hyprlayer_desktop::features::settings::{HarnessTab, Section};
 use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::desktop::{Shell, painted};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::{Journey, Sandbox, Server, Value, agy_stub, json, text};
+use hyprlayer_server::streams::StreamStartOpts;
 
 const SETTLE: Duration = Duration::from_secs(30);
 const PAINT: Duration = Duration::from_secs(10);
@@ -1099,6 +1100,378 @@ fn gpui_antigravity() {
             "antigravityStatusPlan": agy_status_plan,
             "claudeAfterClearMode": claude_after_mode,
             "claudeStatusAcceptEdits": claude_status_accept_edits,
+        }),
+    );
+
+    j.step("Clear starts the next chat in the default plan mode after the agent leaves plan mode");
+    let plan_by_default = |on: bool| {
+        io.handle().block_on(async {
+            let mut settings = client.get_app_settings().await.expect("get_app_settings");
+            settings.providers.claude.default_plan_mode = on;
+            client
+                .set_app_settings(settings)
+                .await
+                .expect("set plan mode by default");
+        });
+    };
+    let mode_shows = |shell: &mut Shell, mode: &str| {
+        shell.nav(|n, _, cx| n.services.settings.update(cx, |s, cx| s.refresh(cx)));
+        shell
+            .wait(SETTLE, |d| controls(d)["permission"]["mode"] == json!(mode))
+            .0
+    };
+    plan_by_default(true);
+    let plan_tab = shell.click(&format!("tab-new:{pane}"))
+        && shell
+            .wait(SETTLE, |d| {
+                d["session"].is_null() && painted(d, "composer:input")
+            })
+            .0;
+    let opens_in_plan = mode_shows(&mut shell, "plan");
+    shell.fill("composer:input", "EXIT_PLAN now");
+    shell.click("composer:send");
+    let (plan_asked, d_asked) = shell.wait(SETTLE, |d| {
+        d["session"]["pendingPermission"]["toolName"] == json!("ExitPlanMode")
+    });
+    let planned_id = d_asked["session"]["id"].clone();
+    let planned_mode = controls(&d_asked)["permission"]["mode"].clone();
+    let request = text(&d_asked, "/session/pendingPermission/requestId");
+    let plan_approved = shell.click(&format!("permission:{request}:allow"));
+    let (plan_left, d_left) = shell.wait(SETTLE, |d| {
+        controls(d)["permission"]["mode"] == json!("default")
+            && !painted(d, "composer:stop")
+            && d["session"]["pendingPermission"].is_null()
+    });
+    shell.click("composer:clear");
+    let (plan_confirm, _) = shell.wait(PAINT, |d| painted(d, "clear-context-confirm"));
+    let plan_confirmed = plan_confirm && shell.click("clear-context-confirm");
+    let (plan_unbound, d_plan_unbound) = shell.wait(SETTLE, |d| {
+        d["session"].is_null()
+            && painted(d, "composer:input")
+            && !painted(d, "clear-context-confirm")
+    });
+    let next_mode = controls(&d_plan_unbound)["permission"]["mode"].clone();
+    plan_by_default(false);
+    let follows_setting = mode_shows(&mut shell, "default");
+    plan_by_default(true);
+    let plans_again = mode_shows(&mut shell, "plan");
+    shell.fill("composer:input", "after the plan");
+    shell.click("composer:send");
+    let (plan_restarted, d_next) = shell.wait(SETTLE, |d| {
+        d["session"]["link"] == json!("attached") && d["session"]["id"] != planned_id
+    });
+    let next_id = text(&d_next, "/session/id");
+    let next_asked = io
+        .handle()
+        .block_on(client.list_sessions(ws.clone()))
+        .ok()
+        .and_then(|rows| rows.into_iter().find(|r| r.id == next_id))
+        .and_then(|r| r.requested_permission_mode);
+    plan_by_default(false);
+    j.guard(
+        "with plan mode the default and nothing picked, the chat after an approved plan starts in plan mode",
+        plan_tab
+            && opens_in_plan
+            && plan_asked
+            && planned_mode == json!("plan")
+            && plan_approved
+            && plan_left
+            && plan_confirmed
+            && plan_unbound
+            && next_mode == json!("plan")
+            && follows_setting
+            && plans_again
+            && plan_restarted
+            && next_asked == Some(PermissionMode::Plan),
+        json!({
+            "planned": planned_mode,
+            "afterApproval": controls(&d_left)["permission"]["mode"],
+            "afterClear": next_mode,
+            "followsTheSetting": follows_setting,
+            "nextChatAsked": next_asked,
+        }),
+    );
+
+    j.step("Clear keeps model, effort and permission mode for adopted Antigravity and Claude sessions opened from the sessions list");
+    const MODEL_ECHO_CLAUDE: &str = r##"#!/bin/sh
+sid=""
+model=""
+effort=""
+mode=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --session-id|--resume) sid="$2"; shift 2 ;;
+    --model) model="$2"; shift 2 ;;
+    --effort) effort="$2"; shift 2 ;;
+    --permission-mode) mode="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+turn=0
+while IFS= read -r line; do
+  case "$line" in
+    *control_response*) continue ;;
+  esac
+  turn=$((turn + 1))
+  [ "$turn" = 1 ] && printf '{"type":"system","subtype":"init","session_id":"%s","model":"%s","permissionMode":"%s","tools":[]}\n' "$sid" "${model:-claude-e2e}" "$mode"
+  printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"E2E_ADOPTED_CLAUDE model=%s effort=%s mode=%s"}]},"session_id":"%s"}\n' "$model" "$effort" "$mode" "$sid"
+  printf '{"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"%s","num_turns":%s,"total_cost_usd":0.01,"usage":{"input_tokens":11,"output_tokens":4}}\n' "$sid" "$turn"
+done
+"##;
+    sandbox.restage_script(&claude, MODEL_ECHO_CLAUDE);
+    let adopted_agy_id = io.handle().block_on(async {
+        let (session, _, stream, events) = client
+            .start_stage_session_stream(
+                ws.clone(),
+                Stage::General,
+                "adopted agy start".into(),
+                Vec::new(),
+                StreamStartOpts {
+                    harness: Some(Harness::Antigravity),
+                    model: Some("gemini-4-carbon".into()),
+                    effort: Some("low".into()),
+                    permission_mode: Some(PermissionMode::Plan),
+                    ..StreamStartOpts::default()
+                },
+            )
+            .await
+            .expect("start adopted agy");
+        client
+            .launch_and_converse(session.id.clone())
+            .await
+            .expect("launch adopted agy");
+        let _ = client.cancel_stream(stream).await;
+        drop(events);
+        session.id
+    });
+    let adopted_claude_id = io.handle().block_on(async {
+        let (session, _, stream, events) = client
+            .start_stage_session_stream(
+                ws.clone(),
+                Stage::General,
+                "adopted claude start".into(),
+                Vec::new(),
+                StreamStartOpts {
+                    harness: Some(Harness::Claude),
+                    model: Some("haiku".into()),
+                    effort: Some("low".into()),
+                    permission_mode: Some(PermissionMode::AcceptEdits),
+                    ..StreamStartOpts::default()
+                },
+            )
+            .await
+            .expect("start adopted claude");
+        client
+            .launch_and_converse(session.id.clone())
+            .await
+            .expect("launch adopted claude");
+        let _ = client.cancel_stream(stream).await;
+        drop(events);
+        session.id
+    });
+    j.alias(&adopted_agy_id, "$ADOPTED_AGY");
+    j.alias(&adopted_claude_id, "$ADOPTED_CLAUDE");
+
+    let open_from_sessions = |shell: &mut Shell, sid: &str| {
+        let row = format!("sessions:{sid}");
+        let opened = shell.click("status-sessions")
+            && shell.wait(SETTLE, |d| painted(d, &row)).0
+            && shell.click(&row);
+        let (attached, d) = shell.wait(SETTLE, |d| {
+            d["session"]["id"] == json!(sid) && d["session"]["link"] == json!("attached")
+        });
+        (opened && attached, d)
+    };
+    let (agy_adopted_open, _) = open_from_sessions(&mut shell, &adopted_agy_id);
+    let (agy_adopted_controls, _) = shell.wait(SETTLE, |d| {
+        controls(d)["harness"] == json!("antigravity")
+            && controls(d)["model"]["active"] == json!("antigravity:gemini-4-carbon")
+            && controls(d)["effort"]["active"] == json!("low")
+            && controls(d)["permission"]["mode"] == json!("plan")
+    });
+    shell.fill("composer:input", "/clear");
+    shell.click("composer:send");
+    let (agy_adopted_confirm, _) = shell.wait(PAINT, |d| painted(d, "clear-context-confirm"));
+    let agy_adopted_confirmed = !agy_adopted_confirm || shell.click("clear-context-confirm");
+    let (agy_adopted_unbound, d_agy_unbound) = shell.wait(SETTLE, |d| {
+        d["session"].is_null() && painted(d, "composer:input")
+    });
+    let agy_unbound_kept = controls(&d_agy_unbound)["harness"] == json!("antigravity")
+        && controls(&d_agy_unbound)["model"]["active"] == json!("antigravity:gemini-4-carbon")
+        && controls(&d_agy_unbound)["effort"]["active"] == json!("low")
+        && controls(&d_agy_unbound)["permission"]["mode"] == json!("plan");
+    shell.fill("composer:input", "after adopted clear agy");
+    shell.click("composer:send");
+    let (agy_adopted_restarted, d_agy_adopted_after) = shell.wait(SETTLE, |d| {
+        d["session"]["link"] == json!("attached")
+            && d["session"]["id"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty() && id != adopted_agy_id)
+            && d["session"]["rows"].as_array().is_some_and(|rows| {
+                rows.iter().any(|r| {
+                    r["kind"] == "assistant"
+                        && r["text"]
+                            .as_str()
+                            .is_some_and(|t| t.contains("echo: after adopted clear agy"))
+                })
+            })
+    });
+    let agy_adopted_after_id = text(&d_agy_adopted_after, "/session/id");
+    let agy_adopted_after_row = io
+        .handle()
+        .block_on(client.list_sessions(ws.clone()))
+        .ok()
+        .and_then(|rows| rows.into_iter().find(|r| r.id == agy_adopted_after_id));
+
+    let (claude_adopted_open, _) = open_from_sessions(&mut shell, &adopted_claude_id);
+    let (claude_adopted_controls, _) = shell.wait(SETTLE, |d| {
+        controls(d)["harness"] == json!("claude")
+            && controls(d)["model"]["active"] == json!("claude:haiku")
+            && controls(d)["effort"]["active"] == json!("low")
+            && controls(d)["permission"]["mode"] == json!("acceptEdits")
+    });
+    shell.fill("composer:input", "/clear");
+    shell.click("composer:send");
+    let (claude_adopted_confirm, _) = shell.wait(PAINT, |d| painted(d, "clear-context-confirm"));
+    let claude_adopted_confirmed = !claude_adopted_confirm || shell.click("clear-context-confirm");
+    let (claude_adopted_unbound, d_claude_unbound) = shell.wait(SETTLE, |d| {
+        d["session"].is_null() && painted(d, "composer:input")
+    });
+    let claude_unbound_kept = controls(&d_claude_unbound)["harness"] == json!("claude")
+        && controls(&d_claude_unbound)["model"]["active"] == json!("claude:haiku")
+        && controls(&d_claude_unbound)["effort"]["active"] == json!("low")
+        && controls(&d_claude_unbound)["permission"]["mode"] == json!("acceptEdits");
+    shell.fill("composer:input", "after adopted clear claude");
+    shell.click("composer:send");
+    let (claude_adopted_restarted, d_claude_adopted_after) = shell.wait(SETTLE, |d| {
+        d["session"]["link"] == json!("attached")
+            && d["session"]["id"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty() && id != adopted_claude_id)
+            && d["session"]["rows"].as_array().is_some_and(|rows| {
+                rows.iter().any(|r| {
+                    r["kind"] == "assistant"
+                        && r["text"]
+                            .as_str()
+                            .is_some_and(|t| t.contains("E2E_ADOPTED_CLAUDE"))
+                })
+            })
+    });
+    let claude_adopted_after_id = text(&d_claude_adopted_after, "/session/id");
+    let claude_adopted_after_row = io
+        .handle()
+        .block_on(client.list_sessions(ws.clone()))
+        .ok()
+        .and_then(|rows| rows.into_iter().find(|r| r.id == claude_adopted_after_id));
+    j.guard(
+        "/clear on adopted Antigravity and Claude chats keeps model, effort and permission mode",
+        agy_adopted_open
+            && agy_adopted_controls
+            && agy_adopted_confirmed
+            && agy_adopted_unbound
+            && agy_unbound_kept
+            && agy_adopted_restarted
+            && agy_adopted_after_row.as_ref().is_some_and(|r| {
+                r.harness == Harness::Antigravity
+                    && r.model.as_deref() == Some("gemini-4-carbon")
+                    && r.effort.as_deref() == Some("low")
+                    && r.requested_permission_mode == Some(PermissionMode::Plan)
+            })
+            && claude_adopted_open
+            && claude_adopted_controls
+            && claude_adopted_confirmed
+            && claude_adopted_unbound
+            && claude_unbound_kept
+            && claude_adopted_restarted
+            && claude_adopted_after_row.as_ref().is_some_and(|r| {
+                r.harness == Harness::Claude
+                    && r.model.as_deref() == Some("haiku")
+                    && r.effort.as_deref() == Some("low")
+                    && r.requested_permission_mode == Some(PermissionMode::AcceptEdits)
+            }),
+        json!({
+            "agyUnboundKept": agy_unbound_kept,
+            "agyAfter": agy_adopted_after_row.as_ref().map(|r| json!({
+                "harness": r.harness.as_str(),
+                "model": r.model,
+                "effort": r.effort,
+                "permission": r.requested_permission_mode,
+            })),
+            "claudeUnboundKept": claude_unbound_kept,
+            "claudeAfter": claude_adopted_after_row.as_ref().map(|r| json!({
+                "harness": r.harness.as_str(),
+                "model": r.model,
+                "effort": r.effort,
+                "permission": r.requested_permission_mode,
+            })),
+        }),
+    );
+
+    j.step("Clear Context's shortcut clears an ended and a live chat while focus is outside it");
+    let leave_chat = |shell: &mut Shell| {
+        shell.chord("search.open");
+        let (opened, _) = shell.wait(PAINT, |d| d["shell"]["overlay"]["kind"] == json!("search"));
+        shell.key("escape");
+        let (closed, _) = shell.wait(PAINT, |d| d["shell"]["overlay"].is_null());
+        opened && closed
+    };
+    io.handle()
+        .block_on(client.kill_session(claude_adopted_after_id.clone()))
+        .expect("stop the chat");
+    let (ended, _) = shell.wait(SETTLE, |d| d["session"]["live"] == json!(false));
+    let left_ended = leave_chat(&mut shell);
+    shell.chord("session.clear");
+    let (ended_cleared, d_ended_cleared) = shell.wait(SETTLE, |d| {
+        d["session"].is_null() && painted(d, "composer:input")
+    });
+    let ended_asked = painted(&d_ended_cleared, "clear-context-confirm");
+    let ended_model = controls(&d_ended_cleared)["model"]["active"].clone();
+    shell.fill("composer:input", "after the shortcut");
+    shell.click("composer:send");
+    let (live, d_live_again) = shell.wait(SETTLE, |d| {
+        d["session"]["link"] == json!("attached") && d["session"]["live"] == json!(true)
+    });
+    let live_id = d_live_again["session"]["id"].clone();
+    let left_live = leave_chat(&mut shell);
+    shell.chord("session.clear");
+    let (live_asked, d_live_asked) = shell.wait(PAINT, |d| painted(d, "clear-context-confirm"));
+    let live_kept = d_live_asked["session"]["id"] == live_id;
+    let live_confirmed = shell.click("clear-context-confirm");
+    let (live_cleared, _) = shell.wait(SETTLE, |d| {
+        d["session"].is_null()
+            && painted(d, "composer:input")
+            && !painted(d, "clear-context-confirm")
+    });
+    shell.fill("composer:input", "after the second shortcut");
+    shell.click("composer:send");
+    let (restarted, _) = shell.wait(SETTLE, |d| {
+        d["session"]["link"] == json!("attached")
+            && d["session"]["live"] == json!(true)
+            && d["session"]["id"] != live_id
+    });
+    j.guard(
+        "from outside the chat the shortcut clears an ended chat at once, and a live one once confirmed",
+        ended
+            && left_ended
+            && ended_cleared
+            && !ended_asked
+            && ended_model == json!("claude:haiku")
+            && live
+            && left_live
+            && live_asked
+            && live_kept
+            && live_confirmed
+            && live_cleared
+            && restarted,
+        json!({
+            "leftChat": left_ended && left_live,
+            "endedCleared": ended_cleared,
+            "endedAsked": ended_asked,
+            "endedModel": ended_model,
+            "liveAsked": live_asked,
+            "liveKept": live_kept,
+            "liveCleared": live_cleared,
+            "restarted": restarted,
         }),
     );
 

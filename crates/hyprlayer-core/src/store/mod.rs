@@ -23,6 +23,7 @@ pub use workstreams::*;
 
 use std::path::Path;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use rusqlite::Connection;
 
@@ -46,6 +47,7 @@ fn is_shm_truncate(err: &crate::error::CoreError) -> bool {
 
 pub struct Db {
     conn: Mutex<Option<Connection>>,
+    session_events_rev: AtomicU64,
 }
 
 impl Db {
@@ -119,7 +121,16 @@ impl Db {
         conn.execute_batch("PRAGMA optimize;")?;
         Ok(Self {
             conn: Mutex::new(Some(conn)),
+            session_events_rev: AtomicU64::new(0),
         })
+    }
+
+    pub(crate) fn session_events_rev(&self) -> u64 {
+        self.session_events_rev.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn bump_session_events_rev(&self) {
+        self.session_events_rev.fetch_add(1, Ordering::Release);
     }
 
     pub(crate) fn with<T>(&self, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Result<T> {

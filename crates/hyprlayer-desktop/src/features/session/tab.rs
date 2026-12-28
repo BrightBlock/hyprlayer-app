@@ -12,7 +12,7 @@ use gpui::{
     Task, WeakEntity, Window, div,
 };
 use hyprlayer_core::runtime::sessions::ActiveSession;
-use hyprlayer_models::{LeadView, PtyAgent, Session, SessionOrigin, SessionState, Stage};
+use hyprlayer_models::{Harness, LeadView, PtyAgent, Session, SessionOrigin, SessionState, Stage};
 use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::rpc::WorkstreamView;
 use serde_json::{Value, json};
@@ -254,6 +254,7 @@ pub struct SessionTab {
     focus: FocusHandle,
     /// Known once the session's row is listed.
     origin: Option<SessionOrigin>,
+    session: Option<Session>,
     model: Option<Entity<SessionModel>>,
     pub view: Option<Entity<SessionView>>,
     /// A tab with no session yet: its composer, whose first send starts one and which the
@@ -281,6 +282,15 @@ impl SessionTab {
         cx: &mut Context<Self>,
     ) -> Self {
         let sessions = cx.observe_in(&shared.sessions, window, |this, _, window, cx| {
+            if let Some(row) = this
+                .place
+                .spec
+                .key
+                .as_deref()
+                .and_then(|id| this.shared.row(id, cx))
+            {
+                this.hold(row.session, cx);
+            }
             this.build(this.shown(cx), window, cx)
         });
         let workstreams = cx.observe_in(&shared.workstreams, window, |this, _, window, cx| {
@@ -299,6 +309,7 @@ impl SessionTab {
             fallback,
             focus: cx.focus_handle(),
             origin: None,
+            session: None,
             model: None,
             view: None,
             pending: None,
@@ -326,6 +337,10 @@ impl SessionTab {
 
     pub fn session_id(&self) -> Option<&str> {
         self.place.spec.key.as_deref()
+    }
+
+    pub fn session_row(&self) -> Option<&Session> {
+        self.session.as_ref()
     }
 
     fn successor(&self, cx: &App) -> Option<String> {
@@ -385,6 +400,23 @@ impl SessionTab {
             ..Default::default()
         };
         kinds::update(&self.place, update, cx);
+    }
+
+    fn hold(&mut self, row: Session, cx: &mut App) {
+        let mut picks = self.place.spec.picks.clone();
+        let started_elsewhere = picks.harness.is_none() && !self.place.spec.restored;
+        if started_elsewhere {
+            picks.harness = Some(row.harness);
+            picks.chat_permission = row.requested_permission_mode;
+        }
+        let model_moved = (self.session.as_ref()).is_none_or(|held| held.model != row.model);
+        if model_moved && row.harness == Harness::Opencode && picks.opencode_model.is_some() {
+            picks.opencode_model = row.model.clone();
+        }
+        if picks != self.place.spec.picks {
+            self.set_picks(picks, cx);
+        }
+        self.session = Some(row);
     }
 
     /// Kept on the tab's spec, so a relaunch opens its composer in it.
@@ -591,7 +623,8 @@ impl SessionTab {
 
     pub fn clear_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.view.is_some() {
-            self.clear(window, cx);
+            // WHY: the shell calls this while it updates `Navigation`, which a clear reads.
+            cx.defer_in(window, Self::clear);
         }
     }
 
@@ -601,6 +634,20 @@ impl SessionTab {
 
     /// `resetSession`: ends the session and unbinds the tab; its composer stays, unstarted.
     fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let controls = self
+            .shared
+            .navigation
+            .upgrade()
+            .map(|n| n.read(cx).session_controls.clone());
+        if let (Some(_), Some(controls)) = (self.place.spec.key.as_deref(), controls.as_ref()) {
+            let stage = self
+                .composer(cx)
+                .map(|c| c.read(cx).stage())
+                .or(self.place.spec.mode)
+                .unwrap_or(Stage::General);
+            let picks = controls.read(cx).carried_picks(self, stage, cx);
+            self.set_picks(picks, cx);
+        }
         if let Some(id) = self.place.spec.key.take() {
             self.shared.end(id, false, cx);
         }
@@ -608,11 +655,16 @@ impl SessionTab {
         kinds::request(&self.place, Change::Unbind, cx);
         let draft = format!("tab:{}:{}", self.place.workstream, self.place.tab);
         let composer = self.view.take().map(|v| v.read(cx).composer.clone());
+        self.session = None;
         self.model = None;
         self._model.clear();
         self.shared.watch.update(cx, |w, _| w.schedule());
         if let Some(composer) = composer {
             composer.update(cx, |c, cx| c.detach(&draft, cx));
+            if let Some(controls) = controls {
+                let weak = cx.weak_entity();
+                controls.update(cx, |c, cx| c.wire_launch_for(weak, &composer, cx));
+            }
             self.follow(&composer, window, cx);
             composer.update(cx, |c, cx| c.focus(window, cx));
             self.pending = Some(composer);
@@ -695,9 +747,11 @@ impl SessionTab {
     ) {
         self.place.spec.key = Some(row.session.id.clone());
         self.place.spec.handoff_nudge_dismissed = false;
+        (self.place.spec.picks.harness).get_or_insert(row.session.harness);
         let update = TabUpdate {
             key: Some(row.session.id.clone()),
             nudge_dismissed: Some(false),
+            picks: Some(self.place.spec.picks.clone()),
             ..Default::default()
         };
         kinds::update(&self.place, update, cx);
@@ -808,6 +862,7 @@ impl SessionTab {
         cx: &mut Context<Self>,
     ) {
         self.origin = Some(row.session.origin);
+        self.hold(row.session.clone(), cx);
         // Kept on the tab, so closing it later never has to guess (`markAgentTabSeen`).
         if self.place.spec.origin != self.origin {
             self.place.spec.origin = self.origin;

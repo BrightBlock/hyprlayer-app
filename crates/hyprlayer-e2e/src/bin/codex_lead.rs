@@ -16,9 +16,75 @@ fn main() {
     match args.first().map(String::as_str) {
         Some("--version") => println!("codex-cli 0.174.0"),
         Some("app-server") => app_server(&args),
+        Some("login") => login(&args),
         Some("exec") => println!(r#"{{"type":"thread.started","thread_id":"minted-thread-e2e"}}"#),
         _ => {}
     }
+}
+
+fn control(name: &str) -> PathBuf {
+    root().join("codex-control").join(name)
+}
+
+fn home() -> PathBuf {
+    std::env::var_os("CODEX_HOME").map_or_else(
+        || {
+            let user = std::env::var_os("HOME").expect("the sandbox's home");
+            PathBuf::from(user).join(".codex")
+        },
+        PathBuf::from,
+    )
+}
+
+// WHY: like codex, a login ends whatever sign-in its home already reaches before it makes a new one.
+fn login(args: &[String]) {
+    let auth = home().join("auth.json");
+    let held = fs::symlink_metadata(&auth).ok();
+    let _ = fs::create_dir_all(root().join("codex-control"));
+    append(
+        &control("logins.jsonl"),
+        &json!({
+            "home": home(),
+            "argv": args,
+            "ended": held.as_ref().map(|meta| match meta.file_type().is_symlink() {
+                true => "through a link",
+                false => "its own",
+            }),
+        })
+        .to_string(),
+    );
+    println!("Starting local login server on http://localhost:1455.");
+    let _ = std::io::stdout().flush();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while control("login-hold").exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    if control("login-fails").exists() {
+        println!("Error logging in: Login was not completed");
+        std::process::exit(1);
+    }
+    let _ = fs::remove_file(&auth);
+    let _ = fs::remove_file(control("expired"));
+    fs::write(&auth, r#"{"stand-in":"the Lead's"}"#).expect("save the login");
+    println!("Successfully logged in");
+    let _ = std::io::stdout().flush();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while control("login-hold-after-save").exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+fn account() -> Value {
+    let account = home()
+        .join("auth.json")
+        .is_file()
+        .then(|| json!({ "type": "chatgpt", "email": "e2e@example.com", "planType": "pro" }));
+    json!({ "account": account, "requiresOpenaiAuth": true })
+}
+
+fn thread_file() -> PathBuf {
+    let name = home().file_name().map(PathBuf::from).unwrap_or_default();
+    root().join("codex-control").join("threads").join(name)
 }
 
 fn root() -> PathBuf {
@@ -71,16 +137,38 @@ fn app_server(args: &[String]) {
     let tmpdir_excluded = std::env::var("TMPDIR").map_or(true, |dir| !roots.contains(&dir));
     let mut trusted = false;
     let mut turns = 0;
-    let mut held = None;
+    let mut held: Option<(Turn, Held)> = None;
     for line in std::io::stdin().lock().lines().map_while(Result::ok) {
         append(&dir.join("requests.log"), &line);
         let Ok(request) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
+        if request.get("method").is_none()
+            && request.get("id").and_then(Value::as_u64) == Some(APPROVAL)
+            && let Some((turn, Held::AutoHandover)) = held.take()
+        {
+            turn.approved();
+            continue;
+        }
         let (Some(id), Some(method)) = (request.get("id"), request["method"].as_str()) else {
             continue;
         };
+        if method == "account/read" && control("probe-fails").exists() {
+            emit(&json!({ "id": id, "error": {
+                "code": -32000,
+                "message": "account probe failed",
+            } }));
+            continue;
+        }
+        if method == "thread/resume" && !thread_file().exists() {
+            emit(&json!({ "id": id, "error": {
+                "code": -32600,
+                "message": format!("no rollout found for thread id {THREAD}"),
+            } }));
+            continue;
+        }
         let result = match method {
+            "account/read" => account(),
             "hooks/list" => json!({ "data": [{ "hooks": guard.iter().map(|command| json!({
                 "source": "sessionFlags",
                 "eventName": "preToolUse",
@@ -94,11 +182,19 @@ fn app_server(args: &[String]) {
             })).collect::<Vec<_>>() }] }),
             "thread/start" | "thread/resume" => {
                 let given = &request["params"]["config"]["hooks.state"][KEY]["trusted_hash"];
-                trusted = given == HASH && !root().join("codex-control").join("distrust").exists();
+                trusted = given == HASH && !control("distrust").exists();
+                let thread = thread_file();
+                let _ = fs::create_dir_all(thread.parent().expect("the threads dir"));
+                let _ = fs::write(thread, "");
+                let reviewer = std::env::var("CODEX_STUB_REVIEWER")
+                    .ok()
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or_else(|| "user".into());
                 json!({
                     "thread": { "id": THREAD },
                     "model": "stub-model",
                     "approvalPolicy": request["params"]["approvalPolicy"],
+                    "approvalsReviewer": reviewer,
                     "activePermissionProfile": { "id": "hyprlayer-lead" },
                     "sandbox": {
                         "type": "workspaceWrite",
@@ -144,6 +240,7 @@ fn app_server(args: &[String]) {
 enum Held {
     Command,
     Approval,
+    AutoHandover,
     Text,
     Slow,
 }
@@ -156,7 +253,19 @@ impl Turn {
         self.notify("turn/started", json!({ "turn": { "id": self.id() } }));
         self.read(params);
         let input = params["input"].to_string();
+        if input.contains("E2E_AUTO_REVIEW") {
+            self.notify(
+                "item/started",
+                json!({ "item": self.command("inProgress") }),
+            );
+            self.auto_review("approved");
+            self.item(self.command("completed"));
+            self.reply("codex auto-reviewed");
+            self.complete("completed");
+            return None;
+        }
         let held = [
+            ("E2E_AUTO_HANDOVER", Held::AutoHandover),
             ("E2E_SLOW", Held::Slow),
             ("E2E_LONG", Held::Command),
             ("E2E_ASKS", Held::Approval),
@@ -165,6 +274,7 @@ impl Turn {
         .into_iter()
         .find_map(|(mark, held)| input.contains(mark).then_some(held));
         match held {
+            None if control("expired").exists() => self.unauthorized(),
             None => {
                 self.reply(&format!("codex lead heard turn {}", self.0));
                 self.complete("completed");
@@ -174,6 +284,20 @@ impl Turn {
                 "item/started",
                 json!({ "item": self.command("inProgress") }),
             ),
+        }
+        if let Some(Held::AutoHandover) = held {
+            self.auto_review("aborted");
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            emit(&json!({
+                "id": APPROVAL,
+                "method": "item/commandExecution/requestApproval",
+                "params": {
+                    "threadId": THREAD,
+                    "turnId": self.id(),
+                    "itemId": self.command_id(),
+                    "command": "sleep 8",
+                },
+            }));
         }
         if let Some(Held::Approval) = held {
             emit(&json!({
@@ -190,6 +314,68 @@ impl Turn {
         held.map(|held| (self, held))
     }
 
+    fn unauthorized(self) {
+        if control("refresh-on-unauthorized").exists() {
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            let _ = fs::write(home().join("auth.json"), r#"{"stand-in":"the Lead's"}"#);
+        }
+        let error = json!({
+            "message": "Your access token could not be refreshed. Please sign in again.",
+            "codexErrorInfo": "unauthorized",
+        });
+        self.notify(
+            "turn/completed",
+            json!({ "turn": { "id": self.id(), "status": "failed", "error": error } }),
+        );
+    }
+
+    fn auto_review(self, outcome: &str) {
+        let action = json!({
+            "type": "command",
+            "source": "shell",
+            "command": "sleep 8",
+            "cwd": ".",
+        });
+        self.notify(
+            "item/autoApprovalReview/started",
+            json!({
+                "startedAtMs": 1,
+                "reviewId": format!("rev-{}", self.0),
+                "targetItemId": self.command_id(),
+                "review": {
+                    "status": "inProgress",
+                    "riskLevel": null,
+                    "userAuthorization": null,
+                    "rationale": null,
+                },
+                "action": action,
+            }),
+        );
+        self.notify(
+            "item/autoApprovalReview/completed",
+            json!({
+                "startedAtMs": 1,
+                "completedAtMs": 2,
+                "reviewId": format!("rev-{}", self.0),
+                "targetItemId": self.command_id(),
+                "decisionSource": "agent",
+                "review": {
+                    "status": outcome,
+                    "riskLevel": "low",
+                    "userAuthorization": "high",
+                    "rationale": outcome,
+                },
+                "action": action,
+            }),
+        );
+    }
+
+    fn approved(self) {
+        self.notify("serverRequest/resolved", json!({ "requestId": APPROVAL }));
+        self.item(self.command("completed"));
+        self.reply("codex handed over and approved");
+        self.complete("completed");
+    }
     fn steered(self, params: &Value, held: Held) {
         self.read(params);
         match held {
@@ -201,7 +387,7 @@ impl Turn {
     }
 
     fn interrupted(self, held: Held) {
-        if let Held::Approval = held {
+        if matches!(held, Held::Approval | Held::AutoHandover) {
             self.notify("serverRequest/resolved", json!({ "requestId": APPROVAL }));
             self.item(self.command("declined"));
         }
@@ -271,7 +457,7 @@ impl Turn {
 }
 
 fn record_launch(dir: &Path, args: &[String]) {
-    let home = std::env::var("CODEX_HOME").unwrap_or_default();
+    let home = home();
     let mut entries: Vec<Value> = fs::read_dir(&home)
         .into_iter()
         .flatten()

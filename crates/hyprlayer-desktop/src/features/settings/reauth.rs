@@ -40,11 +40,11 @@ impl SettingsPage {
     }
 }
 
-pub use crate::navigation::SignIns;
+pub use crate::navigation::{SignIns, SignedIn};
 
 /// A sign-in for `harness` landed: its agent retries, and settings goes back to it.
 pub fn succeeded(ctx: &Ctx, harness: HarnessTab, cx: &mut App) {
-    cx.update_default_global::<SignIns, _>(|s, _| s.latest = Some(harness));
+    cx.update_default_global::<SignIns, _>(|s, _| s.latest = Some(SignedIn::Harness(harness)));
     let _ = ctx.page.update(cx, |page, cx| {
         if page.reauth.as_ref().is_some_and(|r| r.harness == harness) {
             page.return_from_reauth(cx);

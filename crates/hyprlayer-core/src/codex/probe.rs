@@ -44,6 +44,7 @@ pub async fn probe(bin: &Path, path_env: &OsString) -> Result<CodexProbe> {
     let replies = ask(
         bin,
         path_env,
+        None,
         &[("account/read", json!({})), ("model/list", json!({}))],
     )
     .await?;
@@ -51,6 +52,11 @@ pub async fn probe(bin: &Path, path_env: &OsString) -> Result<CodexProbe> {
         auth: parse_auth(&replies[0]),
         models: parse_models(&replies[1]),
     })
+}
+
+pub(crate) async fn signed_in_at(bin: &Path, path_env: &OsString, home: &Path) -> Result<bool> {
+    let replies = ask(bin, path_env, Some(home), &[("account/read", json!({}))]).await?;
+    Ok(parse_auth(&replies[0]).signed_in() || replies[0]["requiresOpenaiAuth"] == false)
 }
 
 fn parse_auth(result: &Value) -> CodexAuthStatus {
@@ -106,13 +112,18 @@ pub(crate) fn parse_models(result: &Value) -> Vec<CodexModel> {
         .unwrap_or_default()
 }
 
-async fn ask(bin: &Path, path_env: &OsString, calls: &[(&str, Value)]) -> Result<Vec<Value>> {
+async fn ask(
+    bin: &Path,
+    path_env: &OsString,
+    home: Option<&Path>,
+    calls: &[(&str, Value)],
+) -> Result<Vec<Value>> {
     let label = calls
         .iter()
         .map(|(m, _)| *m)
         .collect::<Vec<_>>()
         .join(" + ");
-    tokio::time::timeout(PROBE_TIMEOUT, ask_inner(bin, path_env, calls))
+    tokio::time::timeout(PROBE_TIMEOUT, ask_inner(bin, path_env, home, calls))
         .await
         .unwrap_or_else(|_| {
             Err(CoreError::ExecTimeout {
@@ -122,11 +133,18 @@ async fn ask(bin: &Path, path_env: &OsString, calls: &[(&str, Value)]) -> Result
         })
 }
 
-async fn ask_inner(bin: &Path, path_env: &OsString, calls: &[(&str, Value)]) -> Result<Vec<Value>> {
+async fn ask_inner(
+    bin: &Path,
+    path_env: &OsString,
+    home: Option<&Path>,
+    calls: &[(&str, Value)],
+) -> Result<Vec<Value>> {
     let _startup = super::startup_lock().lock().await;
 
     let mut child = crate::process::Exec::new(bin)
         .args(["app-server", "--stdio"])
+        .args(home.into_iter().flat_map(|_| ["-c", super::FILE_SIGN_IN]))
+        .envs(home.map(|home| ("CODEX_HOME", home)))
         .env("PATH", path_env)
         .spawn_interactive()
         .map_err(|e| match e {
