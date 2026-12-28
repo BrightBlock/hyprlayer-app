@@ -8,10 +8,10 @@ use gpui::{
 };
 use hyprlayer_core::WorktreeMode;
 use hyprlayer_core::models::{
-    MergeApproval, MergeBlock, MergeEntry, MergeEntryState, MergeGroup, MergeHold,
-    MergeJoinPreview, MergeLine, MergeLineState, MergeMethod, MergeParty, MergePlace, MergePlaces,
-    MergeStop,
+    MergeBlock, MergeEntry, MergeEntryState, MergeGroup, MergeHold, MergeJoinPreview, MergeLine,
+    MergeLineState, MergeMethod, MergeParty, MergePlace, MergePlaces,
 };
+use hyprlayer_core::repo_settings::ScriptSettings;
 use hyprlayer_desktop::error::UiError;
 use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::navigation::Route;
@@ -50,28 +50,72 @@ fn passing_ci() -> Vec<Value> {
     })]
 }
 
+fn pending_ci() -> Vec<Value> {
+    vec![json!({
+        "__typename": "CheckRun",
+        "name": "ci",
+        "status": "IN_PROGRESS",
+        "conclusion": null,
+        "startedAt": "2026-01-01T00:00:00Z",
+        "checkSuite": { "workflowRun": { "event": "pull_request", "workflow": { "name": "ci" } } },
+    })]
+}
+
+fn not_yet_pr(number: u32, base: &'static str) -> FakePr {
+    FakePr {
+        base,
+        merge_state: "BLOCKED",
+        checks: pending_ci(),
+        ..FakePr::new(number, "OPEN")
+    }
+}
+
+fn ready_pr(number: u32, base: &'static str) -> FakePr {
+    FakePr {
+        base,
+        merge_state: "CLEAN",
+        review_decision: "APPROVED",
+        checks: passing_ci(),
+        ..FakePr::new(number, "OPEN")
+    }
+}
+
+const LIVE_CHECK: &str = if cfg!(windows) {
+    "while (Test-Path \"$env:HL_PROJECT_PATH/../hold-check\") { Start-Sleep -Milliseconds 100 }\nif (Test-Path bad) { 'BAD ' + 'FILE'; exit 1 }"
+} else {
+    "while [ -f \"$HL_PROJECT_PATH/../hold-check\" ]; do sleep 0.1; done\nif [ -f bad ]; then printf 'BAD %s\\n' FILE; exit 1; fi"
+};
+
 struct Github {
     state: PathBuf,
     repo: PathBuf,
+    bare: PathBuf,
 }
 
 fn stage_repo(sandbox: &mut Sandbox) -> Github {
     let state = fake_gh::stage(sandbox, env!("CARGO_BIN_EXE_fake_gh"));
     let repo = sandbox.fixture_repo("storefront", &[("README.md", "# storefront\n")]);
-    fake_gh::github(sandbox, &state, &repo);
-    Github { state, repo }
+    let bare = fake_gh::github(sandbox, &state, &repo);
+    Github { state, repo, bare }
 }
 
 impl Github {
     fn push(&self, sandbox: &Sandbox, branch: &str, onto: &str) {
+        let name = format!("{}.txt", branch.replace('/', "_"));
+        let body = format!("work on {branch}\n");
+        self.push_files(sandbox, branch, onto, &[(&name, &body)]);
+    }
+
+    fn push_files(&self, sandbox: &Sandbox, branch: &str, onto: &str, files: &[(&str, &str)]) {
         let git = |args: &[&str]| sandbox.git(&self.repo, args);
         git(&["checkout", "--quiet", "-B", branch, onto]);
-        std::fs::write(
-            self.repo.join(format!("{}.txt", branch.replace('/', "_"))),
-            format!("work on {branch}\n"),
-        )
-        .expect("write branch file");
-        git(&["add", "--all"]);
+        for (path, content) in files {
+            std::fs::write(self.repo.join(path), content).expect("write branch file");
+        }
+        let paths: Vec<&str> = std::iter::once("add")
+            .chain(files.iter().map(|(path, _)| *path))
+            .collect();
+        git(&paths);
         git(&[
             "commit",
             "--quiet",
@@ -79,6 +123,39 @@ impl Github {
             &format!("Work on {branch}"),
         ]);
         git(&["push", "--quiet", "--force", "origin", branch]);
+        git(&["checkout", "--quiet", "main"]);
+    }
+
+    fn aside(&self, sandbox: &Sandbox, files: &[(&str, &str)]) -> String {
+        let git = |args: &[&str]| sandbox.git(&self.repo, args);
+        git(&["fetch", "--quiet", "origin", "main"]);
+        git(&["checkout", "--quiet", "--detach", "FETCH_HEAD"]);
+        for (path, content) in files {
+            std::fs::write(self.repo.join(path), content).expect("write aside file");
+        }
+        let paths: Vec<&str> = std::iter::once("add")
+            .chain(files.iter().map(|(path, _)| *path))
+            .collect();
+        git(&paths);
+        git(&["commit", "--quiet", "--message", "Aside push"]);
+        git(&[
+            "push",
+            "--quiet",
+            "--force",
+            "origin",
+            "HEAD:refs/heads/aside",
+        ]);
+        git(&["checkout", "--quiet", "main"]);
+        sandbox.git(&self.bare, &["rev-parse", "aside"])
+    }
+
+    fn remove_from_main(&self, sandbox: &Sandbox, path: &str) {
+        let git = |args: &[&str]| sandbox.git(&self.repo, args);
+        git(&["fetch", "--quiet", "origin", "main"]);
+        git(&["checkout", "--quiet", "--detach", "FETCH_HEAD"]);
+        git(&["rm", "--quiet", path]);
+        git(&["commit", "--quiet", "--message", "Fix main"]);
+        git(&["push", "--quiet", "origin", "HEAD:refs/heads/main"]);
         git(&["checkout", "--quiet", "main"]);
     }
 }
@@ -223,6 +300,7 @@ fn sample_main_line(project: &str, ws: &[Ws], now: f64) -> MergeLine {
     }
 }
 
+#[cfg(feature = "render-capture")]
 fn sample_needs_ok_line(project: &str, ws: &[Ws], now: f64) -> MergeLine {
     let two_m = now - 2.0 * 60_000.0;
     MergeLine {
@@ -232,7 +310,7 @@ fn sample_needs_ok_line(project: &str, ws: &[Ws], now: f64) -> MergeLine {
         groups: vec![MergeGroup {
             id: "g-ok".to_string(),
             workstream_ids: vec![ws[0].id.clone(), ws[1].id.clone()],
-            needs_ok: Some(MergeApproval("tok-1".to_string())),
+            needs_ok: Some(hyprlayer_core::models::MergeApproval("tok-1".to_string())),
         }],
         in_line: vec![
             entry(
@@ -445,19 +523,13 @@ fn gpui_merge_line() {
         ("Checkout retries", "checkout-retries", "main", 421),
         ("Gift cards", "gift-cards", "main", 418),
     ];
-    for (_, branch, base, pr_num) in specs {
-        gh.push(&sandbox, branch, base);
-        open_pr(
-            &gh.state,
-            branch,
-            FakePr {
-                base,
-                merge_state: "CLEAN",
-                review_decision: "APPROVED",
-                checks: passing_ci(),
-                ..FakePr::new(pr_num, "OPEN")
-            },
-        );
+    for (i, (_, branch, base, pr_num)) in specs.iter().enumerate() {
+        if i == 5 {
+            gh.push_files(&sandbox, branch, base, &[("bad", "fails check\n")]);
+        } else {
+            gh.push(&sandbox, branch, base);
+        }
+        open_pr(&gh.state, branch, not_yet_pr(*pr_num, base));
     }
 
     let server = io.handle().block_on(Server::start(&sandbox));
@@ -614,9 +686,15 @@ fn gpui_merge_line() {
     );
 
     j.step("live engine: plain click opens workstream, Merge joins the line, shows place pill, and Take out removes it");
+    open_pr(&gh.state, "gift-cards", ready_pr(418, "main"));
+    io.handle()
+        .block_on(client.attach_workstream_pr(ws[6].id.clone(), 418))
+        .expect("refresh ws6 pr");
     shell.click(&format!("card:{}", ws[6].id));
     let (opened_ws, _) = shell.wait(SETTLE, |d| {
-        page(d) == "workstream" && painted(d, "changes-pr-merge")
+        page(d) == "workstream"
+            && painted(d, "changes-pr-merge")
+            && d["shell"]["changes"]["pr"]["merge"]["can"] == true
     });
     shell.click("changes-pr-merge");
     let (squash_shown, _) = shell.wait(SETTLE, |d| painted(d, "changes-pr-merge:squash"));
@@ -675,6 +753,175 @@ fn gpui_merge_line() {
         }),
     );
 
+    j.step("live engine: Checking group, checking menu/drag lock, MERGE filter, NeedsOk in Waiting, and approve to Merging and Merged");
+    io.handle().block_on(async {
+        client
+            .set_merge_method(project.clone(), MergeMethod::Squash)
+            .await
+            .expect("restore squash");
+        client
+            .set_scripts(
+                project.clone(),
+                ScriptSettings {
+                    check: Some(LIVE_CHECK.to_string()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("set check script");
+        for idx in [2, 3, 4] {
+            let _ = client.take_out_merge_entry(ws[idx].id.clone()).await;
+        }
+    });
+    shell.wait(SETTLE, |d| {
+        d["shell"]["board"]["mergeLine"]["inLine"] == json!([])
+    });
+    let hold_check = gh.repo.with_file_name("hold-check");
+    std::fs::write(&hold_check, "1").expect("create hold-check");
+    io.handle().block_on(async {
+        client
+            .join_merge_line(ws[0].id.clone(), MergePlace::Back, None)
+            .await
+            .expect("join ws0");
+        client
+            .join_merge_line(ws[1].id.clone(), MergePlace::Back, None)
+            .await
+            .expect("join ws1");
+    });
+    open_pr(&gh.state, "cart-totals", ready_pr(412, "main"));
+    open_pr(&gh.state, "saved-addresses", ready_pr(415, "main"));
+    io.handle()
+        .block_on(client.move_merge_entry(ws[1].id.clone(), MergePlace::Back))
+        .expect("nudge ws1");
+    let (live_checking, _) = shell.wait(SETTLE, |d| {
+        painted(d, &format!("sidebar-chip:{}:CHECKING", ws[0].id))
+            && painted(d, &format!("sidebar-chip:{}:CHECKING", ws[1].id))
+    });
+    shell.right_click(&format!("card:{}", ws[0].id));
+    let (chk_menu, d_chk) = shell.wait(SETTLE, |d| painted(d, "menu:merge-take-out"));
+    let chk_only_take_out =
+        chk_menu && !painted(&d_chk, "menu:merge-next") && !painted(&d_chk, "menu:merge-join");
+    shell.key("escape");
+    let c0_pt = center_of(&mut shell, &format!("card:{}", ws[0].id));
+    let c2_pt = center_of(&mut shell, &format!("card:{}", ws[2].id));
+    begin_drag(&mut shell, c0_pt, c2_pt);
+    let chk_drag_ignored = shell.dump()["shell"]["board"]["mergeLine"]["dragging"].is_null();
+    release_drag(&mut shell, c2_pt);
+
+    shell.click("projects-filter");
+    let (has_merge_filter, _) = shell.wait(SETTLE, |d| painted(d, "menu:filter:merge"));
+    shell.click("menu:filter:merge");
+    let (bar_shown, d_filt) = shell.wait(SETTLE, |d| painted(d, "projects-filter-bar"));
+    let kept_in_line = painted(&d_filt, &format!("workstreams:{}", ws[0].id));
+    let hid_non_member = !painted(&d_filt, &format!("workstreams:{}", ws[6].id));
+    shell.click("projects-filter-clear");
+    shell.wait(SETTLE, |d| !painted(d, "projects-filter-bar"));
+
+    std::fs::remove_file(&hold_check).expect("release hold-check");
+    let (live_needs_ok, d_ok) = shell.wait(SETTLE, |d| {
+        column(d, "waiting") == vec![ws[0].id.clone(), ws[1].id.clone()]
+            && painted(d, &format!("card-merge-ok:{}", ws[0].id))
+    });
+    let one_button = !painted(&d_ok, &format!("card-merge-ok:{}", ws[1].id));
+    let sidebar_asks_merge = sidebar_line(&d_ok, &ws[0].id).as_deref() == Some("Merge")
+        && sidebar_line(&d_ok, &ws[1].id).as_deref() == Some("Merge");
+
+    std::fs::write(gh.state.join(fake_gh::DROP_AFTER), "412").expect("hold merging on #412");
+    shell.click(&format!("card-merge-ok:{}", ws[0].id));
+    let (live_merging, _) = shell.wait(SETTLE, |d| {
+        column(d, "waiting").is_empty() && painted(d, &format!("sidebar-chip:{}:MERGING", ws[0].id))
+    });
+    let (live_merged, _) = shell.wait(Duration::from_secs(60), |d| {
+        d["shell"]["board"]["mergeLine"]["inLine"] == json!([])
+            && fake_gh::merges(&gh.state).len() == 2
+    });
+    j.guard(
+        "live Checking, checking menu/drag lock, MERGE filter, NeedsOk, Merging, and Merged all work",
+        live_checking
+            && chk_only_take_out
+            && chk_drag_ignored
+            && has_merge_filter
+            && bar_shown
+            && kept_in_line
+            && hid_non_member
+            && live_needs_ok
+            && one_button
+            && sidebar_asks_merge
+            && live_merging
+            && live_merged,
+        json!({
+            "checking": live_checking,
+            "chkOnlyTakeOut": chk_only_take_out,
+            "chkDragIgnored": chk_drag_ignored,
+            "mergeFilter": has_merge_filter && bar_shown && kept_in_line && hid_non_member,
+            "needsOk": live_needs_ok && one_button && sidebar_asks_merge,
+            "merging": live_merging,
+            "merges": fake_gh::merges(&gh.state),
+        }),
+    );
+
+    j.step("live engine: Failed check, Blocked review, Stopped on broken target, and live Resume");
+    open_pr(&gh.state, "checkout-retries", ready_pr(421, "main"));
+    open_pr(
+        &gh.state,
+        "gift-cards",
+        FakePr {
+            base: "main",
+            merge_state: "BLOCKED",
+            review_decision: "REVIEW_REQUIRED",
+            ..FakePr::new(418, "OPEN")
+        },
+    );
+    io.handle().block_on(async {
+        client
+            .join_merge_line(ws[5].id.clone(), MergePlace::Back, None)
+            .await
+            .expect("join bad ws5");
+        client
+            .join_merge_line(ws[6].id.clone(), MergePlace::Back, None)
+            .await
+            .expect("join blocked ws6");
+    });
+    let (live_failed_and_blocked, _) = shell.wait(Duration::from_secs(60), |d| {
+        painted(d, &format!("sidebar-chip:{}:FAILED", ws[5].id))
+            && d["shell"]["board"]["mergeLine"]["inLine"] == json!([])
+    });
+
+    open_pr(&gh.state, "guest-checkout", ready_pr(420, "main"));
+    io.handle().block_on(async {
+        client
+            .join_merge_line(ws[2].id.clone(), MergePlace::Back, None)
+            .await
+            .expect("join ws2");
+        client
+            .join_merge_line(ws[3].id.clone(), MergePlace::Back, None)
+            .await
+            .expect("join ws3");
+    });
+    let (ws2_ready, _) = shell.wait(SETTLE, |d| {
+        painted(d, &format!("card-merge-ok:{}", ws[2].id))
+    });
+    let bad_aside = gh.aside(&sandbox, &[("bad", "breaks main\n")]);
+    std::fs::write(gh.state.join(fake_gh::PUSH_FIRST), bad_aside).expect("push bad to main");
+    open_pr(&gh.state, "order-history", ready_pr(417, "main"));
+    shell.click(&format!("card-merge-ok:{}", ws[2].id));
+    let resume_btn = format!("card-merge-resume:{}", ws[3].id);
+    let (live_stopped, _) = shell.wait(Duration::from_secs(60), |d| painted(d, &resume_btn));
+    gh.remove_from_main(&sandbox, "bad");
+    shell.click(&resume_btn);
+    let (live_resumed, _) = shell.wait(Duration::from_secs(60), |d| {
+        !painted(d, &resume_btn) && painted(d, &format!("card-merge-ok:{}", ws[3].id))
+    });
+    j.guard(
+        "live Failed, Blocked, Stopped, and Resume all work against the real engine",
+        live_failed_and_blocked && ws2_ready && live_stopped && live_resumed,
+        json!({
+            "failedAndBlocked": live_failed_and_blocked,
+            "stopped": live_stopped,
+            "resumed": live_resumed,
+        }),
+    );
+
     j.step("with merge_line off, the board, menu, and sidebar filter stay unchanged");
     seed_merge_state(
         &mut shell,
@@ -703,7 +950,7 @@ fn gpui_merge_line() {
         }),
     );
 
-    j.step("injected states: Checking group, Failed fixing, MERGE filter, checking drag lock, and server refusal");
+    j.step("injected states: Failed with agent fixing, Held, CheckingTarget, WaitsForBase/Conflict, and server refusal rollback");
     let now = now_ms();
     let main_line = sample_main_line(&project, &ws, now);
     let mut previews = HashMap::new();
@@ -730,30 +977,7 @@ fn gpui_merge_line() {
             actions: Vec::new(),
         }),
     );
-    let d_inj = shell.dump();
-    let has_checking_chip = painted(&d_inj, &format!("sidebar-chip:{}:CHECKING", ws[0].id));
-    let has_fixing_working = painted(&d_inj, &format!("sidebar-chip:{}:WORKING", ws[5].id));
-    shell.right_click(&format!("card:{}", ws[0].id));
-    let (chk_menu, d_chk) = shell.wait(SETTLE, |d| painted(d, "menu:merge-take-out"));
-    let chk_only_take_out =
-        chk_menu && !painted(&d_chk, "menu:merge-next") && !painted(&d_chk, "menu:merge-join");
-    shell.key("escape");
-
-    let c0_pt = center_of(&mut shell, &format!("card:{}", ws[0].id));
-    let c3_pt = center_of(&mut shell, &format!("card:{}", ws[3].id));
-    begin_drag(&mut shell, c0_pt, c3_pt);
-    let chk_drag_ignored = shell.dump()["shell"]["board"]["mergeLine"]["dragging"].is_null();
-    release_drag(&mut shell, c3_pt);
-
-    shell.click("projects-filter");
-    let (has_merge_filter, _) = shell.wait(SETTLE, |d| painted(d, "menu:filter:merge"));
-    shell.click("menu:filter:merge");
-    let (bar_shown, d_filt) = shell.wait(SETTLE, |d| painted(d, "projects-filter-bar"));
-    let kept_in_line = painted(&d_filt, &format!("workstreams:{}", ws[2].id));
-    let hid_fixing = !painted(&d_filt, &format!("workstreams:{}", ws[5].id));
-    shell.click("projects-filter-clear");
-    shell.wait(SETTLE, |d| !painted(d, "projects-filter-bar"));
-
+    let has_fixing_working = painted(&shell.dump(), &format!("sidebar-chip:{}:WORKING", ws[5].id));
     let order_before_refusal = column(&shell.dump(), "review");
     shell.nav(|n, _, cx| {
         n.services.merge_lines.update(cx, |ml, cx| {
@@ -770,62 +994,42 @@ fn gpui_merge_line() {
         });
     });
     let ws3_pt = center_of(&mut shell, &format!("card:{}", ws[3].id));
-    let ws2_b = shell
-        .bounds_of(&format!("card:{}", ws[2].id))
-        .expect("ws2 bounds");
-    let above_ws2 = point(
-        ws2_b.origin.x + ws2_b.size.width * 0.5,
-        ws2_b.origin.y + px(8.0),
+    let ws4_b = shell
+        .bounds_of(&format!("card:{}", ws[4].id))
+        .expect("ws4 bounds");
+    let below_ws4 = point(
+        ws4_b.origin.x + ws4_b.size.width * 0.5,
+        ws4_b.origin.y + ws4_b.size.height - px(6.0),
     );
-    begin_drag(&mut shell, ws3_pt, above_ws2);
-    release_drag(&mut shell, above_ws2);
+    begin_drag(&mut shell, ws3_pt, below_ws4);
+    release_drag(&mut shell, below_ws4);
     let (refused_toast, _) = shell.wait(SETTLE, |d| {
         !d["shell"]["toast"].is_null() && column(d, "review") == order_before_refusal
     });
-    j.guard(
-        "Checking/Failed chips, checking menu/drag lock, MERGE filter, and refused move rollback all work",
-        has_checking_chip
-            && has_fixing_working
-            && chk_only_take_out
-            && chk_drag_ignored
-            && has_merge_filter
-            && bar_shown
-            && kept_in_line
-            && hid_fixing
-            && refused_toast,
-        json!({
-            "checkingChip": has_checking_chip,
-            "fixingWorking": has_fixing_working,
-            "chkOnlyTakeOut": chk_only_take_out,
-            "chkDragIgnored": chk_drag_ignored,
-            "mergeFilter": has_merge_filter && bar_shown && kept_in_line && hid_fixing,
-            "refusedToast": refused_toast,
-        }),
-    );
 
-    j.step("injected states: NeedsOk in Waiting with Merge both, Merging, CheckingTarget, Held, and Stopped with Resume");
-    let needs_ok_line = sample_needs_ok_line(&project, &ws, now);
+    let held_line = sample_unshown_states_line(
+        &project,
+        &ws,
+        MergeLineState::Held {
+            hold: MergeHold::RateLimited,
+            detail: String::new(),
+            retry_at: None,
+        },
+        now,
+    );
     seed_merge_state(
         &mut shell,
         Some(TestMergeState {
             enabled: true,
-            lines: HashMap::from([(project.clone(), vec![needs_ok_line])]),
+            lines: HashMap::from([(project.clone(), vec![held_line])]),
             previews: previews.clone(),
             methods: HashMap::from([(project.clone(), MergeMethod::Squash)]),
             refuse_next: None,
             actions: Vec::new(),
         }),
     );
-    let d_ok = shell.dump();
-    let waiting_cols = column(&d_ok, "waiting");
-    let one_button = painted(&d_ok, &format!("card-merge-ok:{}", ws[0].id))
-        && !painted(&d_ok, &format!("card-merge-ok:{}", ws[1].id));
-    let sidebar_asks_merge = sidebar_line(&d_ok, &ws[0].id).as_deref() == Some("Merge")
-        && sidebar_line(&d_ok, &ws[1].id).as_deref() == Some("Merge");
-    shell.click(&format!("card-merge-ok:{}", ws[0].id));
-    let (approved, _) = shell.wait(SETTLE, |d| {
-        column(d, "waiting").is_empty() && painted(d, &format!("sidebar-chip:{}:MERGING", ws[0].id))
-    });
+    let held_rendered = painted(&shell.dump(), &format!("card:{}", ws[0].id))
+        && painted(&shell.dump(), &format!("sidebar-chip:{}:FAILED", ws[3].id));
 
     let checking_target_line = sample_unshown_states_line(
         &project,
@@ -840,59 +1044,21 @@ fn gpui_merge_line() {
         Some(TestMergeState {
             enabled: true,
             lines: HashMap::from([(project.clone(), vec![checking_target_line])]),
-            previews: previews.clone(),
+            previews,
             methods: HashMap::from([(project.clone(), MergeMethod::Squash)]),
             refuse_next: None,
             actions: Vec::new(),
         }),
     );
     let checking_target_rendered = painted(&shell.dump(), &format!("card:{}", ws[0].id));
-
-    let stopped_line = sample_unshown_states_line(
-        &project,
-        &ws,
-        MergeLineState::Stopped {
-            stop: MergeStop::TargetChanged,
-            detail: String::new(),
-            since: now - 60_000.0,
-        },
-        now,
-    );
-    seed_merge_state(
-        &mut shell,
-        Some(TestMergeState {
-            enabled: true,
-            lines: HashMap::from([(project.clone(), vec![stopped_line])]),
-            previews: previews.clone(),
-            methods: HashMap::from([(project.clone(), MergeMethod::Squash)]),
-            refuse_next: None,
-            actions: Vec::new(),
-        }),
-    );
-    let d_stopped = shell.dump();
-    let resume_btn = format!("card-merge-resume:{}", ws[0].id);
-    let conflict_failed_chip = painted(&d_stopped, &format!("sidebar-chip:{}:FAILED", ws[3].id));
-    let has_resume = painted(&d_stopped, &resume_btn);
-    shell.click(&resume_btn);
-    let (resumed, _) = shell.wait(SETTLE, |d| !painted(d, &resume_btn));
     j.guard(
-        "NeedsOk approves to Merging, CheckingTarget renders, and Stopped shows Resume and FAILED chip",
-        waiting_cols == vec![ws[0].id.clone(), ws[1].id.clone()]
-            && one_button
-            && sidebar_asks_merge
-            && approved
-            && checking_target_rendered
-            && has_resume
-            && conflict_failed_chip
-            && resumed,
+        "injected fixing WORKING chip, refused move rollback, Held/WaitsForBase/Conflict, and CheckingTarget render cleanly",
+        has_fixing_working && refused_toast && held_rendered && checking_target_rendered,
         json!({
-            "waiting": waiting_cols,
-            "oneButton": one_button,
-            "sidebarAsksMerge": sidebar_asks_merge,
-            "approved": approved,
-            "hasResume": has_resume,
-            "conflictFailed": conflict_failed_chip,
-            "resumed": resumed,
+            "fixingWorking": has_fixing_working,
+            "refusedToast": refused_toast,
+            "heldRendered": held_rendered,
+            "checkingTargetRendered": checking_target_rendered,
         }),
     );
 

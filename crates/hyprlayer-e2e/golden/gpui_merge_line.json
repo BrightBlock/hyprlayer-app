@@ -70,6 +70,41 @@
       "guards": [
         {
           "evidence": {
+            "checking": true,
+            "chkDragIgnored": true,
+            "chkOnlyTakeOut": true,
+            "mergeFilter": true,
+            "merges": [
+              "#412 --squash main",
+              "#415 --squash main"
+            ],
+            "merging": true,
+            "needsOk": true
+          },
+          "guard": "live Checking, checking menu/drag lock, MERGE filter, NeedsOk, Merging, and Merged all work",
+          "ok": true
+        }
+      ],
+      "step": "live engine: Checking group, checking menu/drag lock, MERGE filter, NeedsOk in Waiting, and approve to Merging and Merged"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "failedAndBlocked": true,
+            "resumed": true,
+            "stopped": true
+          },
+          "guard": "live Failed, Blocked, Stopped, and Resume all work against the real engine",
+          "ok": true
+        }
+      ],
+      "step": "live engine: Failed check, Blocked review, Stopped on broken target, and live Resume"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "enabled": false,
             "hasFilter": false,
             "hasJoin": false
@@ -84,39 +119,16 @@
       "guards": [
         {
           "evidence": {
-            "checkingChip": true,
-            "chkDragIgnored": true,
-            "chkOnlyTakeOut": true,
+            "checkingTargetRendered": true,
             "fixingWorking": true,
-            "mergeFilter": true,
+            "heldRendered": true,
             "refusedToast": true
           },
-          "guard": "Checking/Failed chips, checking menu/drag lock, MERGE filter, and refused move rollback all work",
+          "guard": "injected fixing WORKING chip, refused move rollback, Held/WaitsForBase/Conflict, and CheckingTarget render cleanly",
           "ok": true
         }
       ],
-      "step": "injected states: Checking group, Failed fixing, MERGE filter, checking drag lock, and server refusal"
-    },
-    {
-      "guards": [
-        {
-          "evidence": {
-            "approved": true,
-            "conflictFailed": true,
-            "hasResume": true,
-            "oneButton": true,
-            "resumed": true,
-            "sidebarAsksMerge": true,
-            "waiting": [
-              "$WS_0",
-              "$WS_1"
-            ]
-          },
-          "guard": "NeedsOk approves to Merging, CheckingTarget renders, and Stopped shows Resume and FAILED chip",
-          "ok": true
-        }
-      ],
-      "step": "injected states: NeedsOk in Waiting with Merge both, Merging, CheckingTarget, Held, and Stopped with Resume"
+      "step": "injected states: Failed with agent fixing, Held, CheckingTarget, WaitsForBase/Conflict, and server refusal rollback"
     }
   ]
 }
