@@ -58,10 +58,14 @@
         },
         {
           "evidence": {
-            "header": "[from agent \"Lead Engineer, storefront\" · $SHOP_LEAD]",
+            "author": "Lead Engineer, storefront",
+            "hasReplyTo": true,
+            "hasSummary": true,
+            "hasText": true,
+            "header": "[from another project's Lead \"storefront\" · $SHOP_LEAD]",
             "heard": true
           },
-          "guard": "the user's approval sends it, once, under the asking project's name",
+          "guard": "the user's approval sends it, once, under the asking project's name with summary, text and reply_to",
           "ok": true
         }
       ],
@@ -148,6 +152,7 @@
         },
         {
           "evidence": {
+            "briefSeqsZero": true,
             "thread": [
               "storefront message: delivered",
               "orders-api message: delivered",
@@ -158,7 +163,7 @@
               "storefront message: delivered"
             ]
           },
-          "guard": "the other Lead reads the thread in order, without the message the user declined",
+          "guard": "the other Lead reads the thread in order, without the message the user declined, and briefs hide lastSeq",
           "ok": true
         }
       ],
@@ -400,6 +405,17 @@
     },
     {
       "guards": [
+        {
+          "evidence": {
+            "timedOut": true,
+            "toOrdersHeld": 1,
+            "toOrdersLog": 1,
+            "toShopHeld": 1,
+            "toShopLog": 1
+          },
+          "guard": "post_next stops waiting after its limit without delivering a held message twice",
+          "ok": true
+        },
         {
           "evidence": {
             "handed": true,

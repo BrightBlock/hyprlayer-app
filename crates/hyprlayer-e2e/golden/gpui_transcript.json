@@ -319,6 +319,23 @@
       "guards": [
         {
           "evidence": {
+            "incoming": {
+              "body": "Check the order fields.",
+              "kind": "agent",
+              "links": [],
+              "title": "Message from Lead Engineer, storefront"
+            }
+          },
+          "guard": "the card names the sending project and carries no broken same-project Open agent link",
+          "ok": true
+        }
+      ],
+      "step": "a message from another project's Lead shows that project's name on its card"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "active": "$GONE_SESSION",
             "arrived": true,
             "ended": true,
