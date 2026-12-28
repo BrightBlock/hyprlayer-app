@@ -253,10 +253,10 @@ impl SetupService<'_> {
 
     async fn cli_update(&self, cli: &BinaryStatus) -> Option<ToolUpdate> {
         let version = cli.recommended_update()?;
-        if self.runtime.cli_auto_update.is_running().await {
+        let required = blocking(links::symlinks_are_refused).await.unwrap_or(false);
+        if !required && self.runtime.cli_auto_update.is_running().await {
             return None;
         }
-        let required = blocking(links::symlinks_are_refused).await.unwrap_or(false);
         Some(ToolUpdate {
             version: version.into(),
             required,
@@ -465,7 +465,7 @@ mod links {
 mod links {
     use std::path::{Component, Prefix};
 
-    use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetVolumeInformationW};
+    use windows_sys::Win32::Storage::FileSystem::GetVolumeInformationW;
     use windows_sys::Win32::System::Registry::{
         HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW,
     };
@@ -475,33 +475,25 @@ mod links {
     const DEVELOPER_MODE: &str = "AllowDevelopmentWithoutDevLicense";
     const SETTING: &str = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\AppModelUnlock";
     const POLICY: &str = "SOFTWARE\\Policies\\Microsoft\\Windows\\Appx";
-    const DRIVE_REMOTE: u32 = 4;
     const FILE_SUPPORTS_REPARSE_POINTS: u32 = 0x80;
 
-    struct Volume {
-        root: String,
-        on_a_letter: bool,
-    }
-
     pub fn folder_problem(folder: &Path) -> Option<FolderProblem> {
-        match volume_of(folder) {
+        match volume_root(folder) {
             None => Some(FolderProblem::NotFound),
-            Some(volume) if links_without_a_symlink(&volume) || !symlinks_are_refused() => None,
+            Some(_)
+                if crate::worktree::thoughts_links::on_local_drive(folder)
+                    || !symlinks_are_refused() =>
+            {
+                None
+            }
             Some(_) => Some(FolderProblem::NeedsDeveloperMode {
                 can_turn_on: machine_dword(POLICY) != Some(0) && machine_dword(SETTING) != Some(1),
             }),
         }
     }
 
-    // WHY: a junction needs no Developer Mode, and points only at a folder on this machine's own drives.
-    fn links_without_a_symlink(target: &Volume) -> bool {
-        let root = wide(&target.root);
-        // SAFETY: `root` ends in a NUL and outlives the call.
-        target.on_a_letter && unsafe { GetDriveTypeW(root.as_ptr()) } != DRIVE_REMOTE
-    }
-
     pub fn drive_without_links(project: &Path) -> Option<String> {
-        let root = volume_of(project)?.root;
+        let root = volume_root(project)?;
         let name = wide(&root);
         let mut flags = 0u32;
         // SAFETY: `name` ends in a NUL, `flags` outlives the call, and every other buffer is null with size 0.
@@ -530,7 +522,7 @@ mod links {
     }
 
     // WHY: canonicalizing sees through a mapped letter, a `subst` and a link to the drive a folder is really on.
-    fn volume_of(path: &Path) -> Option<Volume> {
+    fn volume_root(path: &Path) -> Option<String> {
         let real = path
             .ancestors()
             .find_map(|folder| std::fs::canonicalize(folder).ok())?;
@@ -538,18 +530,13 @@ mod links {
             return None;
         };
         Some(match prefix.kind() {
-            Prefix::VerbatimDisk(letter) | Prefix::Disk(letter) => Volume {
-                root: format!("{}:\\", char::from(letter)),
-                on_a_letter: true,
-            },
-            Prefix::VerbatimUNC(server, share) | Prefix::UNC(server, share) => Volume {
-                root: format!("\\\\{}\\{}\\", server.display(), share.display()),
-                on_a_letter: false,
-            },
-            _ => Volume {
-                root: format!("{}\\", prefix.as_os_str().display()),
-                on_a_letter: false,
-            },
+            Prefix::VerbatimDisk(letter) | Prefix::Disk(letter) => {
+                format!("{}:\\", char::from(letter))
+            }
+            Prefix::VerbatimUNC(server, share) | Prefix::UNC(server, share) => {
+                format!("\\\\{}\\{}\\", server.display(), share.display())
+            }
+            _ => format!("{}\\", prefix.as_os_str().display()),
         })
     }
 

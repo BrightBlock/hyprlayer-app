@@ -325,10 +325,12 @@ fn unlink(link: &Path) -> Result<()> {
 
 // WHY: a mapped network drive only shows as one once resolved or queried by drive type.
 #[cfg(windows)]
-pub(super) fn on_local_drive(target: &Path) -> bool {
+pub(crate) fn on_local_drive(target: &Path) -> bool {
     use std::path::{Component, Prefix};
     use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
-    const DRIVE_REMOTE: u32 = 4;
+    const DRIVE_REMOVABLE: u32 = 2;
+    const DRIVE_FIXED: u32 = 3;
+    const DRIVE_RAMDISK: u32 = 6;
 
     let resolved = target
         .ancestors()
@@ -341,7 +343,10 @@ pub(super) fn on_local_drive(target: &Path) -> bool {
                     .encode_utf16()
                     .collect();
                 // SAFETY: `root` ends in a NUL and outlives the call.
-                unsafe { GetDriveTypeW(root.as_ptr()) != DRIVE_REMOTE }
+                matches!(
+                    unsafe { GetDriveTypeW(root.as_ptr()) },
+                    DRIVE_FIXED | DRIVE_REMOVABLE | DRIVE_RAMDISK
+                )
             }
             _ => false,
         },

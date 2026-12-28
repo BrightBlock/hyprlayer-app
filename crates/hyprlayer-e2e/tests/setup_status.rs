@@ -1128,6 +1128,10 @@ async fn cli_update_offer() {
     set_marker("homebrew");
 
     let expected_required = symlinks_refused_here();
+    let expected_during_auto = match expected_required {
+        true => json!({ "version": WITH_SETUP, "required": true }),
+        false => Value::Null,
+    };
     let mut j = Journey::new("cli_update_offer", &sandbox);
     let server = Server::start(&sandbox).await;
     let client = server.client();
@@ -1252,11 +1256,12 @@ async fn cli_update_offer() {
         .call(&client, Request::GetSetupStatus {})
         .await
         .expect("status after auto_update");
+    let during_check_ok = during_check["cli"]["update"] == expected_during_auto;
     j.guard(
-        "offer hides during check, upgrade reports cli_updating, and 1.6.6 keeps it cleared",
+        "offer hides during check unless required, upgrade reports cli_updating, and 1.6.6 keeps it cleared",
         text(&pre, "/cli/update/version") == WITH_SETUP
             && saw_check
-            && during_check["cli"]["update"].is_null()
+            && during_check_ok
             && saw_upgrade
             && during_upgrade.as_deref() == Some("cli_updating")
             && outcome
@@ -1269,7 +1274,7 @@ async fn cli_update_offer() {
             && after_auto["cli"]["update"].is_null(),
         json!({
             "before": text(&pre, "/cli/update/version"),
-            "duringCheck": during_check["cli"]["update"],
+            "duringCheckMatchesPlatform": during_check_ok,
             "duringUpgrade": during_upgrade,
             "afterVersion": text(&after_auto, "/cli/binary/version"),
             "afterUpdate": after_auto["cli"]["update"],
@@ -1314,10 +1319,11 @@ async fn cli_update_offer() {
         .call(&client, Request::GetSetupStatus {})
         .await
         .expect("status after skipped auto_update");
+    let during_fail_ok = during_fail["cli"]["update"] == expected_during_auto;
     j.guard(
         "failed and skipped runs leave 1.6.5 offering 1.6.6 again",
         saw_fail_check
-            && during_fail["cli"]["update"].is_null()
+            && during_fail_ok
             && matches!(fail_outcome, CliAutoUpdateOutcome::Failed { .. })
             && text(&after_fail, "/cli/update/version") == WITH_SETUP
             && skip_outcome
@@ -1328,7 +1334,7 @@ async fn cli_update_offer() {
                 }
             && text(&after_skip, "/cli/update/version") == WITH_SETUP,
         json!({
-            "duringFail": during_fail["cli"]["update"],
+            "duringFailMatchesPlatform": during_fail_ok,
             "afterFail": text(&after_fail, "/cli/update/version"),
             "afterSkip": text(&after_skip, "/cli/update/version"),
         }),

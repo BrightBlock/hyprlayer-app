@@ -61,10 +61,10 @@
             "afterUpdate": null,
             "afterVersion": "1.6.6",
             "before": "1.6.6",
-            "duringCheck": null,
+            "duringCheckMatchesPlatform": true,
             "duringUpgrade": "cli_updating"
           },
-          "guard": "offer hides during check, upgrade reports cli_updating, and 1.6.6 keeps it cleared",
+          "guard": "offer hides during check unless required, upgrade reports cli_updating, and 1.6.6 keeps it cleared",
           "ok": true
         }
       ],
@@ -76,7 +76,7 @@
           "evidence": {
             "afterFail": "1.6.6",
             "afterSkip": "1.6.6",
-            "duringFail": null
+            "duringFailMatchesPlatform": true
           },
           "guard": "failed and skipped runs leave 1.6.5 offering 1.6.6 again",
           "ok": true
