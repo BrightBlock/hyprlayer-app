@@ -205,6 +205,22 @@ pub(super) fn cta(id: &'static str, enabled: bool, t: Tokens) -> Stateful<Div> {
         .font_weight(FontWeight::SEMIBOLD)
 }
 
+pub(super) fn skip_button(
+    id: &'static str,
+    label: &'static str,
+    enabled: bool,
+    t: Tokens,
+) -> Stateful<Div> {
+    button(id, false, enabled, Ground::Surface, t)
+        .h(zpx(38.0))
+        .px(zpx(15.0))
+        .py_0()
+        .font_weight(FontWeight::SEMIBOLD)
+        .bg(t.panel.opacity(0.7))
+        .text_color(t.ink_2)
+        .child(label)
+}
+
 pub(super) fn error_note(error: &UiError, dismiss: Option<Stateful<Div>>, t: Tokens) -> Div {
     let dismissable = dismiss.is_some();
     div()

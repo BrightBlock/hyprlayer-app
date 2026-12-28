@@ -8,16 +8,16 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _,
-    PathPromptOptions, Subscription, Task, Window,
+    App, AppContext as _, BorrowAppContext as _, Context, Entity, EventEmitter, FocusHandle,
+    Focusable as _, PathPromptOptions, Subscription, Task, Window,
 };
 use gpui_component::input::{InputEvent, InputState};
 use hyprlayer_client::hosts::Target;
 use hyprlayer_client::setup::{
     self, ConflictAction, InstallItem, SetupStart, SetupStep, all_agents_linked,
     cli_ready_for_linking, default_conflict_action, default_lead_selection, edited_agent_paths,
-    has_unsettled_conflicts, initial_step, install_queue, lead_can_next, next_step, step_done,
-    unsettled_conflicts,
+    first_available_method, harness_kind, has_unsettled_conflicts, initial_step, install_queue,
+    lead_can_next, next_step, step_done, unsettled_conflicts,
 };
 use hyprlayer_core::Harness;
 use hyprlayer_core::hyprcli::SETUP_CLI;
@@ -304,6 +304,10 @@ impl Onboarding {
                 match (k.key.as_str(), field) {
                     ("escape", _) => {
                         me.update(cx, |this, cx| this.exit(cx));
+                        cx.stop_propagation();
+                    }
+                    ("left" | "right", false) if me.read(cx).step == SetupStep::Lead => {
+                        me.update(cx, |this, cx| this.cycle_lead(cx));
                         cx.stop_propagation();
                     }
                     ("enter", false) => {
@@ -1477,6 +1481,152 @@ impl Onboarding {
             });
         })
         .detach();
+        cx.notify();
+    }
+
+    pub(super) fn select_lead(&mut self, harness: Harness, cx: &mut Context<Self>) {
+        self.lead.selected = Some(harness);
+        self.lead.picked_by_user = true;
+        self.lead.save_error = None;
+        self.lead.install_error = None;
+        cx.notify();
+    }
+
+    fn cycle_lead(&mut self, cx: &mut Context<Self>) {
+        let Some(status) = &self.status else {
+            return;
+        };
+        let available: Vec<Harness> = setup::LEAD_HARNESSES
+            .into_iter()
+            .filter(|h| {
+                status
+                    .agents
+                    .iter()
+                    .any(|a| a.harness == *h && a.binary.state != BinaryState::Missing)
+            })
+            .collect();
+        if available.len() < 2 {
+            return;
+        }
+        let next = match self.lead.selected {
+            Some(current) => available
+                .iter()
+                .position(|h| *h == current)
+                .map(|i| available[(i + 1) % available.len()])
+                .unwrap_or(available[0]),
+            None => available[0],
+        };
+        self.select_lead(next, cx);
+    }
+
+    pub(super) fn start_codex_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.lead.signing_in = true;
+        let entity = cx.entity().downgrade();
+        let weak_window = window.window_handle();
+        let connection = self.services.connection.clone();
+        let target = connection.read(cx).target().name();
+        let io = self.services.io.clone();
+        crate::features::settings::open_lead_codex_login(
+            &connection,
+            &io,
+            move |cx| {
+                let target = target.clone();
+                cx.update_default_global::<crate::navigation::SignIns, _>(|s, _| {
+                    s.latest = Some(crate::navigation::SignedIn::LeadCodex(target));
+                });
+                let _ = weak_window.update(cx, |_, window, cx| {
+                    if let Some(entity) = entity.upgrade() {
+                        entity.update(cx, |this, cx| {
+                            this.lead.signing_in = false;
+                            this.refresh_status(window, cx);
+                            cx.notify();
+                        });
+                    }
+                });
+            },
+            window,
+            cx,
+        );
+        cx.notify();
+    }
+
+    pub(super) fn cancel_codex_sign_in(&mut self, cx: &mut Context<Self>) {
+        self.lead.signing_in = false;
+        cx.notify();
+    }
+
+    pub(super) fn install_lead_provider(
+        &mut self,
+        harness: Harness,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let kind = harness_kind(harness);
+        let cli_methods = self
+            .clis
+            .cli_methods
+            .as_ref()
+            .and_then(|r| r.as_ref().ok())
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let tool_methods = self
+            .clis
+            .tool_methods
+            .as_ref()
+            .and_then(|r| r.as_ref().ok())
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let Some(method) =
+            first_available_method(kind, cli_methods, tool_methods, self.can_install_tools(cx))
+        else {
+            crate::effects::open_link(setup::tool_link(kind).url.into(), cx);
+            return;
+        };
+        if method.in_terminal {
+            self.step = SetupStep::Clis;
+            self.start_single_install(kind, method, window, cx);
+            return;
+        }
+        self.lead.installing = Some(harness);
+        self.lead.install_error = None;
+        let weak_window = window.window_handle();
+        let method_id = method.id;
+        self.services.call(
+            move |c| async move {
+                // server-compat: gated on tool_install
+                c.install_tool(kind, method_id).await
+            },
+            move |this: &mut Self, result, cx| {
+                this.lead.installing = None;
+                match result {
+                    Ok(b) if b.state != BinaryState::Missing => {
+                        this.lead.selected = Some(harness);
+                        this.lead.picked_by_user = true;
+                        this.bootstrap.update(cx, |q, cx| q.invalidate(cx));
+                        let entity = cx.entity().downgrade();
+                        cx.spawn(async move |_, cx| {
+                            let _ = weak_window.update(cx, |_, window, cx| {
+                                if let Some(entity) = entity.upgrade() {
+                                    entity.update(cx, |this, cx| this.refresh_status(window, cx));
+                                }
+                            });
+                        })
+                        .detach();
+                    }
+                    Ok(_) => {
+                        this.lead.install_error = Some(format!(
+                            "{} wasn't found after installing.",
+                            setup::tool_name(kind)
+                        ));
+                    }
+                    Err(e) => {
+                        this.lead.install_error = Some(e.message);
+                    }
+                }
+                cx.notify();
+            },
+            cx,
+        );
         cx.notify();
     }
 
