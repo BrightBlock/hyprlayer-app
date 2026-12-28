@@ -1,6 +1,61 @@
 {
   "versions": [
     {
+      "version": "0.11.0-rc.2.2",
+      "date": "2026-12-28",
+      "summary": "This release adds native Antigravity chats, a three-step setup that installs the CLIs you need, and Lead Engineers that can hand work to each other across projects. It also lets you review changes from the keyboard and makes archiving and Git safer for your notes on Windows.",
+      "headline": "Antigravity joins",
+      "accent": "your native chats.",
+      "improvements": [
+        "Chat with Antigravity in the app, alongside Claude, Codex and OpenCode",
+        "Set up in three steps, CLIs, Lead Engineer and Thoughts, with one button to install the CLIs you're missing",
+        "Let Lead Engineers in different projects message each other and hand over work, with a review list for messages that need your OK",
+        "Send a message while an agent works and have it read mid-turn, as in Claude, in every chat",
+        "Review changes from the keyboard, with shortcuts you can change in Settings",
+        "Show workstreams as two-line rows with their own critters, and filter them by state",
+        "Show what fills a Claude chat's context, and match the context meter to what each agent reports",
+        "Open a remote host's folder in an editor on your machine, and find the editors, terminals and browsers you have installed",
+        "Update the Hyprlayer CLI when the app updates",
+        "Show in the chat when an agent message was sent or received",
+        "Show a one-line summary of what each agent is doing in the Agents table",
+        "Trust the certificates your company added to your system, so sign-in and downloads work behind its proxy"
+      ],
+      "fixes": [
+        "Keep notes and files behind folder links when you archive a workstream or run Git on Windows",
+        "Refuse a code repo as your notes folder, and report a missing notes folder instead of creating an empty one",
+        "Keep work you stopped from starting again after a restart",
+        "End everything an agent started when you stop it on Windows, and stop a second Stop from closing the chat",
+        "Bring back a reply that was cut off when the server stopped",
+        "Stop the crash on the first key press on macOS",
+        "Keep review drafts when the app restarts",
+        "Fit pages and dialogs in narrow windows and at large zoom",
+        "Open the same image in a chat preview that the agent saw"
+      ],
+      "notes": [
+        "Chat with Antigravity in the app, alongside Claude, Codex and OpenCode",
+        "Set up in three steps, CLIs, Lead Engineer and Thoughts, with one button to install the CLIs you're missing",
+        "Let Lead Engineers in different projects message each other and hand over work, with a review list for messages that need your OK",
+        "Send a message while an agent works and have it read mid-turn, as in Claude, in every chat",
+        "Review changes from the keyboard, with shortcuts you can change in Settings",
+        "Show workstreams as two-line rows with their own critters, and filter them by state",
+        "Show what fills a Claude chat's context, and match the context meter to what each agent reports",
+        "Open a remote host's folder in an editor on your machine, and find the editors, terminals and browsers you have installed",
+        "Update the Hyprlayer CLI when the app updates",
+        "Show in the chat when an agent message was sent or received",
+        "Show a one-line summary of what each agent is doing in the Agents table",
+        "Trust the certificates your company added to your system, so sign-in and downloads work behind its proxy",
+        "Keep notes and files behind folder links when you archive a workstream or run Git on Windows",
+        "Refuse a code repo as your notes folder, and report a missing notes folder instead of creating an empty one",
+        "Keep work you stopped from starting again after a restart",
+        "End everything an agent started when you stop it on Windows, and stop a second Stop from closing the chat",
+        "Bring back a reply that was cut off when the server stopped",
+        "Stop the crash on the first key press on macOS",
+        "Keep review drafts when the app restarts",
+        "Fit pages and dialogs in narrow windows and at large zoom",
+        "Open the same image in a chat preview that the agent saw"
+      ]
+    },
+    {
       "version": "0.11.0-rc.2.1",
       "date": "2026-12-19",
       "summary": "This release folds runs of tool calls into one counted row in the chat and shows chat images as thumbnails until you open them. It also moves thoughts sync status onto the Library tile and reports a refused push as a sync failure.",
