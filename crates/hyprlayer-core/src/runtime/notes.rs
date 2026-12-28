@@ -6,6 +6,7 @@ use tokio::sync::Notify;
 
 use crate::config::EffectiveConfig;
 use crate::error::{CoreError, Result};
+use crate::hyprcli::HyprCli;
 use crate::process::binaries::BinaryKind;
 use crate::store::Db;
 use crate::worktree::notes_guard::Git;
@@ -78,6 +79,19 @@ impl HyprlayerRuntime {
             };
             (detail, at.why.remedy())
         })
+    }
+
+    pub(super) async fn init_notes(
+        &self,
+        checkout: &Path,
+        effective: &EffectiveConfig,
+        mapped: &str,
+    ) -> Result<String> {
+        let (at, home) = (effective.clone(), self.environment.home_dir.clone());
+        blocking(move || thoughts_links::refuse_missing_notes(&at, &home)).await?;
+        HyprCli::new(&self.binaries)
+            .thoughts_init(checkout, mapped, effective.profile_name.as_deref())
+            .await
     }
 
     pub(super) async fn link_notes(

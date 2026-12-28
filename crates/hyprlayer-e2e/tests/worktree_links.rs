@@ -164,6 +164,8 @@ async fn worktree_links() {
     hyprlayer_core::process::write_executable(&hook, link_hook(&hooked)).expect("write the hook");
     std::fs::remove_dir_all(thoughts.join("global")).expect("remove the global folder");
     write(&thoughts.join("global"), "not a folder\n");
+    sandbox.git(&thoughts, &["add", "-A"]);
+    sandbox.git(&thoughts, &["commit", "-qm", "drop the global notes"]);
     let root = worktree.parent().expect("the worktrees folder").to_owned();
     let failed = fails_to_create(&mut j, &client, &project, "Rolled back").await;
     let folders = folders_in(&root);

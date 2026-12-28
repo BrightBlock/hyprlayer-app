@@ -10,3 +10,4 @@ pub mod watcher;
 pub use counts::*;
 pub use indexer::*;
 pub use roots::*;
+pub(crate) use spelling::fold;

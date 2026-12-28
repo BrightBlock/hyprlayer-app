@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::{BackendConfig, EffectiveConfig};
 use crate::error::{CoreError, Result};
+use crate::thoughts_repo;
 
 use super::manager::unfollowed;
 use super::notes_guard::{self, Git, Unprotected};
@@ -58,6 +59,18 @@ fn expected_targets(effective: &EffectiveConfig, home: &Path) -> Option<Vec<(Str
     Some(targets)
 }
 
+pub fn refuse_missing_notes(effective: &EffectiveConfig, home: &Path) -> Result<()> {
+    let BackendConfig::Git(_) = &effective.backend else {
+        return Ok(());
+    };
+    let root = effective.backend.thoughts_root(home);
+    let Some((root, targets)) = root.zip(expected_targets(effective, home)) else {
+        return Ok(());
+    };
+    let folders: Vec<PathBuf> = targets.into_iter().map(|(_, target)| target).collect();
+    thoughts_repo::refuse_missing(&root, &folders)
+}
+
 pub fn provision_thoughts(
     worktree: &Path,
     effective: &EffectiveConfig,
@@ -83,6 +96,7 @@ pub fn provision_thoughts(
     let Some(targets) = expected_targets(effective, home) else {
         return Ok(LinkStatus::Unsupported);
     };
+    refuse_missing_notes(effective, home)?;
 
     let thoughts_dir = worktree.join(super::THOUGHTS_DIR);
     std::fs::create_dir_all(&thoughts_dir)?;
