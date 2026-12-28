@@ -151,16 +151,21 @@
           "evidence": {
             "runs": [
               {
+                "endsWith": [
+                  "assistantText"
+                ],
                 "how": "killed",
                 "noPiecesAfter": true,
-                "replies": 1,
                 "savedWhileWriting": true,
                 "streamed": true
               },
               {
+                "endsWith": [
+                  "rewound",
+                  "assistantText"
+                ],
                 "how": "rewound",
                 "noPiecesAfter": true,
-                "replies": 0,
                 "savedWhileWriting": true,
                 "streamed": true
               }

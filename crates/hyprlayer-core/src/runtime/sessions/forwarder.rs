@@ -555,7 +555,7 @@ async fn run(
                         let _ = reply.send(state.attach_from(cursor, echo_user_messages).await);
                     }
                     Some(Control::Rewind { cutoff, live, reply }) => {
-                        let _ = reply.send(state.rewind(cutoff, live).await);
+                        let _ = reply.send(state.rewind(cutoff, live, &mut ingress_rx).await);
                     }
                     Some(Control::RestoreAfterFailedRelaunch { cutoff, removed, removed_stops, reply }) => {
                         let _ = reply.send(state.restore_after_failed_relaunch(cutoff, removed, removed_stops).await);
@@ -588,15 +588,11 @@ async fn run(
                         state.publish_glance();
                     }
                     Some(Control::SettleArrivals { reply }) => {
-                        while let Ok(Arrival { event, from }) = ingress_rx.try_recv() {
-                            state.handle_event(event, from).await;
-                        }
+                        state.settle_arrivals(&mut ingress_rx).await;
                         let _ = reply.send(());
                     }
                     Some(Control::SaveReply { reply }) => {
-                        while let Ok(Arrival { event, from }) = ingress_rx.try_recv() {
-                            state.handle_event(event, from).await;
-                        }
+                        state.settle_arrivals(&mut ingress_rx).await;
                         state.save_reply_piece().await;
                         let _ = reply.send(());
                     }
@@ -705,6 +701,8 @@ struct ActorState {
     open_asks: HashSet<String>,
     /// The main-thread text block streamed so far and not yet stored.
     in_flight: InFlightText,
+    // WHY: a harness writes on until the rewind reaches it, and those words are of the turn that is gone.
+    rewound_mid_turn: bool,
     compacting: bool,
     /// The next detach is a server relaunch: its exit would end every client's stream.
     keep_streams: bool,
@@ -833,6 +831,7 @@ impl ActorState {
             pending_writes: HashMap::new(),
             open_asks: HashSet::new(),
             in_flight: InFlightText::default(),
+            rewound_mid_turn: false,
             compacting: false,
             keep_streams: false,
             streams_kept: false,
@@ -1012,6 +1011,7 @@ impl ActorState {
         &mut self,
         cutoff: i64,
         live: Option<(Arc<dyn AgentDriver>, usize)>,
+        arrivals: &mut mpsc::Receiver<Arrival>,
     ) -> Result<RewindOutcome> {
         let mut live_rewound = false;
         if let Some((driver, ordinal)) = live {
@@ -1026,6 +1026,7 @@ impl ActorState {
             }
         }
 
+        self.settle_arrivals(arrivals).await;
         let sid = self.session_id.clone();
         let db = self.db.clone();
         let (removed, removed_stops) =
@@ -1086,6 +1087,7 @@ impl ActorState {
             }
         }
 
+        self.rewound_mid_turn = true;
         let before = self.take_breakdown().await;
         self.context.rewound(before, live_rewound, self.seq - 1);
         self.reseed_glance().await;
@@ -1219,7 +1221,17 @@ impl ActorState {
         self.handle_event(exited, None).await;
     }
 
+    async fn settle_arrivals(&mut self, arrivals: &mut mpsc::Receiver<Arrival>) {
+        while let Ok(Arrival { event, from }) = arrivals.try_recv() {
+            self.handle_event(event, from).await;
+        }
+    }
+
     async fn handle_event(&mut self, event: SessionEvent, from: Option<LaunchId>) {
+        self.rewound_mid_turn &= !starts_anew(&event);
+        if self.rewound_mid_turn && speaks(&event) {
+            return;
+        }
         let ended = matches!(event, SessionEvent::Exited { .. });
         if ended && self.server_stopping.load(Ordering::SeqCst) {
             // WHY: the database may close before the last exit lands, and the next start settles what is saved.
@@ -2142,6 +2154,17 @@ fn opens_turn(event: &SessionEvent) -> bool {
             injected: false,
             ..
         }
+    )
+}
+
+fn speaks(event: &SessionEvent) -> bool {
+    opens_turn(event) || matches!(event, SessionEvent::PartialText { .. })
+}
+
+fn starts_anew(event: &SessionEvent) -> bool {
+    matches!(
+        event,
+        SessionEvent::Init { .. } | SessionEvent::UserMessage { .. } | SessionEvent::Exited { .. }
     )
 }
 
