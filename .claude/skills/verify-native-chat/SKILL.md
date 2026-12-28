@@ -1461,9 +1461,10 @@ attachment together).
   has the same three, one take-back and one failed run, and `-takecommand.cfg` takes back a
   `/command`, with an agent's message, one failed run, a lost event and a read-back past its bound.
   All but `-moved`, `-commandmoved` and `-takecommand` read back in one step. Those three have
-  no stop, and that is an open gap: with `MaxInterrupts = 1` and no ask, `-moved` fails `StopSettles` (a stop pressed
-  while a late event of an ended run reads as one going stays asked) and `NoLostAgentMessage` (an agent's message the
-  stop hands back after a failed run gets no end behind it, so it is not sent again before the next turn's end). A refused ask leaves what waits
+  no stop. With `MaxInterrupts = 1` and no ask, `-moved` has two open gaps. `StopSettles` fails, and did before finding
+  39 too: a stop pressed while a late event of an ended run reads as one going stays asked. `NoLostAgentMessage` fails in
+  31 states: the wake now leaves alone what a stop is withdrawing, where it used to run it, so no end
+  follows an agent's message the stop hands back after a failed run, and it is sent again only at the next turn's end. A refused ask leaves what waits
   parked (2.6.7) or is followed by a run of its own (2.4.2), both in every config that refuses.
 - Assumptions about codex app-server: `turn/start` while a turn runs is
   refused (an error response; codex 0.171 instead takes the message into the
