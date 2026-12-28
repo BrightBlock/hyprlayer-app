@@ -50,6 +50,7 @@ folder, so some Git commands can reach the notes behind it. Hyprlayer lowers tha
     then nothing warns you first.
 
   Move such a worktree out of the other checkout, then remove it.
-- **`git clean -ffdx`.** It removes `thoughts/`, though not your notes. The next look brings the links back.
+- **`git clean -ffdx`.** It removes `thoughts/`, though not your notes. The next look brings the links back,
+  unless Git is older than 2.54.
 
 Keep your notes repository pushed to a remote, so anything lost can be recovered.
