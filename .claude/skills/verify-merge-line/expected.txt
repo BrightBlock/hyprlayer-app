@@ -2,6 +2,7 @@ FAIL any_push-github OkWhereNeeded
 FAIL begin_blind-people TestsTheFront
 FAIL blame_last-find RightOneOut
 FAIL blind_ok-github OkWhereNeeded
+FAIL check_apart-check CheckedAsApproved
 PASS current-check TypeOK
 PASS current-check TestedAsMerged
 PASS current-check StopsAfterUntested
@@ -129,6 +130,17 @@ PASS current-stack TestsTheFront
 PASS current-stack MergesAsChosen
 PASS current-stack OnlyApprovedRuns
 PASS current-stack CheckedAsApproved
+PASS current-target TypeOK
+PASS current-target MergedOnce
+PASS current-target OkWhereNeeded
+PASS current-target BaseFirst
+PASS current-target OneRunner
+PASS current-target RightOneOut
+PASS current-target TakenOutStaysOut
+PASS current-target TestsTheFront
+PASS current-target MergesAsChosen
+PASS current-target OnlyApprovedRuns
+PASS current-target CheckedAsApproved
 FAIL free_order-people BaseFirst
 FAIL keep_group-people MergesAsChosen
 FAIL late_method-people TestedAsMerged
@@ -146,6 +158,7 @@ FAIL no_verify-race StopsAfterUntested
 FAIL old_check-check CheckedAsApproved
 FAIL resume_any-check OnlyApprovedRuns
 FAIL save_blind-people TakenOutStaysOut
+FAIL stale_target-check CheckedAsApproved
 PASS stuck_test-live TypeOK
 FAIL stuck_test-live NeverStuck
 FAIL trust_file-check OnlyApprovedRuns

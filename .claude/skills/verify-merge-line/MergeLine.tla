@@ -32,7 +32,7 @@ Designs == {"current", "no_look", "no_pin", "no_retarget", "no_settle", "blind_o
             "free_order", "no_lock", "no_verify", "blame_last", "save_blind",
             "void_named", "any_push", "no_last_run", "no_unblock",
             "late_method", "begin_blind", "keep_group", "trust_file", "old_check", "resume_any",
-            "stuck_test"}
+            "stuck_test", "stale_target", "check_apart"}
 ASSUME Design \in Designs
 
 Flat(p) == 0
@@ -159,6 +159,9 @@ Broke(name, when) == IF when THEN {name} ELSE {}
 Command == IF Design = "trust_file" THEN check.file ELSE check.approved
 CheckFine == check.file = check.approved \/ Design = "trust_file"
 Current(pl) == pl.c = Command \/ Design = "old_check"
+(* What a check says counts only while its command is the one the user approves. A save in the app
+   can't get between that look and what is saved because of it. *)
+Counts(pl) == CheckFine /\ Current(pl)
 Good(T, c) == c = NoCheck \/ Passes(T)
 RanOn(T, c) == IF c = NoCheck THEN {} ELSE {T}
 Unseen(c) == Broke("unseen", c # NoCheck /\ c \notin agreed)
@@ -278,6 +281,12 @@ CheckSettled ==
   /\ stopped' = FALSE /\ check' = [check EXCEPT !.shown = NotShown]
   /\ UNCHANGED <<agreed, edits, draft, meth, github, flight, rows, plan, intent, owe, drivers, pc, local, kick,
                  people, counts, ghosts>>
+(* The file changed again while the line shows a command: it shows the new one. *)
+CheckShown ==
+  /\ pc = "top" /\ stopped /\ check.shown # NotShown /\ ~CheckFine /\ check.file # check.shown
+  /\ check' = [check EXCEPT !.shown = check.file]
+  /\ UNCHANGED <<agreed, edits, draft, meth, github, flight, rows, plan, intent, stopped, owe, drivers, pc, local,
+                 kick, people, counts, ghosts>>
 TopOldCheck ==
   /\ pc = "top" /\ plan.phase = "ready" /\ CheckFine /\ ~Current(plan)
   /\ plan' = NoPlan
@@ -286,16 +295,25 @@ TopOldCheck ==
 
 (* Run the check on the target itself: at once when a merge gave a tree nobody tested, and when a
    group was cut short and nothing left in line would test what it merged. A target that fails
-   stops the line and is checked again when a person starts it. *)
+   stops the line and is checked again when a person starts it. A verdict of a command that was
+   replaced while it ran counts for nothing: the target is still owed its check. *)
 TopTarget ==
   /\ pc = "top" /\ ~AnyGone /\ ~stopped /\ CheckFine /\ plan.phase = "none"
   /\ owe = "now" \/ (owe = "later" /\ Ready = <<>> /\ Design # "no_last_run")
+  /\ pc' = "target" /\ made' = [NoPlan EXCEPT !.onto = target, !.c = Command]
   /\ bad' = bad \cup Unseen(Command)
-  /\ IF Good(target, Command)
-     THEN /\ owe' = "none" /\ good' = good \cup {target} /\ ran' = ran \cup RanOn(target, Command)
+  /\ UNCHANGED <<rule, troubles, meth, github, flight, rows, plan, intent, stopped, owe, drivers, local, kick, people,
+                 counts, good, ran, okd, left, surprise>>
+TargetChecked ==
+  /\ pc = "target" /\ pc' = "top" /\ made' = NoPlan
+  /\ IF ~Counts(made) /\ Design # "stale_target"
+     THEN UNCHANGED <<stopped, owe, good, ran, surprise, bad>>
+     ELSE IF Good(made.onto, made.c)
+     THEN /\ owe' = "none" /\ good' = good \cup {made.onto} /\ ran' = ran \cup RanOn(made.onto, made.c)
           /\ surprise' = FALSE /\ UNCHANGED stopped
-     ELSE stopped' = TRUE /\ UNCHANGED <<owe, good, ran, surprise>>
-  /\ UNCHANGED <<rule, draft, meth, github, flight, rows, plan, intent, drivers, pc, local, kick, people, counts, okd,
+          /\ bad' = bad \cup Broke("check", owe # "none" /\ (made.c # check.approved \/ check.file # check.approved))
+     ELSE stopped' = TRUE /\ UNCHANGED <<owe, good, ran, surprise, bad>>
+  /\ UNCHANGED <<rule, troubles, meth, github, flight, rows, plan, intent, drivers, local, kick, people, counts, okd,
                  left>>
 
 (* The entries 1..lo passed together and 1..hi failed: test the group, then halve. The bare
@@ -304,7 +322,7 @@ Probe == IF hi = Size + 1 THEN Size ELSE IF hi = 1 THEN 0 ELSE Max(1, (Max(lo, 0
 Found == IF Design = "blame_last" THEN hi = Size ELSE hi = lo + 1
 
 TestStep ==
-  /\ pc = "test" /\ plan.phase = "test" /\ ~Found
+  /\ pc = "test" /\ plan.phase = "test" /\ Counts(plan) /\ ~Found
   /\ bad' = bad \cup Unseen(plan.c)
   /\ IF Good(Tree(plan, Probe), plan.c)
      THEN /\ good' = good \cup {Tree(plan, k) : k \in 1..Probe}
@@ -320,7 +338,7 @@ TestStep ==
 (* The entry at hi goes out; the ones before it have just passed and are ready. With nothing left
    to blame but the target, the line stops. *)
 Blame ==
-  /\ pc = "test" /\ plan.phase = "test" /\ Found
+  /\ pc = "test" /\ plan.phase = "test" /\ Counts(plan) /\ Found
   /\ pc' = "top"
   /\ IF hi = 0
      THEN plan' = NoPlan /\ stopped' = TRUE /\ UNCHANGED <<rows, bad>>
@@ -334,9 +352,9 @@ Blame ==
   /\ UNCHANGED <<rule, draft, meth, github, flight, intent, owe, drivers, local, kick, people, counts, good, ran, okd, left, surprise>>
 
 TestCancelled ==
-  /\ pc = "test" /\ plan.phase # "test"
-  /\ pc' = "top"
-  /\ UNCHANGED <<rule, draft, meth, github, flight, rows, plan, intent, stopped, owe, drivers, local, kick, people, counts, ghosts>>
+  /\ pc = "test" /\ (plan.phase # "test" \/ ~Counts(plan))
+  /\ pc' = "top" /\ plan' = IF plan.phase = "test" THEN NoPlan ELSE plan
+  /\ UNCHANGED <<rule, draft, meth, github, flight, rows, intent, stopped, owe, drivers, local, kick, people, counts, ghosts>>
 
 (* Something that passes, such as a full disk, ends the test and blames nobody: it starts over. *)
 TestTrouble ==
@@ -362,10 +380,11 @@ TopGo ==
 
 Covered == \E o \in okd : Items(plan, Size) \subseteq o[1] /\ Tree(plan, Size) = o[2] /\ plan.c = o[3]
 
-(* One transaction: the group still stands and may go, so save what is about to be asked. *)
+(* One transaction: the group still stands and may go, so save what is about to be asked. The check
+   is read again with it; check_apart goes by the last look. *)
 Save ==
   /\ pc = "save"
-  /\ IF Design # "save_blind" /\ (plan.phase # "ready" \/ ~Go \/ ~CheckFine \/ ~Current(plan))
+  /\ IF Design # "save_blind" /\ (plan.phase # "ready" \/ ~Go \/ (~Counts(plan) /\ Design # "check_apart"))
      THEN pc' = "top" /\ cur' = NoAsk /\ UNCHANGED <<intent, bad>>
      ELSE /\ intent' = cur /\ pc' = "ask" /\ cur' = NoAsk
           /\ bad' = bad \cup Broke("noOk", (mode # "bypass" \/ Stranger(plan)) /\ plan.phase = "ready" /\ ~Covered)
@@ -421,8 +440,8 @@ Exit ==
      ELSE pc' = "off" /\ drivers' = {}
   /\ UNCHANGED <<rule, draft, meth, github, flight, rows, plan, intent, stopped, owe, local, people, counts, ghosts>>
 
-Runner == TopGone \/ TopStale \/ TopCombine \/ Begin \/ CheckChanged \/ CheckSettled \/ TopOldCheck
-          \/ TopTarget \/ TestStep \/ TestTrouble \/ Blame \/ TestCancelled \/ TopGo \/ Save
+Runner == TopGone \/ TopStale \/ TopCombine \/ Begin \/ CheckChanged \/ CheckSettled \/ CheckShown \/ TopOldCheck
+          \/ TopTarget \/ TargetChecked \/ TestStep \/ TestTrouble \/ Blame \/ TestCancelled \/ TopGo \/ Save
           \/ Ask \/ Settle \/ Leaving \/ Exit
 
 (* The server dies at any point and comes back. What it asked GitHub for goes on. *)
@@ -585,8 +604,9 @@ SaveCheck ==
   /\ UNCHANGED <<edits, draft, meth, github, flight, rows, plan, intent, stopped, owe, drivers, pc, local, kick,
                  people, flaw, outside, pushes, crashes, lost, ghosts>>
 
-(* Starting again approves the command the line showed, and no other. *)
+(* Starting again approves the command the line showed, and no other, and only while the file holds it. *)
 StartAgain ==
+  /\ check.shown \in {NotShown, check.file} \/ Design = "resume_any"
   /\ IF check.shown = NotShown THEN UNCHANGED <<check, agreed>>
      ELSE /\ agreed' = agreed \cup {check.shown}
           /\ check' = [check EXCEPT !.shown = NotShown,
@@ -630,7 +650,7 @@ TypeOK ==
   /\ plan.phase \in {"none", "test", "ready"}
   /\ plan.phase # "none" => Size > 0 /\ SelectSeq(line, LAMBDA p : p \in Range(plan.es)) = plan.es
   /\ owe \in {"none", "now", "later"}
-  /\ pc \in {"off", "top", "begin", "test", "save", "ask", "settle", "leaving"}
+  /\ pc \in {"off", "top", "begin", "test", "target", "save", "ask", "settle", "leaving"}
   /\ (pc = "off") = (drivers = {})
 
 TestedAsMerged == "untested" \notin bad
