@@ -56,6 +56,7 @@ pub enum Mode {
 #[derive(Clone, Debug)]
 pub(super) struct InstallFailure {
     pub(super) kind: BinaryKind,
+    pub(super) is_update: bool,
     pub(super) manager: String,
     pub(super) message: String,
     pub(super) output: Option<String>,
@@ -548,10 +549,8 @@ impl Onboarding {
     }
 
     fn prune_resolved_failures(&mut self, status: &SetupStatus) {
-        let still_needed = |kind: BinaryKind| match kind {
-            BinaryKind::Hyprlayer => {
-                status.cli.binary.state == BinaryState::Missing || status.cli.update.is_some()
-            }
+        let missing = |kind: BinaryKind| match kind {
+            BinaryKind::Hyprlayer => status.cli.binary.state == BinaryState::Missing,
             BinaryKind::Git => status.git.binary.state == BinaryState::Missing,
             other => status
                 .agents
@@ -559,8 +558,14 @@ impl Onboarding {
                 .find(|a| harness_kind(a.harness) == other)
                 .is_some_and(|a| a.binary.state == BinaryState::Missing),
         };
-        self.clis.failures.retain(|f| still_needed(f.kind));
-        self.clis.ticked.retain(|k| still_needed(*k));
+        self.clis.failures.retain(|f| {
+            if f.is_update {
+                status.cli.binary.state == BinaryState::Ok && status.cli.update.is_some()
+            } else {
+                missing(f.kind)
+            }
+        });
+        self.clis.ticked.retain(|k| missing(*k));
         if self.clis.failures.is_empty() {
             self.clis.failed_method = None;
         }
@@ -1132,6 +1137,7 @@ impl Onboarding {
         if let Err((message, output)) = result {
             self.clis.failures.push(InstallFailure {
                 kind: item.kind(),
+                is_update: matches!(item, InstallItem::CliUpdate),
                 manager,
                 message,
                 output,
