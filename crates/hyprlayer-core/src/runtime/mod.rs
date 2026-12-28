@@ -136,6 +136,7 @@ pub struct HyprlayerRuntime {
     session_titler: Arc<sessions::titles::SessionTitler>,
     lead_summaries: Arc<sessions::lead_summary::LeadSummaries>,
     terminals: Arc<TerminalRegistry>,
+    lead_codex_sign_in: Arc<sessions::lead_codex_home::LeadCodexSignInGate>,
     scripts: Arc<ScriptRegistry>,
     opencode: Arc<OpenCodeManager>,
     watchers: Watchers,
@@ -378,6 +379,7 @@ impl HyprlayerRuntime {
                 session_titler: Arc::default(),
                 lead_summaries: Arc::default(),
                 terminals,
+                lead_codex_sign_in: Arc::default(),
                 scripts: Arc::new(ScriptRegistry::new()),
                 opencode: Arc::new(OpenCodeManager::new()),
                 watchers: Watchers {
@@ -876,6 +878,7 @@ impl HyprlayerRuntime {
 
     // WHY: a turn that ends here is not woken after the restart, so its spawner hears of it now or never.
     async fn land_stops(&self, by: std::time::Instant, deadline: std::time::Instant) -> usize {
+        self.child_notices.server_stops();
         let _ = tokio::time::timeout_at(by.into(), self.session_actors.stops_landed()).await;
         let worker = self.notice_worker.lock().await.take();
         let forced = shutdown::stop_tasks(worker.into_iter().collect(), deadline).await;

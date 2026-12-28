@@ -144,6 +144,9 @@ pub enum CoreError {
     #[error("The codex Lead can't use your codex sign-in. {detail}")]
     LeadCodexSignIn { detail: String },
 
+    #[error("The Lead uses its own Codex sign-in on this computer, and it isn't signed in.")]
+    LeadCodexSignedOut,
+
     #[error("Another git command holds the index lock of {path}, so nothing was committed")]
     LeadCommitBusy { path: String },
 
@@ -829,6 +832,9 @@ impl CoreError {
             CoreError::LeadCodexSignIn { .. } => Some(
                 "A claude Lead works without it: choose claude in Settings → Lead Engineer.".into(),
             ),
+            CoreError::LeadCodexSignedOut => {
+                Some("Sign in to Codex for the Lead, then send again.".into())
+            }
             CoreError::LeadCommitBusy { .. } => Some(
                 "Wait for that command to finish, then call commit_workstream again.".into(),
             ),
@@ -1092,6 +1098,7 @@ impl CoreError {
             CoreError::LeadCommitBusy { .. } => "lead_commit_busy",
             CoreError::LeadCodexGuard { .. } => "lead_codex_guard",
             CoreError::LeadCodexSignIn { .. } => "lead_codex_sign_in",
+            CoreError::LeadCodexSignedOut => "lead_codex_signed_out",
             CoreError::LeadScriptUnconfined { .. } => "lead_script_unconfined",
             CoreError::LeadNeedsGit { .. } => "lead_needs_git",
             CoreError::LeadNeedsBranch { .. } => "lead_needs_branch",

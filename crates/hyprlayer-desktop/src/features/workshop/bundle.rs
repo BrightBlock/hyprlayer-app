@@ -13,7 +13,6 @@ use gpui::{
 use gpui_component::WindowExt as _;
 use gpui_component::tooltip::Tooltip;
 use hyprlayer_client::client::RpcClient;
-use hyprlayer_core::agent_bundle::BundleSource;
 use hyprlayer_core::runtime::agents::{BundleReport, BundleStatus};
 use hyprlayer_ui::dialog::{Size, sized};
 use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
@@ -108,7 +107,6 @@ impl Chip {
 #[derive(Clone)]
 enum Outcome {
     Report {
-        report: BundleReport,
         from: Option<String>,
         to: Option<String>,
     },
@@ -204,7 +202,7 @@ impl BundleFooter {
                 this.updating = false;
                 this.after_update(cx);
                 this.outcome = Some(match result {
-                    Ok(report) => Outcome::Report { report, from, to },
+                    Ok(_) => Outcome::Report { from, to },
                     Err(e) => Outcome::Failure {
                         message: e.message,
                         still_on: from,
@@ -227,9 +225,10 @@ impl BundleFooter {
     pub fn dump(&self, cx: &App) -> Value {
         let chip = self.chip(cx);
         let outcome = self.outcome.as_ref().map(|o| match o {
-            Outcome::Report { report, .. } => json!({
+            Outcome::Report { to, .. } => json!({
                 "kind": "report",
-                "source": report.source,
+                "tone": "ok",
+                "text": report_message(to.as_deref()),
             }),
             Outcome::Failure { message, still_on } => json!({
                 "kind": "failure",
@@ -326,18 +325,9 @@ impl BundleFooter {
     }
 }
 
-fn source_message(report: &BundleReport, to: Option<&str>) -> String {
+fn report_message(to: Option<&str>) -> String {
     let destination = to.unwrap_or("the requested bundle");
-    match report.source {
-        BundleSource::ReleaseAsset => format!("Claude Code and Codex now point to {destination}."),
-        BundleSource::Fallback => {
-            "Claude Code and Codex were linked to the repository fallback bundle.".into()
-        }
-        BundleSource::Unknown => {
-            "Claude Code and Codex were relinked, but the CLI did not identify the bundle source."
-                .into()
-        }
-    }
+    format!("Claude Code and Codex now point to {destination}.")
 }
 
 /// `CliOutput`.
@@ -362,14 +352,8 @@ fn cli_output(text: &str, cx: &App) -> Option<AnyElement> {
     })
 }
 
-fn report_body(
-    report: &BundleReport,
-    from: Option<&str>,
-    to: Option<&str>,
-    cx: &App,
-) -> AnyElement {
+fn report_body(from: Option<&str>, to: Option<&str>, cx: &App) -> AnyElement {
     let t = tokens(cx);
-    let caution = report.source != BundleSource::ReleaseAsset;
     let line = to.map(|to| match from {
         Some(from) => format!("{from} → {to}"),
         None => to.to_string(),
@@ -386,20 +370,11 @@ fn report_body(
                 .px(zpx(10.0))
                 .py(zpx(8.0))
                 .typed(Type::Body)
-                .map(|el| {
-                    if caution {
-                        el.border_color(t.warn.opacity(0.3))
-                            .bg(t.warn.opacity(0.1))
-                            .text_color(t.warn_ink)
-                    } else {
-                        el.border_color(t.ok.opacity(0.3))
-                            .bg(t.ok.opacity(0.1))
-                            .text_color(t.ok)
-                    }
-                })
-                .child(source_message(report, to)),
+                .border_color(t.ok.opacity(0.3))
+                .bg(t.ok.opacity(0.1))
+                .text_color(t.ok)
+                .child(report_message(to)),
         )
-        .children(caution.then(|| cli_output(&report.stdout, cx)).flatten())
         .into_any_element()
 }
 
@@ -491,18 +466,15 @@ fn open_outcome_dialog(footer: Entity<BundleFooter>, window: &mut Window, cx: &m
             }
         };
         match outcome {
-            Outcome::Report { report, from, to } => sized(dialog, Size::Lg, window)
+            Outcome::Report { from, to } => sized(dialog, Size::Lg, window)
                 .close_button(false)
                 .title(hyprlayer_ui::dialog::title("Agents updated"))
                 .on_close(closed)
                 .child(tracked(
                     "bundle-report",
-                    div().relative().child(report_body(
-                        &report,
-                        from.as_deref(),
-                        to.as_deref(),
-                        cx,
-                    )),
+                    div()
+                        .relative()
+                        .child(report_body(from.as_deref(), to.as_deref(), cx)),
                 ))
                 .footer(
                     div()

@@ -286,6 +286,13 @@ impl Session {
         }
     }
 
+    fn next(&self, stdin: &mut impl BufRead) -> Option<String> {
+        while self.ctl("unread") {
+            std::thread::sleep(SPIN);
+        }
+        self.read(stdin)
+    }
+
     fn context(&self, line: &str) {
         if self.ctl("hold-context") {
             await_release(&self.base);
@@ -309,7 +316,11 @@ impl Session {
     }
 
     fn fill(&self) -> Option<(u64, u64)> {
-        let setting = self.setting("usage");
+        self.pair("usage")
+    }
+
+    fn pair(&self, name: &str) -> Option<(u64, u64)> {
+        let setting = self.setting(name);
         let mut numbers = setting
             .split_whitespace()
             .filter_map(|w| w.parse::<u64>().ok());
@@ -324,8 +335,10 @@ impl Session {
             drain(stdin);
             std::process::exit(0);
         }
+        let boots = self.setting("slow-boot").trim().parse().unwrap_or(0);
+        std::thread::sleep(Duration::from_millis(boots));
         self.init();
-        while let Some(line) = self.read(stdin) {
+        while let Some(line) = self.next(stdin) {
             if line.contains(r#""subtype":"remote_control""#) {
                 remote_control(&line);
                 continue;
@@ -361,6 +374,7 @@ impl Session {
         if self.tripped {
             return self.result("error_max_budget_usd", true, 1, TRIP);
         }
+        echoed(line);
         if self.ctl("lifecycle") {
             lifecycle(line, "started");
         }
@@ -421,6 +435,11 @@ impl Session {
         if self.ctl("crash-after") {
             std::process::exit(1);
         }
+        if let Some((turn, lingers)) = self.pair("leaves")
+            && i64::try_from(turn) == Ok(self.turn)
+        {
+            leave(lingers);
+        }
         if self.ctl("bg-result") {
             std::thread::sleep(Duration::from_millis(500));
             self.result("success", false, 0, "");
@@ -457,6 +476,9 @@ impl Session {
             if next.contains(r#""subtype":"interrupt""#) && !self.ctl("deaf") {
                 break;
             }
+        }
+        if let Ok(lingers) = self.setting("exits-on-stop").trim().parse() {
+            leave(lingers);
         }
         let lands = self.setting("slow-stop").trim().parse().unwrap_or(0);
         std::thread::sleep(Duration::from_millis(lands));
@@ -513,6 +535,7 @@ impl Session {
             }
         }
         if self.ctl("queue-crash") {
+            echoed(&next);
             std::process::exit(1);
         }
         if self.ctl("queue-drop") {
@@ -676,6 +699,15 @@ fn unchecked(line: &str) -> bool {
     after.len() < rest.len() && after.starts_with("[ ]")
 }
 
+fn echoed(line: &str) {
+    if std::env::args().any(|arg| arg == "--replay-user-messages") {
+        let line = line.trim_start().trim_start_matches('{');
+        emit(&format!(
+            r#"{{"isReplay":true,"origin":{{"kind":"human"}},{line}"#
+        ));
+    }
+}
+
 /// The last `"uuid":"…"` in `line`, as sed's greedy match finds it; empty when none.
 fn lifecycle(line: &str, state: &str) {
     const KEY: &str = r#""uuid":""#;
@@ -788,6 +820,27 @@ fn emit(line: &str) {
     let mut out = std::io::stdout().lock();
     if writeln!(out, "{line}").and_then(|()| out.flush()).is_err() {
         std::process::exit(1);
+    }
+}
+
+fn leave(lingers: u64) -> ! {
+    close_stdout();
+    std::thread::sleep(Duration::from_millis(lingers));
+    std::process::exit(0);
+}
+
+fn close_stdout() {
+    #[cfg(unix)]
+    unsafe {
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        drop(OwnedFd::from_raw_fd(std::io::stdout().as_raw_fd()));
+    }
+    #[cfg(windows)]
+    unsafe {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+        drop(OwnedHandle::from_raw_handle(
+            std::io::stdout().as_raw_handle(),
+        ));
     }
 }
 

@@ -155,16 +155,11 @@ impl CodexTab {
 
     fn run_login(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (ctx, this) = (self.ctx.clone(), cx.weak_entity());
-        let spec = login::Spec {
-            title: "Sign in to Codex",
-            command: "codex login",
-            tail: "in a terminal; it opens a browser to finish signing in.",
-        };
         let signed_in = move |cx: &mut App| {
             let _ = this.update(cx, |t, cx| t.reprobe(cx));
             reauth::succeeded(&ctx, HarnessTab::Codex, cx);
         };
-        login::open(&self.ctx, spec, signed_in, window, cx);
+        login::open(&self.ctx, login::CODEX, signed_in, window, cx);
     }
 
     fn sign_out(&mut self, cx: &mut Context<Self>) {
