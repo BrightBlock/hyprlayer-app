@@ -11,8 +11,7 @@ use crate::{Sandbox, Value};
 ///
 /// Logs under `agent-control/<session id>/`: `launches.jsonl` (each launch's `argv`, `CODEX_HOME`,
 /// `TMPDIR` and the entries of that home), `env` (`HYPRLAYER_*`) and `requests.log`. Every turn
-/// replies "codex lead heard turn <n>". While `codex-control/distrust` exists it never trusts a hook,
-/// and while `start-hold` does it writes `starting` and answers no thread start.
+/// replies "codex lead heard turn <n>". While `codex-control/distrust` exists it never trusts a hook.
 pub fn stage(sandbox: &Sandbox, exe: &str) -> PathBuf {
     sandbox.stage_binary("codex", Path::new(exe))
 }
