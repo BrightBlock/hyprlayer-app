@@ -100,9 +100,10 @@ pub fn add_project(
     nav.add_project(mode, url, window, cx);
 }
 
-/// The desktop opens the setup wizard, from step 1.
 fn open_onboarding(_: &mut Navigation, cx: &mut Context<Navigation>) {
-    cx.emit(crate::navigation::NavEvent::OpenSetup);
+    cx.emit(crate::navigation::NavEvent::OpenSetup(
+        hyprlayer_client::setup::SetupStart::Unfinished,
+    ));
 }
 
 /// `/library?doc=<id>`.

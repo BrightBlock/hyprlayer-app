@@ -840,7 +840,11 @@ impl Sidebar {
                     .cursor_pointer()
                     .hover(move |s| s.text_color(t.ink))
                     .on_click(move |_, _, cx| {
-                        let _ = nav.update(cx, |_, cx| cx.emit(NavEvent::OpenSetup));
+                        let _ = nav.update(cx, |_, cx| {
+                            cx.emit(NavEvent::OpenSetup(
+                                hyprlayer_client::setup::SetupStart::Unfinished,
+                            ))
+                        });
                     })
                     .child("Setup required."),
             ))

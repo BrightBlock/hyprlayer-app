@@ -243,8 +243,8 @@ impl Desktop {
                 &navigation,
                 window,
                 |this, _, event: &NavEvent, window, cx| {
-                    if matches!(event, NavEvent::OpenSetup) {
-                        this.open_setup(window, cx);
+                    if let NavEvent::OpenSetup(start) = event {
+                        this.open_setup(*start, window, cx);
                     }
                 },
             ),
@@ -351,16 +351,24 @@ impl Desktop {
             && !self.setup_dismissed
             && matches!(self.setup, Setup::Hidden)
         {
-            self.open_setup(window, cx);
+            self.open_setup(hyprlayer_client::setup::SetupStart::Unfinished, window, cx);
         }
         #[cfg(feature = "perf-probe")]
         cx.notify();
     }
 
-    /// Always from step 1, as the webview's route mounts it fresh.
-    pub fn open_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (services, bootstrap) = (self.services.clone(), self.bootstrap.clone());
-        let wizard = cx.new(|cx| Onboarding::new(services, bootstrap, window, cx));
+    pub fn open_setup(
+        &mut self,
+        start: hyprlayer_client::setup::SetupStart,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (services, bootstrap, hosts) = (
+            self.services.clone(),
+            self.bootstrap.clone(),
+            self.hosts.clone(),
+        );
+        let wizard = cx.new(|cx| Onboarding::new(start, services, bootstrap, hosts, window, cx));
         let closed = cx.subscribe_in(
             &wizard,
             window,
