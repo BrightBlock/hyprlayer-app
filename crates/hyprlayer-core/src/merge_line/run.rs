@@ -5,7 +5,7 @@ use hyprlayer_models::{MergeApproval, MergeBlock, MergeMethod, MergeRefusal, Mer
 use super::{
     Ask, Check, Entry, Group, Line, Note, Owe, Phase, Shown, Status, Stop, WentOut, refused,
 };
-use crate::error::Result;
+use crate::error::{CoreError, Result};
 use crate::pr::{MergeCommit, PrState};
 
 const REFUSED_RETRY_MS: f64 = 60.0 * 60.0 * 1000.0;
@@ -426,6 +426,27 @@ impl Line {
                 "The check command changed since you read it. Look at it again.",
             )),
             None => Ok(None),
+        }
+    }
+
+    pub fn lead_resumes(&mut self, check: &Check, now: f64) -> Result<Option<Stop>> {
+        self.use_check(check, false, now);
+        let reason = self.stop.as_ref().map(|stop| stop.reason);
+        let users = match (reason, check.changed.is_some()) {
+            (Some(MergeStop::CheckChanged), _) | (_, true) => {
+                Some("the check command changed, and only the user approves the new one")
+            }
+            (Some(MergeStop::TargetChanged), _) => Some(
+                "a pull request merged into another branch than this line's, so the user looks at it first",
+            ),
+            (Some(MergeStop::GithubQueue), _) => Some(
+                "the target merges through GitHub's own queue; the line goes on by itself once that is off",
+            ),
+            (Some(MergeStop::TargetFails | MergeStop::CheckBroken) | None, _) => None,
+        };
+        match users {
+            Some(why) => Err(CoreError::AgentControlDenied { detail: why.into() }),
+            None => Ok(self.stop.take()),
         }
     }
 

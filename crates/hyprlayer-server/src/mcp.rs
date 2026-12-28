@@ -194,7 +194,7 @@ fn with_props(mut base: Value, extra: Value) -> Value {
 }
 
 /// Listed only to a project's Lead.
-const LEAD_TOOLS: [&str; 11] = [
+const LEAD_TOOLS: [&str; 12] = [
     "commit_workstream",
     "lead_memory",
     "list_leads",
@@ -206,9 +206,10 @@ const LEAD_TOOLS: [&str; 11] = [
     "merge_line_join",
     "merge_line_move",
     "merge_line_take_out",
+    "merge_line_resume",
 ];
 
-const TOOLS: [Tool; 51] = [
+const TOOLS: [Tool; 52] = [
     Tool {
         name: READ_TOOLS[0],
         description: "Who this agent is to hyprlayer: its session or terminal, workstream, project and control level.",
@@ -544,7 +545,7 @@ const TOOLS: [Tool; 51] = [
     },
     Tool {
         name: "merge_line",
-        description: "Lists this project's merge lines, one per target branch: the workstreams in line in order, and the ones that went out with the reason.",
+        description: "Lists this project's merge lines, one per target branch: the workstreams in line in order, the ones that went out with the reason, and why a stopped line stopped.",
         read_only: false,
         schema: no_args,
     },
@@ -578,6 +579,16 @@ const TOOLS: [Tool; 51] = [
         schema: || {
             json!({ "type": "object", "required": ["workstream_id"], "properties": {
                 "workstream_id": { "type": "string" },
+            } })
+        },
+    },
+    Tool {
+        name: "merge_line_resume",
+        description: "Starts a stopped merge line again, in bypass mode only. Read why it stopped with `merge_line` and fix that first. A changed check, a merge into another branch and GitHub's own queue are the user's to look at.",
+        read_only: false,
+        schema: || {
+            json!({ "type": "object", "required": ["target"], "properties": {
+                "target": { "type": "string", "description": "The line's target branch, as merge_line names it." },
             } })
         },
     },
@@ -1311,6 +1322,14 @@ pub(crate) async fn call_tool(agent: &Agent, name: &str, args: &Value) -> Result
         "merge_line_take_out" => encode(
             client
                 .take_out_merge_entry(required(args, "workstream_id")?.into())
+                .await?,
+        ),
+        "merge_line_resume" => encode(
+            client
+                .resume_merge_line_for_lead(
+                    me.project_path.clone(),
+                    required(args, "target")?.into(),
+                )
                 .await?,
         ),
         "queue_remove" => {
