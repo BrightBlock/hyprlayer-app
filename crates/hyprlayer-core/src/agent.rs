@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -215,13 +214,6 @@ pub trait AgentDriver: Send + Sync {
         false
     }
 
-    fn read_before(
-        &self,
-        _ids: Vec<String>,
-    ) -> Pin<Box<dyn Future<Output = HashSet<String>> + Send + '_>> {
-        Box::pin(std::future::ready(HashSet::new()))
-    }
-
     // WHY: claude opens each turn with an `Init`; every other driver sends one as it starts, with no turn.
     fn has_silent_turn(&self, _after_init: bool) -> bool {
         false
@@ -335,12 +327,6 @@ impl AgentDriver for ClaudeDriver {
     }
     fn tells_reads(&self) -> bool {
         true
-    }
-    fn read_before(
-        &self,
-        ids: Vec<String>,
-    ) -> Pin<Box<dyn Future<Output = HashSet<String>> + Send + '_>> {
-        Box::pin(ClaudeDriver::read_before(self, ids))
     }
     fn has_silent_turn(&self, after_init: bool) -> bool {
         after_init

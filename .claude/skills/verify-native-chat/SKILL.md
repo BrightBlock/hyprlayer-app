@@ -237,8 +237,9 @@ names, so each rule is checked per provider.
   person's message, `-stop` keeps it past a Stop, `-gate` sends a later message before the
   answer about an earlier one, `-ask` never asks again, `-early` asks while the first reply is
   still to come, `-ahead` lets the one asked about pass one refused before it, `-newid` takes in an
-  id the server has, `-spent` one the log shows as declined, `-removed` has a rewind not say what it removed, and
-  `-live` rewinds in place over a waiting message. 1.03 M distinct states, about 10 s.
+  id the server has, `-spent` one the log shows as declined, `-removed` has a rewind not say what it removed,
+  `-unshown` leaves what a leftover read out of the log, and
+  `-live` rewinds in place over a waiting message. 974 k distinct states, about 10 s.
 - `OldHarness.tla` covers a Restart while the harness it replaces is slow to die or ignores
   its first signal: `kill_and_await_exit`, the registry's one entry per session and its
   removal by the old harness's relay, and the op lock. `-gone` launches after the wait
@@ -1071,7 +1072,9 @@ When one of these is fixed in the code, change the model to match, run
     message sent mid-turn whose reply was lost waited forever or passed another
     (`-ask`, `-gate`), and a desktop that was away sent again what a rewind had removed
     (`-removed`): the send is asked about again under its own id, later ones wait for
-    its answer, and `Rewound` names what it removed. The model then found three more on
+    its answer, and `Rewound` names what it removed. A message a leftover claude read before the chat
+    showed it is now stored at the next start (`-unshown`): claude 2.1.358 answers a uuid it has
+    with `completed` and no `started` or result, which the driver takes for a decline. The model then found three more on
     that path, none seen live: asking while the first reply is still to come (`-early`),
     a refused message passed by the one after it (`-ahead`), and a declined id taken in again (`-spent`). A Retry reused an
     id claude had written a conversation under (`FailedStart-resume.cfg`). A restart read
@@ -1236,13 +1239,13 @@ sets or clears `Stop.stands`, or counts as a new instruction.
 |---|---|
 | `Send` | `hand_over` → `send_into_turn` in a turn, else `flush_queued_message` → `deliver_message`, which waits while `awaits_answer`; store/delivery.rs. Each mints an id (`try`) |
 | `Serve` | `SessionService::send`: `took_in` or `held::is_settled` ignores one it has, `reserve_turn` refuses a stale `base_rev`, `held::hold` writes the row before the driver has the message |
-| `ClaudeReads` | claude's `started` frame → `Inbox::frame` → `held::release`. The wire uuid is the message's id (`Inbox::wire_id`), and claude skips a uuid its conversation holds |
+| `ClaudeReads` | claude's `started` frame → `Inbox::frame` → `held::release`. The wire uuid is the message's id (`Inbox::wire_id`) |
 | `TurnEnds` | the turn's result; a decline is a `cancelled` `CommandLifecycle`, which releases the reservation and the row |
 | `DeskReads` | `dispatch`, `hand_back`, `send_failed`, and `reask` on a reply that `send_receipts` says to look at again |
 | `Reload`, `Reconnects` | `settle_folded` (`settle_delivered`, `drop_removed`, `HandBack::Logged`), `confirm`, then `settle_unconfirmed`, from `attached` and `pull_finished` |
 | `LinkDrops` | a disconnect, or a quit, after which `kept.rs` gives the chips back with their ids |
-| `ServerStops`, `LeftoverReads`, `ServerStarts` | a kill or a clean stop; claude reading on; `reap_orphans` |
-| `Wake` (`Launch`) | `launch_driver` → `held::resend`: drops a person's row the log does not show (the desktop still has the message) or claude's conversation holds (`read_before`), and gives the rest again |
+| `ServerStops`, `LeftoverReads`, `ServerStarts` | a kill or a clean stop; claude reading on; `reap_orphans`, then `held::settle_read`: a held message claude's own conversation has goes into the log if it was not shown, and its row goes |
+| `Wake` (`Launch`) | `launch_driver` → `held::resend`: drops a person's row the log does not show (the desktop still has the message), and gives the rest again |
 | `Rewind` | `rewind`: with a reservation or a lapsed message waiting it is never live, so the harness is relaunched; `Rewound.removed` |
 | `Stop` | `stop_session` and `ClaudeDriver::interrupt`; `drop_persons` on a kill |
 

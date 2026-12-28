@@ -626,7 +626,7 @@ PASS KeptSends-early.TypeOK
 PASS KeptSends-early.NothingLost
 FAIL KeptSends-early.NothingStuck  # a send is asked about while its own reply is still to come
 FAIL KeptSends-early.ReadOnce  # the first is refused and sent anew, the second is taken in
-PASS KeptSends-early.InTypedOrder
+FAIL KeptSends-early.InTypedOrder  # the same message, after a later one
 FAIL KeptSends-early.TakenBackStays  # the same, with a rewind
 PASS KeptSends-gate.TypeOK
 PASS KeptSends-gate.NothingLost
@@ -655,8 +655,8 @@ FAIL KeptSends-removed.TakenBackStays  # the code before the fix: an away deskto
 PASS KeptSends-row.TypeOK
 FAIL KeptSends-row.NothingLost  # the code before the fix: the desktop lets go on the echo, and nobody keeps the message until claude reads it
 PASS KeptSends-row.NothingStuck
-PASS KeptSends-row.ReadOnce
-PASS KeptSends-row.InTypedOrder
+FAIL KeptSends-row.ReadOnce  # with no row, nobody knows that a leftover read it
+FAIL KeptSends-row.InTypedOrder  # the same
 PASS KeptSends-row.TakenBackStays
 PASS KeptSends-spent.TypeOK
 PASS KeptSends-spent.NothingLost
@@ -670,6 +670,12 @@ PASS KeptSends-stop.NothingStuck
 PASS KeptSends-stop.ReadOnce
 FAIL KeptSends-stop.InTypedOrder  # the message below, after a later one
 FAIL KeptSends-stop.TakenBackStays  # a Stop leaves the row, and the next launch gives the message again
+PASS KeptSends-unshown.TypeOK
+PASS KeptSends-unshown.NothingLost
+PASS KeptSends-unshown.NothingStuck
+FAIL KeptSends-unshown.ReadOnce  # a message a leftover read before the chat showed it is sent again by its desktop
+FAIL KeptSends-unshown.InTypedOrder  # the same
+PASS KeptSends-unshown.TakenBackStays
 PASS OldHarness.TypeOK
 PASS OldHarness.OneHarness
 PASS OldHarness.Reachable

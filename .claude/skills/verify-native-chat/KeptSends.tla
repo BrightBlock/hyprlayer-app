@@ -7,7 +7,7 @@ EXTENDS Integers, Sequences, FiniteSets
 
 CONSTANTS MaxDrops, MaxCrashes, MaxRewinds, MaxStops, MaxTurns,
           Old   \* rules left out: "row", "stop", "gate", "ask", "newid", "removed", "live",
-                \* "early", "ahead", "spent"
+                \* "early", "ahead", "spent", "unshown"
 
 Msgs == {1, 2}
 
@@ -78,10 +78,9 @@ Send(m) ==
   /\ net' = Append(net, [m |-> m, id |-> <<m, try'[m]>>, seen |-> seen]) /\ busy' = TRUE
   /\ UNCHANGED <<desk, seen, late, ev, serverVars, truth, counts>>
 
-\* launch_driver, then held::resend: a row the log does not show is its desktop's to send, and one in
-\* claude's history was read by a leftover.
+\* launch_driver, then held::resend: a row the log does not show is its desktop's to send.
 Launch ==
-  LET again == (rows \cap In(log)) \ transcript IN
+  LET again == rows \cap In(log) IN
   /\ harness' = "up" /\ inbox' = InOrder(again) /\ took' = again /\ rows' = again
   /\ turn' = (again /= {}) /\ leftover' = <<>>
 
@@ -114,11 +113,11 @@ Serve ==
 
 Reads(m) ==
   /\ transcript' = transcript \cup {m}
-  /\ given' = IF m \in transcript /\ "newid" \notin Old THEN given ELSE Append(given, m)
+  /\ given' = Append(given, m)
   /\ revived' = (revived \/ m \in away)
   /\ UNCHANGED <<away, doubled>>
 
-\* claude's `started` frame. It skips a uuid its history holds.
+\* claude's `started` frame.
 ClaudeReads ==
   /\ harness = "up" /\ inbox /= <<>>
   /\ LET m == Head(inbox) IN
@@ -128,12 +127,11 @@ ClaudeReads ==
   /\ UNCHANGED <<deskVars, net, up, harness, leftover, took, taken, spent, removed, resets, counts>>
 
 \* What waits is taken in next, or given back, which the desktop can hear after the turn's end. A
-\* send into that turn which crosses it is left out: SKILL.md, "What the model leaves out". claude skips one its history
-\* holds instead.
+\* send into that turn which crosses it is left out: SKILL.md, "What the model leaves out".
 TurnEnds(declines) ==
   /\ harness = "up" /\ turn /\ turns < MaxTurns
   /\ LET waits == In(inbox) \ In(log) IN
-     /\ declines => waits /= {} /\ waits \cap transcript = {} /\ net = <<>>
+     /\ declines => waits /= {} /\ net = <<>>
      /\ ev' = Tell(<<<<"end", 0, 0>>>>
                    \o (IF declines THEN [i \in 1..Cardinality(waits) |-> Reply("declined", InOrder(waits)[i], taken)] ELSE <<>>))
      /\ inbox' = IF declines THEN Keep(inbox, Msgs \ waits) ELSE inbox
@@ -216,9 +214,12 @@ LeftoverReads ==
   /\ leftover /= <<>> /\ leftover' = Tail(leftover) /\ Reads(Head(leftover))
   /\ UNCHANGED <<deskVars, net, ev, up, harness, inbox, turn, took, log, taken, spent, removed, resets, rows, counts>>
 
+\* reap_orphans, then settle_read: what a leftover read goes into the log, as if this server had heard.
 ServerStarts ==
   /\ ~up /\ up' = TRUE /\ leftover' = <<>>
-  /\ UNCHANGED <<deskVars, net, ev, harness, inbox, turn, took, log, taken, spent, removed, resets, rows, truth, counts>>
+  /\ LET read == IF "unshown" \in Old THEN {} ELSE rows \cap transcript IN
+     /\ rows' = rows \ read /\ log' = log \o InOrder(read \ In(log))
+  /\ UNCHANGED <<deskVars, net, ev, harness, inbox, turn, took, taken, spent, removed, resets, truth, counts>>
 
 \* Another device rewinds to before the log's k+1st message. With a message waiting, claude is
 \* relaunched and what waited goes with it. What a leftover read unshown came later, so it is cut
@@ -228,7 +229,7 @@ Rewind(k) ==
   /\ rewinds' = rewinds + 1 /\ resets' = resets + 1
   /\ LET past == In(SubSeq(log, k + 1, Len(log)))
          kept == SubSeq(log, 1, k)
-         again == (rows \cap In(kept)) \ transcript
+         again == rows \cap In(kept)
      IN
      /\ transcript' = transcript \cap In(kept) /\ given' = Keep(given, In(kept))
      /\ log' = kept /\ removed' = removed \cup past /\ away' = away \cup past

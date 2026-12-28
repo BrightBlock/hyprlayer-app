@@ -73,6 +73,11 @@ while IFS= read -r line; do
   lifecycle started
   init
   case "$line" in
+    *OUTLIVES*)
+      trap '' TERM PIPE
+      while [ ! -e "$stub/crashed" ]; do sleep 0.1; done
+      continue
+      ;;
     *CUT_SHORT*)
       while IFS= read -r stop; do
         case "$stop" in *'"subtype":"interrupt"'*) break ;; esac
@@ -216,7 +221,21 @@ async fn crash_keeps_messages() {
         .expect("send");
     eventually(IO, || stub.reads_of(&unsaid, "READ_UNSAID") == 1).await;
 
+    let (joined, events) = start(&mut j, &client, &ws, "hello").await;
+    j.alias(&joined, "$JOINED");
+    done(events).await;
+    send(&client, &joined, "OUTLIVES the server")
+        .await
+        .expect("send");
+    eventually(IO, || stub.reads_of(&joined, "OUTLIVES") == 1).await;
+    let waiting = uuid::Uuid::new_v4().to_string();
+    send_as(&client, &joined, "READ_UNSAID mid-turn", &waiting)
+        .await
+        .expect("send");
+
     let crashed = server.crash().await;
+    std::fs::write(stub.dir.join("crashed"), "").expect("tell the leftovers");
+    eventually(IO, || stub.reads_of(&joined, "READ_UNSAID") == 1).await;
     let (server, client) = boot(&mut j, &sandbox).await;
     let woken = eventually(IO, || stub.reads_of(&told, "[from hyprlayer]") == 1).await;
     let reads = stub.lines(&told, "reads");
@@ -248,6 +267,20 @@ async fn crash_keeps_messages() {
         json!({
             "read": stub.reads_of(&unsaid, "READ_UNSAID"),
             "wakes": stub.reads_of(&unsaid, "[from hyprlayer]"),
+            "shown": rows,
+        }),
+    );
+
+    eventually(IO, || stub.reads_of(&joined, "[from hyprlayer]") == 1).await;
+    let asked = send_as(&client, &joined, "READ_UNSAID mid-turn", &waiting).await;
+    tokio::time::sleep(QUIET).await;
+    let rows = user_rows(&mut j, &client, &joined, "READ_UNSAID").await;
+    j.guard(
+        "nor one it read that the chat had not shown yet, when the desktop asks about it",
+        asked.is_ok() && stub.reads_of(&joined, "READ_UNSAID") == 1 && rows == 1,
+        json!({
+            "asked": asked.is_ok(),
+            "read": stub.reads_of(&joined, "READ_UNSAID"),
             "shown": rows,
         }),
     );
@@ -403,13 +436,22 @@ async fn start(
 }
 
 async fn send(client: &RpcClient, id: &str, said: &str) -> Result<(), hyprlayer_proto::WireError> {
+    send_as(client, id, said, &uuid::Uuid::new_v4().to_string()).await
+}
+
+async fn send_as(
+    client: &RpcClient,
+    id: &str,
+    said: &str,
+    message: &str,
+) -> Result<(), hyprlayer_proto::WireError> {
     client
         .send_user_message(
             id.to_string(),
             said.to_string(),
             Vec::new(),
             None,
-            Some(uuid::Uuid::new_v4().to_string()),
+            Some(message.to_string()),
             None,
         )
         .await

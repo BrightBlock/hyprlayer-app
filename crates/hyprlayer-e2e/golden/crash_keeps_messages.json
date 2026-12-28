@@ -50,6 +50,15 @@
           },
           "guard": "it is read once and shown once, and claude is told to carry on",
           "ok": true
+        },
+        {
+          "evidence": {
+            "asked": true,
+            "read": 1,
+            "shown": 1
+          },
+          "guard": "nor one it read that the chat had not shown yet, when the desktop asks about it",
+          "ok": true
         }
       ],
       "step": "a message the leftover claude read before the crash is not given again"

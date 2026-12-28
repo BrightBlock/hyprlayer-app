@@ -1111,28 +1111,13 @@ impl ClaudeDriver {
     }
 
     async fn transcript_user_uuids(&self) -> Vec<String> {
-        self.with_transcript(parse_transcript_user_uuids).await
-    }
-
-    pub async fn read_before(&self, ids: Vec<String>) -> HashSet<String> {
-        if ids.is_empty() {
-            return HashSet::new();
-        }
-        self.with_transcript(move |history| messages_read(history, &ids))
-            .await
-    }
-
-    async fn with_transcript<T: Default + Send + 'static>(
-        &self,
-        read: impl FnOnce(&str) -> T + Send + 'static,
-    ) -> T {
         let session_id = self.session_id.clone();
         let claude_config_dir = self.claude_config_dir.clone();
         let cwd = self.cwd.clone();
         tokio::task::spawn_blocking(move || {
             transcript_path(&session_id, claude_config_dir.as_deref(), Some(&cwd))
-                .and_then(|p| std::fs::read(p).ok())
-                .map(|history| read(&String::from_utf8_lossy(&history)))
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .map(|c| parse_transcript_user_uuids(&c))
                 .unwrap_or_default()
         })
         .await
@@ -1972,8 +1957,16 @@ pub fn relocate_transcript(
     Ok(true)
 }
 
-fn messages_read(history: &str, ids: &[String]) -> HashSet<String> {
-    history
+pub(crate) fn messages_read(
+    session_id: &str,
+    claude_config_dir: &Path,
+    cwd: &Path,
+    ids: &[String],
+) -> HashSet<String> {
+    let history = transcript_path(session_id, Some(claude_config_dir), Some(cwd))
+        .and_then(|file| std::fs::read(file).ok())
+        .unwrap_or_default();
+    String::from_utf8_lossy(&history)
         .lines()
         .filter(|line| ids.iter().any(|id| line.contains(id.as_str())))
         .filter_map(|line| {

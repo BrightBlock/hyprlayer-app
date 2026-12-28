@@ -1,14 +1,18 @@
 use std::collections::HashSet;
+use std::path::Path;
 use std::sync::{Arc, Weak};
 
+use hyprlayer_models::Harness;
 use hyprlayer_models::agent_control::AgentCaller;
 use hyprlayer_models::session::ClientRef;
 
 use crate::agent::AgentDriver;
+use crate::claude::driver::messages_read;
+use crate::error::Result;
 use crate::runtime::HyprlayerRuntime;
 use crate::runtime::agent_control::notice_author;
 use crate::runtime::agent_control::notices::is_stale_notice;
-use crate::store::HeldMessage;
+use crate::store::{Db, HeldMessage};
 
 use super::service::blocking;
 use super::wake::{client_environment, is_a_goals, stays_stopped};
@@ -184,6 +188,26 @@ pub(super) async fn recover_late_hold(rt: &HyprlayerRuntime, session_id: &str, n
     }
 }
 
+pub(crate) fn settle_read(db: &Db, claude_config_dir: &Path) -> Result<usize> {
+    let mut settled = 0;
+    for id in db.held_session_ids()? {
+        let Some(session) = db
+            .get_session(&id)?
+            .filter(|s| s.harness == Harness::Claude)
+        else {
+            continue;
+        };
+        let held = db.held_messages(&id)?;
+        let ids: Vec<String> = held.iter().map(|held| held.nonce.clone()).collect();
+        let read = messages_read(&id, claude_config_dir, Path::new(&session.cwd), &ids);
+        for held in held.iter().filter(|held| read.contains(&held.nonce)) {
+            db.settle_held(held)?;
+            settled += 1;
+        }
+    }
+    Ok(settled)
+}
+
 /// On a relaunch: sends each held message again, once, in order; one already resent is reported lost.
 pub(super) async fn resend(rt: &HyprlayerRuntime, session_id: &str, driver: &Arc<dyn AgentDriver>) {
     let (db, sid) = (rt.db.clone(), session_id.to_string());
@@ -199,11 +223,9 @@ pub(super) async fn resend(rt: &HyprlayerRuntime, session_id: &str, driver: &Arc
         lost,
         "it was sent again after the session restarted, and the session stopped again before reading it",
     );
-    let read = driver.read_before(resend.iter().map(|held| held.nonce.clone()).collect());
-    let read = read.await;
     for held in resend {
         let sent_by_desktop = held.from_person && !is_shown(rt, session_id, &held.nonce).await;
-        if sent_by_desktop || read.contains(&held.nonce) {
+        if sent_by_desktop {
             release(rt, session_id, &held.nonce).await;
             continue;
         }

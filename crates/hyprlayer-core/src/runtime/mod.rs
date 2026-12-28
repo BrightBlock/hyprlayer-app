@@ -305,6 +305,12 @@ impl HyprlayerRuntime {
             }
             Err(e) => tracing::warn!("could not keep the replies a previous run cut off: {e}"),
         }
+        // WHY: claude outlives a killed server, and reads what it was given with nobody to say so.
+        match sessions::held::settle_read(&db, &paths.claude_config_dir) {
+            Ok(0) => {}
+            Ok(n) => tracing::info!("{n} message(s) were read after a previous run was cut off"),
+            Err(e) => tracing::warn!("could not check what a previous run's agents read: {e}"),
+        }
         // Nothing is live before this runtime spawns it, so no row may claim to be.
         match db.settle_stale_sessions() {
             Ok(0) => {}

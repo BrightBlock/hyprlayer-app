@@ -1811,6 +1811,38 @@ impl Db {
         })
     }
 
+    pub fn settle_held(&self, held: &HeldMessage) -> Result<()> {
+        let unshown = held.from_person && !self.shows_message(&held.session_id, &held.nonce)?;
+        let shown = SessionEvent::UserMessage {
+            text: held.text.clone(),
+            stage: None,
+            prompt_name: held.prompt_name.clone(),
+            client_message_id: Some(held.nonce.clone()),
+            author: held.author.clone(),
+            attachments: held.attachments.clone(),
+        };
+        self.with_core(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            if unshown {
+                apply_event(
+                    &tx,
+                    &held.session_id,
+                    next_seq(&tx, &held.session_id)?,
+                    shown.kind(),
+                    &encode_raw_event(&shown)?,
+                    SessionRowMutation::default(),
+                    now_ms(),
+                )?;
+            }
+            tx.execute(
+                "DELETE FROM held_messages WHERE session_id = ?1 AND nonce = ?2",
+                params![held.session_id, held.nonce],
+            )?;
+            Ok(tx.commit()?)
+        })
+        .inspect(|()| self.bump_session_events_rev())
+    }
+
     /// For a resend that never reached the harness, so it does not count as the one resend.
     pub fn unmark_resent(&self, session_id: &str, nonce: &str) -> Result<()> {
         self.with(|conn| {
