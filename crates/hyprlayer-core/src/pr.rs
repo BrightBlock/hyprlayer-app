@@ -9,7 +9,7 @@ use crate::error::{CoreError, Result};
 use crate::gitops::GitHubRemote;
 use crate::process::Exec;
 
-pub use hyprlayer_models::workstream::PrState;
+pub use hyprlayer_models::workstream::{MergeMethod, PrState};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -99,21 +99,11 @@ impl ReviewDecision {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum MergeMethod {
-    Squash,
-    Merge,
-    Rebase,
-}
-
-impl MergeMethod {
-    fn flag(self) -> &'static str {
-        match self {
-            MergeMethod::Squash => "--squash",
-            MergeMethod::Merge => "--merge",
-            MergeMethod::Rebase => "--rebase",
-        }
+fn merge_flag(method: MergeMethod) -> &'static str {
+    match method {
+        MergeMethod::Squash => "--squash",
+        MergeMethod::Merge => "--merge",
+        MergeMethod::Rebase => "--rebase",
     }
 }
 
@@ -396,7 +386,7 @@ struct RawReview {
     state: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 struct RawLogin {
     login: String,
 }
@@ -793,6 +783,261 @@ fn another_host_cannot_help(e: &CoreError) -> bool {
     crate::runtime::pr_watcher::is_rate_limited(&text) || gh_found_no_github_remote(&text)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Repository {
+    pub host: String,
+    pub owner: String,
+    pub name: String,
+}
+
+impl std::fmt::Display for Repository {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}/{}", self.host, self.owner, self.name)
+    }
+}
+
+impl Repository {
+    pub fn of_pr(url: &str) -> Result<Self> {
+        let mut parts = url
+            .split_once("://")
+            .map_or("", |(_, rest)| rest)
+            .split('/');
+        match (parts.next(), parts.next(), parts.next(), parts.next()) {
+            (Some(host), Some(owner), Some(name), Some("pull")) => Ok(Repository {
+                host: host.to_ascii_lowercase(),
+                owner: owner.to_string(),
+                name: name.to_string(),
+            }),
+            _ => Err(CoreError::OutputParse {
+                program: "gh".into(),
+                detail: format!("{url} is not a pull request's address"),
+            }),
+        }
+    }
+
+    fn target(&self) -> Target<'_> {
+        Target {
+            host: Some(&self.host),
+            repo: Some((&self.owner, &self.name)),
+        }
+    }
+}
+
+pub(crate) async fn branch_head(
+    gh: &Path,
+    dir: &Path,
+    repo: &Repository,
+    branch: &str,
+    overlay: &[(String, String)],
+) -> Result<Option<String>> {
+    #[derive(Deserialize)]
+    struct Data {
+        repository: RawBranch,
+    }
+    let vars = [("-f", format!("target=refs/heads/{branch}"))];
+    let out = graphql(gh, dir, BRANCH_HEAD, &vars, repo.target(), overlay).await?;
+    Ok(graphql_data::<Data>(&out)?.repository.head())
+}
+
+const BRANCH_HEAD: &str = "query BranchHead($owner: String!, $repo: String!, $target: String!) {
+  repository(owner: $owner, name: $repo) { ref(qualifiedName: $target) { target { oid } } }
+}
+";
+
+const MERGE_FACTS: &str = concat!(
+    pr_fragment!(),
+    "query MergeFacts($owner: String!, $repo: String!, $number: Int!, $target: String!, $after: String) {
+  rateLimit { limit remaining resetAt }
+  viewer { login }
+  repository(owner: $owner, name: $repo) { ref(qualifiedName: $target) { target { oid } }
+    pullRequest(number: $number) {
+    ...Pr author { login } isMergeQueueEnabled mergeCommit { oid tree { oid } } } }
+}
+"
+);
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct MergeFacts {
+    pub status: PrStatus,
+    pub head_ref: String,
+    pub fork: bool,
+    pub author: Option<String>,
+    pub viewer: String,
+    pub github_queue: bool,
+    pub merged: Option<MergeCommit>,
+    pub target_head: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(from = "RawMergeCommit")]
+pub struct MergeCommit {
+    pub oid: String,
+    pub tree: String,
+}
+
+#[derive(Deserialize)]
+struct RawMergeCommit {
+    oid: String,
+    tree: RawOid,
+}
+
+#[derive(Deserialize)]
+struct RawOid {
+    oid: String,
+}
+
+impl From<RawMergeCommit> for MergeCommit {
+    fn from(raw: RawMergeCommit) -> Self {
+        MergeCommit {
+            oid: raw.oid,
+            tree: raw.tree.oid,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MergeFactsData {
+    #[serde(default)]
+    rate_limit: Option<RawRate>,
+    viewer: RawLogin,
+    repository: Option<RawRepoFacts>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawRepoFacts {
+    #[serde(flatten)]
+    target: RawBranch,
+    pull_request: Option<RawFacts>,
+}
+
+#[derive(Deserialize)]
+struct RawBranch {
+    r#ref: Option<RawTip>,
+}
+
+#[derive(Deserialize)]
+struct RawTip {
+    target: RawOid,
+}
+
+impl RawBranch {
+    fn head(self) -> Option<String> {
+        self.r#ref.map(|tip| tip.target.oid)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawFacts {
+    #[serde(flatten)]
+    pr: RawPr,
+    #[serde(default)]
+    author: Option<RawLogin>,
+    #[serde(default)]
+    is_merge_queue_enabled: bool,
+    #[serde(default)]
+    merge_commit: Option<MergeCommit>,
+}
+
+pub async fn merge_facts(
+    gh: &Path,
+    dir: &Path,
+    repo: &Repository,
+    number: u32,
+    target: Option<&str>,
+    overlay: &[(String, String)],
+) -> Result<(Option<MergeFacts>, Option<Quota>)> {
+    let target = target.map_or(String::new(), |branch| format!("refs/heads/{branch}"));
+    let vars = [
+        ("-F", format!("number={number}")),
+        ("-f", format!("target={target}")),
+    ];
+    let out = graphql(gh, dir, MERGE_FACTS, &vars, repo.target(), overlay).await?;
+    let data: MergeFactsData = graphql_data(&out)?;
+    let viewer = data.viewer.login;
+    let facts = data
+        .repository
+        .and_then(|r| Some((r.pull_request?, r.target.head())))
+        .map(|(raw, target_head)| MergeFacts {
+            target_head,
+            head_ref: raw.pr.head_ref_name.clone(),
+            fork: raw.pr.is_cross_repository,
+            author: raw.author.map(|a| a.login),
+            viewer,
+            github_queue: raw.is_merge_queue_enabled,
+            merged: raw.merge_commit,
+            status: parse_pr(raw.pr),
+        });
+    Ok((facts, data.rate_limit.map(Quota::from)))
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Push {
+    pub after: String,
+    #[serde(default)]
+    actor: Option<RawLogin>,
+}
+
+const PUSHES_READ: usize = 100;
+
+pub async fn pushes(
+    gh: &Path,
+    dir: &Path,
+    repo: &Repository,
+    head_ref: &str,
+    overlay: &[(String, String)],
+) -> Result<Vec<Push>> {
+    let out = Exec::new(gh)
+        .cwd(dir)
+        .args(["api", "--method", "GET", "--hostname", &repo.host])
+        .arg(format!("repos/{}/{}/activity", repo.owner, repo.name))
+        .arg("-f")
+        .arg(format!("ref=refs/heads/{head_ref}"))
+        .arg("-F")
+        .arg(format!("per_page={PUSHES_READ}"))
+        .envs(overlay.iter().cloned())
+        .timeout(Duration::from_secs(30))
+        .run()
+        .await?;
+    serde_json::from_str(&out.stdout).map_err(|e| CoreError::OutputParse {
+        program: "gh api".into(),
+        detail: e.to_string(),
+    })
+}
+
+pub fn pushed_only_by(login: &str, pushes: &[Push], head: &str, trusted: Option<&str>) -> bool {
+    let Some(from) = pushes.iter().position(|p| p.after == head) else {
+        return false;
+    };
+    let since = &pushes[from..];
+    let known = since
+        .iter()
+        .position(|p| Some(p.after.as_str()) == trusted)
+        .or((pushes.len() < PUSHES_READ).then_some(since.len()));
+    known.is_some_and(|known| {
+        since[..known].iter().all(|p| {
+            p.actor
+                .as_ref()
+                .is_some_and(|a| a.login.eq_ignore_ascii_case(login))
+        })
+    })
+}
+
+pub async fn open_pr_of(
+    gh: &Path,
+    dir: &Path,
+    repo: &Repository,
+    branch: &str,
+    overlay: &[(String, String)],
+) -> Result<Option<PrStatus>> {
+    let vars = [("-f", format!("branch={branch}"))];
+    let out = graphql(gh, dir, BY_BRANCH, &vars, repo.target(), overlay).await?;
+    let (pr, _) = pr_for_branch(&out, branch, None)?;
+    Ok(pr.map(parse_pr).filter(|pr| pr.state == PrState::Open))
+}
+
 pub async fn pr_status(
     gh: &Path,
     worktree: &Path,
@@ -996,7 +1241,7 @@ pub async fn merge_pr(
     auto: bool,
     overlay: &[(String, String)],
 ) -> Result<()> {
-    let mut args = vec!["pr", "merge", pr_ref, method.flag()];
+    let mut args = vec!["pr", "merge", pr_ref, merge_flag(method)];
     if auto {
         args.push("--auto");
     }
@@ -1005,6 +1250,45 @@ pub async fn merge_pr(
         .args(args)
         .envs(overlay.iter().cloned())
         .timeout(Duration::from_secs(60))
+        .run()
+        .await?;
+    Ok(())
+}
+
+pub async fn merge_pinned(
+    gh: &Path,
+    dir: &Path,
+    repo: &Repository,
+    number: u32,
+    method: MergeMethod,
+    head: &str,
+    overlay: &[(String, String)],
+) -> Result<()> {
+    Exec::new(gh)
+        .cwd(dir)
+        .args(["pr", "merge", &number.to_string(), merge_flag(method)])
+        .args(["--match-head-commit", head, "--repo", &repo.to_string()])
+        .envs(overlay.iter().cloned())
+        .timeout(Duration::from_secs(60))
+        .run()
+        .await?;
+    Ok(())
+}
+
+pub async fn retarget(
+    gh: &Path,
+    dir: &Path,
+    repo: &Repository,
+    number: u32,
+    base: &str,
+    overlay: &[(String, String)],
+) -> Result<()> {
+    Exec::new(gh)
+        .cwd(dir)
+        .args(["pr", "edit", &number.to_string(), "--base", base])
+        .args(["--repo", &repo.to_string()])
+        .envs(overlay.iter().cloned())
+        .timeout(Duration::from_secs(30))
         .run()
         .await?;
     Ok(())

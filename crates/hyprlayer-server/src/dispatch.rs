@@ -106,10 +106,11 @@ use hyprlayer_models::{
     ClaudeWorktreeAnswer, ClaudeWorktreeEvent, ClientRef, ContextBreakdown, HostStats,
     LeadCodexSignIn, LeadHandoverUpdate, LeadMemoryRequest, LeadMessage, LeadMessageDraft,
     LeadMessageReceipt, LeadPeer, LeadQueueItem, LeadReview, LeadReviewDecision, LeadThread,
-    LeadThreadBrief, LeadView, LeadWriteScope, MessageDelivery, PendingPrompt, PermissionDecision,
-    PromptAnswer, PtyAgent, PtyControlOutcome, RevealTarget, ScreenPrompt, ScriptRuntime,
-    SessionContext, SessionRev, SessionTurns, SpawnPtyAgentRequest, SpawnSessionRequest,
-    SpawnedAgent, TerminalTheme, WaitOutcome, WaitUntil, Wake, WakeCondition,
+    LeadThreadBrief, LeadView, LeadWriteScope, MergeApproval, MergeJoinPreview, MergeLine,
+    MergePlace, MessageDelivery, PendingPrompt, PermissionDecision, PromptAnswer, PtyAgent,
+    PtyControlOutcome, RevealTarget, ScreenPrompt, ScriptRuntime, SessionContext, SessionRev,
+    SessionTurns, SpawnPtyAgentRequest, SpawnSessionRequest, SpawnedAgent, TerminalTheme,
+    WaitOutcome, WaitUntil, Wake, WakeCondition,
 };
 use hyprlayer_proto::{StaleTranscript, WireError};
 
@@ -1854,13 +1855,108 @@ impl Dispatch for Server {
 
     async fn detach_workstream_pr(&self, id: String) -> Result<(), WireError> {
         self.runtime.workstreams().find(&id).await.wire()?;
-        self.runtime.workstreams().set_pr(&id, None).await.wire()
+        self.runtime.workstreams().detach_pr(&id).await.wire()
     }
 
     async fn merge_workstream_pr(&self, id: String, method: MergeMethod) -> Result<(), WireError> {
         self.runtime
             .workstreams()
             .merge_pr(&id, method)
+            .await
+            .wire()
+    }
+
+    async fn list_merge_lines(&self, project_path: String) -> Result<Vec<MergeLine>, WireError> {
+        self.runtime.merge_lines().list(&project_path).await.wire()
+    }
+
+    async fn preview_merge_join(
+        &self,
+        workstream_id: String,
+    ) -> Result<MergeJoinPreview, WireError> {
+        self.runtime
+            .merge_lines()
+            .preview(&workstream_id)
+            .await
+            .wire()
+    }
+
+    async fn get_merge_method(&self, project_path: String) -> Result<MergeMethod, WireError> {
+        self.runtime
+            .merge_lines()
+            .method(&project_path)
+            .await
+            .wire()
+    }
+
+    async fn set_merge_method(
+        &self,
+        project_path: String,
+        method: MergeMethod,
+    ) -> Result<(), WireError> {
+        self.runtime
+            .merge_lines()
+            .set_method(&project_path, method)
+            .await
+            .wire()
+    }
+
+    async fn join_merge_line(
+        &self,
+        workstream_id: String,
+        place: MergePlace,
+        method: Option<MergeMethod>,
+    ) -> Result<MergeLine, WireError> {
+        let by = self.started_by()?;
+        self.runtime
+            .merge_lines()
+            .join(&workstream_id, place, method, by)
+            .await
+            .wire()
+    }
+
+    async fn move_merge_entry(
+        &self,
+        workstream_id: String,
+        place: MergePlace,
+    ) -> Result<MergeLine, WireError> {
+        self.runtime
+            .merge_lines()
+            .move_entry(&workstream_id, place)
+            .await
+            .wire()
+    }
+
+    async fn take_out_merge_entry(&self, workstream_id: String) -> Result<MergeLine, WireError> {
+        self.runtime
+            .merge_lines()
+            .take_out(&workstream_id)
+            .await
+            .wire()
+    }
+
+    async fn approve_merge_group(
+        &self,
+        project_path: String,
+        target: String,
+        approval: MergeApproval,
+    ) -> Result<MergeLine, WireError> {
+        self.runtime
+            .merge_lines()
+            .approve(&project_path, &target, approval)
+            .await
+            .wire()
+    }
+
+    async fn resume_merge_line(
+        &self,
+        project_path: String,
+        target: String,
+        approval: Option<MergeApproval>,
+    ) -> Result<MergeLine, WireError> {
+        self.runtime
+            .merge_lines()
+            .resume(&project_path, &target, approval)
             .await
             .wire()
     }

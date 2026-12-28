@@ -667,6 +667,19 @@ pub(crate) fn lookup_remotes(dir: &Path) -> Vec<GitHubRemote> {
     one_per_host(&remotes_of(dir).unwrap_or_default())
 }
 
+// WHY: a rename, an ssh alias or git's own config can hide where a remote leads, so this only orders
+// the guesses, and the caller checks what a fetch brought.
+pub(crate) fn remotes_by_guess(dir: &Path, repo: &crate::pr::Repository) -> Vec<String> {
+    let path = format!("/{}/{}", repo.owner, repo.name).to_ascii_lowercase();
+    let mut remotes = remotes_of(dir).unwrap_or_default();
+    remotes.sort_by_key(|(_, url, _)| {
+        let url = url.to_ascii_lowercase().replace(':', "/");
+        let same_path = url.trim_suffix(".git").ends_with(&path);
+        (!same_path, !url.contains(&repo.host))
+    });
+    remotes.into_iter().map(|(name, ..)| name).collect()
+}
+
 fn one_per_host(remotes: &[(String, String, bool)]) -> Vec<GitHubRemote> {
     let mut picked: Vec<GitHubRemote> = Vec::new();
     for remote in github_remotes(remotes) {

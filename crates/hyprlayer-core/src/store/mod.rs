@@ -3,6 +3,7 @@ mod lead_handoffs;
 mod lead_queue;
 mod lead_threads;
 mod library;
+mod merge_lines;
 mod migrations;
 mod partial_replies;
 mod projects;

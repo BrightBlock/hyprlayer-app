@@ -12,9 +12,9 @@ use hyprlayer_core::runtime::reviews::AddReviewCommentRequest;
 use hyprlayer_core::{ScriptKind, Stage, WorktreeMode};
 use hyprlayer_models::{
     AgentCaller, AgentControlLevel, AgentWhoami, GoalLimits, GoalSource, GoalSpec,
-    LeadHandoverUpdate, LeadMessageDraft, LeadWriteScope, MessageDelivery, PromptAnswer, PtyAgent,
-    RevealTarget, ReviewSide, SessionEvent, SpawnPtyAgentRequest, SpawnSessionRequest,
-    SpawnedAgent, WaitUntil, WakeCondition,
+    LeadHandoverUpdate, LeadMessageDraft, LeadWriteScope, MergePlace, MessageDelivery,
+    PromptAnswer, PtyAgent, RevealTarget, ReviewSide, SessionEvent, SpawnPtyAgentRequest,
+    SpawnSessionRequest, SpawnedAgent, WaitUntil, WakeCondition,
 };
 use hyprlayer_proto::WireError;
 use serde_json::{Value, json};
@@ -150,6 +150,20 @@ fn plan_args() -> Value {
     } })
 }
 
+fn merge_place_arg() -> Value {
+    json!({ "type": "string", "description": "`back` (the default for a join), `next` (right behind the ones being checked), or the id of the workstream to go behind." })
+}
+
+fn merge_place(args: &Value) -> MergePlace {
+    match arg(args, "place") {
+        None | Some("back") => MergePlace::Back,
+        Some("next") => MergePlace::Next,
+        Some(workstream_id) => MergePlace::After {
+            workstream_id: workstream_id.to_string(),
+        },
+    }
+}
+
 fn queue_item_arg() -> Value {
     json!({ "type": "object", "required": ["id"], "properties": {
         "id": { "type": "string" },
@@ -180,7 +194,7 @@ fn with_props(mut base: Value, extra: Value) -> Value {
 }
 
 /// Listed only to a project's Lead.
-const LEAD_TOOLS: [&str; 7] = [
+const LEAD_TOOLS: [&str; 11] = [
     "commit_workstream",
     "lead_memory",
     "list_leads",
@@ -188,9 +202,13 @@ const LEAD_TOOLS: [&str; 7] = [
     "message_lead",
     "hand_over",
     "update_handover",
+    "merge_line",
+    "merge_line_join",
+    "merge_line_move",
+    "merge_line_take_out",
 ];
 
-const TOOLS: [Tool; 47] = [
+const TOOLS: [Tool; 51] = [
     Tool {
         name: READ_TOOLS[0],
         description: "Who this agent is to hyprlayer: its session or terminal, workstream, project and control level.",
@@ -523,6 +541,45 @@ const TOOLS: [Tool; 47] = [
         description: "Removes an item from the queue without running it.",
         read_only: false,
         schema: queue_item_arg,
+    },
+    Tool {
+        name: "merge_line",
+        description: "Lists this project's merge lines, one per target branch: the workstreams in line in order, and the ones that went out with the reason.",
+        read_only: false,
+        schema: no_args,
+    },
+    Tool {
+        name: "merge_line_join",
+        description: "Puts a workstream's open pull request in line to be tested and merged. A pull request from a fork, or with someone else's commits, is the user's to put in line.",
+        read_only: false,
+        schema: || {
+            json!({ "type": "object", "required": ["workstream_id"], "properties": {
+                "workstream_id": { "type": "string" },
+                "place": merge_place_arg(),
+                "method": { "type": "string", "enum": ["squash", "merge", "rebase"], "description": "The project's default otherwise." },
+            } })
+        },
+    },
+    Tool {
+        name: "merge_line_move",
+        description: "Moves a waiting workstream in its merge line. One being checked keeps its place, and one never goes above the pull request it sits on.",
+        read_only: false,
+        schema: || {
+            json!({ "type": "object", "required": ["workstream_id", "place"], "properties": {
+                "workstream_id": { "type": "string" },
+                "place": merge_place_arg(),
+            } })
+        },
+    },
+    Tool {
+        name: "merge_line_take_out",
+        description: "Takes a workstream out of its merge line, with the ones stacked on it. A check it is part of stops.",
+        read_only: false,
+        schema: || {
+            json!({ "type": "object", "required": ["workstream_id"], "properties": {
+                "workstream_id": { "type": "string" },
+            } })
+        },
     },
     Tool {
         name: "create_workstream",
@@ -1231,6 +1288,29 @@ pub(crate) async fn call_tool(agent: &Agent, name: &str, args: &Value) -> Result
         "queue_done" => encode(
             client
                 .finish_lead_queue_item(me.project_path.clone(), required(args, "id")?.into())
+                .await?,
+        ),
+        "merge_line" => encode(client.list_merge_lines(me.project_path.clone()).await?),
+        "merge_line_join" => encode(
+            client
+                .join_merge_line(
+                    required(args, "workstream_id")?.into(),
+                    merge_place(args),
+                    parsed(args, "method")?,
+                )
+                .await?,
+        ),
+        "merge_line_move" => {
+            required(args, "place")?;
+            encode(
+                client
+                    .move_merge_entry(required(args, "workstream_id")?.into(), merge_place(args))
+                    .await?,
+            )
+        }
+        "merge_line_take_out" => encode(
+            client
+                .take_out_merge_entry(required(args, "workstream_id")?.into())
                 .await?,
         ),
         "queue_remove" => {

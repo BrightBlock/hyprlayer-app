@@ -8,7 +8,9 @@
 pub mod agent;
 pub mod agent_control;
 pub mod goal;
+#[macro_use]
 pub mod lead_threads;
+pub mod merge_line;
 pub mod project;
 pub mod release;
 pub mod review;
@@ -41,6 +43,11 @@ pub use lead_threads::{
     LeadParty, LeadPeer, LeadReview, LeadReviewDecision, LeadReviewReason, LeadRisk, LeadThread,
     LeadThreadBrief,
 };
+pub use merge_line::{
+    MergeApproval, MergeBlock, MergeEntry, MergeEntryState, MergeGroup, MergeHold,
+    MergeJoinPreview, MergeLine, MergeLineState, MergeParty, MergePlace, MergePlaces, MergeRefusal,
+    MergeStop,
+};
 pub use project::{
     CreateStep, ProjectGlyph, ProjectIcon, ProjectRecord, ProjectSource, StepStatus, TileColor,
 };
@@ -63,5 +70,6 @@ pub use terminal::{
     PtyFirstPrompt, PtyLaunchSession, PtyLaunched, Rgb, TerminalEvent, TerminalTheme,
 };
 pub use workstream::{
-    ArchiveReport, ChildWorkstream, Workstream, WorkstreamDoc, WorkstreamStatus, WorktreeMode,
+    ArchiveReport, ChildWorkstream, MergeMethod, Workstream, WorkstreamDoc, WorkstreamStatus,
+    WorktreeMode,
 };

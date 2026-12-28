@@ -1250,6 +1250,7 @@ while :; do sleep 600 & wait $!; done
                 setup: String::new(),
                 run: "printf 'G5_SCRIPT_READY\\n'; exec sleep 600".into(),
                 archive: String::new(),
+                check: None,
             },
         ))
         .expect("set_scripts");
@@ -1734,6 +1735,7 @@ exec sleep 600
                 setup: "printf 'G5_SETUP_DONE\\n'".into(),
                 run: "printf 'G5_DOCK_RUN http://localhost:43210\\n'; exec sleep 600".into(),
                 archive: String::new(),
+                check: None,
             },
         ))
         .expect("set_scripts");

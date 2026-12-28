@@ -324,15 +324,49 @@ fn end(leaders: &[Identity]) {
         "ending {} process(es) a dead server's runs left: {found:?}",
         found.len()
     );
-    let seen: Vec<Identity> = found
+    let seen: HashSet<Identity> = found
         .iter()
         .map(|(member, _)| *member)
         .chain(leaders.iter().copied())
-        .collect::<HashSet<_>>()
-        .into_iter()
         .collect();
+    end_each(&seen.into_iter().collect::<Vec<_>>());
+}
+
+#[cfg(unix)]
+const SESSION_PASSES: usize = 3;
+
+// WHY: the caller holds the leader unreaped, so the session's id is still its own. A member can fork
+// while it is being ended, so the session is read again until it is empty.
+#[cfg(unix)]
+pub(crate) fn end_session(leader: u32) {
+    each_pass(leader, end_each);
+}
+
+#[cfg(unix)]
+pub(crate) fn kill_session(leader: u32) {
+    each_pass(leader, |left| {
+        left.iter()
+            .for_each(|&member| sys::signal(member, sys::Signal::Kill));
+    });
+}
+
+#[cfg(unix)]
+fn each_pass(leader: u32, end: impl Fn(&[Identity])) {
+    for _ in 0..SESSION_PASSES {
+        let left: Vec<Identity> = sys::in_sessions(|| vec![leader])
+            .into_iter()
+            .map(|(member, _)| member)
+            .collect();
+        if left.is_empty() {
+            return;
+        }
+        end(&left);
+    }
+}
+
+fn end_each(seen: &[Identity]) {
     let signal_each = |signal: sys::Signal| {
-        for &member in &seen {
+        for &member in seen {
             if sys::is(member) == Some(true) {
                 sys::signal(member, signal);
             }
@@ -560,6 +594,16 @@ mod sys {
         if leaders.is_empty() {
             return Vec::new();
         }
+        in_sessions(|| {
+            leaders
+                .iter()
+                .filter(|&&leader| is(leader) == Some(true))
+                .map(|leader| leader.pid)
+                .collect()
+        })
+    }
+
+    pub(super) fn in_sessions(once_read: impl FnOnce() -> Vec<u32>) -> Vec<(Identity, String)> {
         let me = sysinfo::Pid::from_u32(std::process::id());
         let Some(system) = (0..READ_TRIES).find_map(|_| {
             let mut system = sysinfo::System::new().ok()?;
@@ -572,10 +616,9 @@ mod sys {
         }) else {
             return Vec::new();
         };
-        let sids: Vec<sysinfo::Pid> = leaders
-            .iter()
-            .filter(|&&leader| is(leader) == Some(true))
-            .map(|leader| sysinfo::Pid::from_u32(leader.pid))
+        let sids: Vec<sysinfo::Pid> = once_read()
+            .into_iter()
+            .map(sysinfo::Pid::from_u32)
             .collect();
         let mut found: Vec<(Identity, String)> = system
             .processes()

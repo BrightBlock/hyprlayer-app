@@ -1,5 +1,7 @@
 use std::path::{Path, PathBuf};
 
+use hyprlayer_models::MergeRefusal;
+
 use crate::runtime::projects::MAX_PROJECT_ICON_MEGAPIXELS;
 use crate::scripts::ScriptKind;
 use crate::worktree::notes_guard;
@@ -11,6 +13,33 @@ fn untrusted_cert_remedy(detail: &str) -> String {
         Some(note) => format!("{UNTRUSTED_CERT_REMEDY} {note}."),
         None => UNTRUSTED_CERT_REMEDY.into(),
     }
+}
+
+fn merge_code(refusal: MergeRefusal) -> &'static str {
+    match refusal {
+        MergeRefusal::NoPr => "merge_no_pr",
+        MergeRefusal::NotOpen => "merge_not_open",
+        MergeRefusal::NotInLine => "merge_not_in_line",
+        MergeRefusal::BaseNotInLine => "merge_base_not_in_line",
+        MergeRefusal::AboveBase => "merge_above_base",
+        MergeRefusal::UnderTest => "merge_under_test",
+        MergeRefusal::Merging => "merge_merging",
+        MergeRefusal::ApprovalOutdated => "merge_approval_outdated",
+        MergeRefusal::GithubQueue => "merge_github_queue",
+        MergeRefusal::UserOnly => "merge_user_only",
+        MergeRefusal::OtherRepository => "merge_other_repository",
+    }
+}
+
+fn merge_remedy(refusal: MergeRefusal) -> Option<String> {
+    match refusal {
+        MergeRefusal::BaseNotInLine => Some("Put the pull request it sits on in line first."),
+        MergeRefusal::ApprovalOutdated => Some("Look at the line again."),
+        MergeRefusal::GithubQueue => Some("Merge it through GitHub's own queue."),
+        MergeRefusal::UserOnly => Some("Ask the user to put it in line."),
+        _ => None,
+    }
+    .map(String::from)
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -186,6 +215,15 @@ pub enum CoreError {
 
     #[error("{detail}")]
     LeadThreadInvalid { detail: String },
+
+    #[error("The line for {target} could not be read, so nothing in it merges: {detail}")]
+    MergeLineUnreadable { target: String, detail: String },
+
+    #[error("{detail}")]
+    MergeRefused {
+        refusal: MergeRefusal,
+        detail: String,
+    },
 
     #[error("{detail}")]
     WakeInvalid { detail: String },
@@ -927,6 +965,10 @@ impl CoreError {
                 Some("Read the queue again; never start an item that left it.".into())
             }
             CoreError::LeadQueueInvalid { .. } | CoreError::LeadThreadInvalid { .. } => None,
+            CoreError::MergeRefused { refusal, .. } => merge_remedy(*refusal),
+            CoreError::MergeLineUnreadable { .. } => {
+                Some("Update the Hyprlayer server on this host.".into())
+            }
             CoreError::LeadNeedsBranch { .. } => Some(
                 "Check out a branch that has a commit in the project's folder, then message the Lead again."
                     .into(),
@@ -1226,6 +1268,8 @@ impl CoreError {
                 "invalid_arguments"
             }
             CoreError::WakeInvalid { .. } => "invalid_arguments",
+            CoreError::MergeRefused { refusal, .. } => merge_code(*refusal),
+            CoreError::MergeLineUnreadable { .. } => "merge_line_unreadable",
             CoreError::PtyControlFailed { .. } => "pty_control_failed",
             CoreError::PromptAnswered { .. } => "prompt_answered",
             CoreError::PromptNotFound { .. } => "prompt_not_found",

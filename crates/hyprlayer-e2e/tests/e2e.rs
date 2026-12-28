@@ -32,6 +32,7 @@ mod leads_across_projects;
 mod library_mail;
 mod liveness;
 mod long_session_open;
+mod merge_line;
 mod mid_turn_messages;
 mod notes_folder_missing;
 mod notes_junctions;

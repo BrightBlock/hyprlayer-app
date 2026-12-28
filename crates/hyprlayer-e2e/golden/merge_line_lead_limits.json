@@ -1,0 +1,83 @@
+{
+  "scenario": "merge_line_lead_limits",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "refusals": [
+              {
+                "failed": true,
+                "said": "merge_user_only: #2 has work by someone else, so only the user puts it in line."
+              },
+              {
+                "failed": true,
+                "said": "merge_user_only: #3 has work by someone else, so only the user puts it in line."
+              }
+            ]
+          },
+          "guard": "one with a stranger's push and one a stranger opened are both refused",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "merges": [
+              "#1 --squash main"
+            ]
+          },
+          "guard": "the user's own goes in line, and in bypass it merges without an OK",
+          "ok": true
+        }
+      ],
+      "step": "a Lead puts in line only what the user wrote"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "agent": "agent_control_denied",
+            "lead": [
+              "agent_control_denied",
+              "agent_control_denied",
+              "agent_control_denied",
+              "agent_control_denied"
+            ]
+          },
+          "guard": "the Lead is refused each of them, and an agent that isn't the Lead can't join",
+          "ok": true
+        }
+      ],
+      "step": "the OK, starting again, the method and the check stay the user's"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "merges": [
+              "#1 --squash main",
+              "#4 --squash main"
+            ],
+            "waits": true
+          },
+          "guard": "it waits for the user, and merges once they said OK",
+          "ok": true
+        }
+      ],
+      "step": "a stranger's commit on a waiting entry needs the OK, in bypass too"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "heard": true,
+            "sessions": 1,
+            "told": 1
+          },
+          "guard": "its agent hears why, the entry says so, no new agent starts, and the same commit isn't told twice",
+          "ok": true
+        }
+      ],
+      "step": "one that fails is handed to its own agent, once for each commit"
+    }
+  ]
+}

@@ -272,7 +272,7 @@ impl AgentControlService<'_> {
         match seat {
             Some(LeadSeat { lead, sitting, .. }) if sitting.as_deref() == Some(&lead) => Ok(()),
             Some(_) => Err(denied("another Lead has taken over this project")),
-            None => Err(denied("only a project's Lead talks to other projects")),
+            None => Err(denied("only a project's Lead may do this")),
         }
     }
 
@@ -552,7 +552,7 @@ impl AgentControlService<'_> {
         Ok(true)
     }
 
-    async fn lead_mode(&self, project: &str) -> Result<Option<PermissionMode>> {
+    pub(crate) async fn lead_mode(&self, project: &str) -> Result<Option<PermissionMode>> {
         let Some((_, lead)) = self.seated(project).await? else {
             return Ok(None);
         };

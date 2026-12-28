@@ -152,6 +152,7 @@ fn gpui_workspace_extras() {
                 setup: String::new(),
                 run: "echo up".into(),
                 archive: String::new(),
+                check: None,
             },
         ))
         .expect("set_scripts");

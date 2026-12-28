@@ -85,6 +85,7 @@ pub const TOOL_INSTALL: &str = "tool_install";
 pub const SETUP_STATUS: &str = "setup_status";
 pub const LEAD_CODEX_SIGN_IN: &str = "lead_codex_sign_in";
 pub const CLI_AUTO_UPDATE: &str = "cli_auto_update";
+pub const MERGE_LINE: &str = "merge_line";
 
 /// The hello features a peer announced.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -118,6 +119,7 @@ pub struct Features {
     pub setup_status: bool,
     pub lead_codex_sign_in: bool,
     pub cli_auto_update: bool,
+    pub merge_line: bool,
 }
 
 impl Features {
@@ -151,6 +153,7 @@ impl Features {
         setup_status: true,
         lead_codex_sign_in: true,
         cli_auto_update: true,
+        merge_line: true,
     };
 
     /// Unknown names are a newer peer's, so they are ignored.
@@ -186,6 +189,7 @@ impl Features {
             setup_status: has(SETUP_STATUS),
             lead_codex_sign_in: has(LEAD_CODEX_SIGN_IN),
             cli_auto_update: has(CLI_AUTO_UPDATE),
+            merge_line: has(MERGE_LINE),
         }
     }
 
@@ -220,6 +224,7 @@ impl Features {
             (self.setup_status, SETUP_STATUS),
             (self.lead_codex_sign_in, LEAD_CODEX_SIGN_IN),
             (self.cli_auto_update, CLI_AUTO_UPDATE),
+            (self.merge_line, MERGE_LINE),
         ]
         .into_iter()
         .filter(|&(on, _)| on)

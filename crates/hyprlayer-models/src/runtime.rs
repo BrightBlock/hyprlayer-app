@@ -53,6 +53,10 @@ pub enum RuntimeEvent {
         thread_id: String,
         project_paths: Vec<String>,
     },
+    MergeLineChanged {
+        project_path: String,
+        target: String,
+    },
     PrStatusChanged {
         workstream_id: String,
         /// The row's `observed_pr` changed, so workstream lists are stale too.

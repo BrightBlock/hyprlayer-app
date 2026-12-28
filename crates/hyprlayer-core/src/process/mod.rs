@@ -35,6 +35,8 @@ const BOUNDED_DRAIN: Duration = Duration::from_millis(500);
 const BOUNDED_REAP: Duration = Duration::from_secs(2);
 #[cfg(unix)]
 const TERM_GRACE: Duration = Duration::from_secs(2);
+#[cfg(unix)]
+const EXIT_POLL: Duration = Duration::from_millis(50);
 const LOCK_POLL: Duration = Duration::from_millis(250);
 const WRITE_RECHECK: Duration = Duration::from_millis(250);
 const STDERR_TAIL_CHARS: usize = 2000;
@@ -271,22 +273,30 @@ impl Exec {
 
         let mut child = self.spawn_child(Mode::Unfed)?;
         let mut group = GroupGuard::new(&child, self.fate)?;
+        group.whole_session = self.ends_with_child;
         let mut pipes = Pipes::new(&mut child, ring_bytes);
         let deadline = tokio::time::sleep(self.timeout);
         tokio::pin!(deadline);
+        let leader = child.id();
+        let unreaped = cfg!(unix) && self.ends_with_child;
 
         let ended = loop {
             tokio::select! {
                 _ = pipes.pump(), if pipes.open() => {}
-                status = child.wait() => break Ended::Exited(status),
+                () = left_unreaped(leader), if unreaped => break Ended::Left,
+                status = child.wait(), if !unreaped => break Ended::Exited(status),
                 _ = &mut deadline => break Ended::TimedOut,
                 _ = &mut cancelled => break Ended::Cancelled,
             }
         };
+        if self.ends_with_child {
+            group.end_tree().await;
+        }
         let timed_out = matches!(ended, Ended::TimedOut);
         let was_cancelled = matches!(ended, Ended::Cancelled);
         let status = match ended {
             Ended::Exited(status) => Some(status.map_err(CoreError::Io)?),
+            Ended::Left => Some(child.wait().await.map_err(CoreError::Io)?),
             Ended::TimedOut | Ended::Cancelled => {
                 group.kill();
                 let _ = child.start_kill();
@@ -566,6 +576,7 @@ pub struct BoundedOutput {
 }
 
 enum Ended {
+    Left,
     Exited(std::io::Result<std::process::ExitStatus>),
     TimedOut,
     Cancelled,
@@ -735,6 +746,7 @@ fn discard_rest(mut pipe: impl tokio::io::AsyncRead + Unpin + Send + 'static) {
 // with a killed server, and a disarmed guard clears that first to leave a finished run's processes alone.
 struct GroupGuard {
     record: RunRecord,
+    whole_session: bool,
     #[cfg(unix)]
     pgid: Option<u32>,
     #[cfg(windows)]
@@ -748,6 +760,7 @@ impl GroupGuard {
         {
             Ok(Self {
                 record,
+                whole_session: false,
                 pgid: child.id(),
             })
         }
@@ -766,7 +779,11 @@ impl GroupGuard {
                 .ok_or_else(|| std::io::Error::other("child already reaped"))
                 .and_then(job::resume_process);
             match resumed {
-                Ok(()) => Ok(Self { record, job }),
+                Ok(()) => Ok(Self {
+                    record,
+                    whole_session: false,
+                    job,
+                }),
                 Err(e) => {
                     if let Some(job) = &job {
                         job.terminate();
@@ -778,7 +795,10 @@ impl GroupGuard {
         #[cfg(not(any(unix, windows)))]
         {
             let _ = fate;
-            Ok(Self { record })
+            Ok(Self {
+                record,
+                whole_session: false,
+            })
         }
     }
 
@@ -791,6 +811,18 @@ impl GroupGuard {
         if let Some(job) = &self.job {
             job.terminate();
         }
+    }
+
+    async fn end_tree(&self) {
+        #[cfg(unix)]
+        if let Some(leader) = self.pgid {
+            let _ = tokio::task::spawn_blocking(move || sessions::end_session(leader)).await;
+        }
+        #[cfg(windows)]
+        if let Some(job) = &self.job {
+            end_tree(job).await;
+        }
+        self.kill();
     }
 
     // WHY: SIGTERM first, so a `git` removes its `index.lock` on its way out. A writing run's git
@@ -841,8 +873,25 @@ fn exited_unreaped(pid: u32) -> bool {
     found == 0 && unsafe { info.si_pid() } != 0
 }
 
+// WHY: an unreaped leader keeps its session's id from reuse while the rest of the session is ended.
+#[cfg(unix)]
+async fn left_unreaped(leader: Option<u32>) {
+    while leader.is_some_and(|pid| !exited_unreaped(pid)) {
+        tokio::time::sleep(EXIT_POLL).await;
+    }
+}
+
+#[cfg(not(unix))]
+async fn left_unreaped(_: Option<u32>) {
+    std::future::pending().await
+}
+
 impl Drop for GroupGuard {
     fn drop(&mut self) {
+        #[cfg(unix)]
+        if let Some(leader) = self.pgid.filter(|_| self.whole_session) {
+            sessions::kill_session(leader);
+        }
         self.kill();
         self.record.release();
     }

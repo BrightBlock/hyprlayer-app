@@ -228,21 +228,21 @@ lags and receives `RecvError::Lagged`.
 
 ## Services
 
-Nineteen handles, each borrowed from the runtime for the duration of one call:
+Twenty handles, each borrowed from the runtime for the duration of one call:
 
 ```rust
 runtime.settings()   runtime.providers()  runtime.sessions()   runtime.projects()
 runtime.library()    runtime.agents()     runtime.prompts()    runtime.workstreams()
 runtime.attachments() runtime.terminals() runtime.scripts()    runtime.reviews()
 runtime.skills()     runtime.account()    runtime.goals()      runtime.agent_control()
-runtime.pty_controls() runtime.avatars() runtime.setup()
+runtime.pty_controls() runtime.avatars() runtime.setup()       runtime.merge_lines()
 ```
 
 Each handle's operational request/result types live in that service's module and
 are supported alongside it: `hyprlayer_core::runtime::{settings_service,
 providers, sessions, projects, library, agents, prompts, workstreams,
 attachments, terminals, scripts, reviews, skills, account, goals, agent_control,
-agent_control::pty_controls, avatars, setup}`. The handles
+agent_control::pty_controls, avatars, setup, merge_line}`. The handles
 themselves are also re-exported at the crate root.
 
 Every method takes `&self` and returns `Result<T>` unless shown otherwise.
@@ -660,6 +660,70 @@ not; a `subscribe()` receiver hears every one. While a goal is running or paused
 session carries a `GoalBrief` in `Session.goal`; an ended goal is read with `get`. The
 `goal_met` and `goal_server_restart` E2E scenarios are its headless tests, and
 `verify-goal-runners` models the runner protocol.
+
+### `MergeLineService`
+
+`list(&str)` by project, `preview(&str)`, `join(&str, MergePlace, Option<MergeMethod>,
+StartedBy)`, `move_entry(&str, MergePlace)` and `take_out(&str)` by workstream,
+`approve(project, target, MergeApproval)`, `resume(project, target, Option<MergeApproval>)`,
+`method(&str)` and
+`set_method(&str, MergeMethod)`.
+
+A merge line holds the pull requests of one project that wait to merge into one target
+branch of one repository. The repository comes from the first pull request's address, every `gh` call names it,
+and one from another repository is refused as `merge_other_repository`. Names don't say
+where a remote leads (a rename, an ssh alias, git's own settings), so the runner tries the project's remotes, best guess
+first, and uses the one whose target branch is at the commit GitHub gives for the pull requests' repository. When none
+is, it looks again a few times, since a push can land between the two reads. Then the line is `held` with `no_remote`
+and says what differs, and nothing is tested or merged until a retry finds them equal. `store/merge_lines.rs` keeps each as one JSON row, and every change is one
+transaction followed by a `MergeLineChanged`. `merge_line/` holds the transitions as pure
+functions; `runtime/merge_line/runner.rs` has the one task that drives a line, from the first
+join until nothing is left in it. `verify-merge-line` models it.
+
+The runner combines up to eight entries from the front with the newest target, each the way
+it will merge (`merge.method`: `squash`, `merge` or `rebase` in `.hyprlayer/settings.toml`, squash
+by default, or per entry). It does so in a checkout of its own under
+`<app data>/merge-lines/`, never in a user's worktree, and removes it when the line is done.
+There it runs the project's check command (`check` beside the other scripts) on the whole. A failure is
+narrowed down by running ever closer prefixes; the entry that breaks the group goes out
+with the end of the output. The check has `HL_WORKTREE_PATH`, `HL_BRANCH` (the target) and
+`HL_PROJECT_PATH`, gets the untracked files `worktree.copy` names (a tracked one is always the version under test, and nothing is copied through a link in the checkout), has no setup script run for it, and may take an hour.
+When it ends, or the server shuts down, so does everything still in its session (on Windows, its job).
+Without a check command, a clean combination and the pull requests' own checks decide.
+
+A group that passed merges by itself when the project's Lead runs in bypass and every commit
+in it was pushed by the signed-in GitHub user. Otherwise it waits for `approve`, whose token
+names the exact commits and the final tree. Each merge is one `gh pr merge` pinned with
+`--match-head-commit`, saved before it is asked for, and settled by reading the pull request
+back.
+
+**A push to the target in the last moment can't be ruled out from outside GitHub.** `gh` pins
+the pull request's commit, not the target, so a push that lands between the runner's last
+fetch and GitHub's merge gives a tree nobody checked. The runner sees that from the merge
+commit's tree, merges nothing more, and runs the check on the target as it now is. If it passes the line goes
+on by itself; if it fails the line stops as `target_fails`. Only GitHub's own merge queue closes that
+moment, and a target that uses one is refused as `merge_github_queue`.
+
+Two more gaps are of the same kind. Somebody can change a pull request's base in the seconds between the
+last look and the merge; GitHub has no pin for that either, and the line stops afterwards as `target_changed`.
+And two hosts with a clone each can run a line for the same repository: neither sees the other's lock, so each sees the
+other's merges as pushes to the target, and tests again.
+
+**Only the user decides what the check runs.** `.hyprlayer/settings.toml` is a tracked file, so a merged pull
+request or an agent can change it. The server keeps the command the user approved per project (`merge_checks`):
+`set_scripts` approves what it saves. While the file holds another command, or none, the line stops as
+`check_changed` with the new command as its detail; nothing runs, merges or changes a pull request's base. When the
+file changes again, the stop shows the newer command with a new `approval`. `resume` takes that `approval` and approves
+that command only, and only while the file still holds it; else it fails as `merge_approval_outdated`. A check
+starts only if its command is still the approved one once the checkout is ready, and its verdict counts only if it still
+is when that is saved. A group remembers the check it passed with, and is tested again if that changes.
+
+A branch rule that a pull request must be up to date before it merges leaves room for one at
+a time: after each merge the next is `behind` until its branch has the target merged in.
+
+An entry that went out comes back at the end once its head changes, or, when GitHub was what
+blocked it, once the reason is gone. When GitHub doesn't say why it refused, the runner also
+tries again after an hour, then after ever longer waits up to 32 hours.
 
 ### `AttachmentService`
 

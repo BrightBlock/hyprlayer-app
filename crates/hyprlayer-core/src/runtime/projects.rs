@@ -1307,6 +1307,8 @@ impl ProjectService<'_> {
                 .await?;
         }
 
+        self.runtime.merge_lines().project_leaves(path).await;
+
         // Before the files go: a git archive is purged from inside the repo.
         self.runtime
             .workstreams()

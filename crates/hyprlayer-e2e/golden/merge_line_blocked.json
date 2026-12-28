@@ -1,0 +1,46 @@
+{
+  "scenario": "merge_line_blocked",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "block": "needs_review",
+            "then": "needs_ok"
+          },
+          "guard": "nobody had to put it back in line",
+          "ok": true
+        }
+      ],
+      "step": "one that needs a review steps out, and comes back once it has it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "block": "refused",
+            "detail": "X Pull request #1 is not mergeable: a rule says no"
+          },
+          "guard": "the entry says what GitHub said, and comes back when its state there changes",
+          "ok": true
+        }
+      ],
+      "step": "GitHub refuses the merge for a reason of its own"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "asked": 2,
+            "merges": [
+              "#1 --squash main"
+            ]
+          },
+          "guard": "the line waits, reads that it merged, and doesn't ask again",
+          "ok": true
+        }
+      ],
+      "step": "the connection drops after GitHub took the request"
+    }
+  ]
+}

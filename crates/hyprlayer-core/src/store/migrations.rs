@@ -485,6 +485,18 @@ const MIGRATIONS: &[&str] = &[
     "
     ALTER TABLE lead_threads ADD COLUMN cleared_seq INTEGER;
     ",
+    "
+    CREATE TABLE merge_lines (
+        project_path TEXT NOT NULL REFERENCES projects(path) ON DELETE CASCADE,
+        target       TEXT NOT NULL,
+        line         TEXT NOT NULL,
+        PRIMARY KEY (project_path, target)
+    );
+    CREATE TABLE merge_checks (
+        project_path TEXT PRIMARY KEY REFERENCES projects(path) ON DELETE CASCADE,
+        command      TEXT NOT NULL
+    );
+    ",
 ];
 
 pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {

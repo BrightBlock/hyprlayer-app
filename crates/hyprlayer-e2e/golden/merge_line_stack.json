@@ -1,0 +1,60 @@
+{
+  "scenario": "merge_line_stack",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "group": [
+              "$WS_LOWER",
+              "$WS_MIDDLE"
+            ],
+            "upper": {
+              "kind": "waiting",
+              "place": 1
+            }
+          },
+          "guard": "the group ends before it, and it waits next with no fault of its own",
+          "ok": true
+        }
+      ],
+      "step": "a stack is checked together, up to the one that squashing would break"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "inLine": [
+              "upper"
+            ],
+            "merges": [
+              "#1 --squash main",
+              "#2 --squash main"
+            ],
+            "with": "middle"
+          },
+          "guard": "each goes into main, and the last keeps its place while its branch is brought up to date",
+          "ok": true
+        }
+      ],
+      "step": "the two below merge onto the target, base first"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "merges": [
+              "#1 --squash main",
+              "#2 --squash main",
+              "#3 --squash main"
+            ],
+            "shared": "upper"
+          },
+          "guard": "it merges last, with its own text",
+          "ok": true
+        }
+      ],
+      "step": "with main merged in and its own side kept, it goes on from its place"
+    }
+  ]
+}

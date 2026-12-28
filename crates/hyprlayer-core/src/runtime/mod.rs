@@ -12,6 +12,7 @@ pub mod image_paths;
 pub mod image_scale;
 pub(crate) mod lead_dirs;
 pub mod library;
+pub mod merge_line;
 pub mod migrations;
 mod notes;
 mod operation_locks;
@@ -141,6 +142,7 @@ pub struct HyprlayerRuntime {
     session_registry: Arc<SessionRegistry>,
     session_actors: Arc<SessionActors>,
     goal_runners: Arc<goals::GoalRunners>,
+    merge_runners: Arc<merge_line::runner::MergeRunners>,
     attribution: Arc<DocAttribution>,
     session_titler: Arc<sessions::titles::SessionTitler>,
     lead_summaries: Arc<sessions::lead_summary::LeadSummaries>,
@@ -404,6 +406,7 @@ impl HyprlayerRuntime {
                 session_registry: Arc::new(SessionRegistry::new()),
                 session_actors,
                 goal_runners: Arc::default(),
+                merge_runners: Arc::default(),
                 attribution,
                 session_titler: Arc::default(),
                 lead_summaries: Arc::default(),
@@ -596,6 +599,8 @@ impl HyprlayerRuntime {
 
         let lead_post_task = agent_control::lead_post::spawn_worker(self);
 
+        let merge_line_task = merge_line::runner::spawn_worker(self);
+
         let restart_task =
             sessions::wake::spawn_after_restart(self.goal_runners.clone(), Arc::downgrade(self));
 
@@ -700,6 +705,7 @@ impl HyprlayerRuntime {
             title_task,
             lead_summary_task,
             lead_post_task,
+            merge_line_task,
             restart_task,
             rescan_task,
             fetch_task,
@@ -840,6 +846,7 @@ impl HyprlayerRuntime {
                 let deadline = start + shutdown::TEARDOWN_BUDGET;
                 let mut tasks = std::mem::take(&mut *self.tasks.lock().await);
                 tasks.extend(self.goal_runners.take_all());
+                tasks.extend(self.merge_runners.take_all());
                 let (forced, forced_notices) = tokio::join!(
                     shutdown::stop_tasks(tasks, deadline),
                     self.land_stops(start + shutdown::STOP_LANDS, deadline),

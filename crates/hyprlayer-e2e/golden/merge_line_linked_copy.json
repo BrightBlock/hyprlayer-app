@@ -1,0 +1,21 @@
+{
+  "scenario": "merge_line_linked_copy",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "kept": [
+              true,
+              true
+            ],
+            "one": "needs_ok"
+          },
+          "guard": "nothing outside the checkout is written, and the other file is still copied",
+          "ok": true
+        }
+      ],
+      "step": "a pull request adds links named like the files the project copies, in capitals"
+    }
+  ]
+}
