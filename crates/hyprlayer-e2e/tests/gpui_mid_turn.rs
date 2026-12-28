@@ -1,7 +1,8 @@
 use std::sync::atomic::Ordering;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use hyprlayer_core::{Harness, SessionEvent, Stage};
+use hyprlayer_desktop::features::session::store::STOP_ESCALATION;
 use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::desktop::{Shell, mac, painted};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
@@ -148,6 +149,7 @@ fn gpui_mid_turn() {
     let (waiting, _) = shell.wait(SETTLE, |d| queued(d) == ["a note"]);
     let away = shell.click("transcript");
     let (_, stop) = shell.chord("session.stop");
+    let last_stop = Instant::now();
     let (returned, _) = shell.wait(SETTLE, |d| {
         idle(d) && queued(d).is_empty() && d["session"]["composer"]["text"] == "a note"
     });
@@ -168,6 +170,9 @@ fn gpui_mid_turn() {
     shell.type_text("late note");
     shell.key("enter");
     let (waiting, _) = shell.wait(SETTLE, |d| queued(d) == ["late note"]);
+    // WHY: the last Stop's check then comes due before this one's turn has ended.
+    let due = STOP_ESCALATION.saturating_sub(last_stop.elapsed());
+    shell.wait(due.saturating_sub(Duration::from_millis(500)), |_| false);
     shell.link().stalled.store(true, Ordering::Relaxed);
     let stop = shell.click("composer:stop");
     let (_, searching) = shell.chord("search.open");
