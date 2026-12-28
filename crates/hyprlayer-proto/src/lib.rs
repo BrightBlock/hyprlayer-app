@@ -80,6 +80,7 @@ pub const SEND_NOW: &str = "send_now";
 pub const ANTIGRAVITY_HARNESS: &str = "antigravity_harness";
 pub const SESSION_CONTEXT: &str = "session_context";
 pub const LEAD_THREADS: &str = "lead_threads";
+pub const LEAD_THREAD_CLEAR: &str = "lead_thread_clear";
 pub const TOOL_INSTALL: &str = "tool_install";
 pub const SETUP_STATUS: &str = "setup_status";
 pub const LEAD_CODEX_SIGN_IN: &str = "lead_codex_sign_in";
@@ -112,6 +113,7 @@ pub struct Features {
     pub antigravity_harness: bool,
     pub session_context: bool,
     pub lead_threads: bool,
+    pub lead_thread_clear: bool,
     pub tool_install: bool,
     pub setup_status: bool,
     pub lead_codex_sign_in: bool,
@@ -144,6 +146,7 @@ impl Features {
         antigravity_harness: true,
         session_context: true,
         lead_threads: true,
+        lead_thread_clear: true,
         tool_install: true,
         setup_status: true,
         lead_codex_sign_in: true,
@@ -178,6 +181,7 @@ impl Features {
             antigravity_harness: has(ANTIGRAVITY_HARNESS),
             session_context: has(SESSION_CONTEXT),
             lead_threads: has(LEAD_THREADS),
+            lead_thread_clear: has(LEAD_THREAD_CLEAR),
             tool_install: has(TOOL_INSTALL),
             setup_status: has(SETUP_STATUS),
             lead_codex_sign_in: has(LEAD_CODEX_SIGN_IN),
@@ -211,6 +215,7 @@ impl Features {
             (self.antigravity_harness, ANTIGRAVITY_HARNESS),
             (self.session_context, SESSION_CONTEXT),
             (self.lead_threads, LEAD_THREADS),
+            (self.lead_thread_clear, LEAD_THREAD_CLEAR),
             (self.tool_install, TOOL_INSTALL),
             (self.setup_status, SETUP_STATUS),
             (self.lead_codex_sign_in, LEAD_CODEX_SIGN_IN),

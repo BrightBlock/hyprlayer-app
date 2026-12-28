@@ -349,32 +349,38 @@
               "$NOW_AGY": {
                 "brand": "Antigravity",
                 "now": "Running 1 shell command, reading 1 file…",
-                "state": "Working"
+                "state": "Working",
+                "workstream": "Now terminal"
               },
               "$NOW_ASK": {
                 "brand": "Claude",
                 "now": "Fetch · https://e2e.invalid/first second line",
-                "state": "Needs you"
+                "state": "Needs you",
+                "workstream": "Now ask"
               },
               "$NOW_BG": {
                 "brand": "Claude",
                 "now": null,
-                "state": "Background"
+                "state": "Background",
+                "workstream": "Now background"
               },
               "$NOW_CHAT": {
                 "brand": "Claude",
                 "now": "Running 4 shell commands, reading 1 file…",
-                "state": "Working"
+                "state": "Working",
+                "workstream": "Now chat"
               },
               "$NOW_Q": {
                 "brand": "Claude",
                 "now": "Which database? Use the primary",
-                "state": "Needs you"
+                "state": "Needs you",
+                "workstream": "Now question"
               },
               "$NOW_TERMINAL": {
                 "brand": "Claude",
                 "now": "Running 2 shell commands, searching for 1 pattern, calling quarterly_planning_and_forecasting, calling engineering_incident_history_archive…",
-                "state": "Working"
+                "state": "Working",
+                "workstream": "Now terminal"
               }
             }
           },
@@ -480,6 +486,57 @@
         }
       ],
       "step": "after a refused codex Lead is replaced by a Claude Lead that answers, the sidebar Lead row follows the Claude Lead"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "collapsedAfter": false,
+            "collapsedBefore": false,
+            "contained": true,
+            "noTasks": true,
+            "scrolledHost": true
+          },
+          "guard": "the Lead's tab omits TASKS, ignores session.togglePlan, clips inside the aside, and scrolls to Host",
+          "ok": true
+        }
+      ],
+      "step": "the Lead's tab shows no task list, ignores toggle-tasks, and bounds its panel at a short height"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "changesClear": true,
+            "filesClear": true,
+            "folded": true,
+            "leadLeftOpen": true,
+            "unfolded": true
+          },
+          "guard": "Changes and Files stay above tasks:header at 1180x620, and session.togglePlan folds from the Changes panel even with the Lead dock left open",
+          "ok": true
+        }
+      ],
+      "step": "a non-Lead session keeps its expanded task list at a short height with no panel content over the task header"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "askingVisible": true,
+            "chatWorkstream": "Now chat",
+            "detailBranch": null,
+            "detailWorkstream": "main",
+            "helperWorkstream": "main",
+            "leadInAgents": false,
+            "leadInWorkstreams": false,
+            "leadStillOut": true
+          },
+          "guard": "neither view lists the Lead, Agents shows the Lead-workstream helper by branch in the table and Detail, and the dock and sidebar show the Lead asking",
+          "ok": true
+        }
+      ],
+      "step": "the Agents table omits the Lead in both views, keeps a helper agent in the Lead's workstream, and shows when the Lead asks"
     }
   ]
 }
