@@ -147,6 +147,7 @@ struct Scripts {
     saved_once: bool,
     /// Saves sent; only the newest one's outcome sets `save`.
     sent: u64,
+    check_in_flight: u32,
     /// The draft the armed timer will send; a close sends it at once.
     pending: Option<ScriptSettings>,
     timer: Option<Task<()>>,
@@ -160,6 +161,22 @@ struct MergeCard {
 impl Scripts {
     fn dirty(&self) -> bool {
         matches!((&self.draft, self.saved.ready()), (Some(d), Some(s)) if script_differs(d, s))
+    }
+
+    fn should_send_check(&self, next: &ScriptSettings) -> bool {
+        self.check_in_flight > 0
+            || self.saved.ready().is_some_and(|saved| {
+                script(next, ScriptSlot::Check) != script(saved, ScriptSlot::Check)
+            })
+    }
+
+    fn wire_payload(&self, next: &ScriptSettings) -> (ScriptSettings, bool) {
+        let send_check = self.should_send_check(next);
+        let mut sent = next.clone();
+        if !send_check {
+            sent.check = None;
+        }
+        (sent, send_check)
     }
 
     fn status(&self) -> Option<&'static str> {
@@ -233,7 +250,10 @@ fn with_script(s: &ScriptSettings, kind: ScriptSlot, value: String) -> ScriptSet
 }
 
 fn script_differs(a: &ScriptSettings, b: &ScriptSettings) -> bool {
-    a.setup != b.setup || a.run != b.run || a.archive != b.archive || a.check != b.check
+    a.setup != b.setup
+        || a.run != b.run
+        || a.archive != b.archive
+        || script(a, ScriptSlot::Check) != script(b, ScriptSlot::Check)
 }
 
 const RULES_FILE: &str = ".claude/agents/lead-engineer.md";
@@ -273,6 +293,7 @@ impl ProjectSettings {
                 save: Save::Idle,
                 saved_once: false,
                 sent: 0,
+                check_in_flight: 0,
                 pending: None,
                 timer: None,
             },
@@ -855,18 +876,31 @@ impl ProjectSettings {
         let seq = self.scripts.sent;
         self.scripts.save = Save::Pending;
         let Some(client) = self.connection.read(cx).client() else {
+            self.scripts.pending = self.scripts.pending.take().or(Some(next));
             self.scripts.save = Save::Failed(UiError::disconnected());
             cx.notify();
             return;
         };
         let path = self.path.clone();
-        let sent = next.clone();
+        let (sent, send_check) = self.scripts.wire_payload(&next);
+        if send_check {
+            self.scripts.check_in_flight += 1;
+        }
         let landed = self
             .io
             .spawn(async move { client.set_scripts(path, sent).await.map_err(UiError::from) });
         cx.spawn(async move |this, cx| {
             let result = landed.await.unwrap_or_else(|_| Err(UiError::cancelled()));
             let _ = this.update(cx, |this, cx| {
+                if send_check {
+                    this.scripts.check_in_flight = this.scripts.check_in_flight.saturating_sub(1);
+                }
+                if send_check
+                    && result.is_ok()
+                    && let Load::Ready(saved) = &mut this.scripts.saved
+                {
+                    saved.check = next.check.clone();
+                }
                 let newest = seq == this.scripts.sent;
                 match result {
                     Ok(()) if newest => {
@@ -899,11 +933,12 @@ impl ProjectSettings {
             return;
         };
         let path = self.path.clone();
-        self.sync_dock_scripts(next.clone(), cx);
+        let (sent, _) = self.scripts.wire_payload(&next);
+        self.sync_dock_scripts(next, cx);
         // Detached: the send outlives the dialog.
         drop(
             self.io
-                .spawn(async move { client.set_scripts(path, next).await }),
+                .spawn(async move { client.set_scripts(path, sent).await }),
         );
     }
 

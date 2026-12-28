@@ -186,6 +186,26 @@
       "guards": [
         {
           "evidence": {
+            "checkEditApprovedAndPassed": true,
+            "checkEditSaved": true,
+            "flushSavedSetup": true,
+            "settingsRanLines": [
+              "cmd_c"
+            ],
+            "setupAutosaved": true,
+            "setupEditRanNothing": true,
+            "setupEditStillStopped": true
+          },
+          "guard": "editing Setup leaves changed Check unapproved on both autosave and close flush, while editing Check approves and runs it",
+          "ok": true
+        }
+      ],
+      "step": "live engine: editing Setup in Project Settings never approves a changed Check, while editing Check approves it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "approvalTokGuarded": true,
             "closedPrNotMerged": true,
             "githubQueueFellBack": true,

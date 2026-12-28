@@ -1699,6 +1699,139 @@ fn gpui_merge_line() {
         }),
     );
 
+    j.step("live engine: editing Setup in Project Settings never approves a changed Check, while editing Check approves it");
+    let _ = io
+        .handle()
+        .block_on(client.take_out_merge_entry(ws[3].id.clone()));
+    shell.wait(SETTLE, |d| {
+        d["shell"]["board"]["mergeLine"]["inLine"] == json!([])
+    });
+    let settings_ran_log = gh.repo.with_file_name("settings-check-ran.log");
+    let log_cmd = |tag: &str| {
+        if cfg!(windows) {
+            format!("Add-Content \"$env:HL_PROJECT_PATH/../settings-check-ran.log\" {tag}")
+        } else {
+            format!("echo {tag} >> \"$HL_PROJECT_PATH/../settings-check-ran.log\"")
+        }
+    };
+    let (cmd_a, cmd_b, cmd_c) = (log_cmd("cmd_a"), log_cmd("cmd_b"), log_cmd("cmd_c"));
+    io.handle()
+        .block_on(client.set_scripts(
+            project.clone(),
+            ScriptSettings {
+                check: Some(cmd_a),
+                ..Default::default()
+            },
+        ))
+        .expect("approve cmd_a");
+    gh.settings(Some(&cmd_b));
+
+    let p_set = project.clone();
+    shell.nav(move |n, window, cx| n.project_settings(&p_set, window, cx));
+    shell.wait(SETTLE, |d| {
+        painted(d, "psettings-script:setup")
+            && d["shell"]["projectSettings"]["scripts"]["saved"]["check"] == json!(cmd_b)
+    });
+    shell.click("psettings-script:setup");
+    shell.type_text("echo setup");
+    let (setup_autosaved, _) = shell.wait(SETTLE, |d| {
+        d["shell"]["projectSettings"]["scripts"]["status"] == json!("saved")
+            && d["shell"]["projectSettings"]["scripts"]["saved"]["setup"] == json!("echo setup")
+            && d["shell"]["projectSettings"]["scripts"]["saved"]["check"] == json!(cmd_b)
+    });
+    shell.type_text(" && true");
+    shell.key("escape");
+    shell.wait(SETTLE, |d| d["shell"]["projectSettings"].is_null());
+    let (flush_saved_setup, _) = shell.wait(SETTLE, |_| {
+        io.handle()
+            .block_on(client.get_scripts(project.clone()))
+            .is_ok_and(|s| s.setup == "echo setup && true" && s.check.as_deref() == Some(&cmd_b))
+    });
+
+    io.handle()
+        .block_on(client.join_merge_line(ws[3].id.clone(), MergePlace::Back, None))
+        .expect("join ws3 after editing setup");
+    let (setup_edit_settled, d_after_setup) = shell.wait(Duration::from_secs(30), |d| {
+        (painted(d, &resume_btn) && d["shell"]["board"]["mergeLine"]["stopDetail"] == json!(cmd_b))
+            || painted(d, &format!("card-merge-ok:{}", ws[3].id))
+    });
+    let setup_edit_still_stopped = setup_edit_settled
+        && painted(&d_after_setup, &resume_btn)
+        && d_after_setup["shell"]["board"]["mergeLine"]["stopDetail"] == json!(cmd_b);
+    let setup_edit_ran_nothing = !settings_ran_log.exists();
+
+    let p_set2 = project.clone();
+    shell.nav(move |n, window, cx| n.project_settings(&p_set2, window, cx));
+    shell.wait(SETTLE, |d| {
+        painted(d, "psettings-scripts")
+            && d["shell"]["projectSettings"]["scripts"]["saved"]["check"] == json!(cmd_b)
+    });
+    let scripts_b = shell
+        .bounds_of("psettings-scripts")
+        .expect("psettings-scripts bounds");
+    dispatch_pointer(
+        &mut shell,
+        [PlatformInput::Scroll(ScrollEvent {
+            position: point(
+                scripts_b.origin.x + scripts_b.size.width * 0.5,
+                scripts_b.origin.y + px(200.0),
+            ),
+            delta: ScrollDelta::Pixels(point(px(0.0), px(-360.0))),
+            ..Default::default()
+        })],
+    );
+    shell.wait(SETTLE, |d| painted(d, "psettings-script:check"));
+    shell.click("psettings-script:check");
+    shell.key(if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    });
+    shell.type_text(&cmd_c);
+    let (check_edit_saved, _) = shell.wait(SETTLE, |d| {
+        d["shell"]["projectSettings"]["scripts"]["status"] == json!("saved")
+            && d["shell"]["projectSettings"]["scripts"]["saved"]["check"] == json!(cmd_c)
+    });
+    shell.key("escape");
+    shell.wait(SETTLE, |d| d["shell"]["projectSettings"].is_null());
+    let (check_edit_approved_and_passed, _) = shell.wait(Duration::from_secs(60), |d| {
+        !painted(d, &resume_btn) && painted(d, &format!("card-merge-ok:{}", ws[3].id))
+    });
+    let settings_ran_lines: Vec<String> = std::fs::read_to_string(&settings_ran_log)
+        .unwrap_or_default()
+        .lines()
+        .map(|l| l.trim().to_string())
+        .collect();
+    let ran_only_cmd_c = settings_ran_lines == ["cmd_c"];
+    io.handle()
+        .block_on(client.set_scripts(
+            project.clone(),
+            ScriptSettings {
+                check: Some(LIVE_CHECK.to_string()),
+                ..Default::default()
+            },
+        ))
+        .expect("restore live check after settings proof");
+    j.guard(
+        "editing Setup leaves changed Check unapproved on both autosave and close flush, while editing Check approves and runs it",
+        setup_autosaved
+            && flush_saved_setup
+            && setup_edit_still_stopped
+            && setup_edit_ran_nothing
+            && check_edit_saved
+            && check_edit_approved_and_passed
+            && ran_only_cmd_c,
+        json!({
+            "setupAutosaved": setup_autosaved,
+            "flushSavedSetup": flush_saved_setup,
+            "setupEditStillStopped": setup_edit_still_stopped,
+            "setupEditRanNothing": setup_edit_ran_nothing,
+            "checkEditSaved": check_edit_saved,
+            "checkEditApprovedAndPassed": check_edit_approved_and_passed,
+            "settingsRanLines": settings_ran_lines,
+        }),
+    );
+
     j.step("regressions 3, 6, 9: waiting question beats Merged, stale Merged PR ignored, OK button checks approval token, GithubQueue falls back only for github_queue");
     let _ = io
         .handle()
@@ -1773,10 +1906,22 @@ fn gpui_merge_line() {
             && d["shell"]["changes"]["pr"]["number"] == 418
             && d["shell"]["changes"]["pr"]["merge"]["can"] == true
     });
-    shell.click("changes-pr-merge");
-    shell.wait(SETTLE, |d| painted(d, "changes-pr-merge:squash"));
+    shell.next_frames(3);
+    for _ in 0..3 {
+        if !painted(&shell.dump(), "changes-pr-merge:squash") {
+            shell.click("changes-pr-merge");
+            shell.wait(SETTLE, |d| painted(d, "changes-pr-merge:squash"));
+        }
+        shell.click("changes-pr-merge:squash");
+        if shell.dump()["shell"]["changes"]["pr"]["merging"] == true
+            || !fake_gh::merges(&gh.state)
+                .iter()
+                .all(|m| m != "#418 --squash main")
+        {
+            break;
+        }
+    }
     let proj_away = project.clone();
-    shell.click("changes-pr-merge:squash");
     shell.nav(move |n, _, cx| {
         n.changes = None;
         n.go(Route::project(&proj_away), cx);
