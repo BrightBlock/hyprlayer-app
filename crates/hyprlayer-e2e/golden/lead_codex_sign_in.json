@@ -328,6 +328,30 @@
       "guards": [
         {
           "evidence": {
+            "loginsAfterPress1": 0,
+            "loginsAfterSwap": 0,
+            "press1Exit": 0,
+            "statusAfterRestartRefusal": {
+              "own": true,
+              "signedIn": false
+            },
+            "statusAfterSwap": {
+              "own": true,
+              "signedIn": true
+            },
+            "swapKept": true,
+            "swapPressExit": 0
+          },
+          "guard": "the press and its refusal survive server restarts, and swapping the stand-in file by hand clears the refusal so the next press keeps it",
+          "ok": true
+        }
+      ],
+      "step": "a settled press survives a server restart, and swapping the stand-in login by hand clears a refused mark"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "loginCode": "lead_codex_sign_in",
             "msgCode": "lead_codex_sign_in",
             "newLogins": 0,
