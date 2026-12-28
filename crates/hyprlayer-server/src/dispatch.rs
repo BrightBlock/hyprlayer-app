@@ -40,6 +40,7 @@ use hyprlayer_core::runtime::agent_control::{AgentIdentity, Cut};
 use hyprlayer_core::runtime::agents::{BundleInstall, BundleReport, BundleStatus};
 use hyprlayer_core::runtime::attachments::{ImportAttachmentRequest, SaveAttachmentRequest};
 use hyprlayer_core::runtime::avatars::AvatarFormat;
+use hyprlayer_core::runtime::cli_auto_update::CliAutoUpdateOutcome;
 use hyprlayer_core::runtime::goals::{DeriveGoalRequest, GoalPatch, StartGoalRequest};
 use hyprlayer_core::runtime::image_scale::ImageFit;
 use hyprlayer_core::runtime::image_scale::ImageHold;
@@ -2329,6 +2330,17 @@ impl Dispatch for Server {
 
     async fn update_hyprlayer_cli(&self) -> Result<CliUpdateResult, WireError> {
         self.runtime.settings().update_hyprlayer_cli().await.wire()
+    }
+
+    async fn auto_update_hyprlayer_cli(
+        &self,
+        app_version: String,
+    ) -> Result<CliAutoUpdateOutcome, WireError> {
+        Ok(self
+            .runtime
+            .settings()
+            .auto_update_hyprlayer_cli(app_version)
+            .await)
     }
 
     async fn install_hyprlayer_cli(&self, method: CliInstallMethodId) -> Result<(), WireError> {

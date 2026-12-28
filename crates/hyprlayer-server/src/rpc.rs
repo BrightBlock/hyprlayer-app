@@ -39,6 +39,7 @@ use hyprlayer_core::review::diff::{ReviewFileList, ReviewFileSides};
 use hyprlayer_core::runtime::account::{AccountStatus, SignInStart};
 use hyprlayer_core::runtime::agents::{BundleInstall, BundleReport, BundleStatus};
 use hyprlayer_core::runtime::avatars::AvatarFormat;
+use hyprlayer_core::runtime::cli_auto_update::CliAutoUpdateOutcome;
 use hyprlayer_core::runtime::goals::{DeriveGoalRequest, GoalPatch, StartGoalRequest};
 use hyprlayer_core::runtime::image_format::ImageFormat;
 use hyprlayer_core::runtime::image_scale::ImageFit;
@@ -364,6 +365,7 @@ hyprlayer_proto::commands! {
     DetectCliInstallMethods: detect_cli_install_methods() -> Vec<CliInstallMethod>;
     HyprlayerCliUpdateCheck: hyprlayer_cli_update_check() -> CliUpdateCheck;
     UpdateHyprlayerCli: update_hyprlayer_cli() -> CliUpdateResult;
+    AutoUpdateHyprlayerCli: auto_update_hyprlayer_cli(app_version: String) -> CliAutoUpdateOutcome;
     InstallHyprlayerCli: install_hyprlayer_cli(method: CliInstallMethodId) -> ();
     DetectToolInstallMethods: detect_tool_install_methods() -> Vec<ToolInstallMethods>;
     InstallTool: install_tool(kind: BinaryKind, method: CliInstallMethodId) -> BinaryStatus;
@@ -555,6 +557,7 @@ impl Request {
                 | Request::TerminalResize { .. }
                 | Request::TerminalFocus { .. }
                 | Request::TerminalFrameAck { .. }
+                | Request::AutoUpdateHyprlayerCli { .. }
         )
     }
 }

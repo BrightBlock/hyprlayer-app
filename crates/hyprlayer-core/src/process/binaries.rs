@@ -2,15 +2,18 @@ use std::collections::HashMap;
 use std::env;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use hyprlayer_models::RuntimeEvent;
 use serde::{Deserialize, Serialize};
-use tokio::sync::RwLock;
+use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock, broadcast};
 
-use crate::error::Result;
-use crate::process::Exec;
+use crate::error::{CoreError, Result};
+use crate::process::{Exec, RunHold};
+
+const CLI_UPDATE_WAIT: Duration = Duration::from_secs(2);
 
 pub type MachinePath = Arc<dyn Fn() -> Option<OsString> + Send + Sync>;
 
@@ -189,6 +192,10 @@ struct Probed {
     file: Option<BinaryFingerprint>,
 }
 
+struct CliReadHold(#[allow(dead_code)] OwnedRwLockReadGuard<()>);
+
+impl RunHold for CliReadHold {}
+
 pub struct BinaryResolver {
     augmented_path: RwLock<OsString>,
     overrides: RwLock<HashMap<BinaryKind, PathBuf>>,
@@ -199,6 +206,10 @@ pub struct BinaryResolver {
     shell: Option<OsString>,
     machine_path: Option<MachinePath>,
     winget_packages: Option<PathBuf>,
+    // WHY: only try_write_owned may take the write side; callers such as project
+    // removal re-enter read_owned while already holding a read guard.
+    cli_gate: Arc<RwLock<()>>,
+    changed: OnceLock<broadcast::Sender<RuntimeEvent>>,
 }
 
 impl BinaryResolver {
@@ -226,6 +237,20 @@ impl BinaryResolver {
             winget_packages: environment
                 .var("LOCALAPPDATA")
                 .map(|local| Path::new(local).join("Microsoft/WinGet/Packages")),
+            cli_gate: Arc::new(RwLock::new(())),
+            changed: OnceLock::new(),
+        }
+    }
+
+    pub fn announce_to(&self, events: broadcast::Sender<RuntimeEvent>) {
+        let _ = self.changed.set(events);
+    }
+
+    pub async fn refresh_cli(&self) {
+        self.invalidate(BinaryKind::Hyprlayer).await;
+        self.redetect().await;
+        if let Some(events) = self.changed.get() {
+            let _ = events.send(RuntimeEvent::BinariesChanged);
         }
     }
 
@@ -308,12 +333,39 @@ impl BinaryResolver {
             .collect()
     }
 
+    pub async fn resolve_command(&self, name: &str) -> Option<PathBuf> {
+        let path = self.augmented_path.read().await.clone();
+        which_in_augmented(name, &[], &path, &self.cwd)
+    }
+
+    pub async fn enter_cli_command(&self, command_timeout: Duration) -> Result<Arc<dyn RunHold>> {
+        self.enter_cli_command_for(command_timeout.min(CLI_UPDATE_WAIT))
+            .await
+    }
+
+    pub async fn enter_cli_command_for(&self, wait: Duration) -> Result<Arc<dyn RunHold>> {
+        tokio::time::timeout(wait, self.cli_gate.clone().read_owned())
+            .await
+            .map(|guard| Arc::new(CliReadHold(guard)) as Arc<dyn RunHold>)
+            .map_err(|_| CoreError::CliUpdating)
+    }
+
+    pub fn try_lock_cli_update(&self) -> Option<OwnedRwLockWriteGuard<()>> {
+        self.cli_gate.clone().try_write_owned().ok()
+    }
+
+    pub async fn invalidate(&self, kind: BinaryKind) {
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        self.cache.write().await.remove(&kind);
+    }
+
     pub async fn resolve(&self, kind: BinaryKind) -> Option<PathBuf> {
         if let Some(p) = self.overrides.read().await.get(&kind) {
             return Some(p.clone());
         }
         let path = self.augmented_path.read().await.clone();
-        which_in_augmented(kind, &path, &self.cwd)
+        let released = kind.released_files();
+        which_in_augmented(kind.command_name(), released, &path, &self.cwd)
     }
 
     pub async fn path_instead_of(&self, command: &str) -> Option<String> {
@@ -582,8 +634,12 @@ fn build_artifact_dirs(exe: Option<&Path>) -> Vec<PathBuf> {
         .collect()
 }
 
-fn which_in_augmented(kind: BinaryKind, augmented_path: &OsString, cwd: &Path) -> Option<PathBuf> {
-    let name = kind.command_name();
+fn which_in_augmented(
+    name: &str,
+    released: &[&str],
+    augmented_path: &OsString,
+    cwd: &Path,
+) -> Option<PathBuf> {
     let forbidden = build_artifact_dirs(env::current_exe().ok().as_deref());
     let is_build_artifact = |p: &PathBuf| {
         if forbidden.is_empty() {
@@ -598,7 +654,7 @@ fn which_in_augmented(kind: BinaryKind, augmented_path: &OsString, cwd: &Path) -
     let exe = cfg!(windows).then(|| format!("{name}.exe"));
     exe.into_iter()
         .chain([name.to_string()])
-        .chain(kind.released_files().iter().map(|file| file.to_string()))
+        .chain(released.iter().map(|file| file.to_string()))
         .find_map(|file| {
             which::which_in_all(file, Some(augmented_path), cwd)
                 .ok()?
