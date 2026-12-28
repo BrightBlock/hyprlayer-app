@@ -421,13 +421,19 @@ impl Stub {
                 respond(stream, 200, &json!({ "data": inbox() }))
             }
             ("DELETE", ["session", id, "inbox", message]) => {
-                self.publish_if(id, "session.inbox.cancelled", |session, _| {
+                let order = self.publishing.lock().unwrap();
+                let cancelled = self.commit(id, |session, _| {
                     let inbox = list(session, "inbox");
                     let at = inbox.iter().position(|m| m["id"] == *message)?;
                     inbox.remove(at);
                     Some((json!({ "sessionID": id, "inboxID": message }), ()))
                 });
                 respond_empty(stream);
+                if let Some((record, ())) = cancelled {
+                    std::thread::sleep(self.control().late_cancels);
+                    self.send("session.inbox.cancelled", record);
+                }
+                drop(order);
             }
             // WHY: as 2.4.2 and 2.6.7, only a change is taken, and only one to `steer` starts a run.
             ("PATCH", ["session", id, "inbox", message]) => {
@@ -600,6 +606,11 @@ impl Stub {
         loop {
             if !pause(control.start, stop) {
                 return self.stopped(id, stop, None);
+            }
+            if control.fails_unread {
+                self.live.lock().unwrap().get_mut(id).unwrap().pending = false;
+                let error = json!({ "type": "provider.unknown", "message": "no answer" });
+                return self.end(id, "failed", json!({ "sessionID": id, "error": error }));
             }
             let Some((model, prompts, asked)) =
                 self.publish_if(id, "session.inbox.delivered", |session, _| {
@@ -1424,6 +1435,8 @@ impl Stub {
             idle_cut: on("idleCut"),
             lose_answer: on("loseAnswer"),
             parks: on("parks"),
+            fails_unread: on("failsUnread"),
+            late_cancels: ms("lateCancels"),
             cut_command: on("cutCommand"),
             command_answer: ms("commandAnswer"),
             agent: control["agent"].as_str().unwrap_or("build").to_string(),
@@ -1506,6 +1519,8 @@ struct Control {
     idle_cut: bool,
     lose_answer: bool,
     parks: bool,
+    fails_unread: bool,
+    late_cancels: Duration,
     cut_command: bool,
     command_answer: Duration,
     agent: String,

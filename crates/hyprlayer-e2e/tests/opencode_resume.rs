@@ -542,6 +542,44 @@ async fn opencode_resume() {
         json!({ "replies": replies, "leftWaiting": waiting }),
     );
 
+    j.step("a message sent now is read though the run it went to failed, and one behind it is handed back");
+    stub_delays(&sandbox, json!({ "reply": 20000 }));
+    let cut = "A turn cut for a waiting message.";
+    send(&mut j, &client, &id, cut).await;
+    sent(&mut events, cut).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let (now, behind) = ("Sent now, and read.", "Sent behind it.");
+    send_steer(&mut j, &client, &id, now, "now-read").await;
+    stub_delays(
+        &sandbox,
+        json!({ "failsUnread": true, "start": 400, "lateCancels": 300 }),
+    );
+    client
+        .send_queued_now(id.clone())
+        .await
+        .expect("send_queued_now");
+    send_steer(&mut j, &client, &id, behind, "behind-now").await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    stub_delays(&sandbox, json!({ "lateCancels": 300 }));
+    let heard_after = heard(&mut events, 7).await;
+    stub_delays(&sandbox, json!({}));
+    let waiting = stub_inbox(&sandbox, &opened);
+    j.guard(
+        "each is read or handed back, and OpenCode holds neither",
+        heard_after
+            == [
+                "end: interrupted".to_string(),
+                "reply".into(),
+                "handed back".into(),
+                "end: failed".into(),
+                format!("sent: {now}"),
+                "reply".into(),
+                "end: completed".into(),
+            ]
+            && waiting == 0,
+        json!({ "heard": heard_after, "leftWaiting": waiting }),
+    );
+
     j.step("an answer OpenCode calls settled is no warning, and a prompt it refuses is");
     let warned = |said: &str| {
         sandbox
