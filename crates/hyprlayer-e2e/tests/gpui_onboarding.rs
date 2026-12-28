@@ -2282,6 +2282,7 @@ mod capture {
         }
 
         fn save(&mut self, out_dir: &Path, name: &str) {
+            self.cx.advance_clock(Duration::from_millis(500));
             self.dump();
             let image = self
                 .cx
@@ -2413,7 +2414,7 @@ mod capture {
             drop(srv);
         }
 
-        if !lead_only && !changed_only {
+        if !lead_only && !changed_only && !phase5_only {
             {
                 let mut sb = Sandbox::new();
                 std::fs::remove_file(sb.cli_config()).expect("remove CLI config");
@@ -2603,7 +2604,7 @@ mod capture {
             }
         }
 
-        if !lead_only && !changed_only {
+        if !lead_only && !changed_only && !phase5_only {
             {
                 let sb = Sandbox::new();
                 std::fs::remove_file(sb.cli_config()).expect("remove CLI config");
@@ -2721,7 +2722,7 @@ mod capture {
             }
         }
 
-        if !lead_only {
+        if !lead_only && !phase5_only {
             let sb = Sandbox::new();
             std::fs::remove_file(sb.cli_config()).expect("remove CLI config");
             let cli = StandInSetupCli::stage(&sb, "1.6.6");
