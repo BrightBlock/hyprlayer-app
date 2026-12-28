@@ -65,7 +65,7 @@ pub struct Sandbox {
     extra_env: Vec<(&'static str, OsString)>,
     keeper: Keeper,
     #[cfg(windows)]
-    _tmp_holder: Option<std::process::Child>,
+    tmp_holder: Option<std::process::Child>,
 }
 
 impl Sandbox {
@@ -98,7 +98,7 @@ impl Sandbox {
             hyprlayer,
             keeper,
             #[cfg(windows)]
-            _tmp_holder: None,
+            tmp_holder: None,
         };
         for dir in [
             &sandbox.home,
@@ -180,7 +180,7 @@ impl Sandbox {
             .read_line(&mut held)
             .expect("hear from the shell that holds /tmp");
         assert_eq!(held.trim_end(), "held");
-        self._tmp_holder = Some(holder);
+        self.tmp_holder = Some(holder);
         self
     }
 
@@ -679,6 +679,10 @@ impl Drop for Sandbox {
             ],
             std::slice::from_ref(&self.app_data),
         );
+        #[cfg(windows)]
+        if let Some(mut holder) = self.tmp_holder.take() {
+            let _ = holder.kill().and_then(|()| holder.wait());
+        }
         if std::env::var_os("HYPRLAYER_E2E_KEEP").is_some()
             && let Some(dir) = self.dir.take()
         {
