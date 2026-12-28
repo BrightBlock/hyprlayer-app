@@ -15,6 +15,7 @@ use hyprlayer_core::codex::CodexProbe;
 use hyprlayer_core::opencode::catalog::OpencodeCatalog;
 use hyprlayer_core::runtime::projects::{BootstrapResult, ProjectView};
 use hyprlayer_core::runtime::sessions::ActiveSession;
+use hyprlayer_core::runtime::setup::SetupStatus;
 use hyprlayer_core::settings::AppSettings;
 use hyprlayer_models::{PtyAgent, RuntimeEvent, WorkstreamStatus};
 use hyprlayer_proto::WireError;
@@ -42,6 +43,7 @@ pub struct Services {
     pub connection: Entity<Connection>,
     pub io: Io,
     pub bootstrap: Entity<Query<(), BootstrapResult>>,
+    pub setup_status: Entity<Query<(), Option<SetupStatus>>>,
     pub workstreams: Entity<Query<(), Vec<WorkstreamView>>>,
     pub sessions: Entity<Query<(), Vec<ActiveSession>>>,
     pub ptys: Entity<Query<(), Vec<PtyAgent>>>,
@@ -75,10 +77,13 @@ pub fn agent_title(id: &str, cx: &App) -> Option<String> {
 }
 
 impl Services {
+    // WHY: Services holds the app's top-level Entity handles; Desktop::new wires them once.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         connection: Entity<Connection>,
         io: Io,
         bootstrap: Entity<Query<(), BootstrapResult>>,
+        setup_status: Entity<Query<(), Option<SetupStatus>>>,
         workstreams: Entity<Query<(), Vec<WorkstreamView>>>,
         sessions: Entity<Query<(), Vec<ActiveSession>>>,
         ptys: Entity<Query<(), Vec<PtyAgent>>>,
@@ -88,6 +93,7 @@ impl Services {
             connection,
             io,
             bootstrap,
+            setup_status,
             workstreams,
             sessions,
             ptys,

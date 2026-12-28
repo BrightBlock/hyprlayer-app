@@ -2,12 +2,13 @@ use std::collections::BTreeMap;
 
 use hyprlayer_core::Harness;
 use hyprlayer_core::agent_bundle::{AgentConflict, ConflictKind};
+use hyprlayer_core::hyprcli::SETUP_CLI;
 use hyprlayer_core::process::binaries::{BinaryKind, BinaryState};
 use hyprlayer_core::runtime::agent_control::inject::CODEX_LEAD_MIN;
 use hyprlayer_core::runtime::settings_service::{
     CliInstallMethod, CliInstallMethodId, ToolInstallMethods,
 };
-use hyprlayer_core::runtime::setup::{LeadNeed, SetupStatus, ThoughtsStatus};
+use hyprlayer_core::runtime::setup::{LeadNeed, SetupStatus, ThoughtsStatus, ToolStatus};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SetupStep {
@@ -107,6 +108,7 @@ pub struct InstallPlan {
     pub manual: Vec<ManualRow>,
     pub update_only: bool,
     pub can_install: bool,
+    pub can_self_update_cli: bool,
 }
 
 pub const AGENT_ORDER: [Harness; 4] = [
@@ -183,8 +185,13 @@ pub fn required_clis_ready(status: &SetupStatus) -> bool {
         && !status.cli.update.as_ref().is_some_and(|u| u.required)
 }
 
+pub fn agent_files_known(status: &SetupStatus) -> bool {
+    status.cli.binary.is_at_least(SETUP_CLI)
+}
+
 pub fn cli_ready_for_linking(status: &SetupStatus) -> bool {
     status.cli.binary.state == BinaryState::Ok
+        && agent_files_known(status)
         && !status.cli.update.as_ref().is_some_and(|u| u.required)
 }
 
@@ -196,10 +203,11 @@ pub fn any_agent_found(status: &SetupStatus) -> bool {
 }
 
 pub fn has_unsettled_conflicts(status: &SetupStatus) -> bool {
-    status
-        .agents
-        .iter()
-        .any(|agent| agent.conflicts.iter().any(|c| !c.kept))
+    status.agents_error.is_none()
+        && status
+            .agents
+            .iter()
+            .any(|agent| agent.conflicts.iter().any(|c| !c.kept))
 }
 
 pub fn all_agents_linked(status: &SetupStatus) -> bool {
@@ -213,10 +221,66 @@ pub fn all_agents_linked(status: &SetupStatus) -> bool {
 pub fn step_done(step: SetupStep, status: &SetupStatus) -> bool {
     match step {
         SetupStep::Clis => {
-            required_clis_ready(status) && all_agents_linked(status) && any_agent_found(status)
+            required_clis_ready(status)
+                && any_agent_found(status)
+                && (!agent_files_known(status) || all_agents_linked(status))
         }
         SetupStep::Lead => status.lead.chosen && status.lead.needs.is_none(),
         SetupStep::Thoughts => matches!(status.thoughts, ThoughtsStatus::Ready { .. }),
+    }
+}
+
+pub fn unfinished_steps(status: &SetupStatus) -> Vec<SetupStep> {
+    SetupStep::ALL
+        .into_iter()
+        .filter(|&step| !step_done(step, status))
+        .collect()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AutoOpenConfig {
+    Missing,
+    Error,
+    Ready,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum AutoOpenStatus<'a> {
+    Unsupported,
+    Unavailable,
+    Ready(&'a SetupStatus),
+}
+
+pub fn holds_setup_open(status: &SetupStatus) -> bool {
+    let clis = !required_clis_ready(status);
+    let lead = !status.lead.chosen && status.lead.harness.is_some() && status.lead.needs.is_none();
+    let thoughts = matches!(status.thoughts, ThoughtsStatus::Missing);
+    clis || lead || thoughts
+}
+
+pub fn should_auto_open(
+    config: AutoOpenConfig,
+    has_projects: bool,
+    status: AutoOpenStatus<'_>,
+) -> bool {
+    if config == AutoOpenConfig::Ready && has_projects {
+        return false;
+    }
+    if config == AutoOpenConfig::Error {
+        return false;
+    }
+    match status {
+        AutoOpenStatus::Unsupported => config == AutoOpenConfig::Missing,
+        AutoOpenStatus::Unavailable => false,
+        AutoOpenStatus::Ready(status) => {
+            if matches!(status.thoughts, ThoughtsStatus::ConfigError { .. }) {
+                return false;
+            }
+            if status.has_projects && !matches!(status.thoughts, ThoughtsStatus::Missing) {
+                return false;
+            }
+            holds_setup_open(status)
+        }
     }
 }
 
@@ -341,6 +405,9 @@ pub fn default_conflict_action(conflict: &AgentConflict) -> ConflictAction {
 }
 
 pub fn unsettled_conflicts(status: &SetupStatus) -> Vec<AgentConflict> {
+    if status.agents_error.is_some() {
+        return Vec::new();
+    }
     let mut by_path = BTreeMap::new();
     for agent in &status.agents {
         for conflict in &agent.conflicts {
@@ -354,7 +421,27 @@ pub fn unsettled_conflicts(status: &SetupStatus) -> Vec<AgentConflict> {
     by_path.into_values().collect()
 }
 
+pub fn kept_conflicts(status: &SetupStatus) -> Vec<AgentConflict> {
+    if status.agents_error.is_some() {
+        return Vec::new();
+    }
+    let mut by_path = BTreeMap::new();
+    for agent in &status.agents {
+        for conflict in &agent.conflicts {
+            if conflict.kept {
+                by_path
+                    .entry(conflict.path.clone())
+                    .or_insert_with(|| conflict.clone());
+            }
+        }
+    }
+    by_path.into_values().collect()
+}
+
 pub fn edited_agent_paths(status: &SetupStatus) -> Vec<String> {
+    if status.agents_error.is_some() {
+        return Vec::new();
+    }
     let mut paths: Vec<String> = status
         .agents
         .iter()
@@ -484,6 +571,30 @@ fn fallback_git_manual(cli_methods: &[CliInstallMethod]) -> Vec<ManualRow> {
         .collect()
 }
 
+fn parse_version_triple(raw: &str) -> Option<[u64; 3]> {
+    let mut parts = raw.trim().trim_start_matches('v').split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    let patch_part = parts.next().unwrap_or("0");
+    let patch_digits: String = patch_part
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    let patch = if patch_digits.is_empty() {
+        0
+    } else {
+        patch_digits.parse().ok()?
+    };
+    Some([major, minor, patch])
+}
+
+pub fn cli_update_reached(cli: &ToolStatus, target: &str) -> bool {
+    match parse_version_triple(target) {
+        Some(min) => cli.binary.is_at_least(min),
+        None => cli.binary.state == BinaryState::Ok && cli.update.is_none(),
+    }
+}
+
 fn manual_rows_for(
     kind: BinaryKind,
     update_cli: bool,
@@ -507,7 +618,11 @@ fn manual_rows_for(
             return vec![ManualRow {
                 kind,
                 label: tool_name(kind).into(),
-                command: String::new(),
+                command: if kind == BinaryKind::Hyprlayer && update_cli {
+                    "hyprlayer self-update".into()
+                } else {
+                    String::new()
+                },
                 method_id: CliInstallMethodId::Homebrew,
                 locate: true,
             }];
@@ -515,7 +630,11 @@ fn manual_rows_for(
         return Vec::new();
     };
     let command = if kind == BinaryKind::Hyprlayer && update_cli {
-        cli_update_command(primary)
+        if primary.available {
+            cli_update_command(primary)
+        } else {
+            "hyprlayer self-update".into()
+        }
     } else {
         primary.command.clone()
     };
@@ -641,6 +760,7 @@ pub fn install_plan(
                 .is_some_and(|a| a.binary.state == BinaryState::Missing)
     });
     let update_only = cli_update && !cli_missing && !git_missing && !has_ticked_missing;
+    let can_self_update_cli = cli_update && !cli_methods.iter().any(|m| m.available);
     let can_install = batch_managers.iter().any(|m| {
         !install_queue(
             m.id,
@@ -659,5 +779,6 @@ pub fn install_plan(
         manual,
         update_only,
         can_install,
+        can_self_update_cli,
     }
 }

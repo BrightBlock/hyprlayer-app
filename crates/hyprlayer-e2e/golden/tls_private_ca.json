@@ -1,0 +1,180 @@
+{
+  "scenario": "tls_private_ca",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "notesEmpty": true,
+            "skillError": {
+              "code": "skill_fetch_failed",
+              "message": "Couldn't reach the skill source: its TLS certificate isn't trusted.",
+              "remedy": "Add your network's root certificate to the system trust store (restart the Hyprlayer server on Linux), or set SSL_CERT_FILE and restart the Hyprlayer server."
+            }
+          },
+          "guard": "release notes return empty and skills search reports an untrusted certificate",
+          "ok": true
+        }
+      ],
+      "step": "without SSL_CERT_FILE, HTTPS through the proxy signed by authority A is rejected"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "skill": "proxy-check",
+            "tunneled": true,
+            "version": "9.9.9-ca"
+          },
+          "guard": "release notes and skills search both succeed through HTTPS_PROXY over authority A",
+          "ok": true
+        }
+      ],
+      "step": "with SSL_CERT_FILE set to authority A, HTTPS through HTTPS_PROXY succeeds"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "skill": "proxy-check",
+            "version": "9.9.9-ca"
+          },
+          "guard": "SSL_CERT_DIR trusts authority A",
+          "ok": true
+        }
+      ],
+      "step": "with SSL_CERT_DIR holding authority A beside non-cert files, HTTPS succeeds"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "skill": "proxy-check",
+            "version": "9.9.9-ca"
+          },
+          "guard": "malformed and corrupt PEM blocks next to authority A are skipped",
+          "ok": true
+        }
+      ],
+      "step": "with SSL_CERT_FILE holding bad blocks beside authority A, valid certs still load"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "fileNotBlamed": true,
+            "version": "9.9.9-ca"
+          },
+          "guard": "a slow SSL_CERT_DIR does not drop SSL_CERT_FILE or blame it",
+          "ok": true
+        }
+      ],
+      "step": "with a slow SSL_CERT_DIR beside a valid SSL_CERT_FILE, the file still works and is not blamed"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "notesEmpty": true,
+            "skillError": {
+              "code": "skill_fetch_failed",
+              "message": "Couldn't reach the skill source: its TLS certificate isn't trusted.",
+              "remedy": "Add your network's root certificate to the system trust store (restart the Hyprlayer server on Linux), or set SSL_CERT_FILE and restart the Hyprlayer server."
+            }
+          },
+          "guard": "authority B is rejected even while authority A is trusted",
+          "ok": true
+        }
+      ],
+      "step": "with SSL_CERT_FILE set to authority A, authority B is still rejected"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "notesEmpty": true,
+            "skillError": {
+              "code": "skill_fetch_failed",
+              "message": "Couldn't reach the skill source: its TLS certificate isn't trusted.",
+              "remedy": "Add your network's root certificate to the system trust store (restart the Hyprlayer server on Linux), or set SSL_CERT_FILE and restart the Hyprlayer server."
+            }
+          },
+          "guard": "untrusted proxy root sent in the handshake is rejected with certificate advice",
+          "ok": true
+        }
+      ],
+      "step": "when the proxy sends its untrusted root alongside the leaf, the error still gives certificate advice"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "otherClientFast": true
+          },
+          "guard": "another client's call finishes quickly while a certificate check waits on the network",
+          "ok": true
+        }
+      ],
+      "step": "a stalling certificate check does not hold up another client's request"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "expiredError": {
+              "code": "skill_fetch_failed",
+              "message": "Couldn't reach the skill source.",
+              "remedy": "Check the link and your connection, then try again."
+            },
+            "wrongHostError": {
+              "code": "skill_fetch_failed",
+              "message": "Couldn't reach the skill source.",
+              "remedy": "Check the link and your connection, then try again."
+            }
+          },
+          "guard": "wrong hostname and expired certificates are rejected without blaming an untrusted CA",
+          "ok": true
+        }
+      ],
+      "step": "hostname and expiry checks stay strict even when signed by trusted authority A"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "dirPresentedLeafRejected": true,
+            "dirSignedByLeafRejected": true,
+            "presentedLeafRejected": true,
+            "signedByLeafRejected": true
+          },
+          "guard": "a non-CA server certificate in SSL_CERT_FILE or SSL_CERT_DIR is rejected both when signing and when presented for its own host",
+          "ok": true
+        }
+      ],
+      "step": "a self-signed server certificate that is not a CA in SSL_CERT_FILE or SSL_CERT_DIR cannot vouch for any host"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "corruptDer": {
+              "alive": true,
+              "reportsUnusable": true
+            },
+            "directory": {
+              "alive": true,
+              "reportsUnusable": true
+            },
+            "missing": {
+              "alive": true,
+              "reportsUnusable": true
+            }
+          },
+          "guard": "missing, corrupt-DER, and directory SSL_CERT_FILE fall back cleanly and note the problem",
+          "ok": true
+        }
+      ],
+      "step": "with SSL_CERT_FILE missing, corrupt, or a directory, the server stays up and notes why"
+    }
+  ]
+}

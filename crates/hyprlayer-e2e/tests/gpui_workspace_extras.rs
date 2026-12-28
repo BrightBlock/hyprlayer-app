@@ -517,6 +517,7 @@ fn gpui_workspace_extras() {
     (0..6).for_each(|_| {
         shell.click("scripts-dock:tabs-left");
     });
+    shell.wait(SETTLE, |d| !painted(d, "scripts-dock:tabs-left"));
     shell.click("scripts-dock:tab:run");
     let (picked, d) = shell.wait(SETTLE, |d| scripts(d)["dock"]["tab"] == json!("run"));
     j.guard(

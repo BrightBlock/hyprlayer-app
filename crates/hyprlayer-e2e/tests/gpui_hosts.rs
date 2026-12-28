@@ -237,9 +237,12 @@ fn gpui_hosts() {
         && hosts_model(&d)["confirm"] == json!({ "kind": "remove", "destination": "e2e-three" });
     shell.click("servers-remove");
     let (gone, d) = shell.wait(SETTLE, |d| row(d, "e2e-three").is_none());
+    let (saved_gone, _) = shell.wait(SETTLE, |_| {
+        destinations(&saved(&config_dir)) == ["e2e-down"]
+    });
     j.guard(
         "Remove asks first, then forgets it",
-        asked && gone && destinations(&saved(&config_dir)) == ["e2e-down"],
+        asked && gone && saved_gone,
         json!({ "rows": servers(&d)["rows"].as_array().map(|r| r.len()) }),
     );
 

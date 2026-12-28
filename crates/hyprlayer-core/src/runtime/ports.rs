@@ -134,19 +134,88 @@ pub trait ProviderHttp: Send + Sync {
     >;
 }
 
-pub struct ReqwestProviderHttp {
+struct HttpClient {
     client: reqwest::Client,
+    unusable_cert_file: Option<String>,
+}
+
+pub struct ReqwestProviderHttp {
+    timeout: std::time::Duration,
+    cert_env: crate::tls::CertEnv,
+    client: tokio::sync::OnceCell<HttpClient>,
 }
 
 impl ReqwestProviderHttp {
-    pub fn new(timeout: std::time::Duration) -> Self {
-        let client = reqwest::Client::builder()
-            .timeout(timeout)
-            .user_agent("hyprlayer-app")
-            .build()
-            .unwrap_or_default();
-        Self { client }
+    pub fn new(timeout: std::time::Duration, env: &crate::env::RuntimeEnvironment) -> Self {
+        Self {
+            timeout,
+            cert_env: crate::tls::CertEnv::from_env(env),
+            client: tokio::sync::OnceCell::new(),
+        }
     }
+
+    async fn client(&self) -> std::result::Result<&HttpClient, ProviderHttpError> {
+        let timeout = self.timeout;
+        let cert_env = self.cert_env.clone();
+        self.client
+            .get_or_try_init(|| async move {
+                // WHY: reading SSL_CERT_FILE/SSL_CERT_DIR and Linux CA bundles performs blocking filesystem I/O.
+                tokio::task::spawn_blocking(move || build_http_client(timeout, cert_env))
+                    .await
+                    .map_err(|e| ProviderHttpError(format!("http client init failed: {e}")))
+            })
+            .await
+    }
+}
+
+fn build_http_client(timeout: std::time::Duration, cert_env: crate::tls::CertEnv) -> HttpClient {
+    let loaded = crate::tls::load(cert_env);
+    if let Some(why) = &loaded.unusable_file {
+        tracing::warn!("{why}");
+    }
+    let client = reqwest::Client::builder()
+        .timeout(timeout)
+        .user_agent("hyprlayer-app")
+        .use_preconfigured_tls(loaded.config)
+        .build()
+        .expect("reqwest client with preconfigured rustls config");
+    HttpClient {
+        client,
+        unusable_cert_file: loaded.unusable_file,
+    }
+}
+
+// WHY: macOS SecTrust returns errSecNotTrusted (-67843) when an untrusted root or self-signed leaf
+// is sent in the handshake; rustls-platform-verifier surfaces that as CertificateError::Other.
+pub(crate) fn is_untrusted_certificate(detail: &str) -> bool {
+    detail.contains("invalid peer certificate: UnknownIssuer")
+        || (detail.contains("invalid peer certificate:") && detail.contains("-67843"))
+}
+
+pub(crate) fn unusable_cert_file_note(detail: &str) -> Option<&str> {
+    detail
+        .lines()
+        .find(|line| line.starts_with("SSL_CERT_FILE is set to "))
+}
+
+fn reqwest_error(error: reqwest::Error, unusable_cert_file: Option<&str>) -> ProviderHttpError {
+    let mut message = error.to_string();
+    let mut source = std::error::Error::source(&error);
+    while let Some(cause) = source {
+        let part = cause.to_string();
+        if !part.is_empty() && !message.contains(&part) {
+            message.push_str(": ");
+            message.push_str(&part);
+        }
+        source = cause.source();
+    }
+    if is_untrusted_certificate(&message)
+        && let Some(why) = unusable_cert_file
+    {
+        message.push('\n');
+        message.push_str(why);
+    }
+    ProviderHttpError(message)
 }
 
 impl ProviderHttp for ReqwestProviderHttp {
@@ -160,7 +229,15 @@ impl ProviderHttp for ReqwestProviderHttp {
                 + 'a,
         >,
     > {
-        Box::pin(send(self.client.get(&request.url), request))
+        Box::pin(async move {
+            let http = self.client().await?;
+            send(
+                http.client.get(&request.url),
+                request,
+                http.unusable_cert_file.as_deref(),
+            )
+            .await
+        })
     }
 
     fn get_bytes<'a>(
@@ -173,7 +250,15 @@ impl ProviderHttp for ReqwestProviderHttp {
                 + 'a,
         >,
     > {
-        Box::pin(send_bytes(self.client.get(&request.url), request))
+        Box::pin(async move {
+            let http = self.client().await?;
+            send_bytes(
+                http.client.get(&request.url),
+                request,
+                http.unusable_cert_file.as_deref(),
+            )
+            .await
+        })
     }
 
     fn post_form<'a>(
@@ -187,23 +272,29 @@ impl ProviderHttp for ReqwestProviderHttp {
                 + 'a,
         >,
     > {
-        Box::pin(send(self.client.post(&request.url).form(&form), request))
+        Box::pin(async move {
+            let http = self.client().await?;
+            send(
+                http.client.post(&request.url).form(&form),
+                request,
+                http.unusable_cert_file.as_deref(),
+            )
+            .await
+        })
     }
 }
 
 async fn send(
     builder: reqwest::RequestBuilder,
     request: ProviderHttpRequest,
+    unusable_cert_file: Option<&str>,
 ) -> std::result::Result<ProviderHttpResponse, ProviderHttpError> {
     let max_bytes = request.max_bytes;
-    let response = send_request(builder, request).await?;
+    let response = send_request(builder, request, unusable_cert_file).await?;
     let status = response.status().as_u16();
     let body = match max_bytes {
         Some(max) => String::from_utf8_lossy(&read_capped(response, max).await?).into_owned(),
-        None => response
-            .text()
-            .await
-            .map_err(|e| ProviderHttpError(e.to_string()))?,
+        None => response.text().await.map_err(|e| reqwest_error(e, None))?,
     };
     Ok(ProviderHttpResponse { status, body })
 }
@@ -211,16 +302,17 @@ async fn send(
 async fn send_bytes(
     builder: reqwest::RequestBuilder,
     request: ProviderHttpRequest,
+    unusable_cert_file: Option<&str>,
 ) -> std::result::Result<ProviderHttpBytes, ProviderHttpError> {
     let max_bytes = request.max_bytes;
-    let response = send_request(builder, request).await?;
+    let response = send_request(builder, request, unusable_cert_file).await?;
     let status = response.status().as_u16();
     let body = match max_bytes {
         Some(max) => read_capped(response, max).await?,
         None => response
             .bytes()
             .await
-            .map_err(|e| ProviderHttpError(e.to_string()))?
+            .map_err(|e| reqwest_error(e, None))?
             .to_vec(),
     };
     Ok(ProviderHttpBytes { status, body })
@@ -229,6 +321,7 @@ async fn send_bytes(
 async fn send_request(
     mut builder: reqwest::RequestBuilder,
     request: ProviderHttpRequest,
+    unusable_cert_file: Option<&str>,
 ) -> std::result::Result<reqwest::Response, ProviderHttpError> {
     for (key, value) in &request.headers {
         let mut value = reqwest::header::HeaderValue::from_str(value)
@@ -245,7 +338,7 @@ async fn send_request(
     builder
         .send()
         .await
-        .map_err(|e| ProviderHttpError(e.to_string()))
+        .map_err(|e| reqwest_error(e, unusable_cert_file))
 }
 
 /// Runs a workstream's configured Setup/Archive command line and reports
@@ -273,11 +366,7 @@ async fn read_capped(
         return Err(too_big());
     }
     let mut body: Vec<u8> = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|e| ProviderHttpError(e.to_string()))?
-    {
+    while let Some(chunk) = response.chunk().await.map_err(|e| reqwest_error(e, None))? {
         if body.len() + chunk.len() > max {
             return Err(too_big());
         }

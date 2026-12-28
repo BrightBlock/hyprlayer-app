@@ -14,11 +14,11 @@ use crate::error::{CoreError, Result};
 use super::HyprlayerRuntime;
 use super::ports::{ProviderHttpError, ProviderHttpRequest};
 
-const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
+const HTTP_TIMEOUT: Duration = Duration::from_secs(18);
 const HTTP_MAX_BYTES: usize = 64 * 1024;
 const ATTEMPT_TTL: Duration = Duration::from_secs(10 * 60);
-const FRESH_TIMEOUT: Duration = Duration::from_secs(20);
-const REVOKE_TIMEOUT: Duration = Duration::from_secs(5);
+const FRESH_TIMEOUT: Duration = Duration::from_secs(36);
+const REVOKE_TIMEOUT: Duration = Duration::from_secs(13);
 /// Seconds before expiry at which a token counts as stale.
 const STALE_MARGIN: u64 = 60;
 const TRANSIENT_BACKOFF: Duration = Duration::from_secs(60);

@@ -409,6 +409,10 @@ impl TerminalView {
         self.exited
     }
 
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
     /// What the drive bridge and the E2E tier read: the painted grid beside the model it paints.
     pub fn dump(&self) -> Value {
         let t = self.screen.terminal();

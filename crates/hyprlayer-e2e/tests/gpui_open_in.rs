@@ -260,7 +260,7 @@ fn windows(sandbox: &Sandbox, launched: PathBuf) -> Fixture {
     let code = exe(apps.join(r"Microsoft VS Code\Code.exe"));
     let zed = exe(apps.join(r"Zed\Zed.exe"));
     let firefox = exe(apps.join(r"Mozilla Firefox\firefox.exe"));
-    let fork = exe(apps.join(r"Helium\Application\chrome.exe"));
+    let fork = exe(apps.join(r"Forkium\Application\chrome.exe"));
     let chromium = exe(apps.join(r"Chromium\Application\chrome.exe"));
     let at = |dir: &str| apps.join(dir).display().to_string();
     write_hive(
