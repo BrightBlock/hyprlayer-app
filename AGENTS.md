@@ -184,7 +184,8 @@ is needed when it is a user-facing surface's one smoke or guards a bug that ship
 terms. `crates/hyprlayer-e2e` runs the real `hyprlayer-server`
 in a sandboxed profile (needs `git`; each sandbox runs the CLI release pinned by `CLI_VERSION` in
 `crates/hyprlayer-e2e/src/cli_assets.rs`, seeded with that release's agent bundle, both fetched once per
-version into `target/e2e/cli/` and `target/e2e/cli-assets/`; nothing in the build and test path runs `node`). Each
+version into `${XDG_CACHE_HOME:-~/.cache}/hyprlayer-e2e/cli/` and `cli-assets/` (keeping the newest three
+versions); nothing in the build and test path runs `node`). Each
 scenario writes `target/e2e/<scenario>/` and compares its `report.json` with
 `crates/hyprlayer-e2e/golden/`: `HYPRLAYER_E2E_BLESS=1` rewrites a golden (review the
 diff like code), `HYPRLAYER_E2E_KEEP=1` keeps the sandbox, and `HYPRLAYER_E2E_SERVER_BIN`
