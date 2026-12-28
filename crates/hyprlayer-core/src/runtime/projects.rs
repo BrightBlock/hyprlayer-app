@@ -1737,7 +1737,6 @@ impl ProjectService<'_> {
         let Some(thoughts) = loaded.config.thoughts.as_ref() else {
             return;
         };
-        let cli = HyprCli::new(&self.runtime.binaries);
         for path_str in thoughts.repo_mappings.keys() {
             let path = Path::new(path_str);
             if !path.is_dir() {
@@ -1759,10 +1758,7 @@ impl ProjectService<'_> {
             {
                 continue;
             }
-            if let Err(init_err) = cli
-                .thoughts_init(path, mapped, effective.profile_name.as_deref())
-                .await
-            {
+            if let Err(init_err) = self.runtime.init_notes(path, &effective, mapped).await {
                 tracing::warn!(
                     "thoughts re-init at {path_str} failed ({init_err}); relinking manually"
                 );

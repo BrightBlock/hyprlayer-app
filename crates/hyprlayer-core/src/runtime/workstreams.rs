@@ -1774,8 +1774,9 @@ impl WorkstreamService<'_> {
                 None,
             )
         } else {
-            let cli_init = HyprCli::new(&self.runtime.binaries)
-                .thoughts_init(&worktree_path, &mapped, effective.profile_name.as_deref())
+            let cli_init = self
+                .runtime
+                .init_notes(&worktree_path, &effective, &mapped)
                 .await;
             let provision = match cli_init {
                 Ok(_) => self
@@ -1796,6 +1797,12 @@ impl WorkstreamService<'_> {
                     self.runtime
                         .link_notes(&worktree_path, &effective)
                         .await
+                        .or_else(|e| match e {
+                            CoreError::NotesMissing { .. }
+                            | CoreError::NotesUnreadable { .. }
+                            | CoreError::NotesSparseIndex { .. } => Ok(LinkStatus::Broken),
+                            e => Err(e),
+                        })
                         .and_then(|link| {
                             thoughts_links::add_worktree_mapping(
                                 self.runtime.config.path(),
@@ -2431,7 +2438,7 @@ impl WorkstreamService<'_> {
                             "thoughts re-provision in {} failed: {e}",
                             worktree.display()
                         );
-                        None
+                        Some(LinkStatus::Broken)
                     }
                 };
                 if let Some(mapped) = effective.mapped_name.as_deref()

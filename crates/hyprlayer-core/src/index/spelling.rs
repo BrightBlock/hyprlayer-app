@@ -201,7 +201,7 @@ enum Answer {
     Unnamed,
 }
 
-pub(super) fn fold(name: &OsStr) -> String {
+pub(crate) fn fold(name: &OsStr) -> String {
     nfc(&name.to_string_lossy().to_lowercase())
 }
 
