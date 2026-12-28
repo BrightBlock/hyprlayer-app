@@ -155,7 +155,7 @@ impl AgentControlService<'_> {
         }
         let path = project_path.to_string();
         self.runtime
-            .settings
+            .settings()
             .update(move |settings| {
                 let mut lead = settings.agent_control.lead();
                 match harness {
@@ -436,7 +436,7 @@ impl AgentControlService<'_> {
     }
 
     /// For a caller holding the session's op lock.
-    async fn resume_exited_lead(
+    pub(super) async fn resume_exited_lead(
         &self,
         session: Session,
         project_path: String,

@@ -9,11 +9,15 @@ pub const IO: Duration = Duration::from_secs(60);
 
 pub async fn import(j: &mut Journey, c: &RpcClient, sandbox: &Sandbox, name: &str) -> String {
     let repo = sandbox.fixture_repo(name, &[("README.md", "# demo\n")]);
+    add(j, c, &sandbox.as_given(&repo).display().to_string()).await
+}
+
+pub async fn add(j: &mut Journey, c: &RpcClient, path: &str) -> String {
     let project = j
         .call(
             c,
             Request::ImportProject {
-                path: sandbox.as_given(&repo).display().to_string(),
+                path: path.to_string(),
                 branch: None,
                 directory_name: None,
                 thoughts_dir: None,

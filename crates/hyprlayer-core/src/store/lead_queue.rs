@@ -7,7 +7,9 @@ use crate::error::Result;
 
 const COLUMNS: &str =
     "id, project_path, title, summary, state, workstream_id, position, created_at, handover_id,
-     (SELECT p.name FROM lead_messages m JOIN projects p ON p.path = m.from_project
+     (SELECT COALESCE(p.name, CASE t.project_a WHEN m.from_project THEN t.removed_a ELSE t.removed_b END)
+        FROM lead_messages m JOIN lead_threads t ON t.id = m.thread_id
+        LEFT JOIN projects p ON p.path = m.from_project
        WHERE m.id = handover_id)";
 
 fn item(row: &Row) -> rusqlite::Result<LeadQueueItem> {

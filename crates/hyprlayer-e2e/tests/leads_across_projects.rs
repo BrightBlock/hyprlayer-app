@@ -1,12 +1,14 @@
 use std::time::Duration;
 
-use hyprlayer_core::models::{AgentControlLevel, LeadReviewDecision, PermissionMode};
+use hyprlayer_core::models::{
+    AgentControlLevel, LeadMessageState, LeadReviewDecision, PermissionMode,
+};
 use hyprlayer_core::settings::LeadPermissionMode;
 use hyprlayer_core::{Harness, SessionEvent};
 use hyprlayer_e2e::agent_stub::{McpDriver, set_level, tool_failed, tool_text, update_settings};
 use hyprlayer_e2e::flows::onboard_and_import;
 use hyprlayer_e2e::leads::{
-    IO, arrives, count, import, lead_mcp, message_lead, message_with, parsed, positions, token,
+    IO, add, arrives, count, import, lead_mcp, message_lead, message_with, parsed, positions, token,
 };
 use hyprlayer_e2e::symlinks::symlink;
 use hyprlayer_e2e::{
@@ -174,14 +176,40 @@ async fn leads_across_projects() {
         marked["review"] == json!("marked") && early["review"] == json!("modes"),
         json!({ "marked": marked["review"], "handover": early["review"] }),
     );
-    decide(&mut j, &c, &marked_id, LeadReviewDecision::Decline).await;
+    let unseen = [
+        marked_id.as_str(),
+        &early_id,
+        "deploy it tonight",
+        "Order list",
+    ];
+    let waiting = views(&mut b, &thread).await;
+    let own = views(&mut a, &thread).await;
+    c.decide_lead_review(
+        marked_id.clone(),
+        LeadReviewDecision::Decline,
+        Some("Not on a Friday".into()),
+    )
+    .await
+    .expect("decide_lead_review");
     let told = arrives(
         &c,
         &asker,
-        "The user declined \"Can you deploy it tonight?\"",
+        "The user declined \"Can you deploy it tonight?\": Not on a Friday.",
         IO,
     )
     .await;
+    let declined = views(&mut b, &thread).await;
+    j.guard(
+        "the other Lead's tools show neither what waits nor what was declined; the sender's show both",
+        !unseen
+            .iter()
+            .chain(&["Not on a Friday"])
+            .any(|part| waiting.contains(part) || declined.contains(part))
+            && waiting.contains("\"waiting\": 0")
+            && unseen.iter().all(|part| own.contains(part))
+            && own.contains("\"waiting\": 2"),
+        json!({ "itsView": waiting.len() > 100, "sendersView": own.len() > waiting.len() }),
+    );
     let kept_from = count(&c, &maker, &marked_id).await == 0;
     j.guard(
         "one the user declines never reaches the other Lead, and the sender is told",
@@ -285,8 +313,8 @@ async fn leads_across_projects() {
         })
         .collect();
     j.guard(
-        "either Lead reads the whole thread in order, the declined message in its place",
-        order.len() == 9 && order[3] == "storefront message: declined",
+        "the other Lead reads the thread in order, without the message the user declined",
+        order.len() == 7 && !order.iter().any(|line| line.contains("declined")),
         json!({ "thread": order }),
     );
 
@@ -419,6 +447,44 @@ async fn leads_across_projects() {
         json!({ "withoutReason": silent, "state": no["handover"]["state"], "told": why }),
     );
 
+    j.step("work replaced, and a mode lowered, while the other Lead is still starting");
+    stop_and_hold_start(&c, &sandbox, &maker).await;
+    let first = hand_over(&mut a, json!({ "project": "orders-api", "title": "Sort by total", "summary": "Sort the list by total." })).await;
+    let (first_id, sorting) = (text(&first, "/id"), text(&first, "/threadId"));
+    j.alias(&first_id, "$SORT");
+    let starting = eventually(IO, || codex_lead_stub::is_starting(&sandbox)).await;
+    let better = hand_over(&mut a, json!({ "thread_id": sorting, "replaces": first_id, "title": "Sort by date", "summary": "Sort the list by date." })).await;
+    let better_id = text(&better, "/id");
+    j.alias(&better_id, "$SORT_AGAIN");
+    codex_lead_stub::clear_control(&sandbox, "start-hold");
+    let came = arrives(&c, &maker, &better_id, IO).await;
+    let stale = count(&c, &maker, &first_id).await + count(&c, &maker, "Sort by total").await;
+    j.guard(
+        "the Lead that was starting gets the new work, and never the work it replaced",
+        first["state"] == json!("sending") && starting && came && stale == 0,
+        json!({ "first": first["state"], "wasStarting": starting, "newRead": came, "oldRead": stale }),
+    );
+    let before = token(&sandbox, &maker);
+    stop_and_hold_start(&c, &sandbox, &maker).await;
+    let late = json!({ "project": "orders-api", "summary": "Is the sort stable?" });
+    let late = parsed(&a.call("message_lead", late).await);
+    let late_id = text(&late, "/id");
+    j.alias(&late_id, "$LATE");
+    let starting = eventually(IO, || codex_lead_stub::is_starting(&sandbox)).await;
+    set_mode(&mut j, &c, &asker, PermissionMode::Auto).await;
+    codex_lead_stub::clear_control(&sandbox, "start-hold");
+    let waits = reviews_become(&c, &[format!("modes {late_id}")]).await;
+    tokio::time::sleep(QUIET).await;
+    let unread = count(&c, &maker, &late_id).await == 0;
+    j.guard(
+        "a message sent before the mode was lowered waits for the user once it is",
+        late["state"] == json!("sending") && starting && waits && unread,
+        json!({ "sent": late["state"], "wasStarting": starting, "waits": waits, "unread": unread }),
+    );
+    decide(&mut j, &c, &late_id, LeadReviewDecision::Decline).await;
+    set_mode(&mut j, &c, &asker, PermissionMode::BypassPermissions).await;
+    let mut b = lead_mcp(&mut j, &sandbox, &maker, "$ORDERS_TOKEN_3", &before).await;
+
     j.step("a message handed to a busy Lead comes back to the user once the modes change and that Lead stops");
     goal_stub::control_for(&sandbox, &asker, "ask-question", "");
     message_lead(&mut j, &c, &shop).await;
@@ -550,6 +616,96 @@ async fn leads_across_projects() {
             && resumed["state"] == json!("sending"),
         json!({ "sentAlone": sent, "why": capped["review"], "held": held, "readAfter": read, "next": resumed["state"] }),
     );
+
+    j.step("a project removed from hyprlayer leaves the other's record whole");
+    let mut b = lead_mcp(&mut j, &sandbox, &maker, "$ORDERS_TOKEN_4", "").await;
+    let theirs = hand_over(&mut b, json!({ "project": "storefront", "title": "Show the total", "summary": "Show each order's total." })).await;
+    let theirs_id = text(&theirs, "/id");
+    j.alias(&theirs_id, "$THEIRS");
+    arrives(&c, &asker, &theirs_id, IO).await;
+    let accepted = parsed(&update(&mut a, &theirs_id, "accepted", None).await);
+    let asked =
+        json!({ "thread_id": thread, "summary": "Can you release it?", "risks": ["release"] });
+    let asked = parsed(&a.call("message_lead", asked).await);
+    let asked_id = text(&asked, "/id");
+    j.alias(&asked_id, "$ASKED_LAST");
+    drop(b);
+    let kept = c
+        .get_lead_thread(thread.clone())
+        .await
+        .expect("get_lead_thread");
+    for workstream in (c.list_workstreams(orders.clone(), false).await)
+        .expect("list_workstreams")
+        .into_iter()
+        .filter(|w| !w.item.lead)
+    {
+        c.archive_workstream(workstream.item.id, true)
+            .await
+            .expect("archive_workstream");
+    }
+    c.remove_project(orders.clone(), false)
+        .await
+        .expect("remove_project");
+    let told = arrives(&c, &asker, "\"Can you release it?\" was not delivered", IO).await;
+    let after = c
+        .get_lead_thread(thread.clone())
+        .await
+        .expect("get_lead_thread");
+    let settled = settles(&c, &thread).await;
+    let party = (after.brief.parties.iter())
+        .find(|party| party.path.is_none())
+        .map(|party| party.name.clone());
+    let nothing_waits = reviews_become(&c, &[]).await;
+    j.guard(
+        "every message is still there under the removed project's name, with nothing left waiting or sending",
+        asked["review"] == json!("marked")
+            && told
+            && after.messages.len() == kept.messages.len() + 1
+            && party.as_deref() == Some("orders-api")
+            && nothing_waits
+            && settled,
+        json!({ "told": told, "kept": after.messages.len() == kept.messages.len() + 1, "name": party, "waits": !nothing_waits, "settled": settled }),
+    );
+    let queued = queue(&mut j, &c, &shop).await;
+    let item = queue_id(&c, &shop).await;
+    let finished = refusal(&a.call("queue_done", json!({ "id": item })).await);
+    let emptied = queue(&mut j, &c, &shop).await;
+    let nobody = refusal(
+        &a.call(
+            "message_lead",
+            json!({ "thread_id": thread, "summary": "Still there?" }),
+        )
+        .await,
+    );
+    j.guard(
+        "the work it had asked for can still be finished, and a new message is refused plainly",
+        accepted["handover"]["state"] == json!("accepted")
+            && queued.contains(&"Show the total for orders-api".to_string())
+            && finished == "ok"
+            && !emptied.contains(&"Show the total for orders-api".to_string())
+            && nobody.contains("has no Lead to message"),
+        json!({ "queue": queued, "finished": finished, "refusal": nobody }),
+    );
+    let again = add(&mut j, &c, &orders).await;
+    let back = c
+        .list_lead_threads(orders.clone())
+        .await
+        .expect("list_lead_threads");
+    let named = (back.iter())
+        .find(|t| t.id == thread)
+        .is_some_and(|t| t.parties.iter().all(|p| p.path.is_some()) && !t.allowed);
+    c.remove_project(orders.clone(), false)
+        .await
+        .expect("remove_project");
+    c.remove_project(shop.clone(), false)
+        .await
+        .expect("remove_project");
+    let left = rows(&sandbox, "lead_threads") + rows(&sandbox, "lead_messages");
+    j.guard(
+        "the same folder added again finds its threads, and they go once both projects are gone",
+        again == orders && named && left == 0,
+        json!({ "found": named, "rowsLeft": left }),
+    );
     server.shutdown(&c).await;
     j.finish();
 }
@@ -566,6 +722,43 @@ async fn set_lead_mode(j: &mut Journey, c: &RpcClient, mode: PermissionMode) {
 fn stop_asking(sandbox: &Sandbox, lead: &str) {
     let controls = sandbox.root.join("goal-control").join(lead);
     std::fs::remove_file(controls.join("ask-question")).ok();
+}
+
+async fn stop_and_hold_start(c: &RpcClient, sandbox: &Sandbox, lead: &str) {
+    codex_lead_stub::set_control(sandbox, "start-hold");
+    std::fs::remove_file(sandbox.root.join("codex-control").join("starting")).ok();
+    c.kill_session(lead.to_string())
+        .await
+        .expect("kill_session");
+}
+
+async fn views(mcp: &mut McpDriver, thread: &str) -> String {
+    let leads = tool_text(&mcp.call("list_leads", json!({})).await);
+    let read = json!({ "thread_id": thread });
+    leads + &tool_text(&mcp.call("read_lead_thread", read).await)
+}
+
+async fn settles(c: &RpcClient, thread: &str) -> bool {
+    let deadline = tokio::time::Instant::now() + IO;
+    while tokio::time::Instant::now() < deadline {
+        let thread = c.get_lead_thread(thread.to_string()).await;
+        let open = |state| matches!(state, LeadMessageState::Waiting | LeadMessageState::Sending);
+        if !(thread.expect("get_lead_thread").messages.iter()).any(|m| open(m.state)) {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    false
+}
+
+fn rows(sandbox: &Sandbox, table: &str) -> u32 {
+    rusqlite::Connection::open(sandbox.app_data.join("hyprlayer.db"))
+        .and_then(|db| {
+            db.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+        })
+        .unwrap_or(u32::MAX)
 }
 
 fn held(sandbox: &Sandbox, message: &str) -> bool {

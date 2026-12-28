@@ -1571,8 +1571,7 @@ fn wake_report(report: &str, wake: &str) -> Incoming {
 }
 
 fn without_lead_note(body: &str) -> &str {
-    let note = format!("\n\n{}", hyprlayer_core::runtime::agent_control::LEAD_NOTE);
-    (body.rfind(&note)).map_or(body, |at| body[..at].trim_end())
+    (body.rfind(hyprlayer_core::pipeline::LEAD_NOTE)).map_or(body, |at| body[..at].trim_end())
 }
 
 /// A spawned agent's prompt less the server's closing note on how to reach its spawner, which

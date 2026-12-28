@@ -82,6 +82,14 @@
         },
         {
           "evidence": {
+            "itsView": true,
+            "sendersView": true
+          },
+          "guard": "the other Lead's tools show neither what waits nor what was declined; the sender's show both",
+          "ok": true
+        },
+        {
+          "evidence": {
             "neverSent": true,
             "senderTold": true
           },
@@ -137,15 +145,13 @@
               "storefront message: delivered",
               "orders-api message: delivered",
               "storefront message: delivered",
-              "storefront message: declined",
               "storefront handover: delivered",
-              "orders-api user_declined: delivered",
               "orders-api accepted: delivered",
               "orders-api done: delivered",
               "storefront message: delivered"
             ]
           },
-          "guard": "either Lead reads the whole thread in order, the declined message in its place",
+          "guard": "the other Lead reads the thread in order, without the message the user declined",
           "ok": true
         }
       ],
@@ -227,6 +233,31 @@
       "guards": [
         {
           "evidence": {
+            "first": "sending",
+            "newRead": true,
+            "oldRead": 0,
+            "wasStarting": true
+          },
+          "guard": "the Lead that was starting gets the new work, and never the work it replaced",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "sent": "sending",
+            "unread": true,
+            "waits": true,
+            "wasStarting": true
+          },
+          "guard": "a message sent before the mode was lowered waits for the user once it is",
+          "ok": true
+        }
+      ],
+      "step": "work replaced, and a mode lowered, while the other Lead is still starting"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "handed": true,
             "sent": "sending",
             "waits": true
@@ -300,6 +331,41 @@
         }
       ],
       "step": "two Leads left alone stop at the cap until the user steps in"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "kept": true,
+            "name": "orders-api",
+            "settled": true,
+            "told": true,
+            "waits": false
+          },
+          "guard": "every message is still there under the removed project's name, with nothing left waiting or sending",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "finished": "ok",
+            "queue": [
+              "Show the total for orders-api"
+            ],
+            "refusal": "agent_control_denied: agent control refused this: that project has no Lead to message"
+          },
+          "guard": "the work it had asked for can still be finished, and a new message is refused plainly",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "found": true,
+            "rowsLeft": 0
+          },
+          "guard": "the same folder added again finds its threads, and they go once both projects are gone",
+          "ok": true
+        }
+      ],
+      "step": "a project removed from hyprlayer leaves the other's record whole"
     }
   ]
 }

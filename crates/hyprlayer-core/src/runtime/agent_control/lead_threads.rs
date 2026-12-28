@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use hyprlayer_models::{
@@ -19,12 +19,21 @@ use crate::store::{
 const TEXT_MAX: u64 = 256 * 1024;
 const SUMMARY_CHARS: usize = 300;
 
-type Labels = BTreeMap<String, String>;
+const ARRIVING: &str = "[from hyprlayer]\n\nYou start now because another project's Lead wrote to you. What it wrote follows on its own.";
+
+pub(super) struct Labels {
+    names: BTreeMap<String, String>,
+    here: BTreeSet<String>,
+}
 
 fn invalid(detail: impl Into<String>) -> CoreError {
     CoreError::LeadThreadInvalid {
         detail: detail.into(),
     }
+}
+
+fn no_thread(id: &str) -> CoreError {
+    invalid(format!("this project has no thread {id}"))
 }
 
 fn one_line(field: &str, text: &str) -> Result<String> {
@@ -38,35 +47,52 @@ fn one_line(field: &str, text: &str) -> Result<String> {
     }
 }
 
+#[cfg(unix)]
+fn is_same(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    (a.dev(), a.ino()) == (b.dev(), b.ino())
+}
+
+#[cfg(windows)]
+fn is_same(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt as _;
+    let marks = |m: &std::fs::Metadata| (m.creation_time(), m.last_write_time(), m.file_size());
+    marks(a) == marks(b)
+}
+
 fn scratch_file(scratch: &Path, named: &str) -> Result<String> {
     use std::io::Read as _;
     let refused = |why: &str| invalid(format!("{named} can't be handed over: {why}"));
     let root = dunce::canonicalize(scratch).map_err(|_| refused("you have no scratch folder"))?;
-    let path = dunce::canonicalize(root.join(named)).map_err(|_| refused("it isn't there"))?;
+    let real = || dunce::canonicalize(root.join(named)).map_err(|_| refused("it isn't there"));
+    let path = real()?;
     if !path.starts_with(&root) {
         return Err(refused("it isn't in your scratch folder"));
     }
     if !std::fs::metadata(&path)?.is_file() {
         return Err(refused("it isn't a regular file"));
     }
+    let file = std::fs::File::open(&path)?;
+    let opened = file.metadata()?;
+    if !opened.is_file() || real()? != path || !is_same(&opened, &std::fs::metadata(&path)?) {
+        return Err(refused("it changed while it was read"));
+    }
     let mut bytes = Vec::new();
-    std::fs::File::open(&path)?
-        .take(TEXT_MAX + 1)
-        .read_to_end(&mut bytes)?;
+    file.take(TEXT_MAX + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > TEXT_MAX {
         return Err(refused("it is over 256 KB"));
     }
     String::from_utf8(bytes).map_err(|_| refused("it isn't text"))
 }
 
-fn label<'a>(labels: &'a Labels, path: &str) -> &'a str {
-    labels.get(path).map_or("a removed project", String::as_str)
+pub(super) fn label<'a>(labels: &'a Labels, path: &str) -> &'a str {
+    (labels.names.get(path)).map_or("a removed project", String::as_str)
 }
 
 fn brief(thread: &StoredThread, labels: &Labels, with_paths: bool) -> LeadThreadBrief {
     let party = |path: &String| LeadParty {
         name: label(labels, path).to_string(),
-        path: with_paths.then(|| path.clone()),
+        path: (with_paths && labels.here.contains(path)).then(|| path.clone()),
     };
     LeadThreadBrief {
         id: thread.id.clone(),
@@ -78,6 +104,37 @@ fn brief(thread: &StoredThread, labels: &Labels, with_paths: bool) -> LeadThread
         working: thread.working,
         updated_at: thread.updated_at,
     }
+}
+
+fn heard_by(message: &StoredMessage, project: &str) -> bool {
+    match (message.from_project == project, &message.from_session) {
+        (true, Some(_)) => true,
+        (true, None) => false,
+        (false, _) => message.state == LeadMessageState::Delivered,
+    }
+}
+
+fn brief_for(
+    project: &str,
+    thread: &StoredThread,
+    messages: &[StoredMessage],
+    labels: &Labels,
+) -> Option<LeadThreadBrief> {
+    let heard: Vec<&StoredMessage> = (messages.iter())
+        .filter(|message| heard_by(message, project))
+        .collect();
+    let opening = (heard.iter())
+        .find(|message| message.title.is_some())
+        .or(heard.first())?;
+    Some(LeadThreadBrief {
+        subject: opening.name().to_string(),
+        waiting: (heard.iter())
+            .filter(|message| message.waits_for().is_some())
+            .count() as u32,
+        handover: heard.iter().rev().find_map(|message| message.handover),
+        updated_at: heard.last()?.created_at,
+        ..brief(thread, labels, false)
+    })
 }
 
 fn shown(message: StoredMessage, labels: &Labels) -> LeadMessage {
@@ -147,8 +204,7 @@ impl AgentControlService<'_> {
     pub(super) async fn deliver_to_lead(
         &self,
         project_path: &str,
-        text: &str,
-        nonce: &str,
+        id: &str,
         author: ClientRef,
     ) -> Result<String> {
         let _one_lead = self.lock_lead(project_path).await;
@@ -157,16 +213,38 @@ impl AgentControlService<'_> {
             .seated(project_path)
             .await?
             .ok_or_else(|| denied("that project has no Lead"))?;
-        let message = LeadTurn {
-            text,
-            nonce: Some(nonce),
-            context: SendContext {
-                author: Some(author),
-                ..SendContext::default()
-            },
-            ..LeadTurn::default()
+        let context = SendContext {
+            author: Some(author),
+            ..SendContext::default()
         };
-        self.deliver_lead(main, Some(lead), settings, message).await
+        let sessions = self.runtime.sessions();
+        let lead = match lead.harness == settings.harness(project_path) {
+            true => {
+                let id = lead.id.clone();
+                let op = sessions.op_lock(&id).await;
+                let _resuming = op.lock().await;
+                self.resume_exited_lead(lead, main.project_path, settings.permission_mode())
+                    .await?;
+                id
+            }
+            false => {
+                let arriving = LeadTurn {
+                    text: ARRIVING,
+                    context: context.clone(),
+                    ..LeadTurn::default()
+                };
+                self.deliver_lead(main, Some(lead), settings, arriving)
+                    .await?
+            }
+        };
+        let letter = SendContext {
+            letter: true,
+            ..context
+        };
+        sessions
+            .send(&lead, "", &[], None, Some(id), letter)
+            .await?;
+        Ok(lead)
     }
 
     pub(super) fn note_turn_by(&self, author: Option<&ClientRef>, session_id: &str) {
@@ -189,13 +267,16 @@ impl AgentControlService<'_> {
 
     pub(super) async fn lead_labels(&self) -> Result<Labels> {
         let db = self.runtime.db.clone();
-        let projects = blocking(move || db.list_projects()).await?;
-        Ok(project_labels(
-            &projects
-                .into_iter()
-                .map(|p| (p.path, p.name))
-                .collect::<Vec<_>>(),
-        ))
+        let projects = blocking(move || db.lead_projects()).await?;
+        let named: Vec<(String, String)> = (projects.iter())
+            .map(|(path, name, _)| (path.clone(), name.clone()))
+            .collect();
+        Ok(Labels {
+            names: project_labels(&named),
+            here: (projects.into_iter())
+                .filter_map(|(path, _, here)| here.then_some(path))
+                .collect(),
+        })
     }
 
     pub async fn list_peer_leads(&self, identity: &AgentIdentity) -> Result<Vec<LeadPeer>> {
@@ -203,10 +284,16 @@ impl AgentControlService<'_> {
         let labels = self.lead_labels().await?;
         let db = self.runtime.db.clone();
         let project = mine.clone();
-        let threads = blocking(move || db.lead_threads(&project)).await?;
+        let threads: Vec<(StoredThread, Vec<StoredMessage>)> = blocking(move || {
+            (db.lead_threads(&project)?.into_iter())
+                .map(|thread| Ok((db.lead_thread_messages(&thread.id)?, thread)))
+                .map(|read: Result<_>| read.map(|(messages, thread)| (thread, messages)))
+                .collect()
+        })
+        .await?;
         let settings = self.runtime.settings.get().await.agent_control.lead();
         let mut peers = Vec::new();
-        for path in labels.keys().filter(|path| **path != mine) {
+        for path in labels.here.iter().filter(|path| **path != mine) {
             let Some((_, lead)) = self.seated(path).await? else {
                 continue;
             };
@@ -216,8 +303,8 @@ impl AgentControlService<'_> {
                 running: self.runtime.sessions().is_live(&lead.id).await,
                 threads: threads
                     .iter()
-                    .filter(|thread| thread.other(&mine) == Some(path.as_str()))
-                    .map(|thread| brief(thread, &labels, false))
+                    .filter(|(thread, _)| thread.other(&mine) == Some(path.as_str()))
+                    .filter_map(|(thread, messages)| brief_for(&mine, thread, messages, &labels))
                     .collect(),
             });
         }
@@ -229,24 +316,36 @@ impl AgentControlService<'_> {
         identity: &AgentIdentity,
         thread_id: &str,
     ) -> Result<LeadThread> {
-        self.my_thread(&identity.project_path, thread_id).await?;
-        self.lead_thread_with(thread_id, false).await
+        let mine = &identity.project_path;
+        let thread = self.my_thread(mine, thread_id).await?;
+        let labels = self.lead_labels().await?;
+        let messages = self.thread_messages(thread_id).await?;
+        Ok(LeadThread {
+            brief: brief_for(mine, &thread, &messages, &labels)
+                .ok_or_else(|| no_thread(thread_id))?,
+            messages: (messages.into_iter())
+                .filter(|message| heard_by(message, mine))
+                .map(|message| shown(message, &labels))
+                .collect(),
+        })
     }
 
     pub async fn lead_thread(&self, thread_id: &str) -> Result<LeadThread> {
-        self.lead_thread_with(thread_id, true).await
-    }
-
-    async fn lead_thread_with(&self, thread_id: &str, with_paths: bool) -> Result<LeadThread> {
         let labels = self.lead_labels().await?;
         let (db, id) = (self.runtime.db.clone(), thread_id.to_string());
-        let (thread, messages) =
-            blocking(move || Ok((db.lead_thread(&id)?, db.lead_thread_messages(&id)?))).await?;
-        let thread = thread.ok_or_else(|| invalid("that thread is gone"))?;
+        let thread = blocking(move || db.lead_thread(&id))
+            .await?
+            .ok_or_else(|| invalid("that thread is gone"))?;
+        let messages = self.thread_messages(thread_id).await?;
         Ok(LeadThread {
-            brief: brief(&thread, &labels, with_paths),
+            brief: brief(&thread, &labels, true),
             messages: messages.into_iter().map(|m| shown(m, &labels)).collect(),
         })
+    }
+
+    async fn thread_messages(&self, thread_id: &str) -> Result<Vec<StoredMessage>> {
+        let (db, id) = (self.runtime.db.clone(), thread_id.to_string());
+        blocking(move || db.lead_thread_messages(&id)).await
     }
 
     pub async fn lead_threads(&self, project: &str) -> Result<Vec<LeadThreadBrief>> {
@@ -283,7 +382,7 @@ impl AgentControlService<'_> {
         blocking(move || db.lead_thread(&id))
             .await?
             .filter(|thread| thread.other(project).is_some())
-            .ok_or_else(|| invalid(format!("this project has no thread {thread_id}")))
+            .ok_or_else(|| no_thread(thread_id))
     }
 
     async fn addressee(&self, mine: &str, draft: &LeadMessageDraft) -> Result<String> {
@@ -302,8 +401,7 @@ impl AgentControlService<'_> {
             .as_deref()
             .ok_or_else(|| invalid("name the `project`, or the `thread_id` to answer in"))?;
         let labels = self.lead_labels().await?;
-        labels
-            .iter()
+        (labels.names.iter())
             .find(|(path, label)| label.as_str() == named && path.as_str() != mine)
             .map(|(path, _)| path.clone())
             .ok_or_else(|| invalid(format!("there is no other project {named}; see list_leads")))
@@ -346,6 +444,7 @@ impl AgentControlService<'_> {
                 return Err(invalid("`reply_to` names a message in that thread"));
             }
         }
+        let changing = self.runtime.lead_clearance.write().await;
         let both_bypass = self.both_bypass(&mine, &to).await?;
         let new = NewLeadMessage {
             thread_id: draft.thread_id,
@@ -361,6 +460,7 @@ impl AgentControlService<'_> {
         };
         let db = self.runtime.db.clone();
         let sent = blocking(move || db.send_lead_message(new, both_bypass)).await?;
+        drop(changing);
         self.lead_message_moved(&sent).await;
         Ok(LeadMessageReceipt {
             note: receipt_note(sent.waits_for()).into(),
@@ -416,7 +516,10 @@ impl AgentControlService<'_> {
 
     pub async fn allow_lead_thread(&self, id: &str, allowed: bool) -> Result<LeadThreadBrief> {
         let (db, id) = (self.runtime.db.clone(), id.to_string());
-        let thread = blocking(move || db.allow_lead_thread(&id, allowed)).await?;
+        let thread = {
+            let _changing = self.runtime.lead_clearance.write().await;
+            blocking(move || db.allow_lead_thread(&id, allowed)).await?
+        };
         self.announce_thread(&thread.id, thread.projects.to_vec());
         Ok(brief(&thread, &self.lead_labels().await?, true))
     }
@@ -455,6 +558,14 @@ impl AgentControlService<'_> {
             thread_id: thread_id.to_string(),
             project_paths,
         });
+    }
+
+    pub(crate) fn lead_project_removed(&self, threads: Vec<(String, String)>) {
+        for (thread, project) in threads {
+            self.announce_queue(&project);
+            self.post_lead_messages(&project);
+            self.announce_thread(&thread, vec![project]);
+        }
     }
 
     pub(super) async fn lead_message_moved(&self, message: &StoredMessage) {

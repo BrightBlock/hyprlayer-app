@@ -132,6 +132,7 @@ impl SettingsService<'_> {
     }
 
     pub async fn set(&self, settings: AppSettings) -> Result<()> {
+        let _changing = self.runtime.lead_clearance.write().await;
         self.runtime.settings.set(settings).await
     }
 
@@ -139,6 +140,7 @@ impl SettingsService<'_> {
     where
         F: FnOnce(&mut AppSettings),
     {
+        let _changing = self.runtime.lead_clearance.write().await;
         self.runtime.settings.update(mutate).await
     }
 

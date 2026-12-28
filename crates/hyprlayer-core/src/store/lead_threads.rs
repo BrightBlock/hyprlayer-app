@@ -205,6 +205,30 @@ const THREAD: &str = "SELECT t.id, t.project_a, t.project_b,
         AS updated
     FROM lead_threads t";
 
+fn sending(conn: &Connection, id: &str) -> rusqlite::Result<Option<StoredMessage>> {
+    Ok(get(conn, id)?.filter(|m| m.state == LeadMessageState::Sending))
+}
+
+fn lapsed(
+    conn: &Connection,
+    message: &StoredMessage,
+    both_bypass: bool,
+) -> rusqlite::Result<Option<LeadReviewReason>> {
+    if matches!(message.cleared_by.as_deref(), Some("user" | "report")) {
+        return Ok(None);
+    }
+    let allowed = get_thread(conn, &message.thread_id)?.is_some_and(|thread| thread.allowed);
+    Ok(gate(&Asked {
+        kind: message.kind,
+        marked: !message.risks.is_empty(),
+        replaces_sent_back: false,
+        both_bypass,
+        thread_allowed: allowed,
+        unattended: 0,
+    })
+    .err())
+}
+
 fn thread(row: &Row) -> rusqlite::Result<StoredThread> {
     Ok(StoredThread {
         id: row.get(0)?,
@@ -291,7 +315,7 @@ fn report(conn: &Connection, report: Report) -> rusqlite::Result<()> {
     conn.execute(
         "INSERT INTO lead_messages (id, thread_id, kind, from_project, to_project, from_session,
                                     reply_to, summary, text, state, event, reason, created_at)
-         VALUES (?1, ?2, 'report', ?3, ?4, ?5, ?6, ?7, ?7, 'waiting', ?8, ?9, ?10)",
+         VALUES (?1, ?2, 'report', ?3, ?4, ?5, ?6, ?7, ?7, 'declined', ?8, ?9, ?10)",
         params![
             id,
             report.about.thread_id,
@@ -305,16 +329,30 @@ fn report(conn: &Connection, report: Report) -> rusqlite::Result<()> {
             now_ms()
         ],
     )?;
-    clear(conn, &id, ClearedBy::Report)
+    match is_here(conn, report.to)? {
+        true => clear(conn, &id, ClearedBy::Report),
+        false => Ok(()),
+    }
 }
 
 fn project_name(conn: &Connection, path: &str) -> rusqlite::Result<String> {
-    Ok(conn
-        .query_row("SELECT name FROM projects WHERE path = ?1", [path], |row| {
-            row.get(0)
-        })
-        .optional()?
-        .unwrap_or_else(|| "that project".into()))
+    let name: Option<String> = conn.query_row(
+        "SELECT COALESCE(
+            (SELECT name FROM projects WHERE path = ?1),
+            (SELECT removed_a FROM lead_threads WHERE project_a = ?1 AND removed_a IS NOT NULL LIMIT 1),
+            (SELECT removed_b FROM lead_threads WHERE project_b = ?1 AND removed_b IS NOT NULL LIMIT 1))",
+        [path],
+        |row| row.get(0),
+    )?;
+    Ok(name.unwrap_or_else(|| "that project".into()))
+}
+
+fn is_here(conn: &Connection, project: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM projects WHERE path = ?1)",
+        [project],
+        |row| row.get(0),
+    )
 }
 
 fn because(reason: Option<&str>) -> String {
@@ -418,6 +456,107 @@ pub(super) fn queue_moved(
     tell_asker(conn, &handover, to, None, None)
 }
 
+const REMOVED: &str = "that project was removed from hyprlayer";
+
+pub(super) fn project_removed(
+    conn: &Connection,
+    path: &str,
+) -> rusqlite::Result<Vec<(String, String)>> {
+    conn.execute(
+        "DELETE FROM lead_threads
+          WHERE ?1 IN (project_a, project_b)
+            AND NOT EXISTS (SELECT 1 FROM projects p
+                             WHERE p.path IN (project_a, project_b) AND p.path != ?1)",
+        [path],
+    )?;
+    conn.execute(
+        "UPDATE lead_threads
+            SET allowed = 0,
+                removed_a = CASE project_a WHEN ?1 THEN p.name ELSE removed_a END,
+                removed_b = CASE project_b WHEN ?1 THEN p.name ELSE removed_b END
+           FROM projects p
+          WHERE p.path = ?1 AND ?1 IN (project_a, project_b)",
+        [path],
+    )?;
+    let open: Vec<StoredMessage> = conn
+        .prepare(&format!(
+            "SELECT {MESSAGE} FROM lead_messages
+              WHERE ?1 IN (from_project, to_project)
+                AND (state IN ('waiting', 'sending')
+                     OR handover IN ('offered', 'sent_back', 'accepted', 'blocked'))
+              ORDER BY seq"
+        ))?
+        .query_map([path], message)?
+        .collect::<rusqlite::Result<_>>()?;
+    for message in &open {
+        close(conn, message, path)?;
+    }
+    conn.prepare(
+        "SELECT id, CASE project_a WHEN ?1 THEN project_b ELSE project_a END
+           FROM lead_threads WHERE ?1 IN (project_a, project_b)",
+    )?
+    .query_map([path], |row| Ok((row.get(0)?, row.get(1)?)))?
+    .collect()
+}
+
+fn close(conn: &Connection, message: &StoredMessage, removed: &str) -> rusqlite::Result<()> {
+    use LeadHandoverState as State;
+    let report_to_the_other = message.kind == LeadMessageKind::Report
+        && message.to_project != removed
+        && message.state == LeadMessageState::Sending;
+    if report_to_the_other {
+        return Ok(());
+    }
+    let unsent = matches!(
+        message.state,
+        LeadMessageState::Waiting | LeadMessageState::Sending
+    );
+    let theirs = message.to_project == removed;
+    let handover = match message.handover {
+        Some(State::Accepted | State::Blocked) if !theirs => return Ok(()),
+        Some(State::Offered | State::SentBack | State::Accepted | State::Blocked) => {
+            Some(State::Removed)
+        }
+        other => other,
+    };
+    conn.execute(
+        "UPDATE lead_messages
+            SET state = CASE WHEN ?2 THEN 'declined' ELSE state END,
+                reason = CASE WHEN ?2 AND kind != 'report' THEN ?3 ELSE reason END,
+                review = NULL, handover = ?4,
+                handover_reason = CASE WHEN ?4 IS NULL THEN NULL ELSE ?3 END
+          WHERE id = ?1",
+        params![message.id, unsent, REMOVED, handover.map(State::as_str)],
+    )?;
+    forget_held(conn, &message.id)?;
+    if !theirs || message.kind == LeadMessageKind::Report {
+        return Ok(());
+    }
+    let (name, event) = (
+        message.name(),
+        if unsent {
+            LeadEvent::Undelivered
+        } else {
+            LeadEvent::Removed
+        },
+    );
+    report(
+        conn,
+        Report {
+            about: message,
+            from: removed,
+            to: &message.from_project,
+            from_session: None,
+            event,
+            reason: Some(REMOVED),
+            text: match event {
+                LeadEvent::Undelivered => format!("\"{name}\" was not delivered: {REMOVED}."),
+                _ => format!("\"{name}\" won't be done there: {REMOVED}."),
+            },
+        },
+    )
+}
+
 fn replaced(conn: &Connection, new: &NewLeadMessage) -> Result<bool> {
     let Some(id) = &new.replaces else {
         return Ok(false);
@@ -466,6 +605,9 @@ impl Db {
     ) -> Result<StoredMessage> {
         self.with_core(|conn| {
             let tx = conn.unchecked_transaction()?;
+            if !is_here(&tx, &new.from_project)? || !is_here(&tx, &new.to_project)? {
+                return Err(invalid("that project was removed"));
+            }
             let replaces_sent_back = replaced(&tx, &new)?;
             let thread_id = match &new.thread_id {
                 Some(id) => id.clone(),
@@ -736,6 +878,20 @@ impl Db {
         })
     }
 
+    pub(crate) fn lead_projects(&self) -> Result<Vec<(String, String, bool)>> {
+        self.with(|conn| {
+            conn.prepare(
+                "SELECT path, name, 1 FROM projects
+                 UNION SELECT project_a, removed_a, 0 FROM lead_threads
+                        WHERE removed_a IS NOT NULL AND project_a NOT IN (SELECT path FROM projects)
+                 UNION SELECT project_b, removed_b, 0 FROM lead_threads
+                        WHERE removed_b IS NOT NULL AND project_b NOT IN (SELECT path FROM projects)",
+            )?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect()
+        })
+    }
+
     pub(crate) fn lead_message(&self, id: &str) -> Result<Option<StoredMessage>> {
         self.with(|conn| get(conn, id))
     }
@@ -795,27 +951,21 @@ impl Db {
         })
     }
 
+    pub(crate) fn lead_message_lapsed(&self, id: &str, both_bypass: bool) -> Result<bool> {
+        self.with(|conn| match sending(conn, id)? {
+            Some(message) => Ok(lapsed(conn, &message, both_bypass)?.is_some()),
+            None => Ok(true),
+        })
+    }
+
     pub(crate) fn hold_uncleared_lead_message(&self, id: &str, both_bypass: bool) -> Result<bool> {
         self.with_core(|conn| {
             let tx = conn.unchecked_transaction()?;
-            let Some(message) = get(&tx, id)?.filter(|m| m.state == LeadMessageState::Sending)
-            else {
+            let Some(message) = sending(&tx, id)? else {
                 return Ok(false);
             };
-            let allowed = get_thread(&tx, &message.thread_id)?.is_some_and(|thread| thread.allowed);
-            let lapsed = match message.cleared_by.as_deref() {
-                Some("user" | "report") => None,
-                _ => gate(&Asked {
-                    kind: message.kind,
-                    marked: !message.risks.is_empty(),
-                    replaces_sent_back: false,
-                    both_bypass,
-                    thread_allowed: allowed,
-                    unattended: 0,
-                })
-                .err(),
-            };
-            if let Some(why) = lapsed {
+            let why = lapsed(&tx, &message, both_bypass)?;
+            if let Some(why) = why {
                 tx.execute(
                     "UPDATE lead_messages SET state = 'waiting', review = ?2, cleared_by = NULL,
                             send_order = NULL WHERE id = ?1",
@@ -824,45 +974,27 @@ impl Db {
                 forget_held(&tx, id)?;
             }
             tx.commit()?;
-            Ok(lapsed.is_some())
+            Ok(why.is_some())
         })
     }
 
-    pub(crate) fn lead_message_read(&self, message: &StoredMessage) -> Result<bool> {
+    pub(crate) fn lead_message_read(&self, id: &str) -> Result<Option<StoredMessage>> {
         self.with(|conn| {
-            conn.query_row(
-                "SELECT EXISTS(
-                    SELECT 1 FROM sessions s
-                      JOIN workstreams w ON w.id = s.workstream_id
-                      JOIN session_events e ON e.session_id = s.id
-                     WHERE w.project_path = ?1 AND s.origin = 'lead'
-                       AND e.kind = 'userMessage' AND e.created_at >= ?3
-                       AND json_extract(e.payload, '$.clientMessageId') = ?2
-                       AND EXISTS(SELECT 1 FROM session_events i
-                                   WHERE i.session_id = s.id AND i.kind = 'init'))",
-                params![message.to_project, message.id, message.created_at],
-                |row| row.get(0),
-            )
-        })
-    }
-
-    pub(crate) fn mark_lead_message_delivered(&self, id: &str) -> Result<()> {
-        self.with(|conn| {
-            let tx = conn.unchecked_transaction()?;
-            tx.execute(
+            let read = conn.execute(
                 "UPDATE lead_messages SET state = 'delivered' WHERE id = ?1 AND state = 'sending'",
                 [id],
             )?;
-            forget_held(&tx, id)?;
-            tx.commit()
+            match read {
+                0 => Ok(None),
+                _ => get(conn, id),
+            }
         })
     }
 
     pub(crate) fn return_lead_message(&self, id: &str, why: &str) -> Result<()> {
         self.with(|conn| {
             let tx = conn.unchecked_transaction()?;
-            let Some(message) = get(&tx, id)?.filter(|m| m.state == LeadMessageState::Sending)
-            else {
+            let Some(message) = sending(&tx, id)? else {
                 return Ok(());
             };
             tx.execute(

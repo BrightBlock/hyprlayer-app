@@ -427,8 +427,10 @@ const MIGRATIONS: &[&str] = &[
     "
     CREATE TABLE lead_threads (
         id         TEXT PRIMARY KEY,
-        project_a  TEXT NOT NULL REFERENCES projects(path) ON DELETE CASCADE,
-        project_b  TEXT NOT NULL REFERENCES projects(path) ON DELETE CASCADE,
+        project_a  TEXT NOT NULL,
+        project_b  TEXT NOT NULL,
+        removed_a  TEXT,
+        removed_b  TEXT,
         subject    TEXT NOT NULL,
         allowed    INTEGER NOT NULL DEFAULT 0,
         created_at REAL NOT NULL

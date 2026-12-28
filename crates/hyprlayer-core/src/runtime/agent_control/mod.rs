@@ -43,7 +43,6 @@ use super::attribution::DocWriter;
 use super::scripts::StartedBy;
 use crate::error::{CoreError, Result};
 use crate::settings::AgentControlSettings;
-pub use lead_post::LEAD_NOTE;
 pub use lead_sandbox::Unconfined;
 pub use notices::Cut;
 use pty_agents::PtySnapshot;

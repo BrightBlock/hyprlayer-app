@@ -8,10 +8,12 @@ use hyprlayer_models::{
     UiRequest,
 };
 use tokio::sync::broadcast::error::RecvError;
-use tokio::sync::{Notify, watch};
+use tokio::sync::{Notify, OwnedRwLockReadGuard, watch};
 
-use super::{AgentControlService, blocking};
+use super::lead_threads::label;
+use super::{AgentControlService, blocking, denied};
 use crate::error::Result;
+use crate::pipeline::LEAD_NOTE;
 use crate::runtime::HyprlayerRuntime;
 use crate::runtime::goals::OVERLAY_WAIT;
 use crate::runtime::lead_dirs;
@@ -21,7 +23,6 @@ use crate::store::StoredMessage;
 const TRIES: [u64; 8] = [0, 1, 5, 10, 20, 60, 120, 600];
 const RECHECK: Duration = Duration::from_secs(5);
 const LONG: usize = 2_000;
-pub const LEAD_NOTE: &str = "For the agent: ";
 
 #[derive(Default)]
 pub(crate) struct LeadPost {
@@ -69,6 +70,11 @@ impl LeadPost {
             }
         }
     }
+}
+
+pub(crate) struct ClearedLetter {
+    message: StoredMessage,
+    _sending: OwnedRwLockReadGuard<()>,
 }
 
 enum Posted {
@@ -252,7 +258,7 @@ fn letter(message: &StoredMessage, from: &str, file: Option<PathBuf>) -> String 
             )
         }
     };
-    format!("{header}\n\n{said}\n\n{LEAD_NOTE}{note}")
+    format!("{header}\n\n{said}{LEAD_NOTE}{note}")
 }
 
 impl AgentControlService<'_> {
@@ -271,12 +277,11 @@ impl AgentControlService<'_> {
         let Some(message) = blocking(move || db.next_lead_message(&to)).await? else {
             return Ok(Posted::Nothing);
         };
-        if self.settle_if_read(&message).await? {
-            return Ok(Posted::Settled);
+        if self.runtime.child_notices.is_server_stopping() {
+            return Ok(Posted::Unread("the server is stopping".into()));
         }
-        if self.goes_back_to_user(&message).await? {
-            let (db, id) = (self.runtime.db.clone(), message.id.clone());
-            if let Some(held) = blocking(move || db.lead_message(&id)).await? {
+        if self.pull_back(&message).await? {
+            if let Some(held) = self.lead_message(&message.id).await? {
                 self.lead_message_moved(&held).await;
             }
             return Ok(Posted::Settled);
@@ -294,7 +299,6 @@ impl AgentControlService<'_> {
             return Ok(Posted::Unread("its Lead is waking after a restart".into()));
         }
         let mut events = self.runtime.events.subscribe();
-        let text = self.compose(&message, &lead.id).await?;
         let author = ClientRef {
             client_id: format!(
                 "{}{}",
@@ -303,24 +307,34 @@ impl AgentControlService<'_> {
             ),
             device: "Lead Engineer".into(),
         };
-        let session = self
-            .deliver_to_lead(project, &text, &message.id, author)
-            .await?;
+        let delivered = self.deliver_to_lead(project, &message.id, author).await;
         loop {
-            if self.settle_if_read(&message).await? {
+            let owed = (self.lead_message(&message.id).await?)
+                .is_some_and(|now| now.state == LeadMessageState::Sending);
+            if !owed {
                 return Ok(Posted::Settled);
             }
-            if !self.runtime.sessions().is_live(&session).await {
+            let session = match &delivered {
+                Ok(session) => session,
+                Err(e) => return Ok(Posted::Unread(e.to_string())),
+            };
+            if !self.runtime.sessions().is_live(session).await {
                 return Ok(Posted::Unread("its Lead stopped before reading it".into()));
             }
             let _ = tokio::time::timeout(RECHECK, async {
                 while let Ok(event) = events.recv().await {
-                    if matches!(
-                        &event,
+                    match &event {
                         RuntimeEvent::SessionLifecycle { session_id, .. }
-                        | RuntimeEvent::SessionRevised { session_id, .. } if *session_id == session
-                    ) {
-                        return;
+                            if session_id == session =>
+                        {
+                            return;
+                        }
+                        RuntimeEvent::LeadThreadsChanged { thread_id, .. }
+                            if *thread_id == message.thread_id =>
+                        {
+                            return;
+                        }
+                        _ => {}
                     }
                 }
             })
@@ -328,8 +342,13 @@ impl AgentControlService<'_> {
         }
     }
 
-    async fn goes_back_to_user(&self, message: &StoredMessage) -> Result<bool> {
-        let _one_lead = self.lock_lead(&message.to_project).await;
+    async fn lead_message(&self, id: &str) -> Result<Option<StoredMessage>> {
+        let (db, id) = (self.runtime.db.clone(), id.to_string());
+        blocking(move || db.lead_message(&id)).await
+    }
+
+    async fn pull_back(&self, message: &StoredMessage) -> Result<bool> {
+        let _changing = self.runtime.lead_clearance.write().await;
         if let Some((_, lead)) = self.seated(&message.to_project).await? {
             let registry = &self.runtime.session_registry;
             if registry.was_handed(&lead.id, &message.id).await {
@@ -343,13 +362,58 @@ impl AgentControlService<'_> {
         blocking(move || db.hold_uncleared_lead_message(&id, both_bypass)).await
     }
 
+    // WHY: the guard keeps modes, the thread's switch, a replacement and a removal from changing
+    // between this check and the harness taking the message.
+    pub(crate) async fn clear_letter(
+        &self,
+        session_id: &str,
+        id: &str,
+    ) -> Result<Option<ClearedLetter>> {
+        let sending = self.runtime.lead_clearance.clone().read_owned().await;
+        let Some(message) = self.lead_message(id).await? else {
+            return Ok(None);
+        };
+        let sits = (self.seated(&message.to_project).await?)
+            .is_some_and(|(_, lead)| lead.id == session_id);
+        let both_bypass = self
+            .both_bypass(&message.from_project, &message.to_project)
+            .await?;
+        let (db, key) = (self.runtime.db.clone(), id.to_string());
+        let lapsed = blocking(move || db.lead_message_lapsed(&key, both_bypass)).await?;
+        match sits && !lapsed {
+            true => Ok(Some(ClearedLetter {
+                message,
+                _sending: sending,
+            })),
+            false => Err(denied("that message is no longer cleared for this Lead")),
+        }
+    }
+
+    pub(crate) async fn letter_withheld(&self, id: &str) {
+        if let Ok(Some(message)) = self.lead_message(id).await {
+            self.post_lead_messages(&message.to_project);
+        }
+    }
+
+    pub(crate) async fn note_letter_read(&self, id: &str) {
+        let (db, key) = (self.runtime.db.clone(), id.to_string());
+        match blocking(move || db.lead_message_read(&key)).await {
+            Ok(Some(message)) => self.announce_thread(
+                &message.thread_id,
+                vec![message.from_project, message.to_project],
+            ),
+            Ok(None) => {}
+            Err(e) => tracing::warn!("message {id} was read, and its row does not say so: {e}"),
+        }
+    }
+
     async fn tell_user_unread(&self, project: &str) {
         let (Ok(labels), Ok(Some((main, _)))) =
             (self.lead_labels().await, self.seated(project).await)
         else {
             return;
         };
-        let name = labels.get(project).cloned().unwrap_or_default();
+        let name = label(&labels, project);
         let _ = self.runtime.events.send(RuntimeEvent::UiRequested {
             request: UiRequest::Notify {
                 workstream_id: main.id,
@@ -362,37 +426,23 @@ impl AgentControlService<'_> {
         });
     }
 
-    async fn settle_if_read(&self, message: &StoredMessage) -> Result<bool> {
-        let (db, asked) = (self.runtime.db.clone(), message.clone());
-        let settled = blocking(move || {
-            let still = db
-                .lead_message(&asked.id)?
-                .is_some_and(|now| now.state == LeadMessageState::Sending);
-            if still && !db.lead_message_read(&asked)? {
-                return Ok(false);
-            }
-            db.mark_lead_message_delivered(&asked.id)?;
-            Ok(true)
-        })
-        .await?;
-        if settled {
-            self.announce_thread(
-                &message.thread_id,
-                vec![message.from_project.clone(), message.to_project.clone()],
-            );
-        }
-        Ok(settled)
-    }
-
-    async fn compose(&self, message: &StoredMessage, lead_id: &str) -> Result<String> {
+    pub(crate) async fn compose(&self, cleared: &ClearedLetter, lead_id: &str) -> Result<String> {
         let labels = self.lead_labels().await?;
-        let from = labels
-            .get(&message.from_project)
-            .cloned()
-            .unwrap_or_default();
+        let from = label(&labels, &cleared.message.from_project).to_string();
         let scratch = lead_dirs::scratch(&self.runtime.paths.app_data_dir, lead_id);
-        let message = message.clone();
+        let message = cleared.message.clone();
+        let db = self.runtime.db.clone();
         blocking(move || {
+            let replaces = match &message.replaces {
+                Some(old) => (db.lead_message(old)?)
+                    .filter(|old| old.state == LeadMessageState::Delivered)
+                    .map(|old| old.id),
+                None => None,
+            };
+            let message = StoredMessage {
+                replaces,
+                ..message
+            };
             let file = (message.text.chars().count() > LONG)
                 .then(|| write_whole(&scratch, &message))
                 .transpose()?;
