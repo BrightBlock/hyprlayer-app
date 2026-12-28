@@ -1804,9 +1804,19 @@ fn gpui_onboarding() {
         sh13.click("settings:general:repair");
         let (edited_shown, _) = sh13.wait(SETTLE, |d| {
             card(d)["editedPaths"] == json!(["~/.claude/skills/create_plan/SKILL.md"])
+                && card(d)["running"].is_null()
                 && painted(d, "settings:general:replace-edited")
                 && !painted(d, "settings:general:repair")
         });
+        let setup_q = sh13
+            .cx
+            .read(|cx| sh13.desktop.read(cx).setup_status.clone());
+        let settled_deadline = std::time::Instant::now() + SETTLE;
+        while !sh13.cx.read(|cx| setup_q.read(cx).settled())
+            && std::time::Instant::now() < settled_deadline
+        {
+            sh13.wait(Duration::from_millis(50), |_| false);
+        }
         standin.write_status_with(
             "status",
             &[],
@@ -1822,6 +1832,7 @@ fn gpui_onboarding() {
                 && card(d)["editedPaths"]
                     .as_array()
                     .is_some_and(|p| p.len() == 2)
+                && card(d)["running"].is_null()
                 && painted(d, "settings:general:replace-edited")
         });
         sh13.click("settings:general:replace-edited");

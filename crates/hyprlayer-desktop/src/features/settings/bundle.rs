@@ -376,11 +376,7 @@ where
             cx,
         )
     });
-    cx.observe(&query, |this, _, cx| {
-        this.follow(cx);
-        cx.notify();
-    })
-    .detach();
+    cx.observe(&query, |_, _, cx| cx.notify()).detach();
     query
 }
 
@@ -388,6 +384,7 @@ pub(super) struct HyprlayerCard {
     ctx: Ctx,
     ai_status: Entity<Query<(), AiStatus>>,
     setup_status: Entity<Query<(), Option<SetupStatus>>>,
+    setup_floor: u64,
     cli_check: Entity<Query<(), CliUpdateCheck>>,
     /// Read once the CLI reports an install.
     bundle: Option<Entity<Query<(), BundleStatus>>>,
@@ -424,9 +421,11 @@ pub(super) struct HyprlayerCard {
 impl HyprlayerCard {
     pub(super) fn new(ctx: &Ctx, cx: &mut Context<Self>) -> Self {
         let ai_status = query(ctx, |c| async move { c.get_ai_status().await }, cx);
+        cx.observe(&ai_status, |this, _, cx| this.ensure_bundle(cx))
+            .detach();
         let setup_status = cx.global::<Services>().setup_status.clone();
         cx.observe(&setup_status, |this, _, cx| {
-            this.follow(cx);
+            this.follow_setup(cx);
             cx.notify();
         })
         .detach();
@@ -455,6 +454,7 @@ impl HyprlayerCard {
             ctx: ctx.clone(),
             ai_status,
             setup_status,
+            setup_floor: 0,
             cli_check,
             bundle: None,
             versions: None,
@@ -479,7 +479,8 @@ impl HyprlayerCard {
             picked: None,
             failed: None,
         };
-        this.follow(cx);
+        this.ensure_bundle(cx);
+        this.follow_setup(cx);
         this
     }
 
@@ -512,7 +513,7 @@ impl HyprlayerCard {
         !matches!(self.ctx.connection.read(cx).target(), Target::Remote(_))
     }
 
-    fn follow(&mut self, cx: &mut Context<Self>) {
+    fn ensure_bundle(&mut self, cx: &mut Context<Self>) {
         let installed = self.ai_status.read(cx).last().is_some_and(|s| s.installed);
         if installed && self.bundle.is_none() {
             let ctx = self.ctx.clone();
@@ -522,29 +523,47 @@ impl HyprlayerCard {
                 cx,
             ));
         }
-        if let Some(status) = self.current_setup_status(cx).cloned() {
-            self.cli_updating = false;
-            if status.agents_error.is_some() {
+    }
+
+    fn follow_setup(&mut self, cx: &mut Context<Self>) {
+        if self.running.is_some() {
+            return;
+        }
+        let (read, status) = {
+            let q = self.setup_status.read(cx);
+            if q.error().is_some() {
+                return;
+            }
+            (q.value_read(), q.last().and_then(Option::as_ref).cloned())
+        };
+        if read <= self.setup_floor {
+            return;
+        }
+        let Some(status) = status else {
+            return;
+        };
+        self.setup_floor = read;
+        self.cli_updating = false;
+        if status.agents_error.is_some() {
+            self.edited_paths.clear();
+            self.edited_changed = false;
+        } else {
+            for conflict in unsettled_conflicts(&status) {
+                self.conflict_choices
+                    .entry(conflict.path.clone())
+                    .or_insert_with(|| default_conflict_action(&conflict));
+            }
+            let edited = edited_agent_paths(&status);
+            if !edited.is_empty() {
+                self.edited_paths = edited;
+            } else {
                 self.edited_paths.clear();
                 self.edited_changed = false;
-            } else {
-                for conflict in unsettled_conflicts(&status) {
-                    self.conflict_choices
-                        .entry(conflict.path.clone())
-                        .or_insert_with(|| default_conflict_action(&conflict));
-                }
-                let edited = edited_agent_paths(&status);
-                if !edited.is_empty() {
-                    self.edited_paths = edited;
-                } else {
-                    self.edited_paths.clear();
-                    self.edited_changed = false;
-                }
-                if all_agents_linked(&status) {
-                    self.unchecked_error = None;
-                    self.resolve_error = None;
-                    self.resolve_needs_reinstall = false;
-                }
+            }
+            if all_agents_linked(&status) {
+                self.unchecked_error = None;
+                self.resolve_error = None;
+                self.resolve_needs_reinstall = false;
             }
         }
     }
@@ -580,6 +599,7 @@ impl HyprlayerCard {
             move |this: &mut Self, result, cx| {
                 this.running = None;
                 done(this, result, cx);
+                this.setup_floor = this.setup_status.read(cx).fetches();
                 this.invalidate(cx);
                 cx.notify();
             },
