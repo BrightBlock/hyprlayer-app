@@ -196,10 +196,11 @@ pub fn any_agent_found(status: &SetupStatus) -> bool {
 }
 
 pub fn has_unsettled_conflicts(status: &SetupStatus) -> bool {
-    status
-        .agents
-        .iter()
-        .any(|agent| agent.conflicts.iter().any(|c| !c.kept))
+    status.agents_error.is_none()
+        && status
+            .agents
+            .iter()
+            .any(|agent| agent.conflicts.iter().any(|c| !c.kept))
 }
 
 pub fn all_agents_linked(status: &SetupStatus) -> bool {
@@ -217,6 +218,60 @@ pub fn step_done(step: SetupStep, status: &SetupStatus) -> bool {
         }
         SetupStep::Lead => status.lead.chosen && status.lead.needs.is_none(),
         SetupStep::Thoughts => matches!(status.thoughts, ThoughtsStatus::Ready { .. }),
+    }
+}
+
+pub fn unfinished_steps(status: &SetupStatus) -> Vec<SetupStep> {
+    SetupStep::ALL
+        .into_iter()
+        .filter(|&step| !step_done(step, status))
+        .collect()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AutoOpenConfig {
+    Missing,
+    Error,
+    Ready,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum AutoOpenStatus<'a> {
+    Unsupported,
+    Unavailable,
+    Ready(&'a SetupStatus),
+}
+
+pub fn holds_setup_open(status: &SetupStatus) -> bool {
+    let clis = !required_clis_ready(status);
+    let lead = !status.lead.chosen && status.lead.harness.is_some() && status.lead.needs.is_none();
+    let thoughts = matches!(status.thoughts, ThoughtsStatus::Missing);
+    clis || lead || thoughts
+}
+
+pub fn should_auto_open(
+    config: AutoOpenConfig,
+    has_projects: bool,
+    status: AutoOpenStatus<'_>,
+) -> bool {
+    if config == AutoOpenConfig::Ready && has_projects {
+        return false;
+    }
+    if config == AutoOpenConfig::Error {
+        return false;
+    }
+    match status {
+        AutoOpenStatus::Unsupported => config == AutoOpenConfig::Missing,
+        AutoOpenStatus::Unavailable => false,
+        AutoOpenStatus::Ready(status) => {
+            if matches!(status.thoughts, ThoughtsStatus::ConfigError { .. }) {
+                return false;
+            }
+            if status.has_projects && !matches!(status.thoughts, ThoughtsStatus::Missing) {
+                return false;
+            }
+            holds_setup_open(status)
+        }
     }
 }
 
@@ -341,6 +396,9 @@ pub fn default_conflict_action(conflict: &AgentConflict) -> ConflictAction {
 }
 
 pub fn unsettled_conflicts(status: &SetupStatus) -> Vec<AgentConflict> {
+    if status.agents_error.is_some() {
+        return Vec::new();
+    }
     let mut by_path = BTreeMap::new();
     for agent in &status.agents {
         for conflict in &agent.conflicts {
@@ -354,7 +412,27 @@ pub fn unsettled_conflicts(status: &SetupStatus) -> Vec<AgentConflict> {
     by_path.into_values().collect()
 }
 
+pub fn kept_conflicts(status: &SetupStatus) -> Vec<AgentConflict> {
+    if status.agents_error.is_some() {
+        return Vec::new();
+    }
+    let mut by_path = BTreeMap::new();
+    for agent in &status.agents {
+        for conflict in &agent.conflicts {
+            if conflict.kept {
+                by_path
+                    .entry(conflict.path.clone())
+                    .or_insert_with(|| conflict.clone());
+            }
+        }
+    }
+    by_path.into_values().collect()
+}
+
 pub fn edited_agent_paths(status: &SetupStatus) -> Vec<String> {
+    if status.agents_error.is_some() {
+        return Vec::new();
+    }
     let mut paths: Vec<String> = status
         .agents
         .iter()

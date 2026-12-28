@@ -8,9 +8,11 @@ use gpui::{
     ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, Window, div,
 };
 use gpui_component::WindowExt as _;
+use hyprlayer_client::setup::{AutoOpenConfig, AutoOpenStatus, SetupStart, should_auto_open};
 use hyprlayer_core::omarchy::OmarchyStatus;
 use hyprlayer_core::runtime::projects::{BootstrapResult, ConfigSummary};
 use hyprlayer_core::runtime::sessions::ActiveSession;
+use hyprlayer_core::runtime::setup::SetupStatus;
 use hyprlayer_models::PtyAgent;
 use hyprlayer_server::rpc::WorkstreamView;
 use hyprlayer_ui::popover::PopupsUnderModals;
@@ -62,6 +64,7 @@ pub struct Desktop {
     pub watch: Entity<Watch>,
     /// The whole bootstrap: the CLI config's state, the binaries, the projects, the settings.
     pub bootstrap: Entity<Query<(), BootstrapResult>>,
+    pub setup_status: Entity<Query<(), Option<SetupStatus>>>,
     pub tour: Entity<Tour>,
     pub setup: Setup,
     /// Closed once this launch, it doesn't open on its own again (`onboardingState.ts`).
@@ -142,6 +145,22 @@ impl Desktop {
             &io,
             cx,
         );
+        let setup_status = list(
+            &[Topic::Bootstrap, Topic::Binaries, Topic::Settings],
+            fetch(|c, ()| async move {
+                if !c.server_features().setup_status {
+                    return Ok(None);
+                }
+                // server-compat: gated on setup_status
+                c.get_setup_status().await.map(Some)
+            }),
+            &connection,
+            &io,
+            cx,
+        );
+        setup_status.update(cx, |q, cx| {
+            q.reread_on_focus(|_| std::time::Duration::from_secs(5), cx)
+        });
         let workstreams = list(
             &[Topic::Workstreams],
             fetch(|c, ()| async move { c.list_all_workstreams().await }),
@@ -177,6 +196,7 @@ impl Desktop {
             connection.clone(),
             io.clone(),
             bootstrap.clone(),
+            setup_status.clone(),
             workstreams.clone(),
             sessions.clone(),
             ptys.clone(),
@@ -239,6 +259,9 @@ impl Desktop {
             cx.observe_in(&bootstrap, window, |this, _, window, cx| {
                 this.follow_bootstrap(window, cx)
             }),
+            cx.observe_in(&setup_status, window, |this, _, window, cx| {
+                this.follow_setup_gate(window, cx)
+            }),
             cx.subscribe_in(
                 &navigation,
                 window,
@@ -299,6 +322,7 @@ impl Desktop {
             os,
             watch,
             bootstrap,
+            setup_status,
             tour,
             setup: Setup::Hidden,
             setup_dismissed: false,
@@ -333,11 +357,9 @@ impl Desktop {
         up + self.hosts_layer.read(cx).depth(cx)
     }
 
-    /// A live read of a missing CLI config opens setup, unless it was closed this launch.
     fn follow_bootstrap(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let config = self.bootstrap.read(cx).current(cx).map(|b| &b.config);
         let ready = matches!(config, Some(ConfigSummary::Ready { .. }));
-        let missing = matches!(config, Some(ConfigSummary::Missing { .. }));
         if config.is_some() {
             self.navigation.update(cx, |n, cx| {
                 if n.setup_required == ready {
@@ -346,15 +368,43 @@ impl Desktop {
                 }
             });
         }
-        if missing
-            && self.setup_gate
-            && !self.setup_dismissed
-            && matches!(self.setup, Setup::Hidden)
-        {
-            self.open_setup(hyprlayer_client::setup::SetupStart::Unfinished, window, cx);
-        }
+        self.follow_setup_gate(window, cx);
         #[cfg(feature = "perf-probe")]
         cx.notify();
+    }
+
+    fn follow_setup_gate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.setup_gate || self.setup_dismissed || !matches!(self.setup, Setup::Hidden) {
+            return;
+        }
+        let Some(boot) = self.bootstrap.read(cx).current(cx) else {
+            return;
+        };
+        let config = match &boot.config {
+            ConfigSummary::Missing { .. } => AutoOpenConfig::Missing,
+            ConfigSummary::Error { .. } => AutoOpenConfig::Error,
+            ConfigSummary::Ready { .. } => AutoOpenConfig::Ready,
+        };
+        let has_projects = !boot.projects.is_empty();
+        let supports = self
+            .connection
+            .read(cx)
+            .client()
+            .map(|c| c.server_features().setup_status);
+        let status_query = self.setup_status.read(cx);
+        let status = match supports {
+            None => AutoOpenStatus::Unavailable,
+            Some(false) => AutoOpenStatus::Unsupported,
+            Some(true) if status_query.error().is_some() => AutoOpenStatus::Unavailable,
+            Some(true) => match status_query.current(cx) {
+                Some(Some(status)) => AutoOpenStatus::Ready(status),
+                Some(None) => AutoOpenStatus::Unsupported,
+                None => AutoOpenStatus::Unavailable,
+            },
+        };
+        if should_auto_open(config, has_projects, status) {
+            self.open_setup(SetupStart::Unfinished, window, cx);
+        }
     }
 
     pub fn open_setup(
@@ -383,6 +433,7 @@ impl Desktop {
     fn close_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.setup = Setup::Hidden;
         self.setup_dismissed = true;
+        self.setup_status.update(cx, |q, cx| q.invalidate(cx));
         self.navigation.update(cx, |n, cx| n.go(Route::Home, cx));
         // The wizard held focus; without it the shell's chords and Help reach nothing.
         let shell = self.navigation.focus_handle(cx);
