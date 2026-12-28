@@ -104,6 +104,7 @@ fn same_lists(dump: &Value, want: &Value) -> bool {
 fn gpui_workshop() {
     let io = Io::start();
     let sandbox = Sandbox::new();
+    sandbox.link_agent_bundle();
     let mut j = Journey::new("gpui_workshop", &sandbox);
     let repo = sandbox.fixture_repo(
         "demo",
@@ -773,11 +774,9 @@ exit 1
     );
     std::fs::write(&assets_file, "1.6.4").expect("seed stale assets version for Workshop");
     shell.click("settings:general:bundle-manage");
-    shell.wait(SETTLE, |d| {
-        page(d) == "workshop" && painted(d, "bundle-refresh")
+    let (footer_ready, _) = shell.wait(SETTLE, |d| {
+        page(d) == "workshop" && painted(d, "bundle-update")
     });
-    shell.click("bundle-refresh");
-    let (footer_ready, _) = shell.wait(SETTLE, |d| painted(d, "bundle-update"));
     shell.click("bundle-update");
     let (footer_done, d_footer) = shell.wait(SETTLE, |d| {
         painted(d, "bundle-report")

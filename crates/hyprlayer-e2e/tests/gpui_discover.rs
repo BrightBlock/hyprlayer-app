@@ -224,6 +224,7 @@ fn closed(shell: &mut Shell) -> (bool, Value) {
 fn gpui_discover() {
     let io = Io::start();
     let sandbox = Sandbox::new();
+    sandbox.link_agent_bundle();
     let mut j = Journey::new("gpui_discover", &sandbox);
     let gh_state = fake_gh::stage(&sandbox, env!("CARGO_BIN_EXE_fake_gh"));
     // With claude missing, the server stops once the desktop's link drops; a stub keeps it up.

@@ -156,6 +156,7 @@ fn band(hour: u64) -> &'static str {
 fn gpui_dashboard() {
     let io = Io::start();
     let sandbox = Sandbox::new();
+    sandbox.link_agent_bundle();
     let mut j = Journey::new("gpui_dashboard", &sandbox);
     let gh_state = fake_gh::stage(&sandbox, env!("CARGO_BIN_EXE_fake_gh"));
     sandbox.stage_tool("claude", claude_stubs::PARALLEL_ASKS);

@@ -125,44 +125,33 @@
             "agents": {
               "antigravity": {
                 "conflicts": [],
-                "linked": true,
+                "linked": false,
                 "tool": "missing"
               },
               "claude": {
                 "conflicts": [],
-                "linked": true,
+                "linked": false,
                 "tool": "missing"
               },
               "codex": {
                 "conflicts": [],
-                "linked": true,
+                "linked": false,
                 "tool": "missing"
               },
               "opencode": {
                 "conflicts": [],
-                "linked": true,
+                "linked": false,
                 "tool": "missing"
               }
             },
+            "asked": [],
             "thoughts": {
               "backendKind": "git",
               "path": "$SANDBOX/home/thoughts",
               "state": "ready"
             }
           },
-          "guard": "all four count as linked when Claude and Codex are",
-          "ok": true
-        },
-        {
-          "evidence": {
-            "linked": [
-              true,
-              false,
-              false,
-              false
-            ]
-          },
-          "guard": "with Codex unlinked only Claude counts",
+          "guard": "thoughts is ready and a pre-1.6.6 CLI still isn't asked about agent files",
           "ok": true
         }
       ],

@@ -78,7 +78,7 @@ terminals.
 ## Session lifecycle
 
 `status()` and a periodic check keep the session fresh; both run `ensure_fresh` holding the
-`account.json` lock for the whole run, under one 20 s timeout, so concurrent callers share one
+`account.json` lock for the whole run, under one 36 s timeout, so concurrent callers share one
 refresh. `status()` never waits behind it: when a refresh holds the lock it answers from the
 last status kept in memory, which is filled from the file at open, so a restarted server never
 flashes signed out. At runtime start and every hour after, a task forces a refresh of a
@@ -98,7 +98,7 @@ within an hour, sooner if `status()` refreshes an expired token first, at one re
 | Any outcome | changed tokens or identity are written atomically; `AccountChanged` is sent only when the status differs from the cached one |
 
 Only `invalid_grant` signs the user out. Cognito returns no refresh token on a refresh, so the
-stored one is kept. Sign-out revokes the refresh token with a 5 s timeout before deleting the
+stored one is kept. Sign-out revokes the refresh token with a 13 s timeout before deleting the
 file; a failed revoke is logged and the user is signed out regardless.
 
 ## Known behavior

@@ -16,7 +16,7 @@ use hyprlayer_core::repo_settings::ScriptSettings;
 use hyprlayer_desktop::features::session::model as session_model;
 use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::agent_stub::{McpDriver, agent_env, env_var, set_level, tool_text};
-use hyprlayer_e2e::desktop::{Shell, painted};
+use hyprlayer_e2e::desktop::{Shell, draw_requested_frames, painted};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub;
 use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, eventually, json, text};
@@ -514,9 +514,14 @@ fn gpui_workspace_extras() {
         over && scrolled && away && moved && kept,
         json!({ "overflowed": over, "scrolledAway": scrolled && away, "kept": kept }),
     );
-    (0..6).for_each(|_| {
+    for _ in 0..20 {
+        if !painted(&shell.dump(), "scripts-dock:tabs-left") {
+            break;
+        }
         shell.click("scripts-dock:tabs-left");
-    });
+        draw_requested_frames(&mut shell.cx);
+        draw_requested_frames(&mut shell.cx);
+    }
     shell.wait(SETTLE, |d| !painted(d, "scripts-dock:tabs-left"));
     shell.click("scripts-dock:tab:run");
     let (picked, d) = shell.wait(SETTLE, |d| scripts(d)["dock"]["tab"] == json!("run"));

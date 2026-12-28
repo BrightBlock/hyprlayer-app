@@ -10,7 +10,7 @@ use std::time::SystemTime;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-pub(crate) const CLI_VERSION: &str = "1.6.5";
+pub(crate) const CLI_VERSION: &str = "1.6.6";
 
 const RELEASES: &str = "https://api.github.com/repos/BrightBlock/hyprlayer-cli/releases/tags";
 const TEST_RELEASES_ENV: &str = "HYPRLAYER_E2E_TEST_CLI_RELEASES_URL";

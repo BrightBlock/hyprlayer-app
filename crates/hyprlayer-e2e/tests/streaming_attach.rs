@@ -28,6 +28,9 @@ gate="$(dirname "$0")/../release"
 delta() { printf '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"%s"}},"session_id":"%s","parent_tool_use_id":null}\n' "$1" "$sid"; }
 while IFS= read -r line; do
   printf '%s\n' "$line" >> "$gate.$sid.stdin"
+  case "$line" in
+    *'"subtype":"initialize"'*) continue ;;
+  esac
   printf '{"type":"system","subtype":"init","session_id":"%s","model":"claude-e2e","tools":[]}\n' "$sid"
   case "$line" in
     *E2E_LONG*)

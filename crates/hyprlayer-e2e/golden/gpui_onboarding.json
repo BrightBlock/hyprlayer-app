@@ -351,17 +351,20 @@
         {
           "evidence": {
             "editSurvivedLaunch": true,
+            "editSurvivedSettings": true,
             "editSurvivedWizard": true,
             "homeCalm": true,
             "homeSteps": [],
+            "settingsListsEdited": true,
+            "setupListsEdited": true,
             "wizardCalm": true,
             "wizardCanContinue": true
           },
-          "guard": "real 1.6.5 launch and setup leave edited agent files intact and never flag unknown agent state",
+          "guard": "real CLI 1.6.6 launch, setup, and Settings leave edited agent files intact, keep Home calm, and list the edit",
           "ok": true
         }
       ],
-      "step": "launching on real CLI 1.6.5 preserves edited agent files and keeps Home and Next calm"
+      "step": "launching on real CLI 1.6.6 preserves edited agent files and keeps Home and Next calm"
     }
   ]
 }
