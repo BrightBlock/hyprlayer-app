@@ -848,13 +848,22 @@ exec 'GIT' "$@"
         let quiet = notes_row(&client, &project, |row| row["status"] == "Pass").await;
         let early = has(&repo, own_line);
         write(&repo.join(".gitignore"), "!archived-contexts/\n");
-        let row = notes_row(&client, &project, |row| says(row, STILL_INSIDE)).await;
+        look(&client, &project).await;
+        let line = eventually(LOOK, || has(&repo, own_line)).await;
+        look(&client, &project).await;
+        tokio::time::sleep(SETTLED).await;
+        let row = row_now(&client, &project).await;
         j.guard(
             "an archived worktree needs no line of its own until then",
-            guarded && quiet["status"] == "Pass" && !early && has(&repo, own_line),
-            json!({ "guarded": guarded, "before": quiet["status"], "early": early, "after": row }),
+            guarded && quiet["status"] == "Pass" && !early && line && row["status"] == "Pass",
+            json!({
+                "guarded": guarded,
+                "before": quiet["status"],
+                "early": early,
+                "line": line,
+                "after": row,
+            }),
         );
-        tokio::time::sleep(SETTLED).await;
         let left = remove(&archived);
         j.guard(
             "git removes it and leaves its junctions",

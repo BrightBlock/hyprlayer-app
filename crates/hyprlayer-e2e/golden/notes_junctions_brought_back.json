@@ -6,15 +6,16 @@
         {
           "evidence": {
             "after": {
-              "detail": "old: This worktree is inside another Git checkout. Once it is removed, Git there can delete your notes.",
+              "detail": "$SANDBOX/home/code/demo/thoughts",
               "id": "thoughts.symlinks",
               "label": "Repository thoughts/ links",
-              "remedy": "Put the worktree outside that folder, or turn on Developer Mode (Settings > System > For developers).",
-              "status": "Fail"
+              "remedy": null,
+              "status": "Pass"
             },
             "before": "Pass",
             "early": false,
-            "guarded": true
+            "guarded": true,
+            "line": true
           },
           "guard": "an archived worktree needs no line of its own until then",
           "ok": true
