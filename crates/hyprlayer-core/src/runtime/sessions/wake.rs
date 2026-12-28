@@ -18,6 +18,7 @@ use crate::slash;
 use crate::store::{Session, SessionLogEntry, utc_date};
 
 use super::goal_loop::Watch;
+use super::held::is_notice;
 use super::service::{AppTurn, blocking};
 
 const CONCURRENT_WAKES: usize = 2;
@@ -47,11 +48,9 @@ pub(crate) fn spawn_after_restart(
     TrackedTask::spawn(async move |stop| {
         // Waking only after the resumer's pass: a goal it skipped as paused is then this pass's to wake.
         let sessions = async {
-            resume_running(&runners, &runtime).await;
-            wake_stopped(&runtime, &restarted_at).await;
-            if let Some(rt) = runtime.upgrade() {
-                super::held::sweep_after_restart(&rt).await;
-            }
+            let goals = resume_running(&runners, &runtime).await;
+            wake_stopped(&runtime, &restarted_at, &goals).await;
+            super::held::sweep_after_restart(&runtime, &goals).await;
         };
         let pickup = async {
             tokio::join!(sessions, resume_after_restart(&runtime));
@@ -63,7 +62,11 @@ pub(crate) fn spawn_after_restart(
     })
 }
 
-async fn wake_stopped(runtime: &Weak<HyprlayerRuntime>, restarted_at: &str) {
+async fn wake_stopped(
+    runtime: &Weak<HyprlayerRuntime>,
+    restarted_at: &str,
+    goals: &HashSet<String>,
+) {
     let Some(rt) = runtime.upgrade() else {
         return;
     };
@@ -76,21 +79,14 @@ async fn wake_stopped(runtime: &Weak<HyprlayerRuntime>, restarted_at: &str) {
             return;
         }
     };
-    let mut arrived = rt.overlay_arrived.subscribe();
     drop(rt);
-    if tokio::time::timeout(OVERLAY_WAIT, arrived.wait_for(|arrived| *arrived))
-        .await
-        .is_err()
-    {
-        tracing::info!("no client environment within {OVERLAY_WAIT:?}; waking sessions without it");
-    }
-    let Some(rt) = runtime.upgrade() else {
+    let Some(rt) = client_environment(runtime).await else {
         return;
     };
     let mut due = Vec::new();
     let mut stopped_children = Vec::new();
     for (id, mid_turn) in &pending {
-        match check(&rt, id, *mid_turn).await {
+        match check(&rt, id, *mid_turn, goals).await {
             Ok(Checked::Wake(wake)) => {
                 due.push(*wake);
                 continue;
@@ -123,6 +119,19 @@ async fn wake_stopped(runtime: &Weak<HyprlayerRuntime>, restarted_at: &str) {
     }
     let stopped = pending.len();
     tracing::info!("woke {woken} of {stopped} session(s) the last server stopped");
+}
+
+pub(super) async fn client_environment(
+    runtime: &Weak<HyprlayerRuntime>,
+) -> Option<Arc<HyprlayerRuntime>> {
+    let mut arrived = runtime.upgrade()?.overlay_arrived.subscribe();
+    if tokio::time::timeout(OVERLAY_WAIT, arrived.wait_for(|arrived| *arrived))
+        .await
+        .is_err()
+    {
+        tracing::info!("no client environment within {OVERLAY_WAIT:?}; waking sessions without it");
+    }
+    runtime.upgrade()
 }
 
 fn children(wake: &Wake, due: &[Wake]) -> Vec<String> {
@@ -178,14 +187,30 @@ async fn forget(rt: &HyprlayerRuntime, id: &str) {
     }
 }
 
-async fn check(rt: &HyprlayerRuntime, id: &str, mid_turn: bool) -> Result<Checked> {
+pub(super) fn is_a_goals(session: &Session, handed_over: &HashSet<String>) -> bool {
+    handed_over.contains(&session.id)
+        || matches!(&session.goal, Some(goal) if goal.status == GoalStatus::Running)
+}
+
+pub(super) async fn stays_stopped(rt: &HyprlayerRuntime, session: &Session) -> Result<bool> {
+    let log = rt.sessions().log(&session.id).await?;
+    let (db, sid) = (rt.db.clone(), session.id.clone());
+    let stops = blocking(move || db.session_stops(&sid)).await?;
+    Ok(stop_stands(session.harness, &log) || stop_unanswered(log, stops))
+}
+
+async fn check(
+    rt: &HyprlayerRuntime,
+    id: &str,
+    mid_turn: bool,
+    goals: &HashSet<String>,
+) -> Result<Checked> {
     let sessions = rt.sessions();
     let Some(session) = sessions.get(id).await? else {
         return Ok(Checked::Skip);
     };
     // A running goal is the goal resumer's; a paused one's session is woken like any other.
-    let goal_running = matches!(&session.goal, Some(goal) if goal.status == GoalStatus::Running);
-    if session.ended_at.is_some() || session.archived_at.is_some() || goal_running {
+    if session.ended_at.is_some() || session.archived_at.is_some() || is_a_goals(&session, goals) {
         return Ok(Checked::Skip);
     }
     let workstream = rt.workstreams().find(&session.workstream_id).await?;
@@ -199,12 +224,11 @@ async fn check(rt: &HyprlayerRuntime, id: &str, mid_turn: bool) -> Result<Checke
     }
     let was_stopped = stop_stands(session.harness, &log);
     let (db, sid) = (rt.db.clone(), id.to_string());
-    let (stops, holds) =
-        blocking(move || Ok((db.session_stops(&sid)?, !db.held_messages(&sid)?.is_empty())))
-            .await?;
+    let (stops, held) =
+        blocking(move || Ok((db.session_stops(&sid)?, db.held_messages(&sid)?))).await?;
     let chat_ends = mid_turn.then(|| chat_ends(&log));
     let carry_on = !stop_unanswered(log, stops);
-    if !carry_on && !holds {
+    if !carry_on && held.iter().all(is_notice) {
         tracing::info!("session {id}: not woken: its turn was stopped");
         return Ok(Checked::Stopped(id.to_string()));
     }
