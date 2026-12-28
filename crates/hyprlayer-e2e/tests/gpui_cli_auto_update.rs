@@ -3,9 +3,11 @@ use std::time::{Duration, Instant};
 
 use hyprlayer_core::WorktreeMode;
 use hyprlayer_core::process::binaries::BinaryKind;
+use hyprlayer_core::repos::Scaffold;
 use hyprlayer_core::runtime::cli_auto_update::{
     CliAutoUpdateOutcome, CliAutoUpdateSkip, CliInstallOrigin,
 };
+use hyprlayer_core::runtime::projects::CreateProjectRequest;
 use hyprlayer_desktop::config::{Config, Launch};
 use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::desktop::{Shell, release};
@@ -61,7 +63,8 @@ impl FakePm {
         set_disable_update_check(sandbox, false);
         sandbox.set_env("FAKE_CLI_PM_DIR", state_dir.as_os_str());
         sandbox.set_env("FAKE_CLI_CONFIG", sandbox.cli_config().as_os_str());
-        sandbox.set_env("HYPRLAYER_CLI_AUTO_UPDATE_TIMEOUT_SECS", "6");
+        sandbox.set_env("HYPRLAYER_CLI_AUTO_UPDATE_TIMEOUT_SECS", "8");
+        sandbox.set_env("HYPRLAYER_CLI_REGISTER_WAIT_SECS", "2");
 
         let pm = Self {
             state_dir,
@@ -176,13 +179,17 @@ fn backdate_below_floor_check(sandbox: &Sandbox) {
 }
 
 fn repo_is_mapped(sandbox: &Sandbox, project_path: &str) -> bool {
+    let canonical = dunce::canonicalize(project_path)
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| project_path.to_string());
     std::fs::read_to_string(sandbox.cli_config())
         .ok()
         .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
         .and_then(|val| {
-            val.get("thoughts")?
-                .get("repoMappings")?
+            let mappings = val.get("thoughts")?.get("repoMappings")?;
+            mappings
                 .get(project_path)
+                .or_else(|| mappings.get(&canonical))
                 .map(|_| true)
         })
         .unwrap_or(false)
@@ -732,9 +739,241 @@ fn gpui_cli_auto_update() {
         }),
     );
 
+    j.step("startup self-update retries a skipped CLI command once and errors if it repeats");
+    let repo3 = sandbox.fixture_repo("demo3", &[("README.md", "# demo3\n")]);
+    let repo4 = sandbox.fixture_repo("demo4", &[("README.md", "# demo4\n")]);
+    pm.clear_log();
+    pm.set_file("startup_self_update.txt", Some("once:1.6.11"));
+    let project3 = io
+        .handle()
+        .block_on(client.import_project(
+            sandbox.as_given(&repo3).display().to_string(),
+            None,
+            None,
+            None,
+            None,
+            None,
+        ))
+        .expect("import demo3 after startup self-update retry")
+        .path;
+    let once_runs = pm
+        .log_lines()
+        .iter()
+        .filter(|l| l.starts_with("hyprlayer thoughts init "))
+        .count();
+    let once_mapped = repo_is_mapped(&sandbox, &project3) && repo3.join("thoughts").exists();
+    let refreshed_version = cli_version_from_bootstrap(
+        &io.handle()
+            .block_on(client.get_bootstrap())
+            .expect("bootstrap after startup self-update"),
+    );
+
+    pm.clear_log();
+    pm.set_file("startup_self_update.txt", Some("always:1.6.12"));
+    let repeat_import_err = io
+        .handle()
+        .block_on(client.import_project(
+            sandbox.as_given(&repo4).display().to_string(),
+            None,
+            None,
+            None,
+            None,
+            None,
+        ))
+        .is_err();
+    let repeat_import_runs = pm
+        .log_lines()
+        .iter()
+        .filter(|l| l.starts_with("hyprlayer thoughts init "))
+        .count();
+    let repeat_not_mapped =
+        !repo_is_mapped(&sandbox, &sandbox.as_given(&repo4).display().to_string())
+            && !repo4.join("thoughts").exists();
+
+    pm.clear_log();
+    let repeat_check_err = io
+        .handle()
+        .block_on(client.hyprlayer_cli_update_check())
+        .is_err();
+    let repeat_check_runs = pm
+        .log_lines()
+        .iter()
+        .filter(|l| l.as_str() == "hyprlayer self-update --check")
+        .count();
+    pm.set_file("startup_self_update.txt", None);
+    j.guard(
+        "retries once leaving repo mapping and refreshed CLI version, and errors after two runs when it repeats",
+        once_runs == 2
+            && once_mapped
+            && refreshed_version.as_deref() == Some("1.6.11")
+            && repeat_import_err
+            && repeat_import_runs == 2
+            && repeat_not_mapped
+            && repeat_check_err
+            && repeat_check_runs == 2,
+        json!({
+            "onceRuns": once_runs,
+            "onceMapped": once_mapped,
+            "refreshedVersion": refreshed_version,
+            "repeatImportErr": repeat_import_err,
+            "repeatImportRuns": repeat_import_runs,
+            "repeatNotMapped": repeat_not_mapped,
+            "repeatCheckErr": repeat_check_err,
+            "repeatCheckRuns": repeat_check_runs,
+        }),
+    );
+
+    j.step("clone and create wait through a short update, and roll back cleanly when an update exceeds the wait");
+    let projects_dir = sandbox.root.join("cli-update-projects");
+    std::fs::create_dir_all(&projects_dir).expect("create projects dir");
+    let location = sandbox.as_given(&projects_dir).display().to_string();
+    let source_url = sandbox.as_given(&repo).display().to_string();
+    let make_create_req = |op: &str, name: &str| CreateProjectRequest {
+        op_id: op.into(),
+        name: name.into(),
+        location: Some(location.clone()),
+        branch: Some("main".into()),
+        scaffold: Scaffold {
+            readme: true,
+            gitignore: None,
+        },
+        github: None,
+        thoughts_dir: None,
+        profile: None,
+        bootstrap_user: None,
+    };
+
+    pm.clear_log();
+    pm.set_marker(Some("homebrew"));
+    pm.set_available("1.6.13");
+    pm.set_file("upgrade_delay_ms.txt", Some("1200"));
+    let (short_clone_ok, short_create_ok, short_mapped) = io.handle().block_on(async {
+        let c_up = server.client();
+        let c_cl = server.client();
+        let c_cr = server.client();
+        let up_task =
+            tokio::spawn(async move { c_up.auto_update_hyprlayer_cli("0.21.6".into()).await });
+        assert!(
+            wait_until(SETTLE, || pm.events().iter().any(|e| e == "upgrade:start")),
+            "short upgrade started"
+        );
+        let (cloned, created) = tokio::join!(
+            c_cl.clone_project(
+                source_url.clone(),
+                Some(location.clone()),
+                Some("cloned-short".into()),
+                None,
+                None,
+                None,
+            ),
+            c_cr.create_project(make_create_req("op-short", "created-short")),
+        );
+        let _ = up_task
+            .await
+            .expect("join short upgrade")
+            .expect("short rpc");
+        let mapped = cloned
+            .as_ref()
+            .is_ok_and(|p| repo_is_mapped(&sandbox, &p.path))
+            && created
+                .as_ref()
+                .is_ok_and(|p| repo_is_mapped(&sandbox, &p.project.path));
+        (cloned.is_ok(), created.is_ok(), mapped)
+    });
+
+    pm.clear_log();
+    pm.set_available("1.6.14");
+    pm.set_file("upgrade_delay_ms.txt", Some("4500"));
+    let (
+        long_clone_code,
+        long_create_code,
+        long_rolled_back,
+        retry_clone_ok,
+        retry_create_ok,
+        retry_mapped,
+    ) = io.handle().block_on(async {
+        let c_up = server.client();
+        let c_cl = server.client();
+        let c_cr = server.client();
+        let up_task =
+            tokio::spawn(async move { c_up.auto_update_hyprlayer_cli("0.21.7".into()).await });
+        assert!(
+            wait_until(SETTLE, || pm.events().iter().any(|e| e == "upgrade:start")),
+            "long upgrade started"
+        );
+        let (cloned, created) = tokio::join!(
+            c_cl.clone_project(
+                source_url.clone(),
+                Some(location.clone()),
+                Some("cloned-long".into()),
+                None,
+                None,
+                None,
+            ),
+            c_cr.create_project(make_create_req("op-long", "created-long")),
+        );
+        let clone_code = cloned.err().map(|e| e.code);
+        let create_code = created.err().map(|e| e.code);
+        let rolled_back = !projects_dir.join("cloned-long").exists()
+            && !projects_dir.join("created-long").exists();
+        let _ = up_task.await.expect("join long upgrade").expect("long rpc");
+
+        let retry_clone = client
+            .clone_project(
+                source_url.clone(),
+                Some(location.clone()),
+                Some("cloned-long".into()),
+                None,
+                None,
+                None,
+            )
+            .await;
+        let retry_create = client
+            .create_project(make_create_req("op-long-retry", "created-long"))
+            .await;
+        let mapped = retry_clone
+            .as_ref()
+            .is_ok_and(|p| repo_is_mapped(&sandbox, &p.path))
+            && retry_create
+                .as_ref()
+                .is_ok_and(|p| repo_is_mapped(&sandbox, &p.project.path));
+        (
+            clone_code,
+            create_code,
+            rolled_back,
+            retry_clone.is_ok(),
+            retry_create.is_ok(),
+            mapped,
+        )
+    });
+    pm.set_file("upgrade_delay_ms.txt", None);
+    j.guard(
+        "short update lets clone and create succeed; longer update refuses both with rollback so retries succeed",
+        short_clone_ok
+            && short_create_ok
+            && short_mapped
+            && long_clone_code.as_deref() == Some("cli_updating")
+            && long_create_code.as_deref() == Some("cli_updating")
+            && long_rolled_back
+            && retry_clone_ok
+            && retry_create_ok
+            && retry_mapped,
+        json!({
+            "shortCloneOk": short_clone_ok,
+            "shortCreateOk": short_create_ok,
+            "shortMapped": short_mapped,
+            "longCloneCode": long_clone_code,
+            "longCreateCode": long_create_code,
+            "longRolledBack": long_rolled_back,
+            "retryCloneOk": retry_clone_ok,
+            "retryCreateOk": retry_create_ok,
+            "retryMapped": retry_mapped,
+        }),
+    );
+
     j.step("hanging or prompting package manager does not block other RPCs and its process tree is killed");
     pm.clear_log();
-    pm.set_available("1.6.11");
+    pm.set_available("1.6.15");
     pm.set_file("hang_mode.txt", Some("upgrade"));
     let (hang_out, rpc_unblocked, stdin_eof, grandchild_dead) = io.handle().block_on(async {
         let c_hang = server.client();
@@ -775,7 +1014,7 @@ fn gpui_cli_auto_update() {
             && stdin_eof
             && grandchild_dead
             && hang_failed
-            && recorded_app_version(&sandbox).as_deref() == Some("0.21.5"),
+            && recorded_app_version(&sandbox).as_deref() == Some("0.21.7"),
         json!({
             "unblocked": rpc_unblocked,
             "stdinEof": stdin_eof,

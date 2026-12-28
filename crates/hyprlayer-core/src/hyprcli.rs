@@ -177,8 +177,70 @@ impl<'a> HyprCli<'a> {
         Ok(self.raw_command(cwd, args, remaining).await?.holding(hold))
     }
 
+    async fn run_exec(&self, mut exec: Exec, check: bool) -> Result<ExecOutput> {
+        let limit = exec.timeout_duration();
+        let deadline = std::time::Instant::now() + limit;
+        let first = exec.run_unchecked().await?;
+        let Some(updated_to) = first
+            .exit_code
+            .filter(|&code| code == 0)
+            .and_then(|_| self_updated_version(&first.stdout))
+        else {
+            return if check {
+                exec.check_status(first)
+            } else {
+                Ok(first)
+            };
+        };
+        let updated_to = updated_to.to_string();
+        tracing::info!("hyprlayer CLI self-updated to {updated_to}; re-running command once");
+        self.resolver.invalidate(BinaryKind::Hyprlayer).await;
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        let retry = if remaining.is_zero() {
+            Err(CoreError::ExecTimeout {
+                program: BinaryKind::Hyprlayer.command_name().into(),
+                seconds: limit.as_secs(),
+            })
+        } else {
+            exec = exec.timeout(remaining);
+            exec.run_unchecked().await
+        };
+        let output = match retry {
+            Ok(second) => {
+                if second.exit_code == Some(0)
+                    && let Some(again) = self_updated_version(&second.stdout)
+                {
+                    Err(CoreError::Exec {
+                        program: BinaryKind::Hyprlayer.command_name().into(),
+                        exit: Some(0),
+                        stderr_tail: format!(
+                            "hyprlayer self-updated again ({again}) without running the command"
+                        ),
+                    })
+                } else if check {
+                    exec.check_status(second)
+                } else {
+                    Ok(second)
+                }
+            }
+            Err(e) => Err(e),
+        };
+        drop(exec);
+        self.resolver.refresh_cli().await;
+        output
+    }
+
+    async fn run(&self, exec: Exec) -> Result<ExecOutput> {
+        self.run_exec(exec, true).await
+    }
+
+    async fn run_unchecked(&self, exec: Exec) -> Result<ExecOutput> {
+        self.run_exec(exec, false).await
+    }
+
     async fn exec(&self, cwd: &Path, args: &[&str], timeout: Duration) -> Result<String> {
-        let output = self.command(cwd, args, timeout).await?.run().await?;
+        let exec = self.command(cwd, args, timeout).await?;
+        let output = self.run(exec).await?;
         Ok(output.stdout)
     }
 
@@ -220,7 +282,7 @@ impl<'a> HyprCli<'a> {
             }
             None => exec,
         };
-        Ok(exec.run().await?.stdout)
+        Ok(self.run(exec).await?.stdout)
     }
 
     pub async fn thoughts_init(
@@ -313,10 +375,8 @@ impl<'a> HyprCli<'a> {
             BundleSelection::Unpin => args.push("--unpin"),
             BundleSelection::Force => args.push("--force"),
         }
-        self.command(cwd, &args, Duration::from_secs(300))
-            .await?
-            .run_unchecked()
-            .await
+        let exec = self.command(cwd, &args, Duration::from_secs(300)).await?;
+        self.run_unchecked(exec).await
     }
 
     pub async fn self_update_check_output(
@@ -324,10 +384,10 @@ impl<'a> HyprCli<'a> {
         cwd: &Path,
         timeout: Duration,
     ) -> Result<ExecOutput> {
-        self.command(cwd, &["self-update", "--check"], timeout)
-            .await?
-            .run_unchecked()
-            .await
+        let exec = self
+            .command(cwd, &["self-update", "--check"], timeout)
+            .await?;
+        self.run_unchecked(exec).await
     }
 
     pub async fn self_update_check(&self, cwd: &Path) -> Result<CliUpdateCheck> {
@@ -373,8 +433,22 @@ impl<'a> HyprCli<'a> {
             .await?
             .finishes_on_stop()
             .holding(hold);
-        exec.run_unchecked().await
+        self.run_unchecked(exec).await
     }
+}
+
+fn self_updated_version(stdout: &str) -> Option<&str> {
+    stdout.lines().find_map(|line| {
+        let version = line
+            .strip_prefix("hyprlayer updated to ")?
+            .strip_suffix(", please re-run your command.")?;
+        let valid = !version.is_empty()
+            && version
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'))
+            && version.chars().any(|c| c.is_ascii_digit());
+        valid.then_some(version)
+    })
 }
 
 /// The start of what the CLI printed: a shell shim's banner on stdout (mise

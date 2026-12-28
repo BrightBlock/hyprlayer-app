@@ -206,8 +206,11 @@ impl Exec {
         })
     }
 
-    pub async fn run(self) -> Result<ExecOutput> {
-        let output = self.run_unchecked().await?;
+    pub(crate) fn timeout_duration(&self) -> Duration {
+        self.timeout
+    }
+
+    pub(crate) fn check_status(&self, output: ExecOutput) -> Result<ExecOutput> {
         if output.exit_code == Some(0) {
             Ok(output)
         } else {
@@ -217,6 +220,11 @@ impl Exec {
                 stderr_tail: tail(&output.stderr, STDERR_TAIL_CHARS),
             })
         }
+    }
+
+    pub async fn run(self) -> Result<ExecOutput> {
+        let output = self.run_unchecked().await?;
+        self.check_status(output)
     }
 
     pub async fn run_unchecked(&self) -> Result<ExecOutput> {

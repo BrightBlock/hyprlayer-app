@@ -2,12 +2,13 @@ use std::collections::HashMap;
 use std::env;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use hyprlayer_models::RuntimeEvent;
 use serde::{Deserialize, Serialize};
-use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
+use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock, broadcast};
 
 use crate::error::{CoreError, Result};
 use crate::process::{Exec, RunHold};
@@ -132,6 +133,7 @@ pub struct BinaryResolver {
     // WHY: only try_write_owned may take the write side; callers such as project
     // removal re-enter read_owned while already holding a read guard.
     cli_gate: Arc<RwLock<()>>,
+    changed: OnceLock<broadcast::Sender<RuntimeEvent>>,
 }
 
 impl BinaryResolver {
@@ -155,6 +157,19 @@ impl BinaryResolver {
             cwd: environment.process_cwd.clone(),
             shell: environment.var("SHELL").map(OsString::from),
             cli_gate: Arc::new(RwLock::new(())),
+            changed: OnceLock::new(),
+        }
+    }
+
+    pub fn announce_to(&self, events: broadcast::Sender<RuntimeEvent>) {
+        let _ = self.changed.set(events);
+    }
+
+    pub async fn refresh_cli(&self) {
+        self.invalidate(BinaryKind::Hyprlayer).await;
+        self.redetect().await;
+        if let Some(events) = self.changed.get() {
+            let _ = events.send(RuntimeEvent::BinariesChanged);
         }
     }
 
@@ -214,7 +229,11 @@ impl BinaryResolver {
     }
 
     pub async fn enter_cli_command(&self, command_timeout: Duration) -> Result<Arc<dyn RunHold>> {
-        let wait = command_timeout.min(CLI_UPDATE_WAIT);
+        self.enter_cli_command_for(command_timeout.min(CLI_UPDATE_WAIT))
+            .await
+    }
+
+    pub async fn enter_cli_command_for(&self, wait: Duration) -> Result<Arc<dyn RunHold>> {
         tokio::time::timeout(wait, self.cli_gate.clone().read_owned())
             .await
             .map(|guard| Arc::new(CliReadHold(guard)) as Arc<dyn RunHold>)

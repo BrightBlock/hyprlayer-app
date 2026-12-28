@@ -251,9 +251,48 @@
       "guards": [
         {
           "evidence": {
+            "onceMapped": true,
+            "onceRuns": 2,
+            "refreshedVersion": "1.6.11",
+            "repeatCheckErr": true,
+            "repeatCheckRuns": 2,
+            "repeatImportErr": true,
+            "repeatImportRuns": 2,
+            "repeatNotMapped": true
+          },
+          "guard": "retries once leaving repo mapping and refreshed CLI version, and errors after two runs when it repeats",
+          "ok": true
+        }
+      ],
+      "step": "startup self-update retries a skipped CLI command once and errors if it repeats"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "longCloneCode": "cli_updating",
+            "longCreateCode": "cli_updating",
+            "longRolledBack": true,
+            "retryCloneOk": true,
+            "retryCreateOk": true,
+            "retryMapped": true,
+            "shortCloneOk": true,
+            "shortCreateOk": true,
+            "shortMapped": true
+          },
+          "guard": "short update lets clone and create succeed; longer update refuses both with rollback so retries succeed",
+          "ok": true
+        }
+      ],
+      "step": "clone and create wait through a short update, and roll back cleanly when an update exceeds the wait"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "failed": true,
             "grandchildDead": true,
-            "recorded": "0.21.5",
+            "recorded": "0.21.7",
             "stdinEof": true,
             "unblocked": true
           },

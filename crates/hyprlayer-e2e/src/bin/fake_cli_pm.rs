@@ -90,10 +90,53 @@ fn main() -> ExitCode {
     }
 }
 
+fn update_cli_config(mut mutate: impl FnMut(&mut serde_json::Value, &Path)) {
+    let Some(cfg_path) = std::env::var_os("FAKE_CLI_CONFIG") else {
+        return;
+    };
+    let cfg_path = PathBuf::from(cfg_path);
+    let Ok(cwd) = std::env::current_dir() else {
+        return;
+    };
+    let canonical = dunce::canonicalize(&cwd).unwrap_or(cwd);
+    let lock_path = cfg_path.with_extension("lock");
+    let lock_file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock_path);
+    if let Ok(ref f) = lock_file {
+        let _ = f.lock();
+    }
+    if let Ok(raw) = fs::read_to_string(&cfg_path)
+        && let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&raw)
+    {
+        mutate(&mut val, &canonical);
+        if let Ok(bytes) = serde_json::to_vec_pretty(&val) {
+            let _ = fs::write(&cfg_path, bytes);
+        }
+    }
+}
+
 fn handle_hyprlayer(state_dir: &Path, log: &Path, args: &[String]) -> ExitCode {
     let current =
         read_trimmed(&state_dir.join("current_version.txt")).unwrap_or_else(|| "1.6.4".into());
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    if arg_refs.as_slice() != ["--version"]
+        && let Some(spec) = read_trimmed(&state_dir.join("startup_self_update.txt"))
+        && let Some((mode, next_ver)) = spec.split_once(':')
+    {
+        append_line(log, &format!("hyprlayer {}", args.join(" ")));
+        let _ = fs::write(
+            state_dir.join("current_version.txt"),
+            format!("{next_ver}\n"),
+        );
+        if mode == "once" {
+            let _ = fs::remove_file(state_dir.join("startup_self_update.txt"));
+        }
+        println!("hyprlayer updated to {next_ver}, please re-run your command.");
+        return ExitCode::SUCCESS;
+    }
     match arg_refs.as_slice() {
         ["--version"] => {
             println!("hyprlayer {current} (e2e)");
@@ -141,17 +184,12 @@ fn handle_hyprlayer(state_dir: &Path, log: &Path, args: &[String]) -> ExitCode {
         }
         ["thoughts", "init", ..] => {
             append_line(log, &format!("hyprlayer {}", args.join(" ")));
-            if let Some(cfg_path) = std::env::var_os("FAKE_CLI_CONFIG")
-                && let Ok(cwd) = std::env::current_dir()
-                && let Ok(raw) = fs::read_to_string(&cfg_path)
-                && let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&raw)
-            {
-                let dir_name = args
-                    .windows(2)
-                    .find(|w| w[0] == "--directory")
-                    .map(|w| w[1].as_str())
-                    .unwrap_or("repo");
-                let canonical = dunce::canonicalize(&cwd).unwrap_or(cwd);
+            let dir_name = args
+                .windows(2)
+                .find(|w| w[0] == "--directory")
+                .map(|w| w[1].as_str())
+                .unwrap_or("repo");
+            update_cli_config(|val, canonical| {
                 let _ = fs::create_dir_all(canonical.join("thoughts").join("shared"));
                 let key = canonical.display().to_string();
                 if let Some(mappings) = val
@@ -160,21 +198,13 @@ fn handle_hyprlayer(state_dir: &Path, log: &Path, args: &[String]) -> ExitCode {
                     .and_then(|m| m.as_object_mut())
                 {
                     mappings.insert(key, serde_json::Value::String(dir_name.to_string()));
-                    if let Ok(bytes) = serde_json::to_vec_pretty(&val) {
-                        let _ = fs::write(&cfg_path, bytes);
-                    }
                 }
-            }
+            });
             ExitCode::SUCCESS
         }
         ["thoughts", "uninit"] => {
             append_line(log, "hyprlayer thoughts uninit");
-            if let Some(cfg_path) = std::env::var_os("FAKE_CLI_CONFIG")
-                && let Ok(cwd) = std::env::current_dir()
-                && let Ok(raw) = fs::read_to_string(&cfg_path)
-                && let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&raw)
-            {
-                let canonical = dunce::canonicalize(&cwd).unwrap_or(cwd);
+            update_cli_config(|val, canonical| {
                 let _ = fs::remove_dir_all(canonical.join("thoughts"));
                 let key = canonical.display().to_string();
                 if let Some(mappings) = val
@@ -183,11 +213,8 @@ fn handle_hyprlayer(state_dir: &Path, log: &Path, args: &[String]) -> ExitCode {
                     .and_then(|m| m.as_object_mut())
                 {
                     mappings.remove(&key);
-                    if let Ok(bytes) = serde_json::to_vec_pretty(&val) {
-                        let _ = fs::write(&cfg_path, bytes);
-                    }
                 }
-            }
+            });
             ExitCode::SUCCESS
         }
         _ => {
