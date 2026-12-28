@@ -21,14 +21,16 @@ export const group = (v: Vars) => (v.server === "up" ? (v.harness ? "running" : 
 export const colors = { down: "purple", running: "blue", idle: "teal" };
 
 const labels: Record<string, string> = {
+  Begins: "a turn begins, by a message or by itself",
   Delta: "the agent writes more of its reply",
   ActorReads: "the server takes it in",
   SaveDue: "the server saves what is new of the reply",
   Ends: "the reply ends and is stored",
-  TurnEnds: "the turn ends without that reply",
+  TurnEnds: "the turn ends",
   HarnessExits: "the agent's process exits, and what it wrote is stored",
   Resumes: "the session is resumed",
   Rewinds: "you rewind the chat",
+  RewindsLive: "you rewind the chat while the agent's process runs",
   Killed: "the server is killed",
   Stops: "the server is asked to stop",
   StoppedExit: "the server hears the agent's exit and saves",

@@ -23,6 +23,9 @@ export const colors = { down: "purple", turn: "blue", idle: "teal" };
 const labels: Record<string, string> = {
   ClientSend: "you send a message, or steer one into the running turn",
   AgentSend: "an agent sends a message",
+  ClientTakeBack: "you take back a waiting message",
+  OcTake: "OpenCode withdraws it, or the request fails",
+  TakeEnds: "the server answers whether it was taken back",
   ClientAnswer: "you answer the ask",
   AgentAnswer: "the agent that spawned it answers the ask",
   Interrupt: "someone presses stop",
