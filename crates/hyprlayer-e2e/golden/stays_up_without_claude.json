@@ -1,0 +1,30 @@
+{
+  "scenario": "stays_up_without_claude",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "answers": true,
+            "decided_to_stay": true
+          },
+          "guard": "it stays up",
+          "ok": true
+        }
+      ],
+      "step": "the last client leaves a server that has codex and no claude"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "stopped": true
+          },
+          "guard": "it stops, so the next launch looks again",
+          "ok": true
+        }
+      ],
+      "step": "the last client leaves a server that has no Hyprlayer CLI"
+    }
+  ]
+}

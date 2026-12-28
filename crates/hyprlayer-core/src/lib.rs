@@ -98,6 +98,7 @@ pub use runtime::reviews::ReviewService;
 pub use runtime::scripts::ScriptService;
 pub use runtime::sessions::SessionService;
 pub use runtime::settings_service::SettingsService;
+pub use runtime::setup::SetupService;
 pub use runtime::skills::SkillService;
 pub use runtime::terminals::TerminalService;
 pub use runtime::workstreams::WorkstreamService;

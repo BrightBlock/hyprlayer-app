@@ -3,6 +3,7 @@ mod agent_breadth;
 mod agent_child_notices;
 mod agent_control_read;
 mod agent_files;
+mod agent_hard_links;
 mod agent_person_stop;
 mod agent_spawn_and_message;
 mod agent_spawn_in_cli;
@@ -63,6 +64,7 @@ mod session_lifecycle;
 mod session_stream_payload;
 mod session_working;
 mod settings_persistence;
+mod setup_status;
 mod shared_terminal_screen;
 mod shared_terminal_size;
 mod ship_reports_after_describe;
@@ -73,7 +75,11 @@ mod streaming_attach;
 mod sync_on_stop;
 mod terminal_resume;
 mod thoughts_new_dir;
+mod tool_install;
 mod tool_installed_while_away;
+// windows: covered; only a Mac is left out, where Homebrew's own CLI is found whatever PATH says
+#[cfg(not(target_os = "macos"))]
+mod tool_on_a_new_path;
 mod transcript_revisions;
 mod transcript_sync;
 mod unsupported_command;

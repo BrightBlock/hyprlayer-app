@@ -4,9 +4,12 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use crate::agent_bundle::{self, AgentConflict};
 use crate::error::{CoreError, Result};
 use crate::process::binaries::{BinaryKind, BinaryResolver};
 use crate::process::{Exec, ExecOutput, RunHold, lock_exclusive};
+
+pub const SETUP_CLI: [u64; 3] = [1, 6, 6];
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -63,6 +66,42 @@ pub struct AiStatus {
     pub assets_version: Option<String>,
     pub binary_version: Option<String>,
     pub pinned_version: Option<String>,
+    pub providers: Vec<AiProviderStatus>,
+    pub conflicts: Vec<AiConflict>,
+    pub edited: Option<Vec<AiEditedFile>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiEditedFile {
+    pub path: String,
+    pub affects: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiProviderStatus {
+    pub id: String,
+    pub linked: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiConflict {
+    #[serde(flatten)]
+    pub conflict: AgentConflict,
+    pub affects: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplacedFile {
+    pub path: String,
+    pub backup: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConflictResolution {
+    pub replaced: Vec<ReplacedFile>,
+    pub kept: Vec<String>,
+    pub installed: bool,
+    pub conflicts: Vec<AgentConflict>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -160,11 +199,17 @@ impl<'a> HyprCli<'a> {
     async fn raw_command(&self, cwd: &Path, args: &[&str], timeout: Duration) -> Result<Exec> {
         let bin = self.resolver.require(BinaryKind::Hyprlayer).await?;
         let path = self.resolver.augmented_path().await;
-        Ok(Exec::new(bin)
+        let exec = Exec::new(bin)
             .args(args.iter().copied())
             .cwd(cwd)
             .env("PATH", path)
-            .timeout(timeout))
+            .timeout(timeout);
+        // WHY: any CLI command first checks the agent files and can replace ones the person edited, saying so
+        // only on stderr. A CLI that doesn't know this variable ignores it.
+        Ok(match args.first() {
+            Some(&"ai") => exec,
+            _ => exec.env("HYPRLAYER_SKIP_AGENT_CHECK", "1"),
+        })
     }
 
     async fn command(&self, cwd: &Path, args: &[&str], timeout: Duration) -> Result<Exec> {
@@ -331,12 +376,82 @@ impl<'a> HyprCli<'a> {
         .await
     }
 
+    // WHY: without `--read-only`, there since 1.6.6, the CLI first downloads and links the agent files, and
+    // that replaces any the person edited.
     pub async fn ai_status(&self, cwd: &Path) -> Result<AiStatus> {
-        let stdout = self
-            .exec(cwd, &["ai", "status", "--json"], Duration::from_secs(300))
-            .await?;
+        let cli = self.resolver.status(BinaryKind::Hyprlayer).await;
+        self.read_ai_status(cwd, cli.is_at_least(SETUP_CLI)).await
+    }
+
+    // WHY: released desktops show this status on a first run and count on asking for it to install the files.
+    // They ask twice at once, and neither answer may come from a half-finished install. The lock is taken
+    // before the CLI gate, and nothing that holds the gate calls this.
+    pub async fn ai_status_after_first_install(&self, cwd: &Path) -> Result<AiStatus> {
+        let cli = self.resolver.status(BinaryKind::Hyprlayer).await;
+        let only_reads = cli.is_at_least(SETUP_CLI);
+        let lock = &self.resolver.first_agent_install;
+        let settled = |status: &AiStatus| !only_reads || !agent_bundle::was_never_installed(status);
+        {
+            let _no_install_runs = lock.read().await;
+            let status = self.read_ai_status(cwd, only_reads).await?;
+            if settled(&status) {
+                return Ok(status);
+            }
+        }
+        let _installing = lock.write().await;
+        let status = self.read_ai_status(cwd, true).await?;
+        match settled(&status) {
+            true => Ok(status),
+            false => self.read_ai_status(cwd, false).await,
+        }
+    }
+
+    async fn read_ai_status(&self, cwd: &Path, read_only: bool) -> Result<AiStatus> {
+        let (args, seconds): (&[&str], u64) = match read_only {
+            true => (&["ai", "status", "--json", "--read-only"], 30),
+            false => (&["ai", "status", "--json"], 300),
+        };
+        let stdout = self.exec(cwd, args, Duration::from_secs(seconds)).await?;
         serde_json::from_str(&stdout).map_err(|e| CoreError::OutputParse {
             program: "hyprlayer ai status".into(),
+            detail: parse_detail(&e, &stdout),
+        })
+    }
+
+    pub async fn ai_resolve(
+        &self,
+        cwd: &Path,
+        replace: &[String],
+        keep: &[String],
+        backup: bool,
+    ) -> Result<ConflictResolution> {
+        let chosen = |flag: &'static str, paths: &[String]| -> Vec<String> {
+            paths
+                .iter()
+                .flat_map(|path| [flag.to_string(), path.clone()])
+                .collect()
+        };
+        let choices = [chosen("--replace", replace), chosen("--keep", keep)].concat();
+        let args: Vec<&str> = ["ai", "resolve", "--json"]
+            .into_iter()
+            .chain(choices.iter().map(String::as_str))
+            .chain((!backup).then_some("--no-backup"))
+            .collect();
+        let exec = self
+            .command(cwd, &args, Duration::from_secs(300))
+            .await?
+            .finishes_on_stop();
+        // WHY: the CLI keeps this wording fixed; its exit code is the same for every refusal.
+        const REINSTALL_FIRST: &str = "of the agent files is missing, edited or unreadable";
+        let ran = self.run(exec).await.map_err(|e| match e {
+            CoreError::Exec { stderr_tail, .. } if stderr_tail.contains(REINSTALL_FIRST) => {
+                CoreError::AgentFilesNeedReinstall
+            }
+            e => e,
+        });
+        let stdout = ran?.stdout;
+        serde_json::from_str(&stdout).map_err(|e| CoreError::OutputParse {
+            program: "hyprlayer ai resolve".into(),
             detail: parse_detail(&e, &stdout),
         })
     }

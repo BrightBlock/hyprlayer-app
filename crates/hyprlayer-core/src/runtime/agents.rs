@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::agent_bundle::{self, CollisionReport};
+use crate::agent_bundle::{self, AgentConflict, CollisionReport};
 use crate::agents::{AgentContextFile, AgentFile, AgentMcpServer, AgentOverlay, HarnessCounts};
 use crate::error::{CoreError, Result};
 use crate::hyprcli::{AiVersions, BundleSelection, HyprCli};
@@ -81,6 +81,8 @@ pub struct BundleInstall {
     pub stdout: String,
     pub stderr: String,
     pub resolved: Option<CollisionReport>,
+    #[serde(default)]
+    pub conflicts: Vec<AgentConflict>,
 }
 
 pub struct AgentService<'a> {
@@ -199,7 +201,7 @@ impl AgentService<'_> {
         ensure_running(self.runtime)?;
         let home = self.home();
         let status = HyprCli::new(&self.runtime.binaries)
-            .ai_status(&home)
+            .ai_status_after_first_install(&home)
             .await?;
         blocking(move || Ok(crate::agents::harness_counts(&status.platforms, &home))).await
     }
@@ -254,6 +256,8 @@ impl AgentService<'_> {
 
     pub async fn update_bundle(&self) -> Result<BundleReport> {
         ensure_running(self.runtime)?;
+        let _cli = self.runtime.setup().hold_off_cli_updates().await?;
+        self.runtime.setup().refuse_unseen_edits(&[]).await?;
         let home = self.home();
         let stdout = HyprCli::new(&self.runtime.binaries)
             .ai_reinstall(&home)
@@ -277,45 +281,53 @@ impl AgentService<'_> {
     }
 
     pub async fn repair_bundle(&self) -> Result<BundleInstall> {
+        self.replace_edited(&[]).await
+    }
+
+    pub async fn replace_edited(&self, seen: &[String]) -> Result<BundleInstall> {
         ensure_running(self.runtime)?;
+        let _cli = self.runtime.setup().hold_off_cli_updates().await?;
+        self.runtime.setup().refuse_unseen_edits(seen).await?;
+        self.reinstall().await
+    }
+
+    pub async fn reinstall_anyway(&self) -> Result<BundleInstall> {
+        ensure_running(self.runtime)?;
+        let _cli = self.runtime.setup().hold_off_cli_updates().await?;
+        match self.runtime.setup().refuse_unseen_edits(&[]).await {
+            Ok(()) | Err(CoreError::AgentFilesUnchecked { .. }) => self.reinstall().await,
+            Err(e) => Err(e),
+        }
+    }
+
+    async fn reinstall(&self) -> Result<BundleInstall> {
         let home = self.home();
         let cli = HyprCli::new(&self.runtime.binaries);
-        let mut output = cli
+        let output = cli
             .ai_reinstall_selected(&home, BundleSelection::Force)
             .await?;
-
-        // the CLI refuses to overwrite an occupied path, so clear what blocks it and retry once
-        let mut resolved: Option<CollisionReport> = None;
-        if output.exit_code != Some(0)
-            && let Ok(status) = cli.ai_status(&home).await
-        {
-            let stamp = agent_bundle::backup_stamp(
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_secs())
-                    .unwrap_or(0),
-            );
-            let report = agent_bundle::clear_link_collisions(&status, &stamp, Some(home.as_path()));
-            if !report.is_empty() {
-                output = cli
-                    .ai_reinstall_selected(&home, BundleSelection::Force)
-                    .await?;
-                resolved = Some(report);
-            }
-        }
+        let ok = output.exit_code == Some(0);
+        let conflicts = if ok {
+            Vec::new()
+        } else {
+            self.runtime.setup().unsettled_conflicts().await
+        };
 
         Ok(BundleInstall {
-            ok: output.exit_code == Some(0),
+            ok,
             exit_code: output.exit_code,
             source: WireReleaseAsset,
             stdout: output.stdout,
             stderr: output.stderr,
-            resolved,
+            resolved: None,
+            conflicts,
         })
     }
 
     pub async fn install_bundle_version(&self, version: Option<String>) -> Result<BundleInstall> {
         ensure_running(self.runtime)?;
+        let _cli = self.runtime.setup().hold_off_cli_updates().await?;
+        self.runtime.setup().refuse_unseen_edits(&[]).await?;
         let home = self.home();
         let cli = HyprCli::new(&self.runtime.binaries);
         require_manageable(&cli, &home).await?;
@@ -342,6 +354,7 @@ impl AgentService<'_> {
             stdout: output.stdout,
             stderr: output.stderr,
             resolved: None,
+            conflicts: Vec::new(),
         })
     }
 }

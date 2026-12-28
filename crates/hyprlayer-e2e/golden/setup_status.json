@@ -1,0 +1,407 @@
+{
+  "scenario": "setup_status",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "agents": {
+              "antigravity": {
+                "conflicts": [],
+                "linked": false,
+                "tool": "missing"
+              },
+              "claude": {
+                "conflicts": [],
+                "linked": false,
+                "tool": "missing"
+              },
+              "codex": {
+                "conflicts": [],
+                "linked": false,
+                "tool": "missing"
+              },
+              "opencode": {
+                "conflicts": [],
+                "linked": false,
+                "tool": "missing"
+              }
+            },
+            "cli": "missing",
+            "git": "missing",
+            "hasProjects": false,
+            "lead": {
+              "chosen": false,
+              "harness": null,
+              "needs": null
+            },
+            "thoughts": {
+              "state": "missing"
+            }
+          },
+          "guard": "every part is missing",
+          "ok": true
+        }
+      ],
+      "step": "nothing is installed"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "agents": {
+              "antigravity": {
+                "conflicts": [],
+                "linked": false,
+                "tool": "missing"
+              },
+              "claude": {
+                "conflicts": [],
+                "linked": false,
+                "tool": "missing"
+              },
+              "codex": {
+                "conflicts": [],
+                "linked": false,
+                "tool": "missing"
+              },
+              "opencode": {
+                "conflicts": [],
+                "linked": false,
+                "tool": "missing"
+              }
+            },
+            "cli": "ok",
+            "git": "ok",
+            "hasProjects": false,
+            "lead": {
+              "chosen": false,
+              "harness": null,
+              "needs": null
+            },
+            "thoughts": {
+              "state": "missing"
+            }
+          },
+          "guard": "both are found and nothing else is",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "asked": []
+          },
+          "guard": "a CLI that would install the agent files isn't asked about them",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "cli_config_made": false,
+            "home_unchanged": true
+          },
+          "guard": "reading the status left the home and config folders as they were",
+          "ok": true
+        }
+      ],
+      "step": "the CLI and Git are installed, and nothing is set up"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "made": false,
+            "problem": null,
+            "relative": "invalid_path"
+          },
+          "guard": "a new folder here is fine and isn't made, and one that isn't a full path is refused",
+          "ok": true
+        }
+      ],
+      "step": "check a folder for thoughts"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "agents": {
+              "antigravity": {
+                "conflicts": [],
+                "linked": true,
+                "tool": "missing"
+              },
+              "claude": {
+                "conflicts": [],
+                "linked": true,
+                "tool": "missing"
+              },
+              "codex": {
+                "conflicts": [],
+                "linked": true,
+                "tool": "missing"
+              },
+              "opencode": {
+                "conflicts": [],
+                "linked": true,
+                "tool": "missing"
+              }
+            },
+            "thoughts": {
+              "backendKind": "git",
+              "path": "$SANDBOX/home/thoughts",
+              "state": "ready"
+            }
+          },
+          "guard": "all four count as linked when Claude and Codex are",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "linked": [
+              true,
+              false,
+              false,
+              false
+            ]
+          },
+          "guard": "with Codex unlinked only Claude counts",
+          "ok": true
+        }
+      ],
+      "step": "thoughts are set up, with the CLI from before setup"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "version": "1.6.6"
+          },
+          "guard": "the next status has the new version, with no restart",
+          "ok": true
+        }
+      ],
+      "step": "the CLI is upgraded in a terminal, where it was"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "lead": {
+              "chosen": false,
+              "harness": null,
+              "needs": null
+            }
+          },
+          "guard": "with no agent there is no Lead to pick, and the CLI is asked read-only",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "codex": {
+              "conflicts": [],
+              "linked": true,
+              "tool": "ok"
+            },
+            "lead": {
+              "chosen": false,
+              "harness": null,
+              "needs": null
+            }
+          },
+          "guard": "a Codex too old to lead isn't picked, though chats can use it",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "lead": {
+              "chosen": false,
+              "harness": "codex",
+              "needs": null
+            }
+          },
+          "guard": "a newer one is",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "agents": {
+              "antigravity": {
+                "conflicts": [],
+                "linked": true,
+                "tool": "ok"
+              },
+              "claude": {
+                "conflicts": [],
+                "linked": true,
+                "tool": "ok"
+              },
+              "codex": {
+                "conflicts": [],
+                "linked": true,
+                "tool": "ok"
+              },
+              "opencode": {
+                "conflicts": [],
+                "linked": true,
+                "tool": "ok"
+              }
+            },
+            "cli": "ok",
+            "git": "ok",
+            "hasProjects": false,
+            "lead": {
+              "chosen": false,
+              "harness": "claude",
+              "needs": null
+            },
+            "thoughts": {
+              "backendKind": "git",
+              "path": "$SANDBOX/home/thoughts",
+              "state": "ready"
+            }
+          },
+          "guard": "with everything installed Claude is the default, still for the person to confirm",
+          "ok": true
+        }
+      ],
+      "step": "the agents are installed one by one"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "args": [
+              "ai",
+              "status",
+              "--json",
+              "--read-only"
+            ]
+          },
+          "guard": "it is asked as the release is",
+          "ok": true
+        }
+      ],
+      "step": "the CLI is a release candidate of that version"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "antigravity": {
+              "conflicts": [
+                {
+                  "kept": false,
+                  "kind": "folder",
+                  "path": "$SANDBOX/home/.agents/skills/commit"
+                }
+              ],
+              "linked": false,
+              "tool": "ok"
+            },
+            "claude": {
+              "conflicts": [
+                {
+                  "kept": true,
+                  "kind": "file",
+                  "path": "$SANDBOX/home/.claude/agents/herald.md"
+                }
+              ],
+              "linked": true,
+              "tool": "ok"
+            },
+            "codex": {
+              "conflicts": [
+                {
+                  "kept": false,
+                  "kind": "folder",
+                  "path": "$SANDBOX/home/.agents/skills/commit"
+                }
+              ],
+              "linked": false,
+              "tool": "ok"
+            },
+            "opencode": {
+              "conflicts": [
+                {
+                  "kept": false,
+                  "kind": "folder",
+                  "path": "$SANDBOX/home/.agents/skills/commit"
+                }
+              ],
+              "linked": false,
+              "tool": "ok"
+            }
+          },
+          "guard": "each agent that reads the folder shows the conflict, and a kept file leaves its agent linked",
+          "ok": true
+        }
+      ],
+      "step": "the person has files of their own where two agents' files go"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "gone": {
+              "chosen": true,
+              "harness": "codex",
+              "needs": {
+                "kind": "install"
+              }
+            },
+            "ready": {
+              "chosen": true,
+              "harness": "codex",
+              "needs": null
+            },
+            "too_old": {
+              "chosen": true,
+              "harness": "codex",
+              "needs": {
+                "kind": "update",
+                "min": "0.174.0"
+              }
+            }
+          },
+          "guard": "it stays their choice, and the status says what it needs",
+          "ok": true
+        }
+      ],
+      "step": "the person chose a Codex Lead, and it goes away"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "hasProjects": true,
+            "lead": {
+              "chosen": true,
+              "harness": "claude",
+              "needs": null
+            }
+          },
+          "guard": "they aren't asked: their Lead is Claude, as it is today",
+          "ok": true
+        }
+      ],
+      "step": "someone who has a project never chose a Lead"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "broken": "configError",
+            "gone": {
+              "path": "$SANDBOX/home/gone",
+              "state": "unreachable",
+              "why": {
+                "kind": "notFound"
+              }
+            }
+          },
+          "guard": "each says so instead of passing for not set up",
+          "ok": true
+        }
+      ],
+      "step": "the thoughts folder, then the config, can't be read"
+    }
+  ]
+}

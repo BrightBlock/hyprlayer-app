@@ -207,6 +207,65 @@ async fn work_outlives_the_client() {
     j.finish();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stays_up_without_claude() {
+    let sandbox = Sandbox::new();
+    sandbox.stage_tool("codex", "#!/bin/sh\necho 'codex-cli 0.180.0'\n");
+    let mut j = Journey::new("stays_up_without_claude", &sandbox);
+
+    j.step("the last client leaves a server that has codex and no claude");
+    let server = Server::start(&sandbox).await;
+    announce_and_leave(sandbox.socket()).await;
+    let decided = eventually(LOGGED, || {
+        sandbox
+            .server_log()
+            .contains("the last client left; staying up")
+    })
+    .await;
+    let answers = server
+        .connect()
+        .await
+        .call(Request::GetBootstrap {})
+        .await
+        .is_ok();
+    j.guard(
+        "it stays up",
+        decided && answers,
+        json!({ "decided_to_stay": decided, "answers": answers }),
+    );
+    let client = server.client();
+    server.shutdown(&client).await;
+
+    j.step("the last client leaves a server that has no Hyprlayer CLI");
+    sandbox.pin_cli(&sandbox.root.join("absent").join("hyprlayer"));
+    let mut server = Server::start(&sandbox).await;
+    announce_and_leave(sandbox.socket()).await;
+    let stopped = server.exited(LOGGED).await.is_some();
+    j.guard(
+        "it stops, so the next launch looks again",
+        stopped,
+        json!({ "stopped": stopped }),
+    );
+
+    j.finish();
+}
+
+async fn announce_and_leave(socket: PathBuf) {
+    on_a_runtime_that_ends(async move {
+        let stream = hyprlayer_e2e::wire::connect(&socket)
+            .await
+            .expect("connect a client");
+        let client = RpcClient::connect_announcing(stream, RAW_DESKTOP)
+            .await
+            .expect("its hello");
+        client
+            .announce_client("desktop".into(), "device".into(), Vec::new())
+            .await
+            .expect("announce_client");
+    })
+    .await
+}
+
 /// Whether the connection that opened the terminal has logged its end.
 ///
 /// `handle_connection` spells that two ways (`lib.rs`): a clean end logs
@@ -242,44 +301,50 @@ fn conn_lines(log: &str, needle: &str) -> Vec<String> {
     all.into_iter().rev().take(20).collect()
 }
 
-/// Opens a terminal, round-trips a marker, then drops the client's whole
-/// runtime: dropping an `RpcClient` alone leaves its reader holding the socket
-/// open, so only ending every task that owns a half really disconnects.
 async fn on_a_client_that_goes_away(socket: PathBuf, workstream: String) -> (String, String) {
+    on_a_runtime_that_ends(async move {
+        let stream = hyprlayer_e2e::wire::connect(&socket)
+            .await
+            .expect("connect the first client");
+        let client = RpcClient::connect_announcing(stream, RAW_DESKTOP)
+            .await
+            .expect("the first client's hello");
+        let (terminal, _, mut events) = client
+            .terminal_open_stream(workstream, 80, 24)
+            .await
+            .expect("terminal_open");
+        client
+            .terminal_write(
+                terminal.clone(),
+                keystrokes(&shell_print("BEFORE_", "DROP")),
+            )
+            .await
+            .expect("terminal_write");
+        let output = read_until(&mut events, "BEFORE_DROP", IO).await;
+        (terminal, output)
+    })
+    .await
+}
+
+// WHY: dropping an `RpcClient` leaves its reader holding the socket open, so only ending every task that
+// owns a half really disconnects.
+async fn on_a_runtime_that_ends<T: Send + 'static>(
+    work: impl Future<Output = T> + Send + 'static,
+) -> T {
     tokio::task::spawn_blocking(move || {
         std::thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(1)
                 .enable_all()
                 .build()
-                .expect("build the first client's runtime");
-            let outcome = runtime.block_on(async {
-                let stream = hyprlayer_e2e::wire::connect(&socket)
-                    .await
-                    .expect("connect the first client");
-                let client = RpcClient::connect_announcing(stream, RAW_DESKTOP)
-                    .await
-                    .expect("the first client's hello");
-                let (terminal, _, mut events) = client
-                    .terminal_open_stream(workstream, 80, 24)
-                    .await
-                    .expect("terminal_open");
-                client
-                    .terminal_write(
-                        terminal.clone(),
-                        keystrokes(&shell_print("BEFORE_", "DROP")),
-                    )
-                    .await
-                    .expect("terminal_write");
-                let output = read_until(&mut events, "BEFORE_DROP", IO).await;
-                (terminal, output)
-            });
+                .expect("build the client's runtime");
+            let outcome = runtime.block_on(work);
             runtime.shutdown_timeout(Duration::from_secs(5));
             outcome
         })
         .join()
-        .expect("the first client's thread")
+        .expect("the client's thread")
     })
     .await
-    .expect("join the first client")
+    .expect("join the client")
 }
