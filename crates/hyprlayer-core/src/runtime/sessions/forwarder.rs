@@ -1014,8 +1014,8 @@ impl ActorState {
         arrivals: &mut mpsc::Receiver<Arrival>,
     ) -> Result<RewindOutcome> {
         let mut live_rewound = false;
-        if let Some((driver, ordinal)) = live {
-            match driver.rewind_to_ordinal(ordinal).await {
+        if let Some((driver, ordinal)) = &live {
+            match driver.rewind_to_ordinal(*ordinal).await {
                 Ok(()) => live_rewound = true,
                 Err(e) => {
                     tracing::info!(
@@ -1027,7 +1027,12 @@ impl ActorState {
         }
 
         self.settle_arrivals(arrivals).await;
-        let mid_turn = self.in_turn || self.unopened.is_some() || !self.in_flight.text.is_empty();
+        // WHY: a harness that did not rewind is killed next, and what it says until then is of the old chat.
+        let mid_turn = self.runs_turn()
+            || !self.in_flight.text.is_empty()
+            || (live.as_ref()).is_some_and(|(driver, _)| {
+                !live_rewound || driver.has_silent_turn(self.unopened.is_some())
+            });
         let sid = self.session_id.clone();
         let db = self.db.clone();
         let (removed, removed_stops) =
@@ -1088,7 +1093,7 @@ impl ActorState {
             }
         }
 
-        self.rewound_mid_turn = mid_turn;
+        self.rewound_mid_turn |= mid_turn;
         let before = self.take_breakdown().await;
         self.context.rewound(before, live_rewound, self.seq - 1);
         self.reseed_glance().await;
