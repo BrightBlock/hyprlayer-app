@@ -326,6 +326,20 @@
       "guards": [
         {
           "evidence": {
+            "afterTheSettingChanged": "modes",
+            "read": true,
+            "sent": "sending"
+          },
+          "guard": "that lets a message through, until the user changes the setting",
+          "ok": true
+        }
+      ],
+      "step": "the user picks bypass in each Lead's own chat, above the Lead setting"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "asked": true,
             "openQuestions": 1,
             "readMeanwhile": 0

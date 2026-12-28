@@ -105,7 +105,9 @@ Paths are `crates/hyprlayer-core/src/` unless they name another crate.
 - `lead_clearance` is one lock for the runtime, held for moments, and no holder waits for a
   Lead's lock or a launch, so two projects that write to each other can't deadlock.
 - A message that a Lead read while its successor was starting is not counted in `ReadOnce` unless
-  that Lead gets its seat back. The successor reads it too, which is meant.
+  that Lead gets its seat back. The successor reads it too, which is meant. If that Lead also dies
+  and a mode is lowered before it gets its seat back, the message waits for the user although that
+  Lead has read it. An approval then counts it as read.
 - `NeverLost` assumes the postman, the harness and the store keep running once the
   crashes stop. In the code a round gives up after its last try and starts again when that
   Lead runs, a message is cleared for it or given back, or the server restarts.

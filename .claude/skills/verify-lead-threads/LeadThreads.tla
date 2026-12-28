@@ -205,6 +205,7 @@ With(p, m) == live[p] /\ m \in claimed[p] /\ (Design = "pulled_from_old" => ~tak
 PullBack(p) ==
   /\ Owed(p) # {} /\ flight[p] = 0
   /\ LET m == Next1(p) IN
+     /\ m \notin seen[p] \/ taking[p] \/ Design = "read_again"
      /\ ~MayGo(m) /\ (~With(p, m) \/ Design = "pulled_from_live")
      /\ state' = [state EXCEPT ![m] = "waiting"]
      /\ cleared' = [cleared EXCEPT ![m] = "none"] /\ order' = [order EXCEPT ![m] = 0]
@@ -217,7 +218,7 @@ PullBack(p) ==
 CountRead(p) ==
   /\ Owed(p) # {} /\ flight[p] = 0 /\ ~taking[p] /\ Design # "read_again"
   /\ LET m == Next1(p) IN
-     /\ m \in seen[p] /\ (MayGo(m) \/ With(p, m))
+     /\ m \in seen[p]
      /\ state' = [state EXCEPT ![m] = "delivered"]
      /\ took' = [took EXCEPT ![p] = Append(@, m)]
   /\ UNCHANGED <<n, from, kind, marked, order, cleared, handover, returned, rules, bypass, live, given,

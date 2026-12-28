@@ -586,7 +586,35 @@ async fn leads_across_projects() {
         json!({ "sent": dropped["state"], "handed": queued, "waits": returned, "nextRead": moved_on, "unread": unread }),
     );
     decide(&mut j, &c, &dropped_id, LeadReviewDecision::Decline).await;
+
+    j.step("the user picks bypass in each Lead's own chat, above the Lead setting");
+    set_lead_mode(&mut j, &c, PermissionMode::Auto).await;
     set_mode(&mut j, &c, &asker, PermissionMode::BypassPermissions).await;
+    let before = token(&sandbox, &maker);
+    for picked in [PermissionMode::Auto, PermissionMode::BypassPermissions] {
+        c.restart_session_stream(maker.clone(), None, None, Some(picked))
+            .await
+            .expect("restart_session");
+    }
+    let mut a = lead_mcp(&mut j, &sandbox, &asker, "$SHOP_TOKEN_1B", "").await;
+    let mut b = lead_mcp(&mut j, &sandbox, &maker, "$ORDERS_TOKEN_3B", &before).await;
+    let picked = json!({ "project": "orders-api", "summary": "Do totals include tax?" });
+    let picked = parsed(&a.call("message_lead", picked).await);
+    let picked_id = text(&picked, "/id");
+    j.alias(&picked_id, "$PICKED");
+    let read = arrives(&c, &maker, &picked_id, IO).await;
+    set_lead_mode(&mut j, &c, PermissionMode::AcceptEdits).await;
+    let changed = json!({ "project": "orders-api", "summary": "And shipping?" });
+    let changed = parsed(&a.call("message_lead", changed).await);
+    let changed_id = text(&changed, "/id");
+    j.alias(&changed_id, "$SETTING_CHANGED");
+    j.guard(
+        "that lets a message through, until the user changes the setting",
+        picked["state"] == json!("sending") && read && changed["review"] == json!("modes"),
+        json!({ "sent": picked["state"], "read": read, "afterTheSettingChanged": changed["review"] }),
+    );
+    decide(&mut j, &c, &changed_id, LeadReviewDecision::Decline).await;
+    set_lead_mode(&mut j, &c, PermissionMode::BypassPermissions).await;
 
     j.step("messages reach a Lead that is asking the user something, and the server dies before it reads them");
     let left_open = open_questions(&c, &asker).await;

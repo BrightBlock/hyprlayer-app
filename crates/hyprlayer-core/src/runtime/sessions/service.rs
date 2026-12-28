@@ -921,11 +921,11 @@ impl SessionService<'_> {
         let prev_mode = self
             .runtime
             .session_registry
-            .mode_and_choice(session_id)
+            .permission_mode(session_id)
             .await;
         self.runtime
             .session_registry
-            .choose_permission_mode(session_id, mode)
+            .set_permission_mode(session_id, mode)
             .await;
         if let Err(err) = driver.set_permission_mode(mode) {
             self.runtime
@@ -943,7 +943,21 @@ impl SessionService<'_> {
             }
             return Err(err);
         }
+        if row.lead {
+            let registry = &self.runtime.session_registry;
+            registry.choose_lead_mode(session_id, mode).await;
+        }
         Ok(())
+    }
+
+    pub async fn note_mode_asked(&self, session: &Session, asked: Option<PermissionMode>) {
+        if let Some(mode) =
+            asked.filter(|_| session.lead && asked != session.requested_permission_mode)
+        {
+            let _changing = self.runtime.lead_clearance.write().await;
+            let registry = &self.runtime.session_registry;
+            registry.choose_lead_mode(&session.id, mode).await;
+        }
     }
 
     async fn changing_clearance(
@@ -3476,7 +3490,9 @@ fn spawn_relay(
                         .await;
                 }
                 if let Some(id) = read_id(&event, tells_reads, &mut shown) {
-                    rt.agent_control().note_letter_read(&session_id, &id).await;
+                    if let Err(e) = rt.agent_control().note_letter_read(&session_id, &id).await {
+                        tracing::warn!("message {id} was read, and its row does not say so: {e}");
+                    }
                     super::held::release(rt, &session_id, &id).await;
                     if !matches!(event, SessionEvent::UserMessage { .. }) {
                         continue;

@@ -10,7 +10,6 @@ use crate::claude::PermissionMode;
 struct LiveSession {
     driver: Arc<dyn AgentDriver>,
     permission_mode: Option<PermissionMode>,
-    mode_chosen: bool,
     /// Nonces of the held messages this harness has been given.
     handed: HashSet<String>,
     /// Whether a background task was open when the log ended at this sequence.
@@ -38,6 +37,7 @@ pub struct SessionRegistry {
     live: Mutex<HashMap<String, LiveSession>>,
     op_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     start_crashes: Mutex<HashMap<String, StartCrashes>>,
+    chosen_lead_modes: Mutex<HashMap<String, PermissionMode>>,
 }
 
 impl SessionRegistry {
@@ -56,7 +56,6 @@ impl SessionRegistry {
             LiveSession {
                 driver,
                 permission_mode,
-                mode_chosen: false,
                 handed: HashSet::new(),
                 background: None,
                 lead: None,
@@ -150,28 +149,22 @@ impl SessionRegistry {
         }
     }
 
-    pub(crate) async fn choose_permission_mode(&self, id: &str, mode: PermissionMode) {
+    pub async fn restore_permission_mode(&self, id: &str, mode: Option<PermissionMode>) {
         if let Some(session) = self.live.lock().await.get_mut(id) {
-            session.permission_mode = Some(mode);
-            session.mode_chosen = true;
+            session.permission_mode = mode;
         }
     }
 
-    pub(crate) async fn mode_and_choice(&self, id: &str) -> Option<(PermissionMode, bool)> {
-        let live = self.live.lock().await;
-        let session = live.get(id)?;
-        Some((session.permission_mode?, session.mode_chosen))
+    pub(crate) async fn chosen_lead_mode(&self, id: &str) -> Option<PermissionMode> {
+        self.chosen_lead_modes.lock().await.get(id).copied()
     }
 
-    pub(crate) async fn restore_permission_mode(
-        &self,
-        id: &str,
-        before: Option<(PermissionMode, bool)>,
-    ) {
-        if let Some(session) = self.live.lock().await.get_mut(id) {
-            session.permission_mode = before.map(|(mode, _)| mode);
-            session.mode_chosen = before.is_some_and(|(_, chosen)| chosen);
-        }
+    pub(crate) async fn choose_lead_mode(&self, id: &str, mode: PermissionMode) {
+        (self.chosen_lead_modes.lock().await).insert(id.to_string(), mode);
+    }
+
+    pub(crate) async fn forget_chosen_lead_modes(&self) {
+        self.chosen_lead_modes.lock().await.clear();
     }
 
     pub async fn remove(&self, id: &str) {

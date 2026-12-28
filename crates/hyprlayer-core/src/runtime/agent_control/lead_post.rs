@@ -280,23 +280,26 @@ impl AgentControlService<'_> {
         if self.runtime.child_notices.is_server_stopping() {
             return Ok(Posted::Unread("the server is stopping".into()));
         }
+        let seated = self.seated(project).await?;
+        if let Some((_, lead)) = &seated
+            && message.read_by.as_deref() == Some(&lead.id)
+        {
+            self.note_letter_read(&lead.id, &message.id).await?;
+            return Ok(Posted::Settled);
+        }
         if self.pull_back(&message).await? {
             if let Some(held) = self.lead_message(&message.id).await? {
                 self.lead_message_moved(&held).await;
             }
             return Ok(Posted::Settled);
         }
-        let Some((_, lead)) = self.seated(project).await? else {
+        let Some((_, lead)) = seated else {
             let (db, id) = (self.runtime.db.clone(), message.id.clone());
             blocking(move || db.return_lead_message(&id, "that project no longer has a Lead"))
                 .await?;
             self.lead_message_moved(&message).await;
             return Ok(Posted::Settled);
         };
-        if message.read_by.as_deref() == Some(&lead.id) {
-            self.note_letter_read(&lead.id, &message.id).await;
-            return Ok(Posted::Settled);
-        }
         let db = self.runtime.db.clone();
         let wakes = blocking(move || db.pending_wakes()).await?;
         if wakes.iter().any(|(session, _)| *session == lead.id) {
@@ -410,28 +413,26 @@ impl AgentControlService<'_> {
         }
     }
 
-    pub(crate) async fn note_letter_read(&self, session_id: &str, id: &str) {
-        let Ok(Some(message)) = self.lead_message(id).await else {
-            return;
+    pub(crate) async fn note_letter_read(&self, session_id: &str, id: &str) -> Result<()> {
+        let Some(message) = self.lead_message(id).await? else {
+            return Ok(());
         };
-        let noted = {
+        {
             let _seat = self.runtime.lead_clearance.read().await;
-            let seated = self.seated(&message.to_project).await.ok().flatten();
-            let sits = seated.is_some_and(|(_, lead)| lead.id == session_id);
+            let sits = (self.seated(&message.to_project).await?)
+                .is_some_and(|(_, lead)| lead.id == session_id);
             let (db, id, by) = (
                 self.runtime.db.clone(),
                 id.to_string(),
                 session_id.to_string(),
             );
-            blocking(move || db.lead_message_read(&id, &by, sits)).await
-        };
-        match noted {
-            Ok(()) => self.announce_thread(
-                &message.thread_id,
-                vec![message.from_project, message.to_project],
-            ),
-            Err(e) => tracing::warn!("message {id} was read, and its row does not say so: {e}"),
+            blocking(move || db.lead_message_read(&id, &by, sits)).await?;
         }
+        self.announce_thread(
+            &message.thread_id,
+            vec![message.from_project, message.to_project],
+        );
+        Ok(())
     }
 
     async fn tell_user_unread(&self, project: &str) {

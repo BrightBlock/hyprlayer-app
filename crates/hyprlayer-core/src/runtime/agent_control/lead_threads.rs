@@ -543,12 +543,14 @@ impl AgentControlService<'_> {
         if lead.harness != settings.harness(project) {
             return Ok(Some(fresh));
         }
-        // WHY: a restart can bring a Lead back in the mode it once asked for, above the setting.
         let lower = |mode| super::spawn::lower(mode, fresh);
-        let live = self.runtime.session_registry.mode_and_choice(&lead.id);
-        Ok(Some(match live.await {
-            Some((mode, true)) => mode,
-            Some((mode, false)) => lower(mode),
+        let registry = &self.runtime.session_registry;
+        let live = registry.permission_mode(&lead.id).await;
+        // WHY: a restart can bring a Lead back in the mode it once asked for, above the setting.
+        let chosen = registry.chosen_lead_mode(&lead.id).await;
+        Ok(Some(match live {
+            Some(mode) if chosen == live => mode,
+            Some(mode) => lower(mode),
             None => lead.requested_permission_mode.map_or(fresh, lower),
         }))
     }
