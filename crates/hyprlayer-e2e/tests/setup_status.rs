@@ -285,23 +285,13 @@ async fn setup_status() {
     .expect("init_thoughts_repo");
     old.answers("status", old.status(BEFORE_SETUP, true, true));
     let got = setup(&mut j, &client).await;
+    let asked = old.take_args();
     j.guard(
-        "all four count as linked when Claude and Codex are",
-        got["agents"] == all("missing", true)
+        "thoughts is ready and a pre-1.6.6 CLI still isn't asked about agent files",
+        got["agents"] == all("missing", false)
             && got["thoughts"]["state"] == "ready"
-            && old.take_args() == ["ai", "status", "--json"],
-        json!({ "agents": got["agents"], "thoughts": got["thoughts"] }),
-    );
-    old.answers("status", old.status(BEFORE_SETUP, true, false));
-    let got = setup(&mut j, &client).await;
-    let linked: Vec<bool> = HARNESSES
-        .iter()
-        .map(|id| got["agents"][id]["linked"] == true)
-        .collect();
-    j.guard(
-        "with Codex unlinked only Claude counts",
-        linked == [true, false, false, false],
-        json!({ "linked": linked }),
+            && asked.is_empty(),
+        json!({ "agents": got["agents"], "thoughts": got["thoughts"], "asked": asked }),
     );
 
     j.step("the CLI is upgraded in a terminal, where it was");

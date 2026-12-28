@@ -308,7 +308,13 @@ impl SetupService<'_> {
 
     pub(crate) async fn unsettled_conflicts(&self) -> Vec<AgentConflict> {
         let cli = self.runtime.binaries.status(BinaryKind::Hyprlayer).await;
-        let links = self.ai_status(&cli).await.unwrap_or_default();
+        let links = match cli.state == BinaryState::Ok {
+            true => HyprCli::new(&self.runtime.binaries)
+                .ai_status(self.home())
+                .await
+                .ok(),
+            false => None,
+        };
         self.conflicts_in(links)
             .await
             .into_iter()
