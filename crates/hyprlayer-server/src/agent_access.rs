@@ -139,7 +139,19 @@ pub(crate) fn access(request: &Request) -> Access {
         Request::UpdateGoal { goal_id, .. } => Access::Full(Scope::OwnGoal(goal_id.clone())),
         Request::ListGoals { .. } => Access::Read(Scope::Filtered),
         Request::WorkstreamPrStatus { id, .. } => Access::Read(Scope::Workstream(id.clone())),
-        Request::MergeWorkstreamPr { .. } => Access::Excluded("merging is the user's call"),
+        Request::ListMergeLines { project_path } | Request::GetMergeMethod { project_path } => {
+            Access::Read(Scope::Project(project_path.clone()))
+        }
+        Request::PreviewMergeJoin { workstream_id } => {
+            Access::Read(Scope::Workstream(workstream_id.clone()))
+        }
+        Request::MergeWorkstreamPr { .. }
+        | Request::SetMergeMethod { .. }
+        | Request::JoinMergeLine { .. }
+        | Request::MoveMergeEntry { .. }
+        | Request::TakeOutMergeEntry { .. }
+        | Request::ApproveMergeGroup { .. }
+        | Request::ResumeMergeLine { .. } => Access::Excluded("merging is the user's call"),
         Request::RespondPermission { .. } => {
             Access::Excluded("only the user answers a permission prompt")
         }

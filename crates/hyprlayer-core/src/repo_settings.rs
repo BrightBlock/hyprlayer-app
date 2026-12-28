@@ -29,6 +29,9 @@ pub struct ScriptSettings {
     pub setup: String,
     pub run: String,
     pub archive: String,
+    // WHY: absent means an app that predates it wrote the rest, so saving leaves it alone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub check: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -126,6 +129,9 @@ pub fn set_scripts(repo: &Path, scripts: &ScriptSettings) -> Result<()> {
         table["setup"] = toml_edit::value(scripts.setup.as_str());
         table["run"] = toml_edit::value(scripts.run.as_str());
         table["archive"] = toml_edit::value(scripts.archive.as_str());
+        if let Some(check) = &scripts.check {
+            table["check"] = toml_edit::value(check.as_str());
+        }
         Ok(())
     })
 }

@@ -106,10 +106,11 @@ use hyprlayer_models::{
     ClaudeWorktreeAnswer, ClaudeWorktreeEvent, ClientRef, ContextBreakdown, HostStats,
     LeadCodexSignIn, LeadHandoverUpdate, LeadMemoryRequest, LeadMessage, LeadMessageDraft,
     LeadMessageReceipt, LeadPeer, LeadQueueItem, LeadReview, LeadReviewDecision, LeadThread,
-    LeadThreadBrief, LeadView, LeadWriteScope, MessageDelivery, PendingPrompt, PermissionDecision,
-    PromptAnswer, PtyAgent, PtyControlOutcome, RevealTarget, ScreenPrompt, ScriptRuntime,
-    SessionContext, SessionRev, SessionTurns, SpawnPtyAgentRequest, SpawnSessionRequest,
-    SpawnedAgent, TerminalTheme, WaitOutcome, WaitUntil, Wake, WakeCondition,
+    LeadThreadBrief, LeadView, LeadWriteScope, MergeApproval, MergeJoinPreview, MergeLine,
+    MergePlace, MessageDelivery, PendingPrompt, PermissionDecision, PromptAnswer, PtyAgent,
+    PtyControlOutcome, RevealTarget, ScreenPrompt, ScriptRuntime, SessionContext, SessionRev,
+    SessionTurns, SpawnPtyAgentRequest, SpawnSessionRequest, SpawnedAgent, TerminalTheme,
+    WaitOutcome, WaitUntil, Wake, WakeCondition,
 };
 use hyprlayer_proto::{StaleTranscript, WireError};
 
@@ -1863,6 +1864,67 @@ impl Dispatch for Server {
             .merge_pr(&id, method)
             .await
             .wire()
+    }
+
+    async fn list_merge_lines(&self, _project_path: String) -> Result<Vec<MergeLine>, WireError> {
+        Err(WireError::unsupported_command())
+    }
+
+    async fn preview_merge_join(
+        &self,
+        _workstream_id: String,
+    ) -> Result<MergeJoinPreview, WireError> {
+        Err(WireError::unsupported_command())
+    }
+
+    async fn get_merge_method(&self, _project_path: String) -> Result<MergeMethod, WireError> {
+        Err(WireError::unsupported_command())
+    }
+
+    async fn set_merge_method(
+        &self,
+        _project_path: String,
+        _method: MergeMethod,
+    ) -> Result<(), WireError> {
+        Err(WireError::unsupported_command())
+    }
+
+    async fn join_merge_line(
+        &self,
+        _workstream_id: String,
+        _place: MergePlace,
+        _method: Option<MergeMethod>,
+    ) -> Result<MergeLine, WireError> {
+        Err(WireError::unsupported_command())
+    }
+
+    async fn move_merge_entry(
+        &self,
+        _workstream_id: String,
+        _place: MergePlace,
+    ) -> Result<MergeLine, WireError> {
+        Err(WireError::unsupported_command())
+    }
+
+    async fn take_out_merge_entry(&self, _workstream_id: String) -> Result<MergeLine, WireError> {
+        Err(WireError::unsupported_command())
+    }
+
+    async fn approve_merge_group(
+        &self,
+        _project_path: String,
+        _target: String,
+        _approval: MergeApproval,
+    ) -> Result<MergeLine, WireError> {
+        Err(WireError::unsupported_command())
+    }
+
+    async fn resume_merge_line(
+        &self,
+        _project_path: String,
+        _target: String,
+    ) -> Result<MergeLine, WireError> {
+        Err(WireError::unsupported_command())
     }
 
     async fn send_user_message(

@@ -87,10 +87,10 @@ use hyprlayer_models::{
     ClaudeWorktreeAnswer, ClaudeWorktreeEvent, ContextBreakdown, HostStats, LeadCodexSignIn,
     LeadHandoverUpdate, LeadMemoryRequest, LeadMessage, LeadMessageDraft, LeadMessageReceipt,
     LeadPeer, LeadQueueItem, LeadReview, LeadReviewDecision, LeadThread, LeadThreadBrief, LeadView,
-    LeadWriteScope, MessageDelivery, PendingPrompt, PermissionDecision, PromptAnswer, PtyAgent,
-    PtyControlOutcome, RevealTarget, ScreenPrompt, ScriptRuntime, SessionContext, SessionRev,
-    SessionTurns, SpawnPtyAgentRequest, SpawnSessionRequest, SpawnedAgent, TerminalTheme,
-    WaitOutcome, WaitUntil, Wake, WakeCondition,
+    LeadWriteScope, MergeApproval, MergeJoinPreview, MergeLine, MergePlace, MessageDelivery,
+    PendingPrompt, PermissionDecision, PromptAnswer, PtyAgent, PtyControlOutcome, RevealTarget,
+    ScreenPrompt, ScriptRuntime, SessionContext, SessionRev, SessionTurns, SpawnPtyAgentRequest,
+    SpawnSessionRequest, SpawnedAgent, TerminalTheme, WaitOutcome, WaitUntil, Wake, WakeCondition,
 };
 use hyprlayer_proto::WireError;
 use serde::{Deserialize, Serialize};
@@ -309,6 +309,16 @@ hyprlayer_proto::commands! {
     AttachWorkstreamPr: attach_workstream_pr(id: String, pr_number: u32) -> Option<PrStatus>;
     DetachWorkstreamPr: detach_workstream_pr(id: String) -> ();
     MergeWorkstreamPr: merge_workstream_pr(id: String, method: MergeMethod) -> ();
+
+    ListMergeLines: list_merge_lines(project_path: String) -> Vec<MergeLine>;
+    PreviewMergeJoin: preview_merge_join(workstream_id: String) -> MergeJoinPreview;
+    GetMergeMethod: get_merge_method(project_path: String) -> MergeMethod;
+    SetMergeMethod: set_merge_method(project_path: String, method: MergeMethod) -> ();
+    JoinMergeLine: join_merge_line(workstream_id: String, place: MergePlace, method: Option<MergeMethod>) -> MergeLine;
+    MoveMergeEntry: move_merge_entry(workstream_id: String, place: MergePlace) -> MergeLine;
+    TakeOutMergeEntry: take_out_merge_entry(workstream_id: String) -> MergeLine;
+    ApproveMergeGroup: approve_merge_group(project_path: String, target: String, approval: MergeApproval) -> MergeLine;
+    ResumeMergeLine: resume_merge_line(project_path: String, target: String) -> MergeLine;
 
     SendUserMessage: send_user_message(session_id: String, text: String, attached_docs: Vec<String>, prompt_name: Option<String>, client_message_id: Option<String>, base_rev: Option<u64>) -> ();
     SendChatMessage: send_chat_message(session_id: String, text: String, attached_docs: Vec<String>, prompt_name: Option<String>, client_message_id: Option<String>, base_rev: Option<u64>) -> Option<String>;

@@ -56,6 +56,7 @@ async fn script_lifecycle() {
                 setup: String::new(),
                 run: RUN_SCRIPT.into(),
                 archive: String::new(),
+                check: None,
             },
         },
     )
@@ -240,6 +241,7 @@ async fn script_lifecycle() {
                 setup: FAILS_MIDWAY.into(),
                 run: RUN_SCRIPT.into(),
                 archive: String::new(),
+                check: None,
             },
         },
     )
@@ -281,6 +283,7 @@ async fn script_lifecycle() {
                 setup: String::new(),
                 run: RUN_SCRIPT.into(),
                 archive: LEAVES_A_CHILD.into(),
+                check: None,
             },
         },
     )

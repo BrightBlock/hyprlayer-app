@@ -9,7 +9,7 @@ use crate::error::{CoreError, Result};
 use crate::gitops::GitHubRemote;
 use crate::process::Exec;
 
-pub use hyprlayer_models::workstream::PrState;
+pub use hyprlayer_models::workstream::{MergeMethod, PrState};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -99,21 +99,11 @@ impl ReviewDecision {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum MergeMethod {
-    Squash,
-    Merge,
-    Rebase,
-}
-
-impl MergeMethod {
-    fn flag(self) -> &'static str {
-        match self {
-            MergeMethod::Squash => "--squash",
-            MergeMethod::Merge => "--merge",
-            MergeMethod::Rebase => "--rebase",
-        }
+fn merge_flag(method: MergeMethod) -> &'static str {
+    match method {
+        MergeMethod::Squash => "--squash",
+        MergeMethod::Merge => "--merge",
+        MergeMethod::Rebase => "--rebase",
     }
 }
 
@@ -996,7 +986,7 @@ pub async fn merge_pr(
     auto: bool,
     overlay: &[(String, String)],
 ) -> Result<()> {
-    let mut args = vec!["pr", "merge", pr_ref, method.flag()];
+    let mut args = vec!["pr", "merge", pr_ref, merge_flag(method)];
     if auto {
         args.push("--auto");
     }
