@@ -121,6 +121,13 @@
         },
         {
           "evidence": {
+            "error": "exec_failed"
+          },
+          "guard": "one that fails over a copy that is too old is an error",
+          "ok": true
+        },
+        {
+          "evidence": {
             "version": "2.4.0"
           },
           "guard": "one that reports failure and leaves a working tool is not",

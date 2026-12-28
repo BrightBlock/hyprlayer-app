@@ -162,6 +162,7 @@ fn stage_cli(sandbox: &Sandbox, store: &Path) {
         "location": store,
         "binaryVersion": NEW,
         "platforms": [platform("claude"), platform("codex")],
+        "edited": [],
     });
     let cli_dir = sandbox.root.join("cli");
     std::fs::create_dir_all(&cli_dir).expect("create the CLI's dir");

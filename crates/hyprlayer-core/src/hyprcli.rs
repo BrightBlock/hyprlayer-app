@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::agent_bundle::AgentConflict;
+use crate::agent_bundle::{self, AgentConflict};
 use crate::error::{CoreError, Result};
 use crate::process::binaries::{BinaryKind, BinaryResolver};
 use crate::process::{Exec, ExecOutput, RunHold, lock_exclusive};
@@ -380,7 +380,22 @@ impl<'a> HyprCli<'a> {
     // that replaces any the person edited.
     pub async fn ai_status(&self, cwd: &Path) -> Result<AiStatus> {
         let cli = self.resolver.status(BinaryKind::Hyprlayer).await;
-        let (args, seconds): (&[&str], u64) = match cli.is_at_least(SETUP_CLI) {
+        self.read_ai_status(cwd, cli.is_at_least(SETUP_CLI)).await
+    }
+
+    // WHY: released desktops show this status on a first run and count on asking for it to install the files.
+    pub async fn ai_status_after_first_install(&self, cwd: &Path) -> Result<AiStatus> {
+        let cli = self.resolver.status(BinaryKind::Hyprlayer).await;
+        let only_reads = cli.is_at_least(SETUP_CLI);
+        let status = self.read_ai_status(cwd, only_reads).await?;
+        match only_reads && agent_bundle::was_never_installed(&status) {
+            true => self.read_ai_status(cwd, false).await,
+            false => Ok(status),
+        }
+    }
+
+    async fn read_ai_status(&self, cwd: &Path, read_only: bool) -> Result<AiStatus> {
+        let (args, seconds): (&[&str], u64) = match read_only {
             true => (&["ai", "status", "--json", "--read-only"], 30),
             false => (&["ai", "status", "--json"], 300),
         };

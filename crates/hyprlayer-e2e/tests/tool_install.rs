@@ -50,10 +50,11 @@ impl StandIn {
         };
         let script = format!(
             "#!/bin/sh\necho \"$*\" >> '{}'\ncase \"$*\" in\n--version) echo 1.0.0 ;;\n\
-             *codex*|*Codex*) {} ;;\n*opencode*|*OpenCode*) {}; exit 1 ;;\nesac\nexit 0\n",
+             *codex*|*Codex*) {} ;;\n*opencode*|*OpenCode*) {}; exit 1 ;;\n*claude*|*Claude*) [ -f '{}' ] && exit 1 ;;\nesac\nexit 0\n",
             log.display(),
             copy("codex"),
             copy("opencode"),
+            sandbox.root.join("claude-fails").display(),
         );
         sandbox.write_script(&bin.join(MANAGER.1), &script);
         // WHY: a login shell puts the machine's own folders first, where a real package manager would be.
@@ -213,6 +214,18 @@ async fn tool_install() {
     j.guard(
         "one that reports success and installs nothing is an error",
         claude.as_deref() == Some("binary_missing"),
+        json!({ "error": claude }),
+    );
+    sandbox.install_absent("claude", "#!/bin/sh\necho '1.0.0 (Claude Code)'\n");
+    std::fs::write(sandbox.root.join("claude-fails"), "").expect("make the installer fail");
+    let update = Request::InstallTool {
+        kind: BinaryKind::Claude,
+        method: MANAGER.0,
+    };
+    let claude = j.call(&client, update).await.err().map(|e| e.code);
+    j.guard(
+        "one that fails over a copy that is too old is an error",
+        claude.as_deref() == Some("exec_failed"),
         json!({ "error": claude }),
     );
     let opencode = j
@@ -454,6 +467,24 @@ pub mod codex_command {
             fixed && machine.commands() == ours && machine.installs() == installs && !after.1,
             json!({ "fixed": fixed, "ran_winget": machine.installs() - installs, "codex": after }),
         );
+
+        j.step("the account's PATH can't be read");
+        for file in ["codex.cmd", "codex"] {
+            std::fs::remove_file(machine.package.join(file)).expect("take our file away");
+        }
+        let on_path = std::fs::read_to_string(&machine.sandbox.user_path).expect("read PATH");
+        std::fs::remove_file(&machine.sandbox.user_path).expect("make PATH unreadable");
+        let unknown = codex(&mut j, &client).await;
+        let installed = install(&mut j, &client).await.is_ok();
+        j.guard(
+            "nothing is claimed about the command, and nothing is written",
+            unknown == ("ok".into(), false) && installed && machine.commands() == [None, None],
+            json!({ "codex": unknown, "files": machine.commands() }),
+        );
+        std::fs::write(&machine.sandbox.user_path, on_path).expect("put PATH back");
+        install(&mut j, &client)
+            .await
+            .expect("write both files again");
 
         j.step("a file of theirs is already called codex");
         std::fs::remove_file(machine.package.join("codex.cmd")).expect("take our file away");

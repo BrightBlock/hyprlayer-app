@@ -1,0 +1,123 @@
+{
+  "scenario": "first_run_on_a_released_desktop",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "args": [
+              "ai",
+              "status",
+              "--json",
+              "--read-only"
+            ]
+          },
+          "guard": "setup's own status only reads",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "args": [
+              "ai",
+              "status",
+              "--json",
+              "--read-only",
+              "ai",
+              "status",
+              "--json"
+            ],
+            "installed": true
+          },
+          "guard": "the call a released desktop makes installs them, as it always has",
+          "ok": true
+        }
+      ],
+      "step": "the agent files were never installed"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "args": [
+              "ai",
+              "status",
+              "--json",
+              "--read-only",
+              "ai",
+              "status",
+              "--json",
+              "--read-only"
+            ]
+          },
+          "guard": "installed: it only reads",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "args": [
+              "ai",
+              "status",
+              "--json",
+              "--read-only",
+              "ai",
+              "status",
+              "--json",
+              "--read-only"
+            ]
+          },
+          "guard": "installed but not linked: it only reads",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "args": [
+              "ai",
+              "status",
+              "--json",
+              "--read-only",
+              "ai",
+              "status",
+              "--json",
+              "--read-only"
+            ]
+          },
+          "guard": "linked without a config: it only reads",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "args": [
+              "ai",
+              "status",
+              "--json",
+              "--read-only",
+              "ai",
+              "status",
+              "--json",
+              "--read-only"
+            ]
+          },
+          "guard": "maybe edited: it only reads",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "args": [
+              "ai",
+              "status",
+              "--json",
+              "--read-only",
+              "ai",
+              "status",
+              "--json",
+              "--read-only"
+            ]
+          },
+          "guard": "blocked by a conflict: it only reads",
+          "ok": true
+        }
+      ],
+      "step": "the agent files are there, in any state"
+    }
+  ]
+}

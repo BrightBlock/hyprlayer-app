@@ -469,6 +469,7 @@ hyprlayer_proto::commands! {
     GetSetupStatus: get_setup_status() -> SetupStatus;
     ResolveAgentConflicts: resolve_agent_conflicts(replace: Vec<String>, keep: Vec<String>, backup: bool) -> ConflictResolution;
     ReplaceEditedAgents: replace_edited_agents(seen: Vec<String>) -> BundleInstall;
+    ReinstallAgentsAnyway: reinstall_agents_anyway() -> BundleInstall;
     CheckThoughtsLocation: check_thoughts_location(path: String) -> Option<FolderProblem>;
     GetAiStatus: get_ai_status() -> AiStatus;
     ProbeDefaultThoughts: probe_default_thoughts() -> ThoughtsProbe;

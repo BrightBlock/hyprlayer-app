@@ -1641,7 +1641,7 @@ impl ProjectService<'_> {
     pub async fn ai_status(&self) -> Result<AiStatus> {
         ensure_running(self.runtime)?;
         HyprCli::new(&self.runtime.binaries)
-            .ai_status(&self.runtime.environment.home_dir)
+            .ai_status_after_first_install(&self.runtime.environment.home_dir)
             .await
     }
 

@@ -259,6 +259,7 @@ pub(crate) fn access(request: &Request) -> Access {
         }
         Request::RepairAgentBundle { .. }
         | Request::ReplaceEditedAgents { .. }
+        | Request::ReinstallAgentsAnyway { .. }
         | Request::ResolveAgentConflicts { .. } => {
             Access::Excluded("the agent bundle is the user's")
         }

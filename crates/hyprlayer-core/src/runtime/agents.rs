@@ -201,7 +201,7 @@ impl AgentService<'_> {
         ensure_running(self.runtime)?;
         let home = self.home();
         let status = HyprCli::new(&self.runtime.binaries)
-            .ai_status(&home)
+            .ai_status_after_first_install(&home)
             .await?;
         blocking(move || Ok(crate::agents::harness_counts(&status.platforms, &home))).await
     }
@@ -288,6 +288,19 @@ impl AgentService<'_> {
         ensure_running(self.runtime)?;
         let _cli = self.runtime.setup().hold_off_cli_updates().await?;
         self.runtime.setup().refuse_unseen_edits(seen).await?;
+        self.reinstall().await
+    }
+
+    pub async fn reinstall_anyway(&self) -> Result<BundleInstall> {
+        ensure_running(self.runtime)?;
+        let _cli = self.runtime.setup().hold_off_cli_updates().await?;
+        match self.runtime.setup().refuse_unseen_edits(&[]).await {
+            Ok(()) | Err(CoreError::AgentFilesUnchecked { .. }) => self.reinstall().await,
+            Err(e) => Err(e),
+        }
+    }
+
+    async fn reinstall(&self) -> Result<BundleInstall> {
         let home = self.home();
         let cli = HyprCli::new(&self.runtime.binaries);
         let output = cli
