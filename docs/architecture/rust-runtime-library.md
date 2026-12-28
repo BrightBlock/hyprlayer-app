@@ -422,6 +422,10 @@ the files the person was shown. The CLI saves a copy first. Older CLIs than
 `status()`, `check_thoughts_location(&str)`,
 `resolve_agent_conflicts(&[String], &[String], bool)`.
 
+While the CLI is being updated, `status()`, `resolve_agent_conflicts()` and the
+calls above that link agent files fail with `CliUpdating` after two seconds. Read
+again on `BinariesChanged`. Installs wait for the update instead.
+
 `status()` says in one `SetupStatus` which tools are found, which agents are
 linked, what the Lead needs and whether the thoughts folder can be used. It only
 reads. A CLI older than 1.6.6 isn't asked about agents while it has no config,

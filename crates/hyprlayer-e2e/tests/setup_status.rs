@@ -1,12 +1,14 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use hyprlayer_core::process::binaries::BinaryKind;
 use hyprlayer_core::runtime::projects::ThoughtsSource;
-use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, json, text};
+use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, eventually, json, text};
 use hyprlayer_server::client::RpcClient;
 
+const UPDATE: Duration = Duration::from_secs(30);
 const BEFORE_SETUP: &str = "1.6.5";
 const WITH_SETUP: &str = "1.6.6";
 const RELEASE_CANDIDATE: &str = "1.6.6-rc.1";
@@ -31,12 +33,13 @@ impl StandInCli {
              \"ai status\") cat '{status}' ;;\n\
              \"ai resolve\") [ -f '{resolve}' ] && cat '{resolve}' || {{ echo 'not a conflict' >&2; exit 1; }} ;;\n\
              \"ai reinstall\") [ -f '{reinstall}' ] && {{ echo 'Saved 2 edited agent files' >&2; exit 0; }}\n\
-             echo 'files are in the way' >&2; exit 1 ;;\n*) echo 'not in this stand-in' >&2; exit 1 ;;\nesac\n",
+             echo 'files are in the way' >&2; exit 1 ;;\n\"self-update \") touch '{updating}'; while [ -f '{updating}' ]; do sleep 0.1; done ;;\n*) echo 'not in this stand-in' >&2; exit 1 ;;\nesac\n",
             log = own("ran"),
             checks = own("checks"),
             status = own("status.json"),
             resolve = own("resolve.json"),
             reinstall = own("reinstall.json"),
+            updating = own("updating"),
         );
         let run = sandbox.write_script(&dir.join("hyprlayer"), &script);
         Self {
@@ -738,6 +741,83 @@ async fn edited_agents() {
         "installed files with an unknown problem don't pass for an older version's or none",
         current == [true, false, false],
         json!({ "this_version": current[0], "older": current[1], "never": current[2] }),
+    );
+
+    j.finish();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn setup_while_the_cli_updates() {
+    let sandbox = Sandbox::new();
+    let cli = StandInCli::stage(&sandbox, WITH_SETUP);
+    cli.links(&HARNESSES, json!([]));
+    sandbox.pin_cli(&cli.run);
+    let mut j = Journey::new("setup_while_the_cli_updates", &sandbox);
+    let server = Server::start(&sandbox).await;
+    let client = server.client();
+
+    j.step("the CLI starts updating itself");
+    let updating = cli.dir.join("updating");
+    let update = tokio::spawn({
+        let client = client.clone();
+        async move { client.call(Request::UpdateHyprlayerCli {}).await.is_ok() }
+    });
+    let started = eventually(UPDATE, || updating.exists()).await;
+    j.guard(
+        "the update is running",
+        started,
+        json!({ "started": started }),
+    );
+    cli.take_args();
+
+    j.step("setup is used meanwhile");
+    let path = sandbox.home.join("thoughts").display().to_string();
+    let calls = [
+        ("the status", Request::GetSetupStatus {}),
+        ("a repair", Request::RepairAgentBundle {}),
+        (
+            "an update of the agent files",
+            Request::UpdateAgentBundle {},
+        ),
+        (
+            "another version of them",
+            Request::InstallAgentBundleVersion { version: None },
+        ),
+        (
+            "settling a conflict",
+            Request::ResolveAgentConflicts {
+                replace: vec![path.clone()],
+                keep: vec![],
+                backup: true,
+            },
+        ),
+    ];
+    for (what, request) in calls {
+        let error = j.call(&client, request).await.err().map(|e| e.code);
+        let asked = cli.take_args();
+        j.guard(
+            &format!("{what} says the CLI is updating, and leaves it alone"),
+            error.as_deref() == Some("cli_updating") && asked.is_empty(),
+            json!({ "error": error, "asked": asked }),
+        );
+    }
+    let checked = j
+        .call(&client, Request::CheckThoughtsLocation { path })
+        .await;
+    j.guard(
+        "checking a folder doesn't need the CLI",
+        checked.is_ok(),
+        json!({ "answered": checked.is_ok() }),
+    );
+
+    j.step("the update ends");
+    std::fs::remove_file(&updating).expect("let the update end");
+    let updated = update.await.expect("the update's call");
+    let got = setup(&mut j, &client).await;
+    j.guard(
+        "the status answers again",
+        updated && got["cli"] == "ok" && got["agents"]["claude"]["linked"] == true,
+        json!({ "updated": updated, "cli": got["cli"], "claude": got["agents"]["claude"] }),
     );
 
     j.finish();

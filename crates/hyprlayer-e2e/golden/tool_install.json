@@ -101,6 +101,19 @@
       "guards": [
         {
           "evidence": {
+            "then_ran": 1,
+            "waited": true
+          },
+          "guard": "installing the CLI waits for it to end",
+          "ok": true
+        }
+      ],
+      "step": "the CLI's automatic update has the install lock"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "error": "binary_missing"
           },
           "guard": "one that reports success and installs nothing is an error",

@@ -8,6 +8,7 @@ use hyprlayer_e2e::{
 };
 
 const HEARD: Duration = Duration::from_secs(30);
+const HELD: Duration = Duration::from_secs(2);
 const REFUSED: &str = "cli_install_unsupported";
 
 #[cfg(unix)]
@@ -168,6 +169,34 @@ async fn tool_install() {
         .iter()
         .any(changed);
     j.guard("every client hears of it", heard, json!({ "heard": heard }));
+
+    j.step("the CLI's automatic update has the install lock");
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(sandbox.app_data.join("install.lock"))
+        .expect("open the install lock");
+    lock.lock().expect("hold it as the update does");
+    let before = manager.ran().len();
+    let install = tokio::spawn({
+        let client = client.clone();
+        async move {
+            let method = MANAGER.0;
+            let install = Request::InstallHyprlayerCli { method };
+            client.call(install).await.is_ok()
+        }
+    });
+    tokio::time::sleep(HELD).await;
+    let waited = manager.ran().len() == before && !install.is_finished();
+    lock.unlock().expect("let it go");
+    let installed = install.await.expect("the install's call");
+    let ran = manager.ran().len() - before;
+    j.guard(
+        "installing the CLI waits for it to end",
+        waited && installed && ran == 1,
+        json!({ "waited": waited, "then_ran": ran }),
+    );
 
     j.step("the installer's own word doesn't count");
     let claude = j
