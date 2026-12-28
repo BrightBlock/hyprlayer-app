@@ -338,9 +338,9 @@ fn gpui_onboarding() {
 
     #[cfg(feature = "render-capture")]
     if let Ok(mode) = std::env::var("HYPRLAYER_CAPTURE_ONBOARDING")
-        && matches!(mode.as_str(), "only" | "lead")
+        && matches!(mode.as_str(), "only" | "lead" | "changed")
     {
-        capture::run(&io, mode == "lead");
+        capture::run(&io, mode.as_str());
         return;
     }
 
@@ -934,7 +934,11 @@ fn gpui_onboarding() {
         let mut s8 = Sandbox::new();
         std::fs::remove_file(s8.cli_config()).expect("remove CLI config");
         let standin = StandInSetupCli::stage(&s8, "1.6.6");
-        standin.write_status("status", &[], json!([]));
+        standin.write_status(
+            "status",
+            &["claude", "codex", "opencode", "antigravity"],
+            json!([]),
+        );
         let real_git = s8.git.clone();
         let pm8 = StandInPackageManager::stage(&mut s8, &standin.bin, &real_git);
         set_override_in_settings(&s8, "hyprlayer", &standin.bin);
@@ -962,18 +966,159 @@ fn gpui_onboarding() {
             .filter(|c| c.starts_with("ai "))
             .count();
         let pm_calls = pm8.ran().len();
+        sh8.click("setup-update-server");
+        let (confirm_shown, d_conf) = sh8.wait(SETTLE, |d| {
+            d["hosts"]["model"]["confirm"]["kind"] == json!("barUpdate")
+                && painted(d, "hosts-update-confirm")
+        });
+        let not_stopped_yet = d_conf["hosts"]["model"]["updating"] == json!(false);
+        sh8.press_key("escape");
+        let (esc_kept_setup, _) = sh8.wait(SETTLE, |d| {
+            d["hosts"]["model"]["confirm"].is_null() && setup(d)["unsupported"] == json!(true)
+        });
+        sh8.click("setup-update-server");
+        sh8.wait(SETTLE, |d| painted(d, "hosts-update-confirm"));
+        sh8.click("hosts-update-confirm");
+        let (update_err_shown, d_err) = sh8.wait(SETTLE, |d| {
+            setup(d)["updateServer"]["error"].is_string()
+                && setup(d)["updateServer"]["updating"] == json!(false)
+        });
         j.guard(
-            "Update the server shows and no setup status or install method call runs",
-            old_server && setup(&d)["state"]["methods"].is_null() && ai_calls == 0 && pm_calls == 0,
+            "Update the server asks to confirm, Esc closes only the dialog, and failure shows on screen",
+            old_server
+                && setup(&d)["state"]["methods"].is_null()
+                && ai_calls == 0
+                && pm_calls == 0
+                && confirm_shown
+                && not_stopped_yet
+                && esc_kept_setup
+                && update_err_shown,
             json!({
                 "unsupported": setup(&d)["unsupported"],
                 "methodsNull": setup(&d)["state"]["methods"].is_null(),
                 "aiCalls": ai_calls,
                 "pmCalls": pm_calls,
+                "confirmShown": confirm_shown,
+                "notStoppedYet": not_stopped_yet,
+                "escKeptSetup": esc_kept_setup,
+                "updateErrShown": setup(&d_err)["updateServer"]["error"].is_string(),
             }),
         );
         sh8.quit();
         drop(srv8);
+    }
+
+    j.step("Return on Thoughts respects focused Skip for now and never overwrites a configured non-git backend");
+    {
+        let s_skip = Sandbox::new();
+        let cli_skip = s_skip.cli_config();
+        std::fs::remove_file(&cli_skip).expect("remove CLI config");
+        s_skip.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
+        let standin = StandInSetupCli::stage(&s_skip, "1.6.6");
+        standin.write_status(
+            "status",
+            &["claude", "codex", "opencode", "antigravity"],
+            json!([]),
+        );
+        set_override_in_settings(&s_skip, "hyprlayer", &standin.bin);
+
+        let srv_skip = io.handle().block_on(Server::start(&s_skip));
+        let mut sh_skip = Shell::open_fresh(&io, &s_skip);
+        sh_skip.wait(SETTLE, |d| {
+            step(d) == 2 && setup(d)["canContinue"] == json!(true)
+        });
+        sh_skip.click("setup-next");
+        let (at_thoughts, _) = sh_skip.wait(SETTLE, |d| {
+            step(d) == 3
+                && setup(d)["state"]["canSubmit"] == json!(true)
+                && painted(d, "setup-skip")
+        });
+        sh_skip.press_key("shift-tab");
+        sh_skip.press_key("shift-tab");
+        sh_skip.press_key("enter");
+        let (skipped_closed, _) = sh_skip.wait(SETTLE, |d| d["setup"].is_null());
+        let skip_wrote_nothing = !cli_skip.exists() && !s_skip.home.join("thoughts").exists();
+        sh_skip.quit();
+        drop(srv_skip);
+
+        let s_notion = Sandbox::new();
+        let cli_notion = s_notion.cli_config();
+        let mut cfg = s_notion.read_json(&cli_notion);
+        cfg["thoughts"] = json!({
+            "user": "e2e",
+            "backend": {
+                "kind": "notion",
+                "parentPageId": "page-123"
+            },
+            "repoMappings": {}
+        });
+        std::fs::write(
+            &cli_notion,
+            serde_json::to_vec_pretty(&cfg).expect("encode notion config"),
+        )
+        .expect("write notion config");
+        let before_notion = bytes(&cli_notion);
+        s_notion.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
+        let standin_n = StandInSetupCli::stage(&s_notion, "1.6.6");
+        standin_n.write_status(
+            "status",
+            &["claude", "codex", "opencode", "antigravity"],
+            json!([]),
+        );
+        set_override_in_settings(&s_notion, "hyprlayer", &standin_n.bin);
+
+        let srv_n = io.handle().block_on(Server::start(&s_notion));
+        let mut sh_n = Shell::open_fresh(&io, &s_notion);
+        sh_n.wait(SETTLE, |d| painted(d, "rail-home"));
+        let desktop = sh_n.desktop.clone();
+        let win = sh_n.window;
+        let _ = sh_n.cx.update_window(win.into(), |_, window, cx| {
+            desktop.update(cx, |d, cx| {
+                d.open_setup(
+                    hyprlayer_client::setup::SetupStart::At(SetupStep::Thoughts),
+                    window,
+                    cx,
+                );
+            });
+        });
+        let (notion_thoughts, d_n) = sh_n.wait(SETTLE, |d| {
+            step(d) == 3
+                && setup(d)["state"]["configured"] == json!(true)
+                && setup(d)["state"]["probed"] == json!(true)
+                && painted(d, "setup-skip")
+        });
+        let empty_create = setup(&d_n)["state"]["create"] == json!("")
+            && setup(&d_n)["state"]["canSubmit"] == json!(false);
+        sh_n.press_key("enter");
+        sh_n.advance_clock(Duration::from_millis(200));
+        let d_after_bare = sh_n.dump();
+        let bare_did_nothing = step(&d_after_bare) == 3
+            && bytes(&cli_notion) == before_notion
+            && !s_notion.home.join("thoughts").exists();
+        sh_n.press_key("shift-tab");
+        sh_n.press_key("enter");
+        let (kept_closed, _) = sh_n.wait(SETTLE, |d| d["setup"].is_null());
+        let notion_preserved = bytes(&cli_notion) == before_notion;
+        j.guard(
+            "Return on focused Skip declines without writing, and Notion backend leaves Location empty and untouched",
+            at_thoughts
+                && skipped_closed
+                && skip_wrote_nothing
+                && notion_thoughts
+                && empty_create
+                && bare_did_nothing
+                && kept_closed
+                && notion_preserved,
+            json!({
+                "skipWroteNothing": skip_wrote_nothing,
+                "emptyCreate": empty_create,
+                "bareDidNothing": bare_did_nothing,
+                "keptClosed": kept_closed,
+                "notionPreserved": notion_preserved,
+            }),
+        );
+        sh_n.quit();
+        drop(srv_n);
     }
 
     j.step("agentsError, edited agent files, and agent_files_unchecked each offer recovery");
@@ -1014,12 +1159,29 @@ fn gpui_onboarding() {
                     .is_some_and(|p| p.len() == 1)
                 && painted(d, "setup-replace-edited")
         });
+        standin.write_status_with(
+            "status",
+            &[],
+            json!([]),
+            Some(json!([
+                { "path": "~/.claude/skills/create_plan/SKILL.md", "affects": ["claude"] },
+                { "path": "~/.claude/agents/adjudicator.md", "affects": ["claude"] }
+            ])),
+        );
+        sh9.click("setup-replace-edited");
+        let (edited_changed, d_ch) = sh9.wait(SETTLE, |d| {
+            setup(d)["state"]["editedChanged"] == json!(true)
+                && setup(d)["state"]["editedPaths"]
+                    .as_array()
+                    .is_some_and(|p| p.len() == 2)
+        });
         sh9.click("setup-replace-edited");
         let (edited_fixed, _) = sh9.wait(AGENTS, |d| {
             setup(d)["done"]["clis"] == json!(true)
                 && setup(d)["state"]["editedPaths"]
                     .as_array()
                     .is_some_and(|p| p.is_empty())
+                && setup(d)["state"]["editedChanged"] == json!(false)
         });
         sh9.quit();
         drop(srv9);
@@ -1049,11 +1211,12 @@ fn gpui_onboarding() {
             setup(d)["done"]["clis"] == json!(true) && setup(d)["state"]["uncheckedError"].is_null()
         });
         j.guard(
-            "agentsError retries cleanly, edited files replace once confirmed, and agent_files_unchecked offers Reinstall anyway",
-            agents_err && edited_shown && edited_fixed && unchecked_shown && reinstalled,
+            "agentsError retries cleanly, edited files report list changes and replace once confirmed, and agent_files_unchecked offers Reinstall anyway",
+            agents_err && edited_shown && edited_changed && edited_fixed && unchecked_shown && reinstalled,
             json!({
                 "agentsErr": agents_err,
                 "editedCount": setup(&d_ed)["state"]["editedPaths"].as_array().map(|a| a.len()),
+                "editedChangedCount": setup(&d_ch)["state"]["editedPaths"].as_array().map(|a| a.len()),
                 "editedFixed": edited_fixed,
                 "uncheckedShown": unchecked_shown,
                 "reinstalled": reinstalled,
@@ -1067,7 +1230,7 @@ fn gpui_onboarding() {
 
     #[cfg(feature = "render-capture")]
     if std::env::var_os("HYPRLAYER_CAPTURE_ONBOARDING").is_some() {
-        capture::run(&io, false);
+        capture::run(&io, "all");
     }
 }
 
@@ -1318,12 +1481,14 @@ mod capture {
         }
     }
 
-    pub fn run(io: &Io, lead_only: bool) {
+    pub fn run(io: &Io, mode: &str) {
+        let lead_only = mode == "lead";
+        let changed_only = mode == "changed";
         let out_dir =
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/e2e/onboarding-screens");
         std::fs::create_dir_all(&out_dir).expect("create onboarding-screens dir");
 
-        {
+        if !changed_only {
             let mut sb = Sandbox::new();
             std::fs::remove_file(sb.cli_config()).expect("remove CLI config");
             let cli = StandInSetupCli::stage(&sb, "1.6.6");
@@ -1347,7 +1512,7 @@ mod capture {
             });
             sh.click("setup-agent:claude");
             sh.wait(SETTLE, |d| setup(d)["state"]["ticked"] == json!(["claude"]));
-            if !lead_only {
+            if !lead_only && !changed_only {
                 sh.assert_layout_fits("clis-missing-1280x800", true);
                 sh.save_pair(&out_dir, "01-clis-missing");
             }
@@ -1358,7 +1523,7 @@ mod capture {
                     && setup(d)["state"]["git"]["state"] == json!("Ok")
                     && setup(d)["done"]["clis"] == json!(true)
             });
-            if !lead_only {
+            if !lead_only && !changed_only {
                 sh.save_pair(&out_dir, "02-clis-installed");
             }
 
@@ -1374,7 +1539,7 @@ mod capture {
             sh.wait(SETTLE, |d| {
                 step(d) == 3 && setup(d)["state"]["user"] != json!("")
             });
-            if !lead_only {
+            if !lead_only && !changed_only {
                 sh.assert_layout_fits("thoughts-1280x800", true);
                 sh.save_pair(&out_dir, "15-thoughts-create");
 
@@ -1389,7 +1554,7 @@ mod capture {
                 sh_sm.wait(SETTLE, |d| {
                     step(d) == 3 && setup(d)["state"]["user"] != json!("")
                 });
-                if !lead_only {
+                if !lead_only && !changed_only {
                     sh_sm.assert_layout_fits("thoughts-1180x620", true);
                     sh_sm.save_pair(&out_dir, "20-thoughts-smallest-1180x620");
                 }
@@ -1402,7 +1567,7 @@ mod capture {
                 sh_sm.save_pair(&out_dir, "19-lead-smallest-1180x620");
             }
 
-            if !lead_only {
+            if !lead_only && !changed_only {
                 sh.click("setup-submit");
                 sh.wait(SETTLE, |d| d["setup"].is_null());
 
@@ -1427,7 +1592,7 @@ mod capture {
             drop(srv);
         }
 
-        if !lead_only {
+        if !lead_only && !changed_only {
             {
                 let mut sb = Sandbox::new();
                 std::fs::remove_file(sb.cli_config()).expect("remove CLI config");
@@ -1564,7 +1729,9 @@ mod capture {
                 drop(sh);
                 drop(srv);
             }
+        }
 
+        if !lead_only {
             {
                 let sb = Sandbox::new();
                 std::fs::remove_file(sb.cli_config()).expect("remove CLI config");
@@ -1580,18 +1747,42 @@ mod capture {
                 set_override_in_settings(&sb, "hyprlayer", &cli.bin);
 
                 let srv = io.handle().block_on(Server::start(&sb));
-                let mut sh = HeadlessShell::open(io, &sb, "cap5", 1280.0, 820.0);
+                let mut sh = HeadlessShell::open(io, &sb, "cap5", 1280.0, 800.0);
                 sh.wait(SETTLE, |d| painted(d, "setup-agents-error-retry"));
-                sh.save_pair(&out_dir, "08-clis-agents-error");
+                if !changed_only {
+                    sh.save_pair(&out_dir, "08-clis-agents-error");
+                }
 
                 std::fs::remove_file(cli.state_dir.join("fail-status")).expect("clear fail-status");
                 sh.click("setup-agents-error-retry");
                 sh.wait(SETTLE, |d| painted(d, "setup-replace-edited"));
-                sh.save_pair(&out_dir, "09-clis-edited-files");
+                if !changed_only {
+                    sh.save_pair(&out_dir, "09-clis-edited-files");
+                }
+
+                cli.write_status_with(
+                    "status",
+                    &[],
+                    json!([]),
+                    Some(json!([
+                        { "path": "~/.claude/skills/create_plan/SKILL.md", "affects": ["claude"] },
+                        { "path": "~/.claude/agents/adjudicator.md", "affects": ["claude"] }
+                    ])),
+                );
+                sh.click("setup-replace-edited");
+                sh.wait(SETTLE, |d| {
+                    setup(d)["state"]["editedChanged"] == json!(true)
+                        && setup(d)["state"]["editedPaths"]
+                            .as_array()
+                            .is_some_and(|p| p.len() == 2)
+                });
+                sh.save_pair(&out_dir, "09b-clis-edited-changed");
                 drop(sh);
                 drop(srv);
             }
+        }
 
+        if !lead_only && !changed_only {
             {
                 let sb = Sandbox::new();
                 std::fs::remove_file(sb.cli_config()).expect("remove CLI config");
@@ -1601,7 +1792,7 @@ mod capture {
                 set_override_in_settings(&sb, "hyprlayer", &cli.bin);
 
                 let srv = io.handle().block_on(Server::start(&sb));
-                let mut sh = HeadlessShell::open(io, &sb, "cap6", 1280.0, 820.0);
+                let mut sh = HeadlessShell::open(io, &sb, "cap6", 1280.0, 800.0);
                 sh.wait(AGENTS, |d| painted(d, "setup-reinstall-anyway"));
                 sh.save_pair(&out_dir, "10-clis-unchecked");
                 drop(sh);
@@ -1609,102 +1800,104 @@ mod capture {
             }
         }
 
-        {
-            let sb = Sandbox::new();
-            std::fs::remove_file(sb.cli_config()).expect("remove CLI config");
-            let cli = StandInSetupCli::stage(&sb, "1.6.6");
-            cli.write_status(
-                "status",
-                &["claude", "codex", "opencode", "antigravity"],
-                json!([]),
-            );
-            set_override_in_settings(&sb, "hyprlayer", &cli.bin);
-            sb.stage_tool("codex", "#!/bin/sh\necho 'codex-cli 0.160.0'\n");
+        if !changed_only {
+            {
+                let sb = Sandbox::new();
+                std::fs::remove_file(sb.cli_config()).expect("remove CLI config");
+                let cli = StandInSetupCli::stage(&sb, "1.6.6");
+                cli.write_status(
+                    "status",
+                    &["claude", "codex", "opencode", "antigravity"],
+                    json!([]),
+                );
+                set_override_in_settings(&sb, "hyprlayer", &cli.bin);
+                sb.stage_tool("codex", "#!/bin/sh\necho 'codex-cli 0.160.0'\n");
 
-            let srv = io.handle().block_on(Server::start(&sb));
-            let mut sh = HeadlessShell::open(io, &sb, "cap7", 1280.0, 800.0);
-            sh.wait(SETTLE, |d| {
-                step(d) == 2 && setup(d)["state"]["need"]["kind"] == json!("update")
-            });
-            sh.assert_equal_lead_cards("12-lead-codex-too-old");
-            sh.save_pair(&out_dir, "12-lead-codex-too-old");
-            drop(sh);
-            drop(srv);
-        }
-
-        {
-            let sb = Sandbox::new();
-            std::fs::remove_file(sb.cli_config()).expect("remove CLI config");
-            let cli = StandInSetupCli::stage(&sb, "1.6.6");
-            cli.write_status(
-                "status",
-                &["claude", "codex", "opencode", "antigravity"],
-                json!([]),
-            );
-            set_override_in_settings(&sb, "hyprlayer", &cli.bin);
-
-            let srv = io.handle().block_on(Server::start(&sb));
-            let mut sh = HeadlessShell::open(io, &sb, "cap8", 1280.0, 800.0);
-            sh.wait(SETTLE, |d| {
-                step(d) == 1 && setup(d)["canContinue"] == json!(true)
-            });
-            sh.click("setup-next");
-            sh.wait(SETTLE, |d| {
-                step(d) == 2 && setup(d)["state"]["showSkip"] == json!(true)
-            });
-            sh.assert_equal_lead_cards("13-lead-no-agent");
-            sh.save_pair(&out_dir, "13-lead-no-agent");
-            drop(sh);
-            drop(srv);
-        }
-
-        {
-            let sb = Sandbox::new();
-            let thoughts_dir = sb.home.join("thoughts");
-            std::fs::create_dir_all(&thoughts_dir).expect("create thoughts repo dir");
-            let mut cli_cfg = sb.read_json(&sb.cli_config());
-            cli_cfg["thoughts"] = json!({
-                "user": "e2e",
-                "backend": {
-                    "kind": "git",
-                    "thoughtsRepo": thoughts_dir,
-                    "reposDir": "repos",
-                    "globalDir": "global"
-                },
-                "repoMappings": {}
-            });
-            std::fs::write(
-                sb.cli_config(),
-                serde_json::to_vec_pretty(&cli_cfg).expect("encode cli config"),
-            )
-            .expect("write cli config");
-            sb.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
-            let cli = StandInSetupCli::stage(&sb, "1.6.6");
-            cli.write_status(
-                "status",
-                &["claude", "codex", "opencode", "antigravity"],
-                json!([]),
-            );
-            set_override_in_settings(&sb, "hyprlayer", &cli.bin);
-
-            let srv = io.handle().block_on(Server::start(&sb));
-            let mut sh = HeadlessShell::open(io, &sb, "cap9", 1280.0, 800.0);
-            sh.wait(SETTLE, |d| painted(d, "rail-home"));
-            let desktop = sh.desktop.clone();
-            let _ = sh.cx.update_window(sh.window.into(), |_, window, cx| {
-                desktop.update(cx, |d, cx| {
-                    d.open_setup(hyprlayer_client::setup::SetupStart::Unfinished, window, cx);
+                let srv = io.handle().block_on(Server::start(&sb));
+                let mut sh = HeadlessShell::open(io, &sb, "cap7", 1280.0, 800.0);
+                sh.wait(SETTLE, |d| {
+                    step(d) == 2 && setup(d)["state"]["need"]["kind"] == json!("update")
                 });
-            });
-            sh.wait(SETTLE, |d| {
-                step(d) == 2
-                    && setup(d)["done"]["clis"] == json!(true)
-                    && setup(d)["done"]["thoughts"] == json!(true)
-            });
-            sh.assert_equal_lead_cards("14-lead-open-hyprlayer");
-            sh.save_pair(&out_dir, "14-lead-open-hyprlayer");
-            drop(sh);
-            drop(srv);
+                sh.assert_equal_lead_cards("12-lead-codex-too-old");
+                sh.save_pair(&out_dir, "12-lead-codex-too-old");
+                drop(sh);
+                drop(srv);
+            }
+
+            {
+                let sb = Sandbox::new();
+                std::fs::remove_file(sb.cli_config()).expect("remove CLI config");
+                let cli = StandInSetupCli::stage(&sb, "1.6.6");
+                cli.write_status(
+                    "status",
+                    &["claude", "codex", "opencode", "antigravity"],
+                    json!([]),
+                );
+                set_override_in_settings(&sb, "hyprlayer", &cli.bin);
+
+                let srv = io.handle().block_on(Server::start(&sb));
+                let mut sh = HeadlessShell::open(io, &sb, "cap8", 1280.0, 800.0);
+                sh.wait(SETTLE, |d| {
+                    step(d) == 1 && setup(d)["canContinue"] == json!(true)
+                });
+                sh.click("setup-next");
+                sh.wait(SETTLE, |d| {
+                    step(d) == 2 && setup(d)["state"]["showSkip"] == json!(true)
+                });
+                sh.assert_equal_lead_cards("13-lead-no-agent");
+                sh.save_pair(&out_dir, "13-lead-no-agent");
+                drop(sh);
+                drop(srv);
+            }
+
+            {
+                let sb = Sandbox::new();
+                let thoughts_dir = sb.home.join("thoughts");
+                std::fs::create_dir_all(&thoughts_dir).expect("create thoughts repo dir");
+                let mut cli_cfg = sb.read_json(&sb.cli_config());
+                cli_cfg["thoughts"] = json!({
+                    "user": "e2e",
+                    "backend": {
+                        "kind": "git",
+                        "thoughtsRepo": thoughts_dir,
+                        "reposDir": "repos",
+                        "globalDir": "global"
+                    },
+                    "repoMappings": {}
+                });
+                std::fs::write(
+                    sb.cli_config(),
+                    serde_json::to_vec_pretty(&cli_cfg).expect("encode cli config"),
+                )
+                .expect("write cli config");
+                sb.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
+                let cli = StandInSetupCli::stage(&sb, "1.6.6");
+                cli.write_status(
+                    "status",
+                    &["claude", "codex", "opencode", "antigravity"],
+                    json!([]),
+                );
+                set_override_in_settings(&sb, "hyprlayer", &cli.bin);
+
+                let srv = io.handle().block_on(Server::start(&sb));
+                let mut sh = HeadlessShell::open(io, &sb, "cap9", 1280.0, 800.0);
+                sh.wait(SETTLE, |d| painted(d, "rail-home"));
+                let desktop = sh.desktop.clone();
+                let _ = sh.cx.update_window(sh.window.into(), |_, window, cx| {
+                    desktop.update(cx, |d, cx| {
+                        d.open_setup(hyprlayer_client::setup::SetupStart::Unfinished, window, cx);
+                    });
+                });
+                sh.wait(SETTLE, |d| {
+                    step(d) == 2
+                        && setup(d)["done"]["clis"] == json!(true)
+                        && setup(d)["done"]["thoughts"] == json!(true)
+                });
+                sh.assert_equal_lead_cards("14-lead-open-hyprlayer");
+                sh.save_pair(&out_dir, "14-lead-open-hyprlayer");
+                drop(sh);
+                drop(srv);
+            }
         }
 
         if !lead_only {
@@ -1761,6 +1954,56 @@ mod capture {
             };
             sh.wait(SETTLE, |d| painted(d, "setup-update-server"));
             sh.save_pair(&out_dir, "17-update-the-server");
+            sh.click("setup-update-server");
+            sh.wait(SETTLE, |d| painted(d, "hosts-update-confirm"));
+            sh.save_pair(&out_dir, "17b-update-server-confirm");
+            sh.click("hosts-update-confirm");
+            sh.wait(SETTLE, |d| setup(d)["updateServer"]["error"].is_string());
+            sh.save_pair(&out_dir, "17c-update-server-error");
+            drop(sh);
+            drop(srv);
+
+            let sb = Sandbox::new();
+            let mut cli_cfg = sb.read_json(&sb.cli_config());
+            cli_cfg["thoughts"] = json!({
+                "user": "e2e",
+                "backend": { "kind": "notion", "parentPageId": "page-123" },
+                "repoMappings": {}
+            });
+            std::fs::write(
+                sb.cli_config(),
+                serde_json::to_vec_pretty(&cli_cfg).expect("encode notion config"),
+            )
+            .expect("write notion config");
+            sb.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
+            let cli = StandInSetupCli::stage(&sb, "1.6.6");
+            cli.write_status(
+                "status",
+                &["claude", "codex", "opencode", "antigravity"],
+                json!([]),
+            );
+            set_override_in_settings(&sb, "hyprlayer", &cli.bin);
+            let srv = io.handle().block_on(Server::start(&sb));
+            let mut sh = HeadlessShell::open(io, &sb, "cap11", 1280.0, 800.0);
+            sh.wait(SETTLE, |d| painted(d, "rail-home"));
+            let desktop = sh.desktop.clone();
+            let _ = sh.cx.update_window(sh.window.into(), |_, window, cx| {
+                desktop.update(cx, |d, cx| {
+                    d.open_setup(
+                        hyprlayer_client::setup::SetupStart::At(
+                            hyprlayer_client::setup::SetupStep::Thoughts,
+                        ),
+                        window,
+                        cx,
+                    );
+                });
+            });
+            sh.wait(SETTLE, |d| {
+                step(d) == 3
+                    && setup(d)["state"]["configured"] == json!(true)
+                    && setup(d)["state"]["probed"] == json!(true)
+            });
+            sh.save_pair(&out_dir, "16b-thoughts-non-git");
             drop(sh);
             drop(srv);
         }
