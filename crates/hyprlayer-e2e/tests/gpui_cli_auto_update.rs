@@ -1,0 +1,583 @@
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use hyprlayer_core::process::binaries::BinaryKind;
+use hyprlayer_core::runtime::cli_auto_update::{
+    CliAutoUpdateOutcome, CliAutoUpdateSkip, CliInstallOrigin,
+};
+use hyprlayer_desktop::config::Config;
+use hyprlayer_desktop::io::Io;
+use hyprlayer_e2e::desktop::{Shell, release};
+use hyprlayer_e2e::{Journey, Sandbox, Server, Value, json};
+
+const SETTLE: Duration = Duration::from_secs(30);
+const RECORD_FILE: &str = "cli-auto-update.json";
+const MARKER_FILE: &str = "hyprlayer.install-method";
+
+struct FakePm {
+    state_dir: PathBuf,
+    bin_dir: PathBuf,
+    hyprlayer_bin: PathBuf,
+}
+
+impl FakePm {
+    fn install(sandbox: &mut Sandbox) -> Self {
+        let state_dir = sandbox.root.join("fake-pm");
+        std::fs::create_dir_all(&state_dir).expect("create fake-pm dir");
+        let bin_dir = sandbox.root.join("bin");
+        let source = PathBuf::from(env!("CARGO_BIN_EXE_fake_cli_pm"));
+        let ext = std::env::consts::EXE_SUFFIX;
+
+        let stage = |name: &str| -> PathBuf {
+            let dest = bin_dir.join(format!("{name}{ext}"));
+            let _ = std::fs::remove_file(&dest);
+            hyprlayer_core::process::copy_executable(&source, &dest).expect("copy fake_cli_pm");
+            dest
+        };
+        let hyprlayer_bin = stage("hyprlayer");
+        for pm in ["brew", "winget", "paru", "yay", "scoop", "cargo"] {
+            let _ = stage(pm);
+        }
+
+        let settings_path = sandbox.app_config.join("settings.json");
+        let mut settings: Value = serde_json::from_str(
+            &std::fs::read_to_string(&settings_path).expect("read settings.json"),
+        )
+        .expect("parse settings.json");
+        if let Some(overrides) = settings
+            .get_mut("binaryOverrides")
+            .and_then(Value::as_object_mut)
+        {
+            overrides.remove("hyprlayer");
+        }
+        std::fs::write(
+            &settings_path,
+            serde_json::to_vec_pretty(&settings).expect("encode settings.json"),
+        )
+        .expect("write settings.json");
+
+        set_disable_update_check(sandbox, false);
+        sandbox.set_env("FAKE_CLI_PM_DIR", state_dir.as_os_str());
+        sandbox.set_env("HYPRLAYER_CLI_AUTO_UPDATE_TIMEOUT_SECS", "2");
+
+        let pm = Self {
+            state_dir,
+            bin_dir,
+            hyprlayer_bin,
+        };
+        pm.set_current("1.6.4");
+        pm.set_available("1.6.5");
+        pm.set_marker(Some("homebrew"));
+        pm
+    }
+
+    fn set_current(&self, version: &str) {
+        std::fs::write(
+            self.state_dir.join("current_version.txt"),
+            format!("{version}\n"),
+        )
+        .expect("write current version");
+    }
+
+    fn set_available(&self, version: &str) {
+        std::fs::write(
+            self.state_dir.join("available_version.txt"),
+            format!("{version}\n"),
+        )
+        .expect("write available version");
+    }
+
+    fn set_marker(&self, value: Option<&str>) {
+        let path = self.bin_dir.join(MARKER_FILE);
+        match value {
+            Some(v) => std::fs::write(&path, format!("{v}\n")).expect("write marker"),
+            None => {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+
+    fn set_flag(&self, name: &str, on: bool) {
+        let path = self.state_dir.join(name);
+        if on {
+            std::fs::write(&path, "1\n").expect("write flag");
+        } else {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+
+    fn set_file(&self, name: &str, value: Option<&str>) {
+        let path = self.state_dir.join(name);
+        match value {
+            Some(v) => std::fs::write(&path, v).expect("write file"),
+            None => {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+
+    fn log_lines(&self) -> Vec<String> {
+        std::fs::read_to_string(self.state_dir.join("log.txt"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    fn clear_log(&self) {
+        let _ = std::fs::remove_file(self.state_dir.join("log.txt"));
+        let _ = std::fs::remove_file(self.state_dir.join("events.log"));
+        let _ = std::fs::remove_file(self.state_dir.join("grandchild.pid"));
+    }
+
+    fn events(&self) -> Vec<String> {
+        std::fs::read_to_string(self.state_dir.join("events.log"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    fn current(&self) -> String {
+        std::fs::read_to_string(self.state_dir.join("current_version.txt"))
+            .unwrap_or_default()
+            .trim()
+            .to_string()
+    }
+}
+
+fn set_disable_update_check(sandbox: &Sandbox, disabled: bool) {
+    let path = sandbox.cli_config();
+    let mut cfg: Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).expect("read cli config"))
+            .expect("parse cli config");
+    cfg["disableUpdateCheck"] = json!(disabled);
+    std::fs::write(
+        &path,
+        serde_json::to_vec_pretty(&cfg).expect("encode cli config"),
+    )
+    .expect("write cli config");
+}
+
+fn recorded_app_version(sandbox: &Sandbox) -> Option<String> {
+    let raw = std::fs::read_to_string(sandbox.app_data.join(RECORD_FILE)).ok()?;
+    let val: Value = serde_json::from_str(&raw).ok()?;
+    val.get("lastCheckedAppVersion")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+}
+
+fn wait_until(timeout: Duration, mut pred: impl FnMut() -> bool) -> bool {
+    let start = Instant::now();
+    while start.elapsed() < timeout {
+        if pred() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    pred()
+}
+
+fn app_config(version: &str, enabled: bool) -> impl FnOnce(Config) -> Config {
+    let rel = release(version, "Release", &["Notes"]);
+    move |c| Config {
+        release: rel,
+        cli_auto_update: enabled,
+        ..c
+    }
+}
+
+fn process_alive(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        // SAFETY: kill with signal 0 only checks whether pid exists.
+        unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+        use windows_sys::Win32::System::Threading::{
+            GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        // SAFETY: OpenProcess and GetExitCodeProcess are valid Win32 calls on a pid.
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if handle.is_null() {
+                return false;
+            }
+            let mut code: u32 = 0;
+            let ok = GetExitCodeProcess(handle, &mut code) != 0 && code == STILL_ACTIVE as u32;
+            CloseHandle(handle);
+            ok
+        }
+    }
+}
+
+fn cli_version_from_bootstrap(
+    bootstrap: &hyprlayer_core::runtime::projects::BootstrapResult,
+) -> Option<String> {
+    bootstrap
+        .binaries
+        .iter()
+        .find(|b| b.kind == BinaryKind::Hyprlayer)
+        .and_then(|b| b.version.clone())
+}
+
+#[test]
+fn gpui_cli_auto_update() {
+    let io = Io::start();
+    let mut sandbox = Sandbox::new();
+    sandbox.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
+    let pm = FakePm::install(&mut sandbox);
+    let mut j = Journey::new("gpui_cli_auto_update", &sandbox);
+    let server = io.handle().block_on(Server::start(&sandbox));
+    let client = server.client();
+
+    j.step("dev builds do not trigger automatic CLI updates");
+    let mut shell = Shell::open_as(&io, &sandbox, "app", app_config("0.11.0", false));
+    let (up, _) = shell.wait(SETTLE, |d| d["connection"]["state"] == json!("connected"));
+    std::thread::sleep(Duration::from_millis(250));
+    j.guard(
+        "dev build connects and leaves package managers untouched",
+        up && pm.log_lines().is_empty() && recorded_app_version(&sandbox).is_none(),
+        json!({ "log": pm.log_lines(), "recorded": recorded_app_version(&sandbox) }),
+    );
+
+    j.step("older server without cli_auto_update connects without running an update");
+    shell.link().hide_features(&["cli_auto_update"]);
+    let mut shell = shell.reopen_as(&io, &sandbox, "app", app_config("0.11.0", true));
+    let (up, _) = shell.wait(SETTLE, |d| d["connection"]["state"] == json!("connected"));
+    std::thread::sleep(Duration::from_millis(250));
+    j.guard(
+        "server without feature stays connected and runs nothing",
+        up && pm.log_lines().is_empty() && recorded_app_version(&sandbox).is_none(),
+        json!({ "log": pm.log_lines(), "recorded": recorded_app_version(&sandbox) }),
+    );
+    shell.link().hide_features(&[]);
+
+    j.step("available version below 1.6.6 is refused and left for the next launch");
+    pm.set_flag("tap_stale.flag", true);
+    pm.set_available("1.6.5");
+    let mut shell = shell.reopen_as(&io, &sandbox, "app", app_config("0.11.0", true));
+    let (checked, _) = shell.wait(SETTLE, |_| {
+        pm.log_lines()
+            .iter()
+            .any(|l| l == "hyprlayer self-update --check")
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    let log = pm.log_lines();
+    j.guard(
+        "refreshes tap, checks version, skips upgrade below 1.6.6, and does not record version",
+        checked
+            && log.iter().any(|l| l == "brew update")
+            && !log.iter().any(|l| l.starts_with("brew upgrade"))
+            && pm.current() == "1.6.4"
+            && recorded_app_version(&sandbox).is_none(),
+        json!({ "log": log, "current": pm.current(), "recorded": recorded_app_version(&sandbox) }),
+    );
+
+    j.step("a failed upgrade does not record the version and retries at the next launch");
+    pm.clear_log();
+    pm.set_available("1.6.6");
+    pm.set_flag("tap_stale.flag", true);
+    pm.set_flag("upgrade_fail.flag", true);
+    let mut shell = shell.reopen_as(&io, &sandbox, "app", app_config("0.11.0", true));
+    let (tried, _) = shell.wait(SETTLE, |_| {
+        pm.log_lines().iter().any(|l| l == "brew upgrade hyprlayer")
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    j.guard(
+        "failed attempt runs once, keeps 1.6.4, and leaves version unrecorded",
+        tried && pm.current() == "1.6.4" && recorded_app_version(&sandbox).is_none(),
+        json!({ "log": pm.log_lines(), "current": pm.current(), "recorded": recorded_app_version(&sandbox) }),
+    );
+
+    j.step(
+        "next launch retries, refreshes stale tap, upgrades to 1.6.6, and emits BinariesChanged",
+    );
+    pm.clear_log();
+    pm.set_flag("upgrade_fail.flag", false);
+    pm.set_flag("tap_stale.flag", true);
+    let mut shell = shell.reopen_as(&io, &sandbox, "app", app_config("0.11.0", true));
+    let (upgraded, _) = shell.wait(SETTLE, |_| {
+        recorded_app_version(&sandbox).as_deref() == Some("0.11.0")
+    });
+    let boot = io
+        .handle()
+        .block_on(client.get_bootstrap())
+        .expect("get_bootstrap");
+    let detected = cli_version_from_bootstrap(&boot);
+    j.guard(
+        "upgrades once to 1.6.6, updates detected binary version, and records 0.11.0",
+        upgraded
+            && pm.current() == "1.6.6"
+            && detected.as_deref() == Some("1.6.6")
+            && pm.log_lines()
+                == vec![
+                    "brew update",
+                    "hyprlayer self-update --check",
+                    "brew upgrade hyprlayer",
+                ],
+        json!({ "log": pm.log_lines(), "current": pm.current(), "detected": detected, "recorded": recorded_app_version(&sandbox) }),
+    );
+
+    j.step("relaunching the same app version does not run again");
+    pm.clear_log();
+    let mut shell = shell.reopen_as(&io, &sandbox, "app", app_config("0.11.0", true));
+    let (up, _) = shell.wait(SETTLE, |d| d["connection"]["state"] == json!("connected"));
+    std::thread::sleep(Duration::from_millis(250));
+    j.guard(
+        "same app version runs zero package-manager commands",
+        up && pm.log_lines().is_empty(),
+        json!({ "log": pm.log_lines() }),
+    );
+
+    j.step("next app version when CLI is already up to date checks once and skips upgrade");
+    pm.clear_log();
+    let mut shell = shell.reopen_as(&io, &sandbox, "app", app_config("0.12.0", true));
+    let (settled, _) = shell.wait(SETTLE, |_| {
+        recorded_app_version(&sandbox).as_deref() == Some("0.12.0")
+    });
+    j.guard(
+        "checks fresh tap, sees 1.6.6 up to date, skips upgrade, and records 0.12.0",
+        settled
+            && pm.log_lines() == vec!["brew update", "hyprlayer self-update --check"]
+            && pm.current() == "1.6.6",
+        json!({ "log": pm.log_lines(), "recorded": recorded_app_version(&sandbox) }),
+    );
+    drop(shell);
+
+    j.step("respects disableUpdateCheck and leaves AUR, Unknown, Scoop, Cargo and user overrides alone");
+    pm.set_available("1.6.7");
+    pm.clear_log();
+    set_disable_update_check(&sandbox, true);
+    let disabled = io
+        .handle()
+        .block_on(client.auto_update_hyprlayer_cli("0.13.0".into()))
+        .expect("disabled rpc");
+    set_disable_update_check(&sandbox, false);
+
+    pm.set_marker(Some("aur"));
+    let aur = io
+        .handle()
+        .block_on(client.auto_update_hyprlayer_cli("0.14.0".into()))
+        .expect("aur rpc");
+
+    pm.set_marker(None);
+    let unknown = io
+        .handle()
+        .block_on(client.auto_update_hyprlayer_cli("0.15.0".into()))
+        .expect("unknown rpc");
+
+    pm.set_marker(Some("scoop"));
+    let scoop = io
+        .handle()
+        .block_on(client.auto_update_hyprlayer_cli("0.16.0".into()))
+        .expect("scoop rpc");
+
+    pm.set_marker(Some("cargo"));
+    let cargo = io
+        .handle()
+        .block_on(client.auto_update_hyprlayer_cli("0.17.0".into()))
+        .expect("cargo rpc");
+
+    pm.set_marker(Some("homebrew"));
+    io.handle()
+        .block_on(client.set_binary_override(
+            BinaryKind::Hyprlayer,
+            Some(pm.hyprlayer_bin.display().to_string()),
+        ))
+        .expect("set override");
+    let overridden = io
+        .handle()
+        .block_on(client.auto_update_hyprlayer_cli("0.18.0".into()))
+        .expect("override rpc");
+    io.handle()
+        .block_on(client.set_binary_override(BinaryKind::Hyprlayer, None))
+        .expect("clear override");
+
+    j.guard(
+        "every ineligible origin, disableUpdateCheck, and override is skipped with zero commands",
+        disabled
+            == CliAutoUpdateOutcome::Skipped {
+                skip: CliAutoUpdateSkip::DisabledInConfig,
+            }
+            && aur
+                == CliAutoUpdateOutcome::Skipped {
+                    skip: CliAutoUpdateSkip::UnsupportedOrigin {
+                        origin: CliInstallOrigin::Aur,
+                    },
+                }
+            && unknown
+                == CliAutoUpdateOutcome::Skipped {
+                    skip: CliAutoUpdateSkip::UnsupportedOrigin {
+                        origin: CliInstallOrigin::Unknown,
+                    },
+                }
+            && scoop
+                == CliAutoUpdateOutcome::Skipped {
+                    skip: CliAutoUpdateSkip::UnsupportedOrigin {
+                        origin: CliInstallOrigin::Scoop,
+                    },
+                }
+            && cargo
+                == CliAutoUpdateOutcome::Skipped {
+                    skip: CliAutoUpdateSkip::UnsupportedOrigin {
+                        origin: CliInstallOrigin::Cargo,
+                    },
+                }
+            && overridden
+                == CliAutoUpdateOutcome::Skipped {
+                    skip: CliAutoUpdateSkip::UserOverride,
+                }
+            && pm.log_lines().is_empty()
+            && pm.current() == "1.6.6",
+        json!({
+            "disabled": disabled,
+            "aur": aur,
+            "unknown": unknown,
+            "scoop": scoop,
+            "cargo": cargo,
+            "overridden": overridden,
+            "log": pm.log_lines(),
+        }),
+    );
+
+    j.step("winget runs with unattended flags and WindowsInstaller uses self-update");
+    pm.clear_log();
+    pm.set_marker(Some("winget"));
+    pm.set_available("1.6.7");
+    let winget_out = io
+        .handle()
+        .block_on(client.auto_update_hyprlayer_cli("0.19.0".into()))
+        .expect("winget rpc");
+
+    pm.set_marker(Some("windows-installer"));
+    pm.set_available("1.6.8");
+    let win_inst_out = io
+        .handle()
+        .block_on(client.auto_update_hyprlayer_cli("0.20.0".into()))
+        .expect("windows-installer rpc");
+
+    j.guard(
+        "winget and windows-installer both update unattended",
+        winget_out
+            == CliAutoUpdateOutcome::Updated {
+                from: Some("1.6.6".into()),
+                to: "1.6.7".into(),
+                origin: CliInstallOrigin::Winget,
+            }
+            && win_inst_out
+                == CliAutoUpdateOutcome::Updated {
+                    from: Some("1.6.7".into()),
+                    to: "1.6.8".into(),
+                    origin: CliInstallOrigin::WindowsInstaller,
+                }
+            && pm.current() == "1.6.8",
+        json!({ "winget": winget_out, "windowsInstaller": win_inst_out, "log": pm.log_lines() }),
+    );
+
+    j.step("upgrade serializes with in-flight and queued HyprCli commands");
+    pm.clear_log();
+    pm.set_marker(Some("homebrew"));
+    pm.set_available("1.6.9");
+    pm.set_file("ai_status_delay_ms.txt", Some("500"));
+    pm.set_file("upgrade_delay_ms.txt", Some("500"));
+    let events_order = io.handle().block_on(async {
+        let c1 = server.client();
+        let c2 = server.client();
+        let c3 = server.client();
+        let first_ai = tokio::spawn(async move { c1.get_ai_status().await });
+        assert!(
+            wait_until(SETTLE, || pm
+                .events()
+                .iter()
+                .any(|e| e == "ai_status:start")),
+            "first ai status started"
+        );
+        let upgrade =
+            tokio::spawn(async move { c2.auto_update_hyprlayer_cli("0.21.0".into()).await });
+        assert!(
+            wait_until(SETTLE, || pm.events().iter().any(|e| e == "upgrade:start")),
+            "upgrade started after first ai status"
+        );
+        let second_ai = tokio::spawn(async move { c3.get_ai_status().await });
+        let (r1, r2, r3) = tokio::join!(first_ai, upgrade, second_ai);
+        assert!(r1.expect("join 1").is_ok());
+        assert!(r2.expect("join 2").is_ok());
+        assert!(r3.expect("join 3").is_ok());
+        pm.events()
+    });
+    pm.set_file("ai_status_delay_ms.txt", None);
+    pm.set_file("upgrade_delay_ms.txt", None);
+    j.guard(
+        "first CLI command completes before upgrade, and second starts only after upgrade finishes",
+        events_order
+            == vec![
+                "ai_status:start",
+                "ai_status:end",
+                "upgrade:start",
+                "upgrade:end",
+                "ai_status:start",
+                "ai_status:end",
+            ],
+        json!({ "events": events_order }),
+    );
+
+    j.step("hanging or prompting package manager does not block other RPCs and its process tree is killed");
+    pm.clear_log();
+    pm.set_available("1.6.10");
+    pm.set_file("hang_mode.txt", Some("upgrade"));
+    let (hang_out, rpc_unblocked, stdin_eof, grandchild_dead) = io.handle().block_on(async {
+        let c_hang = server.client();
+        let c_fast = server.client();
+        let hang_task =
+            tokio::spawn(async move { c_hang.auto_update_hyprlayer_cli("0.22.0".into()).await });
+        let pid_path = pm.state_dir.join("grandchild.pid");
+        let spawned = wait_until(SETTLE, || {
+            std::fs::read_to_string(&pid_path)
+                .ok()
+                .and_then(|s| s.trim().parse::<u32>().ok())
+                .is_some()
+        });
+        let grandchild_pid: Option<u32> = std::fs::read_to_string(&pid_path)
+            .ok()
+            .and_then(|s| s.trim().parse().ok());
+
+        let t0 = Instant::now();
+        let boot = c_fast.get_bootstrap().await;
+        let ws = c_fast.list_all_workstreams().await;
+        let unblocked = boot.is_ok() && ws.is_ok() && t0.elapsed() < Duration::from_secs(1);
+
+        let out = hang_task.await.expect("join hang").expect("hang rpc");
+        let dead = wait_until(Duration::from_secs(5), || {
+            grandchild_pid.is_some_and(|pid| !process_alive(pid))
+        });
+        let eof = pm
+            .log_lines()
+            .iter()
+            .any(|l| l.contains("hang phase=upgrade stdin_eof=true"));
+        (out, spawned && unblocked, eof, dead)
+    });
+    pm.set_file("hang_mode.txt", None);
+    let hang_failed = matches!(hang_out, CliAutoUpdateOutcome::Failed { .. });
+    j.guard(
+        "other RPCs stay unblocked, stdin is closed, timeout kills the process tree, and version stays unrecorded",
+        rpc_unblocked
+            && stdin_eof
+            && grandchild_dead
+            && hang_failed
+            && recorded_app_version(&sandbox).as_deref() == Some("0.21.0"),
+        json!({
+            "unblocked": rpc_unblocked,
+            "stdinEof": stdin_eof,
+            "grandchildDead": grandchild_dead,
+            "failed": hang_failed,
+            "recorded": recorded_app_version(&sandbox),
+        }),
+    );
+
+    let stopped = io.handle().block_on(server.shutdown(&client));
+    assert!(stopped.status.success(), "server stops cleanly");
+    j.finish();
+}

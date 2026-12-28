@@ -50,7 +50,7 @@ pub struct Exec {
     timeout: Duration,
     stop_window: Option<Duration>,
     exclusive: Option<PathBuf>,
-    holding: Option<Arc<dyn RunHold>>,
+    holding: Vec<Arc<dyn RunHold>>,
     repo: Option<PathBuf>,
     writing: Option<Writing>,
     fate: Fate,
@@ -83,7 +83,7 @@ impl Exec {
             timeout: DEFAULT_TIMEOUT,
             stop_window: Some(finish::STOP_WINDOW),
             exclusive: None,
-            holding: None,
+            holding: Vec::new(),
             repo: None,
             writing: None,
             fate: Fate::Ends,
@@ -155,7 +155,7 @@ impl Exec {
 
     // WHY: a lock the caller took keeps holding for the run's life, past a stop that drops the caller.
     pub fn holding(mut self, lock: Arc<dyn RunHold>) -> Self {
-        self.holding = Some(lock);
+        self.holding.push(lock);
         self
     }
 
@@ -407,8 +407,10 @@ impl Exec {
             None => Mode::Unfed,
         })?;
         let group = GroupGuard::new(&child, self.fate)?;
-        if let (Some(hold), Some(pid)) = (&self.holding, child.id()) {
-            hold.spawned(pid);
+        if let Some(pid) = child.id() {
+            for hold in &self.holding {
+                hold.spawned(pid);
+            }
         }
         let cancel = Arc::new(Notify::new());
         let run = Run {
@@ -571,7 +573,7 @@ struct Run {
     cancel: Arc<Notify>,
     ends_with_child: bool,
     _held: Option<std::fs::File>,
-    _holding: Option<Arc<dyn RunHold>>,
+    _holding: Vec<Arc<dyn RunHold>>,
     _repo: Option<holds::RepoHold>,
     _live: finish::Live,
 }

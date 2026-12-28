@@ -4,6 +4,7 @@ pub mod agents;
 pub mod attachments;
 mod attribution;
 pub mod avatars;
+pub mod cli_auto_update;
 mod doc_status;
 pub mod goals;
 pub mod image_format;
@@ -151,6 +152,7 @@ pub struct HyprlayerRuntime {
     lifecycle_runner: Option<Arc<dyn LifecycleRunner + Send + Sync>>,
     workstream_locks: WorkstreamLocks,
     skill_locks: SkillLocks,
+    cli_auto_update: cli_auto_update::CliAutoUpdateSlot,
     account_state: account::AccountState,
     agent_control_endpoint: Option<AgentControlEndpoint>,
     agent_tokens: AgentTokens,
@@ -353,6 +355,7 @@ impl HyprlayerRuntime {
                 avatars: avatars::AvatarCache::default(),
                 workstream_locks: WorkstreamLocks::new(),
                 skill_locks: SkillLocks::default(),
+                cli_auto_update: cli_auto_update::CliAutoUpdateSlot::default(),
                 account_state: account::AccountState::new(cloud, &paths.app_config_dir),
                 agent_control_endpoint: agent_control,
                 agent_tokens: AgentTokens::default(),

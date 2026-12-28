@@ -202,6 +202,7 @@ pub struct Config {
     /// The service manager that starts this machine's server at login; `main` sets it, so a test
     /// never installs a service.
     pub autostart: Option<Autostart>,
+    pub cli_auto_update: bool,
 }
 
 impl Config {
@@ -231,6 +232,7 @@ impl Config {
             updates: UpdateConfig::new(crate::update::running(), None),
             release: Release::bundled(),
             autostart: None,
+            cli_auto_update: false,
             identifier,
             paths,
         })

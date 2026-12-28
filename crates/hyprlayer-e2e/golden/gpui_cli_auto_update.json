@@ -1,0 +1,217 @@
+{
+  "scenario": "gpui_cli_auto_update",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "log": [],
+            "recorded": null
+          },
+          "guard": "dev build connects and leaves package managers untouched",
+          "ok": true
+        }
+      ],
+      "step": "dev builds do not trigger automatic CLI updates"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "log": [],
+            "recorded": null
+          },
+          "guard": "server without feature stays connected and runs nothing",
+          "ok": true
+        }
+      ],
+      "step": "older server without cli_auto_update connects without running an update"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "current": "1.6.4",
+            "log": [
+              "brew update",
+              "hyprlayer self-update --check"
+            ],
+            "recorded": null
+          },
+          "guard": "refreshes tap, checks version, skips upgrade below 1.6.6, and does not record version",
+          "ok": true
+        }
+      ],
+      "step": "available version below 1.6.6 is refused and left for the next launch"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "current": "1.6.4",
+            "log": [
+              "brew update",
+              "hyprlayer self-update --check",
+              "brew upgrade hyprlayer"
+            ],
+            "recorded": null
+          },
+          "guard": "failed attempt runs once, keeps 1.6.4, and leaves version unrecorded",
+          "ok": true
+        }
+      ],
+      "step": "a failed upgrade does not record the version and retries at the next launch"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "current": "1.6.6",
+            "detected": "1.6.6",
+            "log": [
+              "brew update",
+              "hyprlayer self-update --check",
+              "brew upgrade hyprlayer"
+            ],
+            "recorded": "0.11.0"
+          },
+          "guard": "upgrades once to 1.6.6, updates detected binary version, and records 0.11.0",
+          "ok": true
+        }
+      ],
+      "step": "next launch retries, refreshes stale tap, upgrades to 1.6.6, and emits BinariesChanged"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "log": []
+          },
+          "guard": "same app version runs zero package-manager commands",
+          "ok": true
+        }
+      ],
+      "step": "relaunching the same app version does not run again"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "log": [
+              "brew update",
+              "hyprlayer self-update --check"
+            ],
+            "recorded": "0.12.0"
+          },
+          "guard": "checks fresh tap, sees 1.6.6 up to date, skips upgrade, and records 0.12.0",
+          "ok": true
+        }
+      ],
+      "step": "next app version when CLI is already up to date checks once and skips upgrade"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "aur": {
+              "origin": "aur",
+              "reason": "unsupportedOrigin",
+              "status": "skipped"
+            },
+            "cargo": {
+              "origin": "cargo",
+              "reason": "unsupportedOrigin",
+              "status": "skipped"
+            },
+            "disabled": {
+              "reason": "disabledInConfig",
+              "status": "skipped"
+            },
+            "log": [],
+            "overridden": {
+              "reason": "userOverride",
+              "status": "skipped"
+            },
+            "scoop": {
+              "origin": "scoop",
+              "reason": "unsupportedOrigin",
+              "status": "skipped"
+            },
+            "unknown": {
+              "origin": "unknown",
+              "reason": "unsupportedOrigin",
+              "status": "skipped"
+            }
+          },
+          "guard": "every ineligible origin, disableUpdateCheck, and override is skipped with zero commands",
+          "ok": true
+        }
+      ],
+      "step": "respects disableUpdateCheck and leaves AUR, Unknown, Scoop, Cargo and user overrides alone"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "log": [
+              "hyprlayer self-update --check",
+              "winget upgrade --id BrightBlock.Hyprlayer --exact --source winget --silent --accept-package-agreements --accept-source-agreements --disable-interactivity",
+              "hyprlayer self-update --check",
+              "hyprlayer self-update"
+            ],
+            "windowsInstaller": {
+              "from": "1.6.7",
+              "origin": "windowsInstaller",
+              "status": "updated",
+              "to": "1.6.8"
+            },
+            "winget": {
+              "from": "1.6.6",
+              "origin": "winget",
+              "status": "updated",
+              "to": "1.6.7"
+            }
+          },
+          "guard": "winget and windows-installer both update unattended",
+          "ok": true
+        }
+      ],
+      "step": "winget runs with unattended flags and WindowsInstaller uses self-update"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "events": [
+              "ai_status:start",
+              "ai_status:end",
+              "upgrade:start",
+              "upgrade:end",
+              "ai_status:start",
+              "ai_status:end"
+            ]
+          },
+          "guard": "first CLI command completes before upgrade, and second starts only after upgrade finishes",
+          "ok": true
+        }
+      ],
+      "step": "upgrade serializes with in-flight and queued HyprCli commands"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "failed": true,
+            "grandchildDead": true,
+            "recorded": "0.21.0",
+            "stdinEof": true,
+            "unblocked": true
+          },
+          "guard": "other RPCs stay unblocked, stdin is closed, timeout kills the process tree, and version stays unrecorded",
+          "ok": true
+        }
+      ],
+      "step": "hanging or prompting package manager does not block other RPCs and its process tree is killed"
+    }
+  ]
+}

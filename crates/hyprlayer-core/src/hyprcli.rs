@@ -1,11 +1,12 @@
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
 use crate::error::{CoreError, Result};
 use crate::process::binaries::{BinaryKind, BinaryResolver};
-use crate::process::{Exec, ExecOutput};
+use crate::process::{Exec, ExecOutput, RunHold, lock_exclusive};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -144,12 +145,19 @@ pub struct HyprCli<'a> {
     resolver: &'a BinaryResolver,
 }
 
+struct CliUpdateHold {
+    _install_lock: std::fs::File,
+    _cli_write: tokio::sync::OwnedRwLockWriteGuard<()>,
+}
+
+impl RunHold for CliUpdateHold {}
+
 impl<'a> HyprCli<'a> {
     pub fn new(resolver: &'a BinaryResolver) -> Self {
         Self { resolver }
     }
 
-    async fn command(&self, cwd: &Path, args: &[&str], timeout: Duration) -> Result<Exec> {
+    async fn raw_command(&self, cwd: &Path, args: &[&str], timeout: Duration) -> Result<Exec> {
         let bin = self.resolver.require(BinaryKind::Hyprlayer).await?;
         let path = self.resolver.augmented_path().await;
         Ok(Exec::new(bin)
@@ -157,6 +165,11 @@ impl<'a> HyprCli<'a> {
             .cwd(cwd)
             .env("PATH", path)
             .timeout(timeout))
+    }
+
+    async fn command(&self, cwd: &Path, args: &[&str], timeout: Duration) -> Result<Exec> {
+        let hold = self.resolver.enter_cli_command().await;
+        Ok(self.raw_command(cwd, args, timeout).await?.holding(hold))
     }
 
     async fn exec(&self, cwd: &Path, args: &[&str], timeout: Duration) -> Result<String> {
@@ -301,11 +314,20 @@ impl<'a> HyprCli<'a> {
             .await
     }
 
-    pub async fn self_update_check(&self, cwd: &Path) -> Result<CliUpdateCheck> {
-        let output = self
-            .command(cwd, &["self-update", "--check"], Duration::from_secs(30))
+    pub async fn self_update_check_output(
+        &self,
+        cwd: &Path,
+        timeout: Duration,
+    ) -> Result<ExecOutput> {
+        self.command(cwd, &["self-update", "--check"], timeout)
             .await?
             .run_unchecked()
+            .await
+    }
+
+    pub async fn self_update_check(&self, cwd: &Path) -> Result<CliUpdateCheck> {
+        let output = self
+            .self_update_check_output(cwd, Duration::from_secs(30))
             .await?;
         if output.exit_code != Some(0) {
             return Ok(CliUpdateCheck::default());
@@ -314,12 +336,19 @@ impl<'a> HyprCli<'a> {
     }
 
     pub async fn self_update(&self, cwd: &Path, install_lock: &Path) -> Result<ExecOutput> {
-        self.command(cwd, &["self-update"], Duration::from_secs(300))
+        let timeout = Duration::from_secs(300);
+        let held = lock_exclusive(install_lock, timeout, "hyprlayer").await?;
+        let write = self.resolver.lock_cli_update().await;
+        let hold: Arc<dyn RunHold> = Arc::new(CliUpdateHold {
+            _install_lock: held,
+            _cli_write: write,
+        });
+        let exec = self
+            .raw_command(cwd, &["self-update"], timeout)
             .await?
             .finishes_on_stop()
-            .exclusive(install_lock)
-            .run_unchecked()
-            .await
+            .holding(hold);
+        exec.run_unchecked().await
     }
 }
 

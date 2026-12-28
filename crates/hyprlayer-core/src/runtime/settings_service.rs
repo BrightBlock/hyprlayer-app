@@ -11,6 +11,7 @@ use crate::pr;
 use crate::process::Exec;
 use crate::process::binaries::{BinaryKind, BinaryStatus};
 use crate::process::login_shell::LoginCommand;
+use crate::runtime::cli_auto_update::CliAutoUpdateOutcome;
 use crate::runtime::terminals::login_command;
 use crate::settings::AppSettings;
 
@@ -277,6 +278,10 @@ impl SettingsService<'_> {
             stdout: output.stdout,
             stderr: output.stderr,
         })
+    }
+
+    pub async fn auto_update_hyprlayer_cli(&self, app_version: String) -> CliAutoUpdateOutcome {
+        super::cli_auto_update::run(self.runtime, app_version).await
     }
 
     pub async fn install_opencode(&self) -> Result<()> {

@@ -2,14 +2,15 @@ use std::collections::HashMap;
 use std::env;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tokio::sync::RwLock;
+use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 
 use crate::error::Result;
-use crate::process::Exec;
+use crate::process::{Exec, RunHold};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -114,6 +115,10 @@ struct Probed {
     file: Option<BinaryFingerprint>,
 }
 
+struct CliReadHold(#[allow(dead_code)] OwnedRwLockReadGuard<()>);
+
+impl RunHold for CliReadHold {}
+
 pub struct BinaryResolver {
     augmented_path: RwLock<OsString>,
     overrides: RwLock<HashMap<BinaryKind, PathBuf>>,
@@ -122,6 +127,7 @@ pub struct BinaryResolver {
     cwd: PathBuf,
     #[cfg_attr(not(unix), allow(dead_code))]
     shell: Option<OsString>,
+    cli_gate: Arc<RwLock<()>>,
 }
 
 impl BinaryResolver {
@@ -144,6 +150,7 @@ impl BinaryResolver {
             generation: AtomicU64::new(0),
             cwd: environment.process_cwd.clone(),
             shell: environment.var("SHELL").map(OsString::from),
+            cli_gate: Arc::new(RwLock::new(())),
         }
     }
 
@@ -195,6 +202,20 @@ impl BinaryResolver {
         std::iter::once(("PATH".to_string(), path))
             .chain(overlay)
             .collect()
+    }
+
+    pub async fn resolve_command(&self, name: &str) -> Option<PathBuf> {
+        let path = self.augmented_path.read().await.clone();
+        which_in_augmented(name, &path, &self.cwd)
+    }
+
+    pub async fn enter_cli_command(&self) -> Arc<dyn RunHold> {
+        let guard = self.cli_gate.clone().read_owned().await;
+        Arc::new(CliReadHold(guard))
+    }
+
+    pub async fn lock_cli_update(&self) -> OwnedRwLockWriteGuard<()> {
+        self.cli_gate.clone().write_owned().await
     }
 
     pub async fn resolve(&self, kind: BinaryKind) -> Option<PathBuf> {
