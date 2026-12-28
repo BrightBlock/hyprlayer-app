@@ -12,8 +12,6 @@ use crate::{Sandbox, Value};
 /// Logs under `agent-control/<session id>/`: `launches.jsonl` (each launch's `argv`, `CODEX_HOME`,
 /// `TMPDIR` and the entries of that home), `env` (`HYPRLAYER_*`) and `requests.log`. Every turn
 /// replies "codex lead heard turn <n>". While `codex-control/distrust` exists it never trusts a hook.
-/// `codex-control/rewind` holds what follows a rewind: `a turn starts after`, `a silent turn goes on`,
-/// `refused in a silent turn`, or `the turn goes on`.
 pub fn stage(sandbox: &Sandbox, exe: &str) -> PathBuf {
     sandbox.stage_binary("codex", Path::new(exe))
 }

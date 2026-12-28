@@ -95,7 +95,6 @@ struct Turn {
     /// Held messages the composer is taking back, and those OpenCode cancelled for it.
     withdrawing: HashSet<String>,
     withdrawn: HashSet<String>,
-    /// A wake came while the composer was taking a message back.
     wake_held: bool,
     recalled: HashSet<String>,
     returned: HashSet<String>,
