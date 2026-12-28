@@ -193,6 +193,20 @@
           },
           "guard": "a code repo cloned is refused, and nothing changes",
           "ok": true
+        },
+        {
+          "evidence": {
+            "config_untouched": true,
+            "links_untouched": true,
+            "refused": {
+              "code": "not_a_thoughts_repo",
+              "message": "$SANDBOX/home/code/plain isn't a thoughts repository.",
+              "remedy": "Pick another folder, or create a new one. If these are your notes, add the missing `repos` and `global` folders there and try again."
+            },
+            "repo_untouched": true
+          },
+          "guard": "a code repo picked for a new profile is refused, and nothing changes",
+          "ok": true
         }
       ],
       "step": "with a project linked, setup is pointed at code repos"
@@ -227,6 +241,27 @@
             "repo_untouched": true
           },
           "guard": "a code repo linked by a repair is refused, and nothing changes",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "config_untouched": true,
+            "links_untouched": true,
+            "refused": {
+              "code": "not_a_thoughts_repo",
+              "message": "$SANDBOX/home/code/plain isn't a thoughts repository.",
+              "remedy": "Pick another folder, or create a new one. If these are your notes, add the missing `repos` and `global` folders there and try again."
+            },
+            "repo_untouched": true
+          },
+          "guard": "a code repo used to import a project is refused, and nothing changes",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "clean": true
+          },
+          "guard": "importing against a code-repo profile uses the notes error, not CLI --force text",
           "ok": true
         },
         {

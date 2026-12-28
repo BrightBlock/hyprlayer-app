@@ -177,6 +177,17 @@ async fn notes_folder_missing() {
         let refused = j.call(&client, source).await.err();
         watched.guard_untouched(&mut j, how, picked, refused);
     }
+    let refused = j
+        .call(
+            &client,
+            Request::CreateThoughtsProfile {
+                name: "code-repo".into(),
+                thoughts_repo: Some(plain.display().to_string()),
+            },
+        )
+        .await
+        .err();
+    watched.guard_untouched(&mut j, "picked for a new profile", &plain, refused);
 
     j.step("the project's profile already names a code repo");
     let config = sandbox.read(&sandbox.cli_config()).expect("the CLI config");
@@ -210,6 +221,31 @@ async fn notes_folder_missing() {
         .await
         .err();
     watched.guard_untouched(&mut j, "linked by a repair", &plain, refused);
+    let extra = sandbox.fixture_repo("extra", &[("README.md", "# extra\n")]);
+    let watched = Watched::new(&sandbox, Some(&links));
+    let refused = j
+        .call(
+            &client,
+            Request::ImportProject {
+                path: extra.display().to_string(),
+                branch: None,
+                directory_name: None,
+                thoughts_dir: None,
+                profile: Some("work".into()),
+                bootstrap_user: None,
+            },
+        )
+        .await
+        .err();
+    let clean = refused
+        .as_ref()
+        .is_some_and(|e| e.code == "not_a_thoughts_repo" && !e.message.contains("--force"));
+    watched.guard_untouched(&mut j, "used to import a project", &plain, refused);
+    j.guard(
+        "importing against a code-repo profile uses the notes error, not CLI --force text",
+        clean,
+        json!({ "clean": clean }),
+    );
     j.guard(
         "the workstream is made without its links",
         text(&created, "/git/thoughts") == "broken",

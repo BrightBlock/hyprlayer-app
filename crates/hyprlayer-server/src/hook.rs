@@ -289,7 +289,11 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
         .map_err(|e| format!("git: {e}"))?;
     match out.status.success() {
         true => Ok(String::from_utf8_lossy(&out.stdout).trim().to_string()),
-        false => Err(String::from_utf8_lossy(&out.stderr).trim().to_string()),
+        false => Err(
+            hyprlayer_core::process::strip_msys_tmp_warning(&String::from_utf8_lossy(&out.stderr))
+                .trim()
+                .to_string(),
+        ),
     }
 }
 

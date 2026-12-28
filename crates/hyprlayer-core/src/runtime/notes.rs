@@ -4,11 +4,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use tokio::sync::Notify;
 
-use crate::config::EffectiveConfig;
+use crate::config::{BackendConfig, EffectiveConfig};
 use crate::error::{CoreError, Result};
 use crate::hyprcli::HyprCli;
 use crate::process::binaries::BinaryKind;
 use crate::store::Db;
+use crate::thoughts_repo;
 use crate::worktree::notes_guard::Git;
 use crate::worktree::thoughts_links::{self, LinkStatus, Upkeep};
 
@@ -88,7 +89,16 @@ impl HyprlayerRuntime {
         mapped: &str,
     ) -> Result<String> {
         let (at, home) = (effective.clone(), self.environment.home_dir.clone());
-        blocking(move || thoughts_links::refuse_missing_notes(&at, &home)).await?;
+        blocking(move || {
+            thoughts_links::refuse_missing_notes(&at, &home)?;
+            if let BackendConfig::Git(git) = &at.backend
+                && let Some(notes) = at.backend.thoughts_root(&home)
+            {
+                thoughts_repo::refuse_foreign(&notes, &git.repos_dir, &git.global_dir, false)?;
+            }
+            Ok(())
+        })
+        .await?;
         HyprCli::new(&self.binaries)
             .thoughts_init(checkout, mapped, effective.profile_name.as_deref())
             .await

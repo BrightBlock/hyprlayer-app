@@ -713,7 +713,8 @@ fn fmt_exec(
     stderr_tail: &str,
     f: &mut std::fmt::Formatter<'_>,
 ) -> std::fmt::Result {
-    let detail = stderr_tail.trim();
+    let cleaned = crate::process::strip_msys_tmp_warning(stderr_tail);
+    let detail = cleaned.trim();
     if !detail.is_empty() {
         return f.write_str(detail);
     }
