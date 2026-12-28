@@ -12,6 +12,8 @@ use crate::{Sandbox, Value};
 /// Logs under `agent-control/<session id>/`: `launches.jsonl` (each launch's `argv`, `CODEX_HOME`,
 /// `TMPDIR` and the entries of that home), `env` (`HYPRLAYER_*`) and `requests.log`. Every turn
 /// replies "codex lead heard turn <n>". While `codex-control/distrust` exists it never trusts a hook.
+/// `codex-control/rewind` holds what follows a rewind: `a turn starts after`, `a silent turn goes on`,
+/// `refused in a silent turn`, or `the turn goes on`.
 pub fn stage(sandbox: &Sandbox, exe: &str) -> PathBuf {
     sandbox.stage_binary("codex", Path::new(exe))
 }
@@ -36,7 +38,11 @@ pub fn clear_control(sandbox: &Sandbox, name: &str) {
 }
 
 pub fn set_control(sandbox: &Sandbox, name: &str) {
+    write_control(sandbox, name, "");
+}
+
+pub fn write_control(sandbox: &Sandbox, name: &str, contents: &str) {
     let dir = sandbox.root.join("codex-control");
     std::fs::create_dir_all(&dir).expect("create the control dir");
-    std::fs::write(dir.join(name), "").expect("write a control");
+    std::fs::write(dir.join(name), contents).expect("write a control");
 }

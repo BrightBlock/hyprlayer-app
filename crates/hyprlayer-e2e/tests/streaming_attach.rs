@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hyprlayer_core::{Harness, LogCursor, SessionEvent, Stage};
+use hyprlayer_e2e::codex_lead_stub;
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::{Journey, Request, Sandbox, Server, eventually, json, text};
 use hyprlayer_server::client::{EventStream, RpcClient};
@@ -58,6 +59,7 @@ const FULL: &str = "Rivers carve their patience into stone.";
 async fn streaming_attach() {
     let sandbox = Sandbox::new();
     sandbox.stage_tool("claude", FAKE_CLAUDE);
+    codex_lead_stub::stage(&sandbox, env!("CARGO_BIN_EXE_codex_lead"));
     let gate = sandbox.root.join("release");
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
     let mut j = Journey::new("streaming_attach", &sandbox);
@@ -71,7 +73,7 @@ async fn streaming_attach() {
     j.step("a turn streams half a text block and holds it open");
     let (session, _prompt, _stream_id, mut first) = client
         .start_stage_session_stream(
-            ws,
+            ws.clone(),
             Stage::General,
             "E2E_STREAM".into(),
             vec![],
@@ -278,6 +280,49 @@ async fn streaming_attach() {
         json!({ "runs": left }),
     );
 
+    j.step("a rewind codex carries out drops the rest of the turn it removed, and no later turn's words");
+    let id = codex_chat(&mut j, &client, &ws).await;
+    let mut heard = Vec::new();
+    for (then, relaunched) in [
+        ("a turn starts after", true),
+        ("a silent turn goes on", false),
+        ("refused in a silent turn", false),
+    ] {
+        ask(&client, &id, "Answer this.", is_turn_done).await;
+        if relaunched {
+            client.kill_session(id.clone()).await.expect("kill_session");
+            resume(&client, &id).await;
+        }
+        codex_lead_stub::write_control(&sandbox, "rewind", then);
+        heard.push(json!({ "then": then, "logged": rewind(&client, &id, 2).await }));
+        codex_lead_stub::clear_control(&sandbox, "rewind");
+    }
+    ask(&client, &id, "E2E_WRITES", |e| {
+        matches!(e, SessionEvent::PartialText { .. })
+    })
+    .await;
+    client
+        .rewind_session_stream(id.clone(), 2, None)
+        .await
+        .expect("rewind_session");
+    codex_lead_stub::write_control(&sandbox, "rewind", "the turn goes on");
+    heard.push(json!({ "then": "rewound twice in it, the turn goes on",
+                       "logged": rewind(&client, &id, 1).await }));
+    j.guard(
+        "the chat has the later turn's words and none of a removed turn's",
+        heard
+            .iter()
+            .map(|run| run["logged"].clone())
+            .collect::<Vec<_>>()
+            == [
+                json!(["Later words.", "turnDone"]),
+                json!(["turnDone"]),
+                json!([]),
+                json!(["turnDone"]),
+            ],
+        json!({ "rewinds": heard }),
+    );
+
     let stopped = server.shutdown(&client).await;
     j.guard(
         "shutdown stops the server cleanly",
@@ -302,16 +347,77 @@ async fn boot(j: &mut Journey, sandbox: &Sandbox) -> (Server, Arc<RpcClient>) {
     (server, client)
 }
 
+async fn codex_chat(j: &mut Journey, client: &RpcClient, ws: &str) -> String {
+    let (session, _, _, mut events) = client
+        .start_stage_session_stream(
+            ws.to_string(),
+            Stage::General,
+            "Say hello.".into(),
+            vec![],
+            StreamStartOpts {
+                harness: Some(Harness::Codex),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("start_stage_session");
+    j.alias(&session.id, "$CODEX");
+    j.call(
+        client,
+        Request::LaunchAndConverse {
+            session_id: session.id.clone(),
+        },
+    )
+    .await
+    .expect("launch_and_converse");
+    recv_until(&mut events, |seen| seen.iter().any(is_turn_done)).await;
+    session.id
+}
+
+async fn resume(client: &RpcClient, id: &str) -> EventStream<SessionEvent> {
+    client
+        .resume_session_stream(id.to_string(), None, None, None, None)
+        .await
+        .expect("resume_session")
+        .3
+}
+
+async fn ask(client: &RpcClient, id: &str, text: &str, until: fn(&SessionEvent) -> bool) {
+    let mut events = resume(client, id).await;
+    client
+        .send_user_message(id.to_string(), text.into(), vec![], None, None, None)
+        .await
+        .expect("send_user_message");
+    recv_until(&mut events, |seen| seen.iter().any(until)).await;
+}
+
+async fn rewind(client: &RpcClient, id: &str, user_turn: u32) -> Vec<String> {
+    let (_, live, _, mut events) = client
+        .rewind_session_stream(id.to_string(), user_turn, None)
+        .await
+        .expect("rewind_session");
+    if live {
+        recv_until(&mut events, |seen| seen.iter().any(is_turn_done)).await;
+    }
+    let log = (client.get_session_log(id.to_string()).await).expect("the log");
+    let rewound = (log.iter()).rposition(|row| matches!(row.event, SessionEvent::Rewound {}));
+    log[rewound.map_or(0, |at| at + 1)..]
+        .iter()
+        .filter_map(|row| match &row.event {
+            SessionEvent::AssistantText { text, .. } => Some(text.chars().take(24).collect()),
+            SessionEvent::TurnDone { .. } => Some(row.event.kind().to_string()),
+            _ => None,
+        })
+        .collect()
+}
+
 async fn long_reply(
     client: &RpcClient,
     id: &str,
     text: &str,
     tokens: usize,
 ) -> (EventStream<SessionEvent>, Vec<SessionEvent>) {
-    let (_, _, _, mut events) = client
-        .resume_session_stream(id.to_string(), None, None, None, None)
-        .await
-        .expect("resume_session");
+    let mut events = resume(client, id).await;
     client
         .send_user_message(id.to_string(), text.into(), vec![], None, None, None)
         .await
