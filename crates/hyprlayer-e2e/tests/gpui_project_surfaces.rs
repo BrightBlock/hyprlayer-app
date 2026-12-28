@@ -189,6 +189,41 @@ fn move_tile_drag(shell: &mut Shell, to: Point<Pixels>) {
     );
 }
 
+fn sloppy_click(shell: &mut Shell, id: &str, dy: f32) -> Option<bool> {
+    let from = shell.bounds_of(id)?.center();
+    let to = point(from.x, from.y + px(dy));
+    let button = MouseButton::Left;
+    send_input(
+        shell,
+        PlatformInput::MouseDown(MouseDownEvent {
+            button,
+            position: from,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+            first_mouse: false,
+        }),
+    );
+    send_input(
+        shell,
+        PlatformInput::MouseMove(MouseMoveEvent {
+            position: to,
+            pressed_button: Some(button),
+            modifiers: Modifiers::default(),
+        }),
+    );
+    let ghost_shown = painted(&shell.dump(), "rail-drag-ghost");
+    send_input(
+        shell,
+        PlatformInput::MouseUp(MouseUpEvent {
+            button,
+            position: to,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+        }),
+    );
+    Some(ghost_shown)
+}
+
 fn release_tile_drag(shell: &mut Shell, at: Point<Pixels>) {
     send_input(
         shell,
@@ -903,13 +938,33 @@ fn gpui_project_surfaces() {
     shell.click(&format!("projects:{second}"));
     let (clicked_open, clicked_dump) =
         shell.wait(SETTLE, |d| d["shell"]["route"]["project"] == json!(second));
+    let ghost_3px = sloppy_click(&mut shell, &format!("projects:{project}"), 3.0);
+    let (opened_3px, dump_3px) = shell.wait(Duration::from_secs(2), |d| {
+        d["shell"]["route"]["project"] == json!(project)
+    });
+    let ghost_5px = sloppy_click(&mut shell, &format!("projects:{third}"), 5.0);
+    let (opened_5px, dump_5px) = shell.wait(Duration::from_secs(2), |d| {
+        d["shell"]["route"]["project"] == json!(third)
+    });
     shell.right_click(&format!("projects:{third}"));
     let (menu_open, _) = shell.wait(SETTLE, |d| painted(d, "menu:project-settings"));
     shell.key("escape");
     j.guard(
-        "a plain click still opens the project and right-click still opens its menu",
-        clicked_open && menu_open,
-        json!({ "route": clicked_dump["shell"]["route"], "menuOpen": menu_open }),
+        "plain, 3 px and 5 px presses open the project without lifting, and right-click opens its menu",
+        clicked_open
+            && ghost_3px == Some(false)
+            && opened_3px
+            && ghost_5px == Some(false)
+            && opened_5px
+            && menu_open,
+        json!({
+            "route": clicked_dump["shell"]["route"],
+            "ghost3px": ghost_3px,
+            "opened3px": dump_3px["shell"]["route"]["project"],
+            "ghost5px": ghost_5px,
+            "opened5px": dump_5px["shell"]["route"]["project"],
+            "menuOpen": menu_open,
+        }),
     );
     shell = shell.reopen(&io, &sandbox);
     let (reopened, _) = shell.wait(SETTLE, |d| {
@@ -1094,6 +1149,58 @@ fn gpui_project_surfaces() {
         }),
     );
 
+    let slot_0 = shell
+        .bounds_of(&format!("projects:{third}"))
+        .expect("slot 0 bounds")
+        .center();
+    shell.link().stalled.store(true, Ordering::Relaxed);
+    hold_tile_drag(&mut shell, &format!("projects:{second}"), slot_0);
+    release_tile_drag(&mut shell, slot_0);
+    hold_tile_drag(&mut shell, &format!("projects:{project}"), slot_0);
+    release_tile_drag(&mut shell, slot_0);
+    let quick_expected = vec![
+        project.clone(),
+        second.clone(),
+        third.clone(),
+        folder_path.clone(),
+    ];
+    let quick_stalled = rail_order(&mut shell, &quick_expected);
+    shell.link().stalled.store(false, Ordering::Relaxed);
+    let (quick_synced, _) = shell.wait(SETTLE, |d| {
+        d["lists"]["projects"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|p| p["key"].as_str().map(str::to_string))
+                    .collect::<Vec<_>>()
+            })
+            .as_ref()
+            == Some(&quick_expected)
+    });
+    let quick_server = server_project_order(&io, &mut j, &rpc);
+    j.guard(
+        "two rapid reorders while stalled settle on the newest order",
+        quick_stalled == quick_expected && quick_synced && quick_server == quick_expected,
+        json!({
+            "stalled": quick_stalled,
+            "server": quick_server,
+        }),
+    );
+    io.handle().block_on(async {
+        let _ = rpc.reorder_projects(expected_four.clone()).await;
+    });
+    let _ = shell.wait(SETTLE, |d| {
+        d["lists"]["projects"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|p| p["key"].as_str().map(str::to_string))
+                    .collect::<Vec<_>>()
+            })
+            .as_ref()
+            == Some(&expected_four)
+    });
+
     let overflow_paths: Vec<String> = (0..10)
         .map(|i| {
             let dir = sandbox.home.join(format!("scroll-{i:02}"));
@@ -1144,6 +1251,42 @@ fn gpui_project_surfaces() {
     });
     let scrolled_server = server_project_order(&io, &mut j, &rpc);
     let third_index = scrolled_server.iter().position(|p| p == &third);
+
+    let all_fourteen: Vec<String> = expected_four
+        .iter()
+        .chain(overflow_paths.iter())
+        .cloned()
+        .collect();
+    let neighbor_below = |order: &[String], target: &str| {
+        order
+            .iter()
+            .position(|p| p == target)
+            .and_then(|ix| order.get(ix + 1).cloned())
+    };
+    let wheel_target = overflow_paths[7].clone();
+    let wheel_at = shell
+        .bounds_of(&format!("projects:{wheel_target}"))
+        .expect("visible bottom tile bounds for wheel drag")
+        .center();
+    hold_tile_drag(&mut shell, &format!("projects:{last_overflow}"), wheel_at);
+    let _ = shell.dump();
+    let below_before_wheel = neighbor_below(&rail_order(&mut shell, &all_fourteen), &last_overflow);
+    shell.scroll(wheel_at, 6.0);
+    let _ = shell.dump();
+    let below_after_wheel = neighbor_below(&rail_order(&mut shell, &all_fourteen), &last_overflow);
+    release_tile_drag(&mut shell, wheel_at);
+    let (wheel_synced, _) = shell.wait(SETTLE, |d| {
+        d["lists"]["projects"].as_array().map(|a| {
+            let paths: Vec<String> = a
+                .iter()
+                .filter_map(|p| p["key"].as_str().map(str::to_string))
+                .collect();
+            neighbor_below(&paths, &last_overflow)
+        }) == Some(below_after_wheel.clone())
+    });
+    let wheel_server = server_project_order(&io, &mut j, &rpc);
+    let below_on_server = neighbor_below(&wheel_server, &last_overflow);
+
     for p in &overflow_paths {
         io.handle().block_on(async {
             j.call(
@@ -1170,11 +1313,18 @@ fn gpui_project_surfaces() {
             && last_during.is_some()
             && moved_past_top
             && third_index.is_some_and(|ix| ix >= 10)
+            && below_before_wheel.is_some()
+            && below_after_wheel.is_some()
+            && below_after_wheel != below_before_wheel
+            && wheel_synced
+            && below_on_server == below_after_wheel
             && cleaned_up,
         json!({
             "lastBeforeVisible": last_before.is_some(),
             "lastDuringVisible": last_during.is_some(),
             "thirdIndexAfter": third_index,
+            "wheelMovedSlot": below_after_wheel != below_before_wheel,
+            "wheelDroppedInShownSlot": below_on_server == below_after_wheel,
         }),
     );
 
