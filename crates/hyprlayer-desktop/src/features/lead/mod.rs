@@ -26,7 +26,9 @@ use serde_json::{Value, json};
 
 pub use dock::{LeadDockOverlay, LeadDockProps, LeadDockView, LeadPanelView};
 
-use crate::navigation::Navigation;
+use crate::features::session::lead_sign_in;
+use crate::navigation::{Navigation, SignIns};
+use crate::services::Services;
 
 /// The dock's ask field, kept across renders.
 pub struct LeadAsk {
@@ -35,8 +37,10 @@ pub struct LeadAsk {
     /// The last send's failure, shown over the kept draft until the next edit or send.
     pub error: Option<crate::error::UiError>,
     dock: WeakEntity<LeadDockView>,
+    target: String,
     project: String,
     _input: Subscription,
+    _signed_in: Subscription,
 }
 
 impl LeadAsk {
@@ -46,6 +50,7 @@ impl LeadAsk {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let target = cx.global::<Services>().connection.read(cx).target().name();
         let input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Ask the Lead to start, check or land work…")
         });
@@ -56,19 +61,33 @@ impl LeadAsk {
                 |this, _, event: &InputEvent, window, cx| match event {
                     InputEvent::PressEnter { .. } => this.submit(window, cx),
                     InputEvent::Change => {
-                        this.error = None;
+                        let empty = this.draft(cx).is_empty();
+                        this.error =
+                            (this.error.take()).filter(|e| !empty && lead_sign_in::needed(e));
                         cx.notify()
                     }
                     _ => {}
                 },
             );
+        let signed_in = cx.observe_global_in::<SignIns>(window, |this, window, cx| {
+            let on_same_server =
+                cx.global::<Services>().connection.read(cx).target().name() == this.target;
+            if on_same_server
+                && lead_sign_in::landed_on(&this.target, cx)
+                && this.error.as_ref().is_some_and(lead_sign_in::needed)
+            {
+                this.submit(window, cx);
+            }
+        });
         Self {
             input,
             sending: false,
             error: None,
             dock,
+            target,
             project,
             _input: typed,
+            _signed_in: signed_in,
         }
     }
 
@@ -108,6 +127,17 @@ impl gpui::Render for LeadAsk {
             el.on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
         });
         let error = self.error.as_ref().map(|e| {
+            if lead_sign_in::needed(e) {
+                let retry = cx.listener(|this, _, window, cx| this.submit(window, cx));
+                let services = cx.global::<Services>();
+                return div().py(zpx(6.0)).child(lead_sign_in::card(
+                    "lead-ask-sign-in",
+                    Box::new(retry),
+                    &services.connection,
+                    &services.io,
+                    cx,
+                ));
+            }
             let dismiss: hyprlayer_ui::button::OnClick = Box::new(cx.listener(|this, _, _, cx| {
                 this.error = None;
                 cx.notify();
@@ -217,7 +247,9 @@ impl LeadDockView {
                 if sent {
                     let ws = this.lead_for(&path, cx).and_then(|l| l.workstream_id);
                     this.dock.clear_note(ws.as_deref());
-                    this.dock.expand_on_send = Some(path);
+                    if this.props.project.as_deref() == Some(path.as_str()) {
+                        this.dock.expand_on_send = Some(path);
+                    }
                     this.sync_lead_state(window, cx);
                     cx.notify();
                 }
@@ -277,6 +309,7 @@ impl LeadDockView {
             "reply": self.lead_reply(cx),
             "chat": chat["rows"],
             "drawer": chat["composer"]["drawer"],
+            "composer": chat["composer"]["text"],
             "busy": self.lead_model(cx).and_then(|m| {
                 m.read(cx).entry().map(|e| crate::features::session::store::is_busy(&e.view))
             }),

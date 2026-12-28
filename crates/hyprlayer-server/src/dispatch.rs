@@ -102,9 +102,9 @@ use hyprlayer_core::{
 use hyprlayer_models::{
     AgentControlLevel, AgentSignal, AgentStatusReport, AgentWhoami, ArchiveReport, ChildWorkstream,
     ClaudeWorktreeAnswer, ClaudeWorktreeEvent, ClientRef, ContextBreakdown, HostStats,
-    LeadMemoryRequest, LeadQueueItem, LeadView, LeadWriteScope, MessageDelivery, PendingPrompt,
-    PermissionDecision, PromptAnswer, PtyAgent, PtyControlOutcome, RevealTarget, ScreenPrompt,
-    ScriptRuntime, SessionContext, SessionRev, SessionTurns, SpawnPtyAgentRequest,
+    LeadCodexSignIn, LeadMemoryRequest, LeadQueueItem, LeadView, LeadWriteScope, MessageDelivery,
+    PendingPrompt, PermissionDecision, PromptAnswer, PtyAgent, PtyControlOutcome, RevealTarget,
+    ScreenPrompt, ScriptRuntime, SessionContext, SessionRev, SessionTurns, SpawnPtyAgentRequest,
     SpawnSessionRequest, SpawnedAgent, TerminalTheme, WaitOutcome, WaitUntil, Wake, WakeCondition,
 };
 use hyprlayer_proto::{StaleTranscript, WireError};
@@ -2558,6 +2558,17 @@ impl Dispatch for Server {
         self.runtime.providers().codex_logout().await.wire()
     }
 
+    async fn get_lead_codex_sign_in(
+        &self,
+        session_id: String,
+    ) -> Result<LeadCodexSignIn, WireError> {
+        self.runtime
+            .sessions()
+            .lead_codex_sign_in(&session_id)
+            .await
+            .wire()
+    }
+
     async fn ollama_status(&self) -> Result<OllamaStatus, WireError> {
         self.runtime.providers().ollama_status().await.wire()
     }
@@ -2780,7 +2791,10 @@ impl Dispatch for Server {
         token: String,
         signal: AgentSignal,
     ) -> Result<(), WireError> {
-        self.runtime.agent_control().report_signal(&token, &signal);
+        self.runtime
+            .agent_control()
+            .report_signal(&token, &signal)
+            .await;
         Ok(())
     }
 

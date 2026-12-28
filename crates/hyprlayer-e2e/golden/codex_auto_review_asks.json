@@ -1,0 +1,84 @@
+{
+  "scenario": "codex_auto_review_asks",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "lastReply": "done: auto-settled",
+            "states": [
+              "working",
+              "idle"
+            ]
+          },
+          "guard": "auto_review ask stays working until idle with no awaiting_permission",
+          "ok": true
+        }
+      ],
+      "step": "embedded codex: auto_review ask settled by codex never asks or notifies"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "cleared": [
+              "working",
+              "idle"
+            ],
+            "handover": [
+              "awaiting_permission"
+            ],
+            "review": [
+              "working"
+            ]
+          },
+          "guard": "stays working while reviewing, enters awaiting_permission once the dialog shows, and returns to idle once approved",
+          "ok": true
+        }
+      ],
+      "step": "embedded codex: late handover to the person raises awaiting_permission"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "states": [
+              "working",
+              "awaiting_permission"
+            ]
+          },
+          "guard": "user reviewer transitions immediately to awaiting_permission",
+          "ok": true
+        }
+      ],
+      "step": "embedded codex: switching reviewer to user raises awaiting_permission on the hook"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "states": [
+              "awaiting_permission"
+            ]
+          },
+          "guard": "without a known reviewer, PermissionRequest enters awaiting_permission immediately",
+          "ok": true
+        }
+      ],
+      "step": "embedded codex: unknown reviewer fails safe as waiting for the person"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "exit": 0,
+            "listening": false
+          },
+          "guard": "shutdown stops the server cleanly",
+          "ok": true
+        }
+      ],
+      "step": "shutdown"
+    }
+  ]
+}

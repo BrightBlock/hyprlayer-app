@@ -407,6 +407,7 @@ impl SessionImageService<'_> {
             claude: paths.claude_config_dir.clone(),
             codex: vec![
                 lead_dirs::codex_home(&paths.app_data_dir, &session_id),
+                lead_dirs::codex_sign_in_home(&paths.app_data_dir),
                 paths.codex_home.clone(),
             ],
             opencode_db: paths.app_data_dir.join("opencode/opencode/opencode.db"),

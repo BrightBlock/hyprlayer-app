@@ -291,6 +291,13 @@ Two related, harness-aware seams sit alongside it:
   write. An ssh key file must too. Otherwise the commit is refused. The signed commit must equal
   the unsigned one apart from its `gpgsig`, or nothing is published. An unconfined commit (no
   sandbox) signs as Git always has.
+- *(Amended 2026-12-27 —)* **A codex Lead uses its own Codex sign-in where the server can't link the
+  user's.** A Lead's `CODEX_HOME` normally holds a symlink to the user's `auth.json`. Windows refuses
+  that link without Developer Mode, and codex won't save a refreshed login through a hard link. There, every
+  project's Lead shares one home, `codex-lead-sign-in` in the app's data folder, and the user signs
+  in to it once through `codex login`. A Lead that starts there stays there, since codex keeps
+  its thread in that home, so turning on Developer Mode later signs nobody out. That home never holds
+  a link: `codex login` logs out whatever its home already reaches, and through a link that is the user.
 
 ## Rationale
 

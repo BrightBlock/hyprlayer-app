@@ -1,0 +1,209 @@
+{
+  "scenario": "gpui_lead_codex_sign_in",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "card": true,
+            "draft": "E2E_FIRST",
+            "note": false,
+            "retry": true,
+            "session": null
+          },
+          "guard": "the sign-in card shows in place of the error note, and the message stays",
+          "ok": true
+        }
+      ],
+      "step": "the board's ask field sends to a codex Lead that has no sign-in yet"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "failed": {
+              "card": true,
+              "closed": true,
+              "draft": "E2E_FIRST",
+              "opened": true
+            },
+            "landed": {
+              "card": false,
+              "dialog": false,
+              "draft": "",
+              "logins": 2,
+              "sent": 1,
+              "started": true
+            }
+          },
+          "guard": "the Lead starts and hears the typed message once",
+          "ok": true
+        }
+      ],
+      "step": "a sign-in that fails keeps the message, and one that lands sends it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "expired": {
+              "card": true,
+              "composerCard": false,
+              "settings": false
+            },
+            "renewed": {
+              "card": false,
+              "logins": 3,
+              "resumed": true,
+              "sameLead": true
+            }
+          },
+          "guard": "the chat's card signs in to the Lead's own home, and the stopped message runs",
+          "ok": true
+        }
+      ],
+      "step": "the sign-in expires during a turn in the Lead's chat"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "once": {
+              "draft": "",
+              "logins": 4,
+              "ran": true,
+              "sent": 2
+            },
+            "retried": {
+              "composerCard": true,
+              "draft": "",
+              "shown": true,
+              "transcriptCard": false
+            }
+          },
+          "guard": "one card shows, over the composer, and signing in there resends the stopped message once",
+          "ok": true
+        }
+      ],
+      "step": "the chat's Retry is pressed while the expired sign-in is still gone"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "back": {
+              "draft": "",
+              "heard": true,
+              "logins": 5,
+              "sameLead": true,
+              "sent": 1,
+              "usersKept": true
+            },
+            "out": {
+              "card": true,
+              "draft": "E2E_SIGNED_OUT",
+              "draftAfterRetry": "E2E_SIGNED_OUT",
+              "stillAfterRetry": true,
+              "transcriptCard": false
+            }
+          },
+          "guard": "the composer shows the card and keeps the message, which runs once after signing in",
+          "ok": true
+        }
+      ],
+      "step": "the sign-in is gone when a stopped Lead is messaged from its chat"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "after": {
+              "draft": "",
+              "logins": 6,
+              "moved": true,
+              "sent": [
+                0,
+                1
+              ]
+            },
+            "before": {
+              "card": true,
+              "claudeSits": true,
+              "draft": "E2E_SWITCHED",
+              "seated": true
+            }
+          },
+          "guard": "the claude Lead stays until the sign-in lands, then the codex Lead gets the message once",
+          "ok": true
+        }
+      ],
+      "step": "a claude Lead's chat sends after the project moves to codex, which is signed out"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "recovered": {
+              "newLogins": 1,
+              "recovered": true,
+              "resumed": true,
+              "settings": false
+            },
+            "whileDown": {
+              "authSeen": true,
+              "card": false,
+              "settings": false
+            }
+          },
+          "guard": "the card waits without showing user Codex settings, then shows the Lead's sign-in and resumes",
+          "ok": true
+        }
+      ],
+      "step": "a failed sign-in home lookup stays unknown, never opens user Codex settings, and retries"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "cards": [
+              true,
+              true
+            ],
+            "heardTwo": true,
+            "loginsAfterOne": 1,
+            "loginsAfterTwo": 1,
+            "sentOne": 1,
+            "sentTwo": 1,
+            "settledTwo": true,
+            "startedOne": true
+          },
+          "guard": "the second window starts no second codex login and sends its kept message once",
+          "ok": true
+        }
+      ],
+      "step": "two windows show the card; signing in at one lets the other settle without revoking it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "bAsked": true,
+            "cardA": true,
+            "cardB": true,
+            "dialogAfter": false,
+            "loginsAfterA": 1,
+            "loginsAfterB": 1,
+            "lost": true,
+            "reconnectedB": true,
+            "resumedA": true,
+            "resumedB": true,
+            "stopped": true
+          },
+          "guard": "pressing an older Lead's sign-in card after restart starts no second codex login and resumes the Lead",
+          "ok": true
+        }
+      ],
+      "step": "an older Lead's stale sign-in card after server restart settles without revoking the newer login"
+    }
+  ]
+}

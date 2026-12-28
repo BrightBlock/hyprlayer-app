@@ -358,7 +358,7 @@ pub(super) fn notice(label: &str, bad: bool, cx: &App) -> gpui::Div {
 }
 
 /// `rounded-card border-q-card-border bg-q-card-bg p-3.5 shadow-card`.
-pub(super) fn q_card(cx: &App) -> gpui::Div {
+pub(in crate::features::session) fn q_card(cx: &App) -> gpui::Div {
     let t = tokens(cx);
     div()
         .flex()
@@ -371,7 +371,11 @@ pub(super) fn q_card(cx: &App) -> gpui::Div {
         .shadow(elevation::card(cx))
 }
 
-pub(super) fn card_title(key: Key, title: &str, cx: &App) -> impl IntoElement {
+pub(in crate::features::session) fn card_title(
+    key: Key,
+    title: &str,
+    cx: &App,
+) -> impl IntoElement {
     div()
         .flex()
         .items_center()

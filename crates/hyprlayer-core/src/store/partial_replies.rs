@@ -64,5 +64,6 @@ impl Db {
             tx.commit()?;
             Ok(cut.len())
         })
+        .inspect(|_| self.bump_session_events_rev())
     }
 }
