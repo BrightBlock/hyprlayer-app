@@ -58,6 +58,7 @@ pub struct Sandbox {
     pub cwd: PathBuf,
     pub git: PathBuf,
     pub hyprlayer: PathBuf,
+    pub user_path: PathBuf,
     bin: PathBuf,
     tmp: PathBuf,
     run: PathBuf,
@@ -87,6 +88,7 @@ impl Sandbox {
             extra_env: Vec::new(),
             tmp: root.join("tmp"),
             run: root.join("run"),
+            user_path: root.join("user-path"),
             dir: Some(dir),
             given,
             root,
@@ -253,6 +255,7 @@ impl Sandbox {
             ("HYPRLAYER_APP_DATA_DIR", self.app_data.clone().into()),
             ("HYPRLAYER_APP_LOG_DIR", self.logs.clone().into()),
             ("HYPRLAYER_LOG", "debug".into()),
+            ("HYPRLAYER_USER_PATH_FILE", self.user_path.clone().into()),
         ];
         #[cfg(windows)]
         env.extend(self.windows_env());
@@ -396,6 +399,12 @@ impl Sandbox {
         #[cfg(windows)]
         let run = {
             set_aside(run);
+            // WHY: a real upgrade brings a file with a time of its own, and a link to the shim keeps the old one.
+            let shim = crate::journey::target_and_profile().1.join("sh_stub.exe");
+            hyprlayer_core::process::copy_executable(&shim, run)
+                .and_then(|()| std::fs::File::options().write(true).open(run))
+                .and_then(|exe| exe.set_modified(std::time::SystemTime::now()))
+                .unwrap_or_else(|e| panic!("stage the next {}: {e}", run.display()));
             self.shim_script(&path)
         };
         run
@@ -467,6 +476,31 @@ impl Sandbox {
 
     fn pin_tool(&self, name: &str, path: &Path) {
         assert!(ABSENT.contains(&name), "{name} has no sandbox override");
+        self.write_pin(name, path);
+    }
+
+    pub fn pin_cli(&self, path: &Path) {
+        self.write_pin("hyprlayer", path);
+    }
+
+    pub fn leave_out(&mut self, tools: &[&str]) {
+        let settings_path = self.app_config.join("settings.json");
+        let mut settings = self.read_json(&settings_path);
+        let pins = settings["binaryOverrides"].as_object_mut().expect("pins");
+        pins.retain(|name, _| !tools.contains(&name.as_str()));
+        std::fs::write(&settings_path, settings.to_string()).expect("write settings.json");
+        // WHY: the resolver also looks along PATH, where a Linux host has its own copies in /usr/bin.
+        #[cfg(unix)]
+        let path = self.root.join("no-tools").into_os_string();
+        #[cfg(windows)]
+        let path = std::env::join_paths(
+            std::env::split_paths(&self.path_var()).filter(|dir| *dir != self.bin),
+        )
+        .expect("join PATH");
+        self.set_env("PATH", path);
+    }
+
+    fn write_pin(&self, name: &str, path: &Path) {
         let settings_path = self.app_config.join("settings.json");
         let mut settings = self.read_json(&settings_path);
         if name == "antigravity" {

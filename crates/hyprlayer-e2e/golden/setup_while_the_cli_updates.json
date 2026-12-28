@@ -1,0 +1,87 @@
+{
+  "scenario": "setup_while_the_cli_updates",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "started": true
+          },
+          "guard": "the update is running",
+          "ok": true
+        }
+      ],
+      "step": "the CLI starts updating itself"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "asked": [],
+            "error": "cli_updating"
+          },
+          "guard": "the status says the CLI is updating, and leaves it alone",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "asked": [],
+            "error": "cli_updating"
+          },
+          "guard": "a repair says the CLI is updating, and leaves it alone",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "asked": [],
+            "error": "cli_updating"
+          },
+          "guard": "an update of the agent files says the CLI is updating, and leaves it alone",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "asked": [],
+            "error": "cli_updating"
+          },
+          "guard": "another version of them says the CLI is updating, and leaves it alone",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "asked": [],
+            "error": "cli_updating"
+          },
+          "guard": "settling a conflict says the CLI is updating, and leaves it alone",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "answered": true
+          },
+          "guard": "checking a folder doesn't need the CLI",
+          "ok": true
+        }
+      ],
+      "step": "setup is used meanwhile"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "claude": {
+              "conflicts": [],
+              "linked": true,
+              "tool": "missing"
+            },
+            "cli": "ok",
+            "updated": true
+          },
+          "guard": "the status answers again",
+          "ok": true
+        }
+      ],
+      "step": "the update ends"
+    }
+  ]
+}

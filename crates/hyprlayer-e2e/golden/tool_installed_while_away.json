@@ -36,13 +36,40 @@
       "guards": [
         {
           "evidence": {
+            "agy": "ok",
+            "heard": true
+          },
+          "guard": "the client hears of it, and it is found",
+          "ok": true
+        }
+      ],
+      "step": "install Antigravity, which the app can do without"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "heard": false,
+            "opencode": "missing",
+            "ran_again": false
+          },
+          "guard": "its checks send no event and run nothing, not even a tool that never told its version",
+          "ok": true
+        }
+      ],
+      "step": "with opencode still missing, the server stays quiet"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "heard": false
           },
           "guard": "no binaries event",
           "ok": true
         }
       ],
-      "step": "with nothing missing, the server stays quiet, even on a focus change"
+      "step": "a focus change changes nothing"
     }
   ]
 }

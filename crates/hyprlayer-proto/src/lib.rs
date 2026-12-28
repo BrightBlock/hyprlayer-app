@@ -79,6 +79,8 @@ pub const SEND_NOW: &str = "send_now";
 
 pub const ANTIGRAVITY_HARNESS: &str = "antigravity_harness";
 pub const SESSION_CONTEXT: &str = "session_context";
+pub const TOOL_INSTALL: &str = "tool_install";
+pub const SETUP_STATUS: &str = "setup_status";
 pub const LEAD_CODEX_SIGN_IN: &str = "lead_codex_sign_in";
 pub const CLI_AUTO_UPDATE: &str = "cli_auto_update";
 
@@ -108,6 +110,8 @@ pub struct Features {
     pub send_now: bool,
     pub antigravity_harness: bool,
     pub session_context: bool,
+    pub tool_install: bool,
+    pub setup_status: bool,
     pub lead_codex_sign_in: bool,
     pub cli_auto_update: bool,
 }
@@ -137,6 +141,8 @@ impl Features {
         send_now: true,
         antigravity_harness: true,
         session_context: true,
+        tool_install: true,
+        setup_status: true,
         lead_codex_sign_in: true,
         cli_auto_update: true,
     };
@@ -168,6 +174,8 @@ impl Features {
             send_now: has(SEND_NOW),
             antigravity_harness: has(ANTIGRAVITY_HARNESS),
             session_context: has(SESSION_CONTEXT),
+            tool_install: has(TOOL_INSTALL),
+            setup_status: has(SETUP_STATUS),
             lead_codex_sign_in: has(LEAD_CODEX_SIGN_IN),
             cli_auto_update: has(CLI_AUTO_UPDATE),
         }
@@ -198,6 +206,8 @@ impl Features {
             (self.send_now, SEND_NOW),
             (self.antigravity_harness, ANTIGRAVITY_HARNESS),
             (self.session_context, SESSION_CONTEXT),
+            (self.tool_install, TOOL_INSTALL),
+            (self.setup_status, SETUP_STATUS),
             (self.lead_codex_sign_in, LEAD_CODEX_SIGN_IN),
             (self.cli_auto_update, CLI_AUTO_UPDATE),
         ]

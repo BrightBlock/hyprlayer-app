@@ -431,7 +431,12 @@ impl TerminalService<'_> {
 
     pub async fn open_shell(&self, req: OpenShellTerminalRequest) -> Result<TerminalAttachment> {
         ensure_running(self.runtime)?;
-        let LoginCommand { program, args } = login_command(&req.command);
+        let (name, rest) = req.command.split_once(' ').unwrap_or((&req.command, ""));
+        let line = match self.runtime.binaries.path_instead_of(name).await {
+            Some(path) => format!("{} {rest}", agent_command_line(&path, &[])),
+            None => req.command.clone(),
+        };
+        let LoginCommand { program, args } = login_command(&line);
         let env = self.runtime.child_env().await;
         let session = PtySession::spawn(SpawnTerminal {
             shell: program,
@@ -547,8 +552,9 @@ impl TerminalService<'_> {
             .repair_links(Path::new(&ws.worktree_path))
             .await;
         let env = self.runtime.child_env().await;
+        let command = self.runnable(req.command).await;
         let LoginCommand { program, args } =
-            login_command(&agent_command_line(&req.command, &req.args));
+            login_command(&agent_command_line(&command, &req.args));
         let session = PtySession::spawn(SpawnTerminal {
             shell: program,
             args,
@@ -580,10 +586,11 @@ impl TerminalService<'_> {
             .repair_links(Path::new(&ws.worktree_path))
             .await;
         let configured = self.runtime.settings.get().await.multiplexer.engines;
-        let engine = engines::resolve(&configured, &req.engine_id);
+        let mut engine = engines::resolve(&configured, &req.engine_id);
         if engine.command.trim().is_empty() {
             return Err(CoreError::TerminalCommandEmpty);
         }
+        engine.command = self.runnable(engine.command).await;
         let resume_of = req.resume_of;
         let superseded = match req.session.session_id.as_deref() {
             Some(sid) if req.session.resume && resume_of.is_none() => {
@@ -1282,6 +1289,11 @@ impl TerminalService<'_> {
         Some(args)
     }
 
+    async fn runnable(&self, command: String) -> String {
+        let path = self.runtime.binaries.path_instead_of(&command).await;
+        path.unwrap_or(command)
+    }
+
     /// Probes the binary the launch will run, through the same login shell and cwd, once per launch.
     async fn codex_gate(&self, gate: &CodexGateCell, command: &str, cwd: &Path) -> CodexGate {
         *gate
@@ -1473,7 +1485,8 @@ impl TerminalService<'_> {
         let path = self.runtime.binaries.augmented_path().await;
         let worktree = PathBuf::from(&ws.worktree_path);
         let path = path.to_string_lossy().into_owned();
-        Ok(mint_codex(&req.command, &worktree, &path).await)
+        let command = self.runnable(req.command).await;
+        Ok(mint_codex(&command, &worktree, &path).await)
     }
 
     pub async fn session_exists(&self, req: SessionExistsRequest) -> Result<bool> {

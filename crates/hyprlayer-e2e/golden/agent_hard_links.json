@@ -1,0 +1,97 @@
+{
+  "scenario": "agent_hard_links",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "linked": true,
+            "renamed": true
+          },
+          "guard": "a hard link into any version of the store is Hyprlayer's, whatever it is called",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "copy": false,
+            "dotfile": false
+          },
+          "guard": "a copy of a store file and a link to the person's dotfiles are the person's",
+          "ok": true
+        }
+      ],
+      "step": "list a home with hard links and the person's own files"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "delete": "io",
+            "save": "io",
+            "still_there": true,
+            "store_unchanged": true
+          },
+          "guard": "linked is refused both, and the store keeps its text",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "delete": "io",
+            "save": "io",
+            "still_there": true,
+            "store_unchanged": true
+          },
+          "guard": "second is refused both, and the store keeps its text",
+          "ok": true
+        }
+      ],
+      "step": "edit and delete a hard-linked agent"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "on_disk": true,
+            "saved": true
+          },
+          "guard": "third is saved",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "on_disk": true,
+            "saved": true
+          },
+          "guard": "dotfile is saved",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "store_unchanged": true
+          },
+          "guard": "editing a copy leaves the store's file alone",
+          "ok": true
+        }
+      ],
+      "step": "edit the person's own files"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "agents": [
+              "dotfile.md",
+              "linked.md",
+              "renamed.md",
+              "third.md"
+            ],
+            "cli_ran": true
+          },
+          "guard": "the hard link stays where it is, with nothing moved aside",
+          "ok": true
+        }
+      ],
+      "step": "repair the agent files with the hard link in the way"
+    }
+  ]
+}

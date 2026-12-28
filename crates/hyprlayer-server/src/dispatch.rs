@@ -19,7 +19,7 @@ use hyprlayer_core::docs::frontmatter::FmPatch;
 use hyprlayer_core::gitops::{
     self, CommitEntry, DirEntry, FileSides, GitFileEntry, ThoughtsRepoStatus, WorktreeGitStatus,
 };
-use hyprlayer_core::hyprcli::{AiStatus, AiVersions, CliUpdateCheck};
+use hyprlayer_core::hyprcli::{AiStatus, AiVersions, CliUpdateCheck, ConflictResolution};
 use hyprlayer_core::index::{DocCounts, DocMeta, QueryResult, ThoughtQuery};
 use hyprlayer_core::models::AgentCaller;
 use hyprlayer_core::models::goal::{Goal, GoalDetail, GoalSpec};
@@ -69,8 +69,9 @@ use hyprlayer_core::runtime::scripts::{
 use hyprlayer_core::runtime::session_images::SessionImageLookup;
 use hyprlayer_core::runtime::sessions::{ActiveSession, SendContext};
 use hyprlayer_core::runtime::settings_service::{
-    CliInstallMethod, CliInstallMethodId, CliUpdateResult,
+    CliInstallMethod, CliInstallMethodId, CliUpdateResult, ToolInstallMethods,
 };
+use hyprlayer_core::runtime::setup::{FolderProblem, SetupStatus};
 use hyprlayer_core::runtime::terminals::{
     CaptureSessionRequest, CloseTerminalRequest, FocusTerminalRequest, MintCodexSessionRequest,
     ResizeAgentTerminalRequest, ResizeTerminalRequest, SessionExistsRequest, WriteTerminalRequest,
@@ -2350,6 +2351,22 @@ impl Dispatch for Server {
             .wire()
     }
 
+    async fn detect_tool_install_methods(&self) -> Result<Vec<ToolInstallMethods>, WireError> {
+        Ok(self.runtime.settings().detect_tool_install_methods().await)
+    }
+
+    async fn install_tool(
+        &self,
+        kind: BinaryKind,
+        method: CliInstallMethodId,
+    ) -> Result<BinaryStatus, WireError> {
+        self.runtime
+            .settings()
+            .install_tool(kind, method)
+            .await
+            .wire()
+    }
+
     async fn get_app_settings(&self) -> Result<AppSettings, WireError> {
         Ok(self.runtime.settings().get().await)
     }
@@ -3280,6 +3297,42 @@ impl Dispatch for Server {
             .await
             .wire()?;
         Ok(())
+    }
+
+    async fn get_setup_status(&self) -> Result<SetupStatus, WireError> {
+        self.runtime.setup().status().await.wire()
+    }
+
+    async fn resolve_agent_conflicts(
+        &self,
+        replace: Vec<String>,
+        keep: Vec<String>,
+        backup: bool,
+    ) -> Result<ConflictResolution, WireError> {
+        self.runtime
+            .setup()
+            .resolve_agent_conflicts(&replace, &keep, backup)
+            .await
+            .wire()
+    }
+
+    async fn replace_edited_agents(&self, seen: Vec<String>) -> Result<BundleInstall, WireError> {
+        self.runtime.agents().replace_edited(&seen).await.wire()
+    }
+
+    async fn reinstall_agents_anyway(&self) -> Result<BundleInstall, WireError> {
+        self.runtime.agents().reinstall_anyway().await.wire()
+    }
+
+    async fn check_thoughts_location(
+        &self,
+        path: String,
+    ) -> Result<Option<FolderProblem>, WireError> {
+        self.runtime
+            .setup()
+            .check_thoughts_location(&path)
+            .await
+            .wire()
     }
 
     async fn get_ai_status(&self) -> Result<AiStatus, WireError> {

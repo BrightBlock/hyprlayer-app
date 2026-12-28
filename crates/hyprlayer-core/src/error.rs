@@ -25,6 +25,9 @@ pub enum CoreError {
     #[error("required binary `{name}` was not found")]
     BinaryMissing { name: String },
 
+    #[error("Codex is installed as {path}, but a new terminal can't run it as `{name}`.")]
+    ToolHasNoCommand { name: String, path: String },
+
     #[error("`{name}` {found} is older than the minimum supported {min}")]
     BinaryTooOld {
         name: String,
@@ -252,6 +255,12 @@ pub enum CoreError {
     #[error("The thoughts location has to be a full path, not {path:?}.")]
     ThoughtsLocationInvalid { path: String },
 
+    #[error("Windows only links to the thoughts folder {path} with Developer Mode turned on.")]
+    ThoughtsNeedDeveloperMode { path: String },
+
+    #[error("The drive {drive} can't hold links, so a project on it can't use your thoughts.")]
+    ProjectDriveCannotLink { drive: String },
+
     #[error(
         "{path:?} can't be used: a part after ~ names a drive, which would replace the home folder."
     )]
@@ -411,6 +420,19 @@ pub enum CoreError {
 
     #[error("{detail}")]
     AgentBundleUpdateFailed { detail: String },
+
+    #[error("These agent files may have been edited, and this would replace them: {}", .paths.join(", "))]
+    AgentFilesEdited { paths: Vec<String> },
+
+    #[error(
+        "The installed agent files are missing, may have been edited or can't be read, so conflicts can't be settled yet."
+    )]
+    AgentFilesNeedReinstall,
+
+    #[error(
+        "Hyprlayer couldn't check whether you edited any agent files, so nothing was changed. {detail}"
+    )]
+    AgentFilesUnchecked { detail: String },
 
     #[error("Bundle versions require both Claude Code and Codex to be provisioned.")]
     AgentBundleNotManageable,
@@ -733,6 +755,9 @@ impl CoreError {
             CoreError::BinaryTooOld { name, min, .. } => {
                 Some(format!("Update `{name}` to version {min} or newer."))
             }
+            CoreError::ToolHasNoCommand { .. } => {
+                Some("Check that its folder is on your PATH, then try again.".into())
+            }
             CoreError::CliUpdating => {
                 Some("Wait a few seconds for the CLI update to finish, then try again.".into())
             }
@@ -902,6 +927,12 @@ impl CoreError {
             CoreError::ThoughtsLocationInvalid { .. } => {
                 Some("Pick the folder, or type a full path such as ~/thoughts.".into())
             }
+            CoreError::ThoughtsNeedDeveloperMode { .. } => Some(
+                "Turn on Developer Mode in Windows Settings, or use a thoughts folder on one of this computer's own drives.".into(),
+            ),
+            CoreError::ProjectDriveCannotLink { .. } => {
+                Some("Move the project to a drive formatted as NTFS.".into())
+            }
             CoreError::PathLeavesHome { .. } | CoreError::StoragePathInvalid { .. } => {
                 Some("Type a folder under ~, such as ~/worktrees, or a full path.".into())
             }
@@ -1019,6 +1050,15 @@ impl CoreError {
             CoreError::AgentBundleUpdateFailed { .. } => Some(
                 "Check your network connection and try again. The CLI's own error is under \"Technical details\".".into(),
             ),
+            CoreError::AgentFilesEdited { .. } => Some(
+                "If another program has one open, close it and try again. Otherwise copy any you want to keep to a new name, then run `hyprlayer ai reinstall` in a terminal.".into(),
+            ),
+            CoreError::AgentFilesUnchecked { .. } => Some(
+                "Try again. If it keeps failing, run `hyprlayer ai reinstall --force` in a terminal. It backs up files you may have edited.".into(),
+            ),
+            CoreError::AgentFilesNeedReinstall => Some(
+                "Reinstall the agent files, then settle the conflicts. Files you may have edited are backed up first.".into(),
+            ),
             CoreError::AgentBundleNotManageable => {
                 Some("Update the Hyprlayer CLI, then run `hyprlayer ai reinstall`.".into())
             }
@@ -1093,6 +1133,7 @@ impl CoreError {
             CoreError::ConfigParse { .. } => "config_parse",
             CoreError::BinaryMissing { .. } => "binary_missing",
             CoreError::BinaryTooOld { .. } => "binary_too_old",
+            CoreError::ToolHasNoCommand { .. } => "tool_has_no_command",
             CoreError::Exec { .. } => "exec_failed",
             CoreError::ExecTimeout { .. } => "exec_timeout",
             CoreError::OutputParse { .. } => "output_parse",
@@ -1159,6 +1200,8 @@ impl CoreError {
             CoreError::RepoAlreadyExists { .. } => "repo_exists",
             CoreError::PathNotADirectory { .. } => "invalid_path",
             CoreError::ThoughtsLocationInvalid { .. } => "invalid_path",
+            CoreError::ThoughtsNeedDeveloperMode { .. } => "thoughts_need_developer_mode",
+            CoreError::ProjectDriveCannotLink { .. } => "project_drive_cannot_link",
             CoreError::PathLeavesHome { .. } => "invalid_path",
             CoreError::StoragePathInvalid { .. } => "invalid_path",
             CoreError::BareRepo { .. } => "bare_repo",
@@ -1212,6 +1255,9 @@ impl CoreError {
             CoreError::BackendNotGit { .. } => "backend_not_git",
             CoreError::AgentBundleUpdateFailed { .. } => "agent_bundle_update_failed",
             CoreError::AgentBundleNotManageable => "agent_bundle_not_manageable",
+            CoreError::AgentFilesEdited { .. } => "agent_files_edited",
+            CoreError::AgentFilesNeedReinstall => "agent_files_need_reinstall",
+            CoreError::AgentFilesUnchecked { .. } => "agent_files_unchecked",
             CoreError::AgentBundleVersionUnavailable { .. } => "agent_bundle_version_unavailable",
             CoreError::PromptsFileTooLarge => "prompts_file_too_large",
             CoreError::AttachmentTooLarge => "attachment_too_large",

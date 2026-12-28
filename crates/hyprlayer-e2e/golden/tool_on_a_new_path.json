@@ -1,0 +1,56 @@
+{
+  "scenario": "tool_on_a_new_path",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "codex": "missing",
+            "hyprlayer": "missing"
+          },
+          "guard": "both are missing",
+          "ok": true
+        }
+      ],
+      "step": "start with neither the CLI nor codex on this machine"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "heard": true,
+            "hyprlayer": "ok"
+          },
+          "guard": "the server hears of it and finds the CLI, with no restart",
+          "ok": true
+        }
+      ],
+      "step": "an installer adds the CLI's folder to the account's PATH"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "codex": "ok",
+            "heard": true
+          },
+          "guard": "the server hears of it and finds codex",
+          "ok": true
+        }
+      ],
+      "step": "winget unpacks codex into a package folder that PATH doesn't name"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "ran": true
+          },
+          "guard": "it runs the codex that was found",
+          "ok": true
+        }
+      ],
+      "step": "sign in to codex from the app's terminal box"
+    }
+  ]
+}

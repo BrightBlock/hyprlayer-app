@@ -1,0 +1,111 @@
+{
+  "scenario": "agent_conflicts",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "conflicts": [
+              ".agents/skills/commit: folder",
+              ".claude/agents/adjudicator.md: file",
+              ".claude/agents/herald.md: file",
+              ".claude/skills/commit: folder"
+            ],
+            "ok": false
+          },
+          "guard": "it says what is in the way in every folder the CLI fills",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "unchanged": true
+          },
+          "guard": "it moves and deletes nothing",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "error": "binary_too_old"
+          },
+          "guard": "settling them needs a newer CLI",
+          "ok": true
+        }
+      ],
+      "step": "repair with the CLI from before setup"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "conflicts": [
+              ".claude/agents/adjudicator.md: file"
+            ],
+            "unchanged": true
+          },
+          "guard": "it lists the ones still open, and changes nothing",
+          "ok": true
+        }
+      ],
+      "step": "repair with the CLI that settles conflicts"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "answer": {
+              "conflicts": [
+                {
+                  "kept": true,
+                  "kind": "file",
+                  "path": "$SANDBOX/home/.claude/agents/herald.md"
+                }
+              ],
+              "installed": true,
+              "kept": [
+                "$SANDBOX/home/.claude/agents/herald.md"
+              ],
+              "replaced": [
+                {
+                  "backup": "$SANDBOX/home/backup/adjudicator.md",
+                  "path": "$SANDBOX/home/.claude/agents/adjudicator.md"
+                }
+              ]
+            },
+            "asked_as_listed": true
+          },
+          "guard": "the CLI gets both paths as they were listed, and the answer names the backup",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "last": "--no-backup"
+          },
+          "guard": "a backup is made unless the person turns it off",
+          "ok": true
+        }
+      ],
+      "step": "the person replaces one and keeps one"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "error": "exec_failed",
+            "unchanged": true
+          },
+          "guard": "its error reaches the person",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "error": "agent_files_need_reinstall",
+            "unchanged": true
+          },
+          "guard": "agent files that need a reinstall first have an error of their own",
+          "ok": true
+        }
+      ],
+      "step": "the CLI refuses a choice"
+    }
+  ]
+}

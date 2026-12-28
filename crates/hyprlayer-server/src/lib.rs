@@ -29,6 +29,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use hyprlayer_core::process::binaries::MachinePath;
 use hyprlayer_core::{
     AgentControlEndpoint, CoreError, HyprlayerRuntime, RuntimeEnvironment, RuntimeOptions,
     RuntimePaths,
@@ -280,6 +281,64 @@ pub fn executable_sha256(path: &Path) -> Option<String> {
     Some(format!("{:x}", hasher.finalize()))
 }
 
+fn machine_path_reader() -> Option<MachinePath> {
+    #[cfg(debug_assertions)]
+    if let Some(file) = std::env::var_os("HYPRLAYER_USER_PATH_FILE") {
+        return Some(Arc::new(move || {
+            let path = std::fs::read_to_string(&file).ok()?;
+            Some(path.trim_end().into())
+        }));
+    }
+    #[cfg(windows)]
+    return Some(Arc::new(registry_path));
+    #[cfg(not(windows))]
+    None
+}
+
+#[cfg(windows)]
+fn registry_path() -> Option<std::ffi::OsString> {
+    use std::ffi::{OsStr, OsString};
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+    const MACHINE: &str = "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment";
+    let paths: Vec<OsString> = [
+        (HKEY_LOCAL_MACHINE, MACHINE),
+        (HKEY_CURRENT_USER, "Environment"),
+    ]
+    .into_iter()
+    .filter_map(|(root, key)| registry_string(root, key, "Path"))
+    .collect();
+    (!paths.is_empty()).then(|| paths.join(OsStr::new(";")))
+}
+
+#[cfg(windows)]
+fn registry_string(
+    root: windows_sys::Win32::System::Registry::HKEY,
+    key: &str,
+    value: &str,
+) -> Option<std::ffi::OsString> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::System::Registry::{RRF_RT_REG_SZ, RegGetValueW};
+    const LONGEST_VARIABLE: usize = 32_768;
+    let wide = |text: &str| -> Vec<u16> { text.encode_utf16().chain([0]).collect() };
+    let (key, value) = (wide(key), wide(value));
+    let mut text = vec![0u16; LONGEST_VARIABLE];
+    let mut bytes = (text.len() * size_of::<u16>()) as u32;
+    // SAFETY: both names end in a NUL, and `bytes` is the size of the buffer `text` owns.
+    let status = unsafe {
+        RegGetValueW(
+            root,
+            key.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            text.as_mut_ptr().cast(),
+            &mut bytes,
+        )
+    };
+    let read = text.iter().position(|unit| *unit == 0)?;
+    (status == 0).then(|| std::ffi::OsString::from_wide(&text[..read]))
+}
+
 async fn serve() -> i32 {
     let (config_dir, data_dir) = app_dirs();
     let log_dir = logging::log_dir(&data_dir);
@@ -310,6 +369,9 @@ async fn serve() -> i32 {
     let fatal_path = runtime_fatal_path(&app_data_dir);
 
     let mut options = RuntimeOptions::new(environment, paths);
+    if let Some(read) = machine_path_reader() {
+        options = options.with_machine_path(read);
+    }
     match std::env::current_exe() {
         Ok(ctl) => {
             options = options.with_agent_control(AgentControlEndpoint {
