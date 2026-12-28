@@ -8,7 +8,7 @@ use super::super::sync::{
     PendingTurn, SyncEffect, SyncInput, SyncState, attributed, held_summary, transition,
     turn_openers,
 };
-use super::delivery::{flush_unless_ended, resolve, settle_folded};
+use super::delivery::{flush_unless_ended, resolve, settle_folded, settle_unconfirmed};
 use super::dispatch::{apply_held, end_stream, report_held, trim_held};
 use super::restore::{idle_view, resync};
 use super::{Ctx, Divider, Effect, Link, Pull, Revs, SessionEntry, Until, epoch_advanced, stamp};
@@ -154,7 +154,10 @@ pub fn pull_failed(entry: &mut SessionEntry, error: WireError, ctx: &Ctx) -> Vec
 }
 
 fn pull_finished(entry: &mut SessionEntry, fetched: Option<(Revs, u32)>, ctx: &Ctx) -> Vec<Effect> {
-    let mut effects = settle_folded(entry, ctx);
+    let mut effects = settle_folded(entry, false, ctx);
+    if entry.link == Link::Attached && ctx.send_now {
+        effects.extend(settle_unconfirmed(entry, ctx));
+    }
     let (device, first_seq) = match &entry.pull {
         Pull::Running {
             device, first_seq, ..

@@ -288,7 +288,7 @@ impl AgentControlService<'_> {
         let Some(leaving) = leaving else { return };
         let sessions = self.runtime.sessions();
         tokio::select! {
-            () = sessions.await_exit(session_id, &leaving) => {}
+            _ = sessions.await_exit(session_id, &leaving) => {}
             () = self.runtime.child_notices.server_stopping() => {}
         }
     }

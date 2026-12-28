@@ -159,7 +159,7 @@ impl Ledger {
                 };
                 self.closed(owed).all_logged()
             }
-            SessionEvent::Rewound {} => self.closed(Debt::Stopped).all_logged(),
+            SessionEvent::Rewound { .. } => self.closed(Debt::Stopped).all_logged(),
             SessionEvent::CommandLifecycle {
                 command_uuid,
                 state,

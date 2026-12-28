@@ -372,10 +372,9 @@ impl SessionModel {
                     Vec::new()
                 });
             }
-            Msg::Cancelled(id, withdrawn) => self.step(cx, |e, _| {
-                store::cancelled(e, &id, withdrawn);
-                Vec::new()
-            }),
+            Msg::Cancelled(id, withdrawn) => {
+                self.step(cx, |e, ctx| store::cancelled(e, &id, withdrawn, ctx))
+            }
             Msg::Withdrawn(taken) => self.step(cx, |e, ctx| store::withdrawn(e, &taken, ctx)),
             Msg::StopDue(stop) => self.step(cx, |e, ctx| store::stop_check(e, stop, ctx)),
             Msg::Reload(Ok(live)) => self.step(cx, |e, _| store::reload(e, live)),

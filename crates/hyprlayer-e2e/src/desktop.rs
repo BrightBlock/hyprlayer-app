@@ -167,6 +167,18 @@ impl Shell {
         Self::open_with(io, sandbox, "proxy", None)
     }
 
+    pub fn open_again(io: &Io, sandbox: &Sandbox, proxy: Option<Proxy>) -> Self {
+        Self::launch(
+            io,
+            sandbox,
+            sandbox.root.join("proxy"),
+            proxy,
+            false,
+            true,
+            |c| c,
+        )
+    }
+
     /// Another launch on the same desktop dirs takes a fresh `proxy` name; `omarchy` is the
     /// Omarchy state dir it follows.
     pub fn open_with(
@@ -751,8 +763,9 @@ impl Shell {
             .simulate_window_visibility_change(self.window.into(), visibility);
     }
 
-    pub fn quit(self) {
+    pub fn quit(self) -> Option<Proxy> {
         self.cx.update(|cx| cx.quit());
+        self.proxy
     }
 
     fn input(&mut self, events: impl IntoIterator<Item = PlatformInput>) {

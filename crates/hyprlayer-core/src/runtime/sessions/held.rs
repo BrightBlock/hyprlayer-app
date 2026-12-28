@@ -30,6 +30,7 @@ pub(super) struct Hold<'a> {
     pub attachments: &'a [String],
     pub author: Option<ClientRef>,
     pub sender: Option<MessageSender>,
+    pub from_person: bool,
 }
 
 pub(super) async fn hold(rt: &HyprlayerRuntime, session_id: &str, hold: Hold<'_>) {
@@ -47,6 +48,7 @@ pub(super) async fn hold(rt: &HyprlayerRuntime, session_id: &str, hold: Hold<'_>
         sender,
         project_path,
         resent: false,
+        from_person: hold.from_person,
     };
     let db = rt.db.clone();
     if let Err(e) = blocking(move || db.hold_message(&held)).await {
@@ -88,6 +90,7 @@ pub(crate) async fn keep_across_restart(
         attachments: &[],
         author: Some(author),
         sender: None,
+        from_person: false,
     };
     hold(rt, session_id, kept).await;
     nonce
@@ -155,7 +158,7 @@ pub(super) async fn recover_late_hold(rt: &HyprlayerRuntime, session_id: &str, n
     let held = match blocking(move || db.held_messages(&sid)).await {
         Ok(held) => held
             .into_iter()
-            .find(|held| held.nonce == nonce && !held.resent),
+            .find(|held| held.nonce == nonce && !held.resent && !held.from_person),
         Err(e) => {
             tracing::warn!("session {session_id}: its held messages were not read: {e}");
             return;
@@ -196,7 +199,14 @@ pub(super) async fn resend(rt: &HyprlayerRuntime, session_id: &str, driver: &Arc
         lost,
         "it was sent again after the session restarted, and the session stopped again before reading it",
     );
+    let read = driver.read_before(resend.iter().map(|held| held.nonce.clone()).collect());
+    let read = read.await;
     for held in resend {
+        let sent_by_desktop = held.from_person && !is_shown(rt, session_id, &held.nonce).await;
+        if sent_by_desktop || read.contains(&held.nonce) {
+            release(rt, session_id, &held.nonce).await;
+            continue;
+        }
         send_again(
             rt,
             session_id,
@@ -221,6 +231,10 @@ pub(super) async fn send_dropped(rt: &HyprlayerRuntime, session_id: &str, nonces
         }
     };
     for held in held.into_iter().filter(|h| nonces.contains(&h.nonce)) {
+        if held.from_person {
+            release(rt, session_id, &held.nonce).await;
+            continue;
+        }
         rt.session_registry.unclaim(session_id, &held.nonce).await;
         send_again(
             rt,
@@ -273,7 +287,8 @@ async fn send_again(
         &held.text,
         &held.attachments,
     );
-    let _cleared = match held.sender.is_none() && !is_notice(&held) {
+    let is_letter = held.sender.is_none() && !held.from_person && !is_notice(&held);
+    let _cleared = match is_letter {
         true => match rt
             .agent_control()
             .clear_letter(session_id, &held.nonce)
@@ -328,9 +343,27 @@ async fn send_again(
     }
 }
 
+pub(super) async fn drop_persons(rt: &HyprlayerRuntime, session_id: &str) {
+    let (db, sid) = (rt.db.clone(), session_id.to_string());
+    if let Err(e) = blocking(move || db.drop_persons_held(&sid)).await {
+        tracing::warn!("session {session_id}: a killed session's messages stay held: {e}");
+    }
+}
+
 pub(super) async fn is_shown(rt: &HyprlayerRuntime, session_id: &str, nonce: &str) -> bool {
     let (db, sid, nonce) = (rt.db.clone(), session_id.to_string(), nonce.to_string());
     blocking(move || db.shows_message(&sid, &nonce))
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!("session {session_id}: its log was not checked for a message: {e}");
+            false
+        })
+}
+
+// WHY: a desktop sends what it hears declined again under a new id, so the old one is spent.
+pub(super) async fn is_settled(rt: &HyprlayerRuntime, session_id: &str, nonce: &str) -> bool {
+    let (db, sid, nonce) = (rt.db.clone(), session_id.to_string(), nonce.to_string());
+    blocking(move || Ok(db.shows_message(&sid, &nonce)? || db.declines_message(&sid, &nonce)?))
         .await
         .unwrap_or_else(|e| {
             tracing::warn!("session {session_id}: its log was not checked for a message: {e}");
@@ -378,7 +411,8 @@ pub(crate) async fn sweep_after_restart(runtime: &Weak<HyprlayerRuntime>, goals:
                         }
                     }
                 }
-                session.lead || (session.archived_at.is_none() && waiting.notice)
+                session.lead
+                    || (session.archived_at.is_none() && (waiting.notice || waiting.from_person))
             }
             _ => false,
         };
@@ -396,6 +430,7 @@ pub(crate) async fn sweep_after_restart(runtime: &Weak<HyprlayerRuntime>, goals:
 struct Waiting {
     message: bool,
     notice: bool,
+    from_person: bool,
 }
 
 async fn waiting(rt: &HyprlayerRuntime, session_id: &str) -> Waiting {
@@ -405,7 +440,9 @@ async fn waiting(rt: &HyprlayerRuntime, session_id: &str) -> Waiting {
         .unwrap_or_default();
     let mut waiting = Waiting::default();
     for held in held {
-        if is_notice(&held) {
+        if held.from_person {
+            waiting.from_person = true;
+        } else if is_notice(&held) {
             waiting.notice |= !is_stale_notice(rt, &held.text).await;
         } else {
             waiting.message |= held.author.as_ref().is_some_and(ClientRef::is_agent);

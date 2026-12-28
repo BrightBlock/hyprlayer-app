@@ -11,6 +11,7 @@ export const title = "A stop, and the background commands and notices that come 
 
 const prompts: Record<string, string> = {
   person: "your message",
+  agent: "another session's message",
   notice: "a notice from hyprlayer",
   wake: "the restart's wake",
   background: "a background command that ended",

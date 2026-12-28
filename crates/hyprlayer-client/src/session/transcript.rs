@@ -264,6 +264,8 @@ pub struct SessionView {
     pub call_times: HashMap<String, CallTimes>,
     #[serde(skip)]
     pub declined: HashSet<String>,
+    #[serde(skip)]
+    pub removed: HashSet<String>,
     /// Undecided permission cards currently in `items`.
     #[serde(skip)]
     open_permissions: usize,
@@ -298,6 +300,7 @@ impl SessionView {
             queued_questions: Vec::new(),
             call_times: HashMap::new(),
             declined: HashSet::new(),
+            removed: HashSet::new(),
             open_permissions: 0,
             open_assistant_idx: None,
         }
@@ -1173,7 +1176,8 @@ fn reduce_inner(view: &mut SessionView, event: &SessionEvent, seq: Option<i64>) 
             true
         }
 
-        SessionEvent::Rewound {} => {
+        SessionEvent::Rewound { removed } => {
+            view.removed.extend(removed.iter().cloned());
             append(view, ItemKind::Rewound, false, seq);
             true
         }

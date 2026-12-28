@@ -418,7 +418,7 @@ async fn rewind(client: &RpcClient, id: &str, user_turn: u32) -> (bool, Vec<Stri
         recv_until(&mut events, |seen| seen.iter().any(is_turn_done)).await;
     }
     let log = (client.get_session_log(id.to_string()).await).expect("the log");
-    let rewound = (log.iter()).rposition(|row| matches!(row.event, SessionEvent::Rewound {}));
+    let rewound = (log.iter()).rposition(|row| matches!(row.event, SessionEvent::Rewound { .. }));
     let logged: Vec<String> = log[rewound.map_or(0, |at| at + 1)..]
         .iter()
         .filter_map(|row| match &row.event {

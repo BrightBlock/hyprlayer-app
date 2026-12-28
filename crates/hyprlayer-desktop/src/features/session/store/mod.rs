@@ -574,8 +574,8 @@ pub use controls::{
 };
 pub use delivery::{
     can_cut_to_send, cancel_queued_message, cancelled, deliver_message, flush_queued_message,
-    forwarded, hand_back, hand_over, handed_back_by, send_failed, send_message, send_waiting_now,
-    settle_delivered,
+    forwarded, hand_back, hand_over, handed_back_by, reask, send_failed, send_message,
+    send_waiting_now, settle_delivered,
 };
 pub use dispatch::{apply_event, apply_held, dispatch, trim_held};
 pub use restore::{

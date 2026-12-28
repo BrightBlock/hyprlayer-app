@@ -264,7 +264,7 @@ impl HyprlayerRuntime {
         if let Ok(orphans) = db.list_orphans() {
             cut_off.extend(orphans.iter().map(|(_, session, _)| session.clone()));
             if !orphans.is_empty() {
-                let reaped = reap_orphans(&db, &orphans).await;
+                let Reaped { reaped, running } = reap_orphans(&db, &orphans).await;
                 // A pid may since belong to something else; the program says.
                 let described: Vec<String> = orphans
                     .iter()
@@ -281,7 +281,7 @@ impl HyprlayerRuntime {
                         described.join("; ")
                     );
                 }
-                if let Err(e) = db.queue_orphan_wakes() {
+                if let Err(e) = db.queue_orphan_wakes(&running) {
                     tracing::warn!(
                         "could not queue wakes for the sessions a previous run cut off: {e}"
                     );
@@ -1109,8 +1109,12 @@ impl HyprlayerRuntime {
     }
 }
 
-/// Kills the harness a cut-off session left running, so its relaunch is the only one; returns the pids signalled.
-async fn reap_orphans(db: &Db, orphans: &[(i64, String, f64)]) -> HashSet<i64> {
+pub(crate) struct Reaped {
+    reaped: HashSet<i64>,
+    pub(crate) running: HashSet<i64>,
+}
+
+pub(crate) async fn reap_orphans(db: &Db, orphans: &[(i64, String, f64)]) -> Reaped {
     use crate::process::orphan;
 
     let mut reaped = HashSet::new();
@@ -1146,18 +1150,24 @@ async fn reap_orphans(db: &Db, orphans: &[(i64, String, f64)]) -> HashSet<i64> {
         orphan::kill_group(*pid as u32);
         reaped.insert(*pid);
     }
+    let stubborn = outlasting(reaped.clone()).await;
+    for pid in &stubborn {
+        tracing::warn!("orphan pid {pid} was still running after {ORPHAN_EXIT_WAIT:?}; killing it");
+        orphan::kill_group_now(*pid as u32);
+    }
+    let running = outlasting(stubborn).await;
+    Reaped { reaped, running }
+}
+
+async fn outlasting(mut pids: HashSet<i64>) -> HashSet<i64> {
     let deadline = tokio::time::Instant::now() + ORPHAN_EXIT_WAIT;
-    while reaped
-        .iter()
-        .any(|pid| orphan::cmdline(*pid as u32).is_some())
-    {
-        if tokio::time::Instant::now() >= deadline {
-            tracing::warn!("a reaped orphan was still running after {ORPHAN_EXIT_WAIT:?}");
-            break;
+    loop {
+        pids.retain(|pid| crate::process::orphan::cmdline(*pid as u32).is_some());
+        if pids.is_empty() || tokio::time::Instant::now() >= deadline {
+            return pids;
         }
         tokio::time::sleep(ORPHAN_POLL).await;
     }
-    reaped
 }
 
 #[cfg(unix)]

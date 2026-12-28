@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OptionalExtension, Row, ToSql, Transaction, params};
 use serde::{Deserialize, Serialize};
@@ -273,7 +275,11 @@ const COLS: &str = "id, workstream_id, stage, harness, claude_session_id, cwd, s
                     cost_usd, started_at, ended_at, exit_summary, title, archived_at, \
                     origin, parent_session_id, effort, requested_permission_mode, \
                     (SELECT e.kind FROM session_events e
-                      WHERE e.session_id = sessions.id AND e.kind IN ('userMessage', 'turnDone')
+                      WHERE e.session_id = sessions.id
+                        AND (e.kind IN ('userMessage', 'turnDone')
+                             OR (e.kind = 'commandLifecycle'
+                                 AND json_extract(e.payload, '$.state') = 'started'
+                                 AND json_extract(e.payload, '$.cause.kind') = 'message'))
                       ORDER BY e.seq DESC LIMIT 1) AS last_turn_kind, \
                     (SELECT e.created_at FROM session_events e WHERE e.session_id = sessions.id
                       ORDER BY e.seq DESC LIMIT 1) AS last_active_at, \
@@ -295,7 +301,7 @@ fn is_working(state: SessionState, last_turn_kind: Option<&str>) -> bool {
         SessionState::Starting
         | SessionState::AwaitingPermission
         | SessionState::AwaitingQuestion => true,
-        SessionState::Running => last_turn_kind == Some("userMessage"),
+        SessionState::Running => matches!(last_turn_kind, Some("userMessage" | "commandLifecycle")),
         _ => false,
     }
 }
@@ -1376,6 +1382,19 @@ impl Db {
         })
     }
 
+    pub fn declines_message(&self, session_id: &str, client_message_id: &str) -> Result<bool> {
+        self.with(|conn| {
+            conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM session_events
+                                WHERE session_id = ?1 AND kind = 'commandLifecycle'
+                                  AND json_extract(payload, '$.state') = 'cancelled'
+                                  AND json_extract(payload, '$.commandUuid') = ?2)",
+                params![session_id, client_message_id],
+                |row| row.get(0),
+            )
+        })
+    }
+
     pub fn count_user_messages(&self, session_id: &str) -> Result<usize> {
         self.with(|conn| {
             let n: i64 = conn.query_row(
@@ -1680,7 +1699,7 @@ impl Db {
         })
     }
 
-    pub fn queue_orphan_wakes(&self) -> Result<()> {
+    pub fn queue_orphan_wakes(&self, running: &HashSet<i64>) -> Result<()> {
         self.with(|conn| {
             let tx = conn.unchecked_transaction()?;
             tx.execute(
@@ -1688,7 +1707,12 @@ impl Db {
                  SELECT DISTINCT session_id, 0 FROM orphan_pids",
                 [],
             )?;
-            tx.execute("DELETE FROM orphan_pids", [])?;
+            let pids: Vec<i64> = (tx.prepare("SELECT pid FROM orphan_pids")?)
+                .query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            for pid in pids.iter().filter(|pid| !running.contains(pid)) {
+                tx.execute("DELETE FROM orphan_pids WHERE pid = ?1", [pid])?;
+            }
             tx.commit()
         })
     }
@@ -1754,8 +1778,8 @@ impl Db {
         self.with(|conn| {
             conn.execute(
                 "INSERT OR REPLACE INTO held_messages
-                 (session_id, nonce, text, prompt_name, author_id, author_device, sender, project_path, resent, attachments)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                 (session_id, nonce, text, prompt_name, author_id, author_device, sender, project_path, resent, attachments, from_person)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                 params![
                     held.session_id,
                     held.nonce,
@@ -1767,6 +1791,7 @@ impl Db {
                     held.project_path,
                     held.resent,
                     attachments,
+                    held.from_person,
                 ],
             )?;
             Ok(())
@@ -1822,9 +1847,9 @@ impl Db {
             let tx = conn.unchecked_transaction()?;
             let (lost, resend): (Vec<_>, Vec<_>) = held_rows(&tx, session_id)?
                 .into_iter()
-                .partition(|held| held.resent);
+                .partition(|held| held.resent && !held.from_person);
             tx.execute(
-                "DELETE FROM held_messages WHERE session_id = ?1 AND resent = 1",
+                "DELETE FROM held_messages WHERE session_id = ?1 AND resent = 1 AND from_person = 0",
                 params![session_id],
             )?;
             tx.execute(
@@ -1833,6 +1858,16 @@ impl Db {
             )?;
             tx.commit()?;
             Ok((resend, lost))
+        })
+    }
+
+    pub fn drop_persons_held(&self, session_id: &str) -> Result<()> {
+        self.with(|conn| {
+            conn.execute(
+                "DELETE FROM held_messages WHERE session_id = ?1 AND from_person = 1",
+                params![session_id],
+            )?;
+            Ok(())
         })
     }
 
@@ -1949,11 +1984,12 @@ pub struct HeldMessage {
     pub sender: Option<AgentCaller>,
     pub project_path: Option<String>,
     pub resent: bool,
+    pub from_person: bool,
 }
 
 fn held_rows(conn: &rusqlite::Connection, session_id: &str) -> rusqlite::Result<Vec<HeldMessage>> {
     let mut stmt = conn.prepare(
-        "SELECT session_id, nonce, text, prompt_name, author_id, author_device, sender, project_path, resent, attachments
+        "SELECT session_id, nonce, text, prompt_name, author_id, author_device, sender, project_path, resent, attachments, from_person
          FROM held_messages WHERE session_id = ?1 ORDER BY rowid",
     )?;
     let rows = stmt.query_map(params![session_id], |row| {
@@ -1985,6 +2021,7 @@ fn held_rows(conn: &rusqlite::Connection, session_id: &str) -> rusqlite::Result<
             sender,
             project_path: row.get(7)?,
             resent: row.get(8)?,
+            from_person: row.get(10)?,
         })
     })?;
     rows.collect()

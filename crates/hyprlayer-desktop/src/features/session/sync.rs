@@ -399,7 +399,7 @@ pub fn author_of(author: Option<&ClientRef>, self_id: Option<&str>) -> Option<Tu
 
 pub fn route(item: &SessionStreamItem, ctx: &RouteContext) -> Route {
     let event = &item.event;
-    if matches!(event, SessionEvent::Rewound {}) {
+    if matches!(event, SessionEvent::Rewound { .. }) {
         return Route::Reset;
     }
     if item.seq.is_some_and(|seq| seq <= ctx.applied_seq) {

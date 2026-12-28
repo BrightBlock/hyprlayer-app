@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use hyprlayer_models::{CutBy, GoalStatus, Harness, WorkstreamStatus};
+use hyprlayer_models::{CommandCause, CutBy, GoalStatus, Harness, WorkstreamStatus};
 use serde_json::Value;
 use tokio::task::JoinSet;
 
@@ -22,6 +22,7 @@ use super::held::is_notice;
 use super::service::{AppTurn, blocking};
 
 const CONCURRENT_WAKES: usize = 2;
+const CARRY_ON: &str = "Re-check what you were waiting on and carry on.";
 const QUOTED_CHARS: usize = 80;
 const STARTED_WAIT: Duration = Duration::from_secs(60);
 
@@ -295,7 +296,7 @@ async fn wake_one(rt: &HyprlayerRuntime, wake: &Wake, text: &str) -> Result<bool
 fn wake_text(wake: &Wake, children: &[String], restarted_at: &str) -> String {
     let harness = wake.session.harness.as_str();
     let stopped = if wake.tasks.is_empty() {
-        format!("Your {harness} process was stopped mid-turn.")
+        stopped(harness)
     } else {
         format!(
             "Your {harness} process and its background tasks ({}) were stopped.",
@@ -308,7 +309,7 @@ fn wake_text(wake: &Wake, children: &[String], restarted_at: &str) -> String {
              since. Say what ended, but do not start or go on with the stopped work until they write; \
              offer to, once."
         }
-        false => "Re-check what you were waiting on and carry on.",
+        false => CARRY_ON,
     };
     let mut text =
         format!("[from hyprlayer]\n\nhyprlayer restarted at {restarted_at}. {stopped} {next}");
@@ -322,6 +323,15 @@ fn wake_text(wake: &Wake, children: &[String], restarted_at: &str) -> String {
         ));
     }
     text
+}
+
+fn stopped(harness: &str) -> String {
+    format!("Your {harness} process was stopped mid-turn.")
+}
+
+pub(super) fn stopped_mid_turn(harness: Harness, log: &[SessionLogEntry]) -> String {
+    let (stopped, ends) = (stopped(harness.as_str()), chat_ends(log));
+    format!("[from hyprlayer]\n\n{stopped} {CARRY_ON}\n\n{ends}")
 }
 
 // WHY: claude outlives a killed server, finishes its reply and keeps the whole of it as said.
@@ -354,14 +364,16 @@ fn last_words(text: &str) -> String {
 }
 
 pub(crate) fn stop_stands(harness: Harness, log: &[SessionLogEntry]) -> bool {
-    let instructed = log.iter().rposition(|entry| {
-        matches!(&entry.event, SessionEvent::UserMessage { text, .. } if slash::instructs(harness, text))
+    let instructed = log.iter().rposition(|entry| match &entry.event {
+        SessionEvent::UserMessage { text, .. } => slash::instructs(harness, text),
+        event => is_agents_message(event),
     });
     log[instructed.unwrap_or(0)..]
         .iter()
         .fold((false, false), |(open, stopped), entry| {
             match &entry.event {
                 SessionEvent::UserMessage { .. } => (true, stopped),
+                event if is_agents_message(event) => (true, stopped),
                 SessionEvent::TurnDone { cut_by, .. } => {
                     (false, stopped || cut_by.is_some_and(CutBy::is_stop))
                 }
@@ -374,6 +386,17 @@ pub(crate) fn stop_stands(harness: Harness, log: &[SessionLogEntry]) -> bool {
         .1
 }
 
+fn is_agents_message(event: &SessionEvent) -> bool {
+    matches!(
+        event,
+        SessionEvent::CommandLifecycle {
+            state,
+            cause: Some(CommandCause::Message { .. }),
+            ..
+        } if state == "started"
+    )
+}
+
 pub(crate) fn open_background_tasks(log: &[SessionLogEntry]) -> Vec<String> {
     let since = log
         .iter()
@@ -382,7 +405,7 @@ pub(crate) fn open_background_tasks(log: &[SessionLogEntry]) -> Vec<String> {
                 entry.event,
                 SessionEvent::Relaunched { .. }
                     | SessionEvent::Exited { .. }
-                    | SessionEvent::Rewound {}
+                    | SessionEvent::Rewound { .. }
             )
         })
         .map_or(0, |boundary| boundary + 1);

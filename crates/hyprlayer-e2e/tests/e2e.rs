@@ -14,6 +14,7 @@ mod claude_driver_smoke;
 mod codex_driver_smoke;
 mod connection_backpressure;
 mod context_resets;
+mod crash_keeps_messages;
 mod crash_respawn;
 mod discover_gh_sign_in;
 mod doc_ids_respelled;

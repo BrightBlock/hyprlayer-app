@@ -1,0 +1,119 @@
+{
+  "scenario": "crash_keeps_messages",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "launches": [
+              "new alone",
+              "resume alone"
+            ]
+          },
+          "guard": "the new harness starts only once the old one is gone",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "read": true,
+            "restarted": true,
+            "sent": null
+          },
+          "guard": "the restarted session takes messages, before and after the old one's exit lands",
+          "ok": true
+        }
+      ],
+      "step": "a person restarts a harness that ignores its first signal"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "carryOn": true,
+            "hooks": 0,
+            "stopStands": false,
+            "woken": true
+          },
+          "guard": "the restart tells it to carry on, not that its stop still stands",
+          "ok": true
+        }
+      ],
+      "step": "the server crashes while another session's message, sent after a Stop, is worked on"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "read": 1,
+            "shown": 1,
+            "wakes": 1
+          },
+          "guard": "it is read once and shown once, and claude is told to carry on",
+          "ok": true
+        }
+      ],
+      "step": "a message the leftover claude read before the crash is not given again"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "carryOn": true,
+            "launches": [
+              "new alone",
+              "resume alone"
+            ],
+            "reads": 2,
+            "retried": true
+          },
+          "guard": "it goes on with the leftover's conversation, once the leftover is gone",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "promptNames": [
+              null,
+              "hyprlayer:restart"
+            ]
+          },
+          "guard": "the chat shows the line as hyprlayer's, not the user's",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "launches": [
+              "new alone",
+              "new alone"
+            ],
+            "retried": false,
+            "setAside": 1
+          },
+          "guard": "with no message in that conversation, it starts fresh with the prompt and keeps the file",
+          "ok": true
+        }
+      ],
+      "step": "Retry after a crash during the first message"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "read": 1,
+            "shown": 1
+          },
+          "guard": "claude reads it once after the restart, and the chat shows it once",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "killed": 0,
+            "stopped": 0
+          },
+          "guard": "one a Stop or a kill followed is not given again",
+          "ok": true
+        }
+      ],
+      "step": "the server stops right after a message is sent, before claude reads it"
+    }
+  ]
+}

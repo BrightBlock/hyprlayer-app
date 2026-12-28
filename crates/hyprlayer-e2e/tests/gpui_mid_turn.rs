@@ -1,6 +1,7 @@
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
+use hyprlayer_core::models::SessionLogEntry;
 use hyprlayer_core::{Harness, SessionEvent, Stage};
 use hyprlayer_desktop::features::session::store::STOP_ESCALATION;
 use hyprlayer_desktop::io::Io;
@@ -11,6 +12,7 @@ use hyprlayer_server::streams::StreamStartOpts;
 
 const SETTLE: Duration = Duration::from_secs(30);
 const PAST_THE_STOP_CHECK: Duration = Duration::from_secs(5);
+const QUIET: Duration = Duration::from_secs(3);
 
 fn queued(d: &Value) -> Vec<String> {
     d["session"]["queued"]
@@ -42,6 +44,10 @@ fn brief(d: &Value) -> Value {
 }
 
 fn turns_opened(sandbox: &Sandbox, session: &str) -> Vec<String> {
+    requests(sandbox, session, &["turn/start"])
+}
+
+fn requests(sandbox: &Sandbox, session: &str, methods: &[&str]) -> Vec<String> {
     std::fs::read_to_string(
         sandbox
             .root
@@ -52,9 +58,18 @@ fn turns_opened(sandbox: &Sandbox, session: &str) -> Vec<String> {
     .expect("codex's requests")
     .lines()
     .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-    .filter(|request| request["method"] == "turn/start")
+    .filter(|request| methods.contains(&request["method"].as_str().unwrap_or_default()))
     .map(|request| text(&request, "/params/input/0/text"))
     .collect()
+}
+
+fn user_messages(log: &[SessionLogEntry]) -> Vec<String> {
+    log.iter()
+        .filter_map(|row| match &row.event {
+            SessionEvent::UserMessage { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 #[test]
@@ -332,6 +347,112 @@ fn gpui_mid_turn() {
         asked_now && settled_now && now_perms == 0,
         json!({ "nowPermissions": now_perms }),
     );
+
+    let sent = || {
+        let rows = io.handle().block_on(client.get_session_log(id.clone()));
+        user_messages(&rows.expect("get_session_log"))
+    };
+    let rewind_to = |said: &str| {
+        let turn = sent().iter().rposition(|t| t == said).expect("the turn") as u32 + 1;
+        io.handle()
+            .block_on(client.rewind_session_stream(id.clone(), turn, None))
+            .map(|(_, _, _, events)| events)
+            .expect("rewind_session")
+    };
+    let given = |said: &str| {
+        let asked = requests(&sandbox, &id, &["turn/start", "turn/steer"]);
+        asked.iter().filter(|text| *text == said).count()
+    };
+
+    j.step("a connection lost twice sends a waiting message once");
+    shell.type_text("E2E_SLOW run it");
+    shell.key("enter");
+    let (working, _) = shell.wait(SETTLE, |d| last_kind(d) == Some("tool"));
+    shell.type_text("fifth note");
+    shell.key("enter");
+    let (waiting, _) = shell.wait(SETTLE, |d| queued(d) == ["fifth note"]);
+    let reached = shell.wait(SETTLE, |_| given("fifth note") == 1).0;
+    let mut back = true;
+    for _ in 0..2 {
+        shell.link().cut(true);
+        back &= shell.wait(SETTLE, |d| d["session"]["link"] == "detached").0;
+        shell.link().cut(false);
+        back &= shell.wait(SETTLE, |d| d["session"]["link"] == "attached").0;
+    }
+    shell.wait(QUIET, |_| false);
+    let d = shell.dump();
+    j.guard(
+        "it still waits, and codex was given it once",
+        working
+            && waiting
+            && reached
+            && back
+            && queued(&d) == ["fifth note"]
+            && given("fifth note") == 1,
+        json!({ "chat": brief(&d), "given": given("fifth note") }),
+    );
+
+    j.step("another device rewinds while this one is closed");
+    shell.type_text("sixth note");
+    shell.key("enter");
+    let (waiting, _) = shell.wait(SETTLE, |d| queued(d) == ["fifth note", "sixth note"]);
+    let reached = shell.wait(SETTLE, |_| given("sixth note") == 1).0;
+    let proxy = shell.quit();
+    let events = rewind_to("E2E_SLOW run it");
+    let mut shell = Shell::open_again(&io, &sandbox, proxy);
+    shell.wait(SETTLE, |d| painted(d, &row));
+    shell.click(&row);
+    shell.open_session(&ws, &id, SETTLE);
+    let (settled, _) = shell.wait(SETTLE, |d| {
+        painted(d, "composer:input") && idle(d) && queued(d).is_empty()
+    });
+    shell.click("composer:input");
+    shell.type_text("seventh note");
+    shell.key("enter");
+    shell.wait(SETTLE, |_| {
+        sent().last().is_some_and(|t| t == "seventh note")
+    });
+    let notes: Vec<String> = (sent().into_iter())
+        .filter(|t| ["fifth note", "sixth note", "seventh note"].contains(&t.as_str()))
+        .collect();
+    let (answered, d) = shell.wait(SETTLE, |d| idle(d) && last_kind(d) == Some("assistant"));
+    j.guard(
+        "what waited is sent once and in order, before what is written next",
+        waiting
+            && reached
+            && settled
+            && answered
+            && notes == ["fifth note", "sixth note", "seventh note"],
+        json!({ "sent": notes, "chat": brief(&d) }),
+    );
+    drop(events);
+
+    j.step("another device rewinds past a message this one never saw taken in");
+    shell.type_text("E2E_LONG rewound");
+    shell.key("enter");
+    let (working, _) = shell.wait(SETTLE, |d| last_kind(d) == Some("tool"));
+    shell.link().stalled.store(true, Ordering::Relaxed);
+    shell.type_text("eighth note");
+    shell.key("enter");
+    let (taken, _) = shell.wait(SETTLE, |_| sent().iter().any(|t| t == "eighth note"));
+    let proxy = shell.quit();
+    let events = rewind_to("E2E_LONG rewound");
+    (proxy.as_ref().expect("the proxy"))
+        .stalled
+        .store(false, Ordering::Relaxed);
+    let mut shell = Shell::open_again(&io, &sandbox, proxy);
+    shell.wait(SETTLE, |d| painted(d, &row));
+    shell.click(&row);
+    shell.open_session(&ws, &id, SETTLE);
+    shell.wait(SETTLE, |d| painted(d, "composer:input") && idle(d));
+    shell.wait(QUIET, |_| false);
+    let d = shell.dump();
+    j.guard(
+        "it is not sent again",
+        working && taken && queued(&d).is_empty() && given("eighth note") == 1,
+        json!({ "chat": brief(&d), "given": given("eighth note") }),
+    );
+    drop(events);
 
     shell.quit();
     j.finish();

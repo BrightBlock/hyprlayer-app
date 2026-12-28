@@ -116,6 +116,7 @@ struct Inbox {
     cut: bool,
     /// Our messages claude has yet to settle; their frames are ours to swallow.
     own: HashSet<String>,
+    given: HashSet<String>,
     /// Being withdrawn: claude's `cancelled` for these is the user's, not a drop.
     cancelling: HashSet<String>,
     /// Stdout ended: `Exited` follows, and the relay stores nothing after it.
@@ -172,6 +173,17 @@ impl Inbox {
         self.disarm(wire);
         let at = self.waiting.iter().position(|w| w.wire == wire)?;
         Some(self.waiting.remove(at).echo)
+    }
+
+    // WHY: claude keeps the uuid in its history, takes nothing but a uuid, and skips one it has seen.
+    fn wire_id(&mut self, client_message_id: Option<&str>) -> String {
+        let wire = client_message_id
+            .and_then(|id| uuid::Uuid::try_parse(id).ok())
+            .map(|id| id.to_string())
+            .filter(|id| !self.given.contains(id))
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        self.given.insert(wire.clone());
+        wire
     }
 
     fn disarm(&mut self, wire: &str) {
@@ -793,10 +805,9 @@ impl ClaudeDriver {
             author: None,
             attachments: Vec::new(),
         };
-        // Minted here: a client's id need not be the uuid claude expects.
-        let wire = uuid::Uuid::new_v4().to_string();
-        let line = protocol::user_turn_json(&self.session_id, text, &wire);
         let mut inbox = lock(&self.inbox);
+        let wire = inbox.wire_id(client_message_id);
+        let line = protocol::user_turn_json(&self.session_id, text, &wire);
         if inbox.ended {
             return Err(CoreError::SessionNotFound {
                 session_id: self.session_id.clone(),
@@ -1100,13 +1111,28 @@ impl ClaudeDriver {
     }
 
     async fn transcript_user_uuids(&self) -> Vec<String> {
+        self.with_transcript(parse_transcript_user_uuids).await
+    }
+
+    pub async fn read_before(&self, ids: Vec<String>) -> HashSet<String> {
+        if ids.is_empty() {
+            return HashSet::new();
+        }
+        self.with_transcript(move |history| messages_read(history, &ids))
+            .await
+    }
+
+    async fn with_transcript<T: Default + Send + 'static>(
+        &self,
+        read: impl FnOnce(&str) -> T + Send + 'static,
+    ) -> T {
         let session_id = self.session_id.clone();
         let claude_config_dir = self.claude_config_dir.clone();
         let cwd = self.cwd.clone();
         tokio::task::spawn_blocking(move || {
             transcript_path(&session_id, claude_config_dir.as_deref(), Some(&cwd))
-                .and_then(|p| std::fs::read_to_string(p).ok())
-                .map(|c| parse_transcript_user_uuids(&c))
+                .and_then(|p| std::fs::read(p).ok())
+                .map(|history| read(&String::from_utf8_lossy(&history)))
                 .unwrap_or_default()
         })
         .await
@@ -1894,6 +1920,30 @@ pub(crate) fn transcript_path(
     None
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Leftover {
+    None,
+    Unread(PathBuf),
+    Read,
+}
+
+pub(crate) fn leftover(session_id: &str, claude_config_dir: &Path, cwd: &Path) -> Leftover {
+    let Some(file) = transcript_path(session_id, Some(claude_config_dir), Some(cwd)) else {
+        return Leftover::None;
+    };
+    let kept = std::fs::read(&file).unwrap_or_default();
+    match parse_transcript_user_uuids(&String::from_utf8_lossy(&kept)).is_empty() {
+        true => Leftover::Unread(file),
+        false => Leftover::Read,
+    }
+}
+
+pub(crate) fn set_aside(file: &Path) -> std::io::Result<()> {
+    let aside = file.with_extension(format!("{}.unread", uuid::Uuid::new_v4()));
+    tracing::info!("{} moved to {}", file.display(), aside.display());
+    std::fs::rename(file, aside)
+}
+
 fn keyed_transcript(projects: &Path, cwd: &Path, filename: &str) -> PathBuf {
     projects
         .join(super::memory::project_key(&super::memory::canonical(cwd)))
@@ -1920,6 +1970,23 @@ pub fn relocate_transcript(
     }
     std::fs::copy(source, &dest)?;
     Ok(true)
+}
+
+fn messages_read(history: &str, ids: &[String]) -> HashSet<String> {
+    history
+        .lines()
+        .filter(|line| ids.iter().any(|id| line.contains(id.as_str())))
+        .filter_map(|line| {
+            let row: Value = serde_json::from_str(line).ok()?;
+            let id = match row.get("type")?.as_str()? {
+                "user" => row.get("uuid"),
+                "attachment" => row.pointer("/attachment/source_uuid"),
+                _ => None,
+            };
+            id?.as_str().map(str::to_string)
+        })
+        .filter(|id| ids.contains(id))
+        .collect()
 }
 
 /// The uuids of the app's user turns, in order: what a rewind ordinal indexes.

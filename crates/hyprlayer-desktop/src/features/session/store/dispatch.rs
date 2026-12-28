@@ -10,7 +10,8 @@ use super::super::sync::{
 };
 use super::controls::respond_permission;
 use super::delivery::{
-    flush_queued_message, hand_back, hand_over, handed_back_by, settle_delivered, settle_unechoed,
+    drop_removed, flush_queued_message, hand_back, hand_over, handed_back_by, settle_delivered,
+    settle_unechoed,
 };
 use super::sync::{pull_now, sync_input};
 use super::{Ctx, Effect, Hold, Link, Pull, SessionEntry, is_awaiting, stamp};
@@ -38,6 +39,9 @@ pub(super) fn receive(entry: &mut SessionEntry, frame: SessionFrame, ctx: &Ctx) 
     );
     match routed {
         Route::Reset => {
+            if let SessionEvent::Rewound { removed } = &item.event {
+                drop_removed(entry, removed);
+            }
             let reset_rev = entry.sync.as_ref().map_or(0, |s| s.reset_rev);
             if item.rev > reset_rev {
                 sync_input(entry, SyncInput::Reset, ctx)

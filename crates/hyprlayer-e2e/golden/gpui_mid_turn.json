@@ -265,6 +265,200 @@
         }
       ],
       "step": "send now withdraws a Codex approval without marking it denied"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "chat": {
+              "composer": "",
+              "kinds": [
+                "user",
+                "assistant",
+                "user",
+                "tool",
+                "interrupted",
+                "user",
+                "assistant",
+                "user",
+                "tool",
+                "interrupted",
+                "user",
+                "assistant",
+                "user",
+                "tool",
+                "interrupted",
+                "user",
+                "interrupted",
+                "user",
+                "assistant",
+                "user",
+                "tool",
+                "user",
+                "assistant",
+                "user",
+                "tool",
+                "interrupted",
+                "user",
+                "assistant",
+                "user",
+                "assistant",
+                "user",
+                "tool",
+                "permission",
+                "interrupted",
+                "user",
+                "assistant",
+                "user",
+                "tool"
+              ],
+              "link": "attached",
+              "queued": [
+                "fifth note"
+              ],
+              "state": "running",
+              "streaming": true
+            },
+            "given": 1
+          },
+          "guard": "it still waits, and codex was given it once",
+          "ok": true
+        }
+      ],
+      "step": "a connection lost twice sends a waiting message once"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "chat": {
+              "composer": "",
+              "kinds": [
+                "user",
+                "assistant",
+                "user",
+                "tool",
+                "interrupted",
+                "user",
+                "assistant",
+                "user",
+                "tool",
+                "interrupted",
+                "user",
+                "assistant",
+                "user",
+                "tool",
+                "interrupted",
+                "user",
+                "interrupted",
+                "user",
+                "assistant",
+                "user",
+                "tool",
+                "user",
+                "assistant",
+                "user",
+                "tool",
+                "interrupted",
+                "user",
+                "assistant",
+                "user",
+                "assistant",
+                "user",
+                "tool",
+                "permission",
+                "interrupted",
+                "user",
+                "assistant",
+                "rewound",
+                "user",
+                "assistant",
+                "user",
+                "assistant",
+                "user",
+                "assistant"
+              ],
+              "link": "attached",
+              "queued": [],
+              "state": "running",
+              "streaming": false
+            },
+            "sent": [
+              "fifth note",
+              "sixth note",
+              "seventh note"
+            ]
+          },
+          "guard": "what waited is sent once and in order, before what is written next",
+          "ok": true
+        }
+      ],
+      "step": "another device rewinds while this one is closed"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "chat": {
+              "composer": "",
+              "kinds": [
+                "user",
+                "assistant",
+                "user",
+                "tool",
+                "interrupted",
+                "user",
+                "assistant",
+                "user",
+                "tool",
+                "interrupted",
+                "user",
+                "assistant",
+                "user",
+                "tool",
+                "interrupted",
+                "user",
+                "interrupted",
+                "user",
+                "assistant",
+                "user",
+                "tool",
+                "user",
+                "assistant",
+                "user",
+                "tool",
+                "interrupted",
+                "user",
+                "assistant",
+                "user",
+                "assistant",
+                "user",
+                "tool",
+                "permission",
+                "interrupted",
+                "user",
+                "assistant",
+                "rewound",
+                "user",
+                "assistant",
+                "user",
+                "assistant",
+                "user",
+                "assistant",
+                "rewound"
+              ],
+              "link": "attached",
+              "queued": [],
+              "state": "running",
+              "streaming": false
+            },
+            "given": 1
+          },
+          "guard": "it is not sent again",
+          "ok": true
+        }
+      ],
+      "step": "another device rewinds past a message this one never saw taken in"
     }
   ]
 }

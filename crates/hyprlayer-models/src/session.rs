@@ -350,7 +350,10 @@ pub enum SessionEvent {
         #[serde(default)]
         reason: Option<RelaunchReason>,
     },
-    Rewound {},
+    Rewound {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        removed: Vec<String>,
+    },
     ProtocolError {
         detail: String,
         raw: String,

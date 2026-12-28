@@ -14,7 +14,7 @@ use crate::agent::{AgentDriver, OpenPrompt};
 use crate::claude::{ExitOutcome, SessionEvent, SessionState, TurnStatus};
 use crate::error::{CoreError, Result};
 use crate::runtime::attribution::{self, DocAttribution};
-use crate::store::session_event_codec::encode_raw_event;
+use crate::store::session_event_codec::{decode_raw_event, encode_raw_event};
 use crate::store::{
     ApplySessionEventOutcome, Db, FieldOp, LogCursor, MeasuredContext, PageFrom, SessionLogEntry,
     SessionRowMutation, SessionStop, StoredEvent,
@@ -1014,7 +1014,9 @@ impl ActorState {
         arrivals: &mut mpsc::Receiver<Arrival>,
     ) -> Result<RewindOutcome> {
         let mut live_rewound = false;
-        if let Some((driver, ordinal)) = &live {
+        // WHY: a message still waiting in the harness goes with it, or it would run after the rewind.
+        let waits = !self.reservations.is_empty() || !self.lapsed.is_empty();
+        if let Some((driver, ordinal)) = live.as_ref().filter(|_| !waits) {
             match driver.rewind_to_ordinal(*ordinal).await {
                 Ok(()) => live_rewound = true,
                 Err(e) => {
@@ -1049,7 +1051,9 @@ impl ActorState {
         self.epoch += 1;
         self.seq = cutoff;
 
-        let boundary = SessionEvent::Rewound {};
+        let boundary = SessionEvent::Rewound {
+            removed: removed.iter().flat_map(messages_of).collect(),
+        };
         let kind = boundary.kind();
         if let Ok(payload) = encode_raw_event(&boundary) {
             let seq = self.seq;
@@ -1394,6 +1398,15 @@ impl ActorState {
                     ..
                 }
         ) || unreportable_exit;
+        if let SessionEvent::CommandLifecycle {
+            command_uuid,
+            state,
+            ..
+        } = &event
+            && state == "cancelled"
+        {
+            self.release_reservation(command_uuid);
+        }
         let suppress_live = matches!(event, SessionEvent::UserMessage { .. });
         let exited = matches!(event, SessionEvent::Exited { .. });
         let kept_streams = exited && std::mem::take(&mut self.keep_streams) && unreportable_exit;
@@ -2088,6 +2101,7 @@ impl ActorState {
     }
 
     fn release_reservation(&mut self, id: &str) {
+        self.lapsed.retain(|(lapsed, _)| lapsed != id);
         if self.reservations.remove(id).is_some() {
             self.announce_revision(self.current_author(), None);
         }
@@ -2142,6 +2156,16 @@ impl ActorState {
                 },
             });
         });
+    }
+}
+
+pub(super) fn messages_of(stored: &StoredEvent) -> Vec<String> {
+    match decode_raw_event(&stored.payload) {
+        Ok(SessionEvent::UserMessage {
+            client_message_id, ..
+        }) => client_message_id.into_iter().collect(),
+        Ok(SessionEvent::Rewound { removed }) => removed,
+        _ => Vec::new(),
     }
 }
 
@@ -2237,7 +2261,7 @@ fn row_mutation_for(event: &SessionEvent) -> SessionRowMutation {
             state: FieldOp::Set(SessionState::AwaitingQuestion),
             ..Default::default()
         },
-        SessionEvent::Rewound {} => SessionRowMutation {
+        SessionEvent::Rewound { .. } => SessionRowMutation {
             state: FieldOp::Set(SessionState::Running),
             ..Default::default()
         },

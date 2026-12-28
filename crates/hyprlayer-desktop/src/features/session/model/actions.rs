@@ -531,12 +531,7 @@ impl SessionModel {
                     } else {
                         store::landed(entry, &send.client_message_id);
                         if handed_back {
-                            store::hand_back(
-                                entry,
-                                &store::HandBack::Declined(send.client_message_id.clone()),
-                                true,
-                            )
-                            .1
+                            store::reask(entry, &send.client_message_id, ctx)
                         } else {
                             Vec::new()
                         }
