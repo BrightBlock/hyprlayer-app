@@ -1,0 +1,69 @@
+{
+  "scenario": "notes_junctions_swapped",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": [
+            true,
+            true
+          ],
+          "guard": "are symlinks, with no guards",
+          "ok": true
+        }
+      ],
+      "step": "links made where Windows allows symlinks"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "left_over": [],
+            "lost": [],
+            "others": true,
+            "stayed": true
+          },
+          "guard": "it stays, with its guards, and the others are swapped",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "left_over": [],
+            "lost": [],
+            "swapped": true
+          },
+          "guard": "the next look swaps it",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "junction": true
+          },
+          "guard": "a junction of the person's own stays",
+          "ok": true
+        }
+      ],
+      "step": "a junction that can't be moved while it is swapped"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "waits": true
+          },
+          "guard": "get their guards and aren't swapped",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "lost": [],
+            "swapped": true
+          },
+          "guard": "are swapped once it is closed",
+          "ok": true
+        }
+      ],
+      "step": "junctions in a workstream with an open terminal"
+    }
+  ]
+}

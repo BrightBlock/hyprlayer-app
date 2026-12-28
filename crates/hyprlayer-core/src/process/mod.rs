@@ -23,6 +23,7 @@ use tokio::sync::Notify;
 use crate::error::{CoreError, Result};
 
 pub use executable::{copy_executable, write_executable};
+pub(crate) use finish::stop_watch;
 pub use finish::{begin_stop, end_runs, finish_runs};
 pub use holds::{RepoTurn, repo_holds, repo_turn};
 use sessions::{Fate, RunRecord};
@@ -50,7 +51,7 @@ pub struct Exec {
     timeout: Duration,
     stop_window: Option<Duration>,
     exclusive: Option<PathBuf>,
-    holding: Option<Arc<dyn RunHold>>,
+    holding: Vec<Arc<dyn RunHold>>,
     repo: Option<PathBuf>,
     writing: Option<Writing>,
     fate: Fate,
@@ -83,7 +84,7 @@ impl Exec {
             timeout: DEFAULT_TIMEOUT,
             stop_window: Some(finish::STOP_WINDOW),
             exclusive: None,
-            holding: None,
+            holding: Vec::new(),
             repo: None,
             writing: None,
             fate: Fate::Ends,
@@ -155,7 +156,7 @@ impl Exec {
 
     // WHY: a lock the caller took keeps holding for the run's life, past a stop that drops the caller.
     pub fn holding(mut self, lock: Arc<dyn RunHold>) -> Self {
-        self.holding = Some(lock);
+        self.holding.push(lock);
         self
     }
 
@@ -205,8 +206,11 @@ impl Exec {
         })
     }
 
-    pub async fn run(self) -> Result<ExecOutput> {
-        let output = self.run_unchecked().await?;
+    pub(crate) fn timeout_duration(&self) -> Duration {
+        self.timeout
+    }
+
+    pub(crate) fn check_status(&self, output: ExecOutput) -> Result<ExecOutput> {
         if output.exit_code == Some(0) {
             Ok(output)
         } else {
@@ -216,6 +220,11 @@ impl Exec {
                 stderr_tail: tail(&output.stderr, STDERR_TAIL_CHARS),
             })
         }
+    }
+
+    pub async fn run(self) -> Result<ExecOutput> {
+        let output = self.run_unchecked().await?;
+        self.check_status(output)
     }
 
     pub async fn run_unchecked(&self) -> Result<ExecOutput> {
@@ -407,8 +416,10 @@ impl Exec {
             None => Mode::Unfed,
         })?;
         let group = GroupGuard::new(&child, self.fate)?;
-        if let (Some(hold), Some(pid)) = (&self.holding, child.id()) {
-            hold.spawned(pid);
+        if let Some(pid) = child.id() {
+            for hold in &self.holding {
+                hold.spawned(pid);
+            }
         }
         let cancel = Arc::new(Notify::new());
         let run = Run {
@@ -446,6 +457,27 @@ impl Exec {
 
     fn program_display(&self) -> String {
         self.program.display().to_string()
+    }
+}
+
+pub fn try_lock_exclusive(lock: &std::path::Path) -> Result<Option<std::fs::File>> {
+    if let Some(parent) = lock.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(lock)?;
+    match file.try_lock() {
+        Ok(()) => {
+            let holder = lock.with_extension("holder");
+            let stamp = format!("{} {:?}", std::process::id(), std::time::SystemTime::now());
+            let _ = std::fs::write(&holder, stamp);
+            Ok(Some(file))
+        }
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(e)) => Err(CoreError::Io(e)),
     }
 }
 
@@ -571,7 +603,7 @@ struct Run {
     cancel: Arc<Notify>,
     ends_with_child: bool,
     _held: Option<std::fs::File>,
-    _holding: Option<Arc<dyn RunHold>>,
+    _holding: Vec<Arc<dyn RunHold>>,
     _repo: Option<holds::RepoHold>,
     _live: finish::Live,
 }

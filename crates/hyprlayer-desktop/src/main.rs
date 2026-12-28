@@ -41,6 +41,10 @@ fn main() {
         std::process::exit(1);
     }
     logging::init(&paths.log);
+    let cli_auto_update = launch.cli_auto_update_enabled(
+        cfg!(feature = "packaged"),
+        std::env::var("HYPRLAYER_AUTO_UPDATE_CLI").ok().as_deref(),
+    );
     let mut config = Config::new(identifier, paths, launch.attach.map(Target::LocalProfile))
         .unwrap_or_else(|e| {
             log::error!("cannot prepare the profile dirs: {e}");
@@ -56,6 +60,7 @@ fn main() {
         &config.identifier,
         launch.profile_dir.as_deref(),
     );
+    config.cli_auto_update = cli_auto_update;
     log::info!(
         "hyprlayer-native starting: pid {}, {}, {} build, {}/{}, protocol {}, server: {}, data {}, logs {}",
         std::process::id(),

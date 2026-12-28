@@ -3,13 +3,17 @@ use std::env;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use hyprlayer_models::RuntimeEvent;
 use serde::{Deserialize, Serialize};
-use tokio::sync::RwLock;
+use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock, broadcast};
 
-use crate::error::Result;
-use crate::process::Exec;
+use crate::error::{CoreError, Result};
+use crate::process::{Exec, RunHold};
+
+const CLI_UPDATE_WAIT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -114,6 +118,10 @@ struct Probed {
     file: Option<BinaryFingerprint>,
 }
 
+struct CliReadHold(#[allow(dead_code)] OwnedRwLockReadGuard<()>);
+
+impl RunHold for CliReadHold {}
+
 pub struct BinaryResolver {
     augmented_path: RwLock<OsString>,
     overrides: RwLock<HashMap<BinaryKind, PathBuf>>,
@@ -122,6 +130,10 @@ pub struct BinaryResolver {
     cwd: PathBuf,
     #[cfg_attr(not(unix), allow(dead_code))]
     shell: Option<OsString>,
+    // WHY: only try_write_owned may take the write side; callers such as project
+    // removal re-enter read_owned while already holding a read guard.
+    cli_gate: Arc<RwLock<()>>,
+    changed: OnceLock<broadcast::Sender<RuntimeEvent>>,
 }
 
 impl BinaryResolver {
@@ -144,6 +156,20 @@ impl BinaryResolver {
             generation: AtomicU64::new(0),
             cwd: environment.process_cwd.clone(),
             shell: environment.var("SHELL").map(OsString::from),
+            cli_gate: Arc::new(RwLock::new(())),
+            changed: OnceLock::new(),
+        }
+    }
+
+    pub fn announce_to(&self, events: broadcast::Sender<RuntimeEvent>) {
+        let _ = self.changed.set(events);
+    }
+
+    pub async fn refresh_cli(&self) {
+        self.invalidate(BinaryKind::Hyprlayer).await;
+        self.redetect().await;
+        if let Some(events) = self.changed.get() {
+            let _ = events.send(RuntimeEvent::BinariesChanged);
         }
     }
 
@@ -195,6 +221,32 @@ impl BinaryResolver {
         std::iter::once(("PATH".to_string(), path))
             .chain(overlay)
             .collect()
+    }
+
+    pub async fn resolve_command(&self, name: &str) -> Option<PathBuf> {
+        let path = self.augmented_path.read().await.clone();
+        which_in_augmented(name, &path, &self.cwd)
+    }
+
+    pub async fn enter_cli_command(&self, command_timeout: Duration) -> Result<Arc<dyn RunHold>> {
+        self.enter_cli_command_for(command_timeout.min(CLI_UPDATE_WAIT))
+            .await
+    }
+
+    pub async fn enter_cli_command_for(&self, wait: Duration) -> Result<Arc<dyn RunHold>> {
+        tokio::time::timeout(wait, self.cli_gate.clone().read_owned())
+            .await
+            .map(|guard| Arc::new(CliReadHold(guard)) as Arc<dyn RunHold>)
+            .map_err(|_| CoreError::CliUpdating)
+    }
+
+    pub fn try_lock_cli_update(&self) -> Option<OwnedRwLockWriteGuard<()>> {
+        self.cli_gate.clone().try_write_owned().ok()
+    }
+
+    pub async fn invalidate(&self, kind: BinaryKind) {
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        self.cache.write().await.remove(&kind);
     }
 
     pub async fn resolve(&self, kind: BinaryKind) -> Option<PathBuf> {
@@ -256,6 +308,13 @@ impl BinaryResolver {
             self.cache.write().await.insert(kind, probed);
         }
         status
+    }
+
+    // WHY: probed each time, since a tool can be updated while the server runs and `status` keeps its answer.
+    pub(crate) async fn found(&self, kind: BinaryKind) -> Option<(PathBuf, Option<[u64; 3]>)> {
+        let status = self.probe(kind).await;
+        let version = status.version.as_deref().and_then(parse_semver);
+        status.path.map(|path| (PathBuf::from(path), version))
     }
 
     /// A missing tool is looked for again on every ask, so a launch right after an install

@@ -24,6 +24,7 @@ mod names;
 mod notes;
 mod platforms;
 mod preflight;
+mod processes;
 mod prune;
 mod publish;
 mod release;
@@ -31,9 +32,11 @@ mod retract;
 mod setup;
 mod site;
 mod smoke;
+mod sweep;
 mod ui;
 mod unit_tests;
 mod version;
+mod volumes;
 mod windows;
 mod zig;
 
@@ -99,6 +102,12 @@ cargo xtask [--dry-run] <command>
   prune-target --run -- cargo <args…>
       Runs one cargo step with its JSON messages on and records the units they name, pass or fail, in
       <build-dir>/hl-prune.json; exits with the step's code.
+  sweep [--list] [--under <dir> | --now <dir>]
+      What the gate and `cargo xtask e2e` end with: this run's copied servers, a throwaway copy's own build output,
+      then what is finished on this host: builds of this repo that sat idle and that nothing uses, and old labelled
+      Docker target volumes (AGENTS.md \"What cleans up when\"). --list only prints what would go and what stays,
+      and why; --under looks only below <dir>, --now does not wait for it to be idle. HYPRLAYER_SWEEP=list only
+      prints for this, prune-target and the E2E commands too, and HYPRLAYER_SWEEP=off removes nothing.
   check-server-compat [--root <repo>]
       Fails when the app calls an RPC that MIN_SERVER_VERSION's server lacks or has with another signature.
   changelog-entry <version> --since <tag> [--promote] [--headless] [--root <repo>]
@@ -138,6 +147,10 @@ fn main() -> ExitCode {
         Some("prune-target") => repo_root().and_then(|root| {
             cmd::set_dry_run(dry);
             prune::cli(&root, &rest[1..])
+        }),
+        Some("sweep") => repo_root().and_then(|root| {
+            cmd::set_dry_run(dry);
+            sweep::cli(&root, &rest[1..])
         }),
         _ => run(raw).map(|()| 0),
     };

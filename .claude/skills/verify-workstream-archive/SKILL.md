@@ -60,27 +60,30 @@ one goes in the spec and in this table, with how archive confirms it is gone.
 | Holder | Released by | Confirmed by |
 |---|---|---|
 | `watch` | `WatchHandle::release`, index/watcher.rs:34 | `configure` after the unwatches; notify's Windows thread answers it only after closing their handles (watcher.rs:44) |
-| `terminal` | `TerminalRegistry::remove_for_workstream` (runtime/terminal_registry.rs:101) → `PtySession::kill_all` (terminal/mod.rs:816) ends the terminal's job | `PtySession::released` (terminal/mod.rs:849): the job has no processes; awaited in `stop_for_archive` (workstreams.rs:2216) |
+| `terminal` | `TerminalRegistry::remove_for_workstream` (runtime/terminal_registry.rs:101) → `PtySession::kill_all` (terminal/mod.rs:816) ends the terminal's job | `PtySession::released` (terminal/mod.rs:849): the job has no processes; awaited in `stop_for_archive` (workstreams.rs:2230) |
 | `script` | `ScriptRegistry::clear_workstream` (runtime/script_registry.rs:153), a `PtySession` | as `terminal` |
 | `archive_script` | what the Archive script left running: `Run::drive` ends its job once the script exits (`ends_with_child`, runtime/scripts.rs) | `end_tree` (process/mod.rs): the job has no processes, before the run returns and the archive goes on |
-| `harness` | `end_quietly_and_await_exit` (workstreams.rs:2202) | `SupervisedChild::wait` (process/mod.rs:957) returns only once the harness's job is empty, before the session leaves the registry |
+| `harness` | `end_quietly_and_await_exit` (workstreams.rs:2216) | `SupervisedChild::wait` (process/mod.rs:957) returns only once the harness's job is empty, before the session leaves the registry |
 
 | Model action | Code |
 |---|---|
-| `Start` | `stop_for_archive`, workstreams.rs:2184 (called at 2005), then the watch release at workstreams.rs:2062 |
+| `Start` | `stop_for_archive`, workstreams.rs:2198 (called at 2019), then the watch release at workstreams.rs:2076 |
 | `Released(h)` | the OS closing the handles: a job emptying, notify's thread closing a directory handle |
 | `Stopped` | the waits above |
-| `Move` with retries | `move_worktree`, worktree/manager.rs:815; `MOVE_RETRY_BACKOFFS` (manager.rs:16) |
-| rollback re-arm | `watch.insert` on a failed move, workstreams.rs:2084 |
-| `Look`, `Prune` | `prune_listed`, `prune` and `hold`, worktree/manager.rs:674, 703 and 779; git only lists (`clean_ignored`, manager.rs:547), with the worktree's own folder held (`hold_root`, manager.rs:753) |
-| `Refuse` | `ensure_git_removes`, manager.rs:646 |
-| `TakeOut`, `Remove` | `take_out_links` (manager.rs:625), then `git worktree remove`: `WorktreeManager::remove` (manager.rs:419) and `remove_claude_layout` (hook.rs:298) |
+| `Move` with retries | `move_worktree`, worktree/manager.rs:823; `MOVE_RETRY_BACKOFFS` (manager.rs:17) |
+| rollback re-arm | `watch.insert` on a failed move, workstreams.rs:2098 |
+| `Look`, `Prune` | `prune_listed`, `prune` and `hold`, worktree/manager.rs:682, 711 and 787; git only lists (`clean_ignored`, manager.rs:549), with the worktree's own folder held (`hold_root`, manager.rs:761) |
+| `Refuse` | `ensure_git_removes`, manager.rs:654 |
+| `TakeOut`, `Remove` | `take_out_links` (manager.rs:633), then `git worktree remove`: `WorktreeManager::remove` (manager.rs:421) and `remove_claude_layout` (hook.rs:298) |
 
 ## What it leaves out
 
 - A Lead's `commit_workstream` runs git and its hooks in the worktree only while it
   holds the workstream's lock (`commit_lead_worktree`, `hold_unarchived`), which
   `archive_inner` takes too, so no commit is running at the move.
+- The look at the notes links (`look_after_all_notes`, runtime/notes.rs) writes in a
+  worktree only while it holds that same lock. Before it takes the lock it opens the
+  worktree's `.git` file and lists `thoughts/` for a moment, which the move's retries cover.
 - Waits are bounded (5 s per terminal set and per harness tree). A process that
   outlives its bound reaches the move, which then retries and may roll back.
 - A process a terminal started with `CREATE_BREAKAWAY_FROM_JOB` leaves the job on

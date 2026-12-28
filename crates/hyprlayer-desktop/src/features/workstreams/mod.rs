@@ -94,7 +94,9 @@ impl Navigation {
                     Ok(_) => Toast::new("Thoughts links repaired", Tone::Ok).body(title),
                     Err(e) => {
                         log::warn!("{}: {}", e.code, e.message);
-                        Toast::new("Couldn't repair thoughts links", Tone::Bad).body(e.message)
+                        let why = [Some(e.message), e.remedy];
+                        let body = why.into_iter().flatten().collect::<Vec<_>>().join(" ");
+                        Toast::new("Couldn't repair thoughts links", Tone::Bad).body(body)
                     }
                 };
                 this.show_toast(toast, cx);

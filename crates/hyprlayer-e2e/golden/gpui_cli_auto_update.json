@@ -1,0 +1,306 @@
+{
+  "scenario": "gpui_cli_auto_update",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "launchPolicyOk": true,
+            "log": [],
+            "recorded": null
+          },
+          "guard": "dev build and isolated launches stay off unless HYPRLAYER_AUTO_UPDATE_CLI=1",
+          "ok": true
+        }
+      ],
+      "step": "dev builds and isolated packaged launches do not trigger automatic CLI updates"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "log": [],
+            "recorded": null
+          },
+          "guard": "server without feature stays connected and runs nothing",
+          "ok": true
+        }
+      ],
+      "step": "older server without cli_auto_update connects without running an update"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "backoff": {
+              "reason": "belowFloorBackoff",
+              "status": "skipped"
+            },
+            "backoffLog": [],
+            "current": "1.6.5",
+            "log": [
+              "brew update",
+              "hyprlayer self-update --check"
+            ],
+            "recorded": null
+          },
+          "guard": "1.6.5 up to date does not record version, backs off within 24h, and leaves 1.6.6 retryable next day",
+          "ok": true
+        }
+      ],
+      "step": "1.6.5 up to date is treated as below the 1.6.6 floor and backed off for a day"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "current": "1.6.5",
+            "log": [
+              "brew update",
+              "hyprlayer self-update --check",
+              "brew fetch hyprlayer",
+              "brew upgrade hyprlayer"
+            ],
+            "recorded": null
+          },
+          "guard": "failed attempt runs once, keeps 1.6.5, and leaves version unrecorded",
+          "ok": true
+        }
+      ],
+      "step": "a day later 1.6.6 is on offer, and a failed upgrade does not record the version"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "current": "1.6.6",
+            "detected": "1.6.6",
+            "log": [
+              "brew update",
+              "hyprlayer self-update --check",
+              "brew fetch hyprlayer",
+              "brew upgrade hyprlayer"
+            ],
+            "recorded": "0.11.0"
+          },
+          "guard": "upgrades once to 1.6.6, updates detected binary version, and records 0.11.0",
+          "ok": true
+        }
+      ],
+      "step": "next launch retries, refreshes stale tap, upgrades to 1.6.6, and emits BinariesChanged"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "log": []
+          },
+          "guard": "same app version runs zero package-manager commands",
+          "ok": true
+        }
+      ],
+      "step": "relaunching the same app version does not run again"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "log": [
+              "brew update",
+              "hyprlayer self-update --check"
+            ],
+            "recorded": "0.12.0"
+          },
+          "guard": "checks fresh tap, sees 1.6.6 up to date, skips upgrade, and records 0.12.0",
+          "ok": true
+        }
+      ],
+      "step": "next app version when CLI is already up to date checks once and skips upgrade"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "aur": {
+              "origin": "aur",
+              "reason": "unsupportedOrigin",
+              "status": "skipped"
+            },
+            "cargo": {
+              "origin": "cargo",
+              "reason": "unsupportedOrigin",
+              "status": "skipped"
+            },
+            "disabled": {
+              "reason": "disabledInConfig",
+              "status": "skipped"
+            },
+            "log": [],
+            "overridden": {
+              "reason": "userOverride",
+              "status": "skipped"
+            },
+            "scoop": {
+              "origin": "scoop",
+              "reason": "unsupportedOrigin",
+              "status": "skipped"
+            },
+            "unknown": {
+              "origin": "unknown",
+              "reason": "unsupportedOrigin",
+              "status": "skipped"
+            },
+            "windowsInstaller": {
+              "origin": "windowsInstaller",
+              "reason": "unsupportedOrigin",
+              "status": "skipped"
+            }
+          },
+          "guard": "every ineligible origin, disableUpdateCheck, and override is skipped with zero commands",
+          "ok": true
+        }
+      ],
+      "step": "respects disableUpdateCheck and leaves AUR, Unknown, Scoop, Cargo, WindowsInstaller and user overrides alone"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "log": [
+              "hyprlayer self-update --check",
+              "winget upgrade --id BrightBlock.Hyprlayer --exact --version 1.6.7 --source winget --silent --accept-package-agreements --accept-source-agreements --disable-interactivity"
+            ],
+            "winget": {
+              "from": "1.6.6",
+              "origin": "winget",
+              "status": "updated",
+              "to": "1.6.7"
+            }
+          },
+          "guard": "winget updates unattended with --version pinned",
+          "ok": true
+        }
+      ],
+      "step": "winget runs with unattended flags pinned to the checked version"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "newer": {
+              "status": "upToDate",
+              "version": "1.6.8"
+            },
+            "older": {
+              "from": "1.6.7",
+              "origin": "homebrew",
+              "status": "updated",
+              "to": "1.6.8"
+            },
+            "recorded": "0.20.0"
+          },
+          "guard": "newer desktop checks after the older run finishes and records 0.20.0",
+          "ok": true
+        }
+      ],
+      "step": "a newer desktop joining an in-flight check records its own version after"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "outcome": {
+              "from": "1.6.8",
+              "origin": "homebrew",
+              "status": "updated",
+              "to": "1.6.9"
+            },
+            "recorded": "0.21.0",
+            "secondAiFast": true
+          },
+          "guard": "auto-update waits non-queuing for the busy CLI to free up and completes in the same run",
+          "ok": true
+        }
+      ],
+      "step": "busy CLI at launch retries non-queuing in the same run once free"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "finishedBeforeUpgradeEnd": true,
+            "goneAfter": true,
+            "keptDuring": true,
+            "removeAfterOk": true,
+            "removeDuringCode": "cli_updating",
+            "upgrade": {
+              "from": "1.6.9",
+              "origin": "homebrew",
+              "status": "updated",
+              "to": "1.6.10"
+            },
+            "workstreamCreated": true
+          },
+          "guard": "workstream creation finishes during upgrade, removal is refused cleanly with nothing changed, and second removal cleans all of it",
+          "ok": true
+        }
+      ],
+      "step": "during a slow upgrade, creating a workstream succeeds and removing a project fails cleanly without losing notes cleanup"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "onceMapped": true,
+            "onceRuns": 2,
+            "refreshedVersion": "1.6.11",
+            "repeatCheckErr": true,
+            "repeatCheckRuns": 2,
+            "repeatImportErr": true,
+            "repeatImportRuns": 2,
+            "repeatNotMapped": true
+          },
+          "guard": "retries once leaving repo mapping and refreshed CLI version, and errors after two runs when it repeats",
+          "ok": true
+        }
+      ],
+      "step": "startup self-update retries a skipped CLI command once and errors if it repeats"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "longCloneCode": "cli_updating",
+            "longCreateCode": "cli_updating",
+            "longRolledBack": true,
+            "retryCloneOk": true,
+            "retryCreateOk": true,
+            "retryMapped": true,
+            "shortCloneOk": true,
+            "shortCreateOk": true,
+            "shortMapped": true
+          },
+          "guard": "short update lets clone and create succeed; longer update refuses both with rollback so retries succeed",
+          "ok": true
+        }
+      ],
+      "step": "clone and create wait through a short update, and roll back cleanly when an update exceeds the wait"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "failed": true,
+            "grandchildDead": true,
+            "recorded": "0.21.7",
+            "stdinEof": true,
+            "unblocked": true
+          },
+          "guard": "other RPCs stay unblocked, stdin is closed, timeout kills the process tree, and version stays unrecorded",
+          "ok": true
+        }
+      ],
+      "step": "hanging or prompting package manager does not block other RPCs and its process tree is killed"
+    }
+  ]
+}

@@ -1,0 +1,70 @@
+{
+  "scenario": "notes_junctions_made_again",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "after": {
+              "detail": "$SANDBOX/home/code/demo/thoughts",
+              "id": "thoughts.symlinks",
+              "label": "Repository thoughts/ links",
+              "remedy": null,
+              "status": "Pass"
+            },
+            "before": {
+              "detail": "`old-notes` has files under `thoughts/`. Checking it out or merging it here can overwrite or delete your notes.",
+              "id": "thoughts.symlinks",
+              "label": "Repository thoughts/ links",
+              "remedy": "Don't check out or merge `old-notes` here, or turn on Developer Mode (Settings > System > For developers).",
+              "status": "Fail"
+            }
+          },
+          "guard": "the project's settings don't show it again",
+          "ok": true
+        }
+      ],
+      "step": "make the links again once a warning's cause is gone"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "links": [
+              true,
+              true,
+              true
+            ],
+            "lost": [],
+            "row": {
+              "detail": "linked-$SUFFIX: Hyprlayer couldn't check this project's Git data for notes: failed to resolve path '$SANDBOX/home/hyprlayer/worktrees/demo/linked-$SUFFIX/./gone': The system cannot find the file specified.\r\n; class=Os (2); code=NotFound (-3)",
+              "id": "thoughts.symlinks",
+              "label": "Repository thoughts/ links",
+              "remedy": "Fix what `git status` reports in the project, or turn on Developer Mode (Settings > System > For developers).",
+              "status": "Fail"
+            }
+          },
+          "guard": "the project's settings say so, and its links stay",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "error": {
+              "code": "notes_unprotected",
+              "message": "Hyprlayer couldn't check this project's Git data for notes: failed to resolve path '$SANDBOX/home/hyprlayer/worktrees/demo/linked-$SUFFIX/./gone': The system cannot find the file specified.\r\n; class=Os (2); code=NotFound (-3)",
+              "remedy": "Fix what `git status` reports in the project, or turn on Developer Mode (Settings > System > For developers)."
+            },
+            "links": [
+              false,
+              false,
+              false
+            ]
+          },
+          "guard": "new links are refused there",
+          "ok": true
+        }
+      ],
+      "step": "the worktree's `.git` file points nowhere"
+    }
+  ]
+}
