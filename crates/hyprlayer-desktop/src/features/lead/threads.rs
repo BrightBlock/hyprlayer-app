@@ -51,7 +51,7 @@ async fn read_threads(
     client.list_lead_threads(project).await
 }
 
-pub(super) async fn read_thread(
+pub(crate) async fn read_thread(
     client: Arc<RpcClient>,
     id: String,
 ) -> Result<Option<LeadThread>, WireError> {

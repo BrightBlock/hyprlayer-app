@@ -167,6 +167,7 @@ impl Run {
             auth_open: store::open_auth_prompt(folded),
             compacting: false,
             agents: None,
+            letters: None,
         };
         rows::build(&folded.items, None, None, ctx).rows
     }

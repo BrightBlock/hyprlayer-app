@@ -53,6 +53,34 @@ fn incoming(dump: &Value) -> Vec<String> {
     .collect()
 }
 
+fn sent_lines(dump: &Value) -> Vec<String> {
+    (dump["shell"]["lead"]["chat"]
+        .as_array()
+        .into_iter()
+        .flatten())
+    .filter(|row| row["kind"] == "sent")
+    .map(|row| text(row, "/text"))
+    .collect()
+}
+
+fn call(tool: &str, input: &Value, answer: Result<&Value, &str>) -> [String; 2] {
+    let id = format!("toolu-{}", uuid::Uuid::new_v4());
+    let used = json!({ "type": "tool_use", "id": id, "name": format!("mcp__hyprlayer__{tool}"), "input": input });
+    let result = json!({
+        "type": "tool_result",
+        "tool_use_id": id,
+        "is_error": answer.is_err(),
+        "content": answer.map_or_else(str::to_string, Value::to_string),
+    });
+    let line = |kind: &str, role: &str, content: Value| {
+        json!({ "type": kind, "message": { "role": role, "content": [content] }, "session_id": "{sid}" }).to_string()
+    };
+    [
+        line("assistant", "assistant", used),
+        line("user", "user", result),
+    ]
+}
+
 fn question(dump: &Value) -> Vec<String> {
     (dump["painted"].as_array().into_iter().flatten())
         .filter_map(|id| id.as_str())
@@ -332,6 +360,59 @@ fn gpui_lead_reviews() {
     shell.click("lead-thread:back");
     let (chat, _) = shell.wait(SETTLE, |d| with_others(d)["reading"].is_null());
     j.guard("the arrow goes back to the Lead's chat", chat, json!({}));
+
+    j.step("the sending Lead's chat says what became of each message");
+    let fourth = json!({ "project": "orders-api", "summary": "Can it skip refunds?" });
+    let fourth = parsed(&io.handle().block_on(a.call("message_lead", fourth)));
+    let fourth_id = text(&fourth, "/id");
+    j.alias(&fourth_id, "$FOURTH");
+    let project = json!({ "project": "orders-api", "summary": "E2E_SENT" });
+    let reply = json!({ "thread_id": thread, "summary": "E2E_REPLY" });
+    let handed = json!({ "project": "orders-api", "title": "E2E_TITLE", "summary": "E2E_WORK" });
+    let calls = [
+        call("message_lead", &project, Ok(&first)),
+        call("message_lead", &reply, Ok(&second)),
+        call("hand_over", &handed, Ok(&work)),
+        call("message_lead", &project, Ok(&fourth)),
+        call(
+            "message_lead",
+            &project,
+            Err("that project has no Lead to message"),
+        ),
+    ];
+    goal_stub::control_for(&sandbox, &asker, "script", &calls.concat().join("\n"));
+    io.handle().block_on(message_lead(&mut j, &c, &shop));
+    let waiting = "Message to orders-api · waiting for approval";
+    let (told, d) = shell.wait(SETTLE, |d| {
+        sent_lines(d).len() == 5 && sent_lines(d).get(3).is_some_and(|line| line == waiting)
+    });
+    let before = sent_lines(&d);
+    std::fs::remove_file(
+        sandbox
+            .root
+            .join("goal-control")
+            .join(&asker)
+            .join("script"),
+    )
+    .expect("clear the script");
+    shell.click(&format!("lead-review:{fourth_id}:decline"));
+    let declined = "Message to orders-api · not sent · you declined it";
+    let (after, _) = shell.wait(SETTLE, |d| {
+        sent_lines(d).get(3).is_some_and(|line| line == declined)
+    });
+    j.guard(
+        "each is a Message to line: sent, not sent and why, or waiting until the user decides",
+        told && after
+            && before
+                == [
+                    "Message to orders-api · sent",
+                    declined,
+                    "Message to orders-api · sent",
+                    waiting,
+                    "Message to orders-api · not sent · that project has no Lead to message",
+                ],
+        json!({ "lines": before, "followsTheDecision": after }),
+    );
 
     j.step("in a narrow window and at the largest zoom, the card covers neither the composer nor an ask");
     goal_stub::control_for(&sandbox, &asker, "ask-question", "");

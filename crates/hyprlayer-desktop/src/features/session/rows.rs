@@ -13,6 +13,7 @@ use hyprlayer_core::Stage;
 use hyprlayer_core::models::ActionCount;
 use hyprlayer_core::models::session::{CutBy, ExitOutcome};
 use hyprlayer_core::tool_actions::tally;
+use hyprlayer_models::{LeadMessage, LeadMessageReceipt, LeadMessageState};
 use regex::Regex;
 use serde::Serialize;
 
@@ -42,7 +43,10 @@ pub struct Ctx<'a> {
     pub compacting: bool,
     /// The calls whose subagents the composer's drawer owns.
     pub agents: Option<&'a Lines>,
+    pub letters: Option<Letters<'a>>,
 }
+
+pub type Letters<'a> = &'a dyn Fn(&LeadMessageReceipt) -> Option<LeadMessage>;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Row {
@@ -189,6 +193,16 @@ impl Delivery {
             Some(why) => Self::NotSent { why },
             None if !message.waits && answer.trim_matches('"') == "queued" => Self::Queued,
             None => Self::Sent,
+        }
+    }
+
+    fn of_letter(state: LeadMessageState, reason: Option<&str>) -> Self {
+        match state {
+            LeadMessageState::Waiting => Self::Asking,
+            LeadMessageState::Sending | LeadMessageState::Delivered => Self::Sent,
+            LeadMessageState::Declined => Self::NotSent {
+                why: reason.unwrap_or("you declined it").to_string(),
+            },
         }
     }
 
@@ -702,6 +716,24 @@ fn introductions(items: &[TranscriptItem]) -> HashMap<&str, String> {
     senders.chain(subagents).collect()
 }
 
+fn receipt(item: &TranscriptItem) -> Option<LeadMessageReceipt> {
+    match &item.kind {
+        ItemKind::Tool {
+            name,
+            result: Some(result),
+            ..
+        } if tools::is_letter(name) => serde_json::from_str(&answer_text(&result.content)).ok(),
+        _ => None,
+    }
+}
+
+pub fn letter_threads(items: &[TranscriptItem]) -> HashSet<String> {
+    (items.iter())
+        .filter_map(receipt)
+        .map(|receipt| receipt.thread_id)
+        .collect()
+}
+
 fn held_sends(items: &[TranscriptItem]) -> HashSet<String> {
     items
         .iter()
@@ -1023,16 +1055,26 @@ impl<'a> Fold<'a> {
             return None;
         };
         let message = tools::sent_message(name, input)?;
-        let delivery = match Delivery::of(&message, result.as_ref(), self.ctx.busy) {
+        let receipt = receipt(item);
+        let letter = (receipt.as_ref().zip(self.ctx.letters)).and_then(|(r, letters)| letters(r));
+        let delivery = match (
+            Delivery::of(&message, result.as_ref(), self.ctx.busy),
+            &receipt,
+        ) {
             _ if self.asks(tool_use_id, result.is_some()) => Delivery::Asking,
-            Delivery::Sent if self.held.contains(tool_use_id) => Delivery::Held,
-            delivery => delivery,
+            (_, Some(receipt)) => Delivery::of_letter(
+                letter.as_ref().map_or(receipt.state, |letter| letter.state),
+                letter.as_ref().and_then(|letter| letter.reason.as_deref()),
+            ),
+            (Delivery::Sent, None) if self.held.contains(tool_use_id) => Delivery::Held,
+            (delivery, None) => delivery,
         };
+        let to = letter.map_or(message.to, |letter| letter.to);
         Some(Sent {
-            label: tools::message_to(&message.to, self.ctx.naming),
+            label: tools::message_to(&to, self.ctx.naming),
             result: result
                 .clone()
-                .filter(|_| message.waits || delivery.why().is_some()),
+                .filter(|_| message.waits || (receipt.is_none() && delivery.why().is_some())),
             text: message.text,
             delivery,
         })

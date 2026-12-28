@@ -37,6 +37,7 @@ pub(crate) fn image_cache_dump(cx: &App) -> Value {
 }
 mod images;
 mod items;
+mod letters;
 mod render;
 mod scroll;
 mod sync;
@@ -139,6 +140,7 @@ pub struct Transcript {
     /// `None` without a subagent drawer; else the spawned agents it was last built around.
     drawer: Option<Spawned>,
     history: Option<Entity<drawer::History>>,
+    letters: letters::LettersSent,
     _spawns: Vec<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
@@ -222,6 +224,7 @@ impl Transcript {
             previewing: None,
             drawer: None,
             history: None,
+            letters: letters::LettersSent::default(),
             _spawns: Vec::new(),
             plan_facts: HashMap::new(),
             plan_wide: Rc::default(),

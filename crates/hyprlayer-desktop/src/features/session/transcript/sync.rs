@@ -5,6 +5,7 @@ use std::time::Instant;
 use gpui::{App, Context};
 use hyprlayer_client::session::transcript::{ItemKind, ToolResult};
 use hyprlayer_core::Harness;
+use hyprlayer_models::LeadMessageReceipt;
 use hyprlayer_proto::WireError;
 use hyprlayer_ui::markdown;
 
@@ -77,6 +78,7 @@ pub(super) struct PlanFacts {
 
 impl Transcript {
     pub(super) fn rebuild(&mut self, cx: &mut Context<Self>) {
+        self.follow_letters(cx);
         let model = self.model.read(cx);
         let Some(entry) = model.entry() else {
             self.built = Built::default();
@@ -89,6 +91,7 @@ impl Transcript {
             .map(|spawned| subagents::lines(entry, spawned));
         let sends_now = model.sends_now(cx);
         let titles = |id: &str| agent_title(id, cx);
+        let letters = |receipt: &LeadMessageReceipt| self.letters.find(receipt, cx);
         let ctx = rows::Ctx {
             self_id: Some(model.self_id()),
             // `busy={working}`: a pending ask stops the spinners.
@@ -104,6 +107,7 @@ impl Transcript {
                 .or_else(|| store::open_failed_start(&entry.view)),
             compacting: entry.view.compacting,
             agents: lines.as_ref(),
+            letters: Some(&letters),
         };
         let built = rows::build(
             &entry.view.items,

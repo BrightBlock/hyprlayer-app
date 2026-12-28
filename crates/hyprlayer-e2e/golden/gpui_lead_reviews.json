@@ -180,6 +180,25 @@
       "guards": [
         {
           "evidence": {
+            "followsTheDecision": true,
+            "lines": [
+              "Message to orders-api · sent",
+              "Message to orders-api · not sent · you declined it",
+              "Message to orders-api · sent",
+              "Message to orders-api · waiting for approval",
+              "Message to orders-api · not sent · that project has no Lead to message"
+            ]
+          },
+          "guard": "each is a Message to line: sent, not sent and why, or waiting until the user decides",
+          "ok": true
+        }
+      ],
+      "step": "the sending Lead's chat says what became of each message"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "fits": [
               {
                 "apart": true,

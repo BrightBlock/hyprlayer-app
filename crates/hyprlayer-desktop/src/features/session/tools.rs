@@ -12,7 +12,9 @@ use hyprlayer_core::models::{ActionCount, ActionKind};
 use hyprlayer_core::tool_actions::{
     Call, TOKEN, classify, command_name, is_bookkeeping, mcp_parts, shell_command,
 };
-pub use hyprlayer_core::tool_actions::{Naming, SentMessage, Titles, base_name, parse_input};
+pub use hyprlayer_core::tool_actions::{
+    Naming, SentMessage, Titles, base_name, is_letter, parse_input,
+};
 use regex::Regex;
 use serde::Serialize;
 use serde_json::{Map, Value};
