@@ -9,10 +9,10 @@ description: Model-check the merge line with TLA+. It is the server's queue that
 branch. It has the line's rows, the runner that tests and merges the front of it, GitHub, the
 people and agents who change things meanwhile, and server crashes.
 
-The model matches the code at commit `4b03cbd59248e22c26329aeaeddaf9b85e397d5f`. To see what changed since:
+The model matches the code at commit `fdc133df1554f927ad587bc98e0bef342fe379eb`. To see what changed since:
 
 ```sh
-git diff 4b03cbd59248e22c26329aeaeddaf9b85e397d5f..HEAD -- crates/hyprlayer-core/src/merge_line crates/hyprlayer-core/src/runtime/merge_line \
+git diff fdc133df1554f927ad587bc98e0bef342fe379eb..HEAD -- crates/hyprlayer-core/src/merge_line crates/hyprlayer-core/src/runtime/merge_line \
   crates/hyprlayer-core/src/store/merge_lines.rs
 ```
 
