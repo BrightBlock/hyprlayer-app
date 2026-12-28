@@ -57,12 +57,6 @@ mod unix {
     /// The dialog's height above its key hints (observed 0.164.0: 7 rows).
     const REVIEW_ROWS: usize = 12;
     const ESC: &[u8] = b"\x1b";
-    /// The requests a codex TUI shows as an approval, each after its `PermissionRequest` hook.
-    const APPROVALS: [&str; 3] = [
-        "item/commandExecution/requestApproval",
-        "item/fileChange/requestApproval",
-        "item/permissions/requestApproval",
-    ];
 
     /// One app-server, run like the TUI (a login shell, in the worktree) with the agent's identity env.
     pub(crate) struct AppServerSpec {
@@ -119,6 +113,8 @@ mod unix {
         plan: bool,
         /// Until then the hooks' coarser mode stands in.
         mode_reported: bool,
+        default_approvals_reviewer: Option<String>,
+        approvals_reviewer: Option<String>,
         /// What the bar changed; a thread change is the thread's alone, so a new one takes them again.
         picked: Picks,
         approvals: Vec<Approval>,
@@ -130,6 +126,7 @@ mod unix {
             let replaced = self.thread.as_deref().is_some_and(|now| now != thread);
             if replaced {
                 self.turned = false;
+                self.approvals_reviewer = None;
             }
             replaced
         }
@@ -288,6 +285,19 @@ mod unix {
                 remote.stop();
                 return Err(e);
             }
+            let config_reader = Arc::downgrade(&remote);
+            tokio::spawn(async move {
+                let Some(remote) = config_reader.upgrade() else {
+                    return;
+                };
+                if let Ok(result) = remote.request("config/read", json!({})).await
+                    && let Some(reviewer) = result
+                        .pointer("/config/approvals_reviewer")
+                        .and_then(Value::as_str)
+                {
+                    remote.lock().default_approvals_reviewer = Some(reviewer.to_string());
+                }
+            });
             Ok(remote)
         }
 
@@ -338,6 +348,21 @@ mod unix {
 
         pub(crate) fn mode_reported(&self) -> bool {
             self.lock().mode_reported
+        }
+
+        pub(crate) fn has_open_approval(&self, ask: u64, except_hold: Option<&str>) -> bool {
+            self.lock().approvals.iter().any(|a| {
+                a.ask == Some(ask) && except_hold.is_none_or(|h| a.hold.as_deref() != Some(h))
+            })
+        }
+
+        pub(crate) fn auto_reviews_approvals(&self) -> bool {
+            let state = self.lock();
+            state
+                .approvals_reviewer
+                .as_deref()
+                .or(state.default_approvals_reviewer.as_deref())
+                .is_some_and(crate::codex::protocol::is_auto_reviewer)
         }
 
         pub(crate) fn alive(&self) -> bool {
@@ -505,28 +530,34 @@ mod unix {
                 }
                 return;
             }
+            if method == "serverRequest/resolved" {
+                let (approval, remaining) = {
+                    let mut state = self.lock();
+                    let approval = params.get("requestId").and_then(|id| {
+                        let at = state.approvals.iter().position(|a| a.id == *id)?;
+                        Some(state.approvals.remove(at))
+                    });
+                    let remaining = approval
+                        .as_ref()
+                        .and_then(|a| a.ask)
+                        .is_some_and(|ask| state.approvals.iter().any(|a| a.ask == Some(ask)));
+                    (approval, remaining)
+                };
+                let agents = self.agents.upgrade();
+                if let (Some(hold), Some(agents)) =
+                    (approval.as_ref().and_then(|a| a.hold.as_deref()), &agents)
+                {
+                    agents.release_hold(&self.terminal_id, hold);
+                }
+                if let (Some(ask), Some(agents)) = (approval.and_then(|a| a.ask), agents) {
+                    agents.approval_resolved(&self.terminal_id, ask, remaining);
+                }
+                return;
+            }
             if !self.ours(params) {
                 return;
             }
             match method {
-                // No hook says an approval was answered, and the call it allowed may run for
-                // minutes before its `PostToolUse`.
-                "serverRequest/resolved" => {
-                    let approval = params.get("requestId").and_then(|id| {
-                        let mut state = self.lock();
-                        let at = state.approvals.iter().position(|a| a.id == *id)?;
-                        Some(state.approvals.remove(at))
-                    });
-                    let agents = self.agents.upgrade();
-                    if let (Some(hold), Some(agents)) =
-                        (approval.as_ref().and_then(|a| a.hold.as_deref()), &agents)
-                    {
-                        agents.release_hold(&self.terminal_id, hold);
-                    }
-                    if let (Some(ask), Some(agents)) = (approval.and_then(|a| a.ask), agents) {
-                        agents.approval_resolved(&self.terminal_id, ask);
-                    }
-                }
                 "thread/status/changed" => {
                     match params.pointer("/status/type").and_then(Value::as_str) {
                         Some("active") => {
@@ -580,6 +611,7 @@ mod unix {
         fn ours(&self, params: &Value) -> bool {
             params
                 .get("threadId")
+                .or_else(|| params.get("conversationId"))
                 .and_then(Value::as_str)
                 .is_some_and(|id| self.lock().thread.as_deref() == Some(id))
         }
@@ -587,19 +619,26 @@ mod unix {
         /// The TUI's hook has folded by now: codex sends the request once its `PermissionRequest`
         /// hook returns, and the hook waits for the server.
         fn requested(self: &Arc<Self>, id: &Value, method: &str, params: &Value) {
-            if !APPROVALS.contains(&method) || !self.ours(params) {
+            let Some((tool, is_question)) = request_ask(method, params) else {
                 return;
-            }
-            let ask = self
+            };
+            let (ask, newly_asked) = self
                 .agents
                 .upgrade()
-                .and_then(|agents| agents.ask_of(&self.terminal_id));
-            let hold = self.hold(id, method, params);
+                .and_then(|agents| agents.remote_ask(&self.terminal_id, is_question))
+                .map_or((None, false), |(ask, newly)| (Some(ask), newly));
             self.lock().approvals.push(Approval {
                 id: id.clone(),
                 ask,
-                hold,
+                hold: None,
             });
+            let hold = self.hold(id, method, params);
+            if let Some(entry) = self.lock().approvals.iter_mut().rev().find(|a| a.id == *id) {
+                entry.hold = hold;
+            }
+            if newly_asked && let Some(agents) = self.agents.upgrade() {
+                agents.notify_spawner_asking(&self.terminal_id, tool);
+            }
         }
 
         fn hold(self: &Arc<Self>, id: &Value, method: &str, params: &Value) -> Option<String> {
@@ -635,6 +674,7 @@ mod unix {
             };
             let model = text(&["model"]);
             let effort = text(&["effort", "reasoningEffort"]);
+            let reviewer = text(&["approvalsReviewer"]);
             let plan = settings
                 .pointer("/collaborationMode/mode")
                 .and_then(Value::as_str)
@@ -657,6 +697,9 @@ mod unix {
                 }
                 if effort.is_some() {
                     state.effort.clone_from(&effort);
+                }
+                if reviewer.is_some() {
+                    state.approvals_reviewer = reviewer;
                 }
                 if let Some(plan) = plan {
                     state.plan = plan;
@@ -1010,6 +1053,46 @@ mod unix {
         }
     }
 
+    type AskTool = (String, Option<String>);
+
+    fn request_ask(method: &str, params: &Value) -> Option<(Option<AskTool>, bool)> {
+        let str_field = |key: &str| params.get(key).and_then(Value::as_str).map(str::to_string);
+        match method {
+            "item/commandExecution/requestApproval" => {
+                Some((Some(("Bash".into(), str_field("command"))), false))
+            }
+            "item/fileChange/requestApproval" => {
+                Some((Some(("Edit".into(), str_field("reason"))), false))
+            }
+            "item/permissions/requestApproval" => {
+                Some((Some(("Permissions".into(), str_field("reason"))), false))
+            }
+            "execCommandApproval" => Some((Some(("Bash".into(), None)), false)),
+            "applyPatchApproval" => Some((Some(("Edit".into(), None)), false)),
+            "mcpServer/elicitation/request"
+                if params
+                    .pointer("/_meta/codex_approval_kind")
+                    .and_then(Value::as_str)
+                    == Some("mcp_tool_call") =>
+            {
+                let tool = format!(
+                    "mcp__{}__{}",
+                    params
+                        .pointer("/serverName")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default(),
+                    params
+                        .pointer("/_meta/tool_name")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default(),
+                );
+                Some((Some((tool, None)), false))
+            }
+            "item/tool/requestUserInput" => Some((Some(("AskUserQuestion".into(), None)), true)),
+            _ => None,
+        }
+    }
+
     fn approval_input(method: &str, params: &Value) -> Option<(&'static str, Value)> {
         let field = |key: &str| params.get(key).cloned().unwrap_or(Value::Null);
         match method {
@@ -1087,6 +1170,14 @@ impl CodexRemote {
     }
 
     pub(crate) fn mode_reported(&self) -> bool {
+        match *self {}
+    }
+
+    pub(crate) fn has_open_approval(&self, _ask: u64, _except_hold: Option<&str>) -> bool {
+        match *self {}
+    }
+
+    pub(crate) fn auto_reviews_approvals(&self) -> bool {
         match *self {}
     }
 

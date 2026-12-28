@@ -34,6 +34,15 @@ PASS PtyAskFold-codex.BusyWhileTurn
 PASS PtyAskFold-codex.FirstPromptLands
 PASS PtyAskFold-codex.AnsweredNotAsking
 FAIL PtyAskFold-codex.NeverAnswered                     # not a rule: must FAIL (the path is reachable)
+PASS PtyAskFold-codex-autoreview.TypeOK
+PASS PtyAskFold-codex-autoreview.PersonAskShown
+PASS PtyAskFold-codex-autoreview.AutoReviewSilent
+PASS PtyAskFold-codex-autoreview.AskingIffAsk
+PASS PtyAskFold-codex-autoreview.IdleAfterStop
+PASS PtyAskFold-codex-autoreview.BusyWhileTurn
+PASS PtyAskFold-codex-autoreview.FirstPromptLands
+PASS PtyAskFold-codex-autoreview.AnsweredNotAsking
+FAIL PtyAskFold-codex-autoreview.NeverAnswered          # not a rule: must FAIL (the path is reachable)
 PASS PtyAskFold-codex-decline.TypeOK
 PASS PtyAskFold-codex-decline.AskingIffAsk
 PASS PtyAskFold-codex-decline.IdleAfterStop

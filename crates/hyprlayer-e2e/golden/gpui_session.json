@@ -2400,6 +2400,69 @@
       "guards": [
         {
           "evidence": {
+            "after": {
+              "harness": "opencode",
+              "model": "opencode/stub-other-free"
+            },
+            "unboundKept": true
+          },
+          "guard": "/clear on an adopted OpenCode chat keeps its harness and model",
+          "ok": true
+        }
+      ],
+      "step": "Clear keeps the model for an adopted OpenCode session opened from the sessions list"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "answered": true,
+            "beforeSend": "opencode:opencode/stub-free",
+            "ran": "opencode/stub-free",
+            "ranAgain": "opencode/stub-free",
+            "shown": "opencode:opencode/stub-free",
+            "shownAgain": "opencode:opencode/stub-free",
+            "shownCleared": "opencode:opencode/stub-free",
+            "shownRelisted": "opencode:opencode/stub-free"
+          },
+          "guard": "the bar and the session agree after the send, with the model back in Settings, and after /clear",
+          "ok": true
+        }
+      ],
+      "step": "the bar names the model a chat runs when the Ollama model picked for it leaves Settings before its first message"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "afterClear": "default",
+            "nextAsked": null
+          },
+          "guard": "with nothing picked here, the next chat does not start in Bypass again",
+          "ok": true
+        }
+      ],
+      "step": "a chat another device takes out of Bypass clears to a chat that asks"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "afterClear": "bypassPermissions",
+            "backOnClaude": "default",
+            "nextAsked": null,
+            "openCodeAsked": null
+          },
+          "guard": "the chat after it keeps Bypass, OpenCode does not run in it, and Claude asks again afterwards",
+          "ok": true
+        }
+      ],
+      "step": "an opened chat still in Bypass clears to Bypass, which does not outlive an OpenCode chat"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "exit": 0
           },
           "guard": "shutdown stops the server cleanly",

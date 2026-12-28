@@ -5,7 +5,7 @@ use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::session::transcript::is_terminal;
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_core::settings::CustomPrompt;
-use hyprlayer_models::{GoalSource, Stage, Workstream};
+use hyprlayer_models::{GoalSource, Session, Stage, Workstream};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::streams::{StreamRequest, StreamResponse, StreamStartOpts};
 
@@ -462,7 +462,7 @@ async fn start(
         attached_docs,
         opts: StreamStartOpts {
             harness: Some(launch.harness),
-            model: launch.model,
+            model: launch.model.clone(),
             effort: launch.effort,
             permission_mode: launch.permission,
             prompt_name,
@@ -491,7 +491,10 @@ async fn start(
     };
     Ok((
         ActiveSession {
-            session,
+            session: Session {
+                model: session.model.or(launch.model),
+                ..session
+            },
             workstream,
             background_pending: false,
             glance: None,

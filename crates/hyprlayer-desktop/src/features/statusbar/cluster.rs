@@ -736,12 +736,23 @@ impl SessionControls {
         cx: &App,
         f: impl FnOnce(&Picks, Facts, Sources) -> R,
     ) -> R {
-        let t = tab.read(cx);
-        let id = t.session_id();
-        let row = id.and_then(|id| {
-            let rows = self.services.sessions.read(cx).last()?;
-            rows.iter().find(|a| a.session.id == id).map(|a| &a.session)
-        });
+        self.with_session_facts(tab.read(cx), stage, cx, f)
+    }
+
+    fn with_session_facts<R>(
+        &self,
+        tab: &SessionTab,
+        stage: Stage,
+        cx: &App,
+        f: impl FnOnce(&Picks, Facts, Sources) -> R,
+    ) -> R {
+        let id = tab.session_id();
+        let row = id
+            .and_then(|id| {
+                let rows = self.services.sessions.read(cx).last()?;
+                rows.iter().find(|a| a.session.id == id).map(|a| &a.session)
+            })
+            .or_else(|| tab.session_row());
         let probe = (self.controls.claude.as_ref()).and_then(|q| q.read(cx).last());
         let claude = catalog::claude_models(probe.map(|p| p.models.as_slice()));
         let codex = (self.controls.codex.as_ref())
@@ -759,7 +770,7 @@ impl SessionControls {
             lead_harness: id
                 .and_then(|id| self.lead_for_session(id, cx))
                 .map(|lead| lead.session_harness.unwrap_or(lead.harness)),
-            entry: t.model().and_then(|m| m.read(cx).entry()),
+            entry: tab.model().and_then(|m| m.read(cx).entry()),
             stage,
         };
         let settings = self.services.app_settings(cx);
@@ -773,7 +784,11 @@ impl SessionControls {
             binaries: bootstrap.map_or(&[][..], |b| b.binaries.as_slice()),
             antigravity_supported: self.services.connection.read(cx).antigravity_supported(),
         };
-        f(t.picks(), facts, sources)
+        f(tab.picks(), facts, sources)
+    }
+
+    pub(crate) fn carried_picks(&self, tab: &SessionTab, stage: Stage, cx: &App) -> Picks {
+        self.with_session_facts(tab, stage, cx, controls::carried_picks)
     }
 
     fn resolve_for(&self, tab: &Entity<SessionTab>, cx: &App) -> Resolved {
@@ -1535,6 +1550,7 @@ impl SessionControls {
     }
 
     fn apply(&mut self, tab: &Entity<SessionTab>, plan: Plan, cx: &mut Context<Self>) {
+        let (before, after) = (tab.read(cx).picks().clone(), plan.picks.clone());
         tab.update(cx, |t, cx| t.set_picks(plan.picks, cx));
         let (model, composer, id) = {
             let t = tab.read(cx);
@@ -1551,11 +1567,21 @@ impl SessionControls {
             (Some(Op::ClaudeModel { flag, effort, mode }), _, Some(model)) => {
                 model.update(cx, |m, cx| m.apply_model(flag, effort, mode, cx))
             }
-            (Some(Op::Model(model)), Some(id), _) => self.services.call(
-                move |c| async move { c.set_session_model(id, Some(model)).await },
-                Self::wrote,
-                cx,
-            ),
+            (Some(Op::Model(model)), Some(id), _) => {
+                let tab = tab.downgrade();
+                self.services.call(
+                    move |c| async move { c.set_session_model(id, Some(model)).await },
+                    move |this: &mut Self, result, cx| {
+                        let _ = tab.update(cx, |t, cx| {
+                            if result.is_err() && *t.picks() == after {
+                                t.set_picks(before, cx);
+                            }
+                        });
+                        this.wrote(result, cx)
+                    },
+                    cx,
+                )
+            }
             (Some(Op::Effort(effort)), Some(id), _) => self.services.call(
                 move |c| async move { c.set_session_effort(id, effort).await },
                 Self::wrote,
@@ -1573,7 +1599,16 @@ impl SessionControls {
         composer: &Entity<Composer>,
         cx: &mut Context<Self>,
     ) {
-        let (controls, weak) = (cx.weak_entity(), tab.downgrade());
+        self.wire_launch_for(tab.downgrade(), composer, cx);
+    }
+
+    pub(crate) fn wire_launch_for(
+        &self,
+        weak: WeakEntity<SessionTab>,
+        composer: &Entity<Composer>,
+        cx: &mut Context<Self>,
+    ) {
+        let controls = cx.weak_entity();
         let launch: LaunchFor = Rc::new(move |stage, cx: &App| {
             let tab = weak.upgrade()?;
             let controls = controls.upgrade()?;

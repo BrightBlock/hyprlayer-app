@@ -264,14 +264,22 @@ pub fn registry_activity(session: &Session) -> Option<Activity> {
     })
 }
 
+pub fn stale_lead(sitting: Option<&str>, is_lead: bool, id: &str) -> bool {
+    is_lead && sitting.is_some_and(|seat| seat != id)
+}
+
 /// `useServerActivity`: the most urgent of the registry's and the hooked PTY agents' activity in `workstream`.
 pub fn server_activity(
     rows: &[ActiveSession],
     pty: &[PtyAgent],
     workstream: &str,
+    sitting_lead: Option<&str>,
 ) -> Option<Activity> {
     let registry = (rows.iter())
-        .filter(|a| a.session.workstream_id == workstream)
+        .filter(|a| {
+            a.session.workstream_id == workstream
+                && !stale_lead(sitting_lead, a.session.lead, &a.session.id)
+        })
         .filter_map(|a| registry_activity(&a.session))
         .max();
     let pty = (pty.iter())

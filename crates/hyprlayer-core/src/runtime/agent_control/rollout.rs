@@ -29,6 +29,7 @@ pub(crate) struct RolloutDelta {
     effort: Option<String>,
     planning: Option<bool>,
     context: Option<Option<PtyAgentContext>>,
+    pub(crate) approvals_reviewer: Option<String>,
 }
 
 impl RolloutDelta {
@@ -49,20 +50,32 @@ impl RolloutDelta {
 
     fn fold(&mut self, record: Record) {
         let payload = record.payload;
-        let mut settings = |model: Option<String>, effort: Option<String>, mode: Option<Mode>| {
+        let mut settings = |model: Option<String>,
+                            effort: Option<String>,
+                            mode: Option<Mode>,
+                            reviewer: Option<String>| {
             self.model = model.or(self.model.take());
             self.effort = effort.or(self.effort.take());
             if let Some(mode) = mode.and_then(|m| m.mode) {
                 self.planning = Some(mode == "plan");
             }
+            self.approvals_reviewer = reviewer.or(self.approvals_reviewer.take());
         };
         match (record.kind.as_str(), payload.kind.as_deref()) {
-            ("turn_context", _) => {
-                settings(payload.model, payload.effort, payload.collaboration_mode)
-            }
+            ("turn_context", _) => settings(
+                payload.model,
+                payload.effort,
+                payload.collaboration_mode,
+                payload.approvals_reviewer,
+            ),
             ("event_msg", Some("thread_settings_applied")) => {
                 if let Some(t) = payload.thread_settings {
-                    settings(t.model, t.reasoning_effort, t.collaboration_mode);
+                    settings(
+                        t.model,
+                        t.reasoning_effort,
+                        t.collaboration_mode,
+                        t.approvals_reviewer,
+                    );
                 }
             }
             // A null `info` means codex has nothing to show yet.
@@ -131,6 +144,7 @@ struct Payload {
     model: Option<String>,
     effort: Option<String>,
     collaboration_mode: Option<Mode>,
+    approvals_reviewer: Option<String>,
     thread_settings: Option<ThreadSettings>,
     info: Option<TokenInfo>,
 }
@@ -147,6 +161,7 @@ struct ThreadSettings {
     model: Option<String>,
     reasoning_effort: Option<String>,
     collaboration_mode: Option<Mode>,
+    approvals_reviewer: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
