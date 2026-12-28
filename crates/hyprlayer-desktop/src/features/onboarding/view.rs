@@ -463,9 +463,48 @@ impl Onboarding {
         let t = tokens(cx);
         let label = format!("{} is too old for setup", self.server_name(cx));
         let hosts = self.hosts.clone();
+        let (updating, work, host_err) = {
+            let h = self.hosts.read(cx);
+            (h.updating, h.work_label(), h.update_error.clone())
+        };
+        let err = host_err.or_else(|| {
+            self.update_server_error
+                .as_ref()
+                .map(|message| crate::error::UiError {
+                    code: "update_server_failed".into(),
+                    message: message.clone(),
+                    remedy: None,
+                })
+        });
+        let right = if updating {
+            div()
+                .flex()
+                .items_center()
+                .gap(zpx(8.0))
+                .typed(Type::Ui)
+                .text_color(t.ink_dim)
+                .child(spinner(t))
+                .child(work.unwrap_or_else(|| "Updating server…".into()))
+                .into_any_element()
+        } else {
+            tracked(
+                "setup-update-server",
+                button("setup-update-server", true, true, Ground::Panel, t)
+                    .h(zpx(34.0))
+                    .py_0()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.update_server_error = None;
+                        hosts.update(cx, |h, cx| h.request_update(true, cx));
+                        cx.notify();
+                    }))
+                    .child("Update server"),
+            )
+            .into_any_element()
+        };
         Shell {
             title: "Update the server",
             body: card(t)
+                .gap(zpx(12.0))
                 .child(
                     div()
                         .flex()
@@ -485,17 +524,9 @@ impl Onboarding {
                                 .text_color(t.ink)
                                 .child(label),
                         )
-                        .child(tracked(
-                            "setup-update-server",
-                            button("setup-update-server", true, true, Ground::Panel, t)
-                                .h(zpx(34.0))
-                                .py_0()
-                                .on_click(move |_, _, cx| {
-                                    hosts.update(cx, |h, cx| h.update_server(false, cx));
-                                })
-                                .child("Update server"),
-                        )),
+                        .child(right),
                 )
+                .children(err.as_ref().map(|e| error_note(e, None, t)))
                 .into_any_element(),
             back: false,
             next: None,

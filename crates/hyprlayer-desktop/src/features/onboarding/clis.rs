@@ -142,8 +142,12 @@ impl Onboarding {
         );
         let installing = self.clis.installing();
         let conflicts = unsettled_conflicts(&status);
+        let has_methods_error = (!self.clis.cli_methods_loading
+            && matches!(self.clis.cli_methods, Some(Err(_))))
+            || (!self.clis.tool_methods_loading && matches!(self.clis.tool_methods, Some(Err(_))));
         let has_bottom_box = !conflicts.is_empty()
             || self.clis.backup_notice.is_some()
+            || has_methods_error
             || status.agents_error.is_some()
             || self.clis.link_error.is_some()
             || self.clis.unchecked_error.is_some()
@@ -223,6 +227,7 @@ impl Onboarding {
             .children(agent_rows)
             .children(agent_errors)
             .children(self.render_terminal_section(t, cx))
+            .children(self.render_methods_error(t, cx))
             .children(self.render_agents_error(&status, t, cx))
             .children(self.render_unchecked_error(t, cx))
             .children(self.render_link_error(t, cx))
@@ -387,22 +392,45 @@ impl Onboarding {
         };
 
         let right: AnyElement = if is_current {
-            let status_text = if self.clis.terminal.is_some() {
-                "Waiting for your password"
-            } else if self.clis.apple_poll.is_some() && kind == BinaryKind::Git {
-                "Waiting for Apple's installer…"
-            } else if kind == BinaryKind::Git && self.is_windows_server(cx) {
-                "Windows is asking for permission"
-            } else if matches!(self.clis.current, Some(InstallItem::CliUpdate)) {
-                "Updating…"
+            if self.clis.apple_poll.is_some() && kind == BinaryKind::Git {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(zpx(8.0))
+                    .child(
+                        div()
+                            .typed(Type::Ui)
+                            .text_color(t.ink_dim)
+                            .child("Waiting for Apple's installer…"),
+                    )
+                    .child(tracked(
+                        "setup-apple-cancel",
+                        button("setup-apple-cancel", false, true, Ground::Panel, t)
+                            .h(zpx(26.0))
+                            .py_0()
+                            .typed(Type::Ui)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.cancel_apple_tools_wait(window, cx);
+                            }))
+                            .child("Cancel"),
+                    ))
+                    .into_any_element()
             } else {
-                "Installing…"
-            };
-            div()
-                .typed(Type::Ui)
-                .text_color(t.ink_dim)
-                .child(status_text)
-                .into_any_element()
+                let status_text = if self.clis.terminal.is_some() {
+                    "Waiting for your password"
+                } else if kind == BinaryKind::Git && self.is_windows_server(cx) {
+                    "Windows is asking for permission"
+                } else if matches!(self.clis.current, Some(InstallItem::CliUpdate)) {
+                    "Updating…"
+                } else {
+                    "Installing…"
+                };
+                div()
+                    .typed(Type::Ui)
+                    .text_color(t.ink_dim)
+                    .child(status_text)
+                    .into_any_element()
+            }
         } else if is_queued {
             div()
                 .typed(Type::Ui)
@@ -859,6 +887,48 @@ impl Onboarding {
         )
     }
 
+    fn render_methods_error(&self, t: Tokens, cx: &mut Context<Self>) -> Option<Div> {
+        let cli_err = (!self.clis.cli_methods_loading)
+            .then(|| {
+                self.clis
+                    .cli_methods
+                    .as_ref()
+                    .and_then(|r| r.as_ref().err())
+            })
+            .flatten();
+        let tool_err = (!self.clis.tool_methods_loading)
+            .then(|| {
+                self.clis
+                    .tool_methods
+                    .as_ref()
+                    .and_then(|r| r.as_ref().err())
+            })
+            .flatten();
+        let err = cli_err.or(tool_err)?;
+        Some(
+            div()
+                .mt(zpx(8.0))
+                .flex()
+                .flex_col()
+                .gap(zpx(8.0))
+                .child(error_note(err, None, t))
+                .child(
+                    div().flex().child(tracked(
+                        "setup-methods-retry",
+                        button("setup-methods-retry", false, true, Ground::Panel, t)
+                            .h(zpx(28.0))
+                            .py_0()
+                            .typed(Type::Ui)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.ensure_methods(cx);
+                                cx.notify();
+                            }))
+                            .child("Try again"),
+                    )),
+                ),
+        )
+    }
+
     fn render_agents_error(
         &self,
         status: &SetupStatus,
@@ -1077,7 +1147,11 @@ impl Onboarding {
                                 .typed(Type::Body)
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(t.ink)
-                                .child("Agent files may have been edited"),
+                                .child(if self.clis.edited_changed {
+                                    "The list of edited files changed"
+                                } else {
+                                    "Agent files may have been edited"
+                                }),
                         ),
                 )
                 .child(div().flex().flex_col().gap(zpx(4.0)).children(paths))
@@ -1284,7 +1358,7 @@ impl Onboarding {
                 )
                 .children(rows)
                 .children(resolve_err)
-                .child(
+                .child(if can_resolve {
                     div()
                         .flex()
                         .items_center()
@@ -1321,30 +1395,31 @@ impl Onboarding {
                                 ),
                         ))
                         .child(div().flex_1())
-                        .child(if can_resolve {
-                            tracked(
+                        .child(tracked(
+                            "setup-conflict-apply",
+                            button(
                                 "setup-conflict-apply",
-                                button(
-                                    "setup-conflict-apply",
-                                    true,
-                                    !self.clis.resolving,
-                                    Ground::Panel,
-                                    t,
-                                )
-                                .h(zpx(30.0))
-                                .py_0()
-                                .on_click(cx.listener(|this, _, _, cx| this.apply_conflicts(cx)))
-                                .child("Apply"),
+                                true,
+                                !self.clis.resolving,
+                                Ground::Panel,
+                                t,
                             )
-                            .into_any_element()
-                        } else {
-                            div()
-                                .typed(Type::Ui)
-                                .text_color(t.ink_dim)
-                                .child("Update the Hyprlayer CLI to settle conflicts")
-                                .into_any_element()
-                        }),
-                ),
+                            .h(zpx(30.0))
+                            .py_0()
+                            .on_click(cx.listener(|this, _, _, cx| this.apply_conflicts(cx)))
+                            .child("Apply"),
+                        ))
+                } else {
+                    div()
+                        .flex()
+                        .items_center()
+                        .border_t_1()
+                        .border_color(t.edge_2)
+                        .py(zpx(10.0))
+                        .typed(Type::Ui)
+                        .text_color(t.ink_dim)
+                        .child("Update the Hyprlayer CLI above to settle conflicts")
+                }),
         )
     }
 
@@ -1450,25 +1525,29 @@ impl Onboarding {
                                 .text_color(t.ink)
                                 .child(row.label.clone()),
                         )
-                        .child(
-                            div()
-                                .typed(Type::Meta)
-                                .text_color(t.ink_dim)
-                                .truncate()
-                                .child(row.command.clone()),
-                        ),
+                        .when(!row.command.is_empty(), |el| {
+                            el.child(
+                                div()
+                                    .typed(Type::Meta)
+                                    .text_color(t.ink_dim)
+                                    .truncate()
+                                    .child(row.command.clone()),
+                            )
+                        }),
                 )
-                .child(tracked(
-                    copy_id.clone(),
-                    button(SharedString::from(copy_id), false, true, Ground::Panel, t)
-                        .h(zpx(28.0))
-                        .py_0()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.copy_command(kind, method_id, cmd.clone(), cx);
-                        }))
-                        .child(icon(Key::Copy, IconSize::Sm))
-                        .child(if copied { "Copied" } else { "Copy" }),
-                ))
+                .when(!row.command.is_empty(), |el| {
+                    el.child(tracked(
+                        copy_id.clone(),
+                        button(SharedString::from(copy_id), false, true, Ground::Panel, t)
+                            .h(zpx(28.0))
+                            .py_0()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.copy_command(kind, method_id, cmd.clone(), cx);
+                            }))
+                            .child(icon(Key::Copy, IconSize::Sm))
+                            .child(if copied { "Copied" } else { "Copy" }),
+                    ))
+                })
                 .when(row.locate, |el| {
                     el.child(tracked(
                         locate_id.clone(),

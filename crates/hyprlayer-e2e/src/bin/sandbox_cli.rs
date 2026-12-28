@@ -8,6 +8,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use hyprlayer_e2e::windows_cli::{Route, STORE_DIR, config_file, isolate, route};
 use serde_json::{Value, json};
 
+const REINSTALLED: &str = "e2e-reinstalled";
+
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let words: Option<Vec<&str>> = args.iter().map(|arg| arg.to_str()).collect();
@@ -18,6 +20,14 @@ fn main() -> ExitCode {
         Route::Passthrough => Ok(()),
         Route::Status => {
             println!("{}", status());
+            return ExitCode::SUCCESS;
+        }
+        Route::Reinstall => {
+            if let Err(why) = reinstall() {
+                eprintln!("the E2E sandbox failed `hyprlayer {args:?}`: {why}");
+                return ExitCode::FAILURE;
+            }
+            println!("Agent files installed successfully.");
             return ExitCode::SUCCESS;
         }
         Route::Forward => prepare(words.as_deref().unwrap_or_default()),
@@ -40,20 +50,38 @@ fn config_dir() -> PathBuf {
     appdata().join("hyprlayer")
 }
 
+fn reinstall() -> Result<(), String> {
+    let dir = config_dir();
+    std::fs::create_dir_all(&dir)
+        .and_then(|()| std::fs::write(dir.join(REINSTALLED), "ok\n"))
+        .map_err(|e| format!("marking {}: {e}", dir.display()))
+}
+
 fn status() -> Value {
     let version = std::env::var("HYPRLAYER_E2E_CLI_VERSION").expect("sandbox CLI version");
     let store = config_dir().join(STORE_DIR);
     let bundle = store.join(&version);
+    let installed = bundle.is_dir() || config_dir().join(REINSTALLED).is_file();
+    let assets_version = installed.then_some(version.as_str());
     json!({
         "agentTool": "Claude + Codex",
-        "installed": true,
+        "installed": installed,
         "location": store,
-        "assetsVersion": version,
+        "assetsVersion": assets_version,
         "binaryVersion": version,
+        "desiredVersion": version,
         "platforms": [
-            { "id": "claude", "name": "Claude Code", "installed": true, "location": bundle.join("claude") },
-            { "id": "codex", "name": "Codex", "installed": true, "location": bundle.join("codex") },
-        ]
+            { "id": "claude", "name": "Claude Code", "installed": installed, "location": bundle.join("claude") },
+            { "id": "codex", "name": "Codex", "installed": installed, "location": bundle.join("codex") },
+        ],
+        "providers": [
+            { "id": "claude", "name": "Claude Code", "linked": installed },
+            { "id": "codex", "name": "Codex", "linked": installed },
+            { "id": "opencode", "name": "OpenCode", "linked": installed },
+            { "id": "antigravity", "name": "Antigravity", "linked": installed },
+        ],
+        "conflicts": [],
+        "edited": [],
     })
 }
 

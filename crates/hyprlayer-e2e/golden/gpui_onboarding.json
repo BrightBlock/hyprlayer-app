@@ -187,11 +187,15 @@
         {
           "evidence": {
             "aiCalls": 0,
+            "confirmShown": true,
+            "escKeptSetup": true,
             "methodsNull": true,
+            "notStoppedYet": true,
             "pmCalls": 0,
-            "unsupported": true
+            "unsupported": true,
+            "updateErrShown": true
           },
-          "guard": "Update the server shows and no setup status or install method call runs",
+          "guard": "Update the server asks to confirm, Esc closes only the dialog, and failure shows on screen",
           "ok": true
         }
       ],
@@ -201,13 +205,30 @@
       "guards": [
         {
           "evidence": {
+            "bareDidNothing": true,
+            "emptyCreate": true,
+            "keptClosed": true,
+            "notionPreserved": true,
+            "skipWroteNothing": true
+          },
+          "guard": "Return on focused Skip declines without writing, and Notion backend leaves Location empty and untouched",
+          "ok": true
+        }
+      ],
+      "step": "Return on Thoughts respects focused Skip for now and never overwrites a configured non-git backend"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "agentsErr": true,
+            "editedChangedCount": 2,
             "editedCount": 1,
             "editedFixed": true,
             "reinstalled": true,
             "uncheckedShown": true
           },
-          "guard": "agentsError retries cleanly, edited files replace once confirmed, and agent_files_unchecked offers Reinstall anyway",
+          "guard": "agentsError retries cleanly, edited files report list changes and replace once confirmed, and agent_files_unchecked offers Reinstall anyway",
           "ok": true
         }
       ],
@@ -287,6 +308,23 @@
         }
       ],
       "step": "remote server setup names the server and uses the server browser for Locate and Browse"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "conflictWaitsForCli": true,
+            "optionalNextOn": true,
+            "optionalOffer": true,
+            "requiredBlocksNext": true,
+            "requiredOffer": true,
+            "upgraded": true
+          },
+          "guard": "optional CLI 1.6.6 offer keeps Next on with conflict gated, required holds Next, and updating upgrades to 1.6.6",
+          "ok": true
+        }
+      ],
+      "step": "CLI 1.6.6 update offer: optional leaves Next on beside conflicts, required holds Next, and updating upgrades the CLI"
     }
   ]
 }

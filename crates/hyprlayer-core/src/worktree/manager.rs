@@ -930,14 +930,11 @@ fn copy_symlink(src: &Path, dest: &Path) -> std::io::Result<()> {
 
 #[cfg(windows)]
 fn copy_symlink(src: &Path, dest: &Path) -> std::io::Result<()> {
-    use std::path::{Component, Prefix};
     let target = std::fs::read_link(src)?;
-    let on_local_drive = matches!(target.components().next(), Some(Component::Prefix(drive))
-        if matches!(drive.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)));
     if !std::fs::metadata(src).is_ok_and(|m| m.is_dir()) {
         std::os::windows::fs::symlink_file(target, dest)
-    } else if target.is_absolute() && on_local_drive {
-        super::thoughts_links::symlink_or_junction(&target, dest)
+    } else if target.is_absolute() && super::thoughts_links::on_local_drive(&target) {
+        super::thoughts_links::symlink_or_junction(dunce::simplified(&target), dest)
     } else {
         std::os::windows::fs::symlink_dir(target, dest)
     }

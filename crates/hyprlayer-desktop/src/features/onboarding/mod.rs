@@ -37,7 +37,7 @@ use serde_json::{Value, json};
 
 use crate::connection::{Focused, Notice};
 use crate::error::UiError;
-use crate::features::hosts::Hosts;
+use crate::features::hosts::{Hosts, HostsEvent};
 use crate::features::projects::path;
 use crate::features::terminal::{Kind, SetupCommand, TerminalView};
 use crate::navigation::Navigation;
@@ -79,7 +79,8 @@ pub(super) struct LinkFailure {
 
 #[derive(Default)]
 pub(super) struct ClisState {
-    pub(super) methods_asked: bool,
+    pub(super) cli_methods_loading: bool,
+    pub(super) tool_methods_loading: bool,
     pub(super) cli_methods: Option<Result<Vec<CliInstallMethod>, UiError>>,
     pub(super) tool_methods: Option<Result<Vec<ToolInstallMethods>, UiError>>,
     pub(super) ticked: Vec<BinaryKind>,
@@ -96,6 +97,7 @@ pub(super) struct ClisState {
     pub(super) link_error: Option<LinkFailure>,
     pub(super) unchecked_error: Option<UiError>,
     pub(super) edited_paths: Vec<String>,
+    pub(super) edited_changed: bool,
     pub(super) replacing_edited: bool,
     pub(super) conflict_choices: HashMap<String, ConflictAction>,
     pub(super) backup_before_replace: bool,
@@ -158,6 +160,7 @@ pub struct Onboarding {
     pub(super) status_error: Option<UiError>,
     pub(super) cli_updating: bool,
     pub(super) unsupported: bool,
+    pub(super) update_server_error: Option<String>,
     pub(super) step: SetupStep,
     pub(super) step_resolved: bool,
     pub(super) skipped: HashSet<SetupStep>,
@@ -282,11 +285,24 @@ impl Onboarding {
                 this.prefill(cx);
                 cx.notify();
             }),
+            cx.observe(&hosts, |this, hosts, cx| {
+                if hosts.read(cx).updating {
+                    this.update_server_error = None;
+                }
+                cx.notify();
+            }),
+            cx.subscribe(&hosts, |this, _, event: &HostsEvent, cx| {
+                if let HostsEvent::Toast { message, bad: true } = event {
+                    this.update_server_error = Some(message.clone());
+                    cx.notify();
+                }
+            }),
             cx.subscribe_in(
                 &connection,
                 window,
                 |this, _, notice: &Notice, window, cx| match notice {
                     Notice::Connected | Notice::EventsMissed => {
+                        this.update_server_error = None;
                         this.refresh_status(window, cx);
                         this.ensure_methods(cx);
                         if this.step == SetupStep::Thoughts {
@@ -320,7 +336,9 @@ impl Onboarding {
                 window,
                 |this, _, event: &InputEvent, window, cx| match event {
                     InputEvent::Change => cx.notify(),
-                    InputEvent::PressEnter { .. } if this.can_submit_thoughts(cx) => {
+                    InputEvent::PressEnter { .. }
+                        if this.can_submit_thoughts(cx) && !this.thoughts_ready() =>
+                    {
                         this.set_up(cx);
                         let _ = window;
                     }
@@ -335,9 +353,17 @@ impl Onboarding {
                 let bare = !k.modifiers.modified();
                 let Some(me) = me.upgrade() else { return };
                 let (field, terminal) = me.read(cx).typing(window, cx);
-                if !bare || terminal {
+                let dialog_open = window.has_active_dialog(cx)
+                    || window.has_active_sheet(cx)
+                    || me.read(cx).hosts.read(cx).confirm.is_some()
+                    || me.read(cx).hosts.read(cx).dialog_visible(cx);
+                if !bare || terminal || dialog_open {
                     return;
                 }
+                let wizard_focused = window
+                    .focused(cx)
+                    .as_ref()
+                    .is_none_or(|f| *f == me.read(cx).focus);
                 match (k.key.as_str(), field) {
                     ("escape", _) => {
                         me.update(cx, |this, cx| this.exit(cx));
@@ -352,14 +378,17 @@ impl Onboarding {
                         me.update(cx, |this, cx| this.cycle_thoughts_mode(back, window, cx));
                         cx.stop_propagation();
                     }
-                    ("enter", false) => {
+                    ("enter", false) if wizard_focused => {
                         let step = me.read(cx).step;
                         let acted = match step {
                             SetupStep::Clis | SetupStep::Lead if me.read(cx).can_continue(cx) => {
                                 me.update(cx, |this, cx| this.next(window, cx));
                                 true
                             }
-                            SetupStep::Thoughts if me.read(cx).can_submit_thoughts(cx) => {
+                            SetupStep::Thoughts
+                                if me.read(cx).can_submit_thoughts(cx)
+                                    && !me.read(cx).thoughts_ready() =>
+                            {
                                 me.update(cx, |this, cx| this.set_up(cx));
                                 true
                             }
@@ -402,6 +431,7 @@ impl Onboarding {
             status_error: None,
             cli_updating: false,
             unsupported: false,
+            update_server_error: None,
             step: initial,
             step_resolved: false,
             skipped: HashSet::new(),
@@ -517,12 +547,40 @@ impl Onboarding {
         );
     }
 
+    fn prune_resolved_failures(&mut self, status: &SetupStatus) {
+        let still_needed = |kind: BinaryKind| match kind {
+            BinaryKind::Hyprlayer => {
+                status.cli.binary.state == BinaryState::Missing || status.cli.update.is_some()
+            }
+            BinaryKind::Git => status.git.binary.state == BinaryState::Missing,
+            other => status
+                .agents
+                .iter()
+                .find(|a| harness_kind(a.harness) == other)
+                .is_some_and(|a| a.binary.state == BinaryState::Missing),
+        };
+        self.clis.failures.retain(|f| still_needed(f.kind));
+        self.clis.ticked.retain(|k| still_needed(*k));
+        if self.clis.failures.is_empty() {
+            self.clis.failed_method = None;
+        }
+    }
+
     fn apply_status(
         &mut self,
         status: SetupStatus,
         window: gpui::AnyWindowHandle,
         cx: &mut Context<Self>,
     ) {
+        self.prune_resolved_failures(&status);
+        let apple_finished =
+            self.clis.apple_poll.is_some() && status.git.binary.state == BinaryState::Ok;
+        if apple_finished {
+            self.clis.apple_poll = None;
+            if self.clis.current == Some(InstallItem::Tool(BinaryKind::Git)) {
+                self.clis.current = None;
+            }
+        }
         for conflict in unsettled_conflicts(&status) {
             self.clis
                 .conflict_choices
@@ -535,6 +593,7 @@ impl Onboarding {
             self.clis.link_error = None;
         } else if status.agents_error.is_none() {
             self.clis.edited_paths.clear();
+            self.clis.edited_changed = false;
         }
         if has_unsettled_conflicts(&status) {
             self.clis.link_error = None;
@@ -543,6 +602,7 @@ impl Onboarding {
             self.clis.link_error = None;
             self.clis.unchecked_error = None;
             self.clis.edited_paths.clear();
+            self.clis.edited_changed = false;
         }
         if !self.lead.picked_by_user {
             self.lead.selected = default_lead_selection(&status);
@@ -564,38 +624,55 @@ impl Onboarding {
             }
         }
         self.status = Some(status);
+        if apple_finished {
+            let entity = cx.entity().downgrade();
+            cx.spawn(async move |_, cx| {
+                let _ = window.update(cx, |_, window, cx| {
+                    if let Some(entity) = entity.upgrade() {
+                        entity.update(cx, |this, cx| this.run_next_install(window, cx));
+                    }
+                });
+            })
+            .detach();
+        }
         if self.step == SetupStep::Clis {
             self.maybe_auto_link(cx);
         }
-        let _ = window;
     }
 
     pub(super) fn ensure_methods(&mut self, cx: &mut Context<Self>) {
-        if self.clis.methods_asked || self.supports_setup_status(cx) != Some(true) {
+        if self.supports_setup_status(cx) != Some(true) {
             return;
         }
-        self.clis.methods_asked = true;
-        self.services.call(
-            |c| async move { c.detect_cli_install_methods().await },
-            |this: &mut Self, result, cx| {
-                this.clis.cli_methods = Some(result);
-                cx.notify();
-            },
-            cx,
-        );
-        if self.can_install_tools(cx) {
+        if !self.clis.cli_methods_loading && !matches!(self.clis.cli_methods, Some(Ok(_))) {
+            self.clis.cli_methods_loading = true;
             self.services.call(
-                |c| async move {
-                    // server-compat: gated on tool_install
-                    c.detect_tool_install_methods().await
-                },
+                |c| async move { c.detect_cli_install_methods().await },
                 |this: &mut Self, result, cx| {
-                    this.clis.tool_methods = Some(result);
+                    this.clis.cli_methods_loading = false;
+                    this.clis.cli_methods = Some(result);
                     cx.notify();
                 },
                 cx,
             );
-        } else {
+        }
+        if self.can_install_tools(cx) {
+            if !self.clis.tool_methods_loading && !matches!(self.clis.tool_methods, Some(Ok(_))) {
+                self.clis.tool_methods_loading = true;
+                self.services.call(
+                    |c| async move {
+                        // server-compat: gated on tool_install
+                        c.detect_tool_install_methods().await
+                    },
+                    |this: &mut Self, result, cx| {
+                        this.clis.tool_methods_loading = false;
+                        this.clis.tool_methods = Some(result);
+                        cx.notify();
+                    },
+                    cx,
+                );
+            }
+        } else if !matches!(self.clis.tool_methods, Some(Ok(_))) {
             self.clis.tool_methods = Some(Ok(Vec::new()));
         }
     }
@@ -920,6 +997,23 @@ impl Onboarding {
             .and_then(|r| r.as_ref().ok())
             .cloned()
             .unwrap_or_default();
+        let can_tools = self.can_install_tools(cx);
+        if let Some(status) = &self.status
+            && install_queue(
+                method_id,
+                status,
+                &self.clis.ticked,
+                &cli_methods,
+                &tool_methods,
+                can_tools,
+            )
+            .is_empty()
+        {
+            self.clis.failures.clear();
+            self.clis.failed_method = None;
+            cx.notify();
+            return;
+        }
         let method = cli_methods
             .into_iter()
             .chain(tool_methods.into_iter().flat_map(|t| t.methods))
@@ -1065,6 +1159,15 @@ impl Onboarding {
         .detach();
     }
 
+    pub(super) fn cancel_apple_tools_wait(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clis.apple_poll = None;
+        self.clis.current = None;
+        self.clis.queue.clear();
+        self.clis.active_manager = None;
+        self.refresh_status(window, cx);
+        cx.notify();
+    }
+
     fn start_apple_tools_poll(&mut self, window: gpui::AnyWindowHandle, cx: &mut Context<Self>) {
         let connection = self.services.connection.clone();
         let io = self.services.io.clone();
@@ -1073,7 +1176,7 @@ impl Onboarding {
                 cx.background_executor().timer(Duration::from_secs(2)).await;
                 let client = cx.update(|cx| connection.read(cx).client());
                 let Some(client) = client else {
-                    break;
+                    continue;
                 };
                 let found = io
                     .handle()
@@ -1092,6 +1195,7 @@ impl Onboarding {
                     let _ = window.update(cx, |_, window, cx| {
                         let _ = this.update(cx, |this, cx| {
                             this.clis.apple_poll = None;
+                            this.clis.current = None;
                             this.run_next_install(window, cx);
                         });
                     });
@@ -1181,7 +1285,7 @@ impl Onboarding {
                         this.clis.auto_linked = false;
                     }
                     Err(e) if e.code == "agent_files_edited" => {
-                        this.record_edited_paths(&e);
+                        this.record_edited_paths(&e, &[]);
                         this.refresh_status_after_link(None, cx);
                     }
                     Err(e) if e.code == "agent_files_unchecked" => {
@@ -1243,7 +1347,7 @@ impl Onboarding {
                         this.cli_updating = true;
                     }
                     Err(e) if e.code == "agent_files_edited" => {
-                        this.record_edited_paths(&e);
+                        this.record_edited_paths(&e, &[]);
                         this.refresh_status_after_link(None, cx);
                     }
                     Err(e) if e.code == "agent_files_unchecked" => {
@@ -1305,7 +1409,7 @@ impl Onboarding {
                         this.cli_updating = true;
                     }
                     Err(e) if e.code == "agent_files_edited" => {
-                        this.record_edited_paths(&e);
+                        this.record_edited_paths(&e, &[]);
                         this.refresh_status_after_link(None, cx);
                     }
                     Err(e) => {
@@ -1327,14 +1431,18 @@ impl Onboarding {
         cx.notify();
     }
 
-    fn record_edited_paths(&mut self, err: &UiError) {
-        let mut paths = self
-            .status
-            .as_ref()
-            .map(edited_agent_paths)
-            .unwrap_or_default();
+    fn record_edited_paths(&mut self, err: &UiError, seen: &[String]) {
+        let mut paths = parse_edited_from_message(&err.message);
         if paths.is_empty() {
-            paths = parse_edited_from_message(&err.message);
+            paths = self
+                .status
+                .as_ref()
+                .map(edited_agent_paths)
+                .unwrap_or_default();
+        } else {
+            paths.extend(seen.iter().cloned());
+            paths.sort();
+            paths.dedup();
         }
         self.clis.edited_paths = paths;
     }
@@ -1344,7 +1452,9 @@ impl Onboarding {
             return;
         }
         let seen = self.clis.edited_paths.clone();
+        let seen_for_err = seen.clone();
         self.clis.replacing_edited = true;
+        self.clis.edited_changed = false;
         self.clis.resolve_error = None;
         self.clis.resolve_needs_reinstall = false;
         self.services.call(
@@ -1352,11 +1462,12 @@ impl Onboarding {
                 // server-compat: gated on setup_status
                 c.replace_edited_agents(seen).await
             },
-            |this: &mut Self, result, cx| {
+            move |this: &mut Self, result, cx| {
                 this.clis.replacing_edited = false;
                 match result {
                     Ok(install) if install.ok || !install.conflicts.is_empty() => {
                         this.clis.edited_paths.clear();
+                        this.clis.edited_changed = false;
                         this.refresh_status_after_link(None, cx);
                     }
                     Ok(install) => {
@@ -1375,7 +1486,9 @@ impl Onboarding {
                         this.cli_updating = true;
                     }
                     Err(e) if e.code == "agent_files_edited" => {
-                        this.record_edited_paths(&e);
+                        this.clis.edited_changed = true;
+                        this.record_edited_paths(&e, &seen_for_err);
+                        this.refresh_status_after_link(None, cx);
                     }
                     Err(e) if e.code == "agent_files_unchecked" => {
                         this.clis.unchecked_error = Some(e);
@@ -1413,6 +1526,7 @@ impl Onboarding {
                 match result {
                     Ok(status) => {
                         this.cli_updating = false;
+                        this.prune_resolved_failures(&status);
                         for conflict in unsettled_conflicts(&status) {
                             this.clis
                                 .conflict_choices
@@ -1425,6 +1539,7 @@ impl Onboarding {
                             this.clis.link_error = None;
                         } else if status.agents_error.is_none() {
                             this.clis.edited_paths.clear();
+                            this.clis.edited_changed = false;
                         }
                         if has_unsettled_conflicts(&status) || all_agents_linked(&status) {
                             this.clis.link_error = None;
@@ -1526,7 +1641,7 @@ impl Onboarding {
                         this.cli_updating = true;
                     }
                     Err(e) if e.code == "agent_files_edited" => {
-                        this.record_edited_paths(&e);
+                        this.record_edited_paths(&e, &[]);
                         this.clis.resolve_error = Some(e);
                     }
                     Err(e) if e.code == "agent_files_unchecked" => {
@@ -1826,26 +1941,46 @@ impl Onboarding {
     }
 
     fn seed_thoughts(&mut self, cx: &mut Context<Self>) {
-        let existing_path = match self.status.as_ref().map(|s| &s.thoughts) {
+        match self.status.as_ref().map(|s| &s.thoughts) {
             Some(ThoughtsStatus::Ready {
-                path: Some(path), ..
-            })
-            | Some(ThoughtsStatus::Unreachable { path, .. }) => Some(path.clone()),
-            _ => None,
-        };
-        let (mode, path) = match (existing_path, &self.thoughts.probe) {
-            (Some(path), _) => (Mode::Disk, path),
-            (None, Some(Ok(p))) if p.is_git_repo => (Mode::Disk, p.default_path.clone()),
-            (None, Some(Ok(p))) => (Mode::Create, p.default_path.clone()),
-            (None, _) => (Mode::Create, "~/thoughts".to_string()),
-        };
-        let field = match mode {
-            Mode::Disk => self.thoughts.disk.clone(),
-            _ => self.thoughts.create.clone(),
-        };
-        self.thoughts.mode = Some(mode);
-        self.pending.push((field, path.clone()));
-        self.check_folder_path(path, cx);
+                backend_kind,
+                path: Some(path),
+            }) if backend_kind == "git" => {
+                let path = path.clone();
+                self.thoughts.mode = Some(Mode::Disk);
+                self.pending
+                    .push((self.thoughts.disk.clone(), path.clone()));
+                self.check_folder_path(path, cx);
+            }
+            Some(ThoughtsStatus::Unreachable { path, .. }) => {
+                let path = path.clone();
+                self.thoughts.mode = Some(Mode::Disk);
+                self.pending
+                    .push((self.thoughts.disk.clone(), path.clone()));
+                self.check_folder_path(path, cx);
+            }
+            Some(ThoughtsStatus::Ready { .. }) => {
+                self.thoughts.mode = Some(Mode::Create);
+                self.pending
+                    .push((self.thoughts.create.clone(), String::new()));
+                self.thoughts.folder_problem = None;
+                self.thoughts.checked_path = None;
+            }
+            _ => {
+                let (mode, path) = match &self.thoughts.probe {
+                    Some(Ok(p)) if p.is_git_repo => (Mode::Disk, p.default_path.clone()),
+                    Some(Ok(p)) => (Mode::Create, p.default_path.clone()),
+                    _ => (Mode::Create, "~/thoughts".to_string()),
+                };
+                let field = match mode {
+                    Mode::Disk => self.thoughts.disk.clone(),
+                    _ => self.thoughts.create.clone(),
+                };
+                self.thoughts.mode = Some(mode);
+                self.pending.push((field, path.clone()));
+                self.check_folder_path(path, cx);
+            }
+        }
         cx.notify();
     }
 
@@ -2046,6 +2181,15 @@ impl Onboarding {
                 "uncheckedError": self.clis.unchecked_error.as_ref().map(|e| &e.message),
                 "linkError": self.clis.link_error.as_ref().map(|e| &e.message),
                 "editedPaths": self.clis.edited_paths,
+                "editedChanged": self.clis.edited_changed,
+                "appleWaiting": self.clis.apple_poll.is_some(),
+                "methodsError": self
+                    .clis
+                    .cli_methods
+                    .as_ref()
+                    .and_then(|r| r.as_ref().err())
+                    .or_else(|| self.clis.tool_methods.as_ref().and_then(|r| r.as_ref().err()))
+                    .map(|e| &e.message),
                 "conflicts": self.status.as_ref().map(|s| unsettled_conflicts(s).into_iter().map(|c| json!({
                     "path": c.path,
                     "kind": c.kind,
@@ -2098,12 +2242,22 @@ impl Onboarding {
                 "error": self.thoughts.error.as_ref().map(|e| &e.message),
             }),
         };
+        let hosts_read = self.hosts.read(cx);
+        let update_server_error = self
+            .update_server_error
+            .clone()
+            .or_else(|| hosts_read.update_error.as_ref().map(|e| e.message.clone()));
         json!({
             "step": self.step.index(),
             "stepName": self.step.as_str(),
             "server": self.server_name(cx),
             "remote": !self.is_local_server(cx),
             "unsupported": self.unsupported,
+            "updateServer": {
+                "updating": hosts_read.updating,
+                "work": hosts_read.work_label(),
+                "error": update_server_error,
+            },
             "cliUpdating": self.cli_updating,
             "config": config,
             "user": value(&self.name, cx),

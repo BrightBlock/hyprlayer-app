@@ -26,6 +26,7 @@ pub struct Proxy {
     cut: watch::Sender<bool>,
     hidden: Arc<Mutex<Vec<String>>>,
     unnamed: Arc<Mutex<Option<String>>>,
+    rewrite: Arc<Mutex<Option<(String, String)>>>,
     hello_os: Arc<Mutex<HelloOs>>,
 }
 
@@ -43,6 +44,8 @@ impl Proxy {
         let hides = hidden.clone();
         let unnamed = Arc::new(Mutex::new(None));
         let unnames = unnamed.clone();
+        let rewrite = Arc::new(Mutex::new(None));
+        let rewrites = rewrite.clone();
         let hello_os = Arc::new(Mutex::new(HelloOs::PassThrough));
         let os_rewrites = hello_os.clone();
         rt.spawn(async move {
@@ -55,7 +58,13 @@ impl Proxy {
                     let hide = hides.lock().expect("the hidden features").clone();
                     let os = os_rewrites.lock().expect("the hello os").clone();
                     let key = unnames.lock().expect("the unnamed key").clone();
-                    let edits = Edits { hide, os, key };
+                    let replace = rewrites.lock().expect("the rewrite").clone();
+                    let edits = Edits {
+                        hide,
+                        os,
+                        key,
+                        replace,
+                    };
                     tokio::spawn(pipe(down, up, pipes.clone(), cuts.clone(), edits));
                 }
             }
@@ -65,6 +74,7 @@ impl Proxy {
             cut,
             hidden,
             unnamed,
+            rewrite,
             hello_os,
         }
     }
@@ -76,6 +86,14 @@ impl Proxy {
 
     pub fn hide_key(&self, key: &str) {
         *self.unnamed.lock().expect("the unnamed key") = Some(key.to_string());
+    }
+
+    pub fn replace_text(&self, from: &str, to: &str) {
+        *self.rewrite.lock().expect("the rewrite") = Some((from.to_string(), to.to_string()));
+    }
+
+    pub fn clear_replace_text(&self) {
+        *self.rewrite.lock().expect("the rewrite") = None;
     }
 
     pub fn hide_os(&self) {
@@ -100,6 +118,48 @@ struct Edits {
     hide: Vec<String>,
     os: HelloOs,
     key: Option<String>,
+    replace: Option<(String, String)>,
+}
+
+struct ReplaceStream {
+    from: Vec<u8>,
+    to: Vec<u8>,
+    held: Vec<u8>,
+}
+
+impl ReplaceStream {
+    fn new(from: &str, to: &str) -> Self {
+        Self {
+            from: from.as_bytes().to_vec(),
+            to: to.as_bytes().to_vec(),
+            held: Vec::new(),
+        }
+    }
+
+    fn pass(&mut self, bytes: &[u8]) -> Vec<u8> {
+        let mut src = std::mem::take(&mut self.held);
+        src.extend_from_slice(bytes);
+        let mut out = Vec::with_capacity(src.len());
+        let mut i = 0;
+        while i + self.from.len() <= src.len() {
+            if &src[i..i + self.from.len()] == self.from.as_slice() {
+                out.extend_from_slice(&self.to);
+                i += self.from.len();
+            } else {
+                out.push(src[i]);
+                i += 1;
+            }
+        }
+        let tail = &src[i..];
+        let keep = (1..self.from.len().min(tail.len() + 1))
+            .rev()
+            .find(|&n| tail.ends_with(&self.from[..n]))
+            .unwrap_or(0);
+        let emit_end = tail.len() - keep;
+        out.extend_from_slice(&tail[..emit_end]);
+        self.held = tail[emit_end..].to_vec();
+        out
+    }
 }
 
 struct Blank {
@@ -141,8 +201,12 @@ async fn pipe(
         hide: hidden,
         os: hello_os,
         key,
+        replace,
     } = edits;
     let mut blank = key.as_deref().map(Blank::new);
+    let mut replacer = replace
+        .as_ref()
+        .map(|(from, to)| ReplaceStream::new(from, to));
     let (mut down_rd, mut down_wr) = tokio::io::split(down);
     let (mut up_rd, mut up_wr) = tokio::io::split(up);
     let to_server = async {
@@ -173,6 +237,10 @@ async fn pipe(
             let passed = match &mut blank {
                 Some(blank) => blank.pass(&buf[..n]),
                 None => buf[..n].to_vec(),
+            };
+            let passed = match &mut replacer {
+                Some(replacer) => replacer.pass(&passed),
+                None => passed,
             };
             if down_wr.write_all(&passed).await.is_err() {
                 break;

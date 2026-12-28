@@ -19,6 +19,7 @@ pub enum Route {
     Passthrough,
     /// `ai status --json`, answered from the sandbox.
     Status,
+    Reinstall,
     /// Runs startup checks, so only against a config [`isolate`] has made safe.
     Forward,
     Refuse,
@@ -45,7 +46,15 @@ pub fn route(args: &[&str], appdata: &Path) -> Route {
         ["--version" | "-V" | "--help" | "-h", ..] | ["self-update", "--check"] => {
             Route::Passthrough
         }
-        ["ai", "status", "--json"] => Route::Status,
+        ["ai", "status", rest @ ..]
+            if rest.contains(&"--json")
+                && rest
+                    .iter()
+                    .all(|arg| matches!(*arg, "--json" | "--read-only")) =>
+        {
+            Route::Status
+        }
+        ["ai", "reinstall", rest @ ..] if valid_reinstall_args(rest) => Route::Reinstall,
         // Without these the CLI prompts, offering a thoughts repo in the real profile.
         ["thoughts", "init", ..] if !has(&["--yes", "-y"]) => Route::Refuse,
         // Switching a profile to git defaults its thoughts repo to the real `~/thoughts`.
@@ -60,6 +69,23 @@ pub fn route(args: &[&str], appdata: &Path) -> Route {
         ] => Route::Forward,
         _ => Route::Refuse,
     }
+}
+
+fn valid_reinstall_args(args: &[&str]) -> bool {
+    let mut iter = args.iter().copied();
+    while let Some(arg) = iter.next() {
+        match arg {
+            "-f" | "--force" | "--unpin" => {}
+            "--version" | "--config-file" => {
+                if iter.next().is_none() {
+                    return false;
+                }
+            }
+            a if a.starts_with("--version=") || a.starts_with("--config-file=") => {}
+            _ => return false,
+        }
+    }
+    true
 }
 
 /// The `--config-file` given, if any: `Err` unless it is one absolute path inside `appdata`.

@@ -13,6 +13,30 @@ pub fn turn_on() -> Outcome {
 }
 
 #[cfg(windows)]
+fn system_reg_path() -> Option<Vec<u16>> {
+    use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+
+    let mut buf = vec![0u16; 260];
+    loop {
+        // SAFETY: `buf` is a valid writable buffer of `buf.len()` UTF-16 code units.
+        let len = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+        if len == 0 {
+            return None;
+        }
+        if len < buf.len() {
+            buf.truncate(len);
+            if buf.last().copied() != Some(b'\\' as u16) {
+                buf.push(b'\\' as u16);
+            }
+            buf.extend("reg.exe".encode_utf16());
+            buf.push(0);
+            return Some(buf);
+        }
+        buf.resize(len + 1, 0);
+    }
+}
+
+#[cfg(windows)]
 pub fn turn_on() -> Outcome {
     use std::ptr::null_mut;
 
@@ -28,8 +52,10 @@ pub fn turn_on() -> Outcome {
     const WAIT_MS: u32 = 30_000;
     const PARAMS: &str = "add HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\AppModelUnlock /v AllowDevelopmentWithoutDevLicense /t REG_DWORD /d 1 /f";
 
+    let Some(file) = system_reg_path() else {
+        return Outcome::Failed("Windows couldn't locate reg.exe.".into());
+    };
     let verb = wide("runas");
-    let file = wide("reg.exe");
     let params = wide(PARAMS);
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,

@@ -38,8 +38,10 @@
     {
       "guards": [
         {
-          "evidence": {},
-          "guard": "setup carries on",
+          "evidence": {
+            "failuresCleared": true
+          },
+          "guard": "setup clears resolved failures and carries on",
           "ok": true
         }
       ],
@@ -111,6 +113,21 @@
         }
       ],
       "step": "the tour's server need waits for the server"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "appleOk": true,
+            "locateKept": true,
+            "methodsErr": true,
+            "recovered": true
+          },
+          "guard": "methods failure shows Try again and keeps Locate, recovers on reconnect, and Apple's installer wait recovers",
+          "ok": true
+        }
+      ],
+      "step": "install methods error recovers on reconnect while Locate stays available"
     }
   ]
 }
