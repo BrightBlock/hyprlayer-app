@@ -7,6 +7,7 @@ use chrono::{Local, TimeZone as _, Timelike as _};
 use hyprlayer_core::index::indexer::{DocMeta, QueryResult};
 use hyprlayer_core::runtime::projects::{ConfigSummary, ProjectView};
 use hyprlayer_core::runtime::sessions::ActiveSession;
+use hyprlayer_core::runtime::setup::SetupStatus;
 use hyprlayer_core::runtime::workstreams::ArchivedPr;
 use hyprlayer_models::{PtyAgent, Stage};
 use hyprlayer_server::rpc::{ArchivedWorkstreamView, WorkstreamView};
@@ -138,6 +139,7 @@ pub struct Home {
     pub status: Status,
     /// Thoughts aren't configured: the search sits centred, with "Get set up" below.
     pub setup: bool,
+    pub setup_steps: Vec<String>,
     pub documents: u32,
     pub pills: Option<Pills>,
     pub no_docs: bool,
@@ -157,12 +159,14 @@ pub struct FirstRun {
     pub settings_chord: Option<String>,
     /// Thoughts aren't configured, so "Finish setup" shows.
     pub finish_setup: bool,
+    pub setup_steps: Vec<String>,
 }
 
 pub struct Inputs<'a> {
     pub now: f64,
     /// `None` until the bootstrap is read.
     pub config: Option<&'a ConfigSummary>,
+    pub setup_status: Option<&'a SetupStatus>,
     pub projects: &'a [ProjectView],
     /// `None` while loading.
     pub workstreams: Option<&'a [WorkstreamView]>,
@@ -185,6 +189,25 @@ pub fn setup(config: Option<&ConfigSummary>) -> bool {
             }
         )
     })
+}
+
+pub fn setup_steps(status: Option<&SetupStatus>) -> Vec<String> {
+    status
+        .map(|s| {
+            hyprlayer_client::setup::unfinished_steps(s)
+                .into_iter()
+                .map(|step| step.label().to_string())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn finish_setup_label(steps: &[String]) -> String {
+    if steps.is_empty() {
+        "Finish setup".into()
+    } else {
+        format!("Finish setup: {}", steps.join(", "))
+    }
 }
 
 pub fn build(i: &Inputs) -> Home {
@@ -251,6 +274,7 @@ pub fn build(i: &Inputs) -> Home {
         greeting: greeting(hour, ready.map(|(user, _)| user)),
         status,
         setup,
+        setup_steps: setup_steps(i.setup_status),
         documents,
         pills: (!setup).then_some(pills),
         no_docs: !setup && i.docs.is_some() && docs.is_empty(),

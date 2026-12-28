@@ -263,11 +263,9 @@ impl SetupService<'_> {
         })
     }
 
-    // WHY: asking a CLI older than 1.6.6 with no config of its own downloads and links the agent files.
+    // WHY: only CLI 1.6.6+ supports `--read-only`; asking an older CLI runs `ai status` and replaces edited agent files.
     async fn ai_status(&self, cli: &BinaryStatus) -> Result<Option<AiStatus>> {
-        let only_reads = cli.is_at_least(SETUP_CLI)
-            || (cli.state == BinaryState::Ok && self.runtime.config.exists());
-        if !only_reads {
+        if !cli.is_at_least(SETUP_CLI) {
             return Ok(None);
         }
         HyprCli::new(&self.runtime.binaries)

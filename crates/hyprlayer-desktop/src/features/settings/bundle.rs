@@ -2,6 +2,7 @@
 //! `AgentBundleSection.tsx`, `bundleVersions.ts`): the CLI, its config, the Claude and Codex agent
 //! links and the bundle version.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -9,20 +10,27 @@ use std::time::Duration;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, ElementId, Entity, FontWeight, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Task, Window, div,
 };
 use gpui_component::tooltip::Tooltip;
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::editors::EditorTarget;
 use hyprlayer_client::hosts::Target;
-use hyprlayer_core::hyprcli::{AiStatus, AiVersionEntry, AiVersions, CliUpdateCheck};
+use hyprlayer_client::setup::{
+    ConflictAction, all_agents_linked, default_conflict_action, edited_agent_paths, kept_conflicts,
+    unsettled_conflicts,
+};
+use hyprlayer_core::agent_bundle::{AgentConflict, ConflictKind};
+use hyprlayer_core::hyprcli::{AiStatus, AiVersionEntry, AiVersions, CliUpdateCheck, SETUP_CLI};
 use hyprlayer_core::process::binaries::{BinaryKind, BinaryStatus};
 use hyprlayer_core::runtime::agents::{BundleInstall, BundleReport, BundleStatus};
 use hyprlayer_core::runtime::projects::ConfigSummary;
 use hyprlayer_core::runtime::settings_service::CliUpdateResult;
+use hyprlayer_core::runtime::setup::SetupStatus;
 use hyprlayer_proto::WireError;
 use hyprlayer_ui::badge::{Tone, badge};
+use hyprlayer_ui::checkbox::checkbox;
 use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::popover::{end_aligned, panel as popover_panel};
 use hyprlayer_ui::scale::zpx;
@@ -37,7 +45,9 @@ use super::ui::{self, Choice, click, pick};
 use crate::effects::{self, Effect};
 use crate::error::UiError;
 use crate::events::Topic;
+use crate::format::plural;
 use crate::query::{Query, fetch};
+use crate::services::Services;
 use crate::workshop_state::Section as WorkshopSection;
 
 const VERSION_ID: &str = "settings:general:bundle-version";
@@ -58,6 +68,52 @@ enum Op {
     Repair,
     Install,
     UpdateBundle,
+    ResolveConflicts,
+    ReplaceKept,
+    ReplaceEdited,
+    ReinstallAnyway,
+}
+
+#[derive(Clone, Debug)]
+struct BackupNotice {
+    count: usize,
+    first_name: String,
+    folder: PathBuf,
+}
+
+fn conflict_icon(kind: ConflictKind) -> Key {
+    match kind {
+        ConflictKind::Folder => Key::Folder,
+        ConflictKind::Link => Key::LinkDoc,
+        ConflictKind::File => Key::File,
+    }
+}
+
+fn display_conflict_path(path: &str) -> String {
+    let Some(home) = std::env::home_dir() else {
+        return path.to_string();
+    };
+    let home_str = home.to_string_lossy();
+    let trimmed = home_str.trim_end_matches(['/', '\\']);
+    if let Some(rest) = path.strip_prefix(trimmed)
+        && (rest.is_empty() || rest.starts_with('/') || rest.starts_with('\\'))
+    {
+        return format!("~{rest}");
+    }
+    path.to_string()
+}
+
+fn parse_edited_from_message(message: &str) -> Vec<String> {
+    message
+        .split_once(": ")
+        .map(|(_, rest)| {
+            rest.split(", ")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
@@ -197,10 +253,6 @@ fn exit(code: Option<i32>) -> String {
     code.map(|c| format!(" (exit {c})")).unwrap_or_default()
 }
 
-fn copies(n: usize) -> &'static str {
-    if n == 1 { "copy" } else { "copies" }
-}
-
 /// `CliOutput`: the trimmed output in a bordered box that scrolls past 160; nothing when empty.
 fn cli_output(text: String, cx: &App) -> Option<gpui::Stateful<Div>> {
     let t = tokens(cx);
@@ -335,6 +387,7 @@ where
 pub(super) struct HyprlayerCard {
     ctx: Ctx,
     ai_status: Entity<Query<(), AiStatus>>,
+    setup_status: Entity<Query<(), Option<SetupStatus>>>,
     cli_check: Entity<Query<(), CliUpdateCheck>>,
     /// Read once the CLI reports an install.
     bundle: Option<Entity<Query<(), BundleStatus>>>,
@@ -349,6 +402,16 @@ pub(super) struct HyprlayerCard {
     install: Option<(Option<String>, Result<BundleInstall, UiError>)>,
     /// The version the update was offered as, and how it went.
     update: Option<(String, Result<BundleReport, UiError>)>,
+    conflict_choices: HashMap<String, ConflictAction>,
+    backup_before_replace: bool,
+    edited_paths: Vec<String>,
+    edited_changed: bool,
+    unchecked_error: Option<UiError>,
+    resolve_error: Option<UiError>,
+    resolve_needs_reinstall: bool,
+    replacing_kept: Option<String>,
+    backup_notice: Option<BackupNotice>,
+    cli_updating: bool,
     /// "Copied" shows until this timer ends.
     copied: Option<Task<()>>,
     /// Edit config's app menu is open.
@@ -361,6 +424,12 @@ pub(super) struct HyprlayerCard {
 impl HyprlayerCard {
     pub(super) fn new(ctx: &Ctx, cx: &mut Context<Self>) -> Self {
         let ai_status = query(ctx, |c| async move { c.get_ai_status().await }, cx);
+        let setup_status = cx.global::<Services>().setup_status.clone();
+        cx.observe(&setup_status, |this, _, cx| {
+            this.follow(cx);
+            cx.notify();
+        })
+        .detach();
         let cli_check = query(
             ctx,
             |c| async move { c.hyprlayer_cli_update_check().await },
@@ -385,6 +454,7 @@ impl HyprlayerCard {
         let mut this = Self {
             ctx: ctx.clone(),
             ai_status,
+            setup_status,
             cli_check,
             bundle: None,
             versions: None,
@@ -394,6 +464,16 @@ impl HyprlayerCard {
             repair: None,
             install: None,
             update: None,
+            conflict_choices: HashMap::new(),
+            backup_before_replace: true,
+            edited_paths: Vec::new(),
+            edited_changed: false,
+            unchecked_error: None,
+            resolve_error: None,
+            resolve_needs_reinstall: false,
+            replacing_kept: None,
+            backup_notice: None,
+            cli_updating: false,
             copied: None,
             editing: false,
             picked: None,
@@ -401,6 +481,35 @@ impl HyprlayerCard {
         };
         this.follow(cx);
         this
+    }
+
+    fn current_setup_status<'a>(&self, cx: &'a App) -> Option<&'a SetupStatus> {
+        let q = self.setup_status.read(cx);
+        if q.error().is_some() {
+            return None;
+        }
+        q.last().and_then(Option::as_ref)
+    }
+
+    fn is_cli_updating(&self, cx: &App) -> bool {
+        self.cli_updating
+            || self
+                .setup_status
+                .read(cx)
+                .error()
+                .is_some_and(|e| e.code == "cli_updating")
+    }
+
+    fn supports_setup_status(&self, cx: &App) -> bool {
+        self.ctx
+            .connection
+            .read(cx)
+            .client()
+            .is_some_and(|c| c.server_features().setup_status)
+    }
+
+    fn is_local_server(&self, cx: &App) -> bool {
+        !matches!(self.ctx.connection.read(cx).target(), Target::Remote(_))
     }
 
     fn follow(&mut self, cx: &mut Context<Self>) {
@@ -413,10 +522,36 @@ impl HyprlayerCard {
                 cx,
             ));
         }
+        if let Some(status) = self.current_setup_status(cx).cloned() {
+            self.cli_updating = false;
+            if status.agents_error.is_some() {
+                self.edited_paths.clear();
+                self.edited_changed = false;
+            } else {
+                for conflict in unsettled_conflicts(&status) {
+                    self.conflict_choices
+                        .entry(conflict.path.clone())
+                        .or_insert_with(|| default_conflict_action(&conflict));
+                }
+                let edited = edited_agent_paths(&status);
+                if !edited.is_empty() {
+                    self.edited_paths = edited;
+                } else {
+                    self.edited_paths.clear();
+                    self.edited_changed = false;
+                }
+                if all_agents_linked(&status) {
+                    self.unchecked_error = None;
+                    self.resolve_error = None;
+                    self.resolve_needs_reinstall = false;
+                }
+            }
+        }
     }
 
     fn invalidate(&mut self, cx: &mut Context<Self>) {
         self.ai_status.update(cx, |q, cx| q.invalidate(cx));
+        self.setup_status.update(cx, |q, cx| q.invalidate(cx));
         self.cli_check.update(cx, |q, cx| q.invalidate(cx));
         if let Some(q) = &self.bundle {
             q.update(cx, |q, cx| q.invalidate(cx));
@@ -431,7 +566,7 @@ impl HyprlayerCard {
         &mut self,
         op: Op,
         call: impl FnOnce(Arc<RpcClient>) -> Fut + Send + 'static,
-        done: impl FnOnce(&mut Self, Result<T, UiError>) + 'static,
+        done: impl FnOnce(&mut Self, Result<T, UiError>, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) where
         T: Send + 'static,
@@ -444,7 +579,7 @@ impl HyprlayerCard {
             call,
             move |this: &mut Self, result, cx| {
                 this.running = None;
-                done(this, result);
+                done(this, result, cx);
                 this.invalidate(cx);
                 cx.notify();
             },
@@ -461,9 +596,48 @@ impl HyprlayerCard {
         self.run(
             Op::UpdateCli,
             |c| async move { c.update_hyprlayer_cli().await },
-            |this, r| this.cli = Some(r),
+            |this, r, _| this.cli = Some(r),
             cx,
         );
+    }
+
+    fn record_edited_paths(&mut self, err: &UiError, seen: &[String], cx: &App) {
+        let mut paths = parse_edited_from_message(&err.message);
+        if paths.is_empty() {
+            paths = self
+                .current_setup_status(cx)
+                .map(edited_agent_paths)
+                .unwrap_or_default();
+        } else {
+            paths.extend(seen.iter().cloned());
+            paths.sort();
+            paths.dedup();
+        }
+        self.edited_paths = paths;
+    }
+
+    fn record_resolution_backup(
+        &mut self,
+        resolution: &hyprlayer_core::hyprcli::ConflictResolution,
+    ) {
+        let backups: Vec<&str> = resolution
+            .replaced
+            .iter()
+            .filter_map(|r| r.backup.as_deref())
+            .collect();
+        if let Some(first) = backups.first() {
+            let first_path = PathBuf::from(first);
+            let name = first_path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| (*first).to_string());
+            let folder = first_path.parent().map(PathBuf::from).unwrap_or(first_path);
+            self.backup_notice = Some(BackupNotice {
+                count: backups.len(),
+                first_name: name,
+                folder,
+            });
+        }
     }
 
     fn repair(&mut self, cx: &mut Context<Self>) {
@@ -471,10 +645,180 @@ impl HyprlayerCard {
             return;
         }
         self.repair = None;
+        self.unchecked_error = None;
+        self.resolve_error = None;
+        self.resolve_needs_reinstall = false;
         self.run(
             Op::Repair,
             |c| async move { c.repair_agent_bundle().await },
-            |this, r| this.repair = Some(r),
+            |this, r, cx| match r {
+                Err(e) if e.code == "cli_updating" => this.cli_updating = true,
+                Err(e) if e.code == "agent_files_edited" => {
+                    this.edited_changed = false;
+                    this.record_edited_paths(&e, &[], cx);
+                }
+                Err(e) if e.code == "agent_files_unchecked" => this.unchecked_error = Some(e),
+                other => this.repair = Some(other),
+            },
+            cx,
+        );
+    }
+
+    fn apply_conflicts(&mut self, cx: &mut Context<Self>) {
+        if self.running.is_some() || !self.supports_setup_status(cx) {
+            return;
+        }
+        let Some(status) = self.current_setup_status(cx).cloned() else {
+            return;
+        };
+        if !status.cli.binary.is_at_least(SETUP_CLI) {
+            return;
+        }
+        let conflicts = unsettled_conflicts(&status);
+        if conflicts.is_empty() {
+            return;
+        }
+        let mut replace = Vec::new();
+        let mut keep = Vec::new();
+        for conflict in &conflicts {
+            let action = self
+                .conflict_choices
+                .get(&conflict.path)
+                .copied()
+                .unwrap_or_else(|| default_conflict_action(conflict));
+            match action {
+                ConflictAction::Replace => replace.push(conflict.path.clone()),
+                ConflictAction::Keep => keep.push(conflict.path.clone()),
+            }
+        }
+        let backup = self.backup_before_replace && !replace.is_empty();
+        self.resolve_error = None;
+        self.resolve_needs_reinstall = false;
+        self.run(
+            Op::ResolveConflicts,
+            move |c| async move {
+                // server-compat: gated on setup_status
+                c.resolve_agent_conflicts(replace, keep, backup).await
+            },
+            |this, r, cx| match r {
+                Ok(resolution) => this.record_resolution_backup(&resolution),
+                Err(e) if e.code == "cli_updating" => this.cli_updating = true,
+                Err(e) if e.code == "agent_files_edited" => {
+                    this.edited_changed = false;
+                    this.record_edited_paths(&e, &[], cx);
+                    this.resolve_error = Some(e);
+                }
+                Err(e) if e.code == "agent_files_unchecked" => this.unchecked_error = Some(e),
+                Err(e) if e.code == "agent_files_need_reinstall" => {
+                    this.resolve_needs_reinstall = true;
+                    this.resolve_error = Some(e);
+                }
+                Err(e) => this.resolve_error = Some(e),
+            },
+            cx,
+        );
+    }
+
+    fn replace_kept(&mut self, path: String, cx: &mut Context<Self>) {
+        if self.running.is_some() || !self.supports_setup_status(cx) {
+            return;
+        }
+        let can_resolve = self
+            .current_setup_status(cx)
+            .is_some_and(|s| s.cli.binary.is_at_least(SETUP_CLI));
+        if !can_resolve {
+            return;
+        }
+        self.replacing_kept = Some(path.clone());
+        self.resolve_error = None;
+        self.resolve_needs_reinstall = false;
+        self.run(
+            Op::ReplaceKept,
+            move |c| async move {
+                // server-compat: gated on setup_status
+                c.resolve_agent_conflicts(vec![path], Vec::new(), true)
+                    .await
+            },
+            |this, r, cx| {
+                this.replacing_kept = None;
+                match r {
+                    Ok(resolution) => this.record_resolution_backup(&resolution),
+                    Err(e) if e.code == "cli_updating" => this.cli_updating = true,
+                    Err(e) if e.code == "agent_files_edited" => {
+                        this.record_edited_paths(&e, &[], cx);
+                        this.resolve_error = Some(e);
+                    }
+                    Err(e) if e.code == "agent_files_unchecked" => this.unchecked_error = Some(e),
+                    Err(e) if e.code == "agent_files_need_reinstall" => {
+                        this.resolve_needs_reinstall = true;
+                        this.resolve_error = Some(e);
+                    }
+                    Err(e) => this.resolve_error = Some(e),
+                }
+            },
+            cx,
+        );
+    }
+
+    fn replace_edited(&mut self, cx: &mut Context<Self>) {
+        if self.running.is_some() || !self.supports_setup_status(cx) || self.edited_paths.is_empty()
+        {
+            return;
+        }
+        let seen = self.edited_paths.clone();
+        let seen_for_err = seen.clone();
+        self.repair = None;
+        self.edited_changed = false;
+        self.resolve_error = None;
+        self.resolve_needs_reinstall = false;
+        self.run(
+            Op::ReplaceEdited,
+            move |c| async move {
+                // server-compat: gated on setup_status
+                c.replace_edited_agents(seen).await
+            },
+            move |this, r, cx| match r {
+                Ok(install) if install.ok || !install.conflicts.is_empty() => {
+                    this.edited_paths.clear();
+                    this.edited_changed = false;
+                }
+                Ok(install) => this.repair = Some(Ok(install)),
+                Err(e) if e.code == "cli_updating" => this.cli_updating = true,
+                Err(e) if e.code == "agent_files_edited" => {
+                    this.edited_changed = true;
+                    this.record_edited_paths(&e, &seen_for_err, cx);
+                }
+                Err(e) if e.code == "agent_files_unchecked" => this.unchecked_error = Some(e),
+                Err(e) => this.resolve_error = Some(e),
+            },
+            cx,
+        );
+    }
+
+    fn reinstall_anyway(&mut self, cx: &mut Context<Self>) {
+        if self.running.is_some() || !self.supports_setup_status(cx) {
+            return;
+        }
+        self.repair = None;
+        self.unchecked_error = None;
+        self.resolve_error = None;
+        self.resolve_needs_reinstall = false;
+        self.run(
+            Op::ReinstallAnyway,
+            |c| async move {
+                // server-compat: gated on setup_status
+                c.reinstall_agents_anyway().await
+            },
+            |this, r, cx| match r {
+                Ok(install) if install.ok || !install.conflicts.is_empty() => {}
+                Ok(install) => this.repair = Some(Ok(install)),
+                Err(e) if e.code == "cli_updating" => this.cli_updating = true,
+                Err(e) if e.code == "agent_files_edited" => {
+                    this.edited_changed = false;
+                    this.record_edited_paths(&e, &[], cx);
+                }
+                Err(e) => this.resolve_error = Some(e),
+            },
             cx,
         );
     }
@@ -489,11 +833,16 @@ impl HyprlayerCard {
         self.run(
             Op::Install,
             move |c| async move { c.install_agent_bundle_version(version).await },
-            move |this, r| {
-                if matches!(&r, Ok(o) if o.ok) {
-                    this.choice = None;
+            move |this, r, cx| match r {
+                Err(e) if e.code == "cli_updating" => this.cli_updating = true,
+                Err(e) if e.code == "agent_files_edited" => this.record_edited_paths(&e, &[], cx),
+                Err(e) if e.code == "agent_files_unchecked" => this.unchecked_error = Some(e),
+                other => {
+                    if matches!(&other, Ok(o) if o.ok) {
+                        this.choice = None;
+                    }
+                    this.install = Some((asked, other));
                 }
-                this.install = Some((asked, r));
             },
             cx,
         );
@@ -508,7 +857,12 @@ impl HyprlayerCard {
         self.run(
             Op::UpdateBundle,
             |c| async move { c.update_agent_bundle().await },
-            move |this, r| this.update = Some((target, r)),
+            move |this, r, cx| match r {
+                Err(e) if e.code == "cli_updating" => this.cli_updating = true,
+                Err(e) if e.code == "agent_files_edited" => this.record_edited_paths(&e, &[], cx),
+                Err(e) if e.code == "agent_files_unchecked" => this.unchecked_error = Some(e),
+                other => this.update = Some((target, other)),
+            },
             cx,
         );
     }
@@ -696,6 +1050,581 @@ impl HyprlayerCard {
         vec![el.into_any_element()]
     }
 
+    fn render_edited_box(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.edited_paths.is_empty() {
+            return None;
+        }
+        let t = tokens(cx);
+        let paths = self.edited_paths.iter().map(|path| {
+            div()
+                .typed(Type::Meta)
+                .text_color(t.ink_2)
+                .truncate()
+                .child(display_conflict_path(path))
+        });
+        Some(
+            div()
+                .mt(zpx(8.0))
+                .rounded(zpx(5.0))
+                .border_1()
+                .border_color(t.warn.opacity(0.35))
+                .bg(t.panel)
+                .p(zpx(12.0))
+                .flex()
+                .flex_col()
+                .gap(zpx(8.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(zpx(8.0))
+                        .child(
+                            div()
+                                .text_color(t.warn_ink)
+                                .child(icon(Key::Warning, Size::Sm)),
+                        )
+                        .child(
+                            div()
+                                .typed(Type::Body)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.ink)
+                                .child(if self.edited_changed {
+                                    "The list of edited files changed"
+                                } else {
+                                    "Agent files may have been edited"
+                                }),
+                        ),
+                )
+                .child(div().flex().flex_col().gap(zpx(4.0)).children(paths))
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .child(hyprlayer_ui::button::primary_button(
+                            "settings:general:replace-edited",
+                            "Replace edited files",
+                            self.running.is_some(),
+                            self.running == Some(Op::ReplaceEdited),
+                            Self::act(Self::replace_edited, cx),
+                            cx,
+                        )),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn render_unchecked_box(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let err = self.unchecked_error.as_ref()?;
+        Some(
+            div()
+                .mt(zpx(8.0))
+                .flex()
+                .flex_col()
+                .gap(zpx(8.0))
+                .child(ui::error_note("settings:general:unchecked", err, None, cx))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(zpx(8.0))
+                        .child(ui::button(
+                            "settings:general:unchecked-retry",
+                            "Try again",
+                            self.running.is_some(),
+                            Self::act(Self::repair, cx),
+                            cx,
+                        ))
+                        .child(ui::button(
+                            "settings:general:reinstall-anyway",
+                            "Reinstall anyway",
+                            self.running.is_some(),
+                            Self::act(Self::reinstall_anyway, cx),
+                            cx,
+                        )),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn render_resolve_error(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let err = self.resolve_error.as_ref()?;
+        let t = tokens(cx);
+        Some(
+            div()
+                .border_t_1()
+                .border_color(t.edge_2)
+                .py(zpx(10.0))
+                .flex()
+                .flex_col()
+                .gap(zpx(8.0))
+                .child(ui::error_note(
+                    "settings:general:resolve:error",
+                    err,
+                    None,
+                    cx,
+                ))
+                .when(self.resolve_needs_reinstall, |el| {
+                    el.child(div().flex().child(ui::button(
+                        "settings:general:conflict-reinstall",
+                        "Try again",
+                        self.running.is_some(),
+                        Self::act(Self::repair, cx),
+                        cx,
+                    )))
+                }),
+        )
+    }
+
+    fn render_conflicts_box(
+        &self,
+        conflicts: &[AgentConflict],
+        setup: &SetupStatus,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if conflicts.is_empty() {
+            return None;
+        }
+        let t = tokens(cx);
+        let count = conflicts.len();
+        let heading = if count == 1 {
+            "1 conflict with a file you already have".to_string()
+        } else {
+            format!("{count} conflicts with files you already have")
+        };
+        let can_resolve = setup.cli.binary.is_at_least(SETUP_CLI);
+        let any_replace = conflicts.iter().any(|c| {
+            self.conflict_choices
+                .get(&c.path)
+                .copied()
+                .unwrap_or_else(|| default_conflict_action(c))
+                == ConflictAction::Replace
+        });
+        let rows = conflicts.iter().enumerate().map(|(i, conflict)| {
+            let path = conflict.path.clone();
+            let choice = self
+                .conflict_choices
+                .get(&path)
+                .copied()
+                .unwrap_or_else(|| default_conflict_action(conflict));
+            let seg = |id: String,
+                       label: &'static str,
+                       active: bool,
+                       action: ConflictAction,
+                       p: String| {
+                tracked(
+                    id.clone(),
+                    div()
+                        .id(SharedString::from(id))
+                        .relative()
+                        .h(zpx(24.0))
+                        .px(zpx(10.0))
+                        .flex()
+                        .items_center()
+                        .rounded(zpx(2.0))
+                        .typed(Type::Ui)
+                        .when(active, |el| {
+                            el.bg(t.accent_soft)
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(t.ink)
+                        })
+                        .when(!active, |el| {
+                            el.text_color(t.ink_dim).hover(move |s| s.text_color(t.ink))
+                        })
+                        .cursor_pointer()
+                        .tab_index(0)
+                        .focus_visible(move |s| s.bg(t.accent_soft).text_color(t.ink))
+                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.conflict_choices.insert(p.clone(), action);
+                            cx.notify();
+                        }))
+                        .child(label),
+                )
+            };
+            div()
+                .flex()
+                .items_center()
+                .gap(zpx(12.0))
+                .min_h(zpx(44.0))
+                .border_t_1()
+                .border_color(t.edge_2)
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(t.ink_dim)
+                        .child(icon(conflict_icon(conflict.kind), Size::Sm)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .typed(Type::Meta)
+                        .text_color(t.ink_2)
+                        .truncate()
+                        .child(display_conflict_path(&path)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(zpx(2.0))
+                        .p(zpx(2.0))
+                        .rounded(zpx(3.0))
+                        .border_1()
+                        .border_color(t.edge)
+                        .child(seg(
+                            format!("settings:general:conflict-replace:{i}"),
+                            "Replace",
+                            choice == ConflictAction::Replace,
+                            ConflictAction::Replace,
+                            path.clone(),
+                        ))
+                        .child(seg(
+                            format!("settings:general:conflict-keep:{i}"),
+                            "Keep mine",
+                            choice == ConflictAction::Keep,
+                            ConflictAction::Keep,
+                            path,
+                        )),
+                )
+        });
+        let backup_on = any_replace && self.backup_before_replace;
+        Some(
+            div()
+                .mt(zpx(8.0))
+                .rounded(zpx(5.0))
+                .border_1()
+                .border_color(t.warn.opacity(0.35))
+                .bg(t.panel)
+                .px(zpx(12.0))
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(zpx(10.0))
+                        .h(zpx(44.0))
+                        .child(
+                            div()
+                                .text_color(t.warn_ink)
+                                .child(icon(Key::Warning, Size::Sm)),
+                        )
+                        .child(
+                            div()
+                                .typed(Type::Body)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.ink)
+                                .child(heading),
+                        ),
+                )
+                .children(rows)
+                .children(self.render_resolve_error(cx))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(zpx(10.0))
+                        .border_t_1()
+                        .border_color(t.edge_2)
+                        .py(zpx(10.0))
+                        .child(tracked(
+                            "settings:general:conflict-backup",
+                            div()
+                                .id("settings:general:conflict-backup")
+                                .relative()
+                                .flex()
+                                .items_center()
+                                .gap(zpx(10.0))
+                                .when(!any_replace, |el| el.opacity(0.5))
+                                .when(any_replace, |el| {
+                                    el.cursor_pointer()
+                                        .tab_index(0)
+                                        .focus_visible(move |s| s.bg(t.accent_soft))
+                                        .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                            window.prevent_default()
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.backup_before_replace =
+                                                !this.backup_before_replace;
+                                            cx.notify();
+                                        }))
+                                })
+                                .child(checkbox(backup_on, 16.0, cx))
+                                .child(
+                                    div()
+                                        .typed(Type::Body)
+                                        .text_color(t.ink)
+                                        .child("Back up before replacing"),
+                                ),
+                        ))
+                        .child(div().flex_1())
+                        .child(if can_resolve {
+                            hyprlayer_ui::button::primary_button(
+                                "settings:general:conflict-apply",
+                                "Apply",
+                                self.running.is_some(),
+                                self.running == Some(Op::ResolveConflicts),
+                                Self::act(Self::apply_conflicts, cx),
+                                cx,
+                            )
+                            .into_any_element()
+                        } else {
+                            div()
+                                .typed(Type::Ui)
+                                .text_color(t.ink_dim)
+                                .child("Update the Hyprlayer CLI to settle conflicts")
+                                .into_any_element()
+                        }),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn render_kept_box(
+        &self,
+        kept: &[AgentConflict],
+        show_resolve_error: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if kept.is_empty() {
+            return None;
+        }
+        let t = tokens(cx);
+        let heading = plural(kept.len(), "kept file");
+        let rows = kept.iter().enumerate().map(|(i, conflict)| {
+            let path = conflict.path.clone();
+            let busy = self.running.is_some();
+            let replacing = self.replacing_kept.as_deref() == Some(path.as_str());
+            div()
+                .flex()
+                .items_center()
+                .gap(zpx(12.0))
+                .min_h(zpx(40.0))
+                .border_t_1()
+                .border_color(t.edge_2)
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(t.ink_dim)
+                        .child(icon(conflict_icon(conflict.kind), Size::Sm)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .typed(Type::Meta)
+                        .text_color(t.ink_2)
+                        .truncate()
+                        .child(display_conflict_path(&path)),
+                )
+                .child(ui::button(
+                    format!("settings:general:kept-replace:{i}"),
+                    if replacing { "Replacing…" } else { "Replace" },
+                    busy,
+                    Self::act(move |this, cx| this.replace_kept(path.clone(), cx), cx),
+                    cx,
+                ))
+        });
+        Some(
+            div()
+                .mt(zpx(8.0))
+                .rounded(zpx(5.0))
+                .border_1()
+                .border_color(t.edge)
+                .bg(t.panel)
+                .px(zpx(12.0))
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(zpx(8.0))
+                        .h(zpx(38.0))
+                        .child(
+                            div()
+                                .typed(Type::Body)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.ink)
+                                .child(heading),
+                        ),
+                )
+                .children(rows)
+                .when(show_resolve_error, |el| {
+                    el.children(self.render_resolve_error(cx))
+                })
+                .into_any_element(),
+        )
+    }
+
+    fn render_backup_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let notice = self.backup_notice.as_ref()?;
+        let t = tokens(cx);
+        let label = if notice.count == 1 {
+            format!("Backed up {}", notice.first_name)
+        } else {
+            format!("Backed up {}", plural(notice.count, "file"))
+        };
+        let folder = notice.folder.clone();
+        let local = self.is_local_server(cx);
+        Some(
+            div()
+                .mt(zpx(8.0))
+                .rounded(zpx(5.0))
+                .border_1()
+                .border_color(t.edge)
+                .min_h(zpx(42.0))
+                .px(zpx(12.0))
+                .py(zpx(8.0))
+                .flex()
+                .items_center()
+                .gap(zpx(10.0))
+                .child(div().text_color(t.ok).child(icon(Key::Check, Size::Sm)))
+                .child(
+                    div()
+                        .typed(Type::Body)
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(t.ink)
+                        .child(label),
+                )
+                .child(div().flex_1())
+                .child(if local {
+                    ui::icon_label_button(
+                        "settings:general:show-backup",
+                        Some(Key::Folder),
+                        "Show backup",
+                        false,
+                        Self::act(
+                            move |this, cx| {
+                                this.attempt(
+                                    Effect::Reveal {
+                                        path: folder.clone(),
+                                    },
+                                    cx,
+                                );
+                            },
+                            cx,
+                        ),
+                        cx,
+                    )
+                    .into_any_element()
+                } else {
+                    div()
+                        .typed(Type::Meta)
+                        .text_color(t.ink_dim)
+                        .truncate()
+                        .child(folder.display().to_string())
+                        .into_any_element()
+                })
+                .into_any_element(),
+        )
+    }
+
+    fn render_legacy_moved_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let resolved = match &self.repair {
+            Some(Ok(r)) if r.ok => r.resolved.as_ref().filter(|c| !c.is_empty())?,
+            _ => return None,
+        };
+        let t = tokens(cx);
+        let local = self.is_local_server(cx);
+        let moved = &resolved.backed_up;
+        let replaced = &resolved.replaced;
+        let headline = if !moved.is_empty() {
+            format!(
+                "Moved {} aside as .bak- copies",
+                plural(moved.len(), "edited file")
+            )
+        } else {
+            format!(
+                "Replaced {} matching the bundle",
+                plural(replaced.len(), "file")
+            )
+        };
+        let primary_paths = if !moved.is_empty() { moved } else { replaced };
+        let folder = moved
+            .first()
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .and_then(|p| p.parent().map(PathBuf::from));
+        let rows = primary_paths.iter().map(|path| {
+            div()
+                .typed(Type::Meta)
+                .text_color(t.ink_2)
+                .truncate()
+                .child(display_conflict_path(path))
+        });
+        Some(
+            tracked(
+                "settings:general:repair:moved",
+                div()
+                    .mt(zpx(8.0))
+                    .rounded(zpx(5.0))
+                    .border_1()
+                    .border_color(t.edge)
+                    .px(zpx(12.0))
+                    .py(zpx(8.0))
+                    .flex()
+                    .flex_col()
+                    .gap(zpx(6.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(zpx(10.0))
+                            .child(div().text_color(t.ok).child(icon(Key::Check, Size::Sm)))
+                            .child(
+                                div()
+                                    .typed(Type::Body)
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(t.ink)
+                                    .child(headline),
+                            )
+                            .child(div().flex_1())
+                            .children(folder.map(|folder| {
+                                if local {
+                                    ui::icon_label_button(
+                                        "settings:general:show-moved-backup",
+                                        Some(Key::Folder),
+                                        "Show backup",
+                                        false,
+                                        Self::act(
+                                            move |this, cx| {
+                                                this.attempt(
+                                                    Effect::Reveal {
+                                                        path: folder.clone(),
+                                                    },
+                                                    cx,
+                                                );
+                                            },
+                                            cx,
+                                        ),
+                                        cx,
+                                    )
+                                    .into_any_element()
+                                } else {
+                                    div()
+                                        .typed(Type::Meta)
+                                        .text_color(t.ink_dim)
+                                        .truncate()
+                                        .child(folder.display().to_string())
+                                        .into_any_element()
+                                }
+                            })),
+                    )
+                    .child(div().flex().flex_col().gap(zpx(2.0)).children(rows))
+                    .when(!moved.is_empty() && !replaced.is_empty(), |el| {
+                        el.child(div().typed(Type::UiSm).text_color(t.ink_dim).child(format!(
+                            "Also replaced {} matching the bundle.",
+                            plural(replaced.len(), "file")
+                        )))
+                    }),
+            )
+            .into_any_element(),
+        )
+    }
+
     fn targets_row(
         &self,
         status: Option<&AiStatus>,
@@ -703,68 +1632,129 @@ impl HyprlayerCard {
         cx: &mut Context<Self>,
     ) -> Div {
         let t = tokens(cx);
-        let loading = status.is_none() && error.is_none();
-        let body: AnyElement = match status {
-            _ if loading => {
-                text("Ensuring Claude Code and Codex agent links…", t.ink_dim).into_any_element()
-            }
-            Some(s) if s.installed && !s.platforms.is_empty() => div()
-                .flex()
-                .flex_wrap()
-                .gap(zpx(8.0))
-                .children(s.platforms.iter().map(|p| {
-                    let label = p.location.clone().unwrap_or_else(|| p.name.clone());
-                    pill(p.installed, label, cx)
-                }))
-                .into_any_element(),
-            Some(s) if s.installed => match s.location.clone() {
-                Some(location) => pill(true, location, cx).into_any_element(),
-                None => {
-                    let tool = s.agent_tool.clone().unwrap_or_else(|| "AI agents".into());
-                    text(tool, t.ink_dim).into_any_element()
-                }
-            },
-            _ => {
-                let why = status.map_or_else(
-                    || "Couldn't read the Claude Code and Codex agent links.".to_string(),
-                    |s| {
-                        format!(
-                            "{} Repair reinstalls them.",
-                            crate::format::unlinked_agents(s)
-                        )
-                    },
-                );
+        if self.is_cli_updating(cx) {
+            return card_row(
+                "Agent targets",
+                true,
                 div()
                     .flex()
-                    .flex_wrap()
                     .items_center()
                     .gap(zpx(8.0))
                     .child(
                         div()
-                            .px(zpx(6.0))
-                            .py(zpx(2.0))
-                            .rounded(zpx(3.0))
-                            .bg(t.bad.opacity(0.1))
-                            .typed(Type::Meta)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(t.bad_ink)
-                            .child("NEEDS REPAIR"),
+                            .text_color(t.ink_dim)
+                            .child(icon(Key::Loading, Size::Xs)),
                     )
-                    .child(
-                        div()
-                            .w_full()
-                            .typed(Type::Ui)
-                            .text_color(t.ink_2)
-                            .child(why),
-                    )
-                    .into_any_element()
+                    .child(text("Updating the Hyprlayer CLI…", t.ink_dim)),
+                div(),
+                Vec::new(),
+                cx,
+            );
+        }
+        let setup = self.current_setup_status(cx).cloned();
+        if let Some(agents_err) = setup.as_ref().and_then(|s| s.agents_error.as_deref()) {
+            let err = UiError {
+                code: "agents_error".into(),
+                message: agents_err.to_string(),
+                remedy: None,
+            };
+            let retry = ui::button(
+                "settings:general:agents-retry",
+                "Try again",
+                self.running.is_some(),
+                Self::act(Self::invalidate, cx),
+                cx,
+            );
+            return card_row(
+                "Agent targets",
+                false,
+                ui::error_note("settings:general:agents:error", &err, None, cx),
+                retry,
+                Vec::new(),
+                cx,
+            );
+        }
+
+        let has_edited = !self.edited_paths.is_empty();
+        let unsettled = if has_edited {
+            Vec::new()
+        } else {
+            setup.as_ref().map(unsettled_conflicts).unwrap_or_default()
+        };
+        let kept = if has_edited {
+            Vec::new()
+        } else {
+            setup.as_ref().map(kept_conflicts).unwrap_or_default()
+        };
+        let loading = status.is_none() && error.is_none() && setup.is_none();
+        let body: AnyElement = if has_edited {
+            div()
+                .flex()
+                .child(badge("Edited files", Tone::Warn, cx))
+                .into_any_element()
+        } else if !unsettled.is_empty() {
+            div()
+                .flex()
+                .child(badge(plural(unsettled.len(), "conflict"), Tone::Warn, cx))
+                .into_any_element()
+        } else {
+            match status {
+                _ if loading => text("Ensuring Claude Code and Codex agent links…", t.ink_dim)
+                    .into_any_element(),
+                Some(s) if s.installed && !s.platforms.is_empty() => div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(zpx(8.0))
+                    .children(s.platforms.iter().map(|p| {
+                        let label = p.location.clone().unwrap_or_else(|| p.name.clone());
+                        pill(p.installed, label, cx)
+                    }))
+                    .into_any_element(),
+                Some(s) if s.installed => match s.location.clone() {
+                    Some(location) => pill(true, location, cx).into_any_element(),
+                    None => {
+                        let tool = s.agent_tool.clone().unwrap_or_else(|| "AI agents".into());
+                        text(tool, t.ink_dim).into_any_element()
+                    }
+                },
+                _ => {
+                    let why = status.map_or_else(
+                        || "Couldn't read the Claude Code and Codex agent links.".to_string(),
+                        |s| {
+                            format!(
+                                "{} Repair reinstalls them.",
+                                crate::format::unlinked_agents(s)
+                            )
+                        },
+                    );
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(zpx(8.0))
+                        .child(
+                            div()
+                                .px(zpx(6.0))
+                                .py(zpx(2.0))
+                                .rounded(zpx(3.0))
+                                .bg(t.bad.opacity(0.1))
+                                .typed(Type::Meta)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.bad_ink)
+                                .child("NEEDS REPAIR"),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .typed(Type::Ui)
+                                .text_color(t.ink_2)
+                                .child(why),
+                        )
+                        .into_any_element()
+                }
             }
         };
 
-        let repaired = match &self.repair {
-            Some(Ok(r)) if r.ok => Some(r.resolved.clone().unwrap_or_default()),
-            _ => None,
-        };
         let running = self.running == Some(Op::Repair);
         let (key, tint) = match &self.repair {
             _ if running => (Key::Loading, None),
@@ -772,11 +1762,12 @@ impl HyprlayerCard {
             Some(_) => (Key::Warning, Some(t.bad)),
             None => (Key::Tool, None),
         };
+        let show_wrench = !loading && unsettled.is_empty() && !has_edited;
         let actions = div()
             .flex()
             .items_center()
             .gap(zpx(6.0))
-            .when(!loading, |el| {
+            .when(show_wrench, |el| {
                 el.child(
                     ui::icon_button(
                         "settings:general:repair",
@@ -789,30 +1780,6 @@ impl HyprlayerCard {
                 )
             });
 
-        let relinked = repaired.filter(|r| !r.is_empty()).map(|r| {
-            let (replaced, kept) = (r.replaced.len(), r.backed_up.len());
-            panel(None, cx)
-                .child(text("Relinked Claude and Codex.", t.ok))
-                .when(replaced > 0, |el| {
-                    el.child(ui::copy(
-                        format!(
-                            "Removed {replaced} stale {} that already matched the bundle.",
-                            copies(replaced)
-                        ),
-                        cx,
-                    ))
-                })
-                .when(kept > 0, |el| {
-                    el.child(ui::copy(
-                        format!(
-                            "Kept {kept} edited {} — moved aside as .bak-, not deleted.",
-                            copies(kept)
-                        ),
-                        cx,
-                    ))
-                })
-                .into_any_element()
-        });
         // `repair.reset`: the error goes and the wrench comes back.
         let dismiss = Self::act(
             |this, cx| {
@@ -828,7 +1795,7 @@ impl HyprlayerCard {
                     .mt(zpx(4.0))
                     .into_any_element(),
             ),
-            Some(Ok(r)) if !r.ok => Some(
+            Some(Ok(r)) if !r.ok && r.conflicts.is_empty() => Some(
                 tracked(
                     REPAIR_FAILED,
                     panel(Some(t.bad), cx)
@@ -855,8 +1822,29 @@ impl HyprlayerCard {
             ),
             _ => None,
         };
+        let conflicts_box = setup
+            .as_ref()
+            .and_then(|s| self.render_conflicts_box(&unsettled, s, cx));
+        let backup_notice = unsettled
+            .is_empty()
+            .then(|| self.render_backup_notice(cx))
+            .flatten();
+        let kept_box = self.render_kept_box(&kept, unsettled.is_empty(), cx);
+        let legacy_moved = self.render_legacy_moved_notice(cx);
+        let resolve_fallback = (unsettled.is_empty() && kept.is_empty())
+            .then(|| {
+                self.render_resolve_error(cx)
+                    .map(IntoElement::into_any_element)
+            })
+            .flatten();
         let span = [
-            relinked,
+            self.render_unchecked_box(cx),
+            self.render_edited_box(cx),
+            conflicts_box,
+            backup_notice,
+            legacy_moved,
+            kept_box,
+            resolve_fallback,
             error.map(|e| ui::error_note(STATUS_ERROR, e, None, cx).into_any_element()),
             failed,
         ]
@@ -1552,41 +2540,14 @@ impl Render for HyprlayerCard {
 impl HyprlayerCard {
     pub(super) fn dump(&self, cx: &App) -> Value {
         let status = self.ai_status.read(cx);
+        let setup = self.current_setup_status(cx);
         let view = status
             .last()
             .filter(|s| s.installed)
             .map(|s| self.bundle_view(s, cx));
         let settings = self.ctx.settings.read(cx);
-        json!({
-            "config": settings.bootstrap.read(cx).last().map(|b| &b.config),
-            "aiStatus": status.last(),
-            "aiStatusError": status.error().map(|e| &e.message),
-            "cliCheck": self.cli_check.read(cx).last(),
-            "cliCheckError": self.cli_check.read(cx).error().map(|e| &e.message),
-            "bundleStatus": self.bundle.as_ref().and_then(|q| q.read(cx).last()),
-            "bundleStatusError": self.bundle.as_ref().and_then(|q| q.read(cx).error()).map(|e| &e.message),
-            "versionsRequested": self.versions.is_some(),
-            "versionsError": self.versions.as_ref().and_then(|q| q.read(cx).error()).map(|e| &e.message),
-            "running": self.running,
-            "configRow": {
-                "copied": self.copied.is_some(),
-                "editing": self.editing,
-                "picked": self.picked,
-                "failed": self.failed,
-            },
-            "cli": self.cli.as_ref().map(outcome),
-            "repair": self.repair.as_ref().map(outcome),
-            "install": self.install.as_ref().map(|(version, r)| json!({
-                "version": version,
-                "outcome": outcome(r),
-                "notice": r.as_ref().ok().map(|r| install_notice(r, version.is_none()).summary()),
-            })),
-            "update": self.update.as_ref().map(|(target, r)| json!({
-                "target": target,
-                "outcome": outcome(r),
-                "notice": r.as_ref().ok().map(|_| update_notice(target).summary()),
-            })),
-            "bundle": view.map(|v| json!({
+        let bundle_json = view.map(|v| {
+            json!({
                 "layout": v.layout,
                 "choice": self.choice,
                 "value": v.value,
@@ -1597,7 +2558,75 @@ impl HyprlayerCard {
                 "sha": v.sha,
                 "lastChecked": v.last_checked,
                 "versions": v.choices.iter().map(|c| json!({ "value": c.value, "label": c.label, "disabled": c.disabled })).collect::<Vec<_>>(),
+            })
+        });
+        let config_row = json!({
+            "copied": self.copied.is_some(),
+            "editing": self.editing,
+            "picked": self.picked,
+            "failed": self.failed,
+        });
+        let install_json = self.install.as_ref().map(|(version, r)| {
+            json!({
+                "version": version,
+                "outcome": outcome(r),
+                "notice": r.as_ref().ok().map(|r| install_notice(r, version.is_none()).summary()),
+            })
+        });
+        let update_json = self.update.as_ref().map(|(target, r)| {
+            json!({
+                "target": target,
+                "outcome": outcome(r),
+                "notice": r.as_ref().ok().map(|_| update_notice(target).summary()),
+            })
+        });
+        let repair_moved = self
+            .repair
+            .as_ref()
+            .and_then(|r| r.as_ref().ok())
+            .and_then(|r| r.resolved.as_ref());
+        json!({
+            "config": settings.bootstrap.read(cx).last().map(|b| &b.config),
+            "aiStatus": status.last(),
+            "aiStatusError": status.error().map(|e| &e.message),
+            "cliUpdating": self.is_cli_updating(cx),
+            "agentsError": setup.and_then(|s| s.agents_error.as_deref()),
+            "editedPaths": self.edited_paths,
+            "editedChanged": self.edited_changed,
+            "repairMoved": repair_moved,
+            "conflicts": setup.map(|s| unsettled_conflicts(s).into_iter().map(|c| json!({
+                "path": c.path,
+                "kind": c.kind,
+                "choice": match self.conflict_choices.get(&c.path).copied().unwrap_or_else(|| default_conflict_action(&c)) {
+                    ConflictAction::Replace => "replace",
+                    ConflictAction::Keep => "keep",
+                },
+            })).collect::<Vec<_>>()),
+            "kept": setup.map(|s| kept_conflicts(s).into_iter().map(|c| json!({
+                "path": c.path,
+                "kind": c.kind,
+            })).collect::<Vec<_>>()),
+            "backupBeforeReplace": self.backup_before_replace,
+            "backupNotice": self.backup_notice.as_ref().map(|b| json!({
+                "count": b.count,
+                "name": b.first_name,
             })),
+            "resolveError": self.resolve_error.as_ref().map(|e| &e.message),
+            "uncheckedError": self.unchecked_error.as_ref().map(|e| &e.message),
+            "replacingKept": self.replacing_kept,
+            "cliCheck": self.cli_check.read(cx).last(),
+            "cliCheckError": self.cli_check.read(cx).error().map(|e| &e.message),
+            "bundleStatus": self.bundle.as_ref().and_then(|q| q.read(cx).last()),
+            "bundleStatusError": self.bundle.as_ref().and_then(|q| q.read(cx).error()).map(|e| &e.message),
+            "versionsRequested": self.versions.is_some(),
+            "versionsError": self.versions.as_ref().and_then(|q| q.read(cx).error()).map(|e| &e.message),
+            "running": self.running,
+            "configRow": config_row,
+            "cli": self.cli.as_ref().map(outcome),
+            "repair": self.repair.as_ref().map(outcome),
+            "install": install_json,
+            "update": update_json,
+            "bundle": bundle_json,
         })
     }
 }

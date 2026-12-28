@@ -24,6 +24,7 @@ use gpui_component::tooltip::Tooltip;
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::index::indexer::{QueryResult, SortKey, ThoughtQuery};
 use hyprlayer_core::runtime::projects::BootstrapResult;
+use hyprlayer_core::runtime::setup::SetupStatus;
 use hyprlayer_models::{PtyAgent, Stage};
 use hyprlayer_ui::dot::pulsing as dot;
 use hyprlayer_ui::elevation;
@@ -114,6 +115,7 @@ fn open_doc(nav: &mut Navigation, id: &str, cx: &mut Context<Navigation>) {
 pub struct Dashboard {
     nav: WeakEntity<Navigation>,
     bootstrap: Entity<Query<(), BootstrapResult>>,
+    setup_status: Entity<Query<(), Option<SetupStatus>>>,
     docs: Entity<Query<(), QueryResult>>,
     ptys: Entity<Query<(), Vec<PtyAgent>>>,
     graph: Graph,
@@ -131,6 +133,7 @@ pub struct Dashboard {
     /// What the last frame painted, for the dump.
     shown: Option<Home>,
     first_run: Option<FirstRun>,
+    last_setup_steps: Option<Vec<String>>,
     art: first_run::Art,
     recents: Entity<Recents>,
     /// The open Discover dialog, for the dump.
@@ -167,6 +170,10 @@ impl Dashboard {
         cx: &mut Context<Self>,
     ) -> Self {
         let nav = nav_entity.downgrade();
+        let setup_status = cx
+            .global::<crate::services::Services>()
+            .setup_status
+            .clone();
         let docs = {
             let (connection, io) = (connection.clone(), io.clone());
             let read = fetch(|c: Arc<RpcClient>, ()| async move {
@@ -184,6 +191,15 @@ impl Dashboard {
             cx.observe(&bootstrap, |this, _, cx| {
                 this.show_graph(cx);
                 cx.notify();
+            }),
+            cx.observe(&setup_status, |this, _, cx| {
+                let next = this
+                    .current_setup_status(cx)
+                    .map(|s| model::setup_steps(Some(s)));
+                if next != this.last_setup_steps {
+                    this.last_setup_steps = next;
+                    cx.notify();
+                }
             }),
             cx.observe(&ptys, |_, _, cx| cx.notify()),
             cx.observe(&docs, |this, docs, cx| {
@@ -205,6 +221,7 @@ impl Dashboard {
         let mut this = Self {
             nav,
             bootstrap,
+            setup_status,
             docs,
             ptys,
             graph: Graph::default(),
@@ -218,6 +235,7 @@ impl Dashboard {
             still: false,
             shown: None,
             first_run: None,
+            last_setup_steps: None,
             art: first_run::Art::default(),
             recents,
             discover: None,
@@ -293,6 +311,14 @@ impl Dashboard {
             self.open = open;
             cx.notify();
         }
+    }
+
+    fn current_setup_status<'a>(&self, cx: &'a App) -> Option<&'a SetupStatus> {
+        let q = self.setup_status.read(cx);
+        if q.error().is_some() {
+            return None;
+        }
+        q.last().and_then(Option::as_ref)
     }
 
     /// The docs' graph, or `EMPTY_GRAPH` before thoughts are set up.
@@ -512,13 +538,22 @@ impl Render for Dashboard {
                 .and_then(|cmd| keymap::effective_chord(cmd, &overrides, MAC))
                 .map(|c| keymap::format_chord(&c, MAC))
         };
+        let setup_status = self.current_setup_status(cx);
         let first = (self.bootstrap.read(cx).last())
             .filter(|b| b.projects.is_empty())
-            .map(|b| FirstRun {
-                version: concat!("Hyprlayer ", env!("CARGO_PKG_VERSION")).into(),
-                open_chord: chord("project.open"),
-                settings_chord: chord("nav.settings"),
-                finish_setup: model::setup(Some(&b.config)),
+            .map(|b| {
+                let setup_steps = model::setup_steps(setup_status);
+                let finish_setup = match setup_status {
+                    Some(_) => !setup_steps.is_empty(),
+                    None => model::setup(Some(&b.config)),
+                };
+                FirstRun {
+                    version: concat!("Hyprlayer ", env!("CARGO_PKG_VERSION")).into(),
+                    open_chord: chord("project.open"),
+                    settings_chord: chord("nav.settings"),
+                    finish_setup,
+                    setup_steps,
+                }
             });
         self.art.release(first.is_some(), window);
         if let Some(first) = first {
@@ -534,6 +569,7 @@ impl Render for Dashboard {
             model::build(&Inputs {
                 now: self.now,
                 config: boot.map(|b| &b.config),
+                setup_status,
                 projects: boot.map_or(&[][..], |b| b.projects.as_slice()),
                 workstreams: {
                     let q = n.workstreams.read(cx);
@@ -634,18 +670,26 @@ impl Dashboard {
                 )
             })
             .child(content)
-            .when(home.setup, |el| el.child(self.setup_pill(t)));
+            .when(
+                home.panels.is_none() && (home.setup || !home.setup_steps.is_empty()),
+                |el| el.child(self.setup_pill(&home.setup_steps, true, t)),
+            );
         tracked("dashboard", page).into_any_element()
     }
 
     fn header(&self, home: &Home, t: Tokens) -> Div {
         let status = &home.status;
+        let show_inline_setup =
+            home.panels.is_some() && (home.setup || !home.setup_steps.is_empty());
         let actions = div()
             .flex()
             .flex_none()
             .items_center()
             .gap(zpx(10.0))
             .block_mouse_except_scroll()
+            .when(show_inline_setup, |el| {
+                el.child(self.setup_pill(&home.setup_steps, false, t))
+            })
             .child(tracked(
                 "dashboard:discover",
                 on_click(
@@ -1130,13 +1174,15 @@ impl Dashboard {
         )
     }
 
-    fn setup_pill(&self, t: Tokens) -> AnyElement {
+    fn setup_pill(&self, steps: &[String], floating: bool, t: Tokens) -> AnyElement {
+        let label = model::finish_setup_label(steps);
         let el = div()
             .id("dashboard:setup")
             .block_mouse_except_scroll()
-            .absolute()
-            .bottom(zpx(24.0))
-            .right(zpx(24.0))
+            .when(floating, |el| {
+                el.absolute().bottom(zpx(24.0)).right(zpx(24.0))
+            })
+            .when(!floating, |el| el.relative())
             .flex()
             .items_center()
             .gap(zpx(8.0))
@@ -1145,7 +1191,7 @@ impl Dashboard {
             .border_color(t.edge)
             .bg(t.panel.opacity(0.75))
             .px(zpx(14.0))
-            .py(zpx(8.0))
+            .py(if floating { zpx(8.0) } else { zpx(6.0) })
             .cursor_pointer()
             .hover(move |s| s.border_color(t.ink_dim.opacity(0.4)))
             .child(dot("dashboard:setup:dot", 6.0, t.accent, false))
@@ -1154,7 +1200,7 @@ impl Dashboard {
                     .typed(Type::Ui)
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(t.ink)
-                    .child("Get set up"),
+                    .child(label),
             )
             .child(
                 div()

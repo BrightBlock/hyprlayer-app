@@ -276,30 +276,40 @@ impl Onboarding {
             .pb(zpx(10.0));
 
         if installing {
-            let label = self
+            let heading = match self
                 .clis
                 .active_manager
                 .as_ref()
                 .map(|(_, label)| label.as_str())
                 .or_else(|| self.clis.terminal.as_ref().map(|(l, _)| l.as_str()))
-                .unwrap_or("package manager");
-            let verb = if matches!(self.clis.current, Some(InstallItem::CliUpdate))
-                && self.clis.queue.is_empty()
             {
-                "Updating"
-            } else {
-                "Installing"
+                Some(label) => {
+                    let verb = if matches!(self.clis.current, Some(InstallItem::CliUpdate))
+                        && self.clis.queue.is_empty()
+                    {
+                        "Updating"
+                    } else {
+                        "Installing"
+                    };
+                    format!("{verb} with {label}…")
+                }
+                None => "Updating Hyprlayer CLI…".into(),
             };
             return row.child(
                 div()
                     .typed(Type::Body)
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(t.ink)
-                    .child(format!("{verb} with {label}…")),
+                    .child(heading),
             );
         }
 
-        let heading = if plan.update_only {
+        let self_update_ready = plan.can_self_update_cli
+            && !self.clis.cli_methods_loading
+            && self.clis.cli_methods.is_some();
+        let heading = if plan.update_only && self_update_ready {
+            "Update Hyprlayer CLI"
+        } else if plan.update_only {
             "Update with a package manager"
         } else {
             "Install with a package manager"
@@ -314,7 +324,9 @@ impl Onboarding {
             )
             .child(div().flex_1());
 
-        if self.clis.failed_method.is_some() && !self.clis.failures.is_empty() {
+        if (self.clis.failed_method.is_some() || self.clis.failed_self_update)
+            && !self.clis.failures.is_empty()
+        {
             return row.child(tracked(
                 "setup-install-retry",
                 button("setup-install-retry", true, true, Ground::Panel, t)
@@ -351,6 +363,17 @@ impl Onboarding {
                 )
             });
             row = row.child(div().flex().flex_wrap().gap(zpx(8.0)).children(buttons));
+        } else if self_update_ready {
+            row = row.child(tracked(
+                "setup-cli-self-update",
+                button("setup-cli-self-update", true, true, Ground::Panel, t)
+                    .h(zpx(34.0))
+                    .py_0()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.start_cli_self_update(window, cx);
+                    }))
+                    .child("Update Hyprlayer CLI"),
+            ));
         }
         row
     }
@@ -760,8 +783,13 @@ impl Onboarding {
         let url = link.url.to_string();
         let output_id = format!("setup-failure-output:{}", failure.kind.command_name());
         let link_id = format!("setup-failure-link:{}", failure.kind.command_name());
+        let verb = if failure.is_update {
+            "update"
+        } else {
+            "install"
+        };
         let headline = format!(
-            "{} couldn't install {}.",
+            "{} couldn't {verb} {}.",
             failure.manager,
             tool_name(failure.kind)
         );

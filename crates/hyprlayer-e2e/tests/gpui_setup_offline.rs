@@ -400,5 +400,33 @@ fn gpui_setup_offline() {
         drop(srv_m);
     }
 
+    j.step("after a failed first connect behind the server dialog, reconnecting opens setup in that same launch");
+    {
+        let s_retry = Sandbox::new();
+        std::fs::remove_file(s_retry.cli_config()).expect("remove CLI config");
+        let mut sh_retry = Shell::open_fresh(&io, &s_retry);
+        let (blocked, _) = sh_retry.wait(SETTLE, |d| {
+            state(d) == "blocked" && painted(d, "hosts-dialog")
+        });
+        let srv_retry = io.handle().block_on(Server::start(&s_retry));
+        let (connected, _) = sh_retry.wait(RECONNECT, |d| {
+            state(d) == "connected" && !painted(d, "hosts-dialog")
+        });
+        let (setup_opened, _) = sh_retry.wait(Duration::from_secs(10), |d| {
+            setup(d)["done"].is_object() && painted(d, "setup-exit")
+        });
+        j.guard(
+            "a launch blocked behind the connection dialog still opens setup once the server connects",
+            blocked && connected && setup_opened,
+            json!({
+                "blocked": blocked,
+                "connected": connected,
+                "setupOpened": setup_opened,
+            }),
+        );
+        sh_retry.quit();
+        drop(srv_retry);
+    }
+
     j.finish();
 }

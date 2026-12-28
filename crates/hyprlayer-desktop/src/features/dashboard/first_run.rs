@@ -191,25 +191,33 @@ impl Dashboard {
                 nav,
                 servers,
             ));
-        let chord = |chord: &Option<String>, what: &str| {
-            chord.clone().map(|c| {
-                div()
-                    .flex()
-                    .items_center()
-                    .child(kbd(c, t))
-                    .child(format!(" {what} · "))
+        let items: Vec<AnyElement> = [(&f.open_chord, "open"), (&f.settings_chord, "settings")]
+            .into_iter()
+            .filter_map(|(chord, what)| {
+                chord.clone().map(|c| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .child(kbd(c, t))
+                        .child(format!(" {what}"))
+                        .into_any_element()
+                })
             })
-        };
-        let hint = div()
+            .collect();
+        let mut hint = div()
             .mt(zpx(26.0))
             .flex()
             .items_center()
             .typed(Type::Ui)
-            .text_color(t.ink_dim)
-            .children(chord(&f.open_chord, "open"))
-            .children(chord(&f.settings_chord, "settings"))
-            .child("setup wizard runs on first open");
+            .text_color(t.ink_dim);
+        for (i, item) in items.into_iter().enumerate() {
+            if i > 0 {
+                hint = hint.child(" · ");
+            }
+            hint = hint.child(item);
+        }
         let finish = f.finish_setup.then(|| {
+            let label = super::model::finish_setup_label(&f.setup_steps);
             let el = div()
                 .id("firstrun:finish-setup")
                 .relative()
@@ -222,7 +230,7 @@ impl Dashboard {
                 .text_color(t.ink_dim)
                 .cursor_pointer()
                 .hover(move |s| s.text_color(t.ink).underline())
-                .child("Finish setup")
+                .child(label)
                 .child(icon(Key::ArrowRight, Size::Xs));
             let go: Go = Arc::new(|n, _, cx| open_onboarding(n, cx));
             tracked("firstrun:finish-setup", on_click(el, nav, go))

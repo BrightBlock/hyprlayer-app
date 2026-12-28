@@ -178,6 +178,9 @@ fn gpui_dashboard() {
     shell.resize(1280.0, 800.0);
     let (setup, d) = shell.wait(SETTLE, |d| {
         home(d)["setup"] == json!(true)
+            && home(d)["setupSteps"]
+                .as_array()
+                .is_some_and(|s| s.iter().any(|v| v == "Thoughts"))
             && painted(d, "dashboard:setup")
             && home(d)["status"]["text"] != json!("Loading workstreams…")
     });
@@ -188,8 +191,11 @@ fn gpui_dashboard() {
             && h["pills"].is_null()
             && h["panels"].is_null()
             && h["pins"] == json!([])
+            && h["setupSteps"]
+                .as_array()
+                .is_some_and(|s| s.iter().any(|v| v == "Thoughts"))
             && painted(&d, "dashboard:hero-search"),
-        json!({ "setup": h["setup"], "status": h["status"] }),
+        json!({ "setup": h["setup"], "setupSteps": h["setupSteps"], "status": h["status"] }),
     );
     let g = graph(&d).clone();
     j.guard(
@@ -198,7 +204,9 @@ fn gpui_dashboard() {
         json!({ "nodes": g["nodes"], "hub": g["hub"] }),
     );
     shell.click("dashboard:setup");
-    let (wizard, d) = shell.wait(SETTLE, |d| d["setup"]["step"] == json!(1));
+    let (wizard, d) = shell.wait(SETTLE, |d| {
+        d["setup"]["done"].is_object() && d["setup"]["step"] == json!(3)
+    });
     j.guard(
         "Get set up opens setup at its first step",
         wizard && painted(&d, "setup-exit"),
@@ -876,6 +884,52 @@ fn gpui_dashboard() {
             "status": home(&d)["status"]["text"],
             "emptyHint": home(&d)["panels"]["emptyHint"],
             "noDocs": home(&d)["noDocs"],
+        }),
+    );
+
+    j.step("with thoughts set up and a project, missing Git keeps Home panels and lists CLIs");
+    io.handle().block_on(async {
+        j.call(
+            &client,
+            Request::SetBinaryOverride {
+                kind: hyprlayer_core::process::binaries::BinaryKind::Git,
+                path: Some(
+                    sandbox
+                        .root
+                        .join("absent")
+                        .join("git")
+                        .display()
+                        .to_string(),
+                ),
+            },
+        )
+        .await
+        .expect("override git to absent");
+    });
+    let (listed, d) = shell.wait(SETTLE, |d| {
+        home(d)["setup"] == json!(false)
+            && home(d)["panels"].is_object()
+            && home(d)["setupSteps"] == json!(["CLIs"])
+            && painted(d, "dashboard:setup")
+    });
+    io.handle().block_on(async {
+        j.call(
+            &client,
+            Request::SetBinaryOverride {
+                kind: hyprlayer_core::process::binaries::BinaryKind::Git,
+                path: None,
+            },
+        )
+        .await
+        .expect("clear git override");
+    });
+    j.guard(
+        "Home keeps its panels and shows Finish setup for CLIs while Git is missing",
+        listed,
+        json!({
+            "setup": home(&d)["setup"],
+            "hasPanels": home(&d)["panels"].is_object(),
+            "setupSteps": home(&d)["setupSteps"],
         }),
     );
 

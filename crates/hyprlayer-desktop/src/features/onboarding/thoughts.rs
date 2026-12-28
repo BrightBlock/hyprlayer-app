@@ -120,13 +120,25 @@ impl Onboarding {
             }
             FolderProblem::NeedsDeveloperMode { .. } if !local => Some(tracked(
                 "setup-check-folder",
-                button("setup-check-folder", false, true, Ground::Panel, t)
-                    .h(zpx(28.0))
-                    .py_0()
-                    .typed(Type::Ui)
-                    .bg(t.panel_2)
-                    .on_click(cx.listener(|this, _, _, cx| this.check_active_folder(cx)))
-                    .child("Check again"),
+                button(
+                    "setup-check-folder",
+                    false,
+                    !self.thoughts.checking_path,
+                    Ground::Panel,
+                    t,
+                )
+                .h(zpx(28.0))
+                .py_0()
+                .typed(Type::Ui)
+                .bg(t.panel_2)
+                .when(!self.thoughts.checking_path, |el| {
+                    el.on_click(cx.listener(|this, _, window, cx| {
+                        this.check_active_folder(cx);
+                        this.refresh_status(window, cx);
+                    }))
+                })
+                .child(icon(Key::Retry, IconSize::Sm))
+                .child("Check again"),
             )),
             _ => None,
         };
