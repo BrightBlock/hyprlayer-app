@@ -70,7 +70,13 @@ names, so each rule is checked per provider.
   (including `next_turn`) and desktop, which steers a message sent mid-turn.
   `OpenCodeTurns-now.cfg` and `-nowgap.cfg` (a lost event) add send now: the cut
   goes out ahead of the message, and a waiting one is withdrawn first and sent
-  again under a new id.
+  again under a new id. `OpenCodeTurns-command.cfg` and `-commandmoved.cfg` make the
+  composer's message a `/command` (`Commands`), whose inbox item OpenCode names itself:
+  what OpenCode says of it means nothing to the driver until it learns that name.
+  `OpenCodeTurns-three.cfg` has a third message, one sent now and two failed runs.
+  `OpenCodeTurns-takeback.cfg` and `-takecommand.cfg` take a waiting message back as a run fails.
+  Where `SlowAnswers` holds, a prompt's answer reaches the driver a step after
+  OpenCode admitted the prompt.
 - `AgyTurns.tla` covers one antigravity (`agy acp`) session: `AgyDriver`'s
   `send_user_turn` (echoes immediately when idle, holds the echo on an
   `active_prompts` slot when steering into a running turn, or queues in
@@ -207,6 +213,14 @@ names, so each rule is checked per provider.
   `-stopped` resumes a session for a report alone though its last turn was stopped.
   `-latestop` (`LateReads`) is the limit that is left: the server is killed before it
   stored a read. 67.9 k distinct states, about 1 s.
+- `CutReply.tla` covers the text of an unfinished reply: the actor saving what is new of
+  it every 2 s (`partial_replies`), a reply's end, a turn's end or the harness's exit
+  dropping those pieces as it stores its own row, a rewind with no harness, or of one that runs,
+  in a turn or between two, carried out or refused, the server killed at any step
+  or stopped, and the next start storing what was saved as the reply's row
+  (`settle_partial_replies`), itself killed before or after. It checks claude, codex and the
+  harnesses that refuse every rewind at once, since each sends `Init` at another time.
+  1.26 M distinct states, about a second.
 
 ## The rules
 
@@ -241,6 +255,9 @@ harness" is claude, codex, OpenCode or agy.
 | `AgyTurns.EndedStaysEnded` | A message queued behind a Stop is not sent into a session another client is ending. | You end the chat on your phone, and the desktop starts it again to send what waited there. |
 | `AgyTurns.StoppedStaysStopped` | After a cut, no prompt reaches agy's model without the note, save an app message after a cut only the server made. | You press Stop, and the next message, however unrelated, runs the command you stopped. |
 | `AgyTurns.NoteOncePerCut` | agy reads no more notes than there were stops, exits and failed prompts. | A later message is told that work nobody stopped was stopped. |
+| `OpenCodeTurns.NothingParked` | Once nothing is in flight, OpenCode holds no message unread. | Your message shows as waiting, and nothing ever reads it. |
+| `OpenCodeTurns.TakenOrRead` | A message you took back is never read. With `NothingParked`, one you could not take back is. | You take a message back, and the agent acts on it anyway. |
+| `OpenCodeTurns.WakeLeavesTaken` | No wake starts a run while a message that run would read is being taken back. | You take a message back in time, and are told that it was too late. |
 | `OpenCodeTurns.StopSettles` | Once nothing is in flight, no stop is still asked. | An old stop ends or interrupts a later run. |
 | `OpenCodeTurns.EndIsItsRuns` | A turn no stop asked to end ends as the run that read its messages did. | A failed turn reads as done or stopped, or without its error. |
 | `OpenCodeTurns.EndClosesSomething` | With no stop pressed, an end follows something shown since the last one: a message, a reply, an ask or a hand-back. | "Turn interrupted" appears with no turn before it. |
@@ -257,6 +274,12 @@ harness" is claude, codex, OpenCode or agy.
 | `StopMark.StopRemembered` | After a stop cuts a turn, each prompt the model is given carries the reminder, until one holds a new instruction. | You stop a request and it starts again by itself when an earlier command finishes, a child reports or the server restarts. |
 | `StopMark.NoFalseReminder` | No other prompt carries it. | The agent holds back work you asked for. |
 | `StopMark.HookAnswered` | A turn that waits for the hook has its question or its answer on the way. | Claude blocks the turn after 30 s and drops your message. |
+| `CutReply.ReplyOnce` | A reply is in the log at most once, whole or cut, wherever the server died, its next start included. | The transcript shows a reply twice: the cut one and the whole one. |
+| `CutReply.SavedIsKept` | What the database held of a reply when the server died is in the log once it is back, all of it and nothing more. | A reply you were reading is gone after a crash, or ends sooner than it should. |
+| `CutReply.StopLosesNothing` | A clean stop keeps every word that had reached the chat. | You quit the app, and the last sentence is missing. |
+| `CutReply.LetGoStays` | A reply a rewind removed, or a turn's end let go, never comes back to the log. | You rewind while it writes, and half of the reply you removed is back below. |
+| `CutReply.LaterTurnsStay` | What a turn says that no rewind removed is in the log, as far as it got. | You rewind, codex goes on with something by itself, and its words and tool calls never show. |
+| `CutReply.NoneLeftOver`, `PiecesJoin` | A saved piece never outlives its reply, and the pieces are the reply's start with no gap and no overlap. | Text of an older reply turns up in a later one. |
 | `RestartWake.WakeBounded` | A session cut off mid-turn is woken at most `MAX_RESTART_RESUMES` (3) times before it finishes a turn. | A crash loop: every restart wakes the session again. |
 | `RestartWake.NoWakeWhenArchived` | No restart wake starts a harness in an archived workstream. | An archived workstream's agent comes back and works in a worktree the user put away. |
 | `RestartWake.NoWakeWhenPersonStopped` | No restart wake starts a harness a person stopped (`sessions.person_stopped_at`). | An agent you stopped comes back after a server restart and carries on. |
@@ -310,7 +333,9 @@ Results at the sync commit, per provider (`expected.txt`):
 
 In `OpenCodeTurns` a stored echo keeps a message only while OpenCode does not
 hold it parked and unread with nothing on its way to run it: an echo stored at
-send for a message no run ever reads would otherwise pass the rule.
+send for a message no run ever reads would otherwise pass the rule. A message the
+composer still shows as waiting does pass it, so `NothingParked` asks OpenCode's inbox;
+the main config, `-death` and `-twogaps` leave that rule out.
 
 ## A message sent mid-turn
 
@@ -407,6 +432,12 @@ With finding 37's log position, the nine models take 80 min there, at 916a71046.
 The send now configs, at the commit that added them: `SessionTurns-now` 3.18 M,
 `-nowagent` 2.48 M, `CodexTurns-now` 591.7 k, `-nowagent` 628.0 k,
 `OpenCodeTurns-now` 41.8 M, `-nowgap` 5.33 M.
+With findings 39 to 44, on that host with 16 workers: `OpenCodeTurns` 1 h 24 min and 977.5 M,
+`-moved` 3 min and 54.3 M, `-now` 50.3 M, `-commandmoved` 47.9 M, `-death` 37.8 M, `-command` 34.3 M,
+`-stop` 30.1 M, `-twogaps` 15.5 M, `-three` 13.3 M, `-gap` 9.15 M, `-nowgap` 6.20 M. The main config,
+`-death` and `-twogaps` ran before finding 43; with no `/command` its wake is the same step, and the
+other configs without one kept their exact counts. With finding 45, `-takeback` checks 3.94 M and `-takecommand` 2.92 M,
+seconds each; the others take nothing back (`MaxTakes = 0`), and `-gap` and `-nowgap` kept their exact counts.
 `AgyTurns` checks 92.90 M distinct states (411.7 M
 generated) in 5 min 42 s and `-stops` 322.8 M in 23 min 38 s, with 10 workers and a 7g heap (29.54 M
 and 51.8 M before another client could end or restart the session; `AgyTurns` had 20.21 M
@@ -430,7 +461,8 @@ a pass of a large model it only reruns TLC on one worker and draws nothing. Give
 `.cfg`, and the view module beside it (`SessionTurns-view.ts`,
 `CodexTurns-view.ts`, `OpenCodeTurns-view.ts`, `AgyTurns-view.ts`,
 `RestartWake-view.ts`, `PtyResume-view.ts`, `SessionSync-view.ts`,
-`StartCrashes-view.ts`, `FailedStart-view.ts`, `StopMark-view.ts`, `HeldReads-view.ts`), which labels the states and
+`StartCrashes-view.ts`, `FailedStart-view.ts`, `StopMark-view.ts`, `HeldReads-view.ts`,
+`CutReply-view.ts`), which labels the states and
 steps in the user's words. Add a label there for any new action. It prints each broken
 rule as its shortest path in plain words. Use it for the report, not as the
 verdict: past the first break it bounds each run at 100,000 states and lists
@@ -846,6 +878,66 @@ the subagent's (`Ask.owner`); OpenCode answers 404 to a reply under another.
     over left the session working (21 steps), and an end owed for a hand-back
     went out though OpenCode had read the message instead (26 steps).
 
+39. **Fixed (reproduced by `opencode_resume`; the model assumed otherwise): OpenCode `NoLostUserMessage`, `NoLostAgentMessage`: a message sent during an ask stayed unread after a refusal.**
+    Finding 21's wake steered a parked message again, and this model took from the
+    API's description that a steer starts a run. It does not: OpenCode 2.6.7 answers a
+    `PATCH /inbox/:id {delivery: steer}` of a message that already steers with 409 and
+    changes nothing, so every message a refused ask, a failed run or a gap left parked
+    waited for the next one you sent. The wake now changes the newest to `queue` and
+    back to `steer`, which starts one run that reads all that waits, in order
+    (measured offline on 2.4.2 and 2.6.7, 280 rounds). A wake is also sent for a message
+    whose prompt is still unanswered, since a run may have left it parked before the answer
+    came (`SlowAnswers`).
+40. **Fixed (reproduced by `opencode_resume`; the last found by the model): OpenCode `TurnProgress`, `NoDoubleSend`, `InterruptHonored`: a `/command` near a gap lost its place.**
+    OpenCode names a command's inbox item itself and says nothing of which command it is. A gap that
+    took the item's `enqueued` left the driver with its own id only, so a read-back took
+    the command for withdrawn, or its turn never ended. The driver now takes the oldest
+    user item it does not know, of the event or of the read-back, for the command
+    (`Core::adopt`). A stop could not withdraw a command with no known name either, and
+    the next message's run read it: the stop now looks it up in the inbox first.
+41. **Fixed (reproduced by `streaming_attach` and `gpui_session_restart`): `CutReply.SavedIsKept`, `StopLosesNothing`: a reply the server died in was lost.**
+    The actor kept a reply's text only in memory until its end, so a killed server, and a stopped
+    one, lost all of it, and the wake told claude to carry on as if you had read it.
+    New text is now saved every 2 s (`partial_replies`) and at a stop, and the next start
+    stores it as the reply. The wake of a turn that was cut quotes where the chat ends: a claude that
+    outlived a killed server (measured on 2.1.358) finishes the reply and has all of it in its own history.
+    No harness gives the cut reply back: claude replays none on a resume (measured), codex's driver takes
+    only turn ids from its answer, antigravity's replay is dropped (`replaying`), and OpenCode stores it under the message it began, never
+    behind the newest one the resumed driver takes as shown (`Core.settled`; measured offline on
+    2.4.2 and 2.6.7, killed, ended, stopped and left to finish).
+
+42. **Fixed (found by the model): OpenCode `NoLostAgentMessage`: a stop with no turn open handed a message back with no end after it.**
+    A run fails while an agent's message waits, and a stop is pressed before the driver has woken
+    that message. The turn is over, so the stop only withdraws the message and finds no run, and nothing
+    sent the `TurnDone` the relay resends it at (finding 22): it waited for a later turn
+    to end. `Core::stop_missed` now sends one if a message was handed back. It was hidden while
+    the model let any steer start a run (finding 39).
+
+43. **Fixed (reproduced by `opencode_resume`; the first path found by the model): OpenCode `NothingParked`: a wake that changed nothing left a message unread.**
+    The wake picked the newest waiting message the driver knew by name. A `/command` that reached OpenCode
+    while a read-back's requests straddled the end of a run was still unnamed, so nothing was woken, and
+    the event that named it came behind an end already shown (22 states). A message sent now goes out again
+    under a new id but keeps its place in the driver's list, so when the run it went to failed too, the wake
+    picked the one behind it, which was being handed back (30 states). The wake now asks OpenCode's
+    inbox, names any command in it, and takes the next message if one has left it. A withdrawal
+    names commands from the stored messages too, and says so when it finds none, so the turn's end no
+    longer waits on it. `NoLostUserMessage` hid both: the message still showed as waiting.
+44. **Fixed (reproduced by `streaming_attach`): `CutReply.LetGoStays`: a rewind while the agent wrote brought part of the removed reply back.**
+    A rewind cuts the log while the harness still runs. What it had sent, and what it sent until the kill, filled the
+    text in flight again, and its exit stored that behind the rewind (finding 41's own doing). The actor now
+    reads what was sent before it cuts, and drops the harness's words until that turn ends, the harness exits, or it starts another turn.
+    The first version told that turn by an `Init` with nothing after it. That is right for claude, which opens every turn with one, its
+    own turns too. The other drivers send one as they start, with no turn, so after a rewind of a codex just resumed the next turn it
+    started itself lost its words (`LaterTurnsStay`). codex's `turn/started` shows nothing, so its driver is asked
+    (`has_silent_turn`), and a harness that refused the rewind is killed next, so all it still says goes. A second rewind in one
+    turn cleared the mark, and that turn's words came back.
+45. **Fixed (reproduced by `opencode_resume` and the model): OpenCode `WakeLeavesTaken`: a wake ran a message you were taking back.**
+    A run that failed as you took a waiting message back was followed by a wake, whose run reads all that waits,
+    so the take-back lost a race it had won. A `/command` with no name yet lost it every time: the wake looks
+    its name up and its withdrawal queued behind that wake. The wake now holds until no take-back is going, and goes out then,
+    so a message OpenCode would not give back is read (`NothingParked`). It goes out with a run open too: after a gap, a late
+    event of a run that has ended reads as one going, and its end wakes nothing.
+
 When one of these is fixed in the code, change the model to match, run
 `check.sh`, and change that rule's line in `expected.txt` to `PASS`.
 
@@ -1034,6 +1126,7 @@ git diff --stat 49f66af266b42c1e08985eb88a2994e3e8208c75 -- \
   crates/hyprlayer-core/src/runtime/sessions/delivery.rs \
   crates/hyprlayer-core/src/runtime/sessions/wake.rs \
   crates/hyprlayer-core/src/store/sessions.rs \
+  crates/hyprlayer-core/src/store/partial_replies.rs \
   crates/hyprlayer-core/src/runtime/workstreams.rs \
   crates/hyprlayer-core/src/store/pty_agents.rs \
   crates/hyprlayer-core/src/store/lead_handoffs.rs \
@@ -1057,7 +1150,7 @@ git diff --stat 49f66af266b42c1e08985eb88a2994e3e8208c75 -- \
 ```
 
 Anything listed means: read the diff against the tables below. A change to
-event content, prompts, titles, attribution, partial-text coalescing,
+event content, prompts, titles, attribution, partial-text coalescing on the wire,
 elicitations (declined in `read_and_wait`), the order of queued questions, the
 `rev`/reservation arithmetic, codex's tool-call translation, OpenCode's part
 handling (opencode/translate.rs), catalog or skill routing does not move the models, nor
@@ -1077,7 +1170,8 @@ when an echo is held or a message steered again or withdrawn, what closes an
 ask, or what reports the server's death, and, for antigravity, when a prompt
 slot is echoed, promoted, requeued behind an ask or failed, what withdraws
 open asks or settles `held_back`, when a stop ends a turn, or what owes, sends,
-settles or reads back the stop note. For `StopMark`: what registers claude's prompt hook,
+settles or reads back the stop note. For `CutReply`: when a reply's text is saved, what
+drops it, what a rewind does with a harness that runs (`has_silent_turn`), or what a start does with it. For `StopMark`: what registers claude's prompt hook,
 sets or clears `Stop.stands`, or counts as a new instruction.
 
 `StopMark.tla`:
@@ -1156,11 +1250,14 @@ sets or clears `Stop.stands`, or counts as a new instruction.
 | `ClientSend` | as `SessionTurns` |
 | `ClientNow` | `OpenCodeDriver::send_now`: `Core::cut` (withdraws the held asks, posts `Post::Cut`: `/background`, then `/interrupt?resume=false`), then the prompt, all on the one queue, so the run it stops cannot have read the message |
 | `ClientNowWaiting` | `OpenCodeDriver::send_waiting_now` → `Core::recall`: a `DELETE /inbox/:id` for each waiting message of a person's (`Turn.recalled`, the model's `renow`). One that comes back joins `Turn.returned` (`rewith`); one that was read is dropped from the set |
+| `ClientTakeBack`, `OcTake`, `TakeEnds` | `OpenCodeDriver::cancel_queued_message`: the message joins `Turn.withdrawing` (`taking`) and its `DELETE` goes out beside the queue; a command with no name yet is withdrawn by `adopt_or_withdraw`. It returns once the message is withdrawn or read, at `STOP_WAIT`, or as the `DELETE` fails, and `Core::taken_back` sends the wake held for it (`Turn.wake_held`). The model lets the deadline pass at any time, and takes a failed `DELETE` for one OpenCode never got |
 | `ClientAnswer` | `respond_permission` / `answer_question` → `Core::take_ask` (closes a held ask at once), then the reply under the ask's owner session on the queue |
 | `AgentAnswer` | `OpenCodeDriver::reply_as`, opencode/driver.rs:1305, called as claude's is: only an ask `Core.asks` holds is taken (`take_ask`) and replied to (`reply_permission`, `reply_form`) |
 | `ResendNow`, `Reposted` (in `DriverRead` and `Resync`) | `Core::resend_recalled`: once no withdrawal is outstanding, cuts for the messages that came back and posts them again under new ids (`Post::renewed`), so nothing said of the old id matches |
 | `Interrupt` | `OpenCodeDriver::interrupt` → `Core::stop`: hands back what a send now had brought back, withdraws every held ask (`withdrawal`: `PermissionResolved` or `QuestionAnswered` with `withdrawn: true`), marks the stop (`Turn.stopping`, whenever a turn, a run or an undelivered message exists), queues `DELETE /inbox/:id` for every undelivered message (held ones join `stop_cancels`), then `/interrupt?resume=false` for the session and for each subagent that holds an ask |
-| `OcPost` | `spawn_posts` and `send_post`: one queue per driver, each POST once the one before is answered; the first waits for a stop an ended driver of the session still has in flight (`OpenCodeServer::stop_in_flight`). A dead server fails a prompt (`Core::post_failed`: a held echo is handed back, an echoed one's turn fails); `interrupted: false` → a read-back, then `Core::stop_missed`; a failed DELETE → `cancel_failed` |
+| `OcPost` | `spawn_posts` and `send_post`: one queue per driver, each POST once the one before is answered; the first waits for a stop an ended driver of the session still has in flight (`OpenCodeServer::stop_in_flight`). A dead server fails a prompt (`Core::post_failed`: a held echo is handed back, an echoed one's turn fails); `interrupted: false` → a read-back, then `Core::stop_missed`; a failed DELETE → `cancel_failed`. `cancel` of a command with no known name asks for the inbox and the stored messages first (`waiting` → `Core::name_commands`, the model's `LookUp`); `wake` is `Post::Wake`: the same, then the newest item the inbox holds that is ours to run (`Core::wakes`), `PATCH` to `queue`, then to `steer`, and the next one if that is refused |
+| `Answered` | the POST's answer → `Core::admitted` |
+| `Adopt` | `Core::adopt_or_withdraw` on `inbox.enqueued` of a user item past the read-back, and in `resync` on the stored messages and then the inbox, oldest first |
 | `OcWake`, `OcDeliver`, `OcReply`, `OcAsk`, `OcElsewhereReply`, `OcFinish`, `OcDown` | OpenCode's own behaviour (see the assumptions below) |
 | `ServerExited` | `OpenCodeServer::watch_exit` (polls the child every 250 ms; `end_sessions` publishes one `Exited`, crashed), forwarded by each driver's filter task |
 | `SseDrop` | `spawn_sse` (reconnects after a gap; OpenCode starts the new stream with `server.connected`), or the filter task's receiver lagging (`RecvError::Lagged`) |
@@ -1188,6 +1285,22 @@ sets or clears `Stop.stands`, or counts as a new instruction.
 | `Logged`, `CutOff` | `stop_note::debt_after`, stop_note.rs:43, over `session_turn_log` and `session_stops`, as `SessionService::owed_stop_note` reads it before a relaunch |
 | `DriverStepEnds` | `begin_chunk`, protocol.rs:1004 (a chunk under another `messageId`) and a new call in `handle_tool_update`, 1049, through `flush_buffers` |
 | `ClientResume` | `session/load` in a fresh `agy acp` process and driver (reapplying model, effort and mode, and starting from the debt the log shows), then `held::resend` |
+
+`CutReply.tla`:
+
+| Model action | Code |
+|---|---|
+| `Delta`, `ActorReads` | a `PartialText` through `spawn_relay` to the actor's ingress; `track_in_flight`, forwarder.rs, which also sets `save_due` |
+| `SaveDue`, `Save` | the actor's `save_due` timer (`REPLY_SAVED_EVERY`) → `save_reply_piece` → `Db::save_reply_piece`, store/partial_replies.rs. A failed write leaves `saved` where it was, so the next piece holds that text too |
+| `Ends`, `TurnEnds` | the main thread's `AssistantText`, or `TurnDone`: `row_mutation_for`'s `ends_reply` → `apply_row_mutation` drops the pieces in the event's own transaction |
+| `HarnessExits` | `handle_event` on `Exited` with the server up: the text in flight is stored as an `AssistantText`, then the exit |
+| `Begins` | a turn a message asks for (its `UserMessage` opens it), or one the harness starts itself: claude's `Init` line, and for codex a `turn/started`, which shows nothing. An `Init` or a `UserMessage` ends `rewound_mid_turn` (`ends_or_starts`) |
+| `RewindsLive` | `ActorState::rewind` with a driver: `rewind_to_ordinal` (`ok`), `settle_arrivals`, the cut, then `rewound_mid_turn`. A harness that refused is killed next (`kill_and_await_exit`), and the model starts no turn in it before that |
+| `OwesWords` | `rewind`'s `mid_turn`: `runs_turn`, text in flight, a refused rewind, or `AgentDriver::has_silent_turn` (claude: an `Init` with nothing after it; codex: `Translator::active_turn`). Until `ends_or_starts`, `handle_event` drops what `speaks` |
+| `Rewinds` | `cut_session_events_from`, store/sessions.rs. A deleted session's pieces go with its row (`ON DELETE CASCADE`) |
+| `Killed` | SIGKILL, a crash or a power cut: SQLite keeps whole transactions |
+| `Stops`, `StoppedExit`, `StopSaves` | `HyprlayerRuntime`'s shutdown: `kill_all_blocking`, then `SessionActors::save_replies` → `Control::SaveReply`, which reads the ingress dry first; an `Exited` that comes while `server_stopping` only saves |
+| `Starts`, `Settles` | `HyprlayerRuntime::open` → `Db::settle_partial_replies`, one transaction, before `settle_stale_sessions` queues any wake |
 
 `RestartWake.tla`:
 
@@ -1342,7 +1455,17 @@ attachment together).
   are separate steps, a reply comes a step after its message's delivery, and
   the events since the first request come again. `OpenCodeTurns-twogaps.cfg` has
   one composer message, one ask, a stop, a subagent wake, a refused ask's run and
-  two lost events. All but `-moved` read back in one step.
+  two lost events. `OpenCodeTurns-command.cfg` is the main config with a `/command` for its
+  composer message and no ask, and `-commandmoved.cfg` is `-moved` with one. `OpenCodeTurns-three.cfg` has
+  two composer messages and an agent's, one send now and two failed runs. `OpenCodeTurns-takeback.cfg`
+  has the same three, one take-back and one failed run, and `-takecommand.cfg` takes back a
+  `/command`, with an agent's message, one failed run, a lost event and a read-back past its bound.
+  All but `-moved`, `-commandmoved` and `-takecommand` read back in one step. Those three have
+  no stop. With `MaxInterrupts = 1` and no ask, `-moved` has two open gaps. `StopSettles` fails, and did before finding
+  39 too: a stop pressed while a late event of an ended run reads as one going stays asked. `NoLostAgentMessage` fails in
+  31 states: the wake now leaves alone what a stop is withdrawing, where it used to run it, so no end
+  follows an agent's message the stop hands back after a failed run, and it is sent again only at the next turn's end. A refused ask leaves what waits
+  parked (2.6.7) or is followed by a run of its own (2.4.2), both in every config that refuses.
 - Assumptions about codex app-server: `turn/start` while a turn runs is
   refused (an error response; codex 0.171 instead takes the message into the
   running turn and answers with that turn's id, probe p10, which the model
@@ -1371,8 +1494,10 @@ attachment together).
   reply event, and leaves the undelivered messages parked (seen live); a
   `DELETE /inbox/:id` of a parked or waiting message cancels it
   (`session.inbox.cancelled`, seen live) and is a no-op once delivered; a
-  failed run leaves the rest of its inbox parked, and steering a parked
-  message starts a run for it (from the API's description, not probed); a
+  failed run leaves the rest of its inbox parked, and so does a run a refused ask ended on
+  2.6.7, where 2.4.2 runs what waits by itself; changing a parked message's delivery to
+  `queue` and back to `steer` starts one run that reads all that waits, in order
+  (measured offline on 2.4.2 and 2.6.7), where a second `steer` alone is refused with 409; a
   subagent's result wakes the session with a run that also reads what the
   inbox holds; another OpenCode client can answer an ask
   (`permission.replied`); the event stream is volatile, so a reconnect loses
@@ -1394,8 +1519,10 @@ attachment together).
   whose answer names its turn, and which takes no steer) and `/init` (a
   plain `turn/start`).
 - Left out of `OpenCodeTurns`: forms as their own kind (an ask like a
-  permission), slash commands (`/command`, whose inbox item OpenCode names
-  itself; the driver adopts the next unknown user item), `/compact` (posted
+  permission), two `/command`s waiting at once (the driver takes them in the order it sent
+  them, which is the inbox's), a user item another OpenCode client adds while a command's name
+  is unknown, a `/command` POST that times out after 5 s and is sent again as a plain prompt
+  though OpenCode took it, `/compact` (posted
   to `/session/:id/compact` under the message's id and admitted as a prompt
   is, which the model takes it to be), the composer's
   `cancel_queued_message`, compaction, a subagent's text and tools (its asks
@@ -1474,6 +1601,9 @@ attachment together).
   compaction and posted again by `note_again`). It is an inbox item posted with
   `resume: false`, so it opens no turn, and no message, ask or stop waits on it.
   `opencode_resume` checks it.
+- `CutReply`: three replies of three deltas and three deaths of the server. Left out: a stop that
+  runs out of its time before every actor has saved, which loses what a kill would (up to 2 s
+  of text), and a subagent's text, which is stored whole or not at all.
 - `SessionSync`'s actor lifetime: one end and resume, one close and reopen.
   The per-author revision state the snapshot keeps (`rev_by_author`,
   `foreign_floor`) is not in any model, and no automated test checks it.
@@ -1640,6 +1770,27 @@ wrong: fix the action, re-run, and say what you changed.
      `active` believed past the bound (`-moved`, `EndIsItsRuns`, 11); the event
      of an end already shown ending a turn (`-moved`, `ReplyBeforeEnd`, 14); an
      unanswered prompt taken for withdrawn (`-gap`, `NoDoubleSend`, 17).
+   - Finding 39: `Post::Wake` answered 409 (`OcPost`'s `wake` does nothing) fails
+     `NoLostUserMessage` and `NoLostAgentMessage` on `-gap` in 10 states, and a wake sent only for
+     messages whose prompt was answered, both in 8.
+   - Finding 40, on `-command` with no stop, subagent wake or failed run: a read-back that adopts no command fails
+     `TurnProgress` in 15 states, and one that takes a command it cannot name for withdrawn
+     `NoDoubleSend` in 19. With a stop, one that does not look the command up in the inbox fails
+     `InterruptHonored` in 12.
+   - Finding 43: a wake that picks the newest message the driver knows, in its own order: `-commandmoved` with no ask fails
+     `NothingParked` in 22 states, and `-three` in 30.
+   - Finding 44, on `RewindsLive`: `rewound'` left as it was fails `LetGoStays`. `OwesWords` counting any
+     `unopened` fails `LaterTurnsStay` in 11 states; `rewound'` set to `OwesWords` alone, `LetGoStays` in 7;
+     without its codex line, its claude line or `~ok`, `LetGoStays` in 6.
+   - Finding 45, on `-takeback`: `LeftToRun` without `taking` and `Holds` FALSE fails `WakeLeavesTaken` in 11
+     states; `Holds` FALSE alone fails it in 11 and `NothingParked` in 20; a `TakeEnds` that wakes nothing
+     fails `NothingParked` in 15. On `-takecommand` the three fail in 13, 13 and 17, and a `TakeEnds` that wakes only
+     while not `executing` fails `NothingParked` in 28.
+   - Finding 42: `StopMissed` ends only an open turn: `-stop` fails `NoLostAgentMessage` in 26 states.
+   - Finding 41, on `CutReply` before it had turns: `Settles` in two transactions fails `ReplyOnce` in 10 states; a reply's end that
+     leaves its pieces `NoneLeftOver` in 9, `ReplyOnce` in 12 and `SavedIsKept` in 16; an exit that stores nothing
+     `SavedIsKept` in 8; a stop that saves nothing `StopLosesNothing` in 7; each piece holding the
+     whole text so far `SavedIsKept` in 10.
    - Findings 23, 29 and 30 were found on `OpenCodeTurns` (the main config,
      which has the subagent wake and the lost event together) and are not
      re-broken here: a copy of the main config takes minutes per break.

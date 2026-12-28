@@ -487,6 +487,162 @@ async fn opencode_resume() {
         json!({ "closed": closed }),
     );
 
+    j.step("what waits while an ask is open is read once the user refuses the ask");
+    for (ask, parks) in [("ask", true), ("question", true), ("ask", false)] {
+        stub_delays(&sandbox, json!({ ask: true, "parks": parks }));
+        send(&mut j, &client, &id, "Ask, with messages waiting.").await;
+        let request = open_ask(&mut events).await.unwrap_or_default();
+        stub_delays(&sandbox, json!({ "parks": parks }));
+        let waiting = ["Waited out the ask.", "Waited out the ask too."];
+        for text in waiting {
+            let cmid = format!("{ask} {parks} {text}");
+            send_steer(&mut j, &client, &id, text, &cmid).await;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        refuse(&client, &id, ask, &request).await;
+        let heard = heard(&mut events, 6).await;
+        let kept = if parks {
+            "left waiting"
+        } else {
+            "read by OpenCode"
+        };
+        j.guard(
+            &format!("after a refused {ask}, each message {kept} is read once, in order"),
+            heard
+                == [
+                    "end: interrupted".to_string(),
+                    format!("sent: {}", waiting[0]),
+                    "reply".into(),
+                    format!("sent: {}", waiting[1]),
+                    "reply".into(),
+                    "end: completed".into(),
+                ],
+            json!({ "heard": heard }),
+        );
+    }
+
+    j.step("a stop pressed as an ask is refused leaves nothing running");
+    stub_delays(&sandbox, json!({ "ask": true, "parks": true }));
+    send(&mut j, &client, &id, "Ask, then be stopped.").await;
+    let request = open_ask(&mut events).await.unwrap_or_default();
+    stub_delays(&sandbox, json!({ "parks": true, "reply": 1500 }));
+    send_steer(&mut j, &client, &id, "Stopped with the ask.", "stopped-ask").await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    refuse(&client, &id, "ask", &request).await;
+    client
+        .interrupt_session(id.clone())
+        .await
+        .expect("interrupt_session");
+    let replies = replies_within(&mut events, Duration::from_secs(4)).await;
+    stub_delays(&sandbox, json!({}));
+    let waiting = stub_inbox(&sandbox, &opened);
+    j.guard(
+        "the waiting message is not answered, and none is left for a later run",
+        replies == 0 && waiting == 0,
+        json!({ "replies": replies, "leftWaiting": waiting }),
+    );
+
+    j.step("a message sent now is read though the run it went to failed, and one behind it is handed back");
+    stub_delays(&sandbox, json!({ "reply": 20000 }));
+    let cut = "A turn cut for a waiting message.";
+    send(&mut j, &client, &id, cut).await;
+    sent(&mut events, cut).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let (now, behind) = ("Sent now, and read.", "Sent behind it.");
+    send_steer(&mut j, &client, &id, now, "now-read").await;
+    stub_delays(
+        &sandbox,
+        json!({ "failsUnread": true, "start": 400, "lateCancels": 300 }),
+    );
+    client
+        .send_queued_now(id.clone())
+        .await
+        .expect("send_queued_now");
+    send_steer(&mut j, &client, &id, behind, "behind-now").await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    stub_delays(&sandbox, json!({ "lateCancels": 300 }));
+    let heard_after = heard(&mut events, 7).await;
+    stub_delays(&sandbox, json!({}));
+    let waiting = stub_inbox(&sandbox, &opened);
+    j.guard(
+        "each is read or handed back, and OpenCode holds neither",
+        heard_after
+            == [
+                "end: interrupted".to_string(),
+                "reply".into(),
+                "handed back".into(),
+                "end: failed".into(),
+                format!("sent: {now}"),
+                "reply".into(),
+                "end: completed".into(),
+            ]
+            && waiting == 0,
+        json!({ "heard": heard_after, "leftWaiting": waiting }),
+    );
+
+    j.step("a waiting message taken back as its run fails is not read, and is read if OpenCode keeps it");
+    let mut ends = Vec::new();
+    for (how, refuses) in [("taken back", false), ("kept", true)] {
+        stub_delays(
+            &sandbox,
+            json!({ "failsUnread": true, "start": 800,
+                    "slowCancels": 1200, "refusesCancels": refuses }),
+        );
+        let (first, waits) = (format!("First, {how}."), format!("Waits, {how}."));
+        send(&mut j, &client, &id, &first).await;
+        sent(&mut events, &first).await;
+        send_steer(&mut j, &client, &id, &waits, how).await;
+        let (taken, ()) = tokio::join!(
+            client.cancel_queued_message(id.clone(), how.to_string()),
+            async {
+                tokio::time::sleep(Duration::from_millis(400)).await;
+                stub_delays(&sandbox, json!({}));
+            }
+        );
+        let heard = heard(&mut events, if refuses { 4 } else { 2 }).await;
+        ends.push(
+            json!({ "takenBack": taken.expect("cancel_queued_message"), "heard": heard,
+                          "leftWaiting": stub_inbox(&sandbox, &opened) }),
+        );
+    }
+    j.guard(
+        "it is taken back or read, never both and never neither, and the message before it is read",
+        ends == [
+            json!({ "takenBack": true, "heard": ["reply", "end: completed"], "leftWaiting": 0 }),
+            json!({ "takenBack": false, "leftWaiting": 0,
+                    "heard": ["reply", "sent: Waits, kept.", "reply", "end: completed"] }),
+        ],
+        json!({ "runs": ends }),
+    );
+
+    j.step("an answer OpenCode calls settled is no warning, and a prompt it refuses is");
+    let warned = |said: &str| {
+        sandbox
+            .server_log()
+            .lines()
+            .filter(|line| line.contains(" WARN ") && line.contains(said))
+            .count()
+    };
+    stub_delays(&sandbox, json!({ "question": true }));
+    send(&mut j, &client, &id, "Ask, and be answered twice.").await;
+    let request = open_ask(&mut events).await.unwrap_or_default();
+    refuse(&client, &id, "question", &request).await;
+    turn_status(&mut events).await;
+    refuse(&client, &id, "question", &request).await;
+    answer(&client, &id, &request).await;
+    stub_delays(&sandbox, json!({}));
+    send(&mut j, &client, &id, "E2E_CONFLICT").await;
+    let (_, refused) = turn(&mut events, "E2E_CONFLICT").await;
+    let expected = ["inbox wake", "form reply", "form cancel"].map(warned);
+    let real = warned("409 Conflict");
+    j.guard(
+        "only the refused prompt is logged as a warning",
+        expected == [0, 0, 0]
+            && real == 1
+            && refused.is_some_and(|said| said.starts_with("⚠ OpenCode request failed")),
+        json!({ "expectedConflicts": expected, "realConflicts": real }),
+    );
+
     j.step("an ask OpenCode raises as the stop lands closes with the stopped turn");
     stub_delays(&sandbox, json!({ "reply": 2000, "lateAsk": true }));
     let late = "A turn stopped as it asks.";
@@ -598,6 +754,89 @@ async fn opencode_resume() {
             "turnStatus": status_of(&seen),
         }),
     );
+
+    j.step("a /command whose place in OpenCode's inbox a gap took runs once, in its own turn");
+    for (answer, start) in [(0, 0), (0, 800), (1200, 0), (1200, 1500)] {
+        stub_delays(
+            &sandbox,
+            json!({ "cutCommand": true, "commandAnswer": answer, "start": start }),
+        );
+        let command = "/stub-hello alone";
+        send(&mut j, &client, &id, command).await;
+        let heard = heard(&mut events, 3).await;
+        j.guard(
+            &format!("answered after {answer} ms and read after {start} ms, it ends its turn"),
+            heard == [&format!("sent: {command}"), "reply", "end: completed"],
+            json!({ "heard": heard }),
+        );
+    }
+    for answer in [0, 1200] {
+        stub_delays(&sandbox, json!({ "reply": 1800 }));
+        let running = "A turn a command joins.";
+        send(&mut j, &client, &id, running).await;
+        sent(&mut events, running).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        stub_delays(
+            &sandbox,
+            json!({ "cutCommand": true, "commandAnswer": answer }),
+        );
+        let command = "/stub-hello mid-turn";
+        let cmid = format!("command-in-gap-{answer}");
+        send_steer(&mut j, &client, &id, command, &cmid).await;
+        let heard = heard(&mut events, 4).await;
+        j.guard(
+            &format!("sent mid-turn and answered after {answer} ms, it is read once"),
+            heard
+                == [
+                    "reply",
+                    &format!("sent: {command}"),
+                    "reply",
+                    "end: completed",
+                ],
+            json!({ "heard": heard }),
+        );
+    }
+    for (cut, sent_at_once) in [(true, false), (true, true), (false, false)] {
+        stub_delays(&sandbox, json!({ "reply": 3000 }));
+        let running = "A turn stopped with a command waiting.";
+        send(&mut j, &client, &id, running).await;
+        sent(&mut events, running).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        stub_delays(&sandbox, json!({ "cutCommand": cut }));
+        let command = "/stub-hello never";
+        let cmid = format!("command-stopped-{cut}-{sent_at_once}");
+        send_steer(&mut j, &client, &id, command, &cmid).await;
+        client
+            .interrupt_session(id.clone())
+            .await
+            .expect("interrupt_session");
+        let after = "What did you run?";
+        let next = format!("after-{cmid}");
+        if sent_at_once {
+            send_steer(&mut j, &client, &id, after, &next).await;
+        }
+        let back = hand_back(&mut events, &cmid).await;
+        stub_delays(&sandbox, json!({}));
+        if !sent_at_once {
+            send_steer(&mut j, &client, &id, after, &next).await;
+        }
+        let (_, reply) = turn(&mut events, after).await;
+        let ran = reply
+            .as_deref()
+            .is_none_or(|r| r.contains("stub-hello never"));
+        j.guard(
+            match (cut, sent_at_once) {
+                (true, false) => {
+                    "a stop hands back the command the gap took, and OpenCode never runs it"
+                }
+                (true, true) => "nor does it with a message sent before the gap ends",
+                (false, _) => "a stop hands back a command, and OpenCode never runs it",
+            },
+            back.cancelled_before_end && !back.echoed && !ran,
+            json!({ "cancelledBeforeEnd": back.cancelled_before_end, "echoed": back.echoed,
+                    "turnStatus": back.status, "ran": ran }),
+        );
+    }
 
     j.step(
         "a read-back that straddles the end of a run, or the delivery of a steer, loses neither",
@@ -828,6 +1067,39 @@ async fn opencode_resume() {
             && said.as_deref() == Some("⚠ OpenCode error: model gone")
             && extra == 0,
         json!({ "said": said, "turnStatus": status_of(&seen), "laterTurnEnds": extra }),
+    );
+
+    j.step("a reply the server is killed in is in the chat once, though OpenCode has it too");
+    stub_delays(&sandbox, json!({ "partial": true, "midText": 30000 }));
+    let cut = "A reply the server dies in.";
+    send(&mut j, &client, &id, cut).await;
+    sent(&mut events, cut).await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    drop(events);
+    let crashed = server.crash().await;
+    stub_delays(&sandbox, json!({}));
+    let server = Server::start(&sandbox).await;
+    let client = server.client();
+    j.call(
+        &client,
+        Request::SetEnvOverlay {
+            vars: BTreeMap::from([("LANG".to_string(), "C.UTF-8".to_string())]),
+        },
+    )
+    .await
+    .expect("set_env_overlay");
+    let woken = |text: &str| text.contains("hyprlayer restarted at");
+    let deadline = Instant::now() + IO;
+    while replies_to(&client, &id, woken).await.is_empty() && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let events = resume(&client, &id).await;
+    let kept = replies_to(&client, &id, |text| text == cut).await;
+    let after = replies_to(&client, &id, woken).await;
+    j.guard(
+        "the chat has what it had received, then the wake's own reply",
+        crashed && kept == ["model="] && matches!(&after[..], [reply] if reply.contains(cut)),
+        json!({ "kept": kept, "repliesToTheWake": after.len() }),
     );
 
     j.step("a resume after OpenCode's data is wiped starts a new session and says so");
@@ -1216,6 +1488,20 @@ async fn opencode_resume() {
     j.finish();
 }
 
+async fn replies_to(client: &RpcClient, id: &str, asked: impl Fn(&str) -> bool) -> Vec<String> {
+    let log = client.get_session_log(id.to_string()).await;
+    (log.expect("get_session_log").into_iter())
+        .map(|row| row.event)
+        .skip_while(|e| !matches!(e, SessionEvent::UserMessage { text, .. } if asked(text)))
+        .skip(1)
+        .take_while(|e| !matches!(e, SessionEvent::UserMessage { .. }))
+        .filter_map(|e| match e {
+            SessionEvent::AssistantText { text, .. } => Some(text),
+            _ => None,
+        })
+        .collect()
+}
+
 async fn parts_after(client: &RpcClient, id: &str, asked: &str) -> Vec<String> {
     client
         .get_session_log(id.to_string())
@@ -1559,6 +1845,79 @@ async fn open_asks(client: &RpcClient, id: &str) -> Vec<String> {
             _ => None,
         })
         .collect()
+}
+
+async fn open_ask(events: &mut EventStream<SessionEvent>) -> Option<String> {
+    tokio::time::timeout(IO, async {
+        while let Some(event) = events.recv().await {
+            if let SessionEvent::PermissionAsk { request_id, .. }
+            | SessionEvent::QuestionAsk { request_id, .. } = event
+            {
+                return Some(request_id);
+            }
+        }
+        None
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+async fn refuse(client: &RpcClient, id: &str, ask: &str, request: &str) {
+    let (id, request) = (id.to_string(), request.to_string());
+    match ask {
+        "question" => {
+            client
+                .answer_question(id, request, QuestionAnswers(BTreeMap::new()))
+                .await
+        }
+        _ => client.respond_permission(id, request, false, None).await,
+    }
+    .expect("refuse the ask");
+}
+
+async fn answer(client: &RpcClient, id: &str, request: &str) {
+    let answers = BTreeMap::from([("Proceed?".to_string(), "Yes".to_string())]);
+    client
+        .answer_question(
+            id.to_string(),
+            request.to_string(),
+            QuestionAnswers(answers),
+        )
+        .await
+        .expect("answer_question");
+}
+
+fn stub_inbox(sandbox: &Sandbox, session: &str) -> usize {
+    let stored = (sandbox.app_data)
+        .join("opencode/opencode-stub/sessions")
+        .join(format!("{session}.json"));
+    sandbox.read_json(&stored)["inbox"]
+        .as_array()
+        .map_or(0, Vec::len)
+}
+
+async fn heard(events: &mut EventStream<SessionEvent>, count: usize) -> Vec<String> {
+    let mut heard = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        let quiet = Instant::now() + Duration::from_secs(1);
+        let until = if heard.len() < count { deadline } else { quiet };
+        let Ok(Some(event)) = tokio::time::timeout_at(until, events.recv()).await else {
+            return heard;
+        };
+        heard.extend(match event {
+            SessionEvent::UserMessage { text, .. } => Some(format!("sent: {text}")),
+            SessionEvent::AssistantText { .. } => Some("reply".into()),
+            SessionEvent::CommandLifecycle { state, .. } if state == "cancelled" => {
+                Some("handed back".into())
+            }
+            SessionEvent::TurnDone { turn_status, .. } => {
+                Some(format!("end: {}", turn_status.unwrap_or_default()))
+            }
+            _ => None,
+        });
+    }
 }
 
 async fn turn_status(events: &mut EventStream<SessionEvent>) -> Option<String> {

@@ -58,6 +58,7 @@ struct Ask {
 
 struct Undelivered {
     id: String,
+    inbox_id: Option<String>,
     echo: Option<SessionEvent>,
     person: bool,
     post: Post,
@@ -84,8 +85,6 @@ struct Turn {
     /// Messages whose prompt OpenCode has answered: one it has not is missing from its inbox
     /// too, which a read-back must not take for a withdrawal.
     admitted: HashSet<String>,
-    /// A command's inbox id, which OpenCode names itself, by the driver's own.
-    renamed: HashMap<String, String>,
     /// The messages a stop is withdrawing: those undelivered when it was pressed.
     stop_targets: HashSet<String>,
     shown_since_end: bool,
@@ -96,6 +95,7 @@ struct Turn {
     /// Held messages the composer is taking back, and those OpenCode cancelled for it.
     withdrawing: HashSet<String>,
     withdrawn: HashSet<String>,
+    wake_held: bool,
     recalled: HashSet<String>,
     returned: HashSet<String>,
     shells: HashMap<String, bool>,
@@ -127,9 +127,7 @@ enum Post {
     CancelInbox {
         id: String,
     },
-    Wake {
-        id: String,
-    },
+    Wake,
     Model {
         model: Value,
     },
@@ -181,6 +179,13 @@ impl Stop {
 }
 
 impl Post {
+    fn inbox_id(&self) -> Option<String> {
+        match self {
+            Post::Prompt { id, .. } | Post::Compact { id, .. } => Some(id.clone()),
+            _ => None,
+        }
+    }
+
     fn instructs(&self) -> bool {
         match self {
             Post::Prompt { body, .. } => {
@@ -227,6 +232,7 @@ struct Core {
     posts: mpsc::UnboundedSender<Post>,
     // WHY: a read-back starts after the newest of these, the last stored message of each run that ended.
     settled: HashSet<String>,
+    known_items: HashSet<String>,
     stop: Stop,
 }
 
@@ -251,6 +257,7 @@ impl Core {
         if self.turn.open && hold {
             self.turn.undelivered.push(Undelivered {
                 id,
+                inbox_id: post.inbox_id(),
                 echo: Some(echo),
                 person,
                 post,
@@ -266,6 +273,7 @@ impl Core {
         }
         self.turn.undelivered.push(Undelivered {
             id,
+            inbox_id: post.inbox_id(),
             echo: None,
             person,
             post,
@@ -343,7 +351,9 @@ impl Core {
             .filter(|sent| returned.contains(&sent.id))
             .map(|sent| {
                 let fresh = message_id();
+                self.known_items.extend(sent.inbox_id.take());
                 sent.post = sent.post.renewed(&fresh);
+                sent.inbox_id = sent.post.inbox_id();
                 sent.id = fresh;
                 sent.post.clone()
             })
@@ -358,54 +368,100 @@ impl Core {
 
     /// OpenCode answered the prompt that sent it.
     fn admitted(&mut self, id: &str) {
-        let id = self
-            .turn
-            .renamed
-            .remove(id)
-            .unwrap_or_else(|| id.to_string());
         if self.turn.undelivered.iter().any(|sent| sent.id == id) {
-            self.turn.admitted.insert(id);
+            self.turn.admitted.insert(id.to_string());
+        }
+    }
+
+    fn own_id(&self, item: &str) -> String {
+        (self.turn.undelivered.iter())
+            .find(|sent| sent.inbox_id.as_deref() == Some(item))
+            .map_or(item, |sent| &sent.id)
+            .to_string()
+    }
+
+    fn inbox_id(&self, id: &str) -> Option<String> {
+        (self.turn.undelivered.iter())
+            .find(|sent| sent.id == id)
+            .map_or_else(|| Some(id.to_string()), |sent| sent.inbox_id.clone())
+    }
+
+    // WHY: OpenCode names a command's inbox item itself, and nothing on the item says which command it is.
+    fn adopt(&mut self, item: &str) -> Option<String> {
+        let known = self.known_items.contains(item)
+            || (self.turn.undelivered.iter()).any(|sent| sent.inbox_id.as_deref() == Some(item));
+        if known || self.turn.adopting.is_empty() {
+            return None;
+        }
+        let id = self.turn.adopting.remove(0);
+        if let Some(sent) = (self.turn.undelivered.iter_mut()).find(|sent| sent.id == id) {
+            sent.inbox_id = Some(item.to_string());
+            self.turn.admitted.insert(id.clone());
+        }
+        Some(id)
+    }
+
+    fn adopt_or_withdraw(&mut self, item: &str) {
+        let Some(id) = self.adopt(item) else {
+            return;
+        };
+        if !self.left_to_run(&id) {
+            self.post(Post::CancelInbox { id });
+        }
+    }
+
+    fn name_commands(&mut self, stored: &[Value], waiting: &[Value]) {
+        for item in self.unsettled(stored).iter().rev().chain(waiting) {
+            if stored_type(item) == "user" {
+                self.adopt_or_withdraw(stored_id(item));
+            }
+        }
+    }
+
+    fn unsettled<'a>(&self, stored: &'a [Value]) -> &'a [Value] {
+        let settled = stored
+            .iter()
+            .position(|message| self.settled.contains(stored_id(message)));
+        &stored[..settled.unwrap_or(stored.len())]
+    }
+
+    fn sent_as_prompt(&mut self, id: &str) {
+        self.turn.adopting.retain(|adopting| adopting != id);
+        if let Some(sent) = (self.turn.undelivered.iter_mut()).find(|sent| sent.id == id) {
+            sent.inbox_id = Some(id.to_string());
         }
     }
 
     fn take_undelivered(&mut self, id: &str) -> Option<Option<SessionEvent>> {
         self.turn.admitted.remove(id);
         self.turn.stop_targets.remove(id);
+        self.turn.adopting.retain(|adopting| adopting != id);
         let at = self
             .turn
             .undelivered
             .iter()
             .position(|sent| sent.id == id)?;
-        Some(self.turn.undelivered.remove(at).echo)
+        let sent = self.turn.undelivered.remove(at);
+        self.known_items.extend(sent.inbox_id);
+        Some(sent.echo)
     }
 
     fn echoed_undelivered(&self) -> bool {
         self.turn.undelivered.iter().any(|sent| sent.echo.is_none())
     }
 
-    fn enqueued(&mut self, ev: &OcEvent) {
-        let id = ev.str("inboxID");
-        let kind = ev.data.pointer("/item/type").and_then(Value::as_str);
-        let user = kind == Some("user");
-        if kind == Some("synthetic") {
-            self.note_again(NoteFor::NextTurn);
-        }
-        let known = self.turn.undelivered.iter().any(|sent| sent.id == id);
-        if user && !known && !self.turn.adopting.is_empty() {
-            let ours = self.turn.adopting.remove(0);
-            if let Some(entry) = self
-                .turn
-                .undelivered
-                .iter_mut()
-                .find(|sent| sent.id == ours)
-            {
-                entry.id = id.to_string();
-            }
-            self.turn.renamed.insert(ours, id.to_string());
+    fn enqueued(&mut self, ev: &OcEvent, covered: bool) {
+        match ev.data.pointer("/item/type").and_then(Value::as_str) {
+            Some("synthetic") => self.note_again(NoteFor::NextTurn),
+            Some("user") if !covered => self.adopt_or_withdraw(ev.str("inboxID")),
+            _ => {}
         }
     }
 
-    fn delivered(&mut self, id: &str) {
+    fn delivered(&mut self, item: &str) {
+        let id = self.own_id(item);
+        let id = id.as_str();
+        self.known_items.insert(item.to_string());
         let Some(held) = self.take_undelivered(id) else {
             return;
         };
@@ -423,7 +479,9 @@ impl Core {
         self.resend_recalled();
     }
 
-    fn cancelled(&mut self, id: &str) {
+    fn cancelled(&mut self, item: &str) {
+        let id = self.own_id(item);
+        let id = id.as_str();
         let recalled = self.turn.recalled.remove(id);
         if self.turn.withdrawing.remove(id) {
             self.take_undelivered(id);
@@ -527,31 +585,52 @@ impl Core {
         !self.turn.open && self.turn.shown_since_end && self.turn.done_owed.is_none()
     }
 
-    /// A run that never read them, or one that failed first, leaves them parked: steering them
-    /// again starts a run, once. One a second run also left unread is withdrawn and handed
-    /// back, so a run that keeps failing is not woken forever. Those a stop is withdrawing are
-    /// left to it.
+    fn left_to_run(&self, id: &str) -> bool {
+        let withdrawing = [
+            &self.turn.stop_targets,
+            &self.turn.recalled,
+            &self.turn.withdrawing,
+        ];
+        !withdrawing.iter().any(|ids| ids.contains(id))
+    }
+
+    // WHY: the run a wake starts reads all that waits, a message being taken back too.
+    fn wakes(&mut self, item: &str) -> bool {
+        self.turn.wake_held |= !self.turn.withdrawing.is_empty();
+        !self.turn.wake_held
+            && (self.turn.undelivered.iter())
+                .any(|sent| sent.inbox_id.as_deref() == Some(item) && self.left_to_run(&sent.id))
+    }
+
+    fn taken_back(&mut self, id: &str) -> bool {
+        self.turn.withdrawing.remove(id);
+        // WHY: `executing` may stand for a run that has ended, whose late events are still to be read.
+        if self.turn.withdrawing.is_empty() && std::mem::take(&mut self.turn.wake_held) {
+            self.post(Post::Wake);
+        }
+        self.turn.withdrawn.remove(id)
+    }
+
+    // WHY: a message a second run also left unread is handed back, so a run that keeps failing is not
+    // woken forever, and one a stop is withdrawing is left to the stop.
     fn wake_parked(&mut self) {
-        let parked: Vec<(String, bool)> = self
-            .turn
-            .undelivered
-            .iter()
-            .filter(|sent| {
-                self.turn.admitted.contains(&sent.id)
-                    && !self.turn.stop_targets.contains(&sent.id)
-                    && !self.turn.recalled.contains(&sent.id)
-            })
+        let parked: Vec<(String, bool)> = (self.turn.undelivered.iter())
+            .filter(|sent| self.left_to_run(&sent.id))
             .map(|sent| (sent.id.clone(), sent.echo.is_some()))
             .collect();
+        let mut wake = !self.turn.withdrawing.is_empty();
         for (id, held) in parked {
-            if self.turn.woken.insert(id.clone()) {
-                self.post(Post::Wake { id });
-            } else {
-                if held {
-                    self.turn.stop_cancels.insert(id.clone());
-                }
-                self.post(Post::CancelInbox { id });
+            if !self.turn.admitted.contains(&id) || self.turn.woken.insert(id.clone()) {
+                wake = true;
+                continue;
             }
+            if held {
+                self.turn.stop_cancels.insert(id.clone());
+            }
+            self.post(Post::CancelInbox { id });
+        }
+        if wake {
+            self.post(Post::Wake);
         }
         // With no turn open, a hand-back still needs a TurnDone after it: the relay resends a
         // handed-back agent message at one.
@@ -576,7 +655,8 @@ impl Core {
 
     fn stop_missed(&mut self) {
         if self.turn.stopping && !self.turn.executing {
-            if self.turn.open {
+            // WHY: a message the stop hands back needs an end after it, a turn open or not.
+            if self.turn.open || self.lone_end_due() || self.withdrawals_pending() {
                 self.finish("interrupted");
             }
             self.turn.stopping = false;
@@ -774,7 +854,7 @@ impl Core {
             return;
         }
         match ev.kind.as_str() {
-            "session.inbox.enqueued" => self.enqueued(ev),
+            "session.inbox.enqueued" => self.enqueued(ev, covered),
             "session.inbox.delivered" => self.delivered(ev.str("inboxID")),
             "session.inbox.cancelled" => self.cancelled(ev.str("inboxID")),
             "session.execution.started" if !covered => {
@@ -829,7 +909,8 @@ impl Core {
         let ReadBack {
             covered,
             idle,
-            left_inbox,
+            inbox,
+            admitted,
             messages,
             asks,
         } = seen;
@@ -838,12 +919,19 @@ impl Core {
             *read = seq.max(*read);
         }
         self.xlate.forget_open_text();
-        let new = messages
-            .iter()
-            .take_while(|message| !self.settled.contains(stored_id(message)))
-            .count();
+        let new = self.unsettled(&messages).len();
+        self.name_commands(&messages, &inbox);
+        let kept: HashSet<&str> = inbox.iter().chain(&messages).map(stored_id).collect();
         // WHY: with older messages unread, one that left the inbox may be among them.
-        let (read, withdrawn) = if new == RESYNC_MESSAGES {
+        let older_unread = new == RESYNC_MESSAGES;
+        let left_inbox: Vec<String> = admitted
+            .into_iter()
+            .filter(|id| match self.inbox_id(id) {
+                Some(item) => !kept.contains(item.as_str()),
+                None => older_unread,
+            })
+            .collect();
+        let (read, withdrawn) = if older_unread {
             (left_inbox, Vec::new())
         } else {
             (Vec::new(), left_inbox)
@@ -946,7 +1034,8 @@ enum Listed {
 struct ReadBack {
     covered: HashMap<String, u64>,
     idle: bool,
-    left_inbox: Vec<String>,
+    inbox: Vec<Value>,
+    admitted: HashSet<String>,
     /// Newest first.
     messages: Vec<Value>,
     asks: Vec<(String, String, Listed)>,
@@ -1115,6 +1204,7 @@ impl OpenCodeDriver {
             tx: events.clone(),
             posts,
             settled,
+            known_items: HashSet::new(),
             stop: Stop::default(),
         }));
         if let (true, Some(model)) = (resumed, &model) {
@@ -1146,7 +1236,7 @@ impl OpenCodeDriver {
     fn end(&self, outcome: ExitOutcome) {
         let (held, stopping, owed): (Vec<String>, bool, bool) = {
             let core = lock(&self.core);
-            let held = (core.turn.undelivered.iter()).map(|sent| sent.id.clone());
+            let held = (core.turn.undelivered.iter()).filter_map(|sent| sent.inbox_id.clone());
             (held.collect(), core.turn.stopping, core.stop.owed)
         };
         let session = self.session_id.clone();
@@ -1396,7 +1486,7 @@ async fn send_post(
             }
             if let Err(e) = ran {
                 tracing::warn!("opencode command failed; sending it as a plain prompt: {e}");
-                with_core(&|c| c.turn.adopting.retain(|adopting| *adopting != id));
+                with_core(&|c| c.sent_as_prompt(&id));
                 match sent(post_json(format!("/session/{session}/prompt"), fallback)).await {
                     Ok(_) => with_core(&|c| c.admitted(&id)),
                     Err(e) => with_core(&|c| c.post_failed(&id, &e.to_string())),
@@ -1435,19 +1525,52 @@ async fn send_post(
             }
         }
         Post::CancelInbox { id } => {
-            let path = format!("/session/{session}/inbox/{id}");
-            if let Err(e) = sent(server.request(reqwest::Method::DELETE, &path)).await {
+            let item = || core.upgrade().and_then(|c| lock(&c).inbox_id(&id));
+            // WHY: a stopped command is withdrawn before a later send starts a run that reads it.
+            let looked_up = match item() {
+                Some(_) => Ok(()),
+                None => waiting(server, session, core).await.map(drop),
+            };
+            let found = looked_up
+                .and_then(|()| item().ok_or_else(|| "OpenCode holds no such message".to_string()));
+            let withdrawn = match found {
+                Ok(item) => {
+                    let path = format!("/session/{session}/inbox/{item}");
+                    let request = server.request(reqwest::Method::DELETE, &path);
+                    sent(request).await.map(drop).map_err(|e| e.to_string())
+                }
+                Err(e) => Err(e),
+            };
+            if let Err(e) = withdrawn {
                 tracing::warn!("opencode inbox cancel of {id} failed: {e}");
                 with_core(&|c| c.cancel_failed(&id));
             }
         }
-        Post::Wake { id } => {
-            let path = format!("/session/{session}/inbox/{id}");
-            let wake = server
-                .request(reqwest::Method::PATCH, &path)
-                .json(&json!({ "delivery": "steer" }));
-            if let Err(e) = sent(wake).await {
-                tracing::warn!("opencode inbox wake of {id} failed: {e}");
+        Post::Wake => {
+            let held = match waiting(server, session, core).await {
+                Ok(held) => held,
+                Err(e) => {
+                    tracing::warn!("opencode inbox of {session} could not be read to wake it: {e}");
+                    return;
+                }
+            };
+            // WHY: only a change of delivery to `steer` starts a run, and what waits is already `steer`.
+            // One may leave the inbox under this, and a run reads the newest last.
+            for item in held.iter().rev().map(stored_id) {
+                if !core.upgrade().is_some_and(|c| lock(&c).wakes(item)) {
+                    continue;
+                }
+                let path = format!("/session/{session}/inbox/{item}");
+                let deliver = async |delivery: &str| {
+                    let change = server.request(reqwest::Method::PATCH, &path);
+                    sent(change.json(&json!({ "delivery": delivery })))
+                        .await
+                        .inspect_err(|e| late_or_failed(&format!("inbox wake of {item}"), e))
+                };
+                let _ = deliver("queue").await;
+                if deliver("steer").await.is_ok() {
+                    return;
+                }
             }
         }
         Post::Model { model } => {
@@ -1469,15 +1592,24 @@ async fn send_post(
         Post::FormReply { owner, id, answer } => {
             let path = format!("/session/{owner}/form/{id}/reply");
             if let Err(e) = sent(post_json(path, json!({ "answer": answer }))).await {
-                tracing::warn!("opencode form reply {id} failed: {e}");
+                late_or_failed(&format!("form reply {id}"), &e);
             }
         }
         Post::FormCancel { owner, id } => {
             let path = format!("/session/{owner}/form/{id}");
             if let Err(e) = sent(server.request(reqwest::Method::DELETE, &path)).await {
-                tracing::warn!("opencode form cancel {id} failed: {e}");
+                late_or_failed(&format!("form cancel {id}"), &e);
             }
         }
+    }
+}
+
+// WHY: OpenCode answers these 409 once a message was read or a form settled, which the driver can't rule out.
+fn late_or_failed(what: &str, error: &reqwest::Error) {
+    if error.status() == Some(reqwest::StatusCode::CONFLICT) {
+        tracing::debug!("opencode {what} came too late: {error}");
+    } else {
+        tracing::warn!("opencode {what} failed: {error}");
     }
 }
 
@@ -1513,6 +1645,29 @@ async fn note_stop(server: &OpenCodeServer, session: &str, why: NoteFor) -> Opti
         })
         .ok()
         .map(|_| id)
+}
+
+async fn waiting(
+    server: &OpenCodeServer,
+    session: &str,
+    core: &Weak<StdMutex<Core>>,
+) -> Result<Vec<Value>, String> {
+    let read = async {
+        let held = list(server, &format!("/session/{session}/inbox")).await?;
+        let unnamed = core
+            .upgrade()
+            .is_some_and(|c| !lock(&c).turn.adopting.is_empty());
+        if unnamed {
+            let stored = stored_messages(server, session, RESYNC_MESSAGES).await?;
+            if let Some(core) = core.upgrade() {
+                lock(&core).name_commands(&stored, &held);
+            }
+        }
+        Ok(held)
+    };
+    tokio::time::timeout(RESYNC_WAIT, read)
+        .await
+        .unwrap_or_else(|_| Err("no answer in time".to_string()))
 }
 
 async fn parked_note(server: &OpenCodeServer, session: &str) -> Option<String> {
@@ -1666,17 +1821,12 @@ impl ReadBack {
                 );
             }
         }
-        let kept: HashSet<&str> = inbox.iter().chain(&messages).map(stored_id).collect();
-        let left_inbox = admitted
-            .iter()
-            .filter(|id| !kept.contains(id.as_str()))
-            .cloned()
-            .collect();
         let to = log_end(server, root).await;
         let seen = Self {
             covered,
             idle: active.get(root).is_none(),
-            left_inbox,
+            inbox,
+            admitted: admitted.clone(),
             messages,
             asks,
         };
@@ -1784,22 +1934,27 @@ impl AgentDriver for OpenCodeDriver {
             let Some(id) = held else {
                 return Ok(false);
             };
-            {
+            let item = {
                 let mut core = lock(&self.core);
                 if core.turn.returned.remove(&id) {
                     core.take_undelivered(&id);
                     return Ok(true);
                 }
                 core.turn.withdrawing.insert(id.clone());
-            }
-            let path = format!("/session/{}/inbox/{id}", self.session_id);
-            let deleted = self
-                .server
-                .request(reqwest::Method::DELETE, &path)
-                .timeout(RESYNC_WAIT)
-                .send()
-                .await
-                .and_then(reqwest::Response::error_for_status);
+                core.inbox_id(&id)
+            };
+            let deleted = match item {
+                Some(item) => {
+                    let path = format!("/session/{}/inbox/{item}", self.session_id);
+                    (self.server.request(reqwest::Method::DELETE, &path))
+                        .timeout(RESYNC_WAIT)
+                        .send()
+                        .await
+                        .and_then(reqwest::Response::error_for_status)
+                        .map(drop)
+                }
+                None => Ok(()),
+            };
             // OpenCode answers the delete of a message it already read as a no-op, so only its
             // `inbox.cancelled` says the withdrawal won.
             let deadline = tokio::time::Instant::now() + STOP_WAIT;
@@ -1814,9 +1969,7 @@ impl AgentDriver for OpenCodeDriver {
                 }
                 tokio::time::sleep(Duration::from_millis(25)).await;
             }
-            let mut core = lock(&self.core);
-            core.turn.withdrawing.remove(&id);
-            Ok(core.turn.withdrawn.remove(&id))
+            Ok(lock(&self.core).taken_back(&id))
         })
     }
 
