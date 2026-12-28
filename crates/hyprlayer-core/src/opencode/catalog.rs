@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::opencode::support::opencode_provider_is_supported;
 
-const MODELS_DEV_URL: &str = "https://models.dev/api.json";
-const CATALOG_FETCH_TIMEOUT: Duration = Duration::from_secs(20);
+pub(crate) const MODELS_DEV_URL: &str = "https://models.dev/api.json";
+pub(crate) const CATALOG_FETCH_TIMEOUT: Duration = Duration::from_secs(28);
 const CATALOG_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const CATALOG_SNAPSHOT: &str = include_str!("opencode_catalog_snapshot.json");
 
@@ -145,26 +145,15 @@ fn write_cache(path: &Path, providers: &[CatalogProvider]) {
     }
 }
 
-async fn fetch_catalog() -> Result<Vec<CatalogProvider>, String> {
-    let client = reqwest::Client::builder()
-        .timeout(CATALOG_FETCH_TIMEOUT)
-        .user_agent("hyprlayer-app")
-        .build()
-        .map_err(|e| e.to_string())?;
-    let body = client
-        .get(MODELS_DEV_URL)
-        .send()
-        .await
-        .map_err(|e| e.to_string())?
-        .error_for_status()
-        .map_err(|e| e.to_string())?
-        .text()
-        .await
-        .map_err(|e| e.to_string())?;
-    parse_api_json(&body).map_err(|e| e.to_string())
-}
-
-pub async fn load(cache: Option<&Path>, force: bool) -> Result<OpencodeCatalog, String> {
+pub async fn load<F, Fut>(
+    cache: Option<&Path>,
+    force: bool,
+    fetch: F,
+) -> Result<OpencodeCatalog, String>
+where
+    F: FnOnce(&'static str) -> Fut,
+    Fut: Future<Output = Result<String, String>>,
+{
     if !force
         && let Some(p) = cache
         && let Some(c) = read_cache(p)
@@ -178,7 +167,10 @@ pub async fn load(cache: Option<&Path>, force: bool) -> Result<OpencodeCatalog, 
         }
     }
 
-    match fetch_catalog().await {
+    match fetch(MODELS_DEV_URL)
+        .await
+        .and_then(|body| parse_api_json(&body).map_err(|e| e.to_string()))
+    {
         Ok(providers) => {
             if let Some(p) = cache {
                 write_cache(p, &providers);
