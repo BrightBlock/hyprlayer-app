@@ -239,7 +239,7 @@
 "crates/hyprlayer-models/src/lead_threads.rs" = ["leads_across_projects", "gpui_lead_reviews"]
 "crates/hyprlayer-core/src/runtime/agent_control/queue.rs" = ["leads_across_projects", "agent_control_read", "gpui_project_surfaces", "gpui_skeleton", "gpui_board_lead", "gpui_lead_reviews"]
 "crates/hyprlayer-core/src/store/lead_queue.rs" = ["leads_across_projects", "agent_control_read", "gpui_project_surfaces", "gpui_skeleton", "gpui_board_lead", "gpui_lead_reviews"]
-"crates/hyprlayer-core/src/merge_line.rs" = ["merge_line"]
+"crates/hyprlayer-core/src/merge_line/*" = ["merge_line"]
 "crates/hyprlayer-core/src/runtime/merge_line/*" = ["merge_line"]
 "crates/hyprlayer-core/src/store/merge_lines.rs" = ["merge_line"]
 "crates/hyprlayer-models/src/merge_line.rs" = ["merge_line"]

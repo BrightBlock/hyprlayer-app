@@ -1,0 +1,56 @@
+{
+  "scenario": "merge_line_target_moves",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "checks": 3,
+            "merges": [
+              "#1 --squash main"
+            ],
+            "state": {
+              "kind": "running"
+            }
+          },
+          "guard": "the target is checked as it is, and the line goes on by itself to the next group",
+          "ok": true
+        }
+      ],
+      "step": "somebody pushes to main at the last moment, and nothing is broken"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "detail": "BAD FILE",
+            "merges": [
+              "#1 --squash main",
+              "#2 --squash main"
+            ],
+            "stop": "target_fails"
+          },
+          "guard": "the line stops with the end of the output, and merges nothing more",
+          "ok": true
+        }
+      ],
+      "step": "the push at the last moment breaks main"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "merges": [
+              "#1 --squash main",
+              "#2 --squash main",
+              "#3 --squash main"
+            ]
+          },
+          "guard": "the last one merges",
+          "ok": true
+        }
+      ],
+      "step": "once main is fixed, starting the line again checks it first"
+    }
+  ]
+}

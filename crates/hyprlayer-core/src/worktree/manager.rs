@@ -1028,7 +1028,7 @@ fn untrusted_filters(listing: &str) -> Vec<String> {
         .collect()
 }
 
-fn git_in(git: &Path, repo: &Path, args: &[&str], overlay: &[(String, String)]) -> Exec {
+pub(crate) fn git_in(git: &Path, repo: &Path, args: &[&str], overlay: &[(String, String)]) -> Exec {
     let repo_arg: OsString = repo.as_os_str().to_os_string();
     let exec = Exec::new(git)
         .arg("-C")
@@ -1239,7 +1239,7 @@ pub async fn ls_remote_unattended(
         .map(|(oid, _)| oid.to_string()))
 }
 
-fn unattended(overlay: &[(String, String)]) -> Vec<(String, String)> {
+pub(crate) fn unattended(overlay: &[(String, String)]) -> Vec<(String, String)> {
     let no_prompts = [
         ("GIT_TERMINAL_PROMPT", "0"),
         ("GIT_ASKPASS", ""),

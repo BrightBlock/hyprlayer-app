@@ -616,7 +616,7 @@ const NON_GITHUB_FORGES: [&str; 6] = [
 ];
 
 pub(crate) struct GitHubRemote {
-    name: String,
+    pub(crate) name: String,
     host: String,
     pub(crate) path: String,
 }

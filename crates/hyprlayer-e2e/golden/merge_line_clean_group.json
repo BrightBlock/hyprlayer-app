@@ -1,0 +1,75 @@
+{
+  "scenario": "merge_line_clean_group",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "checks": 1,
+            "merges": []
+          },
+          "guard": "one run covers the group, and nothing merged without the OK",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "kept": true
+          },
+          "guard": "an app that doesn't know the check command leaves it as it was",
+          "ok": true
+        }
+      ],
+      "step": "three pull requests are checked once, together, and wait for the OK"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "checks": 2,
+            "stale": "merge_approval_outdated"
+          },
+          "guard": "the push voids the group, and the old OK doesn't count for the new one",
+          "ok": true
+        }
+      ],
+      "step": "an OK for other commits is refused"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "main": [
+              "README.md",
+              "one",
+              "three",
+              "two"
+            ],
+            "merges": [
+              "#1 --squash main",
+              "#2 --merge main",
+              "#3 --rebase main"
+            ],
+            "pinned": true
+          },
+          "guard": "GitHub was asked once for each, pinned to its commit, and the target holds all three",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "checks": 2
+          },
+          "guard": "the last tree was the one checked, so the target needs no run of its own",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "cleaned": true
+          },
+          "guard": "with nothing left in line, its own checkout and ref are gone from the repository",
+          "ok": true
+        }
+      ],
+      "step": "one OK merges the group in order, each its own way"
+    }
+  ]
+}

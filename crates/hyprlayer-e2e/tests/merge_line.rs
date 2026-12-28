@@ -1,28 +1,44 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use hyprlayer_core::WorktreeMode;
-use hyprlayer_core::models::merge_line::MergePlace;
+use hyprlayer_core::models::merge_line::{MergeApproval, MergePlace};
+use hyprlayer_core::models::workstream::MergeMethod;
+use hyprlayer_core::models::{AgentControlLevel, PermissionMode};
+use hyprlayer_core::repo_settings::ScriptSettings;
+use hyprlayer_core::settings::LeadPermissionMode;
+use hyprlayer_core::{Harness, SessionEvent, Stage, WorktreeMode};
+use hyprlayer_e2e::agent_stub::{set_level, tool_failed, tool_text, update_settings};
 use hyprlayer_e2e::fake_gh::{self, FakePr, open_pr};
 use hyprlayer_e2e::flows::onboard_and_import;
+use hyprlayer_e2e::leads::{lead_mcp, message_lead, token as agent_token};
 use hyprlayer_e2e::{
     Journey, Request, RuntimeEvent, Sandbox, Server, Value, events_until, json, text,
 };
+use hyprlayer_e2e::{eventually, goal_stub};
 use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::events::TARGETED_EVENTS;
+use hyprlayer_server::streams::StreamStartOpts;
 
 const IO: Duration = Duration::from_secs(20);
+const MERGES: Duration = Duration::from_secs(90);
+
+const CHECK: &str = if cfg!(windows) {
+    "Add-Content \"$env:HL_PROJECT_PATH/../checks.log\" run\nif (Test-Path bad) { 'BAD ' + 'FILE'; exit 1 }\nif ((Test-Path half1) -and (Test-Path half2)) { 'TWO ' + 'HALVES'; exit 1 }"
+} else {
+    "echo run >> \"$HL_PROJECT_PATH/../checks.log\"\nif [ -f bad ]; then printf 'BAD %s\\n' FILE; exit 1; fi\nif [ -f half1 ] && [ -f half2 ]; then printf 'TWO %s\\n' HALVES; exit 1; fi"
+};
 
 struct Github {
     state: PathBuf,
     repo: PathBuf,
+    bare: PathBuf,
 }
 
 fn stage(sandbox: &mut Sandbox, files: &[(&str, &str)]) -> Github {
     let state = fake_gh::stage(sandbox, env!("CARGO_BIN_EXE_fake_gh"));
     let repo = sandbox.fixture_repo("demo", files);
-    fake_gh::github(sandbox, &state, &repo);
-    Github { state, repo }
+    let bare = fake_gh::github(sandbox, &state, &repo);
+    Github { state, repo, bare }
 }
 
 fn pending() -> Vec<Value> {
@@ -32,21 +48,64 @@ fn pending() -> Vec<Value> {
     ]
 }
 
+fn ready(number: u32) -> FakePr {
+    FakePr {
+        merge_state: "CLEAN",
+        ..FakePr::new(number, "OPEN")
+    }
+}
+
+fn not_yet(number: u32) -> FakePr {
+    FakePr {
+        merge_state: "BLOCKED",
+        checks: pending(),
+        ..FakePr::new(number, "OPEN")
+    }
+}
+
 impl Github {
+    fn on_main(&self, sandbox: &Sandbox) -> Vec<String> {
+        sandbox
+            .git(&self.bare, &["ls-tree", "--name-only", "main"])
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    fn tip(&self, sandbox: &Sandbox, branch: &str) -> String {
+        sandbox.git(&self.bare, &["rev-parse", branch])
+    }
+
+    fn aside(&self, sandbox: &Sandbox, files: &[(&str, &str)]) -> String {
+        sandbox.git(&self.repo, &["fetch", "--quiet", "origin", "main"]);
+        self.push(sandbox, "aside", "FETCH_HEAD", files);
+        self.tip(sandbox, "aside")
+    }
+
+    fn checks(&self) -> usize {
+        let log = self.repo.with_file_name("checks.log");
+        std::fs::read_to_string(log).map_or(0, |log| log.lines().count())
+    }
+
     fn push(&self, sandbox: &Sandbox, branch: &str, onto: &str, files: &[(&str, &str)]) {
         let git = |args: &[&str]| sandbox.git(&self.repo, args);
-        git(&["checkout", "--quiet", "-B", branch, onto]);
+        git(&["checkout", "--quiet", "--detach", onto]);
         for (path, content) in files {
             std::fs::write(self.repo.join(path), content).expect("write a file");
         }
-        git(&["add", "--all"]);
+        let paths = files.iter().map(|(path, _)| *path);
+        git(&["add"].into_iter().chain(paths).collect::<Vec<_>>());
         git(&[
             "commit",
             "--quiet",
             "--message",
             &format!("Work on {branch}"),
         ]);
-        git(&["push", "--quiet", "--force", "origin", branch]);
+        let there = format!("HEAD:refs/heads/{branch}");
+        git(&["push", "--quiet", "--force", "origin", &there]);
+        if !sandbox.branch_exists(&self.repo, branch) {
+            git(&["branch", branch]);
+        }
         git(&["checkout", "--quiet", "main"]);
     }
 }
@@ -89,12 +148,22 @@ async fn workstream(j: &mut Journey, c: &RpcClient, project: &str, branch: &str)
 }
 
 async fn join(j: &mut Journey, c: &RpcClient, id: &str, place: MergePlace) -> Value {
+    join_by(j, c, id, place, None).await
+}
+
+async fn join_by(
+    j: &mut Journey,
+    c: &RpcClient,
+    id: &str,
+    place: MergePlace,
+    method: Option<MergeMethod>,
+) -> Value {
     j.call(
         c,
         Request::JoinMergeLine {
             workstream_id: id.to_string(),
             place,
-            method: None,
+            method,
         },
     )
     .await
@@ -119,6 +188,80 @@ fn titles(line: &Value, part: &str) -> Vec<String> {
         .flatten()
         .map(|e| text(e, "/title"))
         .collect()
+}
+
+fn kind(line: &Value, title: &str) -> String {
+    ["inLine", "out"]
+        .iter()
+        .flat_map(|part| line[part].as_array().into_iter().flatten())
+        .find(|e| e["title"] == json!(title))
+        .map(|e| text(e, "/state/kind"))
+        .unwrap_or_default()
+}
+
+fn entry<'a>(line: &'a Value, title: &str) -> &'a Value {
+    ["inLine", "out"]
+        .iter()
+        .flat_map(|part| line[part].as_array().into_iter().flatten())
+        .find(|e| e["title"] == json!(title))
+        .unwrap_or(&Value::Null)
+}
+
+async fn until(c: &RpcClient, project: &str, done: impl Fn(&Value) -> bool) -> Value {
+    let deadline = tokio::time::Instant::now() + MERGES;
+    loop {
+        let lines = c
+            .list_merge_lines(project.to_string())
+            .await
+            .expect("list_merge_lines");
+        let line = serde_json::to_value(lines.first()).expect("encode the line");
+        if done(&line) || tokio::time::Instant::now() > deadline {
+            return line;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+fn token(line: &Value) -> String {
+    text(line, "/groups/0/needsOk")
+}
+
+async fn approve(c: &RpcClient, project: &str, token: &str) -> Result<Value, String> {
+    c.approve_merge_group(
+        project.to_string(),
+        "main".into(),
+        MergeApproval(token.to_string()),
+    )
+    .await
+    .map(|line| json!(line))
+    .map_err(|e| e.code)
+}
+
+async fn set_check(j: &mut Journey, c: &RpcClient, project: &str, check: Option<&str>) {
+    j.call(
+        c,
+        Request::SetScripts {
+            project_path: project.to_string(),
+            scripts: ScriptSettings {
+                check: check.map(str::to_string),
+                ..Default::default()
+            },
+        },
+    )
+    .await
+    .expect("set_scripts");
+}
+
+async fn look_again(c: &RpcClient, project: &str) {
+    c.resume_merge_line(project.to_string(), "main".into())
+        .await
+        .expect("resume_merge_line");
+}
+
+async fn nudge(c: &RpcClient, id: &str) {
+    c.move_merge_entry(id.to_string(), MergePlace::Back)
+        .await
+        .expect("move_merge_entry");
 }
 
 fn after(id: &str) -> MergePlace {
@@ -275,6 +418,646 @@ async fn merge_line_order() {
         json!({ "taken": titles(&taken, "inLine"), "out": titles(&line[0], "out"),
             "waitsFor": line[0].pointer("/out/0/state/base/title") }),
     );
+    server.shutdown(&c).await;
+    j.finish();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn merge_line_clean_group() {
+    let mut sandbox = Sandbox::new();
+    let gh = stage(&mut sandbox, &[("README.md", "# demo\n")]);
+    let mut j = Journey::new("merge_line_clean_group", &sandbox);
+    let branches = ["one", "two", "three"];
+    for (at, branch) in branches.into_iter().enumerate() {
+        gh.push(&sandbox, branch, "main", &[(branch, "work\n")]);
+        open_pr(&gh.state, branch, not_yet(at as u32 + 1));
+    }
+    let server = Server::start(&sandbox).await;
+    let c = server.client();
+    let project = onboard_and_import(&mut j, &c, &sandbox, &gh.repo).await;
+    set_check(&mut j, &c, &project, Some(CHECK)).await;
+
+    j.step("three pull requests are checked once, together, and wait for the OK");
+    set_check(&mut j, &c, &project, None).await;
+    let kept = c.get_scripts(project.clone()).await.expect("get_scripts");
+    let methods = [MergeMethod::Squash, MergeMethod::Merge, MergeMethod::Rebase];
+    let mut ids = Vec::new();
+    for (branch, method) in branches.into_iter().zip(methods) {
+        let id = workstream(&mut j, &c, &project, branch).await;
+        join_by(&mut j, &c, &id, MergePlace::Back, Some(method)).await;
+        ids.push(id);
+    }
+    for (at, branch) in branches.into_iter().enumerate() {
+        open_pr(&gh.state, branch, ready(at as u32 + 1));
+    }
+    nudge(&c, &ids[2]).await;
+    let line = until(&c, &project, |line| !token(line).is_empty()).await;
+    let first = token(&line);
+    j.guard(
+        "one run covers the group, and nothing merged without the OK",
+        line["groups"][0]["workstreamIds"] == json!(ids)
+            && branches.iter().all(|b| kind(&line, b) == "needs_ok")
+            && gh.checks() == 1
+            && fake_gh::merges(&gh.state).is_empty(),
+        json!({ "checks": gh.checks(), "merges": fake_gh::merges(&gh.state) }),
+    );
+    j.guard(
+        "an app that doesn't know the check command leaves it as it was",
+        kept.check.as_deref() == Some(CHECK),
+        json!({ "kept": kept.check.is_some() }),
+    );
+
+    j.step("an OK for other commits is refused");
+    gh.push(&sandbox, "three", "main", &[("three", "more\n")]);
+    look_again(&c, &project).await;
+    let line = until(&c, &project, |line| {
+        !token(line).is_empty() && token(line) != first
+    })
+    .await;
+    let stale = approve(&c, &project, &first).await;
+    j.guard(
+        "the push voids the group, and the old OK doesn't count for the new one",
+        stale == Err("merge_approval_outdated".into())
+            && fake_gh::merges(&gh.state).is_empty()
+            && gh.checks() == 2,
+        json!({ "stale": stale.err(), "checks": gh.checks() }),
+    );
+
+    j.step("one OK merges the group in order, each its own way");
+    approve(&c, &project, &token(&line)).await.expect("approve");
+    let line = until(&c, &project, |line| {
+        branches.iter().all(|b| kind(line, b) == "merged")
+    })
+    .await;
+    let log = std::fs::read_to_string(gh.state.join("calls.log")).expect("read the gh calls");
+    let asked: Vec<&str> = log.lines().filter(|l| l.starts_with("pr merge")).collect();
+    let pinned = asked.iter().all(|l| {
+        l.contains("--match-head-commit") && !l.contains("--auto") && !l.contains("--admin")
+    });
+    j.guard(
+        "GitHub was asked once for each, pinned to its commit, and the target holds all three",
+        fake_gh::merges(&gh.state) == ["#1 --squash main", "#2 --merge main", "#3 --rebase main"]
+            && asked.len() == 3
+            && pinned
+            && titles(&line, "inLine").is_empty()
+            && branches.iter().all(|b| gh.on_main(&sandbox).contains(&b.to_string())),
+        json!({ "merges": fake_gh::merges(&gh.state), "pinned": pinned, "main": gh.on_main(&sandbox) }),
+    );
+    j.guard(
+        "the last tree was the one checked, so the target needs no run of its own",
+        gh.checks() == 2,
+        json!({ "checks": gh.checks() }),
+    );
+    let kept = || {
+        let refs = sandbox.git(&gh.repo, &["for-each-ref", "refs/hyprlayer"]);
+        let trees = sandbox.worktrees(&gh.repo);
+        !refs.is_empty() || trees.iter().any(|path| path.contains("merge-lines"))
+    };
+    let cleaned = eventually(IO, || !kept()).await;
+    j.guard(
+        "with nothing left in line, its own checkout and ref are gone from the repository",
+        cleaned,
+        json!({ "cleaned": cleaned }),
+    );
+    server.shutdown(&c).await;
+    j.finish();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn merge_line_bad_ones_go_out() {
+    let mut sandbox = Sandbox::new();
+    let gh = stage(&mut sandbox, &[("README.md", "# demo\n")]);
+    let mut j = Journey::new("merge_line_bad_ones_go_out", &sandbox);
+    let work: [(&'static str, &[(&str, &str)]); 6] = [
+        ("one", &[("shared", "one\n")]),
+        ("clash", &[("shared", "clash\n")]),
+        ("half1", &[("half1", "")]),
+        ("bad", &[("bad", "")]),
+        ("half2", &[("half2", "")]),
+        ("last", &[("last", "work\n")]),
+    ];
+    for (at, (branch, files)) in work.into_iter().enumerate() {
+        gh.push(&sandbox, branch, "main", files);
+        open_pr(&gh.state, branch, not_yet(at as u32 + 1));
+    }
+    let server = Server::start(&sandbox).await;
+    let c = server.client();
+    let project = onboard_and_import(&mut j, &c, &sandbox, &gh.repo).await;
+    set_check(&mut j, &c, &project, Some(CHECK)).await;
+
+    j.step("a conflict, a failing one and the later half of a bad pair go out");
+    let mut ids = Vec::new();
+    for (branch, _) in work {
+        let id = workstream(&mut j, &c, &project, branch).await;
+        join(&mut j, &c, &id, MergePlace::Back).await;
+        ids.push(id);
+    }
+    for (at, (branch, _)) in work.into_iter().enumerate() {
+        open_pr(&gh.state, branch, ready(at as u32 + 1));
+    }
+    nudge(&c, &ids[5]).await;
+    let mut line = until(&c, &project, |line| !token(line).is_empty()).await;
+    let mut groups = vec![titles(&line, "inLine")];
+    approve(&c, &project, &token(&line)).await.expect("approve");
+    for _ in 0..3 {
+        line = until(&c, &project, |line| {
+            !token(line).is_empty() || titles(line, "inLine").is_empty()
+        })
+        .await;
+        if token(&line).is_empty() {
+            break;
+        }
+        groups.push(titles(&line, "inLine"));
+        let _ = approve(&c, &project, &token(&line)).await;
+        until(&c, &project, |line| token(line).is_empty()).await;
+    }
+    let out = |title: &str| entry(&line, title)["state"].clone();
+    j.guard(
+        "the conflict names the one ahead of it and the file",
+        out("clash")["kind"] == json!("conflict")
+            && out("clash")["with"]["title"] == json!("one")
+            && out("clash")["files"] == json!(["shared"]),
+        json!({ "with": out("clash")["with"]["title"], "files": out("clash")["files"] }),
+    );
+    j.guard(
+        "each failure carries the check and the end of its output",
+        out("bad")["kind"] == json!("failed")
+            && text(&out("bad"), "/outputTail").contains("BAD FILE")
+            && out("half2")["kind"] == json!("failed")
+            && text(&out("half2"), "/outputTail").contains("TWO HALVES"),
+        json!({ "bad": out("bad")["outputTail"], "half2": out("half2")["outputTail"] }),
+    );
+    j.guard(
+        "the good ones merged in order",
+        fake_gh::merges(&gh.state) == ["#1 --squash main", "#3 --squash main", "#6 --squash main"],
+        json!({ "merges": fake_gh::merges(&gh.state) }),
+    );
+
+    j.step("a fixed one goes back in line by itself");
+    gh.push(&sandbox, "bad", "main", &[("fixed", "work\n")]);
+    look_again(&c, &project).await;
+    let line = until(&c, &project, |line| !token(line).is_empty()).await;
+    approve(&c, &project, &token(&line)).await.expect("approve");
+    let line = until(&c, &project, |line| kind(line, "bad") == "merged").await;
+    j.guard(
+        "its new commit was checked and merged; the others stay out",
+        kind(&line, "bad") == "merged"
+            && kind(&line, "clash") == "conflict"
+            && kind(&line, "half2") == "failed",
+        json!({ "merges": fake_gh::merges(&gh.state) }),
+    );
+    server.shutdown(&c).await;
+    j.finish();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn merge_line_stack() {
+    let mut sandbox = Sandbox::new();
+    let gh = stage(&mut sandbox, &[("shared", "start\n")]);
+    let mut j = Journey::new("merge_line_stack", &sandbox);
+    gh.push(&sandbox, "lower", "main", &[("shared", "lower\n")]);
+    gh.push(&sandbox, "middle", "lower", &[("middle", "work\n")]);
+    gh.push(&sandbox, "upper", "middle", &[("shared", "upper\n")]);
+    let stacked = |base: &'static str, pr: FakePr| FakePr { base, ..pr };
+    open_pr(&gh.state, "lower", not_yet(1));
+    open_pr(&gh.state, "middle", stacked("lower", not_yet(2)));
+    open_pr(&gh.state, "upper", stacked("middle", not_yet(3)));
+    let server = Server::start(&sandbox).await;
+    let c = server.client();
+    let project = onboard_and_import(&mut j, &c, &sandbox, &gh.repo).await;
+    set_check(&mut j, &c, &project, Some(CHECK)).await;
+
+    j.step("a stack is checked together, up to the one that squashing would break");
+    let mut ids = Vec::new();
+    for branch in ["lower", "middle", "upper"] {
+        let id = workstream(&mut j, &c, &project, branch).await;
+        join(&mut j, &c, &id, MergePlace::Back).await;
+        ids.push(id);
+    }
+    open_pr(&gh.state, "lower", ready(1));
+    open_pr(&gh.state, "middle", stacked("lower", ready(2)));
+    open_pr(&gh.state, "upper", stacked("middle", ready(3)));
+    nudge(&c, &ids[2]).await;
+    let line = until(&c, &project, |line| !token(line).is_empty()).await;
+    j.guard(
+        "the group ends before it, and it waits next with no fault of its own",
+        line["groups"][0]["workstreamIds"] == json!(ids[..2])
+            && kind(&line, "upper") == "waiting"
+            && entry(&line, "upper")["state"]["place"] == json!(1),
+        json!({ "group": line["groups"][0]["workstreamIds"], "upper": entry(&line, "upper")["state"] }),
+    );
+
+    j.step("the two below merge onto the target, base first");
+    approve(&c, &project, &token(&line)).await.expect("approve");
+    let line = until(&c, &project, |line| kind(line, "upper") == "conflict").await;
+    let upper = entry(&line, "upper");
+    j.guard(
+        "each goes into main, and the last keeps its place while its branch is brought up to date",
+        fake_gh::merges(&gh.state) == ["#1 --squash main", "#2 --squash main"]
+            && titles(&line, "inLine") == ["upper"]
+            && upper["state"]["with"]["title"] == json!("middle")
+            && upper["state"]["files"] == json!(["shared"]),
+        json!({ "merges": fake_gh::merges(&gh.state), "inLine": titles(&line, "inLine"), "with": upper["state"]["with"]["title"] }),
+    );
+
+    j.step("with main merged in and its own side kept, it goes on from its place");
+    let git = |args: &[&str]| sandbox.git(&gh.repo, args);
+    git(&["fetch", "--quiet", "origin", "main"]);
+    git(&["checkout", "--quiet", "--detach", "upper"]);
+    git(&["merge", "--quiet", "--no-edit", "-X", "ours", "FETCH_HEAD"]);
+    git(&["push", "--quiet", "origin", "HEAD:refs/heads/upper"]);
+    git(&["checkout", "--quiet", "main"]);
+    look_again(&c, &project).await;
+    let line = until(&c, &project, |line| !token(line).is_empty()).await;
+    approve(&c, &project, &token(&line)).await.expect("approve");
+    until(&c, &project, |line| kind(line, "upper") == "merged").await;
+    let shared = sandbox.git(&gh.bare, &["show", "main:shared"]);
+    j.guard(
+        "it merges last, with its own text",
+        fake_gh::merges(&gh.state).last().map(String::as_str) == Some("#3 --squash main")
+            && shared == "upper",
+        json!({ "merges": fake_gh::merges(&gh.state), "shared": shared }),
+    );
+    server.shutdown(&c).await;
+    j.finish();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn merge_line_crash() {
+    let mut sandbox = Sandbox::new();
+    let gh = stage(&mut sandbox, &[("README.md", "# demo\n")]);
+    let mut j = Journey::new("merge_line_crash", &sandbox);
+    for (at, branch) in ["one", "two"].into_iter().enumerate() {
+        gh.push(&sandbox, branch, "main", &[(branch, "work\n")]);
+        open_pr(&gh.state, branch, not_yet(at as u32 + 1));
+    }
+    let mut server = Server::start(&sandbox).await;
+    let c = server.client();
+    let project = onboard_and_import(&mut j, &c, &sandbox, &gh.repo).await;
+    set_check(&mut j, &c, &project, Some(CHECK)).await;
+    let one = workstream(&mut j, &c, &project, "one").await;
+    let two = workstream(&mut j, &c, &project, "two").await;
+    join(&mut j, &c, &one, MergePlace::Back).await;
+    join(&mut j, &c, &two, MergePlace::Back).await;
+    open_pr(&gh.state, "one", ready(1));
+    open_pr(&gh.state, "two", ready(2));
+    nudge(&c, &two).await;
+
+    j.step("the server dies after GitHub merged and before it could save that");
+    let line = until(&c, &project, |line| !token(line).is_empty()).await;
+    std::fs::write(gh.state.join(fake_gh::HANG_AFTER), "1").expect("hold gh after the merge");
+    approve(&c, &project, &token(&line)).await.expect("approve");
+    let merged = eventually(MERGES, || fake_gh::merges(&gh.state).len() == 1).await;
+    let before = c
+        .list_merge_lines(project.clone())
+        .await
+        .expect("list_merge_lines");
+    let before = kind(&json!(before[0]), "one");
+    let died = server.kill().await;
+    j.guard(
+        "the line still said merging when it died",
+        merged && died && before == "merging",
+        json!({ "merged": merged, "died": died, "before": before }),
+    );
+
+    j.step("another server holding the line keeps this one out");
+    let lock = std::fs::read_dir(gh.repo.join(".git"))
+        .expect("read the git dir")
+        .filter_map(|e| Some(e.ok()?.path()))
+        .find(|p| {
+            let name = p
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            name.starts_with("hyprlayer-merge-line-") && name.ends_with(".lock")
+        })
+        .expect("the line's lock file");
+    let held = std::fs::File::options()
+        .write(true)
+        .open(lock)
+        .expect("open the lock");
+    held.lock().expect("take the lock");
+    let server = Server::start(&sandbox).await;
+    let c = server.client();
+    let line = until(&c, &project, |line| {
+        line["state"]["hold"] == json!("other_server")
+    })
+    .await;
+    j.guard(
+        "it says who it waits for and asks GitHub for nothing",
+        line["state"]["hold"] == json!("other_server") && fake_gh::merges(&gh.state).len() == 1,
+        json!({ "state": line["state"]["hold"] }),
+    );
+    drop(held);
+    look_again(&c, &project).await;
+
+    j.step("the next server reads what happened and goes on");
+    let line = until(&c, &project, |line| {
+        kind(line, "two") == "merged" || !token(line).is_empty()
+    })
+    .await;
+    if !token(&line).is_empty() {
+        approve(&c, &project, &token(&line)).await.expect("approve");
+    }
+    let line = until(&c, &project, |line| kind(line, "two") == "merged").await;
+    let log = std::fs::read_to_string(gh.state.join("calls.log")).expect("read the gh calls");
+    let asked = log.lines().filter(|l| l.starts_with("pr merge 1 ")).count();
+    j.guard(
+        "the first isn't asked for again, and the second merges after it",
+        asked == 1
+            && kind(&line, "one") == "merged"
+            && fake_gh::merges(&gh.state) == ["#1 --squash main", "#2 --squash main"],
+        json!({ "asked": asked, "merges": fake_gh::merges(&gh.state) }),
+    );
+    server.shutdown(&c).await;
+    j.finish();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn merge_line_target_moves() {
+    let mut sandbox = Sandbox::new();
+    let gh = stage(&mut sandbox, &[("README.md", "# demo\n")]);
+    let mut j = Journey::new("merge_line_target_moves", &sandbox);
+    for (at, branch) in ["one", "two", "three"].into_iter().enumerate() {
+        gh.push(&sandbox, branch, "main", &[(branch, "work\n")]);
+        open_pr(&gh.state, branch, not_yet(at as u32 + 1));
+    }
+    let server = Server::start(&sandbox).await;
+    let c = server.client();
+    let project = onboard_and_import(&mut j, &c, &sandbox, &gh.repo).await;
+    set_check(&mut j, &c, &project, Some(CHECK)).await;
+    let mut ids = Vec::new();
+    for branch in ["one", "two", "three"] {
+        let id = workstream(&mut j, &c, &project, branch).await;
+        join(&mut j, &c, &id, MergePlace::Back).await;
+        ids.push(id);
+    }
+
+    j.step("somebody pushes to main at the last moment, and nothing is broken");
+    open_pr(&gh.state, "one", ready(1));
+    open_pr(&gh.state, "two", ready(2));
+    nudge(&c, &ids[2]).await;
+    let line = until(&c, &project, |line| !token(line).is_empty()).await;
+    let first = token(&line);
+    let good = gh.aside(&sandbox, &[("aside", "work\n")]);
+    std::fs::write(gh.state.join(fake_gh::PUSH_FIRST), good).expect("push before the merge");
+    approve(&c, &project, &first).await.expect("approve");
+    let line = until(&c, &project, |line| {
+        !token(line).is_empty() && token(line) != first
+    })
+    .await;
+    j.guard(
+        "the target is checked as it is, and the line goes on by itself to the next group",
+        fake_gh::merges(&gh.state) == ["#1 --squash main"]
+            && line["state"]["kind"] == json!("running")
+            && kind(&line, "two") == "needs_ok"
+            && gh.checks() == 3,
+        json!({ "merges": fake_gh::merges(&gh.state), "state": line["state"], "checks": gh.checks() }),
+    );
+
+    j.step("the push at the last moment breaks main");
+    let bad = gh.aside(&sandbox, &[("bad", "")]);
+    std::fs::write(gh.state.join(fake_gh::PUSH_FIRST), bad).expect("push before the merge");
+    open_pr(&gh.state, "three", ready(3));
+    approve(&c, &project, &token(&line)).await.expect("approve");
+    let line = until(&c, &project, |line| {
+        line["state"]["kind"] == json!("stopped")
+    })
+    .await;
+    j.guard(
+        "the line stops with the end of the output, and merges nothing more",
+        line["state"]["stop"] == json!("target_fails")
+            && text(&line, "/state/detail").contains("BAD FILE")
+            && titles(&line, "inLine") == ["three"]
+            && fake_gh::merges(&gh.state).len() == 2,
+        json!({ "stop": line["state"]["stop"], "detail": line["state"]["detail"], "merges": fake_gh::merges(&gh.state) }),
+    );
+
+    j.step("once main is fixed, starting the line again checks it first");
+    sandbox.git(&gh.repo, &["fetch", "--quiet", "origin", "main"]);
+    sandbox.git(&gh.repo, &["checkout", "--quiet", "--detach", "FETCH_HEAD"]);
+    sandbox.git(&gh.repo, &["rm", "--quiet", "bad"]);
+    sandbox.git(&gh.repo, &["commit", "--quiet", "--message", "Fix main"]);
+    sandbox.git(
+        &gh.repo,
+        &["push", "--quiet", "origin", "HEAD:refs/heads/main"],
+    );
+    sandbox.git(&gh.repo, &["checkout", "--quiet", "main"]);
+    look_again(&c, &project).await;
+    let line = until(&c, &project, |line| !token(line).is_empty()).await;
+    approve(&c, &project, &token(&line)).await.expect("approve");
+    let line = until(&c, &project, |line| kind(line, "three") == "merged").await;
+    j.guard(
+        "the last one merges",
+        kind(&line, "three") == "merged" && fake_gh::merges(&gh.state).len() == 3,
+        json!({ "merges": fake_gh::merges(&gh.state) }),
+    );
+    server.shutdown(&c).await;
+    j.finish();
+}
+
+async fn start_agent(c: &RpcClient, ws: &str) -> String {
+    let (session, _, _, mut events) = c
+        .start_stage_session_stream(
+            ws.to_string(),
+            Stage::General,
+            "E2E_START".into(),
+            vec![],
+            StreamStartOpts {
+                harness: Some(Harness::Claude),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("start_stage_session");
+    c.launch_and_converse(session.id.clone())
+        .await
+        .expect("launch_and_converse");
+    let _ = tokio::time::timeout(IO, async {
+        while let Some(event) = events.recv().await {
+            if matches!(event, SessionEvent::TurnDone { .. }) {
+                return;
+            }
+        }
+    })
+    .await;
+    session.id
+}
+
+fn told(sandbox: &Sandbox, session: &str) -> usize {
+    goal_stub::stdin(sandbox, session)
+        .iter()
+        .filter(|line| line.to_string().contains("went out of the merge line"))
+        .count()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn merge_line_lead_limits() {
+    let mut sandbox = Sandbox::new();
+    goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
+    goal_stub::control(&sandbox, "lifecycle", "");
+    let gh = stage(&mut sandbox, &[("README.md", "# demo\n")]);
+    let mut j = Journey::new("merge_line_lead_limits", &sandbox);
+    for branch in ["own", "pushed", "authored", "later", "bad"] {
+        gh.push(&sandbox, branch, "main", &[(branch, "work\n")]);
+    }
+    open_pr(&gh.state, "own", ready(1));
+    open_pr(&gh.state, "pushed", ready(2));
+    let tip = gh.tip(&sandbox, "pushed");
+    fake_gh::set_pushes(&gh.state, "pushed", &[("stranger", &tip), ("e2e", "0000")]);
+    let authored = FakePr {
+        author: "stranger",
+        ..ready(3)
+    };
+    open_pr(&gh.state, "authored", authored);
+    open_pr(&gh.state, "later", not_yet(4));
+    open_pr(&gh.state, "bad", ready(5));
+    let server = Server::start(&sandbox).await;
+    let c = server.client();
+    let project = onboard_and_import(&mut j, &c, &sandbox, &gh.repo).await;
+    set_check(&mut j, &c, &project, Some(CHECK)).await;
+    set_level(&mut j, &c, AgentControlLevel::Full).await;
+    update_settings(&mut j, &c, |s| {
+        let mut lead = s.agent_control.lead();
+        lead.permission_mode = LeadPermissionMode(Some(PermissionMode::BypassPermissions));
+        s.agent_control.lead = Some(lead);
+    })
+    .await;
+    let mut ids = Vec::new();
+    for branch in ["own", "pushed", "authored", "later", "bad"] {
+        ids.push(workstream(&mut j, &c, &project, branch).await);
+    }
+    let agent = start_agent(&c, &ids[4]).await;
+    j.alias(&agent, "$AGENT");
+    let lead = message_lead(&mut j, &c, &project).await;
+    j.alias(&lead, "$LEAD");
+    let mut mcp = lead_mcp(&mut j, &sandbox, &lead, "$LEAD_TOKEN", "").await;
+
+    j.step("a Lead puts in line only what the user wrote");
+    let mut refusals = Vec::new();
+    for id in &ids[1..3] {
+        let said = mcp
+            .call("merge_line_join", json!({ "workstream_id": id }))
+            .await;
+        let first = tool_text(&said)
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .to_string();
+        refusals.push(json!({ "failed": tool_failed(&said), "said": first }));
+    }
+    let empty = lines(&mut j, &c, &project).await;
+    j.guard(
+        "one with a stranger's push and one a stranger opened are both refused",
+        refusals
+            .iter()
+            .all(|r| r["failed"] == json!(true) && text(r, "/said").starts_with("merge_user_only"))
+            && empty == json!([]),
+        json!({ "refusals": refusals }),
+    );
+    let own = mcp
+        .call("merge_line_join", json!({ "workstream_id": ids[0] }))
+        .await;
+    let line = until(&c, &project, |line| kind(line, "own") == "merged").await;
+    j.guard(
+        "the user's own goes in line, and in bypass it merges without an OK",
+        !tool_failed(&own)
+            && kind(&line, "own") == "merged"
+            && fake_gh::merges(&gh.state) == ["#1 --squash main"],
+        json!({ "merges": fake_gh::merges(&gh.state) }),
+    );
+
+    j.step("the OK, starting again, the method and the check stay the user's");
+    let as_lead = server.connect().await;
+    as_lead
+        .announce_agent(agent_token(&sandbox, &lead))
+        .await
+        .expect("announce_agent");
+    let main = "main".to_string();
+    let codes = [
+        as_lead
+            .approve_merge_group(project.clone(), main.clone(), MergeApproval("any".into()))
+            .await
+            .map(|_| ()),
+        as_lead
+            .resume_merge_line(project.clone(), main)
+            .await
+            .map(|_| ()),
+        as_lead
+            .set_merge_method(project.clone(), MergeMethod::Rebase)
+            .await
+            .map(|_| ()),
+        as_lead
+            .set_scripts(project.clone(), ScriptSettings::default())
+            .await
+            .map(|_| ()),
+    ]
+    .map(|said| said.map_or_else(|e| e.code, |()| "ok".into()));
+    let as_agent = server.connect().await;
+    as_agent
+        .announce_agent(agent_token(&sandbox, &agent))
+        .await
+        .expect("announce_agent");
+    let other = as_agent
+        .join_merge_line(ids[0].clone(), MergePlace::Back, None)
+        .await
+        .map_or_else(|e| e.code, |_| "ok".into());
+    j.guard(
+        "the Lead is refused each of them, and an agent that isn't the Lead can't join",
+        codes.iter().all(|code| code == "agent_control_denied") && other == "agent_control_denied",
+        json!({ "lead": codes, "agent": other }),
+    );
+
+    j.step("a stranger's commit on a waiting entry needs the OK, in bypass too");
+    let joined = mcp
+        .call("merge_line_join", json!({ "workstream_id": ids[3] }))
+        .await;
+    let old = gh.tip(&sandbox, "later");
+    gh.push(&sandbox, "later", "main", &[("later", "changed\n")]);
+    let tip = gh.tip(&sandbox, "later");
+    fake_gh::set_pushes(&gh.state, "later", &[("stranger", &tip), ("e2e", &old)]);
+    open_pr(&gh.state, "later", ready(4));
+    nudge(&c, &ids[3]).await;
+    let line = until(&c, &project, |line| !token(line).is_empty()).await;
+    let waits = fake_gh::merges(&gh.state).len() == 1 && kind(&line, "later") == "needs_ok";
+    let _ = approve(&c, &project, &token(&line)).await;
+    let line = until(&c, &project, |line| kind(line, "later") == "merged").await;
+    j.guard(
+        "it waits for the user, and merges once they said OK",
+        !tool_failed(&joined) && waits && kind(&line, "later") == "merged",
+        json!({ "waits": waits, "merges": fake_gh::merges(&gh.state) }),
+    );
+
+    j.step("one that fails is handed to its own agent, once for each commit");
+    gh.push(&sandbox, "bad", "main", &[("bad", "")]);
+    mcp.call("merge_line_join", json!({ "workstream_id": ids[4] }))
+        .await;
+    let line = until(&c, &project, |line| kind(line, "bad") == "failed").await;
+    let heard = eventually(IO, || told(&sandbox, &agent) == 1).await;
+    let on_it = until(&c, &project, |line| {
+        entry(line, "bad")["agentFixingSince"].is_f64()
+    })
+    .await;
+    let sessions = c
+        .list_sessions(ids[4].clone())
+        .await
+        .expect("list_sessions");
+    mcp.call("merge_line_join", json!({ "workstream_id": ids[4] }))
+        .await;
+    until(&c, &project, |line| kind(line, "bad") == "waiting").await;
+    until(&c, &project, |line| kind(line, "bad") == "failed").await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    j.guard(
+        "its agent hears why, the entry says so, no new agent starts, and the same commit isn't told twice",
+        kind(&line, "bad") == "failed"
+            && heard
+            && entry(&on_it, "bad")["agentFixingSince"].is_f64()
+            && sessions.len() == 1
+            && told(&sandbox, &agent) == 1,
+        json!({ "heard": heard, "sessions": sessions.len(), "told": told(&sandbox, &agent) }),
+    );
+    drop(mcp);
     server.shutdown(&c).await;
     j.finish();
 }

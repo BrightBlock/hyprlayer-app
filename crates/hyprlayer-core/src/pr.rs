@@ -1174,6 +1174,25 @@ pub async fn merge_pr(
     Ok(())
 }
 
+pub async fn merge_pinned(
+    gh: &Path,
+    dir: &Path,
+    pr_url: &str,
+    method: MergeMethod,
+    head: &str,
+    overlay: &[(String, String)],
+) -> Result<()> {
+    Exec::new(gh)
+        .cwd(dir)
+        .args(["pr", "merge", pr_url, merge_flag(method)])
+        .args(["--match-head-commit", head])
+        .envs(overlay.iter().cloned())
+        .timeout(Duration::from_secs(60))
+        .run()
+        .await?;
+    Ok(())
+}
+
 pub async fn edit_pr_base(
     gh: &Path,
     worktree: &Path,

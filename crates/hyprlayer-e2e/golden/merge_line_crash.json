@@ -1,0 +1,47 @@
+{
+  "scenario": "merge_line_crash",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "before": "merging",
+            "died": true,
+            "merged": true
+          },
+          "guard": "the line still said merging when it died",
+          "ok": true
+        }
+      ],
+      "step": "the server dies after GitHub merged and before it could save that"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "state": "other_server"
+          },
+          "guard": "it says who it waits for and asks GitHub for nothing",
+          "ok": true
+        }
+      ],
+      "step": "another server holding the line keeps this one out"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "asked": 1,
+            "merges": [
+              "#1 --squash main",
+              "#2 --squash main"
+            ]
+          },
+          "guard": "the first isn't asked for again, and the second merges after it",
+          "ok": true
+        }
+      ],
+      "step": "the next server reads what happened and goes on"
+    }
+  ]
+}

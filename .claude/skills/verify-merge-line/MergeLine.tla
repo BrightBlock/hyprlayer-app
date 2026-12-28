@@ -101,8 +101,9 @@ Passes(T) ==
     [] flaw.k = "target" -> <<0, 1>> \in T
     [] flaw.k = "push" -> <<0, 1>> \notin T
     [] OTHER -> TRUE
-(* The one below was squashed, so p's branch still carries its commits. *)
-Unsquashed(T, p, v) == flaw.k = "squash" /\ flaw.p = p /\ v = 1 /\ \E x \in T : x[1] = Base(p)
+Above(q, p) == IF Base(q) = 0 THEN FALSE ELSE Base(q) = p \/ Base(Base(q)) = p
+(* One below was squashed, not always the one right below, so p's branch still carries its commits. *)
+Unsquashed(T, p, v) == flaw.k = "squash" /\ flaw.p = p /\ v = 1 /\ \E x \in T : Above(p, x[1])
 Conflicts(T, p, v) ==
   Unsquashed(T, p, v) \/
   /\ flaw.k = "conflict" /\ v = 1
@@ -113,7 +114,6 @@ Stranger(pl) == \E i \in 1..Len(pl.es) : <<pl.es[i], pl.vs[i]>> \in strange
 Go == plan.ok \/ (mode = "bypass" /\ (Design = "any_push" \/ ~Stranger(plan)))
 InLine == {"wait", "fix"}
 Out == {"out", "block", "held"}
-Above(q, p) == IF Base(q) = 0 THEN FALSE ELSE Base(q) = p \/ Base(Base(q)) = p
 Merging(p) == intent.p = p
 Stacked(p) == {q \in PRs : st[q] \in InLine /\ Above(q, p) /\ ~Merging(q)}
 BaseFine(p) == IF Base(p) = 0 THEN TRUE ELSE gh[Base(p)] = "merged" \/ st[Base(p)] \in InLine

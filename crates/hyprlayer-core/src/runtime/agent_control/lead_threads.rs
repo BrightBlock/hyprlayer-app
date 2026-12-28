@@ -534,7 +534,7 @@ impl AgentControlService<'_> {
         Ok(true)
     }
 
-    async fn lead_mode(&self, project: &str) -> Result<Option<PermissionMode>> {
+    pub(crate) async fn lead_mode(&self, project: &str) -> Result<Option<PermissionMode>> {
         let Some((_, lead)) = self.seated(project).await? else {
             return Ok(None);
         };

@@ -1937,19 +1937,27 @@ impl Dispatch for Server {
 
     async fn approve_merge_group(
         &self,
-        _project_path: String,
-        _target: String,
-        _approval: MergeApproval,
+        project_path: String,
+        target: String,
+        approval: MergeApproval,
     ) -> Result<MergeLine, WireError> {
-        Err(WireError::unsupported_command())
+        self.runtime
+            .merge_lines()
+            .approve(&project_path, &target, approval)
+            .await
+            .wire()
     }
 
     async fn resume_merge_line(
         &self,
-        _project_path: String,
-        _target: String,
+        project_path: String,
+        target: String,
     ) -> Result<MergeLine, WireError> {
-        Err(WireError::unsupported_command())
+        self.runtime
+            .merge_lines()
+            .resume(&project_path, &target)
+            .await
+            .wire()
     }
 
     async fn send_user_message(
