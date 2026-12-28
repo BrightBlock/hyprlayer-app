@@ -9,8 +9,11 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
-use gpui::{Focusable as _, point, px};
-use hyprlayer_core::models::{ProjectIcon, TileColor};
+use gpui::{
+    AppContext as _, Focusable as _, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, PlatformInput, Point, point, px,
+};
+use hyprlayer_core::models::{ProjectIcon, RuntimeEvent, TileColor};
 use hyprlayer_core::settings::AppSettings;
 use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::desktop::{Shell, page, painted};
@@ -131,6 +134,104 @@ fn lead(dump: &Value) -> &Value {
     &dump["shell"]["lead"]
 }
 
+fn send_input(shell: &mut Shell, input: PlatformInput) {
+    shell.cx.run_until_parked();
+    shell
+        .cx
+        .update_window(shell.window.into(), |_, window, cx| {
+            window.dispatch_event(input, cx);
+        })
+        .expect("the window is open");
+    shell.cx.run_until_parked();
+}
+
+fn hold_tile_drag(shell: &mut Shell, from_id: &str, to: Point<Pixels>) -> Option<Point<Pixels>> {
+    let from = shell.bounds_of(from_id)?.center();
+    let button = MouseButton::Left;
+    send_input(
+        shell,
+        PlatformInput::MouseDown(MouseDownEvent {
+            button,
+            position: from,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+            first_mouse: false,
+        }),
+    );
+    let dy = f32::from(to.y - from.y);
+    let dx = f32::from(to.x - from.x);
+    let nudge = if dy.abs() >= dx.abs() {
+        point(from.x, from.y + px(dy.signum() * 4.0))
+    } else {
+        point(from.x + px(dx.signum() * 4.0), from.y)
+    };
+    for position in [nudge, to] {
+        send_input(
+            shell,
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position,
+                pressed_button: Some(button),
+                modifiers: Modifiers::default(),
+            }),
+        );
+    }
+    Some(to)
+}
+
+fn move_tile_drag(shell: &mut Shell, to: Point<Pixels>) {
+    send_input(
+        shell,
+        PlatformInput::MouseMove(MouseMoveEvent {
+            position: to,
+            pressed_button: Some(MouseButton::Left),
+            modifiers: Modifiers::default(),
+        }),
+    );
+}
+
+fn release_tile_drag(shell: &mut Shell, at: Point<Pixels>) {
+    send_input(
+        shell,
+        PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Left,
+            position: at,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+        }),
+    );
+}
+
+fn rail_order(shell: &mut Shell, paths: &[String]) -> Vec<String> {
+    let mut positioned: Vec<(f32, String)> = paths
+        .iter()
+        .filter_map(|p| {
+            let bounds = shell.bounds_of(&format!("projects:{p}"))?;
+            Some((f32::from(bounds.origin.y), p.clone()))
+        })
+        .collect();
+    positioned.sort_by(|a, b| a.0.total_cmp(&b.0));
+    positioned.into_iter().map(|(_, p)| p).collect()
+}
+
+fn server_project_order(
+    io: &Io,
+    j: &mut Journey,
+    client: &hyprlayer_server::client::RpcClient,
+) -> Vec<String> {
+    io.handle().block_on(async {
+        let boot = j
+            .call(client, Request::GetBootstrap {})
+            .await
+            .expect("get_bootstrap");
+        boot["projects"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|p| p["path"].as_str().map(str::to_string))
+            .collect()
+    })
+}
+
 fn queue(dump: &Value) -> Vec<String> {
     lead(dump)["queue"]
         .as_array()
@@ -171,6 +272,11 @@ fn lead_off(io: &Io, j: &mut Journey, client: &hyprlayer_server::client::RpcClie
 #[test]
 fn gpui_project_surfaces() {
     let io = Io::start();
+    #[cfg(feature = "render-capture")]
+    if let Ok(dir) = std::env::var("HYPRLAYER_CAPTURE_RAIL_DRAG") {
+        capture::run(&io, Path::new(&dir));
+        return;
+    }
     let mut sandbox = Sandbox::new();
     let (avatar_base, served) = io.handle().block_on(avatar_stub());
     sandbox.set_env("HYPRLAYER_AVATAR_BASE_URL", avatar_base);
@@ -705,6 +811,373 @@ fn gpui_project_surfaces() {
         json!({ "icons": painted_like(&d, "project-icon-") }),
     );
 
+    j.step("dragging a rail project tile makes room, saves the order, and survives restarts");
+    let all_projects = vec![
+        project.clone(),
+        folder_path.clone(),
+        second.clone(),
+        third.clone(),
+    ];
+    let reordered_projects = vec![
+        folder_path.clone(),
+        second.clone(),
+        project.clone(),
+        third.clone(),
+    ];
+    let initial_screen = rail_order(&mut shell, &all_projects);
+    let home_before = shell.bounds_of("rail-home");
+    let add_before = shell.bounds_of("projects-add");
+    let lib_before = shell.bounds_of("rail-library");
+    let mut events_rx = server
+        .client()
+        .take_events()
+        .expect("the client's runtime events");
+    while events_rx.try_recv().is_ok() {}
+    shell.hover(&format!("projects:{project}"));
+    shell.advance_clock(Duration::from_millis(700));
+    let drop_target = shell
+        .bounds_of(&format!("projects:{second}"))
+        .expect("second project bounds")
+        .center();
+    let held = hold_tile_drag(&mut shell, &format!("projects:{project}"), drop_target);
+    let mid_dump = shell.dump();
+    let mid_order = rail_order(&mut shell, &all_projects);
+    let chrome_still_mid = shell.bounds_of("rail-home") == home_before
+        && shell.bounds_of("projects-add") == add_before
+        && shell.bounds_of("rail-library") == lib_before;
+    j.guard(
+        "while dragging a project tile down, the others make room, the ghost shows, tooltips hide, and rail chrome stays put",
+        initial_screen == all_projects
+            && held.is_some()
+            && mid_order == reordered_projects
+            && painted(&mid_dump, "rail-drag-ghost")
+            && painted_like(&mid_dump, "tooltip:").is_empty()
+            && chrome_still_mid,
+        json!({
+            "initial": initial_screen,
+            "midOrder": mid_order,
+            "ghost": painted(&mid_dump, "rail-drag-ghost"),
+            "tooltips": painted_like(&mid_dump, "tooltip:"),
+            "chromeStill": chrome_still_mid,
+        }),
+    );
+    shell.link().stalled.store(true, Ordering::Relaxed);
+    release_tile_drag(&mut shell, drop_target);
+    let stalled_dump = shell.dump();
+    let stalled_order = rail_order(&mut shell, &all_projects);
+    shell.link().stalled.store(false, Ordering::Relaxed);
+    let (synced, _) = shell.wait(SETTLE, |d| {
+        d["lists"]["projects"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|p| p["key"].as_str().map(str::to_string))
+                    .collect::<Vec<_>>()
+            })
+            .as_ref()
+            == Some(&reordered_projects)
+    });
+    let saved_server = server_project_order(&io, &mut j, &server.client());
+    let announced = io.handle().block_on(async {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while let Ok(Some(event)) = tokio::time::timeout_at(deadline, events_rx.recv()).await {
+            if matches!(event, RuntimeEvent::ProjectsChanged) {
+                return true;
+            }
+        }
+        false
+    });
+    j.guard(
+        "dropping keeps the new order on screen while saving, persists it on the server, and announces ProjectsChanged",
+        stalled_order == reordered_projects
+            && !painted(&stalled_dump, "rail-drag-ghost")
+            && synced
+            && saved_server == reordered_projects
+            && announced,
+        json!({
+            "stalledOrder": stalled_order,
+            "savedServer": saved_server,
+            "announced": announced,
+        }),
+    );
+    shell.click(&format!("projects:{second}"));
+    let (clicked_open, clicked_dump) =
+        shell.wait(SETTLE, |d| d["shell"]["route"]["project"] == json!(second));
+    shell.right_click(&format!("projects:{third}"));
+    let (menu_open, _) = shell.wait(SETTLE, |d| painted(d, "menu:project-settings"));
+    shell.key("escape");
+    j.guard(
+        "a plain click still opens the project and right-click still opens its menu",
+        clicked_open && menu_open,
+        json!({ "route": clicked_dump["shell"]["route"], "menuOpen": menu_open }),
+    );
+    shell = shell.reopen(&io, &sandbox);
+    let (reopened, _) = shell.wait(SETTLE, |d| {
+        d["connection"]["state"] == json!("connected")
+            && all_projects
+                .iter()
+                .all(|p| painted(d, &format!("projects:{p}")))
+    });
+    let after_relaunch = rail_order(&mut shell, &all_projects);
+    let mut server = server;
+    let mut restarted = None;
+    shell = shell.reopen_after(&io, &sandbox, |_| {
+        let killed = io.handle().block_on(server.kill());
+        restarted = Some((killed, io.handle().block_on(Server::start(&sandbox))));
+    });
+    let (killed, server) = restarted.expect("the server restarted for reorder persistence");
+    let (after_restart_up, _) = shell.wait(SETTLE, |d| {
+        d["connection"]["state"] == json!("connected")
+            && all_projects
+                .iter()
+                .all(|p| painted(d, &format!("projects:{p}")))
+    });
+    let after_restart_screen = rail_order(&mut shell, &all_projects);
+    let after_restart_server = server_project_order(&io, &mut j, &server.client());
+    j.guard(
+        "the reordered rail survives both an app relaunch and a server restart",
+        reopened
+            && after_relaunch == reordered_projects
+            && killed
+            && after_restart_up
+            && after_restart_screen == reordered_projects
+            && after_restart_server == reordered_projects,
+        json!({
+            "afterRelaunch": after_relaunch,
+            "afterRestartScreen": after_restart_screen,
+            "afterRestartServer": after_restart_server,
+        }),
+    );
+
+    j.step("Escape, dropping outside the rail, and a failed save each keep the old order");
+    let first_center = shell
+        .bounds_of(&format!("projects:{folder_path}"))
+        .expect("first project bounds")
+        .center();
+    hold_tile_drag(&mut shell, &format!("projects:{third}"), first_center);
+    let mid_escape = rail_order(&mut shell, &all_projects);
+    shell.key("escape");
+    release_tile_drag(&mut shell, first_center);
+    let after_escape = rail_order(&mut shell, &all_projects);
+    let after_escape_dump = shell.dump();
+    let home_center = shell
+        .bounds_of("rail-home")
+        .expect("home tile bounds")
+        .center();
+    hold_tile_drag(&mut shell, &format!("projects:{third}"), first_center);
+    move_tile_drag(&mut shell, home_center);
+    let outside_mid = rail_order(&mut shell, &all_projects);
+    release_tile_drag(&mut shell, home_center);
+    let after_outside = rail_order(&mut shell, &all_projects);
+    let after_cancel_server = server_project_order(&io, &mut j, &server.client());
+    j.guard(
+        "Escape and dropping outside the rail both put the tile back without changing the server order",
+        mid_escape.first() == Some(&third)
+            && after_escape == reordered_projects
+            && !painted(&after_escape_dump, "rail-drag-ghost")
+            && outside_mid == reordered_projects
+            && after_outside == reordered_projects
+            && after_cancel_server == reordered_projects,
+        json!({
+            "midEscape": mid_escape,
+            "afterEscape": after_escape,
+            "outsideMid": outside_mid,
+            "afterOutside": after_outside,
+            "server": after_cancel_server,
+        }),
+    );
+    let mut server = server;
+    let killed = io.handle().block_on(server.kill());
+    let (lost, _) = shell.wait(SETTLE, |d| d["connection"]["state"] == json!("lost"));
+    let first_center = shell
+        .bounds_of(&format!("projects:{folder_path}"))
+        .expect("first project bounds while offline")
+        .center();
+    hold_tile_drag(&mut shell, &format!("projects:{third}"), first_center);
+    release_tile_drag(&mut shell, first_center);
+    let (errored, fail_dump) = shell.wait(SETTLE, |d| d["shell"]["toast"]["bad"] == json!(true));
+    let after_fail = rail_order(&mut shell, &all_projects);
+    let server = io.handle().block_on(Server::start(&sandbox));
+    let (back, _) = shell.wait(SETTLE, |d| d["connection"]["state"] == json!("connected"));
+    j.guard(
+        "a failed reorder save reverts to the old order and shows an error toast",
+        killed && lost && errored && after_fail == reordered_projects && back,
+        json!({
+            "afterFail": after_fail,
+            "toastBad": fail_dump["shell"]["toast"]["bad"],
+            "toast": fail_dump["shell"]["toast"]["message"],
+        }),
+    );
+
+    j.step("adding or removing a project mid-drag keeps every tile once, and edge-drag scrolls");
+    let rpc = server.client();
+    let extra_dir = sandbox.home.join("extra-mid-drag");
+    std::fs::create_dir_all(&extra_dir).expect("create extra folder");
+    let first_center = shell
+        .bounds_of(&format!("projects:{folder_path}"))
+        .expect("first project bounds for mid-drag add")
+        .center();
+    hold_tile_drag(&mut shell, &format!("projects:{third}"), first_center);
+    let extra_path = io.handle().block_on(async {
+        let imported = j
+            .call(
+                &rpc,
+                Request::ImportLocalFolder {
+                    path: extra_dir.display().to_string(),
+                    directory_name: None,
+                },
+            )
+            .await
+            .expect("import extra folder mid-drag");
+        text(&imported, "/path")
+    });
+    j.alias(&extra_path, "$EXTRA_FOLDER");
+    let (added_mid, _) = shell.wait(SETTLE, |d| painted(d, &format!("projects:{extra_path}")));
+    release_tile_drag(&mut shell, first_center);
+    let expected_five = vec![
+        third.clone(),
+        folder_path.clone(),
+        second.clone(),
+        project.clone(),
+        extra_path.clone(),
+    ];
+    let (five_synced, _) = shell.wait(SETTLE, |d| {
+        d["lists"]["projects"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|p| p["key"].as_str().map(str::to_string))
+                    .collect::<Vec<_>>()
+            })
+            .as_ref()
+            == Some(&expected_five)
+    });
+    let five_screen = rail_order(&mut shell, &expected_five);
+    hold_tile_drag(&mut shell, &format!("projects:{extra_path}"), first_center);
+    io.handle().block_on(async {
+        j.call(
+            &rpc,
+            Request::RemoveProject {
+                path: extra_path.clone(),
+                delete_files: false,
+            },
+        )
+        .await
+        .expect("remove dragged project mid-drag");
+    });
+    shell.nav(|n, _, cx| n.services().bootstrap.update(cx, |q, cx| q.invalidate(cx)));
+    let (drag_cancelled, _) = shell.wait(SETTLE, |d| {
+        !painted(d, &format!("projects:{extra_path}")) && !painted(d, "rail-drag-ghost")
+    });
+    release_tile_drag(&mut shell, first_center);
+    let expected_four = vec![
+        third.clone(),
+        folder_path.clone(),
+        second.clone(),
+        project.clone(),
+    ];
+    let four_screen = rail_order(&mut shell, &expected_four);
+    let four_server = server_project_order(&io, &mut j, &rpc);
+    j.guard(
+        "a project added during a drag is kept without duplication, and removing the dragged project cancels cleanly",
+        added_mid
+            && five_synced
+            && five_screen == expected_five
+            && drag_cancelled
+            && four_screen == expected_four
+            && four_server == expected_four,
+        json!({
+            "fiveScreen": five_screen,
+            "dragCancelled": drag_cancelled,
+            "fourScreen": four_screen,
+            "fourServer": four_server,
+        }),
+    );
+
+    let overflow_paths: Vec<String> = (0..10)
+        .map(|i| {
+            let dir = sandbox.home.join(format!("scroll-{i:02}"));
+            std::fs::create_dir_all(&dir).expect("create scroll folder");
+            let path = io.handle().block_on(async {
+                let imported = j
+                    .call(
+                        &rpc,
+                        Request::ImportLocalFolder {
+                            path: dir.display().to_string(),
+                            directory_name: None,
+                        },
+                    )
+                    .await
+                    .expect("import scroll folder");
+                text(&imported, "/path")
+            });
+            j.alias(&path, format!("$SCROLL_{i:02}"));
+            path
+        })
+        .collect();
+    let last_overflow = overflow_paths.last().cloned().expect("last scroll folder");
+    let (overflow_ready, _) = shell.wait(SETTLE, |d| {
+        d["lists"]["projects"]
+            .as_array()
+            .is_some_and(|a| a.len() == 14)
+    });
+    shell.resize(1180.0, 620.0);
+    let _ = shell.dump();
+    let last_before = shell.bounds_of(&format!("projects:{last_overflow}"));
+    let add_bounds = shell
+        .bounds_of("projects-add")
+        .expect("add button bounds for edge scroll");
+    let bottom_edge = point(add_bounds.center().x, add_bounds.top() - px(16.0));
+    hold_tile_drag(&mut shell, &format!("projects:{third}"), bottom_edge);
+    for _ in 0..40 {
+        shell.advance_clock(Duration::from_millis(20));
+        let _ = shell.dump();
+    }
+    let last_during = shell.bounds_of(&format!("projects:{last_overflow}"));
+    release_tile_drag(&mut shell, bottom_edge);
+    let (moved_past_top, _) = shell.wait(SETTLE, |d| {
+        d["lists"]["projects"]
+            .as_array()
+            .and_then(|a| a.first())
+            .and_then(|p| p["key"].as_str())
+            != Some(third.as_str())
+    });
+    let scrolled_server = server_project_order(&io, &mut j, &rpc);
+    let third_index = scrolled_server.iter().position(|p| p == &third);
+    for p in &overflow_paths {
+        io.handle().block_on(async {
+            j.call(
+                &rpc,
+                Request::RemoveProject {
+                    path: p.clone(),
+                    delete_files: false,
+                },
+            )
+            .await
+            .expect("remove scroll folder");
+        });
+    }
+    shell.nav(|n, _, cx| n.services().bootstrap.update(cx, |q, cx| q.invalidate(cx)));
+    let (cleaned_up, _) = shell.wait(SETTLE, |d| {
+        d["lists"]["projects"]
+            .as_array()
+            .is_some_and(|a| a.len() == 4)
+    });
+    j.guard(
+        "dragging near the bottom edge of an overflowing rail scrolls down and lands past the visible fold",
+        overflow_ready
+            && last_before.is_none()
+            && last_during.is_some()
+            && moved_past_top
+            && third_index.is_some_and(|ix| ix >= 10)
+            && cleaned_up,
+        json!({
+            "lastBeforeVisible": last_before.is_some(),
+            "lastDuringVisible": last_during.is_some(),
+            "thirdIndexAfter": third_index,
+        }),
+    );
+
     j.step("a server without project icons hides the Icon page and draws the badged avatar");
     shell.link().hide_features(&["project_icons"]);
     shell = shell.reopen(&io, &sandbox);
@@ -727,4 +1200,359 @@ fn gpui_project_surfaces() {
     shell.quit();
     drop(server);
     j.finish();
+}
+
+#[cfg(feature = "render-capture")]
+mod capture {
+    use std::path::Path;
+    use std::time::{Duration, Instant};
+
+    use gpui::{
+        AppContext as _, Entity, HeadlessAppContext, Modifiers, MouseButton, MouseDownEvent,
+        MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, WindowHandle, point, px, size,
+    };
+    use gpui_component::Root;
+    use hyprlayer_client::hosts::Target;
+    use hyprlayer_client::paths::AppPaths;
+    use hyprlayer_core::models::{ProjectIcon, TileColor};
+    use hyprlayer_desktop::appearance::ThemeMode;
+    use hyprlayer_desktop::config::Config;
+    use hyprlayer_desktop::desktop::Desktop;
+    use hyprlayer_desktop::io::Io;
+    use hyprlayer_desktop::shell;
+    use hyprlayer_e2e::desktop::painted;
+    use hyprlayer_e2e::flows::onboard_and_import;
+    use hyprlayer_e2e::proxy::Proxy;
+    use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, json, text};
+    use hyprlayer_ui::track::Tracker;
+
+    use super::{AVATAR_OWNER, SETTLE, avatar_stub};
+
+    fn headless_text_system() -> std::sync::Arc<dyn gpui::PlatformTextSystem> {
+        #[cfg(target_os = "macos")]
+        {
+            std::sync::Arc::new(gpui_apple::AppleTextSystem::new())
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            gpui_platform::current_platform(true).text_system()
+        }
+    }
+
+    struct CaptureShell {
+        cx: HeadlessAppContext,
+        window: WindowHandle<Root>,
+        desktop: Entity<Desktop>,
+        _proxy: Proxy,
+    }
+
+    impl CaptureShell {
+        fn open(io: &Io, sandbox: &Sandbox) -> Self {
+            let proxy_dir = sandbox.root.join("capture-proxy");
+            let proxy = Proxy::start(io.handle(), &proxy_dir, sandbox.socket());
+            let dir = sandbox.root.join("capture-profile");
+            let paths = AppPaths {
+                config: dir.join("config"),
+                data: dir.join("data"),
+                log: dir.join("logs"),
+            };
+            let config = Config {
+                setup_gate: false,
+                ..Config::new(
+                    "ai.brightblock.hyprlayer.e2e".into(),
+                    paths,
+                    Some(Target::LocalProfile(proxy_dir)),
+                )
+                .expect("prepare capture profile")
+            };
+            let mut cx = HeadlessAppContext::with_platform(
+                headless_text_system(),
+                std::sync::Arc::new(hyprlayer_ui::art::Assets),
+                gpui_platform::current_headless_renderer,
+            );
+            cx.allow_parking();
+            cx.update(shell::init);
+            let mut desktop = None;
+            let io = io.clone();
+            let window = cx
+                .open_window(size(px(1180.0), px(720.0)), |window, cx| {
+                    let view = cx.new(|cx| Desktop::new(config, io, window, cx));
+                    desktop = Some(view.clone());
+                    cx.new(|cx| Root::new(view, window, cx))
+                })
+                .expect("open headless window");
+            cx.simulate_window_scale_factor_change(window.into(), 2.0);
+            cx.run_until_parked();
+            Self {
+                cx,
+                window,
+                desktop: desktop.expect("desktop root"),
+                _proxy: proxy,
+            }
+        }
+
+        fn dump(&mut self) -> Value {
+            let _ = self.cx.update_window(self.window.into(), |_, window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            self.cx.run_until_parked();
+            let desktop = self.desktop.clone();
+            self.cx.read_entity(&desktop, |d, cx| d.dump(cx))
+        }
+
+        fn wait(&mut self, within: Duration, done: impl Fn(&Value) -> bool) -> Value {
+            let deadline = Instant::now() + within;
+            loop {
+                let d = self.dump();
+                if done(&d) {
+                    return d;
+                }
+                assert!(Instant::now() < deadline, "capture wait timed out");
+                std::thread::sleep(Duration::from_millis(50));
+                self.cx.advance_clock(Duration::from_millis(50));
+            }
+        }
+
+        fn bounds_of(&mut self, id: &str) -> gpui::Bounds<Pixels> {
+            self.dump();
+            self.cx
+                .update(|cx| Tracker::find(cx, id))
+                .unwrap_or_else(|| panic!("missing tracked element {id}"))
+        }
+
+        fn input(&mut self, input: PlatformInput) {
+            self.cx.run_until_parked();
+            let _ = self.cx.update_window(self.window.into(), |_, window, cx| {
+                window.dispatch_event(input, cx);
+            });
+            self.cx.run_until_parked();
+        }
+
+        fn set_theme(&mut self, mode: ThemeMode) {
+            let nav = self
+                .cx
+                .read_entity(&self.desktop, |d, _| d.navigation.clone());
+            self.cx.update_entity(&nav, |n, cx| {
+                n.set_appearance(|a| a.set_theme(mode), cx);
+            });
+            self.cx.run_until_parked();
+            self.dump();
+        }
+
+        fn save(&mut self, out_dir: &Path, name: &str) {
+            self.dump();
+            let image = self
+                .cx
+                .capture_screenshot(self.window.into())
+                .expect("render offscreen screenshot");
+            std::fs::create_dir_all(out_dir).expect("create screenshot dir");
+            image
+                .save(out_dir.join(format!("{name}.png")))
+                .expect("save screenshot png");
+        }
+
+        fn start_drag(&mut self, from: Point<Pixels>, to: Point<Pixels>) {
+            let button = MouseButton::Left;
+            self.input(PlatformInput::MouseDown(MouseDownEvent {
+                button,
+                position: from,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }));
+            let dy = f32::from(to.y - from.y);
+            let nudge = point(from.x, from.y + px(dy.signum() * 4.0));
+            for position in [nudge, to] {
+                self.input(PlatformInput::MouseMove(MouseMoveEvent {
+                    position,
+                    pressed_button: Some(button),
+                    modifiers: Modifiers::default(),
+                }));
+            }
+        }
+
+        fn drop_at(&mut self, at: Point<Pixels>) {
+            self.input(PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position: at,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+            }));
+        }
+    }
+
+    pub fn run(io: &Io, out_dir: &Path) {
+        let mut sandbox = Sandbox::new();
+        let (avatar_base, _) = io.handle().block_on(avatar_stub());
+        sandbox.set_env("HYPRLAYER_AVATAR_BASE_URL", avatar_base);
+        let mut j = Journey::new("gpui_project_surfaces_capture", &sandbox);
+        let demo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
+        sandbox.git(
+            &demo,
+            &[
+                "remote",
+                "add",
+                "origin",
+                &format!("{AVATAR_OWNER}/hyprlayer-app"),
+            ],
+        );
+        let tools = sandbox.fixture_repo("tools", &[("README.md", "# tools\n")]);
+        sandbox.git(
+            &tools,
+            &[
+                "remote",
+                "add",
+                "origin",
+                &format!("{AVATAR_OWNER}/hyprlayer-cli"),
+            ],
+        );
+        let cache = sandbox.fixture_repo("cache", &[("README.md", "# cache\n")]);
+        sandbox.git(
+            &cache,
+            &[
+                "remote",
+                "add",
+                "origin",
+                &format!("{AVATAR_OWNER}/hyprlayer-cache"),
+            ],
+        );
+        let notes = sandbox.home.join("notes");
+        std::fs::create_dir_all(&notes).expect("create notes folder");
+
+        let server = io.handle().block_on(Server::start(&sandbox));
+        let client = server.client();
+        let demo_path = io
+            .handle()
+            .block_on(onboard_and_import(&mut j, &client, &sandbox, &demo));
+        let (notes_path, tools_path, cache_path) = io.handle().block_on(async {
+            let n = j
+                .call(
+                    &client,
+                    Request::ImportLocalFolder {
+                        path: notes.display().to_string(),
+                        directory_name: None,
+                    },
+                )
+                .await
+                .expect("import notes");
+            let t = j
+                .call(
+                    &client,
+                    Request::ImportProject {
+                        path: sandbox.as_given(&tools).display().to_string(),
+                        branch: None,
+                        directory_name: None,
+                        thoughts_dir: None,
+                        profile: None,
+                        bootstrap_user: None,
+                    },
+                )
+                .await
+                .expect("import tools");
+            let c = j
+                .call(
+                    &client,
+                    Request::ImportProject {
+                        path: sandbox.as_given(&cache).display().to_string(),
+                        branch: None,
+                        directory_name: None,
+                        thoughts_dir: None,
+                        profile: None,
+                        bootstrap_user: None,
+                    },
+                )
+                .await
+                .expect("import cache");
+            let _ = client
+                .set_project_icon(
+                    demo_path.clone(),
+                    ProjectIcon::Letters {
+                        color: TileColor::Teal,
+                    },
+                )
+                .await;
+            (text(&n, "/path"), text(&t, "/path"), text(&c, "/path"))
+        });
+
+        let mut shell = CaptureShell::open(io, &sandbox);
+        shell.wait(SETTLE, |d| {
+            d["connection"]["state"] == json!("connected")
+                && [&demo_path, &notes_path, &tools_path, &cache_path]
+                    .iter()
+                    .all(|p| painted(d, &format!("projects:{p}")))
+                && painted(d, &format!("project-avatar:{tools_path}"))
+                && painted(d, &format!("project-avatar:{cache_path}"))
+        });
+        let nav = shell
+            .cx
+            .read_entity(&shell.desktop, |d, _| d.navigation.clone());
+        shell.cx.update_entity(&nav, |n, cx| {
+            n.show_project(&demo_path, cx);
+        });
+        shell.cx.run_until_parked();
+        let initial = vec![
+            demo_path.clone(),
+            notes_path.clone(),
+            tools_path.clone(),
+            cache_path.clone(),
+        ];
+        let after = vec![
+            notes_path.clone(),
+            tools_path.clone(),
+            demo_path.clone(),
+            cache_path.clone(),
+        ];
+
+        for (label, mode) in [("dark", ThemeMode::Dark), ("light", ThemeMode::Light)] {
+            io.handle().block_on(async {
+                let _ = client.reorder_projects(initial.clone()).await;
+            });
+            shell.wait(SETTLE, |d| {
+                d["lists"]["projects"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|p| p["key"].as_str().map(str::to_string))
+                            .collect::<Vec<_>>()
+                    })
+                    .as_ref()
+                    == Some(&initial)
+            });
+            shell.input(PlatformInput::MouseMove(MouseMoveEvent {
+                position: point(px(600.0), px(300.0)),
+                pressed_button: None,
+                modifiers: Modifiers::default(),
+            }));
+            shell.set_theme(mode);
+            shell.save(out_dir, &format!("rail-{label}-rest"));
+
+            let from = shell.bounds_of(&format!("projects:{demo_path}")).center();
+            let to = shell.bounds_of(&format!("projects:{tools_path}")).center();
+            let mid = point(to.x + px(8.0), to.y - px(6.0));
+            shell.start_drag(from, mid);
+            shell.save(out_dir, &format!("rail-{label}-dragging"));
+
+            shell.drop_at(to);
+            shell.wait(SETTLE, |d| {
+                d["lists"]["projects"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|p| p["key"].as_str().map(str::to_string))
+                            .collect::<Vec<_>>()
+                    })
+                    .as_ref()
+                    == Some(&after)
+            });
+            shell.input(PlatformInput::MouseMove(MouseMoveEvent {
+                position: point(px(600.0), px(300.0)),
+                pressed_button: None,
+                modifiers: Modifiers::default(),
+            }));
+            shell.save(out_dir, &format!("rail-{label}-dropped"));
+        }
+
+        drop(server);
+    }
 }
