@@ -666,6 +666,7 @@ session carries a `GoalBrief` in `Session.goal`; an ended goal is read with `get
 `list(&str)` by project, `preview(&str)`, `join(&str, MergePlace, Option<MergeMethod>,
 StartedBy)`, `move_entry(&str, MergePlace)` and `take_out(&str)` by workstream,
 `approve(project, target, MergeApproval)`, `resume(project, target, Option<MergeApproval>)`,
+`resume_for_lead(project, target, &AgentIdentity)`,
 `method(&str)` and
 `set_method(&str, MergeMethod)`.
 
@@ -717,6 +718,20 @@ file changes again, the stop shows the newer command with a new `approval`. `res
 that command only, and only while the file still holds it; else it fails as `merge_approval_outdated`. A check
 starts only if its command is still the approved one once the checkout is ready, and its verdict counts only if it still
 is when that is saved. A group remembers the check it passed with, and is tested again if that changes.
+
+**The Lead can start its own queue again**, with `merge_line_resume`, beside `merge_line` (which gives the reason for a
+stop), `merge_line_join`, `merge_line_move` and `merge_line_take_out`. Only the project's sitting Lead may, and only
+while it runs in bypass. It passes no approval, and is refused while the file holds another command than the approved
+one, whatever the queue stopped for; that is decided under the lock that holds the check still, in the transaction that
+starts the queue.
+
+| Stop | The Lead's resume |
+|---|---|
+| `target_fails` | the check runs on the target, or on a new group, again; nothing merges until it passes |
+| `check_broken` | the check runs again |
+| `check_changed` | refused: starting the queue approves the command |
+| `target_changed` | refused: the stop is the only sign that a pull request merged into another branch |
+| `github_queue` | refused: the queue would stop again at once, and goes on by itself once GitHub's merge queue is off |
 
 A branch rule that a pull request must be up to date before it merges leaves room for one at
 a time: after each merge the next is `behind` until its branch has the target merged in.

@@ -9,10 +9,10 @@ description: Model-check the merge line with TLA+. It is the server's queue that
 branch. It has the line's rows, the runner that tests and merges the front of it, GitHub, the
 people and agents who change things meanwhile, and server crashes.
 
-The model matches the code at commit `fdc133df1554f927ad587bc98e0bef342fe379eb`. To see what changed since:
+The model matches the code at commit `c8a25a8f0ab15417f437c640ce4e4f8c90ea86d5`. To see what changed since:
 
 ```sh
-git diff fdc133df1554f927ad587bc98e0bef342fe379eb..HEAD -- crates/hyprlayer-core/src/merge_line crates/hyprlayer-core/src/runtime/merge_line \
+git diff c8a25a8f0ab15417f437c640ce4e4f8c90ea86d5..HEAD -- crates/hyprlayer-core/src/merge_line crates/hyprlayer-core/src/runtime/merge_line \
   crates/hyprlayer-core/src/store/merge_lines.rs
 ```
 
@@ -21,7 +21,7 @@ git diff fdc133df1554f927ad587bc98e0bef342fe379eb..HEAD -- crates/hyprlayer-core
 | Rule | In one sentence | The harm when it breaks |
 |---|---|---|
 | `TestedAsMerged` | A merge the line asks for gives a tree that a passing test covered. | The target holds a combination nobody checked. |
-| `StopsAfterUntested` | If a merge did land in another tree, the line asks for no more until the target has passed the check, or a person starts it again. | One surprise becomes several. |
+| `StopsAfterUntested` | If a merge did land in another tree, the line asks for no more until the target has passed the check, or the user starts it again. The Lead's start doesn't count. | One surprise becomes several. |
 | `MergedOnce` | The line never asks for a pull request while an earlier request for it can still land. | A merge is repeated after a crash. |
 | `OkWhereNeeded` | Outside bypass, or with somebody else's commits in the group, a merge is part of a group the user said OK to, with those heads and that final tree. | Something merges that the user didn't agree to. |
 | `BaseFirst` | A stacked pull request is asked for only after the one below it has merged. | It merges into the branch below, or brings unreviewed work along. |
@@ -98,6 +98,7 @@ Every other design breaks one step, and must keep failing its rule:
 | `check_apart` | saves a merge by the check it read in the last look, not together with it | `CheckedAsApproved` |
 | `stale_target` | clears the check the target is owed on the word of a command that was replaced while it ran | `CheckedAsApproved` |
 | `trust_name` | takes the target from the remote with the right name, whatever commit it gives | `TestedAsMerged` |
+| `lead_approves` | the Lead starting the line again approves the command in the file | `OnlyApprovedRuns` |
 | `stuck_test` | leaves the group as being tested when a full disk ends the test | `NeverStuck` |
 | `lost_wake` | lets go of an empty line without asking whether somebody joined | `NeverStuck` |
 
@@ -138,6 +139,7 @@ GitHub, or a section under the registry's lock.
 | `Settle` | waits until no request of ours can land, then reads the pull request and its merge commit's tree; gh's own answer never counts as merged |
 | `WatchBack` | puts a fixed entry back at the end, a refused one when GitHub's reason is gone, and a held one once its base is back; a stacked entry that kept its place waits there again |
 | `Join`, `Move`, `ChangeMethod`, `TakeOut`, `Approve`, `StartAgain` | the RPCs, one transaction each |
+| `LeadStarts` | the Lead's own RPC: in bypass, and only while the file holds the approved command |
 | `Archive` | archiving, and changing or detaching the pull request |
 
 | Action | Code (at the sync commit) |
@@ -154,6 +156,7 @@ GitHub, or a section under the registry's lock.
 | `Ask` | `pr.rs` `merge_pinned` |
 | `Settle` | `Runner::settle`, `Line::settle`, `after_merge` |
 | `Join`, `Move`, `ChangeMethod`, `TakeOut`, `Approve`, `StartAgain`, `Archive` | `MergeLineService`, `Line::put`, `take_out`, `approve`, `approves`, `leave`; `StartAgain` is `MergeLineService::resume` |
+| `LeadStarts` | `MergeLineService::resume_for_lead`, `Line::lead_resumes` |
 
 ## What the model leaves out
 
@@ -168,6 +171,8 @@ GitHub, or a section under the registry's lock.
   is seen on the next look.
 - The approval of a shown command names one stop, so a second press can't approve the next command.
   The model has one press per stop.
+- Why a line stopped is not in the model, nor who asks. `LeadStarts` may follow any stop, while the engine also refuses
+  the Lead after `target_changed` and `github_queue`. The `merge_line_lead_limits` scenario covers who may ask.
 - A check and its start are one step here. The engine makes a checkout first, so it reads the approved command
   again just before the check starts. `merge_line_check_replaced` covers a save in between.
 - `current-check` and `current-target` leave `TargetTried` out: a project without a check
