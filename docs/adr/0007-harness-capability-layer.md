@@ -318,6 +318,7 @@ Two related, harness-aware seams sit alongside it:
   - Outside bypass, a person answers those asks, as before.
   - In bypass, the driver answers them: it runs the guard's checks again, shell commands included,
     then allows. The second run is needed because agy lets a call through when a hook crashes or times out.
+    A refused ask ends agy's turn, so the driver sends the reason on as the next prompt.
   - So these stages never get `--dangerously-skip-permissions`. With it, agy sends no asks, and
     nothing would stand behind a failed hook. Every other stage in bypass still gets the flag.
   - The guard reads shell text, as Claude's deny list does. It follows compound commands, `sh -c`,

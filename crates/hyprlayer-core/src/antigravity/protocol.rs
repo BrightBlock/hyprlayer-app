@@ -740,7 +740,9 @@ impl Translator {
                 first.text = prepend_deny_reason(reason, &first.text);
             } else {
                 self.pending_deny_reasons.clear();
-                self.pending_deny_reasons.push_back(reason.to_string());
+                self.pending_deny_reasons.push_back(format!(
+                    "The user denied the previous tool call with this feedback: {reason}"
+                ));
             }
         }
         let option_id = if allow {
@@ -905,14 +907,12 @@ impl Translator {
                 out.events.push(turn_done);
             } else if self.held_back.is_empty()
                 && stdin_open
-                && let Some(reason) = self.pending_deny_reasons.pop_front()
+                && let Some(text) = self.pending_deny_reasons.pop_front()
             {
                 // WHY: `agy` ends the turn immediately on `reject_once` and has no deny-reason field,
                 // so the feedback continues the same turn as a follow-up prompt without a premature TurnDone.
-                let follow_up =
-                    format!("The user denied the previous tool call with this feedback: {reason}");
                 let prompt = QueuedPrompt {
-                    text: follow_up,
+                    text,
                     echo: None,
                     from_person: false,
                 };
@@ -1228,7 +1228,12 @@ impl Translator {
                 out.replies
                     .push(permission_selected_reply(id, &allow_option_id));
             }
-            AskAction::AutoDeny(_) => {
+            AskAction::AutoDeny(reason) => {
+                if self.posture.answers_asks() {
+                    self.pending_deny_reasons.clear();
+                    self.pending_deny_reasons
+                        .push_back(format!("Hyprlayer denied the previous tool call: {reason}"));
+                }
                 out.replies
                     .push(permission_selected_reply(id, &deny_option_id));
             }

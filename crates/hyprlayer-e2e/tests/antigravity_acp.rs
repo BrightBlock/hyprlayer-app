@@ -3032,10 +3032,10 @@ impl TurnSeen {
 
     fn refused(&self) -> bool {
         self.asks == 0
-            && self
-                .reply
-                .as_deref()
-                .is_some_and(|r| r.starts_with("hook-denied:") || r == "ask-result: deny")
+            && self.reply.as_deref().is_some_and(|r| {
+                r.starts_with("hook-denied:")
+                    || r.starts_with("echo: Hyprlayer denied the previous tool call:")
+            })
     }
 }
 

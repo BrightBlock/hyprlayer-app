@@ -346,7 +346,7 @@
               },
               "commitAfterHookCrash": {
                 "asks": 0,
-                "reply": "ask-result: deny"
+                "reply": "echo: Hyprlayer denied the previous tool call: git commit is disabled in Validate"
               },
               "compoundPush": {
                 "asks": 0,
@@ -362,7 +362,7 @@
               },
               "notebookEdit": {
                 "asks": 0,
-                "reply": "ask-result: deny"
+                "reply": "echo: Hyprlayer denied the previous tool call: Validate cannot edit notebooks"
               },
               "push": {
                 "asks": 0,
@@ -370,15 +370,15 @@
               },
               "pushTypedIntoTask": {
                 "asks": 0,
-                "reply": "ask-result: deny"
+                "reply": "echo: Hyprlayer denied the previous tool call: git push is disabled in Validate"
               },
               "pushWithoutHook": {
                 "asks": 0,
-                "reply": "ask-result: deny"
+                "reply": "echo: Hyprlayer denied the previous tool call: git push is disabled in Validate"
               },
               "shellOnGuardFolder": {
                 "asks": 0,
-                "reply": "ask-result: deny"
+                "reply": "echo: Hyprlayer denied the previous tool call: Cannot touch Hyprlayer's guard configuration"
               },
               "workflow": {
                 "asks": 0,
@@ -394,7 +394,7 @@
               },
               "writeWithoutHook": {
                 "asks": 0,
-                "reply": "ask-result: deny"
+                "reply": "echo: Hyprlayer denied the previous tool call: Validate is read-only and cannot create or overwrite files"
               }
             },
             "shownMode": "bypassPermissions",
@@ -453,7 +453,7 @@
               },
               "ghWithoutHook": {
                 "asks": 0,
-                "reply": "ask-result: deny"
+                "reply": "echo: Hyprlayer denied the previous tool call: gh is disabled in Commit"
               },
               "guardEdit": {
                 "asks": 0,
