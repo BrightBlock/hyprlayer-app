@@ -277,6 +277,7 @@ async fn lead_codex_sign_in() {
     let _ = vanished.cancel_stream(vanished_stream).await;
     drop(_vanished_term);
     drop(vanished);
+    wait_for_terminal_gone(&c, &vanished_tid).await;
 
     let (first_tid, _first_stream, mut first_term) = c
         .spawn_lead_codex_sign_in_stream(100, 30)
