@@ -34,6 +34,10 @@ pub fn ahead_of<'a>(returned: impl IntoIterator<Item = &'a str>, draft: &'a str)
         .join("\n\n")
 }
 
+pub fn holds(draft: &str, returned: &str) -> bool {
+    format!("\n\n{draft}\n\n").contains(&format!("\n\n{}\n\n", returned.trim()))
+}
+
 impl Drafts {
     pub fn load(config_dir: &Path, io: Io) -> Self {
         let (file, texts) = Saved::load(config_dir, FILE, SAVE_DEBOUNCE, io);

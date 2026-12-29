@@ -573,7 +573,10 @@ impl SessionModel {
 
     /// `keepUnsent`: the saved copy follows every change to the sends the entry holds.
     pub(super) fn keep_unsent(&mut self, cx: &mut Context<Self>) {
-        let Some(unsent) = self.entry.as_ref().map(store::unsent) else {
+        let Some(unsent) = self.entry.as_ref().map(|entry| store::Unsent {
+            returned: self.returned.clone(),
+            ..store::unsent(entry)
+        }) else {
             return;
         };
         if unsent != self.kept_last {

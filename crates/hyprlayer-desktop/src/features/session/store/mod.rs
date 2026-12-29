@@ -291,11 +291,14 @@ pub struct Meta {
 pub struct Unsent {
     pub queued: Vec<QueuedMessage>,
     pub unechoed: Vec<QueuedMessage>,
+    // WHY: never sent, and kept until the composer's draft is on disk.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub returned: Vec<QueuedMessage>,
 }
 
 impl Unsent {
     pub fn is_empty(&self) -> bool {
-        self.queued.is_empty() && self.unechoed.is_empty()
+        self.queued.is_empty() && self.unechoed.is_empty() && self.returned.is_empty()
     }
 }
 
@@ -317,6 +320,7 @@ pub fn unsent(entry: &SessionEntry) -> Unsent {
     Unsent {
         queued,
         unechoed: entry.unechoed.clone(),
+        returned: Vec::new(),
     }
 }
 

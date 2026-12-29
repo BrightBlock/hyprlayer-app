@@ -151,19 +151,28 @@ impl Composer {
     }
 
     pub(super) fn take_returned(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let returned = self
-            .update_session(cx, |m, _| m.take_returned())
+        let (returned, on_open) = self
+            .update_session(cx, |m, cx| m.returned(cx))
             .unwrap_or_default();
         if returned.is_empty() {
             return;
         }
         let current = self.text(cx);
-        let text = drafts::ahead_of(returned.iter().map(|m| m.text.as_str()), &current);
+        let missing = (returned.iter().map(|m| m.text.as_str()))
+            .filter(|text| !(on_open && drafts::holds(&current, text)));
+        let text = drafts::ahead_of(missing, &current);
         for message in returned {
             self.attachments.extend(message.attachments);
         }
         let caret = text.len();
         self.set_text(&text, caret, window, cx);
+        self.keep_draft(cx);
+        self.update_session(cx, |m, cx| m.returned_kept(cx));
+    }
+
+    // WHY: a rewind deletes the text from the log, so a crash must find it on disk.
+    pub fn keep_draft(&self, cx: &App) {
+        self.drafts.read(cx).flush();
     }
 
     fn sync_blocks(&self, cx: &App) -> bool {

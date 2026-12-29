@@ -940,6 +940,28 @@
       "guards": [
         {
           "evidence": {
+            "once": true,
+            "returned": true
+          },
+          "guard": "the message is in the composer once and is not sent on its own",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "draftBehind": true,
+            "draftFirst": true,
+            "queueBehind": true
+          },
+          "guard": "a crash between the two writes leaves one copy, and nothing is sent",
+          "ok": true
+        }
+      ],
+      "step": "the desktop crashes right after it hears that a rewind took its message back"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "chat": {
               "composer": "thirteenth note",
               "kinds": [
@@ -991,6 +1013,7 @@
                 "rewound",
                 "user",
                 "interrupted",
+                "rewound",
                 "rewound",
                 "rewound",
                 "rewound",

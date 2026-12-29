@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
@@ -13,6 +14,7 @@ use hyprlayer_server::streams::StreamStartOpts;
 const SETTLE: Duration = Duration::from_secs(30);
 const PAST_THE_STOP_CHECK: Duration = Duration::from_secs(5);
 const QUIET: Duration = Duration::from_secs(3);
+const WRITES_LAND: Duration = Duration::from_secs(1);
 
 fn queued(d: &Value) -> Vec<String> {
     d["session"]["queued"]
@@ -660,6 +662,72 @@ fn gpui_mid_turn() {
         json!({ "chat": brief(&d), "given": given("twelfth note") }),
     );
     drop(events);
+
+    j.step("the desktop crashes right after it hears that a rewind took its message back");
+    shell.click("composer:input");
+    shell.clear_field();
+    shell.type_text("E2E_SLOW run it");
+    shell.key("enter");
+    let (working, _) = shell.wait(SETTLE, |d| last_kind(d) == Some("tool"));
+    shell.type_text("fourteenth note");
+    shell.key("enter");
+    let (waiting, _) = shell.wait(SETTLE, |d| queued(d) == ["fourteenth note"]);
+    let reached = shell.wait(SETTLE, |_| given("fourteenth note") == 1).0;
+    let [drafts, unsent] =
+        ["native-drafts.json", "native-unsent.json"].map(|name| shell.config_dir.join(name));
+    let saved = |path: &Path| std::fs::read_to_string(path).unwrap_or_default();
+    let (kept, _) = shell.wait(SETTLE, |_| saved(&unsent).contains("fourteenth note"));
+    let still_queued = saved(&unsent);
+    let asked = rewind_last(&mut shell);
+    let (returned, _) = shell.wait(SETTLE, |d| {
+        times(d, "fourteenth note") == 1 && !saved(&unsent).contains("fourteenth note")
+    });
+    let (draft, let_go) = (saved(&drafts), saved(&unsent));
+    let crash = |mut shell: Shell, draft: &str, queue: &str| {
+        let proxy = shell.quit();
+        std::thread::sleep(WRITES_LAND);
+        std::fs::write(&drafts, draft).expect("restore the drafts");
+        std::fs::write(&unsent, queue).expect("restore the unsent messages");
+        shell = Shell::open_again(&io, &sandbox, proxy);
+        shell.wait(SETTLE, |d| painted(d, &row));
+        shell.click(&row);
+        shell.open_session(&ws, &id, SETTLE);
+        shell.wait(SETTLE, |d| painted(d, "composer:input") && idle(d));
+        shell.wait(QUIET, |_| false);
+        let d = shell.dump();
+        let once = queued(&d).is_empty()
+            && times(&d, "fourteenth note") == 1
+            && given("fourteenth note") == 1
+            && !sent().iter().any(|t| t == "fourteenth note")
+            && !saved(&unsent).contains("fourteenth note");
+        (shell, once)
+    };
+    let (after, after_reply) = crash(shell, &draft, &let_go);
+    j.guard(
+        "the message is in the composer once and is not sent on its own",
+        working && waiting && reached && kept && asked && returned && after_reply,
+        json!({ "returned": returned, "once": after_reply }),
+    );
+    let mut returning: Value = serde_json::from_str(&still_queued).expect("the unsent file");
+    for held in returning
+        .as_object_mut()
+        .into_iter()
+        .flatten()
+        .map(|(_, v)| v)
+    {
+        held["returned"] = held["queued"].take();
+        held["queued"] = json!([]);
+    }
+    let returning = returning.to_string();
+    let (after, queue_behind) = crash(after, &draft, &still_queued);
+    let (after, draft_first) = crash(after, &draft, &returning);
+    let (after, draft_behind) = crash(after, "{}", &returning);
+    shell = after;
+    j.guard(
+        "a crash between the two writes leaves one copy, and nothing is sent",
+        queue_behind && draft_first && draft_behind,
+        json!({ "queueBehind": queue_behind, "draftFirst": draft_first, "draftBehind": draft_behind }),
+    );
     codex_lead_stub::clear_control(&sandbox, "rewind");
 
     j.step("the link drops after Stop takes a message back and before this desktop hears it");

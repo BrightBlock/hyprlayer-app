@@ -474,10 +474,15 @@ impl SessionModel {
             send_now: self.sends_now(cx),
             asks_again: self.asks_again(cx),
         };
+        let returned = std::mem::take(&mut meta.unsent.returned);
         let (entry, effects) = store::restore(meta, &opened.read, opened.live, &ctx);
         self.entry = Some(entry);
+        if !returned.is_empty() {
+            self.run(vec![store::Effect::Returned(returned)], cx);
+        }
         self.watch.update(cx, |w, _| w.schedule());
         self.run(effects, cx);
+        self.returned_on_open = !self.returned.is_empty();
         self.read_context(cx);
         self.keep_unsent(cx);
         self.structural_rev += 1;

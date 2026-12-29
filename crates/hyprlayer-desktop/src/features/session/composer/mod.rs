@@ -327,6 +327,7 @@ impl Composer {
         self.end_walk();
         self.clock = Clock::default();
         self.follow_model(cx);
+        self.take_returned(window, cx);
     }
 
     pub fn set_docs(&mut self, docs: DocSource) {

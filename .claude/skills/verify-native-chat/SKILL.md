@@ -1169,7 +1169,9 @@ against the models at that commit:
   switches tabs with one queued, and `gpui_session_followups` quits with one
   queued behind a held turn and sees it sent once after the relaunch.
 - What goes back to the composer (`Effect::Returned`) is put ahead of the
-  draft (`take_returned`, composer/input.rs:153), so a returned message is kept.
+  draft (`take_returned`, composer/input.rs), so a returned message is kept. It leaves the saved
+  queue for `Unsent.returned`, which is never sent, and leaves that once the draft is on disk. A crash in
+  between is settled at the next open: what the draft already holds is not added again.
 - A reopen refolds the whole log and attaches at its end, so nothing held
   survives it; that is a superset of `Reopen`'s replay and `SessionSync`'s rules
   keep. A dropped stream (`stream_lost`, then `resync` on reconnect) keeps the
