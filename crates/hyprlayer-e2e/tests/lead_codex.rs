@@ -2424,7 +2424,12 @@ async fn shared_budget_forms(
             real_git.display()
         ),
     };
-    program_file(&slow_opt.join(name), &opt_body);
+    let slow_opt_bin = slow_opt.join(name);
+    program_file(&slow_opt_bin, &opt_body);
+    let slow_opt_shown = std::fs::canonicalize(&slow_opt_bin)
+        .unwrap_or_else(|_| slow_opt_bin.clone())
+        .display()
+        .to_string();
     let opt_path =
         std::env::join_paths(std::iter::once(slow_opt.clone()).chain(normal)).expect("PATH");
     let opt_env: Vec<(String, String)> = (env.iter().filter(|(k, _)| k != "PATH").cloned())
@@ -2435,15 +2440,40 @@ async fn shared_budget_forms(
         repo.display().to_string().replace('\\', "/"),
     );
     let opt_answer = hook_answer(&guard, &opt_env, repo, "Bash", &single).await;
+    let file_cmd = format!(
+        "touch '{}'",
+        own.join("note.txt")
+            .display()
+            .to_string()
+            .replace('\\', "/"),
+    );
+    let file_answer = hook_answer(&guard, &opt_env, repo, "Bash", &file_cmd).await;
     let _ = std::fs::remove_dir_all(&slow_opt);
     let opt_decision = opt_answer["hookSpecificOutput"]["permissionDecision"]
         .as_str()
         .unwrap_or("allow");
     let opt_reason = text(&opt_answer, "/hookSpecificOutput/permissionDecisionReason");
+    let file_decision = file_answer["hookSpecificOutput"]["permissionDecision"]
+        .as_str()
+        .unwrap_or("allow");
+    let file_reason = text(&file_answer, "/hookSpecificOutput/permissionDecisionReason");
+    let names_path = |text: &str| {
+        text.contains(&slow_opt_shown) || text.contains(&slow_opt_bin.display().to_string())
+    };
     j.guard(
-        "an optional git wrapper that runs out of time is refused, never skipped",
-        opt_decision == "deny" && opt_reason.contains("config"),
-        json!({ "decision": opt_decision, "mentionsConfig": opt_reason.contains("config") }),
+        "an optional git wrapper that runs out of time is refused, never skipped, and its path is named",
+        opt_decision == "deny"
+            && opt_reason.contains("config")
+            && names_path(&opt_reason)
+            && file_decision == "deny"
+            && names_path(&file_reason),
+        json!({
+            "decision": opt_decision,
+            "mentionsConfig": opt_reason.contains("config"),
+            "gitNamesPath": names_path(&opt_reason),
+            "fileDecision": file_decision,
+            "fileNamesPath": names_path(&file_reason),
+        }),
     );
 }
 

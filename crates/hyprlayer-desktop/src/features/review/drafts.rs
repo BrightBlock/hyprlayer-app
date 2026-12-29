@@ -2,16 +2,14 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use std::time::Duration;
 
-use gpui::{Context, Entity, Subscription};
-use hyprlayer_server::rpc::{ArchivedWorkstreamView, WorkstreamView};
+use gpui::{Context, Entity, Subscription, Task};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::model::Compose;
-use crate::connection::Connection;
+use crate::connection::{Connection, Notice};
 use crate::features::session::drafts::key;
 use crate::features::session::saved::Saved;
 use crate::io::Io;
-use crate::query::Query;
 
 const FILE: &str = "native-review-drafts.json";
 const SAVE_DEBOUNCE: Duration = Duration::from_millis(500);
@@ -67,7 +65,9 @@ pub struct Drafts {
     host: String,
     by_review: BTreeMap<String, SavedReview>,
     file: Saved<BTreeMap<String, SavedReview>>,
-    _watches: Vec<Subscription>,
+    pruned_hosts: HashSet<String>,
+    _connection: Option<Subscription>,
+    _prune: Option<Task<()>>,
 }
 
 impl Drafts {
@@ -77,47 +77,67 @@ impl Drafts {
             host: host.into(),
             by_review,
             file,
-            _watches: Vec::new(),
+            pruned_hosts: HashSet::new(),
+            _connection: None,
+            _prune: None,
         }
     }
 
-    pub fn watch(
+    pub fn prune_on_connect(
         &mut self,
-        workstreams: Entity<Query<(), Vec<WorkstreamView>>>,
-        archived: Entity<Query<(), Vec<ArchivedWorkstreamView>>>,
         connection: Entity<Connection>,
+        io: Io,
         cx: &mut Context<Self>,
     ) {
-        let try_prune = {
-            let workstreams = workstreams.clone();
-            let archived = archived.clone();
-            let connection = connection.clone();
-            move |this: &mut Self, cx: &mut Context<Self>| {
-                let (ws, arch) = (workstreams.read(cx), archived.read(cx));
-                if !ws.settled()
-                    || !arch.settled()
-                    || ws.error().is_some()
-                    || arch.error().is_some()
+        let sub_io = io.clone();
+        self._connection = Some(cx.subscribe(&connection, move |this, conn, notice, cx| {
+            if matches!(notice, Notice::Connected) {
+                this.maybe_prune(&conn, &sub_io, cx);
+            }
+        }));
+        self.maybe_prune(&connection, &io, cx);
+    }
+
+    fn maybe_prune(&mut self, connection: &Entity<Connection>, io: &Io, cx: &mut Context<Self>) {
+        let (host, generation, client) = {
+            let conn = connection.read(cx);
+            let host = conn.target().profile_id();
+            let Some(generation) = conn.live_generation() else {
+                return;
+            };
+            let Some(client) = conn.client() else {
+                return;
+            };
+            (host, generation, client)
+        };
+        if self.pruned_hosts.contains(&host) {
+            return;
+        }
+        let connection = connection.clone();
+        let task = io.spawn(async move {
+            let first = client.list_all_workstreams().await.ok()?;
+            let archived = client.list_archived_workstreams().await.ok()?;
+            let second = client.list_all_workstreams().await.ok()?;
+            let mut kept = HashSet::new();
+            kept.extend(first.into_iter().map(|w| w.item.id));
+            kept.extend(archived.into_iter().map(|a| a.item.id));
+            kept.extend(second.into_iter().map(|w| w.item.id));
+            Some(kept)
+        });
+        self._prune = Some(cx.spawn(async move |this, cx| {
+            let Ok(Some(kept)) = task.await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                let conn = connection.read(cx);
+                if conn.live_generation() != Some(generation) || conn.target().profile_id() != host
                 {
                     return;
                 }
-                let (Some(active), Some(archived)) = (ws.current(cx), arch.current(cx)) else {
-                    return;
-                };
-                let kept: HashSet<&str> = active
-                    .iter()
-                    .map(|w| w.item.id.as_str())
-                    .chain(archived.iter().map(|a| a.item.id.as_str()))
-                    .collect();
-                let host = connection.read(cx).target().profile_id();
                 this.prune(&host, &kept);
-            }
-        };
-        let on_active = try_prune.clone();
-        self._watches = vec![
-            cx.observe(&workstreams, move |this, _, cx| on_active(this, cx)),
-            cx.observe(&archived, move |this, _, cx| try_prune(this, cx)),
-        ];
+                this.pruned_hosts.insert(host);
+            });
+        }));
     }
 
     pub fn get(&self, workstream: &str) -> SavedReview {
@@ -149,11 +169,11 @@ impl Drafts {
         }
     }
 
-    fn prune(&mut self, host: &str, active: &HashSet<&str>) {
+    fn prune(&mut self, host: &str, kept: &HashSet<String>) {
         let prefix = format!("{host}/");
         let before = self.by_review.len();
         self.by_review
-            .retain(|k, _| k.strip_prefix(&prefix).is_none_or(|ws| active.contains(ws)));
+            .retain(|k, _| k.strip_prefix(&prefix).is_none_or(|ws| kept.contains(ws)));
         if self.by_review.len() != before {
             self.file.save_now(self.by_review.clone());
         }

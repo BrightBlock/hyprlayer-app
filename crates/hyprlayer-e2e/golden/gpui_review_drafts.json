@@ -288,16 +288,19 @@
       "guards": [
         {
           "evidence": {
-            "hadBefore": true,
-            "keptWhileArchived": true,
-            "removedAfterDelete": true,
-            "returnedOnRestore": true
+            "bothArchived": true,
+            "keptAfterRelaunch": true,
+            "keptBeforeRelaunch": true,
+            "restoredVisible": true,
+            "returnedOnRestore": true,
+            "savedBoth": true,
+            "victimPruned": true
           },
-          "guard": "unsent drafts survive archive and return on restore, then are pruned once deleted",
+          "guard": "restore updates the other window, X's draft survives, and Y's draft is pruned on relaunch",
           "ok": true
         }
       ],
-      "step": "archiving a workstream keeps its review drafts for restore, and deleting removes them"
+      "step": "another client restoring a workstream preserves its draft, and deleting another prunes only the deleted one on relaunch"
     },
     {
       "guards": [

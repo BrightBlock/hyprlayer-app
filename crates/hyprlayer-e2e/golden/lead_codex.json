@@ -479,9 +479,12 @@
         {
           "evidence": {
             "decision": "deny",
+            "fileDecision": "deny",
+            "fileNamesPath": true,
+            "gitNamesPath": true,
             "mentionsConfig": true
           },
-          "guard": "an optional git wrapper that runs out of time is refused, never skipped",
+          "guard": "an optional git wrapper that runs out of time is refused, never skipped, and its path is named",
           "ok": true
         }
       ],

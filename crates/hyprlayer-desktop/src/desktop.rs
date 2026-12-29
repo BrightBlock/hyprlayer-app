@@ -170,13 +170,6 @@ impl Desktop {
         workstreams.update(cx, |q, cx| {
             q.reread_on_focus(|_| std::time::Duration::from_secs(30), cx)
         });
-        let archived = list(
-            &[Topic::Workstreams],
-            fetch(|c, ()| async move { c.list_archived_workstreams().await }),
-            &connection,
-            &io,
-            cx,
-        );
         let sessions = list(
             &[Topic::ActiveSessions, Topic::Workstreams],
             fetch(|c, ()| async move { c.list_active_sessions().await }),
@@ -208,7 +201,6 @@ impl Desktop {
             bootstrap.clone(),
             setup_status.clone(),
             workstreams.clone(),
-            archived,
             sessions.clone(),
             ptys.clone(),
             settings,

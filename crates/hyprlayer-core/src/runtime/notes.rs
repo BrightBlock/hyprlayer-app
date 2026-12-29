@@ -94,13 +94,20 @@ impl HyprlayerRuntime {
             checkout.to_path_buf(),
         );
         let layout = blocking(move || {
+            let layout = thoughts_links::inspect_thoughts(&dir, &at, &home)?;
+            if !matches!(layout, thoughts_links::ThoughtsLayout::Normal) {
+                return Ok(layout);
+            }
+            if thoughts_links::has_foreign_thoughts_entries(&dir, &at) {
+                return Ok(thoughts_links::ThoughtsLayout::OwnLink);
+            }
             thoughts_links::refuse_missing_notes(&at, &home)?;
             if let BackendConfig::Git(git) = &at.backend
                 && let Some(notes) = at.backend.thoughts_root(&home)
             {
                 thoughts_repo::refuse_foreign(&notes, &git.repos_dir, &git.global_dir, false)?;
             }
-            thoughts_links::inspect_thoughts(&dir, &at, &home)
+            Ok(thoughts_links::ThoughtsLayout::Normal)
         })
         .await?;
         match layout {

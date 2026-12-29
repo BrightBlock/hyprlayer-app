@@ -310,6 +310,107 @@
         }
       ],
       "step": "setup is pointed at repos the CLI takes"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "code:link_into_notes": {
+              "cloneMatched": true,
+              "importOk": true,
+              "outsideClean": true
+            },
+            "code:none": {
+              "cloneMatched": true,
+              "importOk": false,
+              "outsideClean": true
+            },
+            "code:plain_file": {
+              "cloneMatched": true,
+              "importOk": true,
+              "outsideClean": true
+            },
+            "code:tracked_dir": {
+              "cloneMatched": true,
+              "importOk": true,
+              "outsideClean": true
+            },
+            "code:tracked_link": {
+              "cloneMatched": true,
+              "importOk": true,
+              "outsideClean": true
+            },
+            "code:untracked_link_out": {
+              "cloneMatched": true,
+              "importOk": true,
+              "outsideClean": true
+            },
+            "healthy:link_into_notes": {
+              "cloneMatched": true,
+              "importOk": true,
+              "outsideClean": true
+            },
+            "healthy:none": {
+              "cloneMatched": true,
+              "importOk": true,
+              "outsideClean": true
+            },
+            "healthy:plain_file": {
+              "cloneMatched": true,
+              "importOk": true,
+              "outsideClean": true
+            },
+            "healthy:tracked_dir": {
+              "cloneMatched": true,
+              "importOk": true,
+              "outsideClean": true
+            },
+            "healthy:tracked_link": {
+              "cloneMatched": true,
+              "importOk": true,
+              "outsideClean": true
+            },
+            "healthy:untracked_link_out": {
+              "cloneMatched": true,
+              "importOk": true,
+              "outsideClean": true
+            },
+            "missing:link_into_notes": {
+              "cloneMatched": true,
+              "importOk": true,
+              "outsideClean": true
+            },
+            "missing:none": {
+              "cloneMatched": true,
+              "importOk": false,
+              "outsideClean": true
+            },
+            "missing:plain_file": {
+              "cloneMatched": true,
+              "importOk": true,
+              "outsideClean": true
+            },
+            "missing:tracked_dir": {
+              "cloneMatched": true,
+              "importOk": true,
+              "outsideClean": true
+            },
+            "missing:tracked_link": {
+              "cloneMatched": true,
+              "importOk": true,
+              "outsideClean": true
+            },
+            "missing:untracked_link_out": {
+              "cloneMatched": true,
+              "importOk": true,
+              "outsideClean": true
+            }
+          },
+          "guard": "every thoughts layout matches main on import and clone without writing behind links or rolling back blocked clones",
+          "ok": true
+        }
+      ],
+      "step": "importing or cloning repos with existing thoughts layouts matches main across notes states"
     }
   ]
 }

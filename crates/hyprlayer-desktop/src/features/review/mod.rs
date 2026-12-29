@@ -99,12 +99,7 @@ pub fn register_lifecycle(
     };
     let drafts = cx.new(|cx| {
         let mut drafts = Drafts::load(config_dir, host, io.clone());
-        drafts.watch(
-            services.workstreams.clone(),
-            services.archived.clone(),
-            services.connection.clone(),
-            cx,
-        );
+        drafts.prune_on_connect(services.connection.clone(), io.clone(), cx);
         drafts
     });
     let quitting = drafts.clone();

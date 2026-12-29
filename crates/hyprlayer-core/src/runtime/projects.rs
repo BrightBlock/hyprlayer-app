@@ -683,14 +683,18 @@ impl ProjectService<'_> {
             }
         };
         if let Err(e) = init {
-            let e = (self.runtime.setup())
-                .why_not_linked(repo, thoughts.profile, e)
-                .await;
-            return Err(if owned {
-                rollback_dir(repo, e).await
+            if matches!(e, CoreError::NotesInTheWay { .. }) {
+                tracing::warn!("skipping thoughts init in {}: {e}", repo.display());
             } else {
-                e
-            });
+                let e = (self.runtime.setup())
+                    .why_not_linked(repo, thoughts.profile, e)
+                    .await;
+                return Err(if owned {
+                    rollback_dir(repo, e).await
+                } else {
+                    e
+                });
+            }
         }
 
         let origin = repos::origin_url(git, repo, &self.runtime.child_env().await).await;

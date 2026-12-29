@@ -1301,6 +1301,7 @@ struct Guard<'a> {
     scratch: Vec<PathBuf>,
     personal: Vec<PathBuf>,
     own_gits: std::cell::OnceCell<Vec<OwnGit>>,
+    slow_git: std::cell::RefCell<Option<PathBuf>>,
     planted_git: std::cell::OnceCell<Option<PathBuf>>,
     programs: std::cell::RefCell<HashMap<(String, PathBuf), Option<String>>>,
     children: std::cell::RefCell<HashMap<(String, PathBuf), Option<PathBuf>>>,
@@ -1447,6 +1448,7 @@ impl<'a> Guard<'a> {
             started,
             asked,
             own_gits: Default::default(),
+            slow_git: Default::default(),
             planted_git: Default::default(),
             programs: Default::default(),
             children: Default::default(),
@@ -1475,6 +1477,27 @@ impl<'a> Guard<'a> {
         HOOK_BUDGET.saturating_sub(self.started.elapsed())
     }
 
+    fn note_slow_git(&self, program: &Path) {
+        let mut slow = self.slow_git.borrow_mut();
+        if slow.is_none() {
+            *slow = Some(program.to_path_buf());
+        }
+    }
+
+    fn unreadable_config(&self, subject: &str, tree: &Path) -> String {
+        match self.slow_git.borrow().as_ref() {
+            Some(path) => format!(
+                "{subject} in `{}`, whose effective config `{}` ran out of time to return",
+                tree.display(),
+                path.display()
+            ),
+            None => format!(
+                "{subject} in `{}`, whose effective config the guard couldn't read",
+                tree.display()
+            ),
+        }
+    }
+
     fn configs(&self, tree: &Path) -> Option<Vec<Config>> {
         let gits = Some(self.own_gits()).filter(|gits| !gits.is_empty())?;
         let mut out = Vec::with_capacity(gits.len());
@@ -1482,7 +1505,11 @@ impl<'a> Guard<'a> {
             match git.config(tree, self.env, self.remaining()) {
                 GitRead::Ok(config) => out.push(config),
                 GitRead::Failed if git.optional => {}
-                GitRead::Failed | GitRead::TimedOut => return None,
+                GitRead::TimedOut => {
+                    self.note_slow_git(&git.program);
+                    return None;
+                }
+                GitRead::Failed => return None,
             }
         }
         Some(out)
@@ -1695,10 +1722,7 @@ impl<'a> Guard<'a> {
             });
         }
         let Some(configs) = self.configs(tree) else {
-            return Some(format!(
-                "git in `{}`, whose effective config the guard couldn't read",
-                tree.display()
-            ));
+            return Some(self.unreadable_config("git", tree));
         };
         configs
             .iter()
@@ -1735,11 +1759,12 @@ impl<'a> Guard<'a> {
             let entries = match git.config(tree, self.env, self.remaining()) {
                 GitRead::Ok(entries) => entries,
                 GitRead::Failed if git.optional => continue,
-                GitRead::Failed | GitRead::TimedOut => {
-                    return Some(format!(
-                        "`git {sub}` in `{}`, whose effective config the guard couldn't read",
-                        tree.display()
-                    ));
+                GitRead::TimedOut => {
+                    self.note_slow_git(&git.program);
+                    return Some(self.unreadable_config(&format!("`git {sub}`"), tree));
+                }
+                GitRead::Failed => {
+                    return Some(self.unreadable_config(&format!("`git {sub}`"), tree));
                 }
             };
             for program in git_child_commands(self, tree, sub, args, &entries) {
@@ -1767,8 +1792,10 @@ impl<'a> Guard<'a> {
                         GitRead::Ok(dir) => Some(dir),
                         GitRead::Failed => (self.env)("GIT_EXEC_PATH").map(|dir| tree.join(dir)),
                         GitRead::TimedOut => {
+                            self.note_slow_git(&git.program);
                             return Some(format!(
-                                "`git {sub}`, whose exec path the guard ran out of time to read"
+                                "`git {sub}`, whose exec path `{}` ran out of time to return",
+                                git.program.display()
                             ));
                         }
                     };
@@ -1795,10 +1822,7 @@ impl<'a> Guard<'a> {
     fn push_target_refused(&self, tree: &Path, remote: &str) -> Option<String> {
         let home = (self.env)("HOME").or_else(|| (self.env)("USERPROFILE"));
         let Some(configs) = self.configs(tree) else {
-            return Some(format!(
-                "`git push {remote}` in `{}`, whose effective config the guard couldn't read",
-                tree.display()
-            ));
+            return Some(self.unreadable_config(&format!("`git push {remote}`"), tree));
         };
         let named = format!("remote.{remote}.");
         let known = (configs.iter().flat_map(|entries| entries.iter()))
@@ -2359,10 +2383,7 @@ or a program",
     // WHY: a `remote.<name>.fetch` into `refs/heads/` makes a plain `git fetch` move shared branches.
     fn fetch_mapping_refused(&self, tree: &Path) -> Option<String> {
         let Some(configs) = self.configs(tree) else {
-            return Some(format!(
-                "`git fetch` in `{}`, whose effective config the guard couldn't read",
-                tree.display()
-            ));
+            return Some(self.unreadable_config("`git fetch`", tree));
         };
         configs
             .iter()
@@ -2534,15 +2555,22 @@ config maps a push elsewhere)"
             _ => None,
         };
         let unscoped = match &self.roots {
-            None => {
+            None => std::borrow::Cow::Borrowed(
                 " The guard couldn't load the Lead's write scope from the server in time, so \
-it treated every folder as the main checkout: retry the call."
-            }
-            Some(Roots { named: None, .. }) => {
-                " The guard couldn't read git's config, which can name files git runs, so it \
-treated every folder as the main checkout."
-            }
-            Some(_) => "",
+it treated every folder as the main checkout: retry the call.",
+            ),
+            Some(Roots { named: None, .. }) => match self.slow_git.borrow().as_ref() {
+                Some(path) => std::borrow::Cow::Owned(format!(
+                    " The guard ran out of time reading git's config from `{}`, which can name \
+files git runs, so it treated every folder as the main checkout.",
+                    path.display()
+                )),
+                None => std::borrow::Cow::Borrowed(
+                    " The guard couldn't read git's config, which can name files git runs, so it \
+treated every folder as the main checkout.",
+                ),
+            },
+            Some(_) => std::borrow::Cow::Borrowed(""),
         };
         refused.map(|what| {
             let slow = match self.links_out_of_time() {

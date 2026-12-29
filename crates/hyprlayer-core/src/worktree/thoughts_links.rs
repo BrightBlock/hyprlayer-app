@@ -116,6 +116,28 @@ pub fn inspect_thoughts(
     })
 }
 
+pub fn has_foreign_thoughts_entries(worktree: &Path, effective: &EffectiveConfig) -> bool {
+    let thoughts_dir = worktree.join(super::THOUGHTS_DIR);
+    let Ok(entries) = std::fs::read_dir(&thoughts_dir) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if matches!(
+            name.as_str(),
+            ".git" | ".DS_Store" | "Thumbs.db" | "desktop.ini" | "searchable"
+        ) {
+            return false;
+        }
+        let path = entry.path();
+        let is_managed_link = (name == "shared"
+            || name == "global"
+            || (!effective.user.is_empty() && name == effective.user))
+            && (entry.file_type().is_ok_and(|t| t.is_symlink()) || is_junction(&path));
+        !is_managed_link
+    })
+}
+
 fn ensure_real_thoughts_dir(thoughts_dir: &Path) -> Result<std::fs::File> {
     match std::fs::create_dir(thoughts_dir) {
         Ok(()) => {}

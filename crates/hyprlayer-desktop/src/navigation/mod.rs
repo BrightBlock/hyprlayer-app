@@ -567,7 +567,13 @@ impl Navigation {
             );
             cx.new(|cx| System::new(nav, connection, io, store, window, cx))
         };
-        let archived = services.archived.clone();
+        let archived = list(
+            &[Topic::Workstreams],
+            fetch(|c: Arc<RpcClient>, ()| async move { c.list_archived_workstreams().await }),
+            &connection,
+            &io,
+            cx,
+        );
         // A project import changes the config (Bootstrap); its Lead lists before any session runs.
         // The Lead's harness is a setting, so a Settings change re-reads it.
         let leads = list(

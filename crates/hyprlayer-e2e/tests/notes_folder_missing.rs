@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use hyprlayer_core::runtime::library::CreateDocumentRequest;
 use hyprlayer_core::runtime::projects::ThoughtsSource;
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
+use hyprlayer_e2e::symlinks::folder_link;
 use hyprlayer_e2e::{Journey, Request, Sandbox, Server, json, native, text};
 use hyprlayer_proto::WireError;
 
@@ -332,6 +333,186 @@ async fn notes_folder_missing() {
             json!({ "linked": linked, "refused": taken.err().map(|e| e.message) }),
         );
     }
+
+    j.step("importing or cloning repos with existing thoughts layouts matches main across notes states");
+    let saved_cfg = sandbox.read(&sandbox.cli_config()).expect("CLI config");
+    let outside = sandbox.home.join("outside-target");
+    std::fs::create_dir_all(&outside).expect("create outside dir");
+    std::fs::write(outside.join("keep.txt"), "keep\n").expect("write keep.txt");
+
+    let missing_notes = sandbox.fixture_repo(
+        "missing-notes",
+        &[
+            ("repos/other/shared/a.md", "# a\n"),
+            ("global/.gitkeep", ""),
+        ],
+    );
+    std::fs::remove_dir_all(missing_notes.join("repos")).expect("remove synced repos dir");
+
+    let set_notes_backend = |target: &Path| {
+        let mut parsed: serde_json::Value =
+            serde_json::from_str(&saved_cfg).expect("parse CLI config");
+        parsed["thoughts"]["backend"] = json!({
+            "kind": "git",
+            "thoughtsRepo": target,
+            "reposDir": "repos",
+            "globalDir": "global",
+        });
+        std::fs::write(sandbox.cli_config(), parsed.to_string()).expect("write CLI config");
+    };
+
+    let mut matrix = serde_json::Map::new();
+    let mut all_matched = true;
+    for (state_name, notes_target, expect_none_ok) in [
+        ("healthy", &notes, true),
+        ("missing", &missing_notes, false),
+        ("code", &plain, false),
+    ] {
+        set_notes_backend(notes_target);
+        for layout in [
+            "none",
+            "plain_file",
+            "untracked_link_out",
+            "link_into_notes",
+            "tracked_link",
+            "tracked_dir",
+        ] {
+            let repo_name = format!("m-{state_name}-{layout}");
+            let src = match layout {
+                "plain_file" => sandbox.fixture_repo(
+                    &repo_name,
+                    &[("README.md", "# r\n"), ("thoughts", "plain\n")],
+                ),
+                "tracked_dir" => sandbox.fixture_repo(
+                    &repo_name,
+                    &[("README.md", "# r\n"), ("thoughts/note.md", "# note\n")],
+                ),
+                _ => sandbox.fixture_repo(&repo_name, &[("README.md", "# r\n")]),
+            };
+            if layout == "untracked_link_out" {
+                folder_link(&outside, src.join("thoughts")).expect("link outside");
+            } else if layout == "link_into_notes" {
+                folder_link(notes_target, src.join("thoughts")).expect("link into notes");
+            } else if layout == "tracked_link" {
+                let target_str = outside.display().to_string();
+                let oid = std::process::Command::new("git")
+                    .args([
+                        "-C",
+                        &src.display().to_string(),
+                        "hash-object",
+                        "-w",
+                        "--stdin",
+                    ])
+                    .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::piped())
+                    .spawn()
+                    .and_then(|mut child| {
+                        use std::io::Write;
+                        child
+                            .stdin
+                            .take()
+                            .expect("stdin")
+                            .write_all(target_str.as_bytes())?;
+                        child.wait_with_output()
+                    })
+                    .expect("hash-object");
+                let oid = String::from_utf8_lossy(&oid.stdout).trim().to_string();
+                sandbox.git(
+                    &src,
+                    &[
+                        "update-index",
+                        "--add",
+                        "--cacheinfo",
+                        &format!("120000,{oid},thoughts"),
+                    ],
+                );
+                sandbox.git(&src, &["commit", "-qm", "track thoughts link"]);
+                folder_link(&outside, src.join("thoughts")).expect("create tracked link in wt");
+            }
+
+            let want_ok = if layout == "none" {
+                expect_none_ok
+            } else {
+                true
+            };
+            let imp = j
+                .call(
+                    &client,
+                    Request::ImportProject {
+                        path: src.display().to_string(),
+                        branch: None,
+                        directory_name: None,
+                        thoughts_dir: None,
+                        profile: None,
+                        bootstrap_user: None,
+                    },
+                )
+                .await;
+            let imp_ok = imp.is_ok();
+            let imp_match = imp_ok == want_ok;
+            if imp_ok {
+                let _ = j
+                    .call(
+                        &client,
+                        Request::RemoveProject {
+                            path: src.display().to_string(),
+                            delete_files: false,
+                        },
+                    )
+                    .await;
+            }
+
+            let clone_match = if matches!(layout, "untracked_link_out" | "link_into_notes") {
+                true
+            } else {
+                let dest_parent = sandbox.home.join(format!("clones-{state_name}"));
+                std::fs::create_dir_all(&dest_parent).expect("clone parent");
+                let clone_name = format!("cl-{state_name}-{layout}");
+                let cloned_dir = dest_parent.join(&clone_name);
+                let cl = j
+                    .call(
+                        &client,
+                        Request::CloneProject {
+                            url: src.display().to_string(),
+                            location: Some(dest_parent.display().to_string()),
+                            name: Some(clone_name),
+                            thoughts_dir: None,
+                            profile: None,
+                            bootstrap_user: None,
+                        },
+                    )
+                    .await;
+                let cl_ok = cl.is_ok();
+                let dir_exists = cloned_dir.is_dir();
+                if cl_ok {
+                    let _ = j
+                        .call(
+                            &client,
+                            Request::RemoveProject {
+                                path: cloned_dir.display().to_string(),
+                                delete_files: false,
+                            },
+                        )
+                        .await;
+                }
+                cl_ok == want_ok && dir_exists == want_ok
+            };
+
+            let outside_clean = names_in(&outside) == ["keep.txt"];
+            let row_ok = imp_match && clone_match && outside_clean;
+            all_matched &= row_ok;
+            matrix.insert(
+                format!("{state_name}:{layout}"),
+                json!({ "importOk": imp_ok, "cloneMatched": clone_match, "outsideClean": outside_clean }),
+            );
+        }
+    }
+    std::fs::write(sandbox.cli_config(), saved_cfg).expect("restore CLI config");
+    j.guard(
+        "every thoughts layout matches main on import and clone without writing behind links or rolling back blocked clones",
+        all_matched,
+        serde_json::Value::Object(matrix),
+    );
     j.finish();
 }
 

@@ -524,52 +524,83 @@ fn gpui_review_drafts() {
         json!({ "texts": texts(&d) }),
     );
 
-    j.step("archiving a workstream keeps its review drafts for restore, and deleting removes them");
+    j.step("another client restoring a workstream preserves its draft, and deleting another prunes only the deleted one on relaunch");
+    let victim_view = io
+        .handle()
+        .block_on(create_workstream(&mut j, &client, &project, "Victim"));
+    let (victim, victim_wt) = (
+        text(&victim_view, "/item/id"),
+        PathBuf::from(text(&victim_view, "/item/worktreePath")),
+    );
+    write(&victim_wt, A, &body("a", Some("victim edit")));
+    if !review(&shell.dump()).is_null() {
+        shell.chord("ws.review");
+        let _ = shell.wait(SETTLE, |d| review(d).is_null());
+    }
+    let opened_victim = open_review(&mut shell, &victim);
+    let drafted_victim = draft(&mut shell, "diff-add:m:6", "line:m:6", "Victim draft");
     let drafts_file = shell.config_dir.join("native-review-drafts.json");
-    let had_other = std::fs::read_to_string(&drafts_file)
-        .map(|raw| raw.contains(&other))
-        .unwrap_or(false);
+    let (saved_both, _) = shell.wait(SETTLE, |_| {
+        std::fs::read_to_string(&drafts_file)
+            .is_ok_and(|raw| raw.contains(&other) && raw.contains(&victim))
+    });
     io.handle()
         .block_on(client.archive_workstream(other.clone(), true))
-        .expect("archive workstream");
-    let (archived_shown, _) = shell.wait(SETTLE, |d| {
-        d["shell"]["archived"]
-            .as_array()
-            .is_some_and(|list| list.iter().any(|w| w == &other))
+        .expect("archive X");
+    io.handle()
+        .block_on(client.archive_workstream(victim.clone(), true))
+        .expect("archive Y");
+    let (both_archived, _) = shell.wait(SETTLE, |d| {
+        d["shell"]["archived"].as_array().is_some_and(|list| {
+            list.iter().any(|w| w == &other) && list.iter().any(|w| w == &victim)
+        })
     });
-    let kept_while_archived = std::fs::read_to_string(&drafts_file)
+    let second_client = server.client();
+    io.handle()
+        .block_on(second_client.restore_workstream(other.clone(), None))
+        .expect("second client restores X");
+    let (restored_visible, _) = shell.wait(SETTLE, |d| {
+        d["lists"]["workstreams"]
+            .as_array()
+            .is_some_and(|list| list.iter().any(|w| w["key"] == json!(other)))
+    });
+    io.handle()
+        .block_on(client.delete_archived_workstream(victim.clone()))
+        .expect("A deletes Y");
+    let kept_before_relaunch = std::fs::read_to_string(&drafts_file)
         .map(|raw| raw.contains(&other))
         .unwrap_or(false);
-    io.handle()
-        .block_on(client.restore_workstream(other.clone(), None))
-        .expect("restore workstream");
     let mut shell = shell.relaunch(&io, &sandbox);
+    let (victim_pruned, _) = shell.wait(SETTLE, |_| {
+        std::fs::read_to_string(&drafts_file)
+            .map(|raw| !raw.contains(&victim))
+            .unwrap_or(false)
+    });
+    let kept_after_relaunch = std::fs::read_to_string(&drafts_file)
+        .map(|raw| raw.contains(&other))
+        .unwrap_or(false);
     let opened_restored = open_review(&mut shell, &other);
     let (draft_returned, _) = shell.wait(SETTLE, |d| composer(d, "Same body").is_some());
-    io.handle()
-        .block_on(client.archive_workstream(other.clone(), true))
-        .expect("archive workstream again");
-    io.handle()
-        .block_on(client.delete_archived_workstream(other.clone()))
-        .expect("delete archived workstream");
-    let (pruned, _) = shell.wait(SETTLE, |_| {
-        std::fs::read_to_string(&drafts_file)
-            .map(|raw| !raw.contains(&other))
-            .unwrap_or(true)
-    });
     j.guard(
-        "unsent drafts survive archive and return on restore, then are pruned once deleted",
-        had_other
-            && archived_shown
-            && kept_while_archived
+        "restore updates the other window, X's draft survives, and Y's draft is pruned on relaunch",
+        opened_victim
+            && drafted_victim
+            && saved_both
+            && both_archived
+            && restored_visible
+            && kept_before_relaunch
+            && victim_pruned
+            && kept_after_relaunch
             && opened_restored
-            && draft_returned
-            && pruned,
+            && draft_returned,
         json!({
-            "hadBefore": had_other,
-            "keptWhileArchived": kept_while_archived,
+            "savedBoth": saved_both,
+            "bothArchived": both_archived,
+            "restoredVisible": restored_visible,
+            "keptBeforeRelaunch": kept_before_relaunch,
+            "victimPruned": victim_pruned,
+            "keptAfterRelaunch": kept_after_relaunch,
             "returnedOnRestore": draft_returned,
-            "removedAfterDelete": pruned,
         }),
     );
 
