@@ -2796,11 +2796,7 @@ fn gpui_merge_line() {
     let merged_col = column(&shell.dump(), "merged");
     let merged_four: Vec<String> = merged_col
         .iter()
-        .filter(|id| {
-            [&ws[5].id, &ws[3].id, &ws[1].id, &ws[4].id]
-                .iter()
-                .any(|want| *want == *id)
-        })
+        .filter(|id| [&ws[5].id, &ws[3].id, &ws[1].id, &ws[4].id].contains(id))
         .cloned()
         .collect();
     let merged_order_ok = merged_four
@@ -3412,8 +3408,7 @@ fn gpui_merge_line() {
             .any(|a| {
                 a["op"] == "move"
                     && a["payload"]["workstreamId"] == ws[5].id
-                    && a["payload"]["place"]
-                        == json!({ "kind": "after", "workstreamId": ws[3].id })
+                    && a["payload"]["place"] == json!({ "kind": "after", "workstreamId": ws[3].id })
             })
     });
     let from_ws4 = center_of(&mut shell, &format!("card:{}", ws[4].id));
@@ -3471,31 +3466,15 @@ fn gpui_merge_line() {
             && painted(d, "changes-pr-github-checks")
             && !painted(d, "changes-pr-merge-reason")
     });
-    let hover_tips_drawn = |shell: &mut Shell, id: &str| -> Vec<String> {
-        shell.move_to(point(px(600.0), px(300.0)));
-        shell.advance_clock(Duration::from_millis(400));
-        shell.next_frames(2);
-        let Some(at) = shell.bounds_of(id).map(|b| b.center()) else {
-            return Vec::new();
-        };
-        shell.move_to(at);
-        shell.advance_clock(Duration::from_millis(800));
-        shell.next_frames(2);
-        shell.dump()["painted"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|p| p.as_str()?.strip_prefix("tooltip:").map(str::to_string))
-            .collect()
-    };
-    let closed_tips = hover_tips_drawn(&mut shell, "changes-pr-merge");
+    let closed_tips = shell.hover_tips("changes-pr-merge");
     let tip_shown_closed = closed_tips
         .iter()
         .any(|t| t.contains("Put in the merge queue"));
     shell.click("changes-pr-merge");
     let (menu_opened, _) = shell.wait(SETTLE, |d| painted(d, "changes-pr-merge:squash"));
-    let open_tips = hover_tips_drawn(&mut shell, "changes-pr-merge");
-    let no_tip_while_open = open_tips.is_empty();
+    let open_tips = shell.hover_tips("changes-pr-merge");
+    let no_tip_while_open =
+        open_tips.is_empty() && painted(&shell.dump(), "changes-pr-merge:squash");
     shell.click("changes-pr-merge:squash");
     let (queued_keeps_checks, _) = shell.wait(SETTLE, |d| {
         d["shell"]["changes"]["pr"]["merge"]["inLine"] == json!("Queue 1")
@@ -3552,9 +3531,7 @@ fn gpui_merge_line() {
         d["shell"]["board"]["view"] == json!("triage")
             && d["shell"]["board"]["triage"]["needs_you"]
                 .as_array()
-                .is_some_and(|a| {
-                    a.contains(&json!(ws[0].id)) && a.contains(&json!(ws[1].id))
-                })
+                .is_some_and(|a| a.contains(&json!(ws[0].id)) && a.contains(&json!(ws[1].id)))
     });
     shell.click("board-view-table");
     shell.wait(SETTLE, |d| {
@@ -3662,9 +3639,9 @@ fn gpui_merge_line() {
     });
     let stack_pop = &d_stack_conf["shell"]["board"]["mergeLine"]["detailPopover"];
     let stack_hint_ok = stack_pop["stateLabel"] == json!("Conflicts with main")
-        && stack_pop["hint"]
-            .as_str()
-            .is_some_and(|h| h.contains("Merge main into this branch") && h.contains("keeps its place"));
+        && stack_pop["hint"].as_str().is_some_and(|h| {
+            h.contains("Merge main into this branch") && h.contains("keeps its place")
+        });
     shell.key("escape");
     shell.wait(SETTLE, |d| !painted(d, "merge-detail"));
     shell.right_click(&format!("card:{}", ws[5].id));
@@ -3758,6 +3735,245 @@ fn gpui_merge_line() {
             "noMenuActions": disc_no_menu_actions,
             "noDrag": disc_no_drag,
             "reconnected": reconnected_ok,
+        }),
+    );
+
+    j.step("round 2 item 11: column clamp on mid-drag card departure never counts as user scroll");
+    open_pr(&gh.state, "gift-cards", ready_pr(418, "main"));
+    io.handle()
+        .block_on(client.attach_workstream_pr(ws[6].id.clone(), 418))
+        .expect("re-attach ws6 pr for item 11");
+    shell.wait(SETTLE, |d| {
+        let rev = column(d, "review");
+        rev.contains(&ws[2].id)
+            && rev.contains(&ws[3].id)
+            && rev.contains(&ws[4].id)
+            && rev.contains(&ws[5].id)
+            && rev.contains(&ws[6].id)
+    });
+    let clamp_line_before = MergeLine {
+        project_path: project.clone(),
+        target: "main".to_string(),
+        state: MergeLineState::Running,
+        groups: Vec::new(),
+        in_line: vec![entry(
+            &ws[2],
+            MergeEntryState::Waiting { place: 1 },
+            None,
+            true,
+            vec![],
+            None,
+        )],
+        out: Vec::new(),
+    };
+    let bottom_ws = column(&shell.dump(), "review")
+        .into_iter()
+        .rfind(|id| id != &ws[2].id)
+        .expect("bottom unqueued review card");
+    let clamp_previews = HashMap::from([(
+        bottom_ws.clone(),
+        MergeJoinPreview {
+            target: "main".to_string(),
+            method: MergeMethod::Squash,
+            places: MergePlaces {
+                next: true,
+                after: vec![ws[2].id.clone()],
+            },
+            refusal: None,
+        },
+    )]);
+    seed_merge_state(
+        &mut shell,
+        Some(TestMergeState {
+            enabled: true,
+            lines: HashMap::from([(project.clone(), vec![clamp_line_before])]),
+            previews: clamp_previews.clone(),
+            methods: HashMap::from([(project.clone(), MergeMethod::Squash)]),
+            refuse_next: None,
+            actions: Vec::new(),
+        }),
+    );
+    shell.resize(1440.0, 440.0);
+    shell.next_frames(4);
+    let rev_center = center_of(&mut shell, "column:review");
+    for _ in 0..4 {
+        dispatch_pointer(
+            &mut shell,
+            [PlatformInput::Scroll(ScrollEvent {
+                position: rev_center,
+                delta: ScrollDelta::Pixels(point(px(0.0), px(-200.0))),
+                ..Default::default()
+            })],
+        );
+    }
+    let (clamp_scrolled_bottom, d_clamp_scroll) = shell.wait(SETTLE, |d| {
+        d["shell"]["board"]["mergeLine"]["reviewScrollY"]
+            .as_f64()
+            .is_some_and(|y| y < -20.0)
+            && painted(d, &format!("card:{bottom_ws}"))
+    });
+    let scroll_before_clamp = d_clamp_scroll["shell"]["board"]["mergeLine"]["reviewScrollY"]
+        .as_f64()
+        .unwrap_or(0.0);
+    let from_bottom = center_of(&mut shell, &format!("card:{bottom_ws}"));
+    let slight_up = point(from_bottom.x, from_bottom.y - px(7.0));
+    begin_drag(&mut shell, from_bottom, slight_up);
+    let (clamp_drag_active_no_gap, _) = shell.wait(SETTLE, |d| {
+        d["shell"]["board"]["mergeLine"]["dragging"] == json!(bottom_ws)
+            && d["shell"]["board"]["mergeLine"]["hoveredSlot"].is_null()
+            && !painted(d, "merge-drag-gap")
+    });
+    let clamp_line_after = MergeLine {
+        project_path: project.clone(),
+        target: "main".to_string(),
+        state: MergeLineState::Running,
+        groups: Vec::new(),
+        in_line: Vec::new(),
+        out: vec![entry(
+            &ws[2],
+            MergeEntryState::Merged { at: now_r2 },
+            None,
+            false,
+            vec![],
+            None,
+        )],
+    };
+    seed_merge_state(
+        &mut shell,
+        Some(TestMergeState {
+            enabled: true,
+            lines: HashMap::from([(project.clone(), vec![clamp_line_after])]),
+            previews: clamp_previews,
+            methods: HashMap::from([(project.clone(), MergeMethod::Squash)]),
+            refuse_next: None,
+            actions: Vec::new(),
+        }),
+    );
+    let (column_clamped, _) = shell.wait(SETTLE, |d| {
+        d["shell"]["board"]["mergeLine"]["reviewScrollY"]
+            .as_f64()
+            .is_some_and(|y| y > scroll_before_clamp + 20.0)
+    });
+    shell.next_frames(3);
+    dispatch_pointer(
+        &mut shell,
+        [PlatformInput::Scroll(ScrollEvent {
+            position: rev_center,
+            delta: ScrollDelta::Pixels(point(px(0.0), px(-4.0))),
+            ..Default::default()
+        })],
+    );
+    shell.next_frames(3);
+    let d_after_tick = shell.dump();
+    let tick_kept_no_gap = d_after_tick["shell"]["board"]["mergeLine"]["hoveredSlot"].is_null()
+        && !painted(&d_after_tick, "merge-drag-gap");
+    release_drag(&mut shell, slight_up);
+    shell.next_frames(3);
+    let clamp_release_no_join =
+        shell.nav(|n, _, cx| n.services.merge_lines.read(cx).test_actions().is_empty());
+    shell.resize(1440.0, 900.0);
+    shell.next_frames(3);
+    j.guard(
+        "column scroll clamp when a card above leaves mid-drag never counts as user scroll or joins on release",
+        clamp_scrolled_bottom
+            && clamp_drag_active_no_gap
+            && column_clamped
+            && tick_kept_no_gap
+            && clamp_release_no_join,
+        json!({
+            "scrolledBottom": clamp_scrolled_bottom,
+            "dragActiveNoGap": clamp_drag_active_no_gap,
+            "columnClamped": column_clamped,
+            "tickKeptNoGap": tick_kept_no_gap,
+            "releaseNoJoin": clamp_release_no_join,
+        }),
+    );
+
+    j.step(
+        "round 2 item 12: Escape closes topmost layer first between side drawer and output panel",
+    );
+    let mut esc_line = sample_main_line(&project, &ws, now_r2);
+    esc_line.out = vec![entry(
+        &ws[5],
+        MergeEntryState::Failed {
+            check: "cargo test".to_string(),
+            output_tail: "test failed".to_string(),
+            since: now_r2 - 60_000.0,
+        },
+        None,
+        false,
+        vec![],
+        None,
+    )];
+    seed_merge_state(
+        &mut shell,
+        Some(TestMergeState {
+            enabled: true,
+            lines: HashMap::from([(project.clone(), vec![esc_line])]),
+            previews: HashMap::new(),
+            methods: HashMap::from([(project.clone(), MergeMethod::Squash)]),
+            refuse_next: None,
+            actions: Vec::new(),
+        }),
+    );
+    shell.resize(600.0, 900.0);
+    let (esc_compact, _) = shell.wait(SETTLE, |d| d["shell"]["compact"] == json!(true));
+    let _ = shell.chord("view.toggleProjectSidebar");
+    let (drawer_first, _) = shell.wait(SETTLE, |d| d["shell"]["drawer"] == json!("project"));
+    let board_entity = shell.nav(|n, _, _| n.board.clone());
+    let ws5_for_esc = ws[5].id.clone();
+    shell.cx.update_entity(&board_entity, |b, cx| {
+        b.toggle_detail_popover(ws5_for_esc.clone(), cx);
+    });
+    let (detail_over_drawer, _) = shell.wait(SETTLE, |d| {
+        painted(d, "merge-detail") && d["shell"]["drawer"] == json!("project")
+    });
+    shell.nav(|_, window, cx| window.blur(cx));
+    shell.key("escape");
+    let (esc1_closed_detail_kept_drawer, _) = shell.wait(SETTLE, |d| {
+        !painted(d, "merge-detail") && d["shell"]["drawer"] == json!("project")
+    });
+    shell.key("escape");
+    let (esc2_closed_drawer, _) = shell.wait(SETTLE, |d| d["shell"]["drawer"].is_null());
+
+    let ws5_for_esc2 = ws[5].id.clone();
+    shell.cx.update_entity(&board_entity, |b, cx| {
+        b.toggle_detail_popover(ws5_for_esc2.clone(), cx);
+    });
+    let (detail_first, _) = shell.wait(SETTLE, |d| painted(d, "merge-detail"));
+    let _ = shell.chord("view.toggleProjectSidebar");
+    let (drawer_over_detail, _) = shell.wait(SETTLE, |d| {
+        d["shell"]["drawer"] == json!("project") && painted(d, "merge-detail")
+    });
+    shell.key("escape");
+    let (esc3_closed_drawer_kept_detail, _) = shell.wait(SETTLE, |d| {
+        d["shell"]["drawer"].is_null() && painted(d, "merge-detail")
+    });
+    shell.key("escape");
+    let (esc4_closed_detail, _) = shell.wait(SETTLE, |d| !painted(d, "merge-detail"));
+    shell.resize(1440.0, 900.0);
+    shell.next_frames(3);
+    j.guard(
+        "Escape closes output panel before older side drawer when focus is outside board, and drawer before older output panel",
+        esc_compact
+            && drawer_first
+            && detail_over_drawer
+            && esc1_closed_detail_kept_drawer
+            && esc2_closed_drawer
+            && detail_first
+            && drawer_over_detail
+            && esc3_closed_drawer_kept_detail
+            && esc4_closed_detail,
+        json!({
+            "compact": esc_compact,
+            "drawerFirst": drawer_first,
+            "detailOverDrawer": detail_over_drawer,
+            "esc1ClosedDetailKeptDrawer": esc1_closed_detail_kept_drawer,
+            "esc2ClosedDrawer": esc2_closed_drawer,
+            "detailFirst": detail_first,
+            "drawerOverDetail": drawer_over_detail,
+            "esc3ClosedDrawerKeptDetail": esc3_closed_drawer_kept_detail,
+            "esc4ClosedDetail": esc4_closed_detail,
         }),
     );
 
@@ -4651,14 +4867,12 @@ mod capture {
             .cx
             .read_entity(&shell.desktop, |d, _| d.navigation.clone());
         let p_disc = project.clone();
-        let _ = shell
-            .cx
-            .update_window(shell.window.into(), |_, _, cx| {
-                nav.update(cx, |n, cx| {
-                    n.changes = None;
-                    n.go(Route::project(&p_disc), cx);
-                });
+        let _ = shell.cx.update_window(shell.window.into(), |_, _, cx| {
+            nav.update(cx, |n, cx| {
+                n.changes = None;
+                n.go(Route::project(&p_disc), cx);
             });
+        });
         shell.cx.run_until_parked();
         shell.wait(SETTLE, |d| painted(d, &card0));
         let mut disc_line = sample_needs_ok_line(&project, &ws, now);

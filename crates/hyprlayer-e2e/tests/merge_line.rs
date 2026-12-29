@@ -634,7 +634,9 @@ async fn merge_line_clean_group() {
         json!({ "cleaned": cleaned }),
     );
 
-    j.step("when the PR watcher sees checks finish on a waiting PR, the queue wakes well before 60s");
+    j.step(
+        "when the PR watcher sees checks finish on a waiting PR, the queue wakes well before 60s",
+    );
     gh.push(&sandbox, "woke", "main", &[("woke", "work\n")]);
     open_pr(&gh.state, "woke", not_yet(4));
     let woke = workstream(&mut j, &c, &project, "woke").await;

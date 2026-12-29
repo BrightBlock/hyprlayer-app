@@ -326,6 +326,128 @@
         }
       ],
       "step": "item 12: failure card trigger, output/conflict/target-fails popovers, narrow window fit, and github_checks_pending"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "dropMatchesGap": true,
+            "lockCancelled": true,
+            "lockStarted": true,
+            "recomputed": true,
+            "started": true
+          },
+          "guard": "mid-drag board changes recompute drop slots so drop matches gap and cancel if held card locks",
+          "ok": true
+        }
+      ],
+      "step": "round 2 item 1: mid-drag board updates recompute slots, keep drop equal to gap, and cancel if held card locks"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "canMerge": true,
+            "closedTips": [
+              "Put in the merge queue. Merges once requirements are met"
+            ],
+            "menuOpened": true,
+            "noTipOpen": true,
+            "openTips": [],
+            "queuedKeepsChecks": true,
+            "reason": "Put in the merge queue. Merges once requirements are met",
+            "tipClosed": true
+          },
+          "guard": "pending checks can join from Changes panel with quiet GitHub checks and no tooltip over open menu",
+          "ok": true
+        }
+      ],
+      "step": "round 2 items 2 and 3: Changes panel queues pending checks with quiet GitHub checks and hides Merge tooltip while menu is open"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "tableNeedsOk": true,
+            "tableStopped": true,
+            "tableWs0State": "Needs you",
+            "triageIdleHasWs0": false,
+            "triageNeedsOk": true,
+            "triageStopped": true
+          },
+          "guard": "NeedsOk and stopped-queue first card appear under Needs you in Triage and Table",
+          "ok": true
+        }
+      ],
+      "step": "round 2 item 4: Triage and Table show NeedsOk and stopped-queue first card under Needs you"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "draftDisabledOk": true,
+            "draftNoJoin": true,
+            "stackConfOpened": true,
+            "stackHintOk": true
+          },
+          "guard": "stacked conflict detail panel guides merging target and draft menu shows disabled Merge",
+          "ok": true
+        }
+      ],
+      "step": "round 2 items 7 and 9: stacked conflict panel instructs merging target and draft PR shows disabled Merge"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "disconnected": true,
+            "keepsQueue": true,
+            "noDrag": true,
+            "noMenuActions": true,
+            "readyBeforeCut": true,
+            "reconnected": true
+          },
+          "guard": "disconnect keeps last-known queue cards and numbers with no actions, and reconnect restores actions",
+          "ok": true
+        }
+      ],
+      "step": "round 2 item 10: disconnecting preserves queue state and hides actions"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "columnClamped": true,
+            "dragActiveNoGap": true,
+            "releaseNoJoin": true,
+            "scrolledBottom": true,
+            "tickKeptNoGap": true
+          },
+          "guard": "column scroll clamp when a card above leaves mid-drag never counts as user scroll or joins on release",
+          "ok": true
+        }
+      ],
+      "step": "round 2 item 11: column clamp on mid-drag card departure never counts as user scroll"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "compact": true,
+            "detailFirst": true,
+            "detailOverDrawer": true,
+            "drawerFirst": true,
+            "drawerOverDetail": true,
+            "esc1ClosedDetailKeptDrawer": true,
+            "esc2ClosedDrawer": true,
+            "esc3ClosedDrawerKeptDetail": true,
+            "esc4ClosedDetail": true
+          },
+          "guard": "Escape closes output panel before older side drawer when focus is outside board, and drawer before older output panel",
+          "ok": true
+        }
+      ],
+      "step": "round 2 item 12: Escape closes topmost layer first between side drawer and output panel"
     }
   ]
 }
