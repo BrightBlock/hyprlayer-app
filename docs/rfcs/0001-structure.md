@@ -1,345 +1,24 @@
 # RFC 0001: Structure of a workflow plugin
 
-- **Status:** Draft, 2026-12-29. Nothing here is built.
-- **Belongs to:** [`0001-workflow-plugins.md`](0001-workflow-plugins.md), which covers why, trust, gates and phases. This file covers the folder, the flow file, and how changes layer.
+- **Status:** Draft, revised 2026-12-29 after two outside reviews. Nothing here is built.
+- **Belongs to:** [`0001-workflow-plugins.md`](0001-workflow-plugins.md), which covers why, trust, gates and phases.
+- **Examples:** [`0001-structure-examples.md`](0001-structure-examples.md) has five complete plugins, and what doesn't fit.
 
-## The design in one minute
+## The format on one screen
 
-A plugin is a folder of skills plus one file, `workflow.toml`. The file lists the stages in order and says four things about each: **what it runs, what its agent may do, who runs it, and what it must leave behind**.
-
-Stage names are free. What a stage leaves behind comes from a fixed list of six **results**, and Hyprlayer checks for the result itself. So any skill can sit on any stage, and the app still knows when to light the next one.
-
-A project file or your own file has the same format and holds only what differs. Everything you leave out keeps following the plugin, updates included.
-
-## 1. The folder
+A plugin is a folder of skills plus one file, `workflow.toml`:
 
 ```
 fast-lane/
   plugin.json                       name, version, what it requires
-  workflow.toml                     the flow (optional)
+  workflow.toml                     the flow
   skills/security-review/SKILL.md   the instructions agents read
 ```
 
-- This is the layout skill plugins already use, plus `workflow.toml`. A `plugin.json` under `.claude-plugin/` is read too.
-- A plugin without `workflow.toml` only supplies skills. pstack is one today.
-- A flow can live apart from the skills it names. Until pstack ships a `workflow.toml`, example 3 works from another plugin, a project or your own file, unchanged.
-- `requires` in `plugin.json` gives the oldest server, and other plugins it needs with their oldest version. A missing one is named before you accept.
-- Hyprlayer hands an agent the whole plugin folder, because skills read files beside them. Hooks and tool servers in it need their own yes.
-
-## 2. A stage
-
-| Card | Keys | Meaning |
-|---|---|---|
-| **Runs** | `skill`, `prompt`, `then` | A skill, your own instructions, or both. `then` is a skill for a second turn |
-| **May do** | `may` | What the agent is allowed. See below |
-| **Who** | `agent`, `model`, `effort` | Optional. Left out, it is the user's usual choice |
-| **Leaves** | `makes`, `back_to`, `lapses` | The result, where a "no" goes, and whether a later code change cancels a "yes" |
-| **Place** | `needs`, `after`, `off` | Optional. Where it sits, if not simply next in `flow` |
-
-**The first message** is the skill, what you typed, the `prompt`, what earlier stages left behind, and a **finish note**. Hyprlayer writes the finish note from `makes`, so a skill never has to know about Hyprlayer.
-
-**The six results.** A stage without `makes` is done when its agent finishes.
-
-| `makes` | Hyprlayer looks for | It also turns on |
-|---|---|---|
-| `research` | A research document for this workstream | Attaching it to the plan |
-| `plan` | A plan document for this workstream | Approve & build, progress by phase |
-| `changes` | Changes on the branch | Review notes; the plan becomes active |
-| `verdict` | A `## Validation Report` in the reply, ending `verdict: promote` or `verdict: block` | The findings card. Once every verdict stage says yes, Hyprlayer marks the plan implemented |
-| `commits` | Commits on the branch and nothing left uncommitted | |
-| `pr` | An open pull request | The board and the merge queue |
-
-A `promote` with open findings counts as a no. These six are also how a stage gets its *kind* in the main RFC: `plan` is a Plan, `verdict` is a Validate, and so on. A stage named after one of today's eight keeps that kind. One with neither, such as pstack's `investigate`, is a General.
-
-**Permissions.** `may = "everything"` means full access and no permission questions. Otherwise, each key is `yes`, `ask` or `no`, and **a key left out means `ask`**. Reading code, git history and web pages is always allowed.
-
-| Key | Covers |
-|---|---|
-| `edit` | Files in the worktree. Two more values: `docs` (plans and reports only) and `anywhere` (outside the worktree too) |
-| `run` | Commands |
-| `network` | Commands that reach the network |
-| `commit`, `push`, `pr` | `git commit`, `git push`, and everything `gh` does |
-| `skills` | Starting other skills by itself |
-
-If you pick a mode for one session, it decides between `yes` and `ask`. A `no` stays until you change the stage. How well each agent holds this is shown as enforced, approximate or not enforced, as the main RFC says.
-
-## 3. The flow
-
-- **Order** is the `flow` list. Each stage waits for the one before it. `needs = []` means it can start first; `needs = ["implement"]` names what it waits for.
-- **Skip once:** press Skip on the stage. **Skip always:** `off = true`. Either way the next stage stops waiting.
-- **Going back:** `back_to` names the stage that gets the findings. When the code changes, a verdict with `lapses = true` is no longer valid, so the check lights up again.
-- **Add a stage:** give it a name and `after = "validate"`. The next stage now waits for it. Two added after the same stage run in layer order, the most specific first.
-- **Stages for any time** go in `anytime`. They never light up by themselves. Revise is one.
-- **Work outside the flow** is a plain chat. It is today's General: it blocks nothing, is always there, and no file can remove it.
-
-The order is guidance, not a lock. A person can always start any stage. Hard gates come in the main RFC's Phase 4.
-
-## 4. Layers
-
-From strongest to weakest:
-
-| | Layer | Where it lives | Phase |
-|---|---|---|---|
-| 1 | **You, in this project** | Hyprlayer's settings, on the machine that runs the project | 2 |
-| 2 | **The repo** | `.hyprlayer/workflow.toml`, read from the project's base branch, never from a worktree | 3 |
-| 3 | **You, in every project** | Hyprlayer's settings | 2 |
-| 4 | **The plugin in use** | Hyprlayer's own copy, at a pinned version | 3 |
-| 5 | **Hyprlayer's own workflow** | Built in | 1 |
-
-- **For each card of each stage, the strongest layer that fills it in wins the whole card.** A new `skill` drops the old `prompt`, and a new `may` replaces the old one. So all of a stage's permissions are always written in one place, and never added up from two.
-- A plugin update reaches every card you didn't touch.
-- `flow` and `anytime` work the same way: the strongest layer that writes one wins it whole. `after` and `off` change one stage without copying the list. Our stages that a plugin's `flow` doesn't name are not shown.
-- The app shows, for each card, which layer it came from.
-- **Plugins have different stages.** A change to a stage that the flow in use doesn't have, or `after` one, is set aside there. The app shows it as "not used in this project". Your general change to Validate does nothing in a pstack project, which has Challenge instead.
-- An unknown key is an error, shown when you accept. An update that breaks one of your changes says so before you take it.
-
-**Nothing from others counts until you accept it.** You accept an exact version of a plugin or repo file, in the desktop. When the repo's file changes, the version you accepted stays in use until you accept the new one. No agent tool can accept, edit a layer or choose a plugin.
-
-### A different plugin for each project
-
-Yes, this makes sense, and it is how the Lead already works: one default engine, a project's own choice that beats it, and a rules file in the repo that counts only once the user turns it on. All of that is stored on the user's side. Plugins do the same, and add the yes to an exact version.
-
-```toml
-# Written by Hyprlayer's settings, on the machine that runs the project.
-
-use = "hyprlayer"                      # every project, unless named below
-
-[projects."~/code/shop-api"]
-use = "pstack"
-
-[projects."~/code/scratch"]
-use = "fast-lane"
-```
-
-- **Which plugin:** any of layers 1 to 3 may say `use`, and the strongest wins. With none, it is Hyprlayer's own.
-- **How you see it:** the project's header names the plugin, its version and why: "pstack 0.15.46, chosen by you for this project", "your default", or "suggested by the repo, accepted by you".
-- **One plugin owns the flow in a project.** Any number of others can supply skills, by name. To borrow a whole stage from another plugin, copy its few lines into the repo's file or yours; there is no link back to it. We do not offer a flow per workstream: Skip, `anytime` and a plain chat cover small jobs. Each workstream records its flow, so this can be added later.
-- **Accepting counts for one project.** Wide open in a scratch project says nothing about a work repo. Making a plugin your default asks once, and says "in every project".
-- **A repo's suggestion** is a `use` line in its file, with the source and exact commit in the project's lock file. A teammate sees "This repo suggests pstack. See what it may do." Until they accept, the project runs on their own choice.
-- **Work in flight** keeps the plugin and repo versions it started with, and says so, with a Move button. Your own changes apply the next time a stage starts, because you made them.
-- **Remote servers:** the choice, the copy and the yes live on the server that runs the project. The same repo on a laptop and on a server is two projects, and each asks.
-
-## 5. Names, missing skills, and agents
-
-- A skill is always written `plugin:skill`, also inside its own plugin. `project:x` is a skill in the repo and `mine:x` is one of yours. Two plugins can both have `review`. Two plugins cannot share a name; the second is refused at install.
-- **Not installed:** the stage shows it before you press anything, with Install, Choose another, or Use Hyprlayer's own. Nothing is swapped silently.
-- **An agent that can't run it:** `agent = "claude"` says what a skill is written for. If that agent isn't there, or can't receive the plugin, the stage says so and offers the ones that can.
-
-| | How the skill starts | Can it receive a plugin's skills today? |
-|---|---|---|
-| Claude | `/pstack:interrogate` as the first line | Yes, in chat and terminal |
-| Codex | "Use the `interrogate` skill" | Chat only |
-| OpenCode | A command, or the skill attached | Not for one chat; only skills installed for all of them |
-| Antigravity | "Use the `interrogate` skill" | Not yet; it gets one built-in skill |
-
-## 6. After you press Validate
-
-1. Hyprlayer works out the stage from the layers and keeps that copy with the session.
-2. It checks: accepted, skill installed, agent available. A problem stops here, with a remedy.
-3. A new chat opens with the first message and the permissions. The header shows what is in force and who set it.
-4. The agent works. A question to you is a normal pause.
-5. The turn ends and Hyprlayer looks for the result.
-
-| What it finds | What you see |
-|---|---|
-| A yes | Validate is ticked and Commit lights up |
-| A no | "Validation found 2 issues", with **Send to Implement**, Accept anyway |
-| Nothing it can use | "Validate finished without a verdict, so Commit isn't lit." **Ask for it**, Read it and decide myself, Run again, Skip |
-
-**Ask for it** sends the finish note again in the same chat, so the work isn't repeated. Hyprlayer never guesses a yes. For a plan, "Pick a document" takes the place of deciding yourself. If the code changes after a yes, the tick reads "passed, then the code changed", and Validate lights up again.
-
-## 7. The Lead
-
-- `spawn_agent` takes any stage name in the project's flow instead of today's fixed eight. The Lead gives a stage and a task. Skill, permissions, agent and finish note come from the flow. `approve_plan` and `validate_plan` stay as shortcuts: they start the stage that makes `changes` or `verdict` after the plan.
-- A new read tool, `flow_status`, gives what is done, what is next, and what is missing.
-- To start a stage out of order, the Lead names what it skips and why. The stage shows "skipped by the Lead" with the reason.
-- An accepted stage runs at its accepted permissions even above the Lead's own mode, if the main RFC's Open question 1 says yes. The Lead cannot change them.
-- `lead-engineer.md` stays. It says how the Lead behaves; `workflow.toml` says what the stages are.
-
-## 8. Four examples
-
-All four were parsed and resolved with a throwaway script that follows the rules above. No agent has run them.
-
-### Example 1: Hyprlayer's own workflow
-
-`hyprlayer/plugin.json`
-
-```json
-{
-  "name": "hyprlayer",
-  "version": "1.0.0",
-  "description": "Research, plan, implement, validate, commit, ship.",
-  "requires": {
-    "server": "0.11.0"
-  }
-}
-```
-
-`hyprlayer/workflow.toml`
-
-```toml
-# Hyprlayer's own workflow. Always loaded. Everything else sits on top of it.
-
-flow    = ["research", "plan", "implement", "validate", "commit", "ship"]
-anytime = ["revise"]          # never lights up by itself; start it when you want it
-
-[stages.research]
-skill = "hyprlayer:research_codebase"
-makes = "research"
-may   = { edit = "yes", push = "no" }
-
-[stages.plan]
-needs = []                    # can start first: research is optional
-skill = "hyprlayer:create_plan"
-makes = "plan"
-may   = { edit = "yes", push = "no" }
-
-[stages.implement]
-skill = "hyprlayer:implement_plan"
-makes = "changes"
-may   = { edit = "yes", commit = "yes", push = "no" }
-
-[stages.validate]
-skill   = "hyprlayer:validate_plan"
-makes   = "verdict"
-back_to = "implement"         # where the findings go when it says no
-lapses  = true                # a later code change cancels a yes
-may     = { edit = "docs", commit = "no" }
-
-[stages.commit]
-skill  = "hyprlayer:commit"
-prompt = """
-After the commit lands, ask whether to also push the branch, and push only if \
-the user confirms. Never open a pull request from here. That's Ship."""
-makes  = "commits"
-may    = { commit = "yes", pr = "no" }
-
-[stages.ship]
-skill  = "hyprlayer:commit"
-prompt = """
-You publish one branch and do nothing else: no review, no fixes on the way.
-Once the commit lands, push the branch. Only after that, open a pull request \
-against `{{base_branch}}` with a clear title and a short placeholder body."""
-then   = "hyprlayer:describe_pr"   # a second turn, once the first one is done
-makes  = "pr"
-may    = { edit = "yes", commit = "yes", push = "yes", pr = "yes", skills = "no" }
-
-[stages.revise]
-prompt = """
-A pull request already exists for this branch. Address the outstanding feedback, \
-then commit and push the fixes to the same branch. Do not open a new pull request."""
-may    = { edit = "yes", commit = "yes", push = "yes", pr = "yes" }
-```
-
-### Example 2: only Validate changed
-
-In your own file, for one project or all:
-
-```toml
-# My own file. Everything not written here stays Hyprlayer's own.
-
-[stages.validate]
-skill = "pstack:interrogate"
-agent = "claude"              # of our agents, pstack supports Claude
-may   = { edit = "anywhere", run = "yes", network = "yes", commit = "no", push = "no", pr = "no" }
-```
-
-A new skill alone would not work. `interrogate` runs code in worktrees of its own, which our Validate holds back, so `may` changes too. It never writes a report or a verdict, which the finish note asks for. `makes`, `back_to` and `lapses` still come from Hyprlayer.
-
-### Example 3: pstack as a plugin
-
-`plugin.json`, shortened to what Hyprlayer reads, with `requires` added:
-
-```json
-{
-  "name": "pstack",
-  "version": "0.15.46",
-  "description": "Rigorous agent workflows: go deep first, write less code.",
-  "license": "MIT",
-  "requires": {
-    "server": "0.11.0"
-  }
-}
-```
-
-`workflow.toml`
-
-```toml
-# pstack's way of working, as a Hyprlayer flow.
-
-flow    = ["design", "build", "challenge", "ship"]
-anytime = ["investigate", "babysit"]
-
-[stages.design]
-skill  = "pstack:architect"
-prompt = """
-Trace the code this touches first, with the how skill. Write up the shape you \
-chose, the one you rejected and why, and the build steps."""
-makes  = "plan"
-may    = { edit = "yes", run = "yes", network = "yes", push = "no", pr = "no" }
-agent  = "claude"
-model  = "opus"
-effort = "xhigh"
-
-[stages.build]
-skill  = "pstack:poteto-mode"
-prompt = """
-Build the attached plan with the playbook that fits the task. The design is \
-settled. Commit in small units. Stop before the Opening a PR playbook."""
-makes  = "changes"
-may    = { edit = "yes", run = "yes", network = "yes", commit = "yes", push = "no", pr = "no" }
-agent  = "claude"
-model  = "opus"
-effort = "xhigh"
-
-[stages.challenge]
-skill   = "pstack:interrogate"
-makes   = "verdict"
-back_to = "build"
-lapses  = true
-may     = { edit = "anywhere", run = "yes", network = "yes", commit = "no", push = "no", pr = "no" }
-agent   = "claude"
-
-[stages.ship]
-skill  = "pstack:poteto-mode"
-prompt = "Run only the Opening a PR playbook, for the work on this branch."
-makes  = "pr"
-may    = { edit = "yes", run = "yes", network = "yes", commit = "yes", push = "yes", pr = "yes" }
-agent  = "claude"
-
-[stages.investigate]
-skill = "pstack:how"
-may   = { edit = "no", run = "yes", commit = "no", push = "no", pr = "no" }
-agent = "claude"
-
-[stages.babysit]
-skill  = "pstack:poteto-mode"
-prompt = "Run the Babysit playbook on this branch's pull request. Do not merge it."
-may    = { edit = "yes", run = "yes", network = "yes", commit = "yes", push = "yes", pr = "yes" }
-agent  = "claude"
-```
-
-There is no Commit stage: pstack commits while it builds.
-
-### Example 4: wide open, with a security review
-
-`fast-lane/plugin.json`
-
-```json
-{
-  "name": "fast-lane",
-  "version": "1.0.0",
-  "description": "Hyprlayer's flow with no permission questions and a security review.",
-  "requires": {
-    "server": "0.11.0"
-  }
-}
-```
-
-`fast-lane/workflow.toml`
-
 ```toml
 # Fast lane: no permission questions, and a security review before Commit.
+
+extends = "hyprlayer"
 
 [stages]
 research.may  = "everything"
@@ -351,82 +30,172 @@ ship.may      = "everything"
 revise.may    = "everything"
 
 [stages.security]
+label   = "Security review"
 after   = "validate"
 skill   = "fast-lane:security-review"
 prompt  = "Review the whole branch, not only the last commit."
 makes   = "verdict"
 back_to = "implement"
-lapses  = true
 may     = "everything"
 agent   = "claude"
-model   = "opus"
-effort  = "high"
 ```
 
-`fast-lane/skills/security-review/SKILL.md`
+| A stage says | Keys |
+|---|---|
+| **What it runs** | `skill`, `prompt` (your own instructions), `also` (extra instructions that replace nothing) |
+| **What its agent may do** | `may`: `edit`, `run`, `network`, `commit`, `push`, `pr`, or `"everything"` |
+| **Who does it** | `agent`, `model`, `effort`. Left out, your usual choice |
+| **What it leaves behind** | `makes`, and `back_to` for where a "no" goes |
+| **Where it sits** | `flow` lists the order. `after`, `before`, `needs`, `off` and `label` are for exceptions |
 
-```markdown
----
-name: security-review
-description: Look for security holes in the changes on this branch.
----
+`flow` and `anytime` list a plugin's stages. `extends` starts from another plugin. That is the whole format.
 
-# Security review
+A plugin without `workflow.toml` only supplies skills. A flow can also live apart from the skills it names.
 
-Read every change on this branch against its base. Look for:
+## 1. What a stage leaves behind
 
-- input from outside that reaches a shell, a query, a path or a page unchecked
-- secrets, tokens or personal data in code, logs or error messages
-- a permission or sign-in check that was removed, loosened or can be skipped
-- new dependencies, and what they can reach
+Any skill can sit on any stage, because Hyprlayer checks for the **result**, not for the skill. There are six:
 
-Prove each finding: name the file and line, and show the input that triggers it.
-Leave out anything you can't show. Do not fix what you find.
+| `makes` | Hyprlayer looks for |
+|---|---|
+| `document` | A document this run wrote, such as research or a design |
+| `plan` | A plan document this run wrote, with steps to tick off |
+| `changes` | Code this run changed, committed or not |
+| `verdict` | The agent's yes or no |
+| `commits` | Commits from this run, and nothing left uncommitted |
+| `pr` | An open pull request for this branch |
+
+A stage without `makes` is done when its agent finishes. Later stages are given what earlier ones made.
+
+**The verdict comes through a tool.** The agent calls `report_result` with its answer, its findings, the checks it did not run, and the checks left for a person. Hyprlayer knows which run is calling, so a quoted or old report can't count. A yes with an open finding counts as a no. No model reads the reply to decide a pass. Hyprlayer adds a short **finish note** to the first message, so the skill needn't know any of this.
+
+Which agents have the tool today, and what the others do instead, is in the main RFC under [How a stage reports its result](0001-workflow-plugins.md#how-a-stage-reports-its-result).
+
+**What a verdict proves:** that this reviewer said yes, in this session, about this version of the code. It is one agent's word, not proof that the code is right.
+
+## 2. Going forward and back
+
+The place of a workstream comes from a record of its runs, not from what lies on the branch. The main RFC says [what a record holds](0001-workflow-plugins.md#the-run-record). For a flow it means:
+
+- **A yes counts only for the code it was given.** "The code" is the branch's own changes against its base, committed or not. Committing them, or a clean merge of the base, keeps a yes. Any other change cancels it, and the review lights up again. A yes that comes late, or from a reviewer that changed the code itself, is kept in the history and doesn't count.
+- **A yes with checks not run** waits for a person, or the Lead in full access, to decide.
+- **A no goes back.** The stage in `back_to` needs work until a new run changes the code. The findings go to its last chat, as **Fix all** does today, or to a new chat if that one can't go on. A second no while one is open joins it.
+- **Two verdict stages** both need a yes on the current code.
+- **Skipped**, **accepted anyway** and **decided by a person** are three different records, and each covers only that code.
+- **Work that was there before** a stage ran shows as "already there", not as a pass.
+
+## 3. The flow
+
+- Each stage waits for the one before it in `flow`. `needs = []` doesn't wait; `needs = ["plan"]` waits for that one.
+- `after` or `before` adds a stage, and the one behind it now waits for it. Several in the same spot run in this order: the plugin's, the repo's, yours.
+- `off = true` takes a stage out. What waited for it waits for the one before it, and stages placed beside it keep their place.
+- `anytime` stages never light up by themselves. A plain chat is always there and blocks nothing.
+- A stage's name is its identity and `label` is what people see, so a label can change freely.
+- A loop, or a `back_to` that isn't an earlier stage, is refused when the file is read.
+
+The order is advice until gates arrive in Phase 4: a person can start any stage. Whether Hyprlayer's own Merge button waits for the reviews from Phase 2 is a choice for the owner.
+
+## 4. Changing part of a flow
+
+A plugin starts from nothing, unless it says `extends = "<plugin>"`. Then it starts from that plugin and keeps getting its updates. One level only. Hyprlayer's own workflow is built in and is the default, but it does not sit under other plugins.
+
+On top of the flow in use, from strongest to weakest:
+
+| | | Where it lives | Phase |
+|---|---|---|---|
+| 1 | **You, in this project** | Your settings, on the server that runs the project | 1 |
+| 2 | **The repo** | `.hyprlayer/workflow.toml`, read from the base branch | 3 |
+| 3 | **You, in every project** | Your settings | 1 |
+| 4 | **The plugin**, on top of the one it extends | Hyprlayer's own copy | 2 |
+
+**Each key is decided on its own, and the strongest layer that writes it wins.** Setting `run` leaves a `no` on `push` alone. Lists are replaced whole. Four rules prevent surprises:
+
+- A new `skill` drops the old `prompt`. A new `prompt` keeps the skill. A new `agent` drops the old model.
+- `also` adds up. A repo can add "never force-push" to a stage without copying it.
+- When a layer sets a stage's skill, permissions from *your* weaker layers no longer apply to it. You gave them to a different skill.
+- When an update changes a key you also changed, Hyprlayer asks which to keep. Everything else follows the update.
+
+**Nothing disappears quietly.** Your general change to a stage this flow lacks waits, shown as "not used in this project". When a plugin, a repo or your setting for this project names a missing stage, Hyprlayer names the problem and asks. It doesn't take an update that causes one until you decide.
+
+Before you accept a flow or start a stage, you see the full resulting list, with what each layer changed.
+
+## 5. A plugin for each project
+
+You pick a default and can pick another for any project, as with the Lead's engine today:
+
+```toml
+# Your choices, written by Hyprlayer's settings.
+
+use = "hyprlayer"             # every project, unless named below
+
+[projects.shop-api]
+use = "pstack"
+
+[projects.scratch]
+use = "fast-lane"
 ```
 
-The stages are opened one by one on purpose: a stage we add later does not become wide open by itself. "Everything" ends permission questions. The skills still ask their own, such as "is this plan right?".
+- **Which one:** your choice for the project, then the repo's suggestion if you accepted it, then your default, then Hyprlayer's own. The header says which, and why.
+- **One flow in a project.** Other plugins can supply skills to it. A flow per workstream can come later.
+- **Accepting covers** one repo in one project, on one server, for one exact version. Every update needs a new yes, even one that only changes instructions. Making a plugin your default asks once, for all projects.
+- **Work under way** keeps a stored copy of the flow it started with. **Move** shows what would change, and cancels a yes from a stage that changed. Your own edits apply the next time you start a stage, and the record says which version ran.
 
-## 9. What doesn't fit
+Moved folders, forks, several repos, monorepos, a teammate who says no and the lock file are in the main RFC, under [Whose yes](0001-workflow-plugins.md#whose-yes-and-where-it-counts).
 
-1. **Our own Commit loses a little.** Today it has different wording per agent. The file has one wording. Codex's "ask first, then act" in Research, Plan and Commit stays in the app, tied to the result.
-2. **Ship needs `then` and `skills = "no"`.** No other example uses either key. They are here so that our plugin has no private powers.
-3. **Validate's `edit = "docs"`** refuses source edits outright. Today Claude asks for some of them.
-4. **pstack chooses among 22 playbooks inside one chat.** The flow cannot show which. Separate flows per kind of task are Phase 5.
-5. **pstack's Shipping playbook has no stage.** It checks and lands a stack of several pull requests. A flow covers one workstream, and landing belongs to the merge queue.
-6. **pstack's model panel stays in its own settings.** `agent` and `model` cover the main chat, not the agents it starts.
-7. **pstack needs a second plugin** for clean-up and UI checks. `requires` can name it, but it is written for another editor.
-8. **A repo's text can't be checked for contradictions** with a plugin's. The app can only show both.
-9. **A borrowed stage doesn't get updates.** Only one plugin's stages are in the layers.
-10. **Gates, roles and triggers have no keys yet.** Only where they attach is settled:
+## 6. Permissions, honestly
 
-| Part | Attaches to | Note |
-|---|---|---|
-| Gate | The start or end of a named stage, or the merge | In a list of its own, not on a card. Your personal layers can't replace it, because gates are shared |
-| Role | A stage's Who card | A role's name in place of `agent` and `model` |
-| Trigger | An event, and a stage to start | In a list of its own |
+Each key is `yes`, `ask` or `no`. **A key nobody wrote means `ask`.** Reading code and history is always allowed.
+
+| Key | Means |
+|---|---|
+| `edit` | Files in the worktree. Also `docs` (plans and reports only) and `anywhere` |
+| `run` | Commands of any kind |
+| `network` | Commands that go online. The agent's own web reading is separate and stays allowed, so `no` does not mean offline |
+| `commit`, `push`, `pr` | `git commit`, `git push`, and `gh` |
+
+`"everything"` means `yes` to all, `edit = "anywhere"`, and no permission questions. Where two keys meet, the narrower one decides: `push = "no"` beats `run = "yes"`. `network = "no"` with `push` or `pr` set to `yes` is refused. A mode you pick for one session decides when to ask, and leaves every `no`.
+
+**A `no` is only as good as the agent program.** With `run = "yes"`, an agent can push from inside a script. So a `no` on `commit`, `push` or `pr` is **best effort** everywhere: it stops mistakes, not intent. What each agent program can hold is in the main RFC's [table](0001-workflow-plugins.md#permissions). Two things to know when you write a file: Codex can't ask about one kind of command, so it asks about all of them, and its sandbox is the only one that also stops commands from writing files.
+
+**The accept screen shows each key with its label**, held, best effort or not held, for the agent that will run the stage, not one label per stage:
+
+> **Validate** runs `pstack:interrogate` on Claude. The Lead may start it.
+> Runs any command, goes online, and edits files anywhere, without asking.
+> Told not to commit, push or open pull requests. **Best effort:** a script can still do it.
+
+## 7. Skills
+
+- A skill is written `plugin:skill`. `project:x` is one in the repo, and `mine:x` is yours.
+- **Claude** gets each plugin's folder and starts with `/pstack:interrogate`. It accepts several folders at once.
+- **Codex and Antigravity** get the exact path: "Read and follow `…/pstack/skills/interrogate/SKILL.md`". So two plugins can both have `review`. We don't rename folders, because skills read the ones beside them. This is untested. An OpenCode chat can't be given a skill today, so the stage says so.
+- **Skill missing, or the agent can't run it:** the stage says so before you start it, and offers a fix. Nothing is swapped quietly.
+- Some launch habits stay in Hyprlayer's code, for our own skills only: Ship's second step, Codex planning in two steps, the format of review notes. Other plugins can't ask for them.
+
+## 8. Pressing Validate
+
+1. Hyprlayer works out the stage, checks that you accepted it, and that its skill and agent are there.
+2. A chat opens with the skill, the plan and the finish note. Its header shows the permissions and who set them.
+3. The agent works, then calls `report_result`.
+
+| Answer | What you see |
+|---|---|
+| **Yes** | Validate is ticked and the next stage lights up |
+| **Yes, 2 checks not run** | You decide: count it, or run again |
+| **No** | The findings, with **Send to Implement** and **Accept anyway** |
+| **None yet** | "Validate hasn't reported yet." Reply, **Ask for it**, **Decide myself**, **Run again** or **Skip** |
+
+## 9. The Lead
+
+- It starts a stage by name with a task. The flow supplies the skill, permissions and agent.
+- It may start an accepted stage above its own mode, if the owner says yes to that choice: only in that project, and only on the agent shown when you accepted. It can't switch to an agent that holds the permissions less well.
+- To skip a stage it must give a reason, which is recorded. It can't accept, change or choose a flow.
+- `approve_plan` starts the next stage that makes `changes`; `validate_plan` starts the next verdict stage still without a yes.
+- `lead-engineer.md` stays, for how the Lead behaves.
 
 ## 10. Structures we compared
 
-| | **A. One flow file** (chosen) | **B. Each skill describes its stage** | **C. A graph of events** |
-|---|---|---|---|
-| Shape | A list of stages, with cards | Every skill's header says when it runs, what it needs and what it may do. The order follows from that | "When validate says no, start implement", for every move |
-| Read the flow | Top to bottom | Open every skill and work it out | Follow the arrows in your head |
-| Example 2 | One stage, three lines | Copy and edit pstack's skill, and lose its updates | Replace a node, and check every arrow that touches it |
-| Example 4 | One new stage with `after` | One new skill, and a change to Commit's header | One node, and at least three arrows rewired |
-| Can do more | No loops beyond `back_to`, no side-by-side stages shown as such | No | Yes: any loop, parallel work, triggers |
+- **One list of stages** (chosen). It reads top to bottom, and a swap is a few lines.
+- **Each skill describes its own stage.** Putting someone else's skill on a stage would mean editing that skill.
+- **A graph of arrows between stages.** It can say more. Both reviewers sketched one, and both found the list easier to read. Hyprlayer builds the arrows from the list.
 
-B fails the main request: putting someone else's skill on a stage means editing that skill. C can say anything, and nobody could read it at a glance or change one part safely. Its one real strength, reacting to events, can come in Phase 5 beside the list.
-
-A fourth option, a skill in prose that runs the whole flow, is what people do today. The app cannot see it or check it.
-
-## 11. What changes in Hyprlayer's code
-
-- App behaviour tied to a fixed stage moves to the **result**: review notes, the findings card, plan status, Codex's two turns, icon and colour.
-- A session stores its stage's name beside its kind (ADR-0004 needs that note).
-- A workstream's place comes from its results, not from a stored stage that only moves forward. Otherwise it could not go back to Implement.
-- Hyprlayer writes the plan's `implemented` status. Today only our `validate_plan` skill does, so any other skill on Validate would leave the plan open.
-- Prompts edited in Workshop move into layers 1 and 3, so each prompt has one home.
-
-## 12. Choices for the owner
-
-The main RFC lists them all, for both files: [Open questions](0001-workflow-plugins.md#open-questions).
+The owner's choices are in the main RFC, under [Choices for the owner](0001-workflow-plugins.md#choices-for-the-owner).
