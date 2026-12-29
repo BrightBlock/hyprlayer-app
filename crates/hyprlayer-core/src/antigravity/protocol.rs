@@ -13,6 +13,8 @@ use crate::agent::{AskReply, AskTaken, OpenPrompt, declined_message};
 
 const EFFORT_SUFFIXES: &[&str] = &["-none", "-low", "-medium", "-high", "-xhigh", "-max"];
 const MAX_ASK_RESENDS: u8 = 2;
+// WHY: nobody watches in bypass, so an agent that keeps trying a refused call must still end its turn.
+const MAX_DENIALS_TOLD: u8 = 5;
 
 const AUTH_ERROR_MARKERS: &[&str] = &[
     "please sign in",
@@ -181,6 +183,7 @@ pub struct Translator {
     pub pending_questions: HashMap<String, PendingQuestion>,
     pub pending_mode_changes: HashMap<u64, (AgyPosture, PermissionMode)>,
     pub pending_deny_reasons: VecDeque<String>,
+    denials_told: u8,
     pub ended: bool,
     pub replaying: bool,
     pub replayed: Vec<ReplayedTurn>,
@@ -225,6 +228,7 @@ impl Translator {
             pending_questions: HashMap::new(),
             pending_mode_changes: HashMap::new(),
             pending_deny_reasons: VecDeque::new(),
+            denials_told: 0,
             ended: false,
             replaying: false,
             replayed: Vec::new(),
@@ -398,6 +402,9 @@ impl Translator {
             echo,
             from_person,
         } = prompt;
+        if echo.is_some() {
+            self.denials_told = 0;
+        }
         let carries = if is_own_command(&text) {
             Debt::None
         } else {
@@ -1229,7 +1236,8 @@ impl Translator {
                     .push(permission_selected_reply(id, &allow_option_id));
             }
             AskAction::AutoDeny(reason) => {
-                if self.posture.answers_asks() {
+                if self.posture.answers_asks() && self.denials_told < MAX_DENIALS_TOLD {
+                    self.denials_told += 1;
                     self.pending_deny_reasons.clear();
                     self.pending_deny_reasons
                         .push_back(format!("Hyprlayer denied the previous tool call: {reason}"));

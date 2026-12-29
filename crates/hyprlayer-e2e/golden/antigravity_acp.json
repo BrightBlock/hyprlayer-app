@@ -424,6 +424,14 @@
         },
         {
           "evidence": {
+            "eventsAfter": 0,
+            "told": 5
+          },
+          "guard": "an agent that keeps trying a refused call is told why a few times, then its turn ends once",
+          "ok": true
+        },
+        {
+          "evidence": {
             "ran": {
               "commit": {
                 "asks": 0,

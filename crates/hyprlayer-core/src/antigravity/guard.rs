@@ -286,14 +286,14 @@ fn answer_in_bypass(
 ) -> AskAction {
     let shell = match tool_name {
         "" => return AskAction::AskUser,
-        "notebook_edit" if policy.stage_guard == AgyStageGuard::Validate => {
+        "notebook_edit" | "edit_notebook" if policy.stage_guard == AgyStageGuard::Validate => {
             return AskAction::AutoDeny("Validate cannot edit notebooks".into());
         }
         "run_command" => match command_line(args) {
             None => return AskAction::AutoDeny("Could not read the shell command".into()),
             command => command,
         },
-        "manage_task" => args
+        "manage_task" | "send_command_input" => args
             .and_then(|args| args.get("Input"))
             .and_then(Value::as_str),
         _ => None,

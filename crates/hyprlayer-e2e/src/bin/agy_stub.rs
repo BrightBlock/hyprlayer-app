@@ -284,6 +284,7 @@ struct AcpState {
     next_server_rpc_id: u64,
     next_msg_id: u64,
     refuse_next_mode: bool,
+    keeps_trying: Option<(String, String)>,
     active_turn: Option<ActiveTurn>,
     hung: bool,
 }
@@ -315,6 +316,7 @@ impl AcpState {
             next_server_rpc_id: 0,
             next_msg_id: 0,
             refuse_next_mode: false,
+            keeps_trying: None,
             active_turn: None,
             hung: false,
         }
@@ -760,6 +762,14 @@ impl AcpState {
             let msg_id = self.alloc_msg_id();
             self.emit_message_chunk(&msg_id, &reply);
             self.finish_simple_turn(&id, text, reply, 180, 30);
+            return;
+        }
+        if let Some(call) = extract_hook_args(&text, "E2E_KEEPS_TRYING ") {
+            self.keeps_trying = Some(call);
+        }
+        if let Some((tool, arg)) = self.keeps_trying.clone() {
+            let raw_input = hook_tool_args(&tool, &arg);
+            self.open_permission_turn(id, text, &tool, raw_input, PermKind::HookAsk);
             return;
         }
         if let Some((tool, arg)) = extract_hook_args(&text, "E2E_HOOK_FAIL_OPEN ") {

@@ -1290,6 +1290,30 @@ async fn antigravity_acp() {
         json!({ "liveError": switch_live_err, "switched": switched }),
     );
 
+    let told_before = denials_told(&sandbox);
+    send(
+        &mut j,
+        &client,
+        &val_bypass_id,
+        "E2E_KEEPS_TRYING run_command git push",
+        "val-bypass-keeps-trying",
+    )
+    .await;
+    let kept_trying = recv_until(&mut val_bypass_events, |e| {
+        is_permission_ask(e) || is_turn_done(e)
+    })
+    .await;
+    let after_giving_up = quiet(&mut val_bypass_events).await;
+    let told = denials_told(&sandbox) - told_before;
+    j.guard(
+        "an agent that keeps trying a refused call is told why a few times, then its turn ends once",
+        told == 5
+            && count_permission_asks(&kept_trying) == 0
+            && kept_trying.last().is_some_and(is_turn_done)
+            && after_giving_up.is_empty(),
+        json!({ "told": told, "eventsAfter": after_giving_up.len() }),
+    );
+
     let (commit_bypass_id, mut commit_bypass_events) =
         start_in_bypass(&mut j, &client, &ws, Stage::Commit, "$S_COMMIT_BYPASS").await;
     let commit_bypass_launch = agy_stub::launches(&sandbox).pop().unwrap_or_default();
@@ -3037,6 +3061,13 @@ impl TurnSeen {
                     || r.starts_with("echo: Hyprlayer denied the previous tool call:")
             })
     }
+}
+
+fn denials_told(sandbox: &Sandbox) -> usize {
+    agy_stub::prompts(sandbox)
+        .iter()
+        .filter(|prompt| prompt.starts_with("Hyprlayer denied the previous tool call:"))
+        .count()
 }
 
 fn turns_json(turns: &[TurnSeen]) -> Value {
