@@ -323,14 +323,14 @@
           "evidence": {
             "builtinsPresent": true,
             "copyPainted": true,
-            "hasRewindCommand": false,
-            "rewindPainted": false
+            "hasRewindCommand": true,
+            "rewindPainted": true
           },
-          "guard": "Copy button paints, rewind button is hidden, and slash menu lists Antigravity built-ins without /rewind",
+          "guard": "Copy and rewind buttons paint, and slash menu lists Antigravity built-ins including /rewind",
           "ok": true
         }
       ],
-      "step": "Antigravity transcript hides rewind and slash autocomplete omits /rewind"
+      "step": "Antigravity transcript shows rewind and slash autocomplete lists /rewind"
     },
     {
       "guards": [
@@ -432,6 +432,82 @@
         }
       ],
       "step": "Clear Context's shortcut clears an ended and a live chat while focus is outside it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "agentForgotRemoved": true,
+            "draft": "BRAVO rewound",
+            "forkAfter": [
+              "step-0"
+            ],
+            "toast": null
+          },
+          "guard": "Clicking the rewind button removes the turns, restores the prompt as draft, forks after the kept reply with no warning, and the agent forgets the removed turns",
+          "ok": true
+        }
+      ],
+      "step": "Clicking Rewind to here in an Antigravity chat forks, restores the draft, and shows no warning"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "draft": "E2E_RECALL",
+            "forkAfter": [
+              "step-0"
+            ],
+            "toast": null
+          },
+          "guard": "/rewind cuts the newest turn, restores its text as draft, forks after the kept reply, and shows no warning",
+          "ok": true
+        }
+      ],
+      "step": "/rewind in an Antigravity chat rewinds the newest prompt and forks cleanly"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "draft": "E2E_COMMAND_RUNNING busy turn",
+            "toast": "Rewound the transcript only"
+          },
+          "guard": "Rewinding during a running turn stops it, removes it from the chat, and puts its prompt back in the composer",
+          "ok": true
+        }
+      ],
+      "step": "Rewinding while Antigravity is working cuts the chat and stops the running turn"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "forkAfter": [],
+            "toast": "Rewound the transcript only",
+            "tone": "warn"
+          },
+          "guard": "When Antigravity's replayed turn count disagrees with the chat, no fork is sent and the transcript-only warn toast shows",
+          "ok": true
+        }
+      ],
+      "step": "Rewinding an Antigravity chat whose conversation length disagrees shows the transcript-only notice"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "freshMemory": true,
+            "newSession": true,
+            "resetDraft": "ALPHA kept",
+            "resetHarness": "antigravity",
+            "toast": null
+          },
+          "guard": "Rewinding the first message unbinds the tab with the prompt in the composer, keeps Antigravity selected with no warning, and sending starts a fresh session",
+          "ok": true
+        }
+      ],
+      "step": "Rewinding to the first message resets the Antigravity tab with the prompt as draft"
     },
     {
       "guards": [

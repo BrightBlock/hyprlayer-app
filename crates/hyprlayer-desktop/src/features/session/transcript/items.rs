@@ -470,7 +470,7 @@ impl Transcript {
                     }
                 },
             )))
-            .when(self.can_rewind && user.can_rewind, |el| {
+            .when(user.can_rewind, |el| {
                 el.child(button("rewind", Key::Rewind, "Rewind to here").on_click(
                     move |_, _, cx| model.update(cx, |m, cx| m.rewind(&item, &prompt, cx)),
                 ))

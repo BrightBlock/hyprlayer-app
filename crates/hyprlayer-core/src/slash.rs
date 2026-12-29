@@ -192,6 +192,11 @@ const ANTIGRAVITY: &[Builtin] = &[
         Permissions,
     ),
     cmd("plan", "Switch to Plan mode", Plan),
+    cmd(
+        "rewind",
+        "Restore the conversation to the last prompt",
+        Rewind,
+    ),
     cmd("usage", "Show usage limits and session stats", Passthrough),
 ];
 
