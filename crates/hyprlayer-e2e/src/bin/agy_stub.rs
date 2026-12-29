@@ -227,6 +227,7 @@ enum PermKind {
     AskThenSteer,
     CancelWithAsk,
     HookAsk,
+    NamelessThenPush,
     McpRead,
 }
 
@@ -243,6 +244,10 @@ enum ActiveTurn {
     CommandRunning {
         prompt_rpc_id: Value,
         call_id: String,
+        prompt_text: String,
+    },
+    Refused {
+        prompt_rpc_id: Value,
         prompt_text: String,
     },
     WaitingPermission {
@@ -284,6 +289,7 @@ struct AcpState {
     next_server_rpc_id: u64,
     next_msg_id: u64,
     refuse_next_mode: bool,
+    keeps_trying: Option<(String, String)>,
     active_turn: Option<ActiveTurn>,
     hung: bool,
 }
@@ -315,6 +321,7 @@ impl AcpState {
             next_server_rpc_id: 0,
             next_msg_id: 0,
             refuse_next_mode: false,
+            keeps_trying: None,
             active_turn: None,
             hung: false,
         }
@@ -677,6 +684,14 @@ impl AcpState {
                     prompt_text: text,
                 });
             }
+            Some(ActiveTurn::Refused {
+                prompt_rpc_id,
+                prompt_text,
+            }) => {
+                reply_ok(&prompt_rpc_id, json!({ "stopReason": "end_turn" }));
+                self.turns.push((prompt_text, String::new()));
+                self.start_prompt(id, text);
+            }
             Some(
                 waiting @ (ActiveTurn::WaitingPermission { .. }
                 | ActiveTurn::WaitingQuestion { .. }),
@@ -760,6 +775,19 @@ impl AcpState {
             let msg_id = self.alloc_msg_id();
             self.emit_message_chunk(&msg_id, &reply);
             self.finish_simple_turn(&id, text, reply, 180, 30);
+            return;
+        }
+        if text.contains("E2E_NAMELESS_THEN_PUSH") {
+            let raw_input = json!({ "arg": "anything" });
+            self.open_permission_turn(id, text, "", raw_input, PermKind::NamelessThenPush);
+            return;
+        }
+        if let Some(call) = extract_hook_args(&text, "E2E_KEEPS_TRYING ") {
+            self.keeps_trying = Some(call);
+        }
+        if let Some((tool, arg)) = self.keeps_trying.clone() {
+            let raw_input = hook_tool_args(&tool, &arg);
+            self.open_permission_turn(id, text, &tool, raw_input, PermKind::HookAsk);
             return;
         }
         if let Some((tool, arg)) = extract_hook_args(&text, "E2E_HOOK_FAIL_OPEN ") {
@@ -868,6 +896,14 @@ impl AcpState {
                 PermKind::McpRead,
             );
             return;
+        }
+        if text.contains("E2E_MODE_FLIP") {
+            for mode in ["plan", self.mode.as_str()] {
+                self.emit_update(json!({
+                    "sessionUpdate": "current_mode_update",
+                    "currentModeId": mode,
+                }));
+            }
         }
         if text.contains("E2E_STATE") {
             let reply = format!(
@@ -1315,7 +1351,10 @@ impl AcpState {
         }
         self.cut_running();
         match self.active_turn.take() {
-            Some(ActiveTurn::Writing { prompt_rpc_id, .. }) => {
+            Some(
+                ActiveTurn::Writing { prompt_rpc_id, .. }
+                | ActiveTurn::Refused { prompt_rpc_id, .. },
+            ) => {
                 self.emit_usage(50, 10);
                 reply_ok(
                     &prompt_rpc_id,
@@ -1403,6 +1442,12 @@ impl AcpState {
                 }));
 
                 match kind {
+                    _ if !allowed && prompt_text.contains("E2E_SLOW_RESULT") => {
+                        self.active_turn = Some(ActiveTurn::Refused {
+                            prompt_rpc_id,
+                            prompt_text,
+                        });
+                    }
                     PermKind::AskDeny if !allowed => {
                         self.turns.push((prompt_text, String::new()));
                         self.running.clear();
@@ -1432,6 +1477,16 @@ impl AcpState {
                         let msg_id = self.alloc_msg_id();
                         self.emit_message_chunk(&msg_id, &reply);
                         self.finish_simple_turn(&prompt_rpc_id, prompt_text, reply, 100, 10);
+                    }
+                    PermKind::NamelessThenPush => {
+                        let push = hook_tool_args("run_command", "git push");
+                        self.open_permission_turn(
+                            prompt_rpc_id,
+                            prompt_text,
+                            "run_command",
+                            push,
+                            PermKind::HookAsk,
+                        );
                     }
                     PermKind::HookAsk => {
                         let reply =
@@ -1684,6 +1739,8 @@ fn hook_tool_args(tool: &str, arg: &str) -> Value {
         "edit_file" => json!({ "Path": arg, "Target": "old", "Replacement": "new" }),
         "read_file" => json!({ "Path": arg }),
         "run_command" => json!({ "CommandLine": arg }),
+        "notebook_edit" => json!({ "NotebookPath": arg, "NewSource": "test" }),
+        "manage_task" => json!({ "Action": "send_input", "TaskId": "1", "Input": arg }),
         "call_mcp_tool" => {
             let (server, name) = arg.split_once('/').unwrap_or(("other", arg));
             json!({ "ServerName": server, "ToolName": name, "Arguments": {} })

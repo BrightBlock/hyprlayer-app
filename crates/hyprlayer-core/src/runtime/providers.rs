@@ -821,6 +821,7 @@ impl ProviderService<'_> {
             permission_mode: claude::PermissionMode::DontAsk,
             posture,
             policy,
+            shell_check: None,
             prior_thread_tokens: 0,
             owed: Debt::None,
             add_dirs,

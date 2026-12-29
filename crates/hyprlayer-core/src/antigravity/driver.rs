@@ -11,7 +11,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{broadcast, mpsc, oneshot};
 
-use super::guard::{AgyGuardPolicy, AgyPosture};
+use super::guard::{AgyGuardPolicy, AgyPosture, ShellCheck};
 use super::protocol::{Incoming, RpcError, Translator, TranslatorConfig, decode_line};
 use super::stop_note::Debt;
 use crate::agent::{AskReply, AskTaken, KillFlag, OpenPrompt, OwedCut, UsageSoFar, echoed_id};
@@ -32,6 +32,7 @@ pub struct SpawnConfig {
     pub permission_mode: PermissionMode,
     pub posture: AgyPosture,
     pub policy: AgyGuardPolicy,
+    pub shell_check: Option<ShellCheck>,
     pub prior_thread_tokens: u64,
     pub owed: Debt,
     pub add_dirs: Vec<PathBuf>,
@@ -70,7 +71,7 @@ impl AgyDriver {
         let mut cmd = Command::new(&config.agy_bin);
         crate::process::appimage::scrub_tokio(&mut cmd);
         cmd.arg("acp");
-        if config.posture.bypass {
+        if config.posture.skips_permissions() {
             cmd.arg("--dangerously-skip-permissions");
         }
         for dir in &config.add_dirs {
@@ -120,6 +121,7 @@ impl AgyDriver {
         let pending = Arc::new(StdMutex::new(HashMap::new()));
         let state = Arc::new(StdMutex::new(Translator::new(TranslatorConfig {
             policy: config.policy.clone(),
+            shell_check: config.shell_check,
             posture: config.posture,
             permission_mode: config.permission_mode,
             stage: config.stage,
@@ -271,7 +273,7 @@ impl AgyDriver {
             })
             .or_else(|| config.model.clone());
 
-        if !config.posture.bypass {
+        if !config.posture.skips_permissions() {
             self.request(
                 "session/set_mode",
                 json!({

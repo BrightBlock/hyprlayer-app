@@ -7,12 +7,14 @@ use hyprlayer_models::session::{
 };
 use serde_json::{Map, Value, json};
 
-use super::guard::{self, AgyGuardPolicy, AgyPosture, AskAction};
+use super::guard::{self, AgyGuardPolicy, AgyPosture, AskAction, ShellCheck};
 use super::stop_note::{Debt, STOP_NOTE, is_own_command};
 use crate::agent::{AskReply, AskTaken, OpenPrompt, declined_message};
 
 const EFFORT_SUFFIXES: &[&str] = &["-none", "-low", "-medium", "-high", "-xhigh", "-max"];
 const MAX_ASK_RESENDS: u8 = 2;
+// WHY: nobody watches in bypass, so an agent that keeps trying a refused call must still end its turn.
+const MAX_DENIALS_TOLD: u8 = 5;
 
 const AUTH_ERROR_MARKERS: &[&str] = &[
     "please sign in",
@@ -153,6 +155,7 @@ pub struct TranslatorOut {
 
 pub struct TranslatorConfig {
     pub policy: AgyGuardPolicy,
+    pub shell_check: Option<ShellCheck>,
     pub posture: AgyPosture,
     pub permission_mode: PermissionMode,
     pub stage: Stage,
@@ -180,6 +183,7 @@ pub struct Translator {
     pub pending_questions: HashMap<String, PendingQuestion>,
     pub pending_mode_changes: HashMap<u64, (AgyPosture, PermissionMode)>,
     pub pending_deny_reasons: VecDeque<String>,
+    denials_told: u8,
     pub ended: bool,
     pub replaying: bool,
     pub replayed: Vec<ReplayedTurn>,
@@ -198,6 +202,7 @@ pub struct Translator {
     pub available_variant_ids: HashSet<String>,
     pub available_base_models: HashSet<String>,
     pub policy: AgyGuardPolicy,
+    pub shell_check: Option<ShellCheck>,
     pub posture: AgyPosture,
     pub confirmed_posture: AgyPosture,
     pub requested_mode: PermissionMode,
@@ -223,6 +228,7 @@ impl Translator {
             pending_questions: HashMap::new(),
             pending_mode_changes: HashMap::new(),
             pending_deny_reasons: VecDeque::new(),
+            denials_told: 0,
             ended: false,
             replaying: false,
             replayed: Vec::new(),
@@ -241,6 +247,7 @@ impl Translator {
             available_variant_ids: HashSet::new(),
             available_base_models: HashSet::new(),
             policy: config.policy,
+            shell_check: config.shell_check,
             posture: config.posture,
             confirmed_posture: config.posture,
             requested_mode: config.permission_mode,
@@ -361,7 +368,7 @@ impl Translator {
             return Err("closed");
         }
         let text = match self.pending_deny_reasons.pop_front() {
-            Some(reason) => prepend_deny_reason(&reason, &text),
+            Some(told) => format!("{told}\n\n{text}"),
             None => text,
         };
         let idle = self.active_prompts.is_empty();
@@ -395,6 +402,9 @@ impl Translator {
             echo,
             from_person,
         } = prompt;
+        if echo.is_some() {
+            self.denials_told = 0;
+        }
         let carries = if is_own_command(&text) {
             Debt::None
         } else {
@@ -734,10 +744,10 @@ impl Translator {
         });
         if !allow && let Some(reason) = message.map(str::trim).filter(|m| !m.is_empty()) {
             if let Some(first) = self.held_back.front_mut() {
-                first.text = prepend_deny_reason(reason, &first.text);
+                first.text = format!("{}\n\n{}", user_denied(reason), first.text);
             } else {
                 self.pending_deny_reasons.clear();
-                self.pending_deny_reasons.push_back(reason.to_string());
+                self.pending_deny_reasons.push_back(user_denied(reason));
             }
         }
         let option_id = if allow {
@@ -902,14 +912,12 @@ impl Translator {
                 out.events.push(turn_done);
             } else if self.held_back.is_empty()
                 && stdin_open
-                && let Some(reason) = self.pending_deny_reasons.pop_front()
+                && let Some(text) = self.pending_deny_reasons.pop_front()
             {
                 // WHY: `agy` ends the turn immediately on `reject_once` and has no deny-reason field,
                 // so the feedback continues the same turn as a follow-up prompt without a premature TurnDone.
-                let follow_up =
-                    format!("The user denied the previous tool call with this feedback: {reason}");
                 let prompt = QueuedPrompt {
-                    text: follow_up,
+                    text,
                     echo: None,
                     from_person: false,
                 };
@@ -1216,6 +1224,7 @@ impl Translator {
 
         match guard::evaluate_permission_ask(
             &self.policy,
+            self.shell_check.filter(|_| self.posture.answers_asks()),
             raw_name,
             merged.raw_input.as_ref(),
             &self.cwd,
@@ -1224,7 +1233,15 @@ impl Translator {
                 out.replies
                     .push(permission_selected_reply(id, &allow_option_id));
             }
-            AskAction::AutoDeny(_) => {
+            AskAction::AutoDeny(reason) => {
+                if self.posture.answers_asks()
+                    && self.pending_deny_reasons.is_empty()
+                    && self.denials_told < MAX_DENIALS_TOLD
+                {
+                    self.denials_told += 1;
+                    self.pending_deny_reasons
+                        .push_back(format!("Hyprlayer denied the previous tool call: {reason}"));
+                }
                 out.replies
                     .push(permission_selected_reply(id, &deny_option_id));
             }
@@ -1905,8 +1922,8 @@ fn parse_elicitation_schema(params: &Value) -> (Vec<Question>, Vec<PendingQuesti
     (questions, fields)
 }
 
-fn prepend_deny_reason(reason: &str, text: &str) -> String {
-    format!("The user denied the previous tool call with this feedback: {reason}\n\n{text}")
+fn user_denied(reason: &str) -> String {
+    format!("The user denied the previous tool call with this feedback: {reason}")
 }
 
 fn question_key_order(key: &str) -> (u8, u64, &str) {
