@@ -1330,11 +1330,10 @@ fn remote_slow_start_and_busy_do_not_fall_back() {
         drop(lock_file);
 
         let _ = std::fs::remove_file(&swap_path);
-        hyprlayer_core::process::write_executable(
-            &slots.join(SERVER_VERSION).join("hyprlayer-server"),
-            "#!/bin/sh\nexit 0\n",
-        )
-        .expect("write clean-eof relay");
+        let server_slot_bin = slots.join(SERVER_VERSION).join("hyprlayer-server");
+        let _ = std::fs::remove_file(&server_slot_bin);
+        hyprlayer_core::process::write_executable(&server_slot_bin, "#!/bin/sh\nexit 0\n")
+            .expect("write clean-eof relay");
         let probe = supervisor::probe_remote(&host, &sandbox.app_data, &ssh).await;
         assert!(!probe.ok);
         assert!(
@@ -1343,8 +1342,9 @@ fn remote_slow_start_and_busy_do_not_fall_back() {
         );
         assert!(!older_started.exists());
 
+        let _ = std::fs::remove_file(&server_slot_bin);
         hyprlayer_core::process::write_executable(
-            &slots.join(SERVER_VERSION).join("hyprlayer-server"),
+            &server_slot_bin,
             format!(
                 "#!/bin/sh\necho '{}: Connection reset by peer (os error 104)' >&2\nexit 1\n",
                 hyprlayer_server::RELAY_FAILED
