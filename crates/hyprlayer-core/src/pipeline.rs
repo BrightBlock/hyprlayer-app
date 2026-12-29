@@ -488,8 +488,7 @@ pub fn pty_prompt(
         ),
         _ => compose_prompt(stage, input, base_branch, bodies, Harness::Claude),
     };
-    let own_command = stage == Stage::Validate && leading_command(input.trim()).is_some();
-    if harness == Some(Harness::Claude) || stage == Stage::General || own_command {
+    if harness == Some(Harness::Claude) || stage == Stage::General {
         prompt
     } else {
         skill_in_prose(&prompt)

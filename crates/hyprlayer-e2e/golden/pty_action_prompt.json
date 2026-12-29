@@ -97,6 +97,20 @@
         }
       ],
       "step": "another engine gets the skill in prose"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "claudeFirstLine": "/pstack:interrogate PR #702",
+            "codexFirstLine": "Use the `pstack:interrogate` skill on: PR #702",
+            "geminiMatchesProse": true
+          },
+          "guard": "non-Claude PTY engines rewrite a validate brief's leading plugin command into prose while Claude keeps it raw",
+          "ok": true
+        }
+      ],
+      "step": "validate with its own plugin command turns to prose on non-Claude engines and stays raw on Claude"
     }
   ]
 }
