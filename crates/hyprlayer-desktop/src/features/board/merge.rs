@@ -895,6 +895,13 @@ pub(super) fn append_merge_menu_items(
             reason,
         ));
     }
+    if preview.refusal == Some(MergeRefusal::Draft) {
+        return menu.separator().item(disabled_menu_item(
+            "menu:merge-join-disabled",
+            "Merge",
+            "Mark ready for review first",
+        ));
+    }
     if preview.refusal.is_some() {
         return menu;
     }
@@ -1063,6 +1070,7 @@ pub(super) struct FailureDetail {
     pub workstream_id: String,
     pub title: String,
     pub state_label: String,
+    pub hint: Option<String>,
     pub body: FailureBody,
     pub resume: Option<(String, String, Option<MergeApproval>)>,
 }
@@ -1104,6 +1112,7 @@ pub(super) fn resolve_failure_detail(
             workstream_id: workstream_id.to_string(),
             title: line.target.clone(),
             state_label: check_failed_state_label(*since, now_ms),
+            hint: None,
             body: FailureBody::Output(detail.clone()),
             resume: Some((
                 line.project_path.clone(),
@@ -1119,19 +1128,32 @@ pub(super) fn resolve_failure_detail(
             workstream_id: workstream_id.to_string(),
             title,
             state_label: check_failed_state_label(*since, now_ms),
+            hint: None,
             body: FailureBody::Output(output_tail.clone()),
             resume: None,
         }),
         MergeEntryState::Conflict { with, files, .. } => {
-            let against = match with {
-                Some(party) if !party.title.is_empty() => party.title.clone(),
-                Some(party) => format!("#{}", party.pr_number),
-                None => line.target.clone(),
+            let (state_label, hint) = if matched.in_line {
+                (
+                    format!("Conflicts with {}", line.target),
+                    Some(format!(
+                        "Merge {} into this branch and keep this branch's side of each conflict. It keeps its place in the queue.",
+                        line.target
+                    )),
+                )
+            } else {
+                let against = match with {
+                    Some(party) if !party.title.is_empty() => party.title.clone(),
+                    Some(party) => format!("#{}", party.pr_number),
+                    None => line.target.clone(),
+                };
+                (format!("Conflicts with {against}"), None)
             };
             Some(FailureDetail {
                 workstream_id: workstream_id.to_string(),
                 title,
-                state_label: format!("Conflicts with {against}"),
+                state_label,
+                hint,
                 body: FailureBody::Files(files.clone()),
                 resume: None,
             })
@@ -1387,6 +1409,22 @@ pub(super) fn render_detail_popover(
             .collect(),
     };
 
+    let hint_line = detail.hint.as_ref().map(|hint| {
+        tracked(
+            "merge-detail-hint",
+            div()
+                .relative()
+                .w_full()
+                .min_w_0()
+                .mb(zpx(8.0))
+                .typed(Type::UiSm)
+                .line_height(Type::UiSm.leading(hyprlayer_ui::type_scale::PROSE))
+                .text_color(t.ink_dim)
+                .child(hint.clone()),
+        )
+        .into_any_element()
+    });
+
     let body = tracked(
         "merge-detail-body",
         div()
@@ -1406,6 +1444,7 @@ pub(super) fn render_detail_popover(
                     .flex()
                     .flex_col()
                     .gap(zpx(2.0))
+                    .children(hint_line)
                     .children(body_content),
             ),
     );

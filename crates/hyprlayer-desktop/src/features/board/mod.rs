@@ -1825,6 +1825,7 @@ impl BoardView {
                             "workstreamId": d.workstream_id,
                             "title": d.title,
                             "stateLabel": d.state_label,
+                            "hint": d.hint,
                             "hasResume": d.resume.is_some(),
                             "scrollY": f32::from(p.scroll.offset().y),
                             "maxScrollY": f32::from(p.scroll.max_offset().y),

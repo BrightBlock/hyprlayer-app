@@ -32,6 +32,7 @@ vocabulary!(MergeBlock, unknown reads as Refused, {
 vocabulary!(MergeRefusal, unknown reads as NotOpen, {
     NoPr = "no_pr",
     NotOpen = "not_open",
+    Draft = "draft",
     NotInLine = "not_in_line",
     BaseNotInLine = "base_not_in_line",
     AboveBase = "above_base",

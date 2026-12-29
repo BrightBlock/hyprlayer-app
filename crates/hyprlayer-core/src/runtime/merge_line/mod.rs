@@ -102,8 +102,11 @@ impl MergeLineService<'_> {
             return Ok(refusal(MergeRefusal::NoPr, String::new()));
         };
         let base = pr.base_ref_name.clone();
-        if pr.state != PrState::Open || pr.is_draft {
+        if pr.state != PrState::Open {
             return Ok(refusal(MergeRefusal::NotOpen, base));
+        }
+        if pr.is_draft {
+            return Ok(refusal(MergeRefusal::Draft, base));
         }
         let repo = Repository::of_pr(&pr.url)?;
         let entry = Entry {
@@ -572,10 +575,16 @@ impl MergeLineService<'_> {
         facts: &MergeFacts,
     ) -> Result<String> {
         let status = &facts.status;
-        if status.state != PrState::Open || status.is_draft {
+        if status.state != PrState::Open {
             return Err(refused(
                 MergeRefusal::NotOpen,
                 format!("#{} isn't open for merging.", status.number),
+            ));
+        }
+        if status.is_draft {
+            return Err(refused(
+                MergeRefusal::Draft,
+                format!("#{} is a draft.", status.number),
             ));
         }
         let base = status.base_ref_name.clone();
