@@ -167,22 +167,20 @@ pub(crate) fn spawn_worker(rt: &Arc<HyprlayerRuntime>) -> TrackedTask {
                 rt.merge_lines().kick_all().await;
             }
         };
-        tokio::select! {
-            () = kick_all => {}
-            _ = stop.notified() => return,
-        }
+        tokio::pin!(kick_all);
+        let mut kicked = false;
         loop {
-            let event = tokio::select! {
-                event = events.recv() => event,
+            tokio::select! {
+                () = &mut kick_all, if !kicked => kicked = true,
+                event = events.recv() => match event {
+                    Ok(RuntimeEvent::PrStatusChanged { workstream_id, .. }) => {
+                        let Some(rt) = runtime.upgrade() else { return };
+                        rt.merge_lines().kick_for(&workstream_id).await;
+                    }
+                    Ok(_) | Err(RecvError::Lagged(_)) => {}
+                    Err(RecvError::Closed) => return,
+                },
                 _ = stop.notified() => return,
-            };
-            match event {
-                Ok(RuntimeEvent::PrStatusChanged { workstream_id, .. }) => {
-                    let Some(rt) = runtime.upgrade() else { return };
-                    rt.merge_lines().kick_for(&workstream_id).await;
-                }
-                Ok(_) | Err(RecvError::Lagged(_)) => {}
-                Err(RecvError::Closed) => return,
             }
         }
     })
