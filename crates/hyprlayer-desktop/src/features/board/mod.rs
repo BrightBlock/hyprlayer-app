@@ -925,17 +925,6 @@ impl BoardView {
         }
     }
 
-    fn sync_drag_scroll(&mut self) {
-        let merge::BoardDrag::Active(drag) = &mut self.drag else {
-            return;
-        };
-        drag.last_scroll_y = self
-            .review_scroll
-            .offset()
-            .y
-            .clamp(-self.review_scroll.max_offset().y, gpui::px(0.0));
-    }
-
     fn on_drag_scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
         let merge::BoardDrag::Active(drag) = &mut self.drag else {
             return;
@@ -953,11 +942,13 @@ impl BoardView {
             .offset()
             .y
             .clamp(-self.review_scroll.max_offset().y, gpui::px(0.0));
-        if scroll_y != drag.last_scroll_y {
-            let dy = scroll_y - drag.last_scroll_y;
+        let last = self.geometry.drawn_scroll_y.get();
+        if scroll_y != last {
+            let dy = scroll_y - last;
             self.geometry.shift_cards(dy);
             drag.origin.y += dy;
-            drag.last_scroll_y = scroll_y;
+            drag.drawn_hover = false;
+            self.geometry.drawn_scroll_y.set(scroll_y);
         }
         cx.notify();
     }
@@ -1092,7 +1083,6 @@ impl BoardView {
             }
             return;
         }
-        self.sync_drag_scroll();
         match &mut self.drag {
             merge::BoardDrag::Idle => {}
             merge::BoardDrag::Pending(cand) => {
@@ -1134,11 +1124,6 @@ impl BoardView {
                     original_index,
                     window,
                 );
-                let last_scroll_y = self
-                    .review_scroll
-                    .offset()
-                    .y
-                    .clamp(-self.review_scroll.max_offset().y, gpui::px(0.0));
                 let merge::BoardDrag::Pending(cand) =
                     std::mem::replace(&mut self.drag, merge::BoardDrag::Idle)
                 else {
@@ -1163,7 +1148,6 @@ impl BoardView {
                     drawn_hover: false,
                     original_index,
                     started_in_line,
-                    last_scroll_y,
                 });
                 cx.notify();
             }
@@ -1188,7 +1172,6 @@ impl BoardView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.sync_drag_scroll();
         let taken = std::mem::replace(&mut self.drag, merge::BoardDrag::Idle);
         let merge::BoardDrag::Active(drag) = taken else {
             return;
@@ -1697,6 +1680,8 @@ impl BoardView {
                     (
                         self.geometry.review_bounds.clone(),
                         self.geometry.review_hitbox.clone(),
+                        self.geometry.drawn_scroll_y.clone(),
+                        self.review_scroll.clone(),
                     )
                 });
                 let list = div()
@@ -1765,18 +1750,26 @@ impl BoardView {
                     .flex_col()
                     .when(has_line, |el| el.ml(zpx(-merge::GUTTER_PULL)))
                     .child(list)
-                    .children(review_bounds.map(|(bounds_slot, hitbox_slot)| {
-                        canvas(
-                            move |bounds, window, _| {
-                                bounds_slot.set(Some(bounds));
-                                *hitbox_slot.borrow_mut() =
-                                    Some(window.insert_hitbox(bounds, HitboxBehavior::Normal));
-                            },
-                            |_, _, _, _| {},
-                        )
-                        .absolute()
-                        .inset_0()
-                    }));
+                    .children(review_bounds.map(
+                        |(bounds_slot, hitbox_slot, drawn_scroll_y, review_scroll)| {
+                            canvas(
+                                move |bounds, window, _| {
+                                    bounds_slot.set(Some(bounds));
+                                    *hitbox_slot.borrow_mut() =
+                                        Some(window.insert_hitbox(bounds, HitboxBehavior::Normal));
+                                },
+                                move |_, (), _, _| {
+                                    let clamped = review_scroll
+                                        .offset()
+                                        .y
+                                        .clamp(-review_scroll.max_offset().y, gpui::px(0.0));
+                                    drawn_scroll_y.set(clamped);
+                                },
+                            )
+                            .absolute()
+                            .inset_0()
+                        },
+                    ));
                 let col = div()
                     .relative()
                     .flex_1()
@@ -1929,7 +1922,6 @@ impl Render for BoardView {
         }
         let columns = frame.columns();
         let review_order = Self::review_ids_from(&columns);
-        self.sync_drag_scroll();
         let order_changed = self.reconcile_drag(&frame, &review_order, true, window, cx);
         if order_changed && self.drag.is_active() {
             cx.on_next_frame(window, |this, _, cx| {

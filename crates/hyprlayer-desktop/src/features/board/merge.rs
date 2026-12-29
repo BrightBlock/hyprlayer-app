@@ -456,7 +456,6 @@ pub(super) struct ActiveDrag {
     pub drawn_hover: bool,
     pub original_index: Option<usize>,
     pub started_in_line: bool,
-    pub last_scroll_y: Pixels,
 }
 
 impl ActiveDrag {
@@ -521,6 +520,7 @@ pub(super) struct ReviewGeometry {
     pub review_hitbox: Rc<RefCell<Option<Hitbox>>>,
     pub card_bounds: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
     pub review_order: Rc<RefCell<Vec<String>>>,
+    pub drawn_scroll_y: Rc<Cell<Pixels>>,
 }
 
 impl ReviewGeometry {
