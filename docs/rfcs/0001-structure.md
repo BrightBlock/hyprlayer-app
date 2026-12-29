@@ -42,7 +42,7 @@ agent   = "claude"
 
 | A stage says | Keys |
 |---|---|
-| **What it runs** | `skill`, `prompt` (your own instructions), `also` (extra instructions that replace nothing) |
+| **What it runs** | `skill`, `prompt` (your own instructions), or both. `also` adds instructions and replaces nothing |
 | **What its agent may do** | `may`: `edit`, `run`, `network`, `commit`, `push`, `pr`, or `"everything"` |
 | **Who does it** | `agent`, `model`, `effort`. Left out, your usual choice |
 | **What it leaves behind** | `makes`, and `back_to` for where a "no" goes |
@@ -58,7 +58,7 @@ Any skill can sit on any stage, because Hyprlayer checks for the **result**, not
 
 | `makes` | Hyprlayer looks for |
 |---|---|
-| `document` | A document this run wrote, such as research or a design |
+| `document` | A document this run wrote, such as research or a design. The stage counts as Research |
 | `plan` | A plan document this run wrote, with steps to tick off |
 | `changes` | Code this run changed, committed or not |
 | `verdict` | The agent's yes or no |
@@ -78,7 +78,7 @@ Which agents have the tool today, and what the others do instead, is in the main
 The place of a workstream comes from a record of its runs, not from what lies on the branch. The main RFC says [what a record holds](0001-workflow-plugins.md#the-run-record). For a flow it means:
 
 - **A yes counts only for the code it was given.** "The code" is the branch's own changes against its base, committed or not. Committing them, or a clean merge of the base, keeps a yes. Any other change cancels it, and the review lights up again. A yes that comes late, or from a reviewer that changed the code itself, is kept in the history and doesn't count.
-- **A yes with checks not run** waits for a person, or the Lead in full access, to decide.
+- **A yes with checks not run** waits. You decide, or the Lead in full access.
 - **A no goes back.** The stage in `back_to` needs work until a new run changes the code. The findings go to its last chat, as **Fix all** does today, or to a new chat if that one can't go on. A second no while one is open joins it.
 - **Two verdict stages** both need a yes on the current code.
 - **Skipped**, **accepted anyway** and **decided by a person** are three different records, and each covers only that code.
@@ -110,9 +110,9 @@ On top of the flow in use, from strongest to weakest:
 
 **Each key is decided on its own, and the strongest layer that writes it wins.** Setting `run` leaves a `no` on `push` alone. Lists are replaced whole. Four rules prevent surprises:
 
-- A new `skill` drops the old `prompt`. A new `prompt` keeps the skill. A new `agent` drops the old model.
+- What a stage runs is one thing. Whoever writes `skill` or `prompt` replaces both, so a stage can run only your own instructions. To keep the skill and change the prompt, write both. A new `agent` drops the old model.
 - `also` adds up. A repo can add "never force-push" to a stage without copying it.
-- When a layer sets a stage's skill, permissions from *your* weaker layers no longer apply to it. You gave them to a different skill.
+- When a layer changes what a stage runs, permissions from *your* weaker layers no longer apply to it. You gave them to something else.
 - When an update changes a key you also changed, Hyprlayer asks which to keep. Everything else follows the update.
 
 **Nothing disappears quietly.** Your general change to a stage this flow lacks waits, shown as "not used in this project". When a plugin, a repo or your setting for this project names a missing stage, Hyprlayer names the problem and asks. It doesn't take an update that causes one until you decide.
@@ -155,7 +155,7 @@ Each key is `yes`, `ask` or `no`. **A key nobody wrote means `ask`.** Reading co
 
 `"everything"` means `yes` to all, `edit = "anywhere"`, and no permission questions. Where two keys meet, the narrower one decides: `push = "no"` beats `run = "yes"`. `network = "no"` with `push` or `pr` set to `yes` is refused. A mode you pick for one session decides when to ask, and leaves every `no`.
 
-**A `no` is only as good as the agent program.** With `run = "yes"`, an agent can push from inside a script. So a `no` on `commit`, `push` or `pr` is **best effort** everywhere: it stops mistakes, not intent. What each agent program can hold is in the main RFC's [table](0001-workflow-plugins.md#permissions). Two things to know when you write a file: Codex can't ask about one kind of command, so it asks about all of them, and its sandbox is the only one that also stops commands from writing files.
+**A `no` is only as good as the agent program.** With `run = "yes"`, an agent can push from inside a script. So a `no` on `commit`, `push` or `pr` is **best effort** at most: it stops mistakes, not intent. What each agent program can hold is in the main RFC's [table](0001-workflow-plugins.md#permissions). Two things to know when you write a file: Codex can't ask about one kind of command, so it asks about all of them. And `edit = "docs"` is **not held** on Codex when the stage may run commands: a build writes files, so the whole worktree is writable.
 
 **The accept screen shows each key with its label**, held, best effort or not held, for the agent that will run the stage, not one label per stage:
 
@@ -180,7 +180,7 @@ Each key is `yes`, `ask` or `no`. **A key nobody wrote means `ask`.** Reading co
 | Answer | What you see |
 |---|---|
 | **Yes** | Validate is ticked and the next stage lights up |
-| **Yes, 2 checks not run** | You decide: count it, or run again |
+| **Yes, 2 checks not run** | You decide, or the Lead in full access: count it, or run again |
 | **No** | The findings, with **Send to Implement** and **Accept anyway** |
 | **None yet** | "Validate hasn't reported yet." Reply, **Ask for it**, **Decide myself**, **Run again** or **Skip** |
 

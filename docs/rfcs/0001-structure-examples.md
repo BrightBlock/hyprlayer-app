@@ -64,9 +64,13 @@ makes  = "commits"
 may    = { network = "yes", commit = "yes", push = "ask", pr = "no" }
 
 [stages.ship]
-skill = "hyprlayer:ship"      # commit, push, open the pull request, describe it
-makes = "pr"
-may   = { edit = "yes", network = "yes", commit = "yes", push = "yes", pr = "yes" }
+skill  = "hyprlayer:commit"
+prompt = """
+You publish one branch and do nothing else: no review, no fixes on the way.
+Once the commit lands, push the branch. Only after that, open a pull request \
+against `{{base_branch}}` with a clear title and a short placeholder body."""
+makes  = "pr"                 # Hyprlayer then asks for the full description
+may    = { edit = "yes", network = "yes", commit = "yes", push = "yes", pr = "yes" }
 
 [stages.revise]
 prompt = """
@@ -260,7 +264,7 @@ Name the file and line for each. Do not fix what you find.
 
 ## What doesn't fit
 
-**Our own stages.** Some of what they do today stays in Hyprlayer's launch code, for our own skills only: the starting mode, Ship's own agent and second turn, Codex's two turns, a goal's report-only review. The full list is in the main RFC, under [Phases](0001-workflow-plugins.md#phases). One thing changes: our Validate says `no` to source edits, pushes and pull requests, where Claude asks today.
+**Our own stages.** Some of what they do today stays in Hyprlayer's launch code, for our own skills only: the starting mode, Ship's own agent and second turn, Codex's two turns, a goal's report-only review. The full list is in the main RFC, under [Phases](0001-workflow-plugins.md#phases). Our Validate changes in two ways. It says `no` to source edits, pushes and pull requests, where Claude asks today. And on Codex it can build and run tests, where it is read-only today.
 
 **pstack**
 
