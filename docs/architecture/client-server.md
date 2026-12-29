@@ -419,6 +419,10 @@ in comes back as a `cancelled` `CommandLifecycle` carrying the client's id.
 `cancel_queued_message` withdraws one still waiting; codex can't give back one it
 was already steered.
 
+A desktop that lost the answer to a send repeats it under the same id, only to a
+server with the `send_repeats` feature: that one answers without sending when it
+holds, showed or declined the id, across restarts too (`Db::knows_message`).
+
 `send_message_now` cuts the turn and has the message answered next;
 `send_queued_now` does that for the ones already waiting. Both need the server's
 `send_now` feature. A `turnDone` a cut ended carries `cutBy` (`user`, `agent`,

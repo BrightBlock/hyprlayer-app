@@ -497,6 +497,7 @@ const MIGRATIONS: &[&str] = &[
         command      TEXT NOT NULL
     );
     ",
+    "ALTER TABLE held_messages ADD COLUMN from_person INTEGER NOT NULL DEFAULT 0;",
 ];
 
 pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {

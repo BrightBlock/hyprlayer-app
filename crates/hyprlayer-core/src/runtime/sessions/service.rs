@@ -11,13 +11,14 @@ use hyprlayer_models::{
 use tokio::sync::{broadcast, mpsc};
 
 use crate::AgentControlEndpoint;
-use crate::agent::{AgentDriver, Harness, Message};
+use crate::agent::{self, AgentDriver, Harness, Message};
 use crate::agents;
 use crate::antigravity::{
     AgyDriver, AgyGuardPolicy, Debt, SpawnConfig as AgySpawnConfig, guard as agy_guard,
     stop_note::debt_after,
 };
 use crate::capability::{LaunchPolicy, launch_policy};
+use crate::claude::driver::{self as claude_driver, Leftover};
 use crate::claude::{
     ClaudeDriver, ExitOutcome, PermissionMode, SessionEvent, SessionState, SpawnConfig, memory,
 };
@@ -31,6 +32,7 @@ use crate::opencode::runtime::OpenCodeDriver;
 use crate::opencode::support::opencode_model_is_supported;
 use crate::pipeline::{self, Stage};
 use crate::process::binaries::{BinaryKind, parse_semver};
+use crate::process::{Identity, orphan};
 use crate::review::sidecar;
 use crate::runtime::HyprlayerRuntime;
 use crate::runtime::agent_control::lead_post::ClearedLetter;
@@ -38,10 +40,11 @@ use crate::runtime::agent_control::spawn::session_label;
 use crate::runtime::agent_control::{AgentIdentity, TokenGuard, inject, notices};
 use crate::runtime::doc_status;
 use crate::runtime::lead_dirs;
+use crate::runtime::reap_orphans;
 use crate::skills;
 use crate::store::{
     FirstTurnRecord, HeldMessage, LeadHandoff, LogCursor, NewSession, Session, SessionLogEntry,
-    SessionStart, StoredEvent, Workstream, session_event_codec::decode_raw_event,
+    SessionStart, Workstream,
 };
 use hyprlayer_models::{ClientRef, CutBy, RuntimeEvent, SessionRev, SessionTurns};
 use serde::{Deserialize, Serialize};
@@ -54,7 +57,7 @@ use super::goal_loop::is_idle;
 use super::lead_codex_home::{CodexLeadAuth, LeadCodexHome, auth_mtime, record_last_launch};
 use super::recap;
 use super::registry::LeadLaunch;
-use super::wake::{open_background_tasks, stop_stands};
+use super::wake::{open_background_tasks, stop_stands, stopped_mid_turn};
 use super::workflow_bridge::{self, WorkflowChannel};
 
 /// How often a cap lift looks again at a session that was mid-turn.
@@ -189,7 +192,7 @@ impl LaunchAndConverseParams {
         let first = FirstTurn {
             session_id: self.session.id.clone(),
             wire_prompt: self.wire_prompt,
-            stage: self.stage,
+            stage: Some(self.stage),
             prompt_name: self.prompt_name,
             client_message_id: self.client_message_id,
             attachments: self.attachments,
@@ -217,7 +220,7 @@ impl LaunchAndConverseParams {
 struct FirstTurn {
     session_id: String,
     wire_prompt: String,
-    stage: Stage,
+    stage: Option<Stage>,
     prompt_name: Option<String>,
     client_message_id: String,
     attachments: Vec<String>,
@@ -455,7 +458,10 @@ impl SessionService<'_> {
                     let registry = &self.runtime.session_registry;
                     registry.was_handed(session_id, id).await
                 }
-                false => self.runtime.session_actors.took_in(session_id, id).await,
+                false => {
+                    self.runtime.session_actors.took_in(session_id, id).await
+                        || super::held::is_known(self.runtime, session_id, id).await
+                }
             };
             if taken {
                 return Ok(());
@@ -494,9 +500,8 @@ impl SessionService<'_> {
             None => (prompt, None),
         };
         let by_agent = ctx.author.as_ref().is_some_and(ClientRef::is_agent);
-        // A desktop keeps its own copy and resends it; an agent's message has only this one.
         let held = match (&nonce, ctx.author) {
-            (Some(nonce), Some(author)) if author.is_agent() => {
+            (Some(nonce), Some(author)) if by_agent || driver.tells_reads() => {
                 let hold = super::held::Hold {
                     nonce,
                     text: &prompt,
@@ -504,6 +509,7 @@ impl SessionService<'_> {
                     attachments: attached_docs,
                     author: Some(author),
                     sender: ctx.sender,
+                    from_person: !by_agent,
                 };
                 super::held::hold(self.runtime, session_id, hold).await;
                 Some(nonce)
@@ -511,7 +517,7 @@ impl SessionService<'_> {
             _ => None,
         };
         // A relaunch's resend may have given this harness the row first.
-        if let Some(nonce) = held
+        if let Some(nonce) = held.filter(|_| by_agent)
             && !self
                 .runtime
                 .session_registry
@@ -599,6 +605,7 @@ impl SessionService<'_> {
             attachments: &[],
             author: turn.author.clone(),
             sender: None,
+            from_person: false,
         };
         super::held::hold(self.runtime, session_id, hold).await;
         let sent = self.send_app_turn_held(session_id, turn, &guard).await;
@@ -789,7 +796,14 @@ impl SessionService<'_> {
         client_message_id: &str,
     ) -> Result<bool> {
         let driver = self.require_live(session_id).await?;
-        driver.cancel_queued_message(client_message_id).await
+        let withdrawn = driver.cancel_queued_message(client_message_id).await?;
+        if withdrawn {
+            self.runtime
+                .session_actors
+                .log(session_id, agent::withdrawn(client_message_id))
+                .await;
+        }
+        Ok(withdrawn)
     }
 
     pub async fn kill(&self, session_id: &str) -> Result<()> {
@@ -1362,12 +1376,29 @@ impl SessionService<'_> {
         Ok(out)
     }
 
-    pub async fn kill_and_await_exit(&self, session_id: &str) {
-        if let Some(driver) = self.runtime.session_registry.get(session_id).await {
-            tracing::info!("session {session_id}: stopping its harness to relaunch it");
-            driver.kill_detached();
-            self.await_exit(session_id, &driver).await;
+    pub async fn kill_and_await_exit(&self, session_id: &str) -> Result<()> {
+        let Some(driver) = self.runtime.session_registry.get(session_id).await else {
+            return Ok(());
+        };
+        tracing::info!("session {session_id}: stopping its harness to relaunch it");
+        match self.end_harness(session_id, &driver).await {
+            true => Ok(()),
+            false => Err(CoreError::HarnessStillRunning {
+                binary: self.require_row(session_id).await?.harness.as_str().into(),
+            }),
         }
+    }
+
+    async fn end_harness(&self, session_id: &str, driver: &Arc<dyn AgentDriver>) -> bool {
+        let process = driver.pid().map(|pid| (pid, Identity::of(pid)));
+        driver.kill_detached();
+        if self.await_exit(session_id, driver).await {
+            return true;
+        }
+        if let Some((pid, process)) = process {
+            orphan::force_kill_group(pid, process);
+        }
+        self.await_exit(session_id, driver).await
     }
 
     /// Detached so the log stays clean; the actor then settles the row idle with an end time.
@@ -1382,8 +1413,7 @@ impl SessionService<'_> {
             {
                 tracing::warn!("session {session_id}: its row keeps the harness's last state: {e}");
             }
-            driver.kill_detached();
-            self.await_exit(session_id, &driver).await;
+            self.end_harness(session_id, &driver).await;
             super::held::report_undelivered(
                 self.runtime,
                 session_id,
@@ -1394,7 +1424,7 @@ impl SessionService<'_> {
         }
     }
 
-    pub(crate) async fn await_exit(&self, session_id: &str, driver: &Arc<dyn AgentDriver>) {
+    pub(crate) async fn await_exit(&self, session_id: &str, driver: &Arc<dyn AgentDriver>) -> bool {
         let mut waited_ms = 0u64;
         while self
             .live_driver(session_id)
@@ -1405,9 +1435,11 @@ impl SessionService<'_> {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             waited_ms += 50;
         }
-        if waited_ms >= 10_000 {
+        let exited = waited_ms < 10_000;
+        if !exited {
             tracing::warn!("session {session_id}: the harness had not exited after 10s");
         }
+        exited
     }
 
     /// For a relaunch no client asked for: open streams carry on to its `Relaunched` instead of ending on the exit.
@@ -1426,9 +1458,8 @@ impl SessionService<'_> {
         {
             tracing::warn!("session {session_id}: its streams end with the relaunch: {e}");
         }
-        self.kill_and_await_exit(session_id).await;
         // A harness still running relaunches nothing, so its exit must end the streams.
-        if self.is_live(session_id).await {
+        if self.kill_and_await_exit(session_id).await.is_err() {
             self.end_kept_streams(session_id).await;
         }
     }
@@ -2154,7 +2185,7 @@ impl SessionService<'_> {
             );
             driver.send_user_turn(
                 &wire_prompt,
-                Some(stage.as_str()),
+                stage.map(Stage::as_str),
                 prompt_name.as_deref(),
                 nonce.as_deref().or(Some(&client_message_id)),
             )
@@ -2170,7 +2201,7 @@ impl SessionService<'_> {
     async fn record_failed_start(&self, first: &FirstTurn, reason: &str) {
         let prompt = SessionEvent::UserMessage {
             text: first.wire_prompt.clone(),
-            stage: Some(first.stage.as_str().to_string()),
+            stage: first.stage.map(|stage| stage.as_str().to_string()),
             prompt_name: first.prompt_name.clone(),
             client_message_id: Some(first.client_message_id.clone()),
             author: None,
@@ -2249,10 +2280,20 @@ impl SessionService<'_> {
         } else {
             None
         };
-        let session_id = params.session.id.clone();
+        let session = params.session.clone();
+        let session_id = session.id.clone();
         let requested = params.permission_mode;
-        let driver = match self.launch_driver(params).await {
-            Ok(driver) => driver,
+        let launched = match self.end_leftover(&session).await {
+            Ok(()) => {
+                let had_read = unsent.is_some() && self.leftover(&session).await == Leftover::Read;
+                self.launch_driver(params)
+                    .await
+                    .map(|driver| (driver, had_read))
+            }
+            Err(e) => Err(e),
+        };
+        let (driver, had_read) = match launched {
+            Ok(launched) => launched,
             Err(e) => {
                 if unsent.is_some() && !matches!(e, CoreError::HarnessCrashedAtStart { .. }) {
                     self.record_failed_exit(&session_id, &e.to_string()).await;
@@ -2266,7 +2307,11 @@ impl SessionService<'_> {
         {
             tracing::warn!("session {session_id}: could not record its mode: {e}");
         }
-        if let Some(first) = unsent {
+        let first = match had_read {
+            true => self.carry_on(unsent).await,
+            false => unsent.map(|first| (first, true)),
+        };
+        if let Some((first, replay)) = first {
             // Callers hold the op lock across the launch, and the first send takes it.
             let runtime = self.runtime.handle.clone();
             tokio::spawn(async move {
@@ -2276,7 +2321,7 @@ impl SessionService<'_> {
                 let session_id = first.session_id.clone();
                 let replayed = runtime
                     .sessions()
-                    .converse(&driver, first, None, true)
+                    .converse(&driver, first, None, replay)
                     .await;
                 if let Err(e) = replayed {
                     tracing::warn!(
@@ -2286,6 +2331,49 @@ impl SessionService<'_> {
             });
         }
         Ok(())
+    }
+
+    async fn end_leftover(&self, session: &Session) -> Result<()> {
+        let (db, id) = (self.runtime.db.clone(), session.id.clone());
+        let left: Vec<_> = blocking(move || db.list_orphans())
+            .await?
+            .into_iter()
+            .filter(|(_, of, _)| *of == id)
+            .collect();
+        match reap_orphans(&self.runtime.db, &left).await.running {
+            running if running.is_empty() => Ok(()),
+            _ => Err(CoreError::HarnessStillRunning {
+                binary: session.harness.as_str().into(),
+            }),
+        }
+    }
+
+    async fn leftover(&self, session: &Session) -> Leftover {
+        if session.harness != Harness::Claude || session.provider_session_id.is_some() {
+            return Leftover::None;
+        }
+        let config = self.runtime.paths.claude_config_dir.clone();
+        let (id, cwd) = (session.id.clone(), PathBuf::from(&session.cwd));
+        tokio::task::spawn_blocking(move || claude_driver::leftover(&id, &config, &cwd))
+            .await
+            .unwrap_or(Leftover::None)
+    }
+
+    async fn carry_on(&self, read: Option<FirstTurn>) -> Option<(FirstTurn, bool)> {
+        let first = read?;
+        let (db, id) = (self.runtime.db.clone(), first.session_id.clone());
+        let log = blocking(move || db.session_log(&id))
+            .await
+            .unwrap_or_default();
+        let turn = FirstTurn {
+            wire_prompt: stopped_mid_turn(Harness::Claude, &log),
+            stage: None,
+            prompt_name: Some(pipeline::RESTART_PROMPT_NAME.into()),
+            client_message_id: uuid::Uuid::new_v4().to_string(),
+            attachments: Vec::new(),
+            ..first
+        };
+        Some((turn, false))
     }
 
     /// The first turn a start that failed before any init still owes its harness, follow-up included.
@@ -2349,7 +2437,7 @@ impl SessionService<'_> {
         Some(FirstTurn {
             session_id: session.id.clone(),
             wire_prompt,
-            stage: session.stage,
+            stage: Some(session.stage),
             prompt_name: turn.prompt_name,
             client_message_id: turn.client_message_id,
             attachments,
@@ -2413,6 +2501,7 @@ impl SessionService<'_> {
             }
         }
         self.wait_out_start_crashes(&params.session).await?;
+        self.end_leftover(&params.session).await?;
         let session = &params.session;
         let session_id = session.id.clone();
         let resume = params.resume;
@@ -2558,7 +2647,9 @@ impl SessionService<'_> {
             .await;
         if launched.is_err() {
             // No relay runs yet, so nothing else would take the harness out of the registry.
-            self.runtime.session_registry.remove(&session_id).await;
+            (self.runtime.session_registry)
+                .remove(&session_id, &Arc::downgrade(&driver))
+                .await;
             driver.kill();
         }
         let launch = launched?;
@@ -2585,6 +2676,7 @@ impl SessionService<'_> {
             self.runtime.handle.clone(),
             session_id.clone(),
             session.harness,
+            Arc::downgrade(&driver),
             driver.tells_reads(),
             own_codex_sign_in,
             token,
@@ -2925,6 +3017,17 @@ impl SessionService<'_> {
                     add_dirs.push(scratch);
                 }
 
+                // WHY: claude refuses `--session-id` for an id that has a file, and `--resume` for
+                // a file with no whole message in it.
+                let known = match self.leftover(session).await {
+                    Leftover::Read => true,
+                    Leftover::None => session.provider_session_id.is_some(),
+                    Leftover::Unread(file) => {
+                        claude_driver::set_aside(&file)?;
+                        false
+                    }
+                };
+
                 let (driver, rx) = ClaudeDriver::spawn(SpawnConfig {
                     claude_bin: claude,
                     cwd: PathBuf::from(&session.cwd),
@@ -2933,9 +3036,7 @@ impl SessionService<'_> {
                     allowed_tools,
                     disallowed_tools,
                     add_dirs,
-                    // Without an init claude never wrote the conversation, and `--resume` would fail.
-                    resume: (resume && session.provider_session_id.is_some())
-                        .then(|| session.id.clone()),
+                    resume: (resume && known).then(|| session.id.clone()),
                     fork: false,
                     max_budget_usd: *max_budget_usd,
                     model,
@@ -3240,11 +3341,43 @@ impl SessionService<'_> {
             .await
             .map(|driver| (driver, user_turn as usize));
 
-        let outcome = self
+        // WHY: claude refuses to rewind with a message queued, and one left there would run after it.
+        let waiting = live.as_ref().map_or_else(Vec::new, |(d, _)| d.waiting());
+        let mut taken_back = Vec::new();
+        if let Some((driver, _)) = &live {
+            for id in waiting.iter().rev() {
+                if matches!(driver.cancel_queued_message(id).await, Ok(true)) {
+                    taken_back.insert(0, id.clone());
+                }
+            }
+        }
+        let in_place = !waiting.is_empty();
+        let (binary, actors) = (session.harness.as_str(), &self.runtime.session_actors);
+        let rewound = self
             .runtime
             .session_actors
-            .rewind(&session_id, cutoff, live)
-            .await?;
+            .rewind(&session_id, cutoff, live, waiting.clone())
+            .await;
+        // WHY: an app that doesn't know `Rewound.taken_back` learns from this that they went unread.
+        let unread = match &rewound {
+            Ok(outcome) => (waiting.into_iter())
+                .filter(|id| outcome.taken_back.contains(id))
+                .collect(),
+            Err(_) => taken_back,
+        };
+        for id in &unread {
+            actors.log(&session_id, agent::declined(id)).await;
+        }
+        super::held::send_dropped(self.runtime, &session_id, unread).await;
+        let outcome = rewound.map_err(|e| {
+            if !in_place {
+                return e;
+            }
+            tracing::info!("session {session_id}: not rewound, with messages waiting: {e}");
+            CoreError::RewindRefused {
+                binary: binary.into(),
+            }
+        })?;
         tracing::debug!(
             session_id = %session_id,
             epoch = outcome.epoch,
@@ -3252,10 +3385,6 @@ impl SessionService<'_> {
             live_rewound = outcome.live_rewound,
             "session rewound"
         );
-        for id in outcome.removed.iter().filter_map(sent_id) {
-            super::held::release(self.runtime, &session_id, &id).await;
-        }
-
         if outcome.live_rewound {
             return Ok(RewindSessionOutcome {
                 session,
@@ -3263,23 +3392,23 @@ impl SessionService<'_> {
             });
         }
 
-        self.kill_and_await_exit(&session_id).await;
-
-        let launched = self
-            .launch(LaunchSessionParams {
-                session: session.clone(),
-                project_path: workstream.project_path,
-                model: None,
-                effort: None,
-                permission_mode,
-                resume: true,
-                boundary_on_relaunch: false,
-                max_budget_usd: None,
-                extra_allowed_tools: Vec::new(),
-                extra_disallowed_tools: Vec::new(),
-                report_only: false,
-            })
-            .await;
+        let params = LaunchSessionParams {
+            session: session.clone(),
+            project_path: workstream.project_path,
+            model: None,
+            effort: None,
+            permission_mode,
+            resume: true,
+            boundary_on_relaunch: false,
+            max_budget_usd: None,
+            extra_allowed_tools: Vec::new(),
+            extra_disallowed_tools: Vec::new(),
+            report_only: false,
+        };
+        let launched = match self.kill_and_await_exit(&session_id).await {
+            Ok(()) => self.launch(params).await,
+            Err(e) => Err(e),
+        };
 
         if let Err(e) = launched {
             let _ = self
@@ -3403,6 +3532,7 @@ fn spawn_relay(
     runtime: Weak<HyprlayerRuntime>,
     session_id: String,
     harness: Harness,
+    driver: Weak<dyn AgentDriver>,
     tells_reads: bool,
     own_codex_sign_in: Option<CodexLeadAuth>,
     token: Option<TokenGuard>,
@@ -3489,20 +3619,30 @@ fn spawn_relay(
                         .set_permission_mode(&session_id, mode)
                         .await;
                 }
-                if let Some(id) = read_id(&event, tells_reads, &mut shown) {
-                    if let Err(e) = rt.agent_control().note_letter_read(&session_id, &id).await {
-                        tracing::warn!("message {id} was read, and its row does not say so: {e}");
-                    }
-                    super::held::release(rt, &session_id, &id).await;
-                    if !matches!(event, SessionEvent::UserMessage { .. }) {
-                        continue;
-                    }
+            }
+            let read = read_id(&event, tells_reads, &mut shown);
+            if let Some(id) = read {
+                if matches!(event, SessionEvent::UserMessage { .. })
+                    && ingress.send(event).await.is_err()
+                {
+                    break;
                 }
+                if let Some(rt) = &rt {
+                    super::held::read(rt, &session_id, &id).await;
+                }
+                continue;
             }
             // A detach is a relaunch or a server stop, which resends what it held; after any other
             // exit only messages no one would hear about wait for the next relaunch.
             let undelivered =
                 matches!(&event, SessionEvent::Exited { outcome, .. } if outcome.is_reportable());
+            let killed = matches!(
+                event,
+                SessionEvent::Exited {
+                    outcome: ExitOutcome::Killed,
+                    ..
+                }
+            );
             if ingress.send(event).await.is_err() {
                 break;
             }
@@ -3514,7 +3654,10 @@ fn spawn_relay(
             }
             if terminal {
                 if let Some(rt) = &rt {
-                    rt.session_registry.remove(&session_id).await;
+                    if killed {
+                        super::held::drop_persons(rt, &session_id).await;
+                    }
+                    rt.session_registry.remove(&session_id, &driver).await;
                     if crashed_at_start
                         && rt.session_registry.crashed_at_start(&session_id).await
                             == START_CRASH_LIMIT
@@ -3540,15 +3683,6 @@ fn spawn_relay(
             }
         }
     });
-}
-
-fn sent_id(stored: &StoredEvent) -> Option<String> {
-    match decode_raw_event(&stored.payload).ok()? {
-        SessionEvent::UserMessage {
-            client_message_id, ..
-        } => client_message_id,
-        _ => None,
-    }
 }
 
 fn read_id(event: &SessionEvent, tells_reads: bool, shown: &mut HashSet<String>) -> Option<String> {

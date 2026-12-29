@@ -283,7 +283,7 @@ impl AgentControlService<'_> {
                 // Before delivery, so neither a failed one nor a crash leaves it free to lead.
                 if replaced {
                     let (db, id) = (self.runtime.db.clone(), session_id.to_string());
-                    blocking(move || db.set_session_person_stopped(&id, true)).await?;
+                    blocking(move || db.retire_lead(&id)).await?;
                 }
                 let (previous, main_id) = (sitting, main.id.clone());
                 let result = self

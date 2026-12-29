@@ -462,7 +462,7 @@ impl SessionModel {
         cx: &mut Context<Self>,
         f: impl FnOnce(&mut SessionEntry, &Ctx) -> Vec<Effect>,
     ) -> bool {
-        let send_now = self.sends_now(cx);
+        let (send_now, asks_again) = (self.sends_now(cx), self.asks_again(cx));
         let effects = {
             let Some(entry) = self.entry.as_mut() else {
                 return false;
@@ -472,6 +472,7 @@ impl SessionModel {
                 self_id: Some(&self.self_id),
                 mint: &mint,
                 send_now,
+                asks_again,
             };
             f(entry, &ctx)
         };
@@ -531,12 +532,7 @@ impl SessionModel {
                     } else {
                         store::landed(entry, &send.client_message_id);
                         if handed_back {
-                            store::hand_back(
-                                entry,
-                                &store::HandBack::Declined(send.client_message_id.clone()),
-                                true,
-                            )
-                            .1
+                            store::reask(entry, &send.client_message_id, ctx)
                         } else {
                             Vec::new()
                         }
@@ -577,7 +573,10 @@ impl SessionModel {
 
     /// `keepUnsent`: the saved copy follows every change to the sends the entry holds.
     pub(super) fn keep_unsent(&mut self, cx: &mut Context<Self>) {
-        let Some(unsent) = self.entry.as_ref().map(store::unsent) else {
+        let Some(unsent) = self.entry.as_ref().map(|entry| store::Unsent {
+            returned: self.returned.clone(),
+            ..store::unsent(entry)
+        }) else {
             return;
         };
         if unsent != self.kept_last {
@@ -595,6 +594,13 @@ impl SessionModel {
         (self.entry.as_ref()).is_none_or(store::can_cut_to_send)
             && (self.connection.read(cx).client())
                 .is_some_and(|client| client.server_features().send_now)
+    }
+
+    // WHY: a server without `send_repeats` forgets the ids it took in once it restarts.
+    pub(super) fn asks_again(&self, cx: &App) -> bool {
+        self.sends_now(cx)
+            && (self.connection.read(cx).client())
+                .is_some_and(|client| client.server_features().send_repeats)
     }
 
     pub(super) fn synced(&self, cx: &Context<Self>) -> bool {

@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use hyprlayer_core::models::session::{
     ClientRef, CommandCause, CutBy, ExitOutcome, Question, QuestionOption, QuestionSubject,
-    RelaunchReason, TurnStatus,
+    RelaunchReason, TurnStatus, WITHDRAWN,
 };
 use hyprlayer_core::pipeline;
 use hyprlayer_core::{SessionEvent, SessionState};
@@ -264,6 +264,10 @@ pub struct SessionView {
     pub call_times: HashMap<String, CallTimes>,
     #[serde(skip)]
     pub declined: HashSet<String>,
+    #[serde(skip)]
+    pub removed: HashSet<String>,
+    #[serde(skip)]
+    pub taken_back: HashSet<String>,
     /// Undecided permission cards currently in `items`.
     #[serde(skip)]
     open_permissions: usize,
@@ -298,6 +302,8 @@ impl SessionView {
             queued_questions: Vec::new(),
             call_times: HashMap::new(),
             declined: HashSet::new(),
+            removed: HashSet::new(),
+            taken_back: HashSet::new(),
             open_permissions: 0,
             open_assistant_idx: None,
         }
@@ -1123,6 +1129,9 @@ fn reduce_inner(view: &mut SessionView, event: &SessionEvent, seq: Option<i64>) 
             if state == "cancelled" {
                 view.declined.insert(command_uuid.clone());
             }
+            if state == WITHDRAWN {
+                view.taken_back.insert(command_uuid.clone());
+            }
             let Some(kind) = caused_item(&view.items, state, cause.as_ref()) else {
                 return false;
             };
@@ -1173,7 +1182,14 @@ fn reduce_inner(view: &mut SessionView, event: &SessionEvent, seq: Option<i64>) 
             true
         }
 
-        SessionEvent::Rewound {} => {
+        SessionEvent::Rewound {
+            removed,
+            declined,
+            taken_back,
+        } => {
+            view.taken_back.extend(taken_back.iter().cloned());
+            view.removed.extend(removed.iter().cloned());
+            view.declined.extend(declined.iter().cloned());
             append(view, ItemKind::Rewound, false, seq);
             true
         }

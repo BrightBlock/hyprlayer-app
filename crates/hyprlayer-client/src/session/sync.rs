@@ -47,7 +47,7 @@ pub fn merge_entries(
     // A rewind reuses seqs, so its boundary is found whatever its seq.
     if entries
         .iter()
-        .any(|e| matches!(e.event, SessionEvent::Rewound {}))
+        .any(|e| matches!(e.event, SessionEvent::Rewound { .. }))
     {
         return unchanged(view, true);
     }

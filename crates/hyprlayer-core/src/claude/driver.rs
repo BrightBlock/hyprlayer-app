@@ -15,7 +15,7 @@ use super::events::{ExitOutcome, SessionEvent};
 use super::protocol::{self, Block, Origin, ParsedLine};
 use crate::agent::{
     AskReply, AskTaken, ContextReply, KillFlag, Message, Pace, UsageSoFar, declined_message,
-    read_message,
+    echoed_id, read_message,
 };
 use crate::error::{CoreError, Result};
 use crate::pipeline::from_hyprlayer;
@@ -116,6 +116,7 @@ struct Inbox {
     cut: bool,
     /// Our messages claude has yet to settle; their frames are ours to swallow.
     own: HashSet<String>,
+    given: HashSet<String>,
     /// Being withdrawn: claude's `cancelled` for these is the user's, not a drop.
     cancelling: HashSet<String>,
     /// Stdout ended: `Exited` follows, and the relay stores nothing after it.
@@ -172,6 +173,17 @@ impl Inbox {
         self.disarm(wire);
         let at = self.waiting.iter().position(|w| w.wire == wire)?;
         Some(self.waiting.remove(at).echo)
+    }
+
+    // WHY: claude keeps the uuid in its history, takes nothing but a uuid, and skips one it has seen.
+    fn wire_id(&mut self, client_message_id: Option<&str>) -> String {
+        let wire = client_message_id
+            .and_then(|id| uuid::Uuid::try_parse(id).ok())
+            .map(|id| id.to_string())
+            .filter(|id| !self.given.contains(id))
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        self.given.insert(wire.clone());
+        wire
     }
 
     fn disarm(&mut self, wire: &str) {
@@ -282,7 +294,7 @@ impl Inbox {
                 .into_iter()
                 .map(|waiting| {
                     self.shown_unread
-                        .extend(message_id(&waiting.echo).map(|id| (waiting.wire, id)));
+                        .extend(echoed_id(&waiting.echo).map(|id| (waiting.wire, id)));
                     waiting.echo
                 })
                 .collect(),
@@ -321,6 +333,13 @@ impl Inbox {
         self.shown_unread
             .extract_if(|wire, _| !notices.contains_key(wire))
             .map(|(_, id)| read_message(id))
+            .collect()
+    }
+
+    fn unread_on_show(&self) -> Vec<String> {
+        (self.shown_unread.iter())
+            .filter(|(wire, _)| !self.stop.notices.contains_key(*wire))
+            .map(|(_, id)| id.clone())
             .collect()
     }
 
@@ -365,7 +384,7 @@ impl Inbox {
                 self.busy = true;
                 self.cut = false;
                 let echo = self.take(wire);
-                let read = echo.as_ref().and_then(message_id);
+                let read = echo.as_ref().and_then(echoed_id);
                 let read = read.or_else(|| self.shown_unread.remove(wire));
                 echo.into_iter().chain(read.map(read_message)).collect()
             }
@@ -383,15 +402,6 @@ impl Inbox {
                     .collect()
             }
         })
-    }
-}
-
-fn message_id(echo: &SessionEvent) -> Option<String> {
-    match echo {
-        SessionEvent::UserMessage {
-            client_message_id, ..
-        } => client_message_id.clone(),
-        _ => None,
     }
 }
 
@@ -793,10 +803,9 @@ impl ClaudeDriver {
             author: None,
             attachments: Vec::new(),
         };
-        // Minted here: a client's id need not be the uuid claude expects.
-        let wire = uuid::Uuid::new_v4().to_string();
-        let line = protocol::user_turn_json(&self.session_id, text, &wire);
         let mut inbox = lock(&self.inbox);
+        let wire = inbox.wire_id(client_message_id);
+        let line = protocol::user_turn_json(&self.session_id, text, &wire);
         if inbox.ended {
             return Err(CoreError::SessionNotFound {
                 session_id: self.session_id.clone(),
@@ -826,7 +835,7 @@ impl ClaudeDriver {
             inbox.cut = false;
             inbox
                 .shown_unread
-                .extend(message_id(&echo).map(|id| (wire.clone(), id)));
+                .extend(echoed_id(&echo).map(|id| (wire.clone(), id)));
             let _ = self.events.send(echo);
         }
         let written = match booting {
@@ -1027,6 +1036,16 @@ impl ClaudeDriver {
             ));
         }
         Ok(())
+    }
+
+    pub fn waiting(&self) -> Vec<String> {
+        (lock(&self.inbox).waiting.iter())
+            .filter_map(|waiting| echoed_id(&waiting.echo))
+            .collect()
+    }
+
+    pub fn unread_on_show(&self) -> Vec<String> {
+        lock(&self.inbox).unread_on_show()
     }
 
     pub fn stay_stopped(&self) -> Result<()> {
@@ -1894,6 +1913,30 @@ pub(crate) fn transcript_path(
     None
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Leftover {
+    None,
+    Unread(PathBuf),
+    Read,
+}
+
+pub(crate) fn leftover(session_id: &str, claude_config_dir: &Path, cwd: &Path) -> Leftover {
+    let Some(file) = transcript_path(session_id, Some(claude_config_dir), Some(cwd)) else {
+        return Leftover::None;
+    };
+    let kept = std::fs::read(&file).unwrap_or_default();
+    match parse_transcript_user_uuids(&String::from_utf8_lossy(&kept)).is_empty() {
+        true => Leftover::Unread(file),
+        false => Leftover::Read,
+    }
+}
+
+pub(crate) fn set_aside(file: &Path) -> std::io::Result<()> {
+    let aside = file.with_extension(format!("{}.unread", uuid::Uuid::new_v4()));
+    tracing::info!("{} moved to {}", file.display(), aside.display());
+    std::fs::rename(file, aside)
+}
+
 fn keyed_transcript(projects: &Path, cwd: &Path, filename: &str) -> PathBuf {
     projects
         .join(super::memory::project_key(&super::memory::canonical(cwd)))
@@ -1920,6 +1963,31 @@ pub fn relocate_transcript(
     }
     std::fs::copy(source, &dest)?;
     Ok(true)
+}
+
+pub(crate) fn messages_read(
+    session_id: &str,
+    claude_config_dir: &Path,
+    cwd: &Path,
+    ids: &[String],
+) -> HashSet<String> {
+    let history = transcript_path(session_id, Some(claude_config_dir), Some(cwd))
+        .and_then(|file| std::fs::read(file).ok())
+        .unwrap_or_default();
+    String::from_utf8_lossy(&history)
+        .lines()
+        .filter(|line| ids.iter().any(|id| line.contains(id.as_str())))
+        .filter_map(|line| {
+            let row: Value = serde_json::from_str(line).ok()?;
+            let id = match row.get("type")?.as_str()? {
+                "user" => row.get("uuid"),
+                "attachment" => row.pointer("/attachment/source_uuid"),
+                _ => None,
+            };
+            id?.as_str().map(str::to_string)
+        })
+        .filter(|id| ids.contains(id))
+        .collect()
 }
 
 /// The uuids of the app's user turns, in order: what a rewind ordinal indexes.

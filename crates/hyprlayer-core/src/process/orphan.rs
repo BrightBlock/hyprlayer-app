@@ -8,6 +8,7 @@
 
 use std::path::Path;
 
+use super::Identity;
 use crate::agent::Harness;
 
 struct Record {
@@ -210,16 +211,29 @@ pub fn kill_group(pid: u32) {
 #[cfg(not(unix))]
 pub fn kill_group(_pid: u32) {}
 
+// WHY: a pid with no process, or with our own unreaped child, can't have gone to another program: the
+// system keeps it while its group has members, so those left are what `process` started.
+#[cfg(unix)]
+pub(crate) fn force_kill_group(pid: u32, process: Option<Identity>) {
+    let reused = !process.is_some_and(Identity::runs) && alive(pid) && !super::exited_unreaped(pid);
+    if !reused {
+        kill_group_now(pid);
+    }
+}
+
+#[cfg(not(unix))]
+pub(crate) fn force_kill_group(_pid: u32, _process: Option<Identity>) {}
+
 /// For a child that may ignore `SIGTERM` while it holds state the next run needs.
 #[cfg(unix)]
-pub fn kill_group_now(pid: u32) {
+fn kill_group_now(pid: u32) {
     unsafe {
         libc::kill(-(pid as i32), libc::SIGKILL);
     }
 }
 
 #[cfg(not(unix))]
-pub fn kill_group_now(_pid: u32) {}
+fn kill_group_now(_pid: u32) {}
 
 #[cfg(unix)]
 pub fn alive(pid: u32) -> bool {

@@ -128,6 +128,14 @@ pub enum CoreError {
     #[error(fmt = fmt_start_crashes)]
     HarnessCrashedAtStart { binary: String, crashes: u32 },
 
+    #[error("The session's last {binary} process is still running, so no new one was started.")]
+    HarnessStillRunning { binary: String },
+
+    #[error(
+        "{binary} could not take back those turns while a message was waiting, so nothing was rewound."
+    )]
+    RewindRefused { binary: String },
+
     #[error("session {session_id} is still working")]
     SessionBusy { session_id: String },
 
@@ -914,6 +922,8 @@ impl CoreError {
             CoreError::HarnessCrashedAtStart { binary, .. } => Some(format!(
                 "Check that `{binary}` runs and is signed in, then Retry."
             )),
+            CoreError::HarnessStillRunning { .. } => Some("Retry in a moment.".into()),
+            CoreError::RewindRefused { .. } => Some("Stop the agent, then rewind again.".into()),
             CoreError::SessionBusy { .. } => {
                 Some("Wait for the agent to finish its turn, or stop it.".into())
             }
@@ -1243,6 +1253,8 @@ impl CoreError {
             CoreError::UserTurnNotFound { .. } => "user_turn_not_found",
             CoreError::SessionNotFound { .. } => "session_not_found",
             CoreError::HarnessCrashedAtStart { .. } => "harness_crashed_at_start",
+            CoreError::HarnessStillRunning { .. } => "harness_still_running",
+            CoreError::RewindRefused { .. } => "rewind_refused",
             CoreError::SessionBusy { .. } => "session_busy",
             CoreError::SessionNotArchived { .. } => "session_not_archived",
             CoreError::SessionLaunched { .. } => "session_launched",

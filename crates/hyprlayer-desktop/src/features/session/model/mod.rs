@@ -194,7 +194,7 @@ pub(super) enum Msg {
     },
     /// The toast title a failed answer shows.
     Answered(Undo, &'static str, Result<(), WireError>),
-    Cancelled(String, bool),
+    Cancelled(String, Option<bool>),
     Withdrawn(Vec<String>),
     StopDue(f64),
     Reload(Result<bool, WireError>),
@@ -243,6 +243,9 @@ pub struct SessionModel {
     auth_polling: bool,
     sign_in_at: SignInAt,
     returned: Vec<QueuedMessage>,
+    shown_back: usize,
+    // WHY: a crash can leave it both saved here and in the draft.
+    returned_on_open: bool,
     /// Where the entry's sends are saved, by `drafts::key`, and what was saved last.
     kept: Entity<Kept>,
     kept_key: String,
@@ -422,6 +425,8 @@ impl SessionModel {
             auth_polling: false,
             sign_in_at: SignInAt::Unknown,
             returned: Vec::new(),
+            shown_back: 0,
+            returned_on_open: false,
             kept,
             kept_key,
             kept_last: unsent,
@@ -505,8 +510,21 @@ impl SessionModel {
         self.error.as_ref()
     }
 
-    pub fn take_returned(&mut self) -> Vec<QueuedMessage> {
-        std::mem::take(&mut self.returned)
+    pub fn returned(&mut self, cx: &mut Context<Self>) -> (Vec<QueuedMessage>, bool) {
+        self.keep_unsent(cx);
+        self.kept.read(cx).flush();
+        let new = self.returned[self.shown_back..].to_vec();
+        self.shown_back = self.returned.len();
+        (new, std::mem::take(&mut self.returned_on_open))
+    }
+
+    pub fn holds_returned(&self) -> bool {
+        self.shown_back > 0
+    }
+
+    pub fn returned_kept(&mut self, cx: &mut Context<Self>) {
+        self.returned.drain(..std::mem::take(&mut self.shown_back));
+        self.keep_unsent(cx);
     }
 
     pub fn is_auto_allowed(&self, tool_name: &str) -> bool {

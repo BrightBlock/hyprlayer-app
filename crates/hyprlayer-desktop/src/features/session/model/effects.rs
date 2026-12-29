@@ -100,11 +100,7 @@ impl SessionModel {
                 let message = send.message.clone();
                 let (cmid, base_rev) = (send.client_message_id.clone(), send.base_rev);
                 let refused = refused(base_rev);
-                let may_hand_over = self.lead
-                    && self
-                        .client(cx)
-                        .is_some_and(|client| client.server_features().lead_chat_handoff);
-                if may_hand_over && let Some(entry) = self.entry.as_mut() {
+                if let Some(entry) = self.entry.as_mut() {
                     entry.send_receipts.insert(cmid.clone(), false);
                 }
                 if let Some(t) = send.message.ticket {
@@ -157,11 +153,10 @@ impl SessionModel {
                     cx,
                     move |client| async move { client.cancel_queued_message(id, cmid).await },
                     move |result| {
-                        let withdrawn = result.unwrap_or_else(|e| {
-                            log::warn!("withdrawing a queued message failed: {}", e.message);
-                            false
+                        let withdrawn = result.inspect_err(|e| {
+                            log::warn!("withdrawing a queued message failed: {}", e.message)
                         });
-                        Msg::Cancelled(client_message_id, withdrawn)
+                        Msg::Cancelled(client_message_id, withdrawn.ok())
                     },
                 );
             }

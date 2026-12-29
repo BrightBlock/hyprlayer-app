@@ -448,16 +448,56 @@ PASS FailedStart.FailureShown
 PASS FailedStart.PromptOnce
 PASS FailedStart.TakenOnce
 PASS FailedStart.NeverAlone
+PASS FailedStart.RetryGoesThrough
+PASS FailedStart.OneHarness
+PASS FailedStart-aside.TypeOK
+PASS FailedStart-aside.RetrySendsPrompt
+PASS FailedStart-aside.FailureShown
+PASS FailedStart-aside.PromptOnce
+PASS FailedStart-aside.TakenOnce
+PASS FailedStart-aside.NeverAlone
+FAIL FailedStart-aside.RetryGoesThrough  # claude resumes no conversation without a whole message in it
+PASS FailedStart-aside.OneHarness
+PASS FailedStart-carry.TypeOK
+PASS FailedStart-carry.RetrySendsPrompt
+PASS FailedStart-carry.FailureShown
+PASS FailedStart-carry.PromptOnce
+FAIL FailedStart-carry.TakenOnce  # a resumed conversation that holds the prompt is given it again
+PASS FailedStart-carry.NeverAlone
+PASS FailedStart-carry.RetryGoesThrough
+PASS FailedStart-carry.OneHarness
+PASS FailedStart-leftover.TypeOK
+PASS FailedStart-leftover.RetrySendsPrompt
+PASS FailedStart-leftover.FailureShown
+PASS FailedStart-leftover.PromptOnce
+FAIL FailedStart-leftover.TakenOnce  # the leftover reads the prompt as the Retry sends it again
+PASS FailedStart-leftover.NeverAlone
+PASS FailedStart-leftover.RetryGoesThrough
+FAIL FailedStart-leftover.OneHarness  # a Retry starts beside a leftover that startup could not end
 PASS FailedStart-main.TypeOK
 FAIL FailedStart-main.RetrySendsPrompt  # the code before the fix: startup skips a start with its prompt stored and no exit
 FAIL FailedStart-main.FailureShown  # the same row, settled to idle
 PASS FailedStart-main.PromptOnce
 PASS FailedStart-main.TakenOnce
 PASS FailedStart-main.NeverAlone
+PASS FailedStart-main.RetryGoesThrough
+PASS FailedStart-main.OneHarness
+PASS FailedStart-resume.TypeOK
+PASS FailedStart-resume.RetrySendsPrompt
+PASS FailedStart-resume.FailureShown
+PASS FailedStart-resume.PromptOnce
+PASS FailedStart-resume.TakenOnce
+PASS FailedStart-resume.NeverAlone
+FAIL FailedStart-resume.RetryGoesThrough  # the code before the fix: the id of a conversation the leftover wrote is refused
+PASS FailedStart-resume.OneHarness
 PASS StopMark.TypeOK
 PASS StopMark.StopRemembered
 PASS StopMark.NoFalseReminder
 PASS StopMark.HookAnswered
+PASS StopMark-agent.TypeOK
+PASS StopMark-agent.StopRemembered
+FAIL StopMark-agent.NoFalseReminder  # the code before the fix: a restart reads only a person's message in the log as the stop's end
+PASS StopMark-agent.HookAnswered
 PASS StopMark-command.TypeOK
 FAIL StopMark-command.StopRemembered  # a command claude answers itself (/context) ends the stop
 PASS StopMark-command.NoFalseReminder
@@ -564,3 +604,183 @@ PASS CutReply.LetGoStays
 PASS CutReply.LaterTurnsStay
 PASS CutReply.NoneLeftOver
 PASS CutReply.PiecesJoin
+PASS KeptSends.TypeOK
+PASS KeptSends.NothingLost
+PASS KeptSends.NothingStuck
+PASS KeptSends.ReadOnce
+PASS KeptSends.InTypedOrder
+PASS KeptSends.TakenBackStays
+PASS KeptSends.ReadIsShown
+PASS KeptSends.RewindReachesClaude
+PASS KeptSends-ahead.TypeOK
+PASS KeptSends-ahead.NothingLost
+PASS KeptSends-ahead.NothingStuck
+PASS KeptSends-ahead.ReadOnce
+FAIL KeptSends-ahead.InTypedOrder  # a message asked about again passes one refused before it
+PASS KeptSends-ahead.TakenBackStays
+PASS KeptSends-ahead.ReadIsShown
+PASS KeptSends-ahead.RewindReachesClaude
+PASS KeptSends-ask.TypeOK
+PASS KeptSends-ask.NothingLost
+FAIL KeptSends-ask.NothingStuck  # nobody asks about a send whose reply was lost
+PASS KeptSends-ask.ReadOnce
+PASS KeptSends-ask.InTypedOrder
+PASS KeptSends-ask.TakenBackStays
+PASS KeptSends-ask.ReadIsShown
+PASS KeptSends-ask.RewindReachesClaude
+PASS KeptSends-cutonly.TypeOK
+PASS KeptSends-cutonly.NothingLost
+PASS KeptSends-cutonly.NothingStuck
+PASS KeptSends-cutonly.ReadOnce
+PASS KeptSends-cutonly.InTypedOrder
+PASS KeptSends-cutonly.TakenBackStays
+PASS KeptSends-cutonly.ReadIsShown
+FAIL KeptSends-cutonly.RewindReachesClaude  # the code before the fix: with a message waiting, only the log is cut and claude resumes with all it knew
+PASS KeptSends-early.TypeOK
+PASS KeptSends-early.NothingLost
+FAIL KeptSends-early.NothingStuck  # a send is asked about while its own reply is still to come
+FAIL KeptSends-early.ReadOnce  # the first is refused and sent anew, the second is taken in
+FAIL KeptSends-early.InTypedOrder  # the same message, after a later one
+FAIL KeptSends-early.TakenBackStays  # the same, with a rewind
+PASS KeptSends-early.ReadIsShown
+PASS KeptSends-early.RewindReachesClaude
+PASS KeptSends-forgets.TypeOK
+PASS KeptSends-forgets.NothingLost
+FAIL KeptSends-forgets.NothingStuck  # a second rewind cuts the first one's decline, and the old id is taken in again
+FAIL KeptSends-forgets.ReadOnce  # the same message, sent anew by its desktop too
+FAIL KeptSends-forgets.InTypedOrder  # the same
+FAIL KeptSends-forgets.TakenBackStays  # a taken-back message is asked about again under its old id, and taken in
+PASS KeptSends-forgets.ReadIsShown
+PASS KeptSends-forgets.RewindReachesClaude
+PASS KeptSends-gate.TypeOK
+PASS KeptSends-gate.NothingLost
+PASS KeptSends-gate.NothingStuck
+PASS KeptSends-gate.ReadOnce
+FAIL KeptSends-gate.InTypedOrder  # the code before the fix: a later message goes out before the answer about an earlier one
+PASS KeptSends-gate.TakenBackStays
+PASS KeptSends-gate.ReadIsShown
+PASS KeptSends-gate.RewindReachesClaude
+PASS KeptSends-held.TypeOK
+PASS KeptSends-held.NothingLost
+PASS KeptSends-held.NothingStuck
+FAIL KeptSends-held.ReadOnce  # the code before the fix: the server forgot the id, and gives claude the message it still holds a row for again
+FAIL KeptSends-held.InTypedOrder  # the same
+PASS KeptSends-held.TakenBackStays
+PASS KeptSends-held.ReadIsShown
+PASS KeptSends-held.RewindReachesClaude
+PASS KeptSends-late.TypeOK
+PASS KeptSends-late.NothingLost
+PASS KeptSends-late.NothingStuck
+PASS KeptSends-late.ReadOnce
+FAIL KeptSends-late.InTypedOrder  # the message below, after a later one
+FAIL KeptSends-late.TakenBackStays  # the code before the fix: a crash right after a Stop leaves the row, and the next launch gives the message again
+PASS KeptSends-late.ReadIsShown
+PASS KeptSends-late.RewindReachesClaude
+PASS KeptSends-mark.TypeOK
+PASS KeptSends-mark.NothingLost
+PASS KeptSends-mark.NothingStuck
+PASS KeptSends-mark.ReadOnce
+PASS KeptSends-mark.InTypedOrder
+FAIL KeptSends-mark.TakenBackStays  # the code before the fix: a crash right after a force stop's mark leaves the row, and the next launch gives the message again
+PASS KeptSends-mark.ReadIsShown
+PASS KeptSends-mark.RewindReachesClaude
+PASS KeptSends-newid.TypeOK
+PASS KeptSends-newid.NothingLost
+FAIL KeptSends-newid.NothingStuck  # the server takes in a message it has
+FAIL KeptSends-newid.ReadOnce  # the same message, given again
+FAIL KeptSends-newid.InTypedOrder  # the same
+FAIL KeptSends-newid.TakenBackStays  # the same, after a Stop or a rewind
+PASS KeptSends-newid.ReadIsShown
+PASS KeptSends-newid.RewindReachesClaude
+PASS KeptSends-removed.TypeOK
+PASS KeptSends-removed.NothingLost
+PASS KeptSends-removed.NothingStuck
+FAIL KeptSends-removed.ReadOnce  # the same message, when a rewind cut only the log
+FAIL KeptSends-removed.InTypedOrder  # the same
+FAIL KeptSends-removed.TakenBackStays  # the code before the fix: an away desktop sends again what a rewind removed
+PASS KeptSends-removed.ReadIsShown
+PASS KeptSends-removed.RewindReachesClaude
+PASS KeptSends-reply.TypeOK
+PASS KeptSends-reply.NothingLost
+PASS KeptSends-reply.NothingStuck
+PASS KeptSends-reply.ReadOnce
+PASS KeptSends-reply.InTypedOrder
+FAIL KeptSends-reply.TakenBackStays  # the code before the fix: the link drops before the reply, and the app sends a rewound message on its own
+PASS KeptSends-reply.ReadIsShown
+PASS KeptSends-reply.RewindReachesClaude
+PASS KeptSends-row.TypeOK
+FAIL KeptSends-row.NothingLost  # the code before the fix: the desktop lets go on the echo, and nobody keeps the message until claude reads it
+PASS KeptSends-row.NothingStuck
+FAIL KeptSends-row.ReadOnce  # with no row, nobody knows that a leftover read it
+FAIL KeptSends-row.InTypedOrder  # the same
+PASS KeptSends-row.TakenBackStays
+FAIL KeptSends-row.ReadIsShown  # claude read it, and a crash came before the chat showed it
+PASS KeptSends-row.RewindReachesClaude
+PASS KeptSends-spent.TypeOK
+PASS KeptSends-spent.NothingLost
+FAIL KeptSends-spent.NothingStuck  # a declined message is taken in again under its old id
+FAIL KeptSends-spent.ReadOnce  # the same message, sent anew by its desktop too
+PASS KeptSends-spent.InTypedOrder
+FAIL KeptSends-spent.TakenBackStays  # the same, after a rewind
+PASS KeptSends-spent.ReadIsShown
+PASS KeptSends-spent.RewindReachesClaude
+PASS KeptSends-stop.TypeOK
+PASS KeptSends-stop.NothingLost
+PASS KeptSends-stop.NothingStuck
+PASS KeptSends-stop.ReadOnce
+FAIL KeptSends-stop.InTypedOrder  # the message below, after a later one
+FAIL KeptSends-stop.TakenBackStays  # a Stop leaves the row, and the next launch gives the message again
+PASS KeptSends-stop.ReadIsShown
+PASS KeptSends-stop.RewindReachesClaude
+PASS KeptSends-twostep.TypeOK
+PASS KeptSends-twostep.NothingLost
+PASS KeptSends-twostep.NothingStuck
+FAIL KeptSends-twostep.ReadOnce  # what the cut removed is nowhere in the log, and its desktop sends it again
+FAIL KeptSends-twostep.InTypedOrder  # the same
+FAIL KeptSends-twostep.TakenBackStays  # the code before the fix: a crash between a rewind's cut and its boundary, and the log never says what was removed
+PASS KeptSends-twostep.ReadIsShown
+PASS KeptSends-twostep.RewindReachesClaude
+PASS KeptSends-unlogged.TypeOK
+PASS KeptSends-unlogged.NothingLost
+PASS KeptSends-unlogged.NothingStuck
+PASS KeptSends-unlogged.ReadOnce
+PASS KeptSends-unlogged.InTypedOrder
+FAIL KeptSends-unlogged.TakenBackStays  # the code before the fix: the link drops before a Stop's answer, and the app sends the message it took back
+PASS KeptSends-unlogged.ReadIsShown
+PASS KeptSends-unlogged.RewindReachesClaude
+PASS KeptSends-unshown.TypeOK
+PASS KeptSends-unshown.NothingLost
+PASS KeptSends-unshown.NothingStuck
+FAIL KeptSends-unshown.ReadOnce  # a message a leftover read before the chat showed it is sent again by its desktop
+FAIL KeptSends-unshown.InTypedOrder  # the same
+PASS KeptSends-unshown.TakenBackStays
+FAIL KeptSends-unshown.ReadIsShown  # the log lets the row go without showing what was read
+PASS KeptSends-unshown.RewindReachesClaude
+PASS KeptSends-unstored.TypeOK
+PASS KeptSends-unstored.NothingLost
+PASS KeptSends-unstored.NothingStuck
+FAIL KeptSends-unstored.ReadOnce  # the desktop, which saw no echo, sends it again
+FAIL KeptSends-unstored.InTypedOrder  # the same
+PASS KeptSends-unstored.TakenBackStays
+FAIL KeptSends-unstored.ReadIsShown  # the code before the fix: the row goes before the log has the message, and a crash comes between
+PASS KeptSends-unstored.RewindReachesClaude
+PASS OldHarness.TypeOK
+PASS OldHarness.OneHarness
+PASS OldHarness.Reachable
+PASS OldHarness.StrangersLive
+PASS OldHarness-gone.TypeOK
+FAIL OldHarness-gone.OneHarness  # the code before the fix: a Restart launches after its wait, gone or not
+PASS OldHarness-gone.Reachable
+PASS OldHarness-gone.StrangersLive
+PASS OldHarness-lock.TypeOK
+FAIL OldHarness-lock.OneHarness  # two people's Restarts run at once
+FAIL OldHarness-lock.Reachable  # the registry holds only the second
+PASS OldHarness-lock.StrangersLive
+PASS OldHarness-own.TypeOK
+FAIL OldHarness-own.OneHarness  # the code before the fix, as in -gone
+FAIL OldHarness-own.Reachable  # the code before the fix: the old harness's exit drops the new one's entry
+PASS OldHarness-own.StrangersLive
+PASS OldHarness-who.TypeOK
+PASS OldHarness-who.OneHarness
+PASS OldHarness-who.Reachable
+FAIL OldHarness-who.StrangersLive  # the code before the fix: the old one ended, and its pid is by now another program's

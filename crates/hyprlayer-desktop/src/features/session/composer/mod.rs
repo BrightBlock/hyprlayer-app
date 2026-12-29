@@ -159,6 +159,7 @@ pub struct Composer {
     activity_bar: Entity<ActivityBarView>,
     drawer: Entity<Drawer>,
     _file_search: Option<GpuiTask<()>>,
+    _keep_returned: Option<GpuiTask<()>>,
     _tick: Option<GpuiTask<()>>,
     _subscriptions: Vec<Subscription>,
     _session: Vec<Subscription>,
@@ -272,6 +273,7 @@ impl Composer {
             activity_bar,
             drawer,
             _file_search: None,
+            _keep_returned: None,
             _tick: None,
             _subscriptions: subscriptions,
             _session: Vec::new(),
@@ -327,6 +329,7 @@ impl Composer {
         self.end_walk();
         self.clock = Clock::default();
         self.follow_model(cx);
+        self.take_returned(window, cx);
     }
 
     pub fn set_docs(&mut self, docs: DocSource) {

@@ -129,7 +129,7 @@ impl GlanceFold {
             | SessionEvent::CompactBoundary { .. }
             | SessionEvent::ProtocolError { .. }
             | SessionEvent::Relaunched { quiet: false, .. }
-            | SessionEvent::Rewound {} => self.run.end(),
+            | SessionEvent::Rewound { .. } => self.run.end(),
             SessionEvent::CommandLifecycle { state, .. } if state == "started" => self.run.end(),
             SessionEvent::ToolResult {
                 tool_use_id,

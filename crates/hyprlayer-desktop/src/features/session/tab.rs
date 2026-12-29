@@ -678,7 +678,10 @@ impl SessionTab {
             self.reset(window, cx);
         }
         if let Some(composer) = self.composer(cx) {
-            composer.update(cx, |c, cx| c.set_draft(text, window, cx));
+            composer.update(cx, |c, cx| {
+                c.set_draft(text, window, cx);
+                c.keep_draft(cx);
+            });
         }
     }
 

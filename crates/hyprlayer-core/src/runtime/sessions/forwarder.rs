@@ -7,17 +7,17 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 
 use hyprlayer_models::{
     ClientRef, ContextBreakdown, CutBy, GoalStatus, RevisedTurn, RuntimeEvent, SessionOrigin,
-    SessionTurns, UiRequest,
+    SessionTurns, UiRequest, session::WITHDRAWN,
 };
 
-use crate::agent::{AgentDriver, OpenPrompt};
+use crate::agent::AgentDriver;
 use crate::claude::{ExitOutcome, SessionEvent, SessionState, TurnStatus};
 use crate::error::{CoreError, Result};
 use crate::runtime::attribution::{self, DocAttribution};
-use crate::store::session_event_codec::encode_raw_event;
+use crate::store::session_event_codec::{decode_raw_event, encode_raw_event};
 use crate::store::{
-    ApplySessionEventOutcome, Db, FieldOp, LogCursor, MeasuredContext, PageFrom, SessionLogEntry,
-    SessionRowMutation, SessionStop, StoredEvent,
+    ApplySessionEventOutcome, Db, FieldOp, LogCursor, MeasuredContext, PageFrom, Rewind,
+    SessionLogEntry, SessionRowMutation, SessionStop, StoredEvent,
 };
 
 use super::context::{ContextMeter, LaunchId};
@@ -33,6 +33,7 @@ pub(crate) struct RewindOutcome {
     pub restart_seq: i64,
     pub removed: Vec<StoredEvent>,
     pub removed_stops: Vec<SessionStop>,
+    pub taken_back: Vec<String>,
 }
 
 /// Told the turn an interrupt or kill is about to cut, before the harness hears of it.
@@ -74,6 +75,7 @@ pub(crate) enum Control {
     Rewind {
         cutoff: i64,
         live: Option<(Arc<dyn AgentDriver>, usize)>,
+        waiting: Vec<String>,
         reply: oneshot::Sender<Result<RewindOutcome>>,
     },
     RestoreAfterFailedRelaunch {
@@ -261,12 +263,14 @@ impl ActorHandle {
         &self,
         cutoff: i64,
         live: Option<(Arc<dyn AgentDriver>, usize)>,
+        waiting: Vec<String>,
     ) -> Result<RewindOutcome> {
         let (reply, reply_rx) = oneshot::channel();
         self.control
             .send(Control::Rewind {
                 cutoff,
                 live,
+                waiting,
                 reply,
             })
             .map_err(|_| actor_gone())?;
@@ -554,14 +558,14 @@ async fn run(
                     Some(Control::AttachFrom { cursor, echo_user_messages, reply }) => {
                         let _ = reply.send(state.attach_from(cursor, echo_user_messages).await);
                     }
-                    Some(Control::Rewind { cutoff, live, reply }) => {
-                        let _ = reply.send(state.rewind(cutoff, live, &mut ingress_rx).await);
+                    Some(Control::Rewind { cutoff, live, waiting, reply }) => {
+                        let _ = reply.send(state.rewind(cutoff, live, waiting, &mut ingress_rx).await);
                     }
                     Some(Control::RestoreAfterFailedRelaunch { cutoff, removed, removed_stops, reply }) => {
                         let _ = reply.send(state.restore_after_failed_relaunch(cutoff, removed, removed_stops).await);
                     }
                     Some(Control::RecordStop { driver, reply }) => {
-                        state.record_stop(driver.open_prompts()).await;
+                        state.record_stop(driver.as_ref(), false).await;
                         let _ = reply.send(());
                     }
                     Some(Control::Cut { driver, how, on_cut, reply }) => {
@@ -578,6 +582,7 @@ async fn run(
                         let _ = reply.send(state.last_cut);
                     }
                     Some(Control::Launched { driver, workflow, reply }) => {
+                        state.echo_is_read = driver.upgrade().is_some_and(|d| !d.tells_reads());
                         let launch = state.meter(|meter, _| meter.launched(driver)).await;
                         state.publish_glance();
                         state.set_workflow(workflow);
@@ -695,6 +700,7 @@ struct ActorState {
     /// Authors of reservations that lapsed unechoed: a steer can wait behind a long tool.
     lapsed: VecDeque<(String, Option<ClientRef>)>,
     echoed: VecDeque<String>,
+    echo_is_read: bool,
     attribution: Option<Arc<DocAttribution>>,
     /// Write tool id → its paths, until the result says whether it landed.
     pending_writes: HashMap<String, Vec<String>>,
@@ -827,6 +833,7 @@ impl ActorState {
             reservations: HashMap::new(),
             lapsed: VecDeque::new(),
             echoed: VecDeque::new(),
+            echo_is_read: false,
             attribution,
             pending_writes: HashMap::new(),
             open_asks: HashSet::new(),
@@ -858,6 +865,7 @@ impl ActorState {
         let own_senders = 2 + usize::from(self.workflow.is_some());
         self.attachments.is_empty()
             && self.reservations.is_empty()
+            && self.lapsed.is_empty()
             && workflow_done
             && self.pending_writes.is_empty()
             && !self.in_turn
@@ -1011,12 +1019,14 @@ impl ActorState {
         &mut self,
         cutoff: i64,
         live: Option<(Arc<dyn AgentDriver>, usize)>,
+        waiting: Vec<String>,
         arrivals: &mut mpsc::Receiver<Arrival>,
     ) -> Result<RewindOutcome> {
         let mut live_rewound = false;
         if let Some((driver, ordinal)) = &live {
             match driver.rewind_to_ordinal(*ordinal).await {
                 Ok(()) => live_rewound = true,
+                Err(e) if !waiting.is_empty() => return Err(e),
                 Err(e) => {
                     tracing::info!(
                         "session {}: model-level rewind unavailable ({e}); truncating the app log only",
@@ -1035,8 +1045,24 @@ impl ActorState {
             });
         let sid = self.session_id.clone();
         let db = self.db.clone();
-        let (removed, removed_stops) =
-            blocking(move || db.cut_session_events_from(&sid, cutoff)).await?;
+        let Rewind {
+            removed,
+            stops,
+            boundary,
+            applied,
+        } = blocking(move || {
+            let mutation = SessionRowMutation {
+                state: FieldOp::Set(SessionState::Running),
+                ..Default::default()
+            };
+            let boundary = |removed: &[StoredEvent]| boundary_of(removed, &waiting);
+            db.rewind_session_events(&sid, cutoff, &waiting, boundary, mutation)
+        })
+        .await?;
+        let taken_back = match &boundary {
+            SessionEvent::Rewound { taken_back, .. } => taken_back.clone(),
+            _ => Vec::new(),
+        };
 
         if let Some(workflow) = &self.workflow {
             let workflows = workflow.workflows.clone();
@@ -1047,51 +1073,27 @@ impl ActorState {
         }
 
         self.epoch += 1;
-        self.seq = cutoff;
-
-        let boundary = SessionEvent::Rewound {};
-        let kind = boundary.kind();
-        if let Ok(payload) = encode_raw_event(&boundary) {
-            let seq = self.seq;
-            let mutation = row_mutation_for(&boundary);
-            let sid = self.session_id.clone();
-            let db = self.db.clone();
-            let outcome =
-                blocking(move || db.apply_session_event(&sid, seq, kind, &payload, mutation)).await;
-            match outcome {
-                Ok(applied) => {
-                    self.seq = seq + 1;
-                    self.ordinal += 1;
-                    let created_at = applied.created_at();
-                    let rev = match applied {
-                        ApplySessionEventOutcome::Applied { rev: Some(rev), .. } => rev,
-                        // Already applied, or the session row was missing: bump directly.
-                        _ => self.bump_reset_rev().await,
-                    };
-                    let delivery = SessionDelivery {
-                        epoch: self.epoch,
-                        delivery_ordinal: self.ordinal,
-                        persisted_seq: Some(seq),
-                        created_at: Some(created_at),
-                        rev,
-                        author: None,
-                        event: boundary,
-                    };
-                    self.attachments.retain(|_, attachment| {
-                        attachment.deliver(delivery.clone());
-                        !attachment.detached()
-                    });
-                    self.reset(rev);
-                }
-                Err(err) => {
-                    tracing::warn!(
-                        "session {}: failed to persist the rewind boundary at seq {seq}: {err}",
-                        self.session_id
-                    );
-                    self.bump_and_reset().await;
-                }
-            }
-        }
+        self.seq = cutoff + 1;
+        self.ordinal += 1;
+        let created_at = applied.created_at();
+        let rev = match applied {
+            ApplySessionEventOutcome::Applied { rev: Some(rev), .. } => rev,
+            _ => self.bump_reset_rev().await,
+        };
+        let delivery = SessionDelivery {
+            epoch: self.epoch,
+            delivery_ordinal: self.ordinal,
+            persisted_seq: Some(cutoff),
+            created_at: Some(created_at),
+            rev,
+            author: None,
+            event: boundary,
+        };
+        self.attachments.retain(|_, attachment| {
+            attachment.deliver(delivery.clone());
+            !attachment.detached()
+        });
+        self.reset(rev);
 
         self.rewound_mid_turn |= mid_turn;
         let before = self.take_breakdown().await;
@@ -1101,8 +1103,9 @@ impl ActorState {
             live_rewound,
             epoch: self.epoch,
             restart_seq: self.seq,
+            removed_stops: stops,
+            taken_back,
             removed,
-            removed_stops,
         })
     }
 
@@ -1112,17 +1115,10 @@ impl ActorState {
         removed: Vec<StoredEvent>,
         removed_stops: Vec<SessionStop>,
     ) -> Result<()> {
-        let sid = self.session_id.clone();
-        let db = self.db.clone();
-        let restore = removed.clone();
-        blocking(move || {
-            db.cut_session_events_from(&sid, cutoff)?;
-            db.restore_session_events(&sid, &restore, &removed_stops)?;
-            db.set_session_state(&sid, SessionState::Idle)
-        })
-        .await?;
+        let (sid, db) = (self.session_id.clone(), self.db.clone());
         self.seq = cutoff + removed.len() as i64;
-        self.bump_and_reset().await;
+        let rev = blocking(move || db.undo_rewind(&sid, cutoff, &removed, &removed_stops)).await?;
+        self.reset(rev);
         if let Some(measured) = self.context.restore() {
             self.store_breakdown(measured).await;
         }
@@ -1185,11 +1181,6 @@ impl ActorState {
 
     /// Bumps `sessions.rev`/`reset_rev` directly when the boundary row itself
     /// didn't, so a reset still reaches watchers.
-    async fn bump_and_reset(&mut self) {
-        let rev = self.bump_reset_rev().await;
-        self.reset(rev);
-    }
-
     async fn bump_reset_rev(&self) -> u64 {
         let sid = self.session_id.clone();
         let db = self.db.clone();
@@ -1394,6 +1385,15 @@ impl ActorState {
                     ..
                 }
         ) || unreportable_exit;
+        if let SessionEvent::CommandLifecycle {
+            command_uuid,
+            state,
+            ..
+        } = &event
+            && ["cancelled", WITHDRAWN].contains(&state.as_str())
+        {
+            self.release_reservation(command_uuid);
+        }
         let suppress_live = matches!(event, SessionEvent::UserMessage { .. });
         let exited = matches!(event, SessionEvent::Exited { .. });
         let kept_streams = exited && std::mem::take(&mut self.keep_streams) && unreportable_exit;
@@ -1502,6 +1502,13 @@ impl ActorState {
             if resumed {
                 mutation.state = FieldOp::Set(SessionState::Running);
             }
+            if let SessionEvent::UserMessage {
+                client_message_id, ..
+            } = &event
+                && self.echo_is_read
+            {
+                mutation.reads.clone_from(client_message_id);
+            }
             let db = self.db.clone();
             let session_id = self.session_id.clone();
             let outcome = blocking(move || {
@@ -1605,7 +1612,7 @@ impl ActorState {
         };
         // Follow-ups are reserved like sends; an unmatched message is author-less, nonce or not.
         self.echoed.extend(client_message_id.clone());
-        while self.echoed.len() > LAPSED_KEPT {
+        while self.echoed.len() > ECHOES_KEPT {
             self.echoed.pop_front();
         }
         let author = client_message_id
@@ -1702,7 +1709,7 @@ impl ActorState {
                 (None, None, None) => {}
             }
         }
-        self.record_stop(driver.open_prompts()).await;
+        self.record_stop(driver, matches!(how, Halt::Kill)).await;
         match how {
             Halt::Kill => {
                 driver.kill();
@@ -1715,8 +1722,10 @@ impl ActorState {
         }
     }
 
-    async fn record_stop(&self, open: Vec<OpenPrompt>) {
-        if open.is_empty() {
+    // WHY: written before the harness hears of the stop, so a crash can't bring back what it cut.
+    async fn record_stop(&self, driver: &dyn AgentDriver, killed: bool) {
+        let (open, cut) = (driver.open_prompts(), driver.unread_on_show());
+        if open.is_empty() && cut.is_empty() && !killed {
             return;
         }
         let (db, sid, seq) = (self.db.clone(), self.session_id.clone(), self.seq);
@@ -1727,7 +1736,8 @@ impl ActorState {
                 client_message_id: prompt.client_message_id,
             })
             .collect();
-        if let Err(e) = blocking(move || db.record_session_stops(&sid, &stops)).await {
+        if let Err(e) = blocking(move || db.record_session_stops(&sid, &stops, &cut, killed)).await
+        {
             tracing::warn!(
                 "session {}: its Stop was not recorded: {e}",
                 self.session_id
@@ -1954,7 +1964,7 @@ struct Reservation {
 
 // A UserMessage the relay dropped on lag never releases its slot.
 pub(crate) const RESERVATION_TTL: Duration = Duration::from_secs(30);
-const LAPSED_KEPT: usize = 32;
+const ECHOES_KEPT: usize = 32;
 
 const TURNS_PAGE_MAX: u32 = 2000;
 // About a second of a 256 KiB/s link, so a call queued behind a page waits no longer.
@@ -2053,9 +2063,6 @@ impl ActorState {
             .extract_if(|_, r| r.at.elapsed() >= RESERVATION_TTL)
             .map(|(id, reserved)| (id, reserved.author));
         self.lapsed.extend(expired);
-        while self.lapsed.len() > LAPSED_KEPT {
-            self.lapsed.pop_front();
-        }
         if self.reservations.len() < before {
             // Same rev, no turns: readers drop the in-flight count it carried.
             self.announce_revision(self.current_author(), None);
@@ -2088,6 +2095,7 @@ impl ActorState {
     }
 
     fn release_reservation(&mut self, id: &str) {
+        self.lapsed.retain(|(lapsed, _)| lapsed != id);
         if self.reservations.remove(id).is_some() {
             self.announce_revision(self.current_author(), None);
         }
@@ -2142,6 +2150,50 @@ impl ActorState {
                 },
             });
         });
+    }
+}
+
+pub(super) fn messages_of(stored: &StoredEvent) -> Vec<String> {
+    match decode_raw_event(&stored.payload) {
+        Ok(SessionEvent::UserMessage {
+            client_message_id, ..
+        }) => client_message_id.into_iter().collect(),
+        Ok(SessionEvent::Rewound { removed, .. }) => removed,
+        _ => Vec::new(),
+    }
+}
+
+fn declined_in(stored: &StoredEvent) -> Vec<String> {
+    match decode_raw_event(&stored.payload) {
+        Ok(SessionEvent::CommandLifecycle {
+            command_uuid,
+            state,
+            ..
+        }) if ["cancelled", WITHDRAWN].contains(&state.as_str()) => vec![command_uuid],
+        Ok(SessionEvent::Rewound { declined, .. }) => declined,
+        _ => Vec::new(),
+    }
+}
+
+fn taken_back_in(stored: &StoredEvent) -> Vec<String> {
+    match decode_raw_event(&stored.payload) {
+        Ok(SessionEvent::CommandLifecycle {
+            command_uuid,
+            state,
+            ..
+        }) if state == WITHDRAWN => vec![command_uuid],
+        Ok(SessionEvent::Rewound { taken_back, .. }) => taken_back,
+        _ => Vec::new(),
+    }
+}
+
+fn boundary_of(cut: &[StoredEvent], waiting: &[String]) -> SessionEvent {
+    let removed: Vec<String> = cut.iter().flat_map(messages_of).collect();
+    let unread = || waiting.iter().filter(|id| !removed.contains(id)).cloned();
+    SessionEvent::Rewound {
+        declined: cut.iter().flat_map(declined_in).chain(unread()).collect(),
+        taken_back: cut.iter().flat_map(taken_back_in).chain(unread()).collect(),
+        removed,
     }
 }
 
@@ -2237,8 +2289,12 @@ fn row_mutation_for(event: &SessionEvent) -> SessionRowMutation {
             state: FieldOp::Set(SessionState::AwaitingQuestion),
             ..Default::default()
         },
-        SessionEvent::Rewound {} => SessionRowMutation {
-            state: FieldOp::Set(SessionState::Running),
+        SessionEvent::CommandLifecycle {
+            command_uuid,
+            state,
+            ..
+        } if state == WITHDRAWN => SessionRowMutation {
+            reads: Some(command_uuid.clone()),
             ..Default::default()
         },
         SessionEvent::AssistantText {

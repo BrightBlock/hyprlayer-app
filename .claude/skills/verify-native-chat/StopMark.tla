@@ -5,12 +5,14 @@
 EXTENDS Naturals, Sequences
 
 CONSTANTS MaxMsgs, MaxStops, MaxEnds, MaxRestarts,
-          EndsStop   \* the prompts the driver lets end a stop: only "person" is right
+          EndsStop,  \* the prompts the driver lets end a stop: only Instructions is right
+          LogEnds    \* the ones a restart reads as its end in the log (stop_stands): the same
 
-\* What a message is. "person" stands for each new instruction: what a person types, another
-\* agent's message, a goal's step. "command" is one claude answers itself, asking no hook
+\* What a message is. "person" stands for what a person types or a goal's step, "agent" for
+\* another session's message, which the log holds only as claude taking it in. "command" is one claude answers itself, asking no hook
 \* (/context, /compact, /cost). "wake" is the notice a restart sends.
-Sent == {"person", "notice", "command"}
+Sent == {"person", "agent", "notice", "command"}
+Instructions == {"person", "agent"}
 
 VARIABLES
   stdin, stdout,   \* the pipes, oldest line first
@@ -22,12 +24,13 @@ VARIABLES
   ended,           \* background commands that ended and have no turn yet
   hookedC,         \* claude has the hook
   stands, hookedD, \* the driver's `Stop`
+  logged,          \* what the log says of the stop
   stopped,         \* truth: a turn was cut and no new instruction has reached the model since
   missed, wrong,   \* a prompt after a stop got no reminder; one got it that should not
   sent, stops, ends, restarts
 
 vars == <<stdin, stdout, running, asking, prompt, hookId, queued, ended, hookedC, stands,
-          hookedD, stopped, missed, wrong, sent, stops, ends, restarts>>
+          hookedD, logged, stopped, missed, wrong, sent, stops, ends, restarts>>
 
 Has(q, kind) == \E i \in 1..Len(q) : q[i].k = kind
 Line(kind) == [k |-> kind]
@@ -36,7 +39,7 @@ Init ==
   /\ stdin = <<>> /\ stdout = <<>> /\ queued = <<>>
   /\ running = FALSE /\ asking = FALSE /\ prompt = {} /\ hookId = 0 /\ ended = 0
   /\ hookedC = FALSE /\ stands = FALSE /\ hookedD = FALSE
-  /\ stopped = FALSE /\ missed = FALSE /\ wrong = FALSE
+  /\ logged = FALSE /\ stopped = FALSE /\ missed = FALSE /\ wrong = FALSE
   /\ sent = 0 /\ stops = 0 /\ ends = 0 /\ restarts = 0
 
 Send(kind) ==
@@ -44,7 +47,7 @@ Send(kind) ==
   /\ sent' = sent + 1
   /\ stdin' = Append(stdin, Line(kind))
   /\ UNCHANGED <<stdout, running, asking, prompt, hookId, queued, ended, hookedC, stands, hookedD,
-                 stopped, missed, wrong, stops, ends, restarts>>
+                 logged, stopped, missed, wrong, stops, ends, restarts>>
 
 \* `interrupt`, whether or not a turn runs: the first one registers the hook just before it.
 Stop ==
@@ -52,7 +55,7 @@ Stop ==
   /\ stops' = stops + 1
   /\ hookedD' = TRUE
   /\ stdin' = stdin \o (IF hookedD THEN <<>> ELSE <<Line("hook")>>) \o <<Line("interrupt")>>
-  /\ UNCHANGED <<stdout, running, asking, prompt, hookId, queued, ended, hookedC, stands, stopped,
+  /\ UNCHANGED <<stdout, running, asking, prompt, hookId, queued, ended, hookedC, stands, logged, stopped,
                  missed, wrong, sent, ends, restarts>>
 
 \* `read_and_wait`, one line.
@@ -66,7 +69,7 @@ DriverReads ==
      /\ stdin' = IF line.k = "ask"
                  THEN Append(stdin, [k |-> "answer", id |-> line.id, remind |-> stands'])
                  ELSE stdin
-  /\ UNCHANGED <<running, asking, prompt, hookId, queued, ended, hookedC, hookedD, stopped,
+  /\ UNCHANGED <<running, asking, prompt, hookId, queued, ended, hookedC, hookedD, logged, stopped,
                  missed, wrong, sent, stops, ends, restarts>>
 
 \* The model is given a prompt, once the hook has answered.
@@ -77,7 +80,8 @@ Prompt(holds) ==
   /\ hookId' = hookId + 1
   /\ stdout' = IF hookedC THEN Append(stdout, [k |-> "ask", id |-> hookId + 1, prompt |-> holds])
                ELSE stdout
-  /\ stopped' = (stopped /\ "person" \notin holds)
+  /\ stopped' = (stopped /\ holds \cap Instructions = {})
+  /\ logged' = (logged /\ holds \cap LogEnds = {})
   /\ missed' = (missed \/ (~hookedC /\ stopped'))
 
 \* The messages waiting ahead of the next command join into one prompt. It opens a turn, or
@@ -96,7 +100,7 @@ RunCommand ==
   /\ queued' = Tail(queued)
   /\ running' = TRUE
   /\ stdout' = Append(stdout, [k |-> "started", prompt |-> {"command"}])
-  /\ UNCHANGED <<stdin, asking, prompt, hookId, ended, hookedC, stands, hookedD, stopped, missed,
+  /\ UNCHANGED <<stdin, asking, prompt, hookId, ended, hookedC, stands, hookedD, logged, stopped, missed,
                  wrong, sent, stops, ends, restarts>>
 
 \* A resumed claude has no background command until its first turn starts one.
@@ -105,7 +109,7 @@ BackgroundEnds ==
   /\ ends' = ends + 1
   /\ ended' = ended + 1
   /\ UNCHANGED <<stdin, stdout, running, asking, prompt, hookId, queued, hookedC, stands, hookedD,
-                 stopped, missed, wrong, sent, stops, restarts>>
+                 logged, stopped, missed, wrong, sent, stops, restarts>>
 
 BeginBackground ==
   /\ ~running /\ ended > 0
@@ -117,7 +121,7 @@ EndTurn ==
   /\ running /\ ~asking
   /\ running' = FALSE
   /\ UNCHANGED <<stdin, stdout, asking, prompt, hookId, queued, ended, hookedC, stands, hookedD,
-                 stopped, missed, wrong, sent, stops, ends, restarts>>
+                 logged, stopped, missed, wrong, sent, stops, ends, restarts>>
 
 ClaudeReads ==
   /\ stdin # <<>>
@@ -132,6 +136,7 @@ ClaudeReads ==
      /\ asking' = (asking /\ ~cut /\ ~answered)
      /\ stdout' = IF cut THEN Append(stdout, Line("cut")) ELSE stdout
      /\ stopped' = (stopped \/ cut)
+     /\ logged' = (logged \/ cut)
      /\ missed' = (missed \/ (answered /\ stopped /\ ~line.remind))
      /\ wrong' = (wrong \/ (answered /\ ~stopped /\ line.remind))
   /\ UNCHANGED <<prompt, hookId, ended, stands, hookedD, sent, stops, ends, restarts>>
@@ -141,9 +146,9 @@ Restart ==
   /\ restarts < MaxRestarts /\ stdin = <<>> /\ stdout = <<>>
   /\ restarts' = restarts + 1
   /\ running' = FALSE /\ asking' = FALSE /\ queued' = <<>> /\ ended' = 0 /\ hookedC' = FALSE
-  /\ stands' = stopped /\ hookedD' = stopped
-  /\ stdin' = (IF stopped THEN <<Line("hook")>> ELSE <<>>) \o <<Line("wake")>>
-  /\ UNCHANGED <<stdout, prompt, hookId, stopped, missed, wrong, sent, stops, ends>>
+  /\ stands' = logged /\ hookedD' = logged
+  /\ stdin' = (IF logged THEN <<Line("hook")>> ELSE <<>>) \o <<Line("wake")>>
+  /\ UNCHANGED <<stdout, prompt, hookId, logged, stopped, missed, wrong, sent, stops, ends>>
 
 Done ==
   /\ stdin = <<>> /\ stdout = <<>> /\ ~running /\ queued = <<>> /\ ended = 0
@@ -156,7 +161,7 @@ Next == \/ \E kind \in Sent : Send(kind)
 Spec == Init /\ [][Next]_vars
 
 TypeOK ==
-  /\ {running, asking, hookedC, stands, hookedD, stopped, missed, wrong} \subseteq BOOLEAN
+  /\ {running, asking, hookedC, stands, hookedD, logged, stopped, missed, wrong} \subseteq BOOLEAN
   /\ prompt \subseteq Sent \cup {"wake", "background"}
   /\ hookId \in Nat /\ ended \in 0..MaxEnds
   /\ sent \in 0..MaxMsgs /\ stops \in 0..MaxStops

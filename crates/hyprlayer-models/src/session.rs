@@ -80,6 +80,9 @@ impl CutBy {
     }
 }
 
+// WHY: an app that doesn't know this state ignores it; `cancelled` would have it send the message again.
+pub const WITHDRAWN: &str = "withdrawn";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionState {
@@ -350,7 +353,14 @@ pub enum SessionEvent {
         #[serde(default)]
         reason: Option<RelaunchReason>,
     },
-    Rewound {},
+    Rewound {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        removed: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        declined: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        taken_back: Vec<String>,
+    },
     ProtocolError {
         detail: String,
         raw: String,

@@ -28,6 +28,7 @@ pub struct Proxy {
     unnamed: Arc<Mutex<Option<String>>>,
     rewrite: Arc<Mutex<Option<(String, String)>>>,
     hello_os: Arc<Mutex<HelloOs>>,
+    said: Arc<Mutex<Vec<u8>>>,
     commands: Arc<Mutex<Vec<String>>>,
 }
 
@@ -49,6 +50,8 @@ impl Proxy {
         let rewrites = rewrite.clone();
         let hello_os = Arc::new(Mutex::new(HelloOs::PassThrough));
         let os_rewrites = hello_os.clone();
+        let said = Arc::new(Mutex::new(Vec::new()));
+        let says = said.clone();
         let commands = Arc::new(Mutex::new(Vec::new()));
         let recorded = commands.clone();
         rt.spawn(async move {
@@ -74,6 +77,7 @@ impl Proxy {
                         pipes.clone(),
                         cuts.clone(),
                         edits,
+                        says.clone(),
                         recorded.clone(),
                     ));
                 }
@@ -86,8 +90,15 @@ impl Proxy {
             unnamed,
             rewrite,
             hello_os,
+            said,
             commands,
         }
+    }
+
+    pub fn said(&self, text: &str) -> usize {
+        String::from_utf8_lossy(&self.said.lock().expect("what the client said"))
+            .matches(text)
+            .count()
     }
 
     pub fn hide_features(&self, features: &[&str]) {
@@ -211,6 +222,7 @@ async fn pipe(
     stalled: Arc<AtomicBool>,
     mut cut: watch::Receiver<bool>,
     edits: Edits,
+    said: Arc<Mutex<Vec<u8>>>,
     commands: Arc<Mutex<Vec<String>>>,
 ) {
     let Edits {
@@ -233,6 +245,7 @@ async fn pipe(
                 Ok(0) | Err(_) => break,
                 Ok(n) => n,
             };
+            (said.lock().expect("what the client said")).extend_from_slice(&buf[..n]);
             for &byte in &buf[..n] {
                 if byte == b'\n' {
                     if let Some(cmd) = extract_command(&line) {

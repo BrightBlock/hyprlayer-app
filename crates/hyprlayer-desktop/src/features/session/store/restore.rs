@@ -15,7 +15,8 @@ use hyprlayer_server::streams::SessionFrame;
 use super::super::sync::{SyncInput, TurnAuthor, turn_openers};
 use super::controls::settle_owed;
 use super::delivery::{
-    abandon_resumed, flush_queued_message, hand_over, resolve, settle_folded, settle_unconfirmed,
+    abandon_resumed, confirm, flush_queued_message, hand_over, resolve, settle_folded,
+    settle_unconfirmed,
 };
 use super::dispatch::receive;
 use super::sync::{finish_reload, sync_input};
@@ -154,6 +155,7 @@ pub fn restore(meta: Meta, read: &Read, live: bool, ctx: &Ctx) -> (SessionEntry,
         queued: meta.unsent.queued,
         unechoed: meta.unsent.unechoed,
         send_receipts: HashMap::new(),
+        rewinding: None,
         handed_over: false,
         working_since: None,
         awaiting_since: None,
@@ -174,7 +176,7 @@ pub fn restore(meta: Meta, read: &Read, live: bool, ctx: &Ctx) -> (SessionEntry,
     };
     stamp(&mut entry, ctx.now);
     let mut effects = fold_loaded(&mut entry, read, ctx);
-    effects.extend(settle_folded(&mut entry, ctx));
+    effects.extend(settle_folded(&mut entry, live, ctx));
     if live {
         effects.extend(resume(&mut entry, Fold::None));
     }
@@ -233,7 +235,7 @@ pub fn read_landed(
             entry.view = restored_view(std::mem::replace(&mut entry.view, idle_view()), false);
             entry.live = false;
             let mut effects = fold_loaded(entry, &read, ctx);
-            effects.extend(settle_folded(entry, ctx));
+            effects.extend(settle_folded(entry, false, ctx));
             effects.extend(finish_reload(entry, ctx));
             effects
         }
@@ -290,7 +292,10 @@ pub fn attached(
         adopt_running_mode(entry, attach.permission_mode);
     }
     entry.harness = Some(attach.harness);
-    effects.extend(settle_folded(entry, ctx));
+    effects.extend(settle_folded(entry, true, ctx));
+    if ctx.asks_again && !entry.stopped {
+        confirm(entry, |_| true);
+    }
     effects.extend(settle_owed(entry));
     // Relaunching for that pick: the sends wait for the harness that replaces this one.
     if entry.link == Link::Resuming {

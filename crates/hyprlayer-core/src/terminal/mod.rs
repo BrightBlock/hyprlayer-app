@@ -18,6 +18,9 @@ use tokio::sync::watch;
 
 use screen::Screen;
 
+#[cfg(unix)]
+use crate::process::{Identity, orphan::force_kill_group};
+
 const RING_CAP_BYTES: usize = 256 * 1024;
 const FLUSH_BYTES: usize = 64 * 1024;
 /// VS Code's `TerminalDataBufferer` interval: a sustained burst of line-sized writes flushes
@@ -828,19 +831,20 @@ impl PtySession {
         // grace, which paid per shell kept a stop with many open past a restart's wait.
         #[cfg(unix)]
         {
-            let groups: Vec<libc::pid_t> = sessions()
+            let groups: Vec<_> = sessions()
                 .filter_map(|s| s.pid)
                 .map(|pid| unsafe { libc::getpgid(pid as libc::pid_t) })
                 .filter(|pgid| *pgid > 0)
+                .map(|pgid| (pgid, Identity::of(pgid as u32)))
                 .collect();
             if !groups.is_empty() {
-                groups.iter().for_each(|&pgid| unsafe {
+                groups.iter().for_each(|&(pgid, _)| unsafe {
                     libc::killpg(pgid, libc::SIGHUP);
                 });
                 std::thread::sleep(HANGUP_GRACE);
-                groups.iter().for_each(|&pgid| unsafe {
-                    libc::killpg(pgid, libc::SIGKILL);
-                });
+                groups
+                    .iter()
+                    .for_each(|&(pgid, leader)| force_kill_group(pgid as u32, leader));
             }
         }
         sessions().for_each(|s: &PtySession| {

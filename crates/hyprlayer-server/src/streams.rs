@@ -1121,7 +1121,9 @@ pub(crate) async fn prepare_stream(
                 .await
                 .map_err(wire_error)?;
             let sessions = runtime.sessions();
-            sessions.kill_and_await_exit(&session_id).await;
+            let op = sessions.op_lock(&session_id).await;
+            let _restarting = op.lock().await;
+            sessions.kill_and_await_exit(&session_id).await.wire()?;
             sessions.retry_start(&session_id).await;
 
             let workstream = runtime

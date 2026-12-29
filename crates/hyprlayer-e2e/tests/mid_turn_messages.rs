@@ -204,7 +204,13 @@ async fn mid_turn_messages() {
         )
         .await
         .expect("cancel_queued_message");
-    let turn = recv_until(&mut events, is_turn_done).await;
+    let mut turn = recv_until(&mut events, is_turn_done).await;
+    if !turn.iter().any(is_withdrawal) {
+        turn.extend(recv_until(&mut events, is_withdrawal).await);
+    }
+    // WHY: the server logs a withdrawal, and claude's output its tool's result, with no order between them.
+    let (withdrawals, turn): (Vec<_>, Vec<_>) = turn.into_iter().partition(is_withdrawal);
+    let told: Vec<&str> = withdrawals.iter().filter_map(lifecycle_id).collect();
     j.guard(
         "the harness confirms it was withdrawn",
         withdrawn == Value::Bool(true),
@@ -217,8 +223,8 @@ async fn mid_turn_messages() {
     );
     j.guard(
         "a withdrawal the user asked for is not handed back to resend",
-        !turn.iter().any(is_lifecycle),
-        json!({ "events": shape(&turn) }),
+        told == ["withdrawn"] && !turn.iter().any(is_lifecycle),
+        json!({ "events": shape(&turn), "withdrawn": told }),
     );
     let gone = j
         .call(
@@ -842,6 +848,17 @@ fn is_turn_done(e: &SessionEvent) -> bool {
     matches!(e, SessionEvent::TurnDone { .. })
 }
 
+fn is_withdrawal(e: &SessionEvent) -> bool {
+    matches!(e, SessionEvent::CommandLifecycle { state, .. } if state == "withdrawn")
+}
+
+fn lifecycle_id(e: &SessionEvent) -> Option<&str> {
+    match e {
+        SessionEvent::CommandLifecycle { command_uuid, .. } => Some(command_uuid),
+        _ => None,
+    }
+}
+
 fn is_lifecycle(e: &SessionEvent) -> bool {
     matches!(e, SessionEvent::CommandLifecycle { .. })
 }
@@ -874,6 +891,7 @@ fn stored_order(log: &Value) -> Vec<String> {
     log.as_array()
         .map(|rows| {
             rows.iter()
+                .filter(|r| r["event"]["state"] != "withdrawn")
                 .filter_map(|r| {
                     let event = r.get("event")?;
                     let kind = event.get("kind").and_then(Value::as_str)?;

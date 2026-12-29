@@ -26,6 +26,7 @@ pub struct Ctx<'a> {
     pub self_id: Option<&'a str>,
     pub mint: &'a dyn Fn() -> String,
     pub send_now: bool,
+    pub asks_again: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,6 +58,8 @@ pub struct QueuedMessage {
     #[serde(default)]
     pub unconfirmed: bool,
     #[serde(default)]
+    pub cancelling: bool,
+    #[serde(default)]
     pub timing: Timing,
     /// The `send_tracked` call it came from; a requeue keeps it.
     #[serde(skip)]
@@ -76,6 +79,7 @@ impl QueuedMessage {
             held_after_seq: None,
             undelivered: false,
             unconfirmed: false,
+            cancelling: false,
             timing: Timing::TurnEnd,
             ticket: None,
             resume: None,
@@ -245,6 +249,7 @@ pub struct SessionEntry {
     pub pull: Pull,
     /// TS's `reloads`: a whole re-read after a rewind is running.
     pub reloading: bool,
+    pub rewinding: Option<u64>,
     /// TS's `flushing`: one queued message is on its way.
     pub flushing: bool,
     pub deferred: Vec<Deferred>,
@@ -286,11 +291,14 @@ pub struct Meta {
 pub struct Unsent {
     pub queued: Vec<QueuedMessage>,
     pub unechoed: Vec<QueuedMessage>,
+    // WHY: never sent, and kept until the composer's draft is on disk.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub returned: Vec<QueuedMessage>,
 }
 
 impl Unsent {
     pub fn is_empty(&self) -> bool {
-        self.queued.is_empty() && self.unechoed.is_empty()
+        self.queued.is_empty() && self.unechoed.is_empty() && self.returned.is_empty()
     }
 }
 
@@ -312,6 +320,7 @@ pub fn unsent(entry: &SessionEntry) -> Unsent {
     Unsent {
         queued,
         unechoed: entry.unechoed.clone(),
+        returned: Vec::new(),
     }
 }
 
@@ -574,8 +583,8 @@ pub use controls::{
 };
 pub use delivery::{
     can_cut_to_send, cancel_queued_message, cancelled, deliver_message, flush_queued_message,
-    forwarded, hand_back, hand_over, handed_back_by, send_failed, send_message, send_waiting_now,
-    settle_delivered,
+    forwarded, hand_back, hand_over, handed_back_by, reask, send_failed, send_message,
+    send_waiting_now, settle_delivered,
 };
 pub use dispatch::{apply_event, apply_held, dispatch, trim_held};
 pub use restore::{

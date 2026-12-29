@@ -171,6 +171,9 @@
               "toolResult",
               "assistantText:E2E_HEARD_NOTHING",
               "turnDone"
+            ],
+            "withdrawn": [
+              "withdrawn"
             ]
           },
           "guard": "a withdrawal the user asked for is not handed back to resend",

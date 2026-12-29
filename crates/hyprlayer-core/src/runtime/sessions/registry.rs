@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Instant;
 
 use tokio::sync::Mutex;
@@ -167,10 +167,18 @@ impl SessionRegistry {
         self.chosen_lead_modes.lock().await.clear();
     }
 
-    pub async fn remove(&self, id: &str) {
-        let gone = self.live.lock().await.remove(id);
+    pub(crate) async fn remove(&self, id: &str, driver: &Weak<dyn AgentDriver>) {
+        let gone = {
+            let mut live = self.live.lock().await;
+            live.get(id)
+                .is_some_and(|session| Weak::ptr_eq(&Arc::downgrade(&session.driver), driver))
+                .then(|| live.remove(id))
+        };
         drop(gone);
-        self.op_locks.lock().await.remove(id);
+        self.op_locks
+            .lock()
+            .await
+            .retain(|held, lock| held != id || Arc::strong_count(lock) > 1);
     }
 
     pub(crate) async fn crashed_at_start(&self, id: &str) -> u32 {

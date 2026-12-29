@@ -250,6 +250,10 @@ impl Translator {
         Some(self.steering.remove(at).echo)
     }
 
+    pub fn waiting(&self) -> Vec<String> {
+        self.steering.iter().map(|s| s.client.clone()).collect()
+    }
+
     pub fn withdraw(&mut self, client_id: &str) -> bool {
         let held = self
             .steering
@@ -319,6 +323,10 @@ impl Translator {
         let unread = std::mem::take(&mut self.steering);
         self.joining = unread.len().saturating_sub(1);
         (cut && !unread.is_empty()).then_some(unread)
+    }
+
+    pub fn forget_steers(&mut self) {
+        self.steering.clear();
     }
 
     pub fn decline_steers(&mut self) -> Vec<SessionEvent> {
