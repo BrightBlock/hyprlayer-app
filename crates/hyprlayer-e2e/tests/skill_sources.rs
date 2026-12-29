@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -50,7 +51,7 @@ async fn skill_sources_run() {
         "HYPRLAYER_SKILLS_GIT_BASE",
         format!("file://{}", sandbox.home.display()),
     );
-    let (api_addr, api_requests) = skills_sh_stub().await;
+    let (api_addr, api_requests, official_mode) = skills_sh_stub().await;
     sandbox.set_env("HYPRLAYER_SKILLS_API_URL", format!("http://{api_addr}"));
     let repo = sandbox.fixture_repo("app", &[("README.md", "# app\n")]);
     let src = skill_source(&sandbox);
@@ -1040,6 +1041,7 @@ async fn skill_sources_run() {
         &global_lock,
         &skill_store,
         &api_requests,
+        &official_mode,
     ))
     .await;
 
@@ -3519,7 +3521,7 @@ fn skill_source(sandbox: &Sandbox) -> std::path::PathBuf {
 }
 
 /// Answers `/api/skills/...` with a leaderboard page, anything else with a search body, and logs each request line.
-async fn skills_sh_stub() -> (std::net::SocketAddr, Arc<Mutex<Vec<String>>>) {
+async fn skills_sh_stub() -> (std::net::SocketAddr, Arc<Mutex<Vec<String>>>, Arc<AtomicU8>) {
     const BOARD: &str = r#"{"skills":[{"source":"code/skill-src","skillId":"demo","name":"demo","installs":3700000,"weeklyInstalls":[1,2],"isOfficial":true},{"source":"code/skill-src","skillId":"other","name":"other","installs":1200,"isOfficial":false},{"source":"uizze.sh","skillId":"ui","name":"ui","installs":9}],"total":3,"hasMore":true,"page":1}"#;
     const BODY: &str = r#"{"skills":[{"id":"code/skill-src/demo","source":"code/skill-src","skillId":"demo","name":"demo","installs":42},{"id":"code/skill-src/tools","source":"code/skill-src","skillId":"tools","name":"tools","installs":1},{"id":"x","source":"not-a-repo","skillId":"y","name":"y","installs":0}]}"#;
     const OWNER_BODY: &str = r#"{"skills":[{"id":"code/skill-src/demo","source":"code/skill-src","skillId":"demo","name":"demo","installs":42},{"id":"code/skill-src/tools","source":"code/skill-src","skillId":"tools","name":"tools","installs":1},{"id":"other/repo/leak","source":"other/repo","skillId":"leak","name":"leak","installs":99},{"id":"x","source":"not-a-repo","skillId":"y","name":"y","installs":0}]}"#;
@@ -3548,6 +3550,37 @@ async fn skills_sh_stub() -> (std::net::SocketAddr, Arc<Mutex<Vec<String>>>) {
         "</body></html>"
     );
     const TOPIC_EMPTY: &str = "<!doctype html><html><body>HOSTILE-TOPIC-PAGE-BODY<a href=\"/topic/react\">back</a></body></html>";
+    let official_ok = {
+        let payload = concat!(
+            r#"{"owners":["#,
+            r#"{"owner":"anthropics","repos":[{"repo":"anthropics/skills","totalInstalls":200,"skills":[{"name":"pdf","installs":100},{"name":"pdf","installs":3},{"name":"../evil","installs":5}]}]},"#,
+            r#"{"owner":"stripe","repos":[{"repo":"stripe/ai","totalInstalls":500,"skills":[{"name":"stripe-best-practices","installs":500}]}]},"#,
+            r#"{"owner":"bad--owner","repos":[{"repo":"bad--owner/repo","totalInstalls":9,"skills":[{"name":"ignored","installs":9}]}]},"#,
+            r#"{"owner":"vercel-labs","repos":[{"repo":"other/repo","totalInstalls":8,"skills":[{"name":"mismatch","installs":8}]}]}"#,
+            r#"],"totalOwners":4,"totalRepos":4,"totalSkills":6,"generatedAt":"2026-05-28T00:00:00Z"}"#
+        );
+        let full = format!(r#"2e:["$","$L38",null,{{"data":{payload}}}]"#);
+        let split = full.len() / 2;
+        let c1 = serde_json::to_string(&full[..split]).expect("encode chunk 1");
+        let c2 = serde_json::to_string(&full[split..]).expect("encode chunk 2");
+        format!(
+            "<!doctype html><html><body><script>self.__next_f.push([1,{c1}])</script><script>self.__next_f.push([1,{c2}])</script></body></html>"
+        )
+    };
+    let official_truncated = {
+        let chunk = serde_json::to_string(
+            r#"2e:["$","$L38",null,{"data":{"owners":[{"owner":"stripe","repos":[{"repo":"stripe/ai","totalInstalls":500,"skills":[{"name":"stripe-best-practices","installs":500}]}]}],"totalOwners":1,"totalRepos":1,"totalSkills":6996}}]"#,
+        )
+        .expect("encode truncated chunk");
+        format!(
+            "<!doctype html><html><body>HOSTILE-OFFICIAL-BODY<script>self.__next_f.push([1,{chunk}])</script></body></html>"
+        )
+    };
+    const OFFICIAL_CHANGED: &str =
+        "<!doctype html><html><body>HOSTILE-CHANGED-OFFICIAL<div>new layout</div></body></html>";
+    let official_ok = Arc::new(official_ok);
+    let official_truncated = Arc::new(official_truncated);
+    let official_mode = Arc::new(AtomicU8::new(0));
     let topic_huge: String = {
         let mut html = String::from("<!doctype html><html><body>");
         for i in 0..510 {
@@ -3563,10 +3596,14 @@ async fn skills_sh_stub() -> (std::net::SocketAddr, Arc<Mutex<Vec<String>>>) {
     let addr = listener.local_addr().expect("stub address");
     let requests = Arc::new(Mutex::new(Vec::new()));
     let log = requests.clone();
+    let mode_ref = official_mode.clone();
     tokio::spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
             let log = log.clone();
             let topic_huge = topic_huge.clone();
+            let official_ok = official_ok.clone();
+            let official_truncated = official_truncated.clone();
+            let mode_ref = mode_ref.clone();
             tokio::spawn(async move {
                 let mut head = Vec::new();
                 let mut buf = [0u8; 1024];
@@ -3578,8 +3615,25 @@ async fn skills_sh_stub() -> (std::net::SocketAddr, Arc<Mutex<Vec<String>>>) {
                 }
                 let line = String::from_utf8_lossy(&head);
                 let first = line.lines().next().unwrap_or_default().to_string();
+                log.lock().expect("request log").push(first.clone());
+                if first.starts_with("GET /official ") {
+                    let response = "HTTP/1.1 308 Permanent Redirect\r\nLocation: /official-resolved\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    let _ = stream.write_all(response.as_bytes()).await;
+                    return;
+                }
                 let (status, content_type, body): (&str, &str, &str) =
-                    if first.starts_with("GET /api/skills/all-time/") {
+                    if first.starts_with("GET /official-resolved ") {
+                        match mode_ref.load(Ordering::SeqCst) {
+                            0 => ("200 OK", "text/html; charset=utf-8", official_ok.as_str()),
+                            1 => (
+                                "200 OK",
+                                "text/html; charset=utf-8",
+                                official_truncated.as_str(),
+                            ),
+                            2 => ("200 OK", "text/html; charset=utf-8", OFFICIAL_CHANGED),
+                            _ => ("429 Too Many Requests", "text/plain", "rate limited"),
+                        }
+                    } else if first.starts_with("GET /api/skills/all-time/") {
                         ("200 OK", "application/json", BOARD)
                     } else if first.starts_with("GET /api/skills/") {
                         (
@@ -3606,7 +3660,6 @@ async fn skills_sh_stub() -> (std::net::SocketAddr, Arc<Mutex<Vec<String>>>) {
                     } else {
                         ("200 OK", "application/json", BODY)
                     };
-                log.lock().expect("request log").push(first);
                 let response = format!(
                     "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
@@ -3615,7 +3668,7 @@ async fn skills_sh_stub() -> (std::net::SocketAddr, Arc<Mutex<Vec<String>>>) {
             });
         }
     });
-    (addr, requests)
+    (addr, requests, official_mode)
 }
 
 fn skills_sh_request(project: &str, source: &str, skill_id: &str) -> Request {
@@ -3638,6 +3691,7 @@ async fn check_skills_sh_step(
     global_lock: &Path,
     skill_store: &Path,
     api_requests: &Arc<Mutex<Vec<String>>>,
+    official_mode: &Arc<AtomicU8>,
 ) {
     j.step("skills.sh");
     let searched = j
@@ -3704,7 +3758,13 @@ async fn check_skills_sh_step(
             && board_request == "GET /api/skills/all-time/1 HTTP/1.1",
         json!({ "page": board, "request": board_request }),
     );
-    Box::pin(check_skills_sh_refusal(j, client, api_requests)).await;
+    Box::pin(check_skills_sh_refusal(
+        j,
+        client,
+        api_requests,
+        official_mode,
+    ))
+    .await;
 
     let picked = j
         .call(client, skills_sh_request(project, "code/skill-src", "demo"))
@@ -3805,6 +3865,36 @@ async fn check_skills_sh_step(
         }),
     );
 
+    let spaced = sandbox.fixture_repo(
+        "official-src",
+        &[(
+            "skills/agent-development/SKILL.md",
+            "---\nname: agent-development\ndescription: Spaced official name.\n---\n\nBody.\n",
+        )],
+    );
+    sandbox.git(&spaced, &["config", "uploadpack.allowFilter", "true"]);
+    let spaced_pick = j
+        .call(
+            client,
+            skills_sh_request(project, "code/official-src", "agent development"),
+        )
+        .await;
+    if let Ok(got) = &spaced_pick {
+        j.alias(text(got, "/token"), "$TOKEN_SH_SPACED");
+    }
+    j.guard(
+        "an official name with spaces resolves its hyphenated skill folder",
+        spaced_pick.as_ref().is_ok_and(|got| {
+            text(got, "/path") == "skills/agent-development"
+                && text(got, "/name") == "agent-development"
+        }),
+        json!({
+            "path": spaced_pick.as_ref().ok().map(|got| text(got, "/path")),
+            "name": spaced_pick.as_ref().ok().map(|got| text(got, "/name")),
+            "error": spaced_pick.as_ref().err().map(|e| e.code.clone()),
+        }),
+    );
+
     let unknown = j
         .call(client, skills_sh_request(project, "code/skill-src", "nope"))
         .await
@@ -3821,7 +3911,67 @@ async fn check_skills_sh_filters(
     j: &mut Journey,
     client: &RpcClient,
     api_requests: &Arc<Mutex<Vec<String>>>,
+    official_mode: &Arc<AtomicU8>,
 ) {
+    official_mode.store(0, Ordering::SeqCst);
+    let official_before = api_requests.lock().expect("request log").len();
+    let official_rows = j
+        .call(client, Request::SkillOfficialList {})
+        .await
+        .expect("load official skills page");
+    let official_reqs: Vec<String> = api_requests
+        .lock()
+        .expect("request log")
+        .iter()
+        .skip(official_before)
+        .cloned()
+        .collect();
+    official_mode.store(1, Ordering::SeqCst);
+    let official_truncated = j
+        .call(client, Request::SkillOfficialList {})
+        .await
+        .expect_err("truncated official payload is rejected");
+    official_mode.store(2, Ordering::SeqCst);
+    let official_changed = j
+        .call(client, Request::SkillOfficialList {})
+        .await
+        .expect_err("changed official page shape is rejected");
+    official_mode.store(3, Ordering::SeqCst);
+    let official_refused = j
+        .call(client, Request::SkillOfficialList {})
+        .await
+        .expect_err("HTTP 429 on official page surfaces refusal");
+    official_mode.store(0, Ordering::SeqCst);
+    j.guard(
+        "official page follows 308 redirect, sorts valid unique rows by installs, drops invalid rows, and refuses truncated or changed pages",
+        official_rows
+            == json!([
+                { "name": "stripe-best-practices", "source": "stripe/ai", "skillId": "stripe-best-practices", "installs": 500.0, "isOfficial": true },
+                { "name": "pdf", "source": "anthropics/skills", "skillId": "pdf", "installs": 100.0, "isOfficial": true },
+            ])
+            && official_reqs
+                == [
+                    "GET /official HTTP/1.1",
+                    "GET /official-resolved HTTP/1.1",
+                ]
+            && official_truncated.code == "skill_source_unreadable"
+            && official_truncated.remedy.is_none()
+            && !official_truncated.message.contains("HOSTILE-OFFICIAL-BODY")
+            && official_changed.code == "skill_source_unreadable"
+            && official_changed.remedy.is_none()
+            && !official_changed.message.contains("HOSTILE-CHANGED-OFFICIAL")
+            && official_refused.code == "skill_source_refused"
+            && official_refused.message == "The skill source refused the request (HTTP 429)."
+            && official_refused.remedy.is_none(),
+        json!({
+            "rows": official_rows,
+            "requests": official_reqs,
+            "truncated": { "code": official_truncated.code, "message": official_truncated.message, "remedy": official_truncated.remedy },
+            "changed": { "code": official_changed.code, "message": official_changed.message, "remedy": official_changed.remedy },
+            "refused": { "code": official_refused.code, "message": official_refused.message, "remedy": official_refused.remedy },
+        }),
+    );
+
     let topic_rows = j
         .call(
             client,
@@ -3975,8 +4125,15 @@ async fn check_skills_sh_refusal(
     j: &mut Journey,
     client: &RpcClient,
     api_requests: &Arc<Mutex<Vec<String>>>,
+    official_mode: &Arc<AtomicU8>,
 ) {
-    Box::pin(check_skills_sh_filters(j, client, api_requests)).await;
+    Box::pin(check_skills_sh_filters(
+        j,
+        client,
+        api_requests,
+        official_mode,
+    ))
+    .await;
     let refused_trending = j
         .call(
             client,

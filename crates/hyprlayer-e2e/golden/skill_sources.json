@@ -620,6 +620,47 @@
         },
         {
           "evidence": {
+            "changed": {
+              "code": "skill_source_unreadable",
+              "message": "Couldn't read skills from skills.sh.",
+              "remedy": null
+            },
+            "refused": {
+              "code": "skill_source_refused",
+              "message": "The skill source refused the request (HTTP 429).",
+              "remedy": null
+            },
+            "requests": [
+              "GET /official HTTP/1.1",
+              "GET /official-resolved HTTP/1.1"
+            ],
+            "rows": [
+              {
+                "installs": 500.0,
+                "isOfficial": true,
+                "name": "stripe-best-practices",
+                "skillId": "stripe-best-practices",
+                "source": "stripe/ai"
+              },
+              {
+                "installs": 100.0,
+                "isOfficial": true,
+                "name": "pdf",
+                "skillId": "pdf",
+                "source": "anthropics/skills"
+              }
+            ],
+            "truncated": {
+              "code": "skill_source_unreadable",
+              "message": "Couldn't read skills from skills.sh.",
+              "remedy": null
+            }
+          },
+          "guard": "official page follows 308 redirect, sorts valid unique rows by installs, drops invalid rows, and refuses truncated or changed pages",
+          "ok": true
+        },
+        {
+          "evidence": {
             "cappedLen": 500,
             "emptyTopic": {
               "code": "skill_source_unreadable",
@@ -736,6 +777,15 @@
             "path": ""
           },
           "guard": "a pick whose skill is the repo root falls back to the root SKILL.md",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "error": null,
+            "name": "agent-development",
+            "path": "skills/agent-development"
+          },
+          "guard": "an official name with spaces resolves its hyphenated skill folder",
           "ok": true
         },
         {

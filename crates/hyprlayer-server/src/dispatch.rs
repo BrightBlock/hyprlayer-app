@@ -3642,6 +3642,10 @@ impl Dispatch for Server {
         self.runtime.skills().leaderboard(view, page).await.wire()
     }
 
+    async fn skill_official_list(&self) -> Result<Vec<SkillSearchResult>, WireError> {
+        self.runtime.skills().official().await.wire()
+    }
+
     async fn skill_topic_list(
         &self,
         topic: SkillsShTopic,

@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Once;
 
 pub use hyprlayer_models::SkillsShTopic;
@@ -12,6 +12,7 @@ use super::github::parse_owner_repo;
 pub const DEFAULT_API: &str = "https://skills.sh";
 const API_VAR: &str = "HYPRLAYER_SKILLS_API_URL";
 const TOPIC_MAX_ROWS: usize = 500;
+const OFFICIAL_MAX_ROWS: usize = 10_000;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -135,6 +136,10 @@ pub fn topic_url(base: &str, topic: SkillsShTopic) -> String {
     format!("{}/topic/{}", base.trim_end_matches('/'), topic.as_str())
 }
 
+pub fn official_url(base: &str) -> String {
+    format!("{}/official", base.trim_end_matches('/'))
+}
+
 pub fn parse_search(body: &str) -> Result<Vec<SkillSearchResult>> {
     Ok(parse(body)?.skills)
 }
@@ -153,6 +158,201 @@ pub fn parse_owner_search(body: &str, owner: &str) -> Result<Vec<SkillSearchResu
 
 pub fn parse_leaderboard(body: &str) -> Result<SkillLeaderboardPage> {
     parse(body)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OfficialPayload {
+    owners: Vec<OfficialOwner>,
+    total_skills: usize,
+}
+
+#[derive(Deserialize)]
+struct OfficialOwner {
+    owner: String,
+    repos: Vec<OfficialRepo>,
+}
+
+#[derive(Deserialize)]
+struct OfficialRepo {
+    repo: String,
+    skills: Vec<OfficialSkill>,
+}
+
+#[derive(Deserialize)]
+struct OfficialSkill {
+    name: String,
+    #[serde(default)]
+    installs: Option<f64>,
+}
+
+pub fn parse_official_page(body: &str) -> Result<Vec<SkillSearchResult>> {
+    let flight = extract_next_flight(body);
+    let payload =
+        extract_official_payload(&flight).ok_or_else(|| CoreError::SkillSourceUnreadable {
+            detail: "official page held no readable skill catalog".into(),
+        })?;
+    let mut seen: usize = 0;
+    let mut by_key: BTreeMap<(String, String), SkillSearchResult> = BTreeMap::new();
+    'walk: for owner_entry in payload.owners {
+        let owner_ok = is_valid_owner(&owner_entry.owner);
+        for repo_entry in owner_entry.repos {
+            let source = owner_ok
+                .then(|| parse_owner_repo(&repo_entry.repo))
+                .flatten()
+                .filter(|src| {
+                    src.split_once('/')
+                        .is_some_and(|(o, _)| o.eq_ignore_ascii_case(&owner_entry.owner))
+                });
+            for skill in repo_entry.skills {
+                if seen >= OFFICIAL_MAX_ROWS {
+                    break 'walk;
+                }
+                seen += 1;
+                let Some(source) = source.as_ref() else {
+                    continue;
+                };
+                if !is_valid_official_name(&skill.name)
+                    || skill.installs.is_some_and(|n| !n.is_finite() || n < 0.0)
+                {
+                    continue;
+                }
+                let key = (source.clone(), skill.name.clone());
+                match by_key.get_mut(&key) {
+                    Some(existing) => {
+                        if skill.installs.unwrap_or(0.0) > existing.installs.unwrap_or(0.0) {
+                            existing.installs = skill.installs;
+                        }
+                    }
+                    None => {
+                        by_key.insert(
+                            key,
+                            SkillSearchResult {
+                                name: skill.name.clone(),
+                                source: source.clone(),
+                                skill_id: skill.name,
+                                installs: skill.installs,
+                                is_official: true,
+                            },
+                        );
+                    }
+                }
+            }
+        }
+    }
+    if seen < payload.total_skills || by_key.is_empty() {
+        return Err(CoreError::SkillSourceUnreadable {
+            detail: "official page skill catalog was incomplete".into(),
+        });
+    }
+    let mut rows: Vec<SkillSearchResult> = by_key.into_values().collect();
+    rows.sort_by(|a, b| {
+        b.installs
+            .unwrap_or(0.0)
+            .total_cmp(&a.installs.unwrap_or(0.0))
+            .then_with(|| a.source.cmp(&b.source))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    Ok(rows)
+}
+
+fn extract_next_flight(body: &str) -> String {
+    const MARKER: &str = "self.__next_f.push(";
+    let bytes = body.as_bytes();
+    let mut out = String::new();
+    let mut pos = 0;
+    while let Some(rel) = body[pos..].find(MARKER) {
+        let mut i = pos + rel + MARKER.len();
+        i = skip_ws(bytes, i);
+        if bytes.get(i) != Some(&b'[') {
+            pos = i;
+            continue;
+        }
+        i = skip_ws(bytes, i + 1);
+        if bytes.get(i) != Some(&b'1') {
+            pos = i;
+            continue;
+        }
+        i = skip_ws(bytes, i + 1);
+        if bytes.get(i) != Some(&b',') {
+            pos = i;
+            continue;
+        }
+        i = skip_ws(bytes, i + 1);
+        if bytes.get(i) != Some(&b'"') {
+            pos = i;
+            continue;
+        }
+        let Some(end) = find_json_string_end(bytes, i) else {
+            break;
+        };
+        if let Ok(chunk) = serde_json::from_str::<String>(&body[i..=end]) {
+            out.push_str(&chunk);
+        }
+        pos = end + 1;
+    }
+    out
+}
+
+fn skip_ws(bytes: &[u8], mut i: usize) -> usize {
+    while bytes.get(i).is_some_and(u8::is_ascii_whitespace) {
+        i += 1;
+    }
+    i
+}
+
+fn find_json_string_end(bytes: &[u8], open_quote: usize) -> Option<usize> {
+    let mut i = open_quote + 1;
+    let mut escaped = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if escaped {
+            escaped = false;
+        } else if b == b'\\' {
+            escaped = true;
+        } else if b == b'"' {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn extract_official_payload(flight: &str) -> Option<OfficialPayload> {
+    let bytes = flight.as_bytes();
+    for (idx, _) in flight.match_indices("\"owners\":") {
+        let line_start = bytes[..idx]
+            .iter()
+            .rposition(|&b| b == b'\n')
+            .map_or(0, |p| p + 1);
+        let mut checked = 0usize;
+        let mut cur = idx;
+        while cur > line_start && checked < 16 {
+            let Some(rel) = bytes[line_start..cur].iter().rposition(|&b| b == b'{') else {
+                break;
+            };
+            let brace = line_start + rel;
+            checked += 1;
+            if let Some(Ok(payload)) = serde_json::Deserializer::from_str(&flight[brace..])
+                .into_iter::<OfficialPayload>()
+                .next()
+            {
+                return Some(payload);
+            }
+            cur = brace;
+        }
+    }
+    None
+}
+
+fn is_valid_official_name(s: &str) -> bool {
+    let trimmed = s.trim();
+    !trimmed.is_empty()
+        && trimmed.len() == s.len()
+        && s.len() <= 128
+        && !s.starts_with('.')
+        && !s.contains("..")
+        && !s.chars().any(char::is_control)
 }
 
 pub fn parse_topic_page(body: &str) -> Result<Vec<SkillSearchResult>> {

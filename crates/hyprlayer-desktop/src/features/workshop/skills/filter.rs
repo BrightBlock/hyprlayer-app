@@ -15,7 +15,6 @@ use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{Value, json};
 
-use super::grouped;
 use crate::keymap::Dismiss;
 
 const MENU_ID: &str = "skills-sh-filter-menu";
@@ -52,37 +51,22 @@ impl SkillsShFilter {
     }
 }
 
-pub fn empty_text(
-    filter: Option<&SkillsShFilter>,
-    query: &str,
-    partial_read: Option<usize>,
-) -> String {
-    match (filter, query, partial_read) {
-        (Some(SkillsShFilter::Owner(owner)), q, _) if !q.is_empty() => {
+pub fn empty_text(filter: Option<&SkillsShFilter>, query: &str) -> String {
+    match (filter, query) {
+        (Some(SkillsShFilter::Owner(owner)), q) if !q.is_empty() => {
             format!("No skills by {owner} match “{q}”")
         }
-        (Some(SkillsShFilter::Owner(owner)), _, _) => format!("No skills by {owner}"),
-        (Some(SkillsShFilter::Official), q, Some(read)) if !q.is_empty() => {
-            let noun = if read == 1 { "skill" } else { "skills" };
-            format!("No match in the first {} {noun}", grouped(read as f64))
-        }
-        (Some(SkillsShFilter::Official), _, Some(read)) => {
-            let noun = if read == 1 { "skill" } else { "skills" };
-            format!(
-                "No official skills in the first {} {noun}",
-                grouped(read as f64)
-            )
-        }
-        (Some(SkillsShFilter::Official), q, None) if !q.is_empty() => {
+        (Some(SkillsShFilter::Owner(owner)), _) => format!("No skills by {owner}"),
+        (Some(SkillsShFilter::Official), q) if !q.is_empty() => {
             format!("No official skills match “{q}”")
         }
-        (Some(SkillsShFilter::Official), _, None) => "No official skills".into(),
-        (Some(SkillsShFilter::Topic(topic)), q, _) if !q.is_empty() => {
+        (Some(SkillsShFilter::Official), _) => "No official skills".into(),
+        (Some(SkillsShFilter::Topic(topic)), q) if !q.is_empty() => {
             format!("No {} skills match “{q}”", topic.label())
         }
-        (Some(SkillsShFilter::Topic(topic)), _, _) => format!("No {} skills", topic.label()),
-        (None, q, _) if !q.is_empty() => format!("No skills match “{q}”"),
-        (None, _, _) => "No skills".into(),
+        (Some(SkillsShFilter::Topic(topic)), _) => format!("No {} skills", topic.label()),
+        (None, q) if !q.is_empty() => format!("No skills match “{q}”"),
+        (None, _) => "No skills".into(),
     }
 }
 
@@ -454,6 +438,7 @@ impl FilterMenu {
                         .on_click(cx.listener(|this, _, window, cx| {
                             cx.stop_propagation();
                             this.close_menu(false, window, cx);
+                            this.trigger_focus.focus(window, cx);
                             cx.emit(FilterMenuEvent::Clear);
                         })),
                 ))

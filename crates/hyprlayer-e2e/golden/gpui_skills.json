@@ -465,18 +465,26 @@
             },
             "keptAcrossDisconnect": true,
             "lateDropped": true,
+            "mouseClearFocus": true,
             "mouseEnterNoop": true,
-            "officialExhaustedText": "No official skills match “nonexistent-xyz”",
-            "officialFirst": [
-              "vercel-labs/skills/official-pick"
-            ],
-            "officialPartialText": "No match in the first 9 skills",
+            "officialError": {
+              "code": "skill_source_unreadable",
+              "message": "Couldn't read skills from skills.sh.",
+              "remedy": null
+            },
+            "officialFirst": "vercel-labs/skills/official-pick",
+            "officialInitialCount": 200,
+            "officialLast": "stripe/skills/stripe-billing",
+            "officialMoreLocalOnly": true,
+            "officialNoneText": "No official skills match “nonexistent-xyz”",
+            "officialRedirected": true,
             "officialStripe": [
               "stripe/skills/stripe-billing"
             ],
             "ownerDeploy": [
               "vercel-labs/agent-skills/deploy-to-vercel"
             ],
+            "ownerEmptyText": "No skills by vercel-labs match “kubernetes”",
             "ownerRows": [
               "vercel-labs/agent-skills/deploy-to-vercel",
               "vercel-labs/agent-skills/vercel-optimize"
@@ -485,9 +493,10 @@
             "reactRows": [
               "vercel-labs/agent-skills/vercel-react-best-practices",
               "shadcn/ui/shadcn"
-            ]
+            ],
+            "topicNoneText": "No React skills match “kubernetes”"
           },
-          "guard": "filter menu supports keyboard use, Official auto-paging, cached topics, owner search, late-answer dropping, and clear keeping query",
+          "guard": "filter menu supports keyboard use, complete Official list with local paging, cached topics, owner search, late-answer dropping, and clear keeping query",
           "ok": true
         }
       ],

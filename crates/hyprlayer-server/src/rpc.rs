@@ -517,6 +517,7 @@ hyprlayer_proto::commands! {
     RemoveSkill: remove_skill(project_path: Option<String>, scope: SkillScope, name: String) -> ();
     SearchSkillSource: search_skill_source(query: String) -> Vec<SkillSearchResult>;
     SkillLeaderboard: skill_leaderboard(view: SkillsShView, page: u32) -> SkillLeaderboardPage;
+    SkillOfficialList: skill_official_list() -> Vec<SkillSearchResult>;
     SkillTopicList: skill_topic_list(topic: SkillsShTopic) -> Vec<SkillSearchResult>;
     SkillOwnerSearch: skill_owner_search(owner: String, query: String) -> Vec<SkillSearchResult>;
     ListSkillLocks: list_skill_locks(project_path: Option<String>) -> Vec<SkillLockStatus>;
@@ -555,6 +556,7 @@ impl Request {
                 | Request::GetScriptOutput { .. }
                 | Request::ReadSkillFile { .. }
                 | Request::ReadSkillAsset { .. }
+                | Request::SkillOfficialList { .. }
         )
     }
 
