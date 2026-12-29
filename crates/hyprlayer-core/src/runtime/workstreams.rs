@@ -931,6 +931,70 @@ impl WorkstreamService<'_> {
         .await
     }
 
+    pub(crate) async fn note_pr_merged(&self, id: &str, status: PrStatus) {
+        let Ok(item) = self.find(id).await else {
+            return;
+        };
+        if item.is_folder() || item.pr_number.is_some_and(|n| n != status.number) {
+            return;
+        }
+        let Some(pr_ref) = current_pr_ref(&item) else {
+            return;
+        };
+        let started = std::time::Instant::now();
+        let changed = store_lookup(
+            &self.runtime.watchers.pr_cache,
+            &item.id,
+            &pr_ref,
+            PrLookup::Found { pr: status.clone() },
+            true,
+            started,
+        )
+        .is_some_and(|(_, changed)| changed);
+        let recorded = if has_own_pr(&item) {
+            let (db, wid, reference) = (self.runtime.db.clone(), item.id.clone(), pr_ref.clone());
+            let observed = ObservedPr {
+                number: status.number,
+                state: status.state,
+            };
+            let head = status.head_ref_oid.clone();
+            let dir = pr_dir(&item).to_path_buf();
+            let recorded = blocking(move || {
+                let tip = crate::gitops::local_tip(&dir, &reference);
+                db.record_pr_observation(
+                    &wid,
+                    Some(observed),
+                    &reference,
+                    Some(&head),
+                    tip.as_deref(),
+                )
+            })
+            .await
+            .unwrap_or_else(|e| {
+                tracing::warn!("recording {}'s merged PR failed: {e}", item.id);
+                false
+            });
+            doc_status::settle_workstream(
+                self.runtime.db.clone(),
+                &self.runtime.config,
+                &item.id,
+                &item.project_path,
+                status.number,
+                status.state,
+            )
+            .await;
+            recorded
+        } else {
+            false
+        };
+        if changed || recorded {
+            let _ = self.runtime.events.send(RuntimeEvent::PrStatusChanged {
+                workstream_id: item.id,
+                observed_pr_changed: recorded,
+            });
+        }
+    }
+
     pub async fn pr_status(&self, req: WorkstreamPrStatusRequest) -> Result<WorkstreamPrStatus> {
         ensure_running(self.runtime)?;
         let item = self.find(&req.id).await?;

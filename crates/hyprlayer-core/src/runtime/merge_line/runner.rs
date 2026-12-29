@@ -16,6 +16,7 @@ use super::combine::{Combined, Git, Made, Pick};
 use crate::error::{CoreError, Result};
 use crate::merge_line::{
     Ask, Asked, Entry, Group, Hold, Landing, Line, Owe, Phase, Ready, Seen, Status, Step, WentOut,
+    status_fingerprint,
 };
 use crate::pr::{
     self, ChecksState, MergeFacts, MergeState, PrLookupFailure, PrState, Repository, ReviewDecision,
@@ -230,6 +231,12 @@ enum Answer {
     Refused(String),
     Unclear(String),
     Unknown,
+}
+
+enum Settled {
+    Merged,
+    Conflict,
+    Other,
 }
 
 enum Verdict {
@@ -542,6 +549,18 @@ impl Runner {
             return Ok(None);
         }
         let (check, approved) = (now, check.approved);
+        let newly_merged: Vec<(String, pr::PrStatus)> = line
+            .entries
+            .iter()
+            .chain(&line.out)
+            .filter(|e| {
+                !matches!(e.status, Status::Merged { .. }) && !line.merging(&e.workstream_id)
+            })
+            .filter_map(|e| {
+                let status = facts.get(&e.pr).map(|f| &f.status)?;
+                (status.state == PrState::Merged).then(|| (e.workstream_id.clone(), status.clone()))
+            })
+            .collect();
         let line = self
             .change(move |line| {
                 let now = now_ms();
@@ -566,6 +585,9 @@ impl Runner {
                 line.clone()
             })
             .await?;
+        for (ws_id, status) in newly_merged {
+            self.rt.workstreams().note_pr_merged(&ws_id, status).await;
+        }
         Ok(line.map(|line| Look {
             seen,
             onto,
@@ -1014,11 +1036,14 @@ impl Runner {
         };
         let said = self.ask(&gh, &repo, &ask, method, &overlay).await;
         let refused = !matches!(said, Answer::Said);
-        self.settle(&repo, ask.pr, said).await?;
-        self.rt.watchers.pr_kick.kick(&ask.workstream_id);
-        Ok(match refused {
-            true => Turn::Wait(SOON),
-            false => Turn::Again,
+        let settled = self.settle(&repo, ask.pr, said).await?;
+        if !matches!(settled, Settled::Merged) {
+            self.rt.watchers.pr_kick.kick(&ask.workstream_id);
+        }
+        Ok(match settled {
+            Settled::Merged | Settled::Conflict => Turn::Again,
+            Settled::Other if refused => Turn::Wait(SOON),
+            Settled::Other => Turn::Again,
         })
     }
 
@@ -1048,11 +1073,17 @@ impl Runner {
         }
     }
 
-    async fn settle(&self, repo: &Repository, pr: u32, answer: Answer) -> Outcome<()> {
+    async fn settle(&self, repo: &Repository, pr: u32, answer: Answer) -> Outcome<Settled> {
         if matches!(answer, Answer::Unknown | Answer::Unclear(_)) {
             tokio::time::sleep(STILL_LANDING).await;
         }
+        let asked_ws = self
+            .line()
+            .await?
+            .and_then(|l| l.ask.filter(|a| a.pr == pr).map(|a| a.workstream_id));
         let mut read = 1;
+        let mut merged_status = None;
+        let mut retry_conflict = false;
         let landing = loop {
             let facts = self
                 .rt
@@ -1062,6 +1093,7 @@ impl Runner {
             let last = read >= READS_BACK;
             match (facts.status.state, &answer) {
                 (PrState::Merged, _) if facts.merged.is_some() || last => {
+                    merged_status = Some(facts.status.clone());
                     break Landing::Merged(facts.merged, facts.status.base_ref_name);
                 }
                 (PrState::Merged, _) => {}
@@ -1078,14 +1110,19 @@ impl Runner {
                         .line()
                         .await?
                         .and_then(|l| l.entries.into_iter().find(|e| e.pr == pr));
+                    let conflict =
+                        facts.status.merge_state == MergeState::Dirty || is_conflict_refusal(why);
                     let passing = matches!(answer, Answer::Unclear(_))
                         || facts.status.merge_state == MergeState::Unknown
+                        || conflict
                         || why.contains("try the merge again");
                     let tries = entry.map_or(0, |e| e.refusals);
+                    let for_good = !passing || tries + 1 >= REFUSALS_IN_PASSING;
+                    retry_conflict = conflict && !for_good;
                     break Landing::Refused {
                         why: why.clone(),
                         facts: fingerprint(&facts),
-                        for_good: !passing || tries + 1 >= REFUSALS_IN_PASSING,
+                        for_good,
                     };
                 }
                 _ => break Landing::NotAsked,
@@ -1095,8 +1132,24 @@ impl Runner {
         };
         self.change(move |line| line.settle(landing, now_ms()))
             .await?;
-        Ok(())
+        if let Some(status) = merged_status {
+            if let Some(ws_id) = asked_ws {
+                self.rt.workstreams().note_pr_merged(&ws_id, status).await;
+            }
+            return Ok(Settled::Merged);
+        }
+        Ok(if retry_conflict {
+            Settled::Conflict
+        } else {
+            Settled::Other
+        })
     }
+}
+
+fn is_conflict_refusal(stderr: &str) -> bool {
+    ["has merge conflicts", "cannot be cleanly created"]
+        .iter()
+        .any(|sign| stderr.contains(sign))
 }
 
 // WHY: gh also fails when the connection drops after GitHub took the request, which may still land.
@@ -1120,11 +1173,7 @@ fn one_line(command: &str) -> String {
 }
 
 fn fingerprint(facts: &MergeFacts) -> String {
-    let s = &facts.status;
-    format!(
-        "{:?} {:?} {:?} {} {}",
-        s.merge_state, s.review_decision, s.checks.state, s.is_draft, s.base_ref_name
-    )
+    status_fingerprint(&facts.status)
 }
 
 fn saw(facts: &MergeFacts, own: bool, checks: bool) -> Seen {

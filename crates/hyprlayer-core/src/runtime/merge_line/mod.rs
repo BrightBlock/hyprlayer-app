@@ -10,7 +10,7 @@ use hyprlayer_models::{
 };
 
 use super::HyprlayerRuntime;
-use super::pr_watcher::{PrBudget, failure_cause};
+use super::pr_watcher::{PrBudget, cached_lookup_any_ref, failure_cause};
 use super::scripts::StartedBy;
 use super::workstreams::WorkstreamPrStatusRequest;
 use crate::error::{CoreError, Result};
@@ -373,6 +373,11 @@ impl MergeLineService<'_> {
     }
 
     pub(crate) async fn kick_for(&self, workstream_id: &str) {
+        let Some((_, PrLookup::Found { pr })) =
+            cached_lookup_any_ref(&self.runtime.watchers.pr_cache, workstream_id)
+        else {
+            return;
+        };
         let Ok(item) = self.runtime.workstreams().find(workstream_id).await else {
             return;
         };
@@ -381,7 +386,7 @@ impl MergeLineService<'_> {
             .await
             .unwrap_or_default()
         {
-            if line.has_work() && line.holds(workstream_id) {
+            if line.has_work() && line.should_wake_for(workstream_id, &pr) {
                 self.kick(&line.project_path, &line.target);
             }
         }
