@@ -71,6 +71,65 @@ pub fn refuse_missing_notes(effective: &EffectiveConfig, home: &Path) -> Result<
     thoughts_repo::refuse_missing(&root, &folders)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ThoughtsLayout {
+    Normal,
+    OwnLink,
+    Blocked(String),
+}
+
+pub fn inspect_thoughts(
+    worktree: &Path,
+    effective: &EffectiveConfig,
+    home: &Path,
+) -> Result<ThoughtsLayout> {
+    if !effective.backend.kind().uses_filesystem() {
+        return Ok(ThoughtsLayout::Normal);
+    }
+    let thoughts_dir = worktree.join(super::THOUGHTS_DIR);
+    let Some(meta) = unfollowed(&thoughts_dir)? else {
+        return Ok(ThoughtsLayout::Normal);
+    };
+    let is_link = meta.is_symlink() || is_junction(&thoughts_dir);
+    if !is_link {
+        return Ok(match meta.is_dir() {
+            true => ThoughtsLayout::Normal,
+            false => ThoughtsLayout::Blocked("thoughts is not a folder".into()),
+        });
+    }
+    let tracked = super::seed::is_tracked(worktree, Path::new(super::THOUGHTS_DIR)).unwrap_or(true);
+    if tracked {
+        return Ok(ThoughtsLayout::Blocked("thoughts is tracked by git".into()));
+    }
+    let into_notes = effective
+        .backend
+        .thoughts_root(home)
+        .and_then(|notes| {
+            let target = std::fs::canonicalize(&thoughts_dir).ok()?;
+            let root = std::fs::canonicalize(notes).ok()?;
+            Some(target.starts_with(&root))
+        })
+        .unwrap_or(false);
+    Ok(match into_notes {
+        true => ThoughtsLayout::OwnLink,
+        false => ThoughtsLayout::Blocked("thoughts links outside your notes folder".into()),
+    })
+}
+
+fn ensure_real_thoughts_dir(thoughts_dir: &Path) -> Result<std::fs::File> {
+    match std::fs::create_dir(thoughts_dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e.into()),
+    }
+    super::seed::open_real_dir(thoughts_dir).map_err(|e| match e.kind() {
+        std::io::ErrorKind::Other => CoreError::NotesInTheWay {
+            path: thoughts_dir.to_path_buf(),
+        },
+        _ => e.into(),
+    })
+}
+
 pub fn provision_thoughts(
     worktree: &Path,
     effective: &EffectiveConfig,
@@ -102,7 +161,12 @@ pub fn provision_thoughts(
     }
 
     let thoughts_dir = worktree.join(super::THOUGHTS_DIR);
-    std::fs::create_dir_all(&thoughts_dir)?;
+    match inspect_thoughts(worktree, effective, home)? {
+        ThoughtsLayout::OwnLink => return Ok(check_thoughts(worktree, effective, home)),
+        ThoughtsLayout::Blocked(_) => return Err(CoreError::NotesInTheWay { path: thoughts_dir }),
+        ThoughtsLayout::Normal => {}
+    }
+    let _held = ensure_real_thoughts_dir(&thoughts_dir)?;
     for (name, target) in &targets {
         std::fs::create_dir_all(target)?;
         let protect = || notes_guard::protect(worktree, &notes, upkeep.git.as_ref());
@@ -147,8 +211,11 @@ pub fn read_history(worktree: &Path) {
 // WHY: `git clean -ffdx` takes the links and the guard repo, but the exclude line only junctions get stays.
 fn wiped(worktree: &Path, effective: &EffectiveConfig, home: &Path) -> bool {
     let thoughts_dir = worktree.join(super::THOUGHTS_DIR);
+    let plain_or_absent = notes_guard::real_folder(&thoughts_dir).unwrap_or(false)
+        || unfollowed(&thoughts_dir).is_ok_and(|m| m.is_none());
     let gone = |name: &String| unfollowed(&thoughts_dir.join(name)).is_ok_and(|m| m.is_none());
     worktree.is_dir()
+        && plain_or_absent
         && !effective.user.is_empty()
         && expected_targets(effective, home)
             .is_some_and(|targets| targets.iter().all(|(name, _)| gone(name)))
