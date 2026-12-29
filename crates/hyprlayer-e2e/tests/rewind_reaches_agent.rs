@@ -146,6 +146,10 @@ async fn rewind_reaches_agent() {
             "silent",
             "claude says nothing when told to resume there, and exits later",
         ),
+        (
+            "closes",
+            "claude closes its output when told to resume there, and exits later",
+        ),
     ] {
         j.step(how);
         let id = said(&mut j, &client, &ws, Harness::Claude, &["ALPHA", "BRAVO"]).await;
@@ -156,13 +160,16 @@ async fn rewind_reaches_agent() {
         let remembers = ask(&client, &id, "CHARLIE").await;
         std::fs::remove_file(&marker).expect("have claude take rows again");
         let told = told_it_remembers(&mut j, &client, &id).await;
+        let alone = !marker.with_extension("overlaps").exists();
         j.guard(
             "it goes on with all it has at once, and the answer and the chat say so",
             answer.refused.is_none()
                 && !answer.agent
                 && remembers == ["ALPHA", "BRAVO"]
-                && told == 1,
-            json!({ "answered": answer.json(), "remembers": remembers, "told": told }),
+                && told == 1
+                && alone,
+            json!({ "answered": answer.json(), "remembers": remembers, "told": told,
+                "alone": alone }),
         );
     }
 

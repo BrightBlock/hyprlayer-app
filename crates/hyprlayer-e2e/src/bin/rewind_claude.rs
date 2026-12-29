@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::io::{BufRead, Lines, StdinLock, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -66,6 +66,20 @@ fn fail(why: &str) -> ! {
     std::process::exit(1)
 }
 
+#[cfg(unix)]
+fn close_stdout() {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    // SAFETY: this process writes nothing to stdout from here on.
+    drop(unsafe { OwnedFd::from_raw_fd(std::io::stdout().as_raw_fd()) });
+}
+
+#[cfg(windows)]
+fn close_stdout() {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    // SAFETY: this process writes nothing to stdout from here on.
+    drop(unsafe { OwnedHandle::from_raw_handle(std::io::stdout().as_raw_handle()) });
+}
+
 fn text<'a>(value: &'a Value, at: &str) -> &'a str {
     value
         .pointer(at)
@@ -86,11 +100,24 @@ fn remembered(file: &Path, at: Option<String>) -> Vec<Value> {
         memory.insert(0, found.clone());
         row = by_id.get(text(found, "/parentUuid")).copied();
     }
-    let Some(at) = at else {
-        return memory;
-    };
     let exe = std::env::current_exe().expect("the stub's own path");
     let root = exe.parent().and_then(Path::parent);
+    let Some(at) = at else {
+        let closed = root.and_then(|root| File::open(root.join("rewind-claude.closes")).ok());
+        if closed.is_some_and(|closed| closed.try_lock_shared().is_err()) {
+            let root = root.expect("the sandbox root");
+            std::fs::write(root.join("rewind-claude.overlaps"), "").expect("say so");
+        }
+        return memory;
+    };
+    if let Some(closes) = root.and_then(|root| File::open(root.join("rewind-claude.closes")).ok()) {
+        closes
+            .lock()
+            .expect("hold the file until this process ends");
+        close_stdout();
+        std::thread::sleep(Duration::from_secs(3));
+        fail("ended after its stdout");
+    }
     if root.is_some_and(|root| root.join("rewind-claude.silent").exists()) {
         std::thread::sleep(Duration::from_secs(8));
         fail("stopped with nothing said");

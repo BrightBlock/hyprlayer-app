@@ -129,6 +129,7 @@ struct Inbox {
     cancelling: HashSet<String>,
     /// Stdout ended: `Exited` follows, and the relay stores nothing after it.
     ended: bool,
+    gone: bool,
     stop: Stop,
 }
 
@@ -1210,29 +1211,43 @@ impl ClaudeDriver {
         mode: PermissionMode,
         wait: Duration,
     ) -> Result<bool> {
-        let mut events = self.events.subscribe();
         let mode = json!({ "mode": permission_mode_flag(mode) });
-        let Ok(mut asked) = self.request("set_permission_mode", mode) else {
-            return Ok(false);
-        };
-        if let Ok(answer) = tokio::time::timeout(wait, &mut asked.reply).await {
+        if let Ok(mut asked) = self.request("set_permission_mode", mode)
+            && let Ok(answer) = tokio::time::timeout(wait, &mut asked.reply).await
+        {
             return Ok(answer.is_ok());
+        }
+        if self.is_gone() {
+            return Ok(false);
         }
         tracing::warn!("claude did not say that it took the row to resume at; stopping it");
         let process = self.pid().map(|pid| (pid, Identity::of(pid)));
         self.kill_detached();
-        if exited(&mut events).await {
+        if self.await_gone().await {
             return Ok(false);
         }
         if let Some((pid, identity)) = process {
             force_kill_group(pid, identity);
         }
-        match exited(&mut events).await {
+        match self.await_gone().await {
             true => Ok(false),
             false => Err(CoreError::HarnessStillRunning {
                 binary: "claude".into(),
             }),
         }
+    }
+
+    fn is_gone(&self) -> bool {
+        lock(&self.inbox).gone
+    }
+
+    async fn await_gone(&self) -> bool {
+        let gone = async {
+            while !self.is_gone() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        tokio::time::timeout(EXIT_WAIT, gone).await.is_ok()
     }
 
     pub(crate) fn rewound(&self) -> bool {
@@ -1312,18 +1327,6 @@ impl ClaudeDriver {
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         format!("app-{}-{n}", self.session_id)
     }
-}
-
-async fn exited(events: &mut broadcast::Receiver<SessionEvent>) -> bool {
-    let ended = async {
-        loop {
-            match events.recv().await {
-                Ok(SessionEvent::Exited { .. }) | Err(broadcast::error::RecvError::Closed) => break,
-                Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
-            }
-        }
-    };
-    tokio::time::timeout(EXIT_WAIT, ended).await.is_ok()
 }
 
 fn stdin_closed() -> CoreError {
@@ -1657,6 +1660,7 @@ async fn read_and_wait(
     }
 
     let status = child.wait().await;
+    lock(&inbox).gone = true;
     lock(&pending_controls).clear();
     remove_launch_dir(&launch_dir);
     let code = status.as_ref().ok().and_then(|s| s.code());

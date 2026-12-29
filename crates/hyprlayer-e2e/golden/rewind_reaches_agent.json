@@ -355,6 +355,7 @@
       "guards": [
         {
           "evidence": {
+            "alone": true,
             "answered": {
               "agentRewound": false,
               "inPlace": false,
@@ -376,6 +377,7 @@
       "guards": [
         {
           "evidence": {
+            "alone": true,
             "answered": {
               "agentRewound": false,
               "inPlace": false,
@@ -392,6 +394,28 @@
         }
       ],
       "step": "claude says nothing when told to resume there, and exits later"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "alone": true,
+            "answered": {
+              "agentRewound": false,
+              "inPlace": false,
+              "refused": null
+            },
+            "remembers": [
+              "ALPHA",
+              "BRAVO"
+            ],
+            "told": 1
+          },
+          "guard": "it goes on with all it has at once, and the answer and the chat say so",
+          "ok": true
+        }
+      ],
+      "step": "claude closes its output when told to resume there, and exits later"
     },
     {
       "guards": [
