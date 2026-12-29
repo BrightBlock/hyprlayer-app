@@ -387,6 +387,7 @@
           "evidence": {
             "draftDisabledOk": true,
             "draftNoJoin": true,
+            "releaseHintOk": true,
             "stackConfOpened": true,
             "stackHintOk": true
           },
@@ -448,6 +449,28 @@
         }
       ],
       "step": "round 2 item 12: Escape closes topmost layer first between side drawer and output panel"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "pr430Merged": true,
+            "pr431Merged": true,
+            "swNoNotMergedPanel": true,
+            "swNoOpened": true,
+            "swNoServerActive": true,
+            "swNoStatusNotMerged": true,
+            "swNoStillListed": true,
+            "swPrServerActive": true,
+            "swPrShows439": true,
+            "swPrStill439": true,
+            "swPrStillListed": true
+          },
+          "guard": "switched worktree keeps its own open PR or NoPr and is not archived on merge when old queued PR merges unfocused",
+          "ok": true
+        }
+      ],
+      "step": "round 2 review: switched branch with or without its own PR stays active and unarchived when queued PR merges unfocused with Archive on merge on"
     }
   ]
 }

@@ -121,6 +121,19 @@
         }
       ],
       "step": "a draft pull request preview is refused as draft"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "detachedNotMerged": true,
+            "goneNotMerged": true
+          },
+          "guard": "detached HEAD and removed worktree do not record Merged directly into PR cache",
+          "ok": true
+        }
+      ],
+      "step": "detached HEAD or a missing worktree is never recorded as merged under the wrong ref"
     }
   ]
 }

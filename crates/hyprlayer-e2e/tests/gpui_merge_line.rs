@@ -3639,9 +3639,56 @@ fn gpui_merge_line() {
     });
     let stack_pop = &d_stack_conf["shell"]["board"]["mergeLine"]["detailPopover"];
     let stack_hint_ok = stack_pop["stateLabel"] == json!("Conflicts with main")
-        && stack_pop["hint"].as_str().is_some_and(|h| {
-            h.contains("Merge main into this branch") && h.contains("keeps its place")
-        });
+        && stack_pop["hint"] == json!("Merge main into this branch and resolve each conflict.");
+    shell.key("escape");
+    shell.wait(SETTLE, |d| !painted(d, "merge-detail"));
+    let mut release_conf_line = sample_main_line(&project, &ws, now_r2);
+    release_conf_line.target = "release".to_string();
+    release_conf_line.in_line = vec![entry(
+        &ws[3],
+        MergeEntryState::Conflict {
+            with: Some(MergeParty {
+                pr_number: 415,
+                workstream_id: Some(ws[1].id.clone()),
+                title: ws[1].title.clone(),
+            }),
+            files: vec!["src/price.rs".to_string()],
+            since: now_r2 - 30_000.0,
+        },
+        None,
+        false,
+        vec![],
+        None,
+    )];
+    release_conf_line.out.clear();
+    seed_merge_state(
+        &mut shell,
+        Some(TestMergeState {
+            enabled: true,
+            lines: HashMap::from([(project.clone(), vec![release_conf_line])]),
+            previews: HashMap::from([(
+                ws[5].id.clone(),
+                MergeJoinPreview {
+                    target: "release".to_string(),
+                    method: MergeMethod::Squash,
+                    places: MergePlaces::default(),
+                    refusal: Some(MergeRefusal::Draft),
+                },
+            )]),
+            methods: HashMap::from([(project.clone(), MergeMethod::Squash)]),
+            refuse_next: None,
+            actions: Vec::new(),
+        }),
+    );
+    shell.click(&format!("card-merge-detail:{}", ws[3].id));
+    let (release_conf_opened, d_release_conf) = shell.wait(SETTLE, |d| {
+        painted(d, "merge-detail") && painted(d, "merge-detail-hint")
+    });
+    let release_pop = &d_release_conf["shell"]["board"]["mergeLine"]["detailPopover"];
+    let release_hint_ok = release_conf_opened
+        && release_pop["stateLabel"] == json!("Conflicts with release")
+        && release_pop["hint"]
+            == json!("Merge release into this branch and resolve each conflict.");
     shell.key("escape");
     shell.wait(SETTLE, |d| !painted(d, "merge-detail"));
     shell.right_click(&format!("card:{}", ws[5].id));
@@ -3653,10 +3700,11 @@ fn gpui_merge_line() {
     shell.wait(SETTLE, |d| !painted(d, "menu:merge-join-disabled"));
     j.guard(
         "stacked conflict detail panel guides merging target and draft menu shows disabled Merge",
-        stack_conf_opened && stack_hint_ok && draft_disabled_ok && draft_no_join,
+        stack_conf_opened && stack_hint_ok && release_hint_ok && draft_disabled_ok && draft_no_join,
         json!({
             "stackConfOpened": stack_conf_opened,
             "stackHintOk": stack_hint_ok,
+            "releaseHintOk": release_hint_ok,
             "draftDisabledOk": draft_disabled_ok,
             "draftNoJoin": draft_no_join,
         }),
@@ -3974,6 +4022,220 @@ fn gpui_merge_line() {
             "drawerOverDetail": drawer_over_detail,
             "esc3ClosedDrawerKeptDetail": esc3_closed_drawer_kept_detail,
             "esc4ClosedDetail": esc4_closed_detail,
+        }),
+    );
+
+    j.step("round 2 review: switched branch with or without its own PR stays active and unarchived when queued PR merges unfocused with Archive on merge on");
+    seed_merge_state(&mut shell, None);
+    io.handle().block_on(async {
+        let mut s = client.get_app_settings().await.expect("get_app_settings");
+        s.git.archive_on_merge = true;
+        s.git.automerge = false;
+        client.set_app_settings(s).await.expect("set_app_settings");
+        for line in client
+            .list_merge_lines(project.clone())
+            .await
+            .unwrap_or_default()
+        {
+            for e in line.in_line {
+                let _ = client.take_out_merge_entry(e.workstream_id).await;
+            }
+        }
+    });
+    shell.nav(|n, _, cx| n.services.settings.update(cx, |s, cx| s.refresh(cx)));
+    let settings_entity = shell.cx.read(|cx| {
+        shell
+            .desktop
+            .read(cx)
+            .navigation
+            .read(cx)
+            .services
+            .settings
+            .clone()
+    });
+    let deadline_set = Instant::now() + SETTLE;
+    while Instant::now() < deadline_set {
+        if shell.cx.read(|cx| {
+            settings_entity
+                .read(cx)
+                .view()
+                .is_some_and(|s| s.git.archive_on_merge)
+        }) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        shell.cx.run_until_parked();
+    }
+    let create_isolated = |j: &mut Journey, title: &str, file: &str| {
+        let view = io
+            .handle()
+            .block_on(j.call(
+                &client,
+                Request::CreateWorkstream {
+                    project_path: project.clone(),
+                    title: title.into(),
+                    base: None,
+                    mode: WorktreeMode::Isolated,
+                    branch: None,
+                    branch_prefix: None,
+                },
+            ))
+            .expect("create isolated ws");
+        let id = text(&view, "/item/id");
+        let branch: &'static str = Box::leak(text(&view, "/item/branch").into_boxed_str());
+        let wt = PathBuf::from(text(&view, "/item/worktreePath"));
+        std::fs::write(wt.join(file), format!("{file}\n")).expect("write branch file");
+        sandbox.git(&wt, &["add", file]);
+        sandbox.git(&wt, &["commit", "--quiet", "-m", file]);
+        sandbox.git(&wt, &["push", "--quiet", "origin", branch]);
+        (id, branch, wt)
+    };
+    let (ws_sw_pr, br_sw_pr, wt_sw_pr) = create_isolated(&mut j, "Switch with PR", "sw_pr.txt");
+    let (ws_sw_no, br_sw_no, wt_sw_no) = create_isolated(&mut j, "Switch no PR", "sw_no.txt");
+    open_pr(&gh.state, br_sw_pr, ready_pr(430, "main"));
+    open_pr(&gh.state, br_sw_no, ready_pr(431, "main"));
+    io.handle()
+        .block_on(client.join_merge_line(ws_sw_pr.clone(), MergePlace::Back, None))
+        .expect("join ws_sw_pr");
+    shell.wait(SETTLE, |d| painted(d, &format!("card-merge-ok:{ws_sw_pr}")));
+
+    sandbox.git(&wt_sw_pr, &["checkout", "--quiet", "-b", "second-with-pr"]);
+    sandbox.git(&wt_sw_pr, &["push", "--quiet", "origin", "second-with-pr"]);
+    open_pr(&gh.state, "second-with-pr", ready_pr(439, "main"));
+
+    shell.click(&format!("workstreams:{ws_sw_pr}"));
+    let (sw_pr_shows_439, _) = shell.wait(SETTLE, |d| {
+        d["shell"]["changes"]["pr"]["number"] == json!(439)
+            && d["shell"]["changes"]["pr"]["state"] == json!("open")
+    });
+    io.handle()
+        .block_on(client.set_foreground(false))
+        .expect("unfocus for sw_pr");
+    let sw_approval_1 = io
+        .handle()
+        .block_on(client.list_merge_lines(project.clone()))
+        .expect("list lines")
+        .first()
+        .and_then(|l| l.groups.first())
+        .and_then(|g| g.needs_ok.clone())
+        .expect("approval for sw_pr");
+    io.handle()
+        .block_on(client.approve_merge_group(project.clone(), "main".to_string(), sw_approval_1))
+        .expect("approve sw_pr");
+    let (pr430_merged, _) = shell.wait(SETTLE, |_| {
+        io.handle()
+            .block_on(client.list_merge_lines(project.clone()))
+            .ok()
+            .and_then(|ls| ls.into_iter().next())
+            .is_some_and(|l| {
+                l.out.iter().any(|e| {
+                    e.workstream_id == ws_sw_pr && matches!(e.state, MergeEntryState::Merged { .. })
+                })
+            })
+    });
+    let (_, d_after_sw_pr) = shell.wait(Duration::from_secs(2), |_| false);
+    let sw_pr_still_listed = painted(&d_after_sw_pr, &format!("workstreams:{ws_sw_pr}"));
+    let sw_pr_still_439 = d_after_sw_pr["shell"]["changes"]["pr"]["number"] == json!(439)
+        && d_after_sw_pr["shell"]["changes"]["pr"]["state"] == json!("open");
+    let sw_pr_server_active = io
+        .handle()
+        .block_on(client.list_workstreams(project.clone(), false))
+        .expect("list ws after sw_pr")
+        .iter()
+        .any(|w| w.item.id == ws_sw_pr);
+
+    io.handle()
+        .block_on(client.join_merge_line(ws_sw_no.clone(), MergePlace::Back, None))
+        .expect("join ws_sw_no");
+    let (sw_no_approval_ready, _) = shell.wait(SETTLE, |_| {
+        io.handle()
+            .block_on(client.list_merge_lines(project.clone()))
+            .ok()
+            .and_then(|ls| ls.into_iter().next())
+            .and_then(|l| l.groups.into_iter().next())
+            .is_some_and(|g| g.workstream_ids.contains(&ws_sw_no) && g.needs_ok.is_some())
+    });
+    shell.click(&format!("workstreams:{ws_sw_no}"));
+    let (sw_no_opened, _) = shell.wait(SETTLE, |d| {
+        page(d) == "workstream" && d["shell"]["changes"]["pr"]["number"] == json!(431)
+    });
+    sandbox.git(&wt_sw_no, &["checkout", "--quiet", "-b", "second-no-pr"]);
+    io.handle()
+        .block_on(client.set_foreground(false))
+        .expect("unfocus for sw_no");
+    let sw_approval_2 = io
+        .handle()
+        .block_on(client.list_merge_lines(project.clone()))
+        .expect("list lines sw_no")
+        .first()
+        .and_then(|l| l.groups.first())
+        .and_then(|g| g.needs_ok.clone())
+        .expect("approval for sw_no");
+    io.handle()
+        .block_on(client.approve_merge_group(project.clone(), "main".to_string(), sw_approval_2))
+        .expect("approve sw_no");
+    let (pr431_merged, _) = shell.wait(SETTLE, |_| {
+        io.handle()
+            .block_on(client.list_merge_lines(project.clone()))
+            .ok()
+            .and_then(|ls| ls.into_iter().next())
+            .is_some_and(|l| {
+                l.out.iter().any(|e| {
+                    e.workstream_id == ws_sw_no && matches!(e.state, MergeEntryState::Merged { .. })
+                })
+            })
+    });
+    let (_, d_after_sw_no) = shell.wait(Duration::from_secs(2), |_| false);
+    let sw_no_still_listed = painted(&d_after_sw_no, &format!("workstreams:{ws_sw_no}"));
+    let sw_no_not_merged_panel =
+        d_after_sw_no["shell"]["changes"]["pr"]["state"] != json!("merged");
+    let sw_no_server_active = io
+        .handle()
+        .block_on(client.list_workstreams(project.clone(), false))
+        .expect("list ws after sw_no")
+        .iter()
+        .any(|w| w.item.id == ws_sw_no);
+    let sw_no_status_not_merged = !matches!(
+        io.handle()
+            .block_on(client.workstream_pr_status(ws_sw_no.clone()))
+            .expect("pr status sw_no"),
+        hyprlayer_core::pr::PrLookup::Found { ref pr }
+            if pr.state == hyprlayer_core::pr::PrState::Merged
+    );
+    io.handle().block_on(async {
+        let mut s = client.get_app_settings().await.expect("get_app_settings");
+        s.git.archive_on_merge = false;
+        client
+            .set_app_settings(s)
+            .await
+            .expect("restore archive_on_merge");
+    });
+    j.guard(
+        "switched worktree keeps its own open PR or NoPr and is not archived on merge when old queued PR merges unfocused",
+        sw_pr_shows_439
+            && pr430_merged
+            && sw_pr_still_listed
+            && sw_pr_still_439
+            && sw_pr_server_active
+            && sw_no_approval_ready
+            && sw_no_opened
+            && pr431_merged
+            && sw_no_still_listed
+            && sw_no_not_merged_panel
+            && sw_no_server_active
+            && sw_no_status_not_merged,
+        json!({
+            "swPrShows439": sw_pr_shows_439,
+            "pr430Merged": pr430_merged,
+            "swPrStillListed": sw_pr_still_listed,
+            "swPrStill439": sw_pr_still_439,
+            "swPrServerActive": sw_pr_server_active,
+            "swNoOpened": sw_no_opened,
+            "pr431Merged": pr431_merged,
+            "swNoStillListed": sw_no_still_listed,
+            "swNoNotMergedPanel": sw_no_not_merged_panel,
+            "swNoServerActive": sw_no_server_active,
+            "swNoStatusNotMerged": sw_no_status_not_merged,
         }),
     );
 

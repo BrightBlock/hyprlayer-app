@@ -29,6 +29,12 @@ const CHECK: &str = if cfg!(windows) {
     "echo run >> \"$HL_PROJECT_PATH/../checks.log\"\nif [ -f bad ]; then printf 'BAD %s\\n' FILE; exit 1; fi\nif [ -f half1 ] && [ -f half2 ]; then printf 'TWO %s\\n' HALVES; exit 1; fi"
 };
 
+const OVERLAY_CHECK: &str = if cfg!(windows) {
+    "if ($env:HL_TEST_OVERLAY) { Add-Content \"$env:HL_PROJECT_PATH/../overlay-seen.txt\" $env:HL_TEST_OVERLAY } else { Add-Content \"$env:HL_PROJECT_PATH/../overlay-seen.txt\" missing }"
+} else {
+    "printf '%s' \"${HL_TEST_OVERLAY:-missing}\" > \"$HL_PROJECT_PATH/../overlay-seen.txt\""
+};
+
 struct Github {
     state: PathBuf,
     repo: PathBuf,
@@ -485,6 +491,98 @@ async fn merge_line_order() {
         draft_preview["refusal"] == json!("draft") && text(&draft_join, "/code") == "merge_draft",
         json!({ "preview": draft_preview["refusal"], "join": draft_join["code"] }),
     );
+
+    j.step("detached HEAD or a missing worktree is never recorded as merged under the wrong ref");
+    let set_auto = |auto: bool| {
+        let c = c.clone();
+        async move {
+            let mut s = c.get_app_settings().await.expect("get_app_settings");
+            s.git.automerge = auto;
+            c.set_app_settings(s).await.expect("set_app_settings");
+        }
+    };
+    set_auto(false).await;
+    for (id, branch) in [(&three, "three"), (&two, "two")] {
+        let _ = c.take_out_merge_entry(id.clone()).await;
+        let _ = branch;
+    }
+    gh.push(&sandbox, "detached", "main", &[("detached", "work\n")]);
+    gh.push(&sandbox, "gonewt", "main", &[("gonewt", "work\n")]);
+    open_pr(&gh.state, "detached", ready(6));
+    open_pr(&gh.state, "gonewt", ready(7));
+    let ws_det_view = j
+        .call(
+            &c,
+            Request::CreateWorkstream {
+                project_path: project.clone(),
+                title: "detached".into(),
+                base: None,
+                mode: WorktreeMode::Existing,
+                branch: Some("detached".into()),
+                branch_prefix: None,
+            },
+        )
+        .await
+        .expect("create detached ws");
+    let ws_det = text(&ws_det_view, "/item/id");
+    let ws_det_path = PathBuf::from(text(&ws_det_view, "/item/worktreePath"));
+    let ws_gone_view = j
+        .call(
+            &c,
+            Request::CreateWorkstream {
+                project_path: project.clone(),
+                title: "gonewt".into(),
+                base: None,
+                mode: WorktreeMode::Existing,
+                branch: Some("gonewt".into()),
+                branch_prefix: None,
+            },
+        )
+        .await
+        .expect("create gonewt ws");
+    let ws_gone = text(&ws_gone_view, "/item/id");
+    let ws_gone_path = PathBuf::from(text(&ws_gone_view, "/item/worktreePath"));
+    join(&mut j, &c, &ws_det, MergePlace::Back).await;
+    join(&mut j, &c, &ws_gone, MergePlace::Back).await;
+    let line = until(&c, &project, |line| {
+        !token(line).is_empty() && entry(line, "detached")["state"]["kind"] == json!("needs_ok")
+    })
+    .await;
+    sandbox.git(&ws_det_path, &["checkout", "--quiet", "--detach", "HEAD"]);
+    sandbox.git(
+        &gh.repo,
+        &[
+            "worktree",
+            "remove",
+            "--force",
+            &ws_gone_path.to_string_lossy(),
+        ],
+    );
+    c.set_foreground(false).await.expect("unfocus");
+    approve(&c, &project, &token(&line))
+        .await
+        .expect("approve detached+gone");
+    until(&c, &project, |line| {
+        kind(line, "detached") == "merged" && kind(line, "gonewt") == "merged"
+    })
+    .await;
+    let list_after = c
+        .list_workstreams(project.clone(), false)
+        .await
+        .expect("list workstreams after detached+gone");
+    let obs_state = |id: &str| {
+        list_after
+            .iter()
+            .find(|w| w.item.id == id)
+            .and_then(|w| w.item.observed_pr.map(|o| o.state))
+    };
+    let det_not_merged = obs_state(&ws_det) != Some(hyprlayer_core::pr::PrState::Merged);
+    let gone_not_merged = obs_state(&ws_gone) != Some(hyprlayer_core::pr::PrState::Merged);
+    j.guard(
+        "detached HEAD and removed worktree do not record Merged directly into PR cache",
+        det_not_merged && gone_not_merged,
+        json!({ "detachedNotMerged": det_not_merged, "goneNotMerged": gone_not_merged }),
+    );
     server.shutdown(&c).await;
     j.finish();
 }
@@ -645,6 +743,9 @@ async fn merge_line_clean_group() {
         entry(line, "woke")["githubChecksPending"] == json!(true)
     })
     .await;
+    c.set_env_overlay(std::collections::BTreeMap::new())
+        .await
+        .expect("set_env_overlay");
     c.watch_worktree(Some(woke.clone()))
         .await
         .expect("watch_worktree");
@@ -663,6 +764,72 @@ async fn merge_line_clean_group() {
             && kind(&woken, "woke") == "needs_ok"
             && woke_secs < 25.0,
         json!({ "woke": kind(&woken, "woke"), "under25s": woke_secs < 25.0 }),
+    );
+    c.take_out_merge_entry(woke.clone())
+        .await
+        .expect("take out woke");
+
+    j.step(
+        "after a restart, an early PR wake waits for the client environment before running checks",
+    );
+    set_check(&mut j, &c, &project, Some(OVERLAY_CHECK)).await;
+    let overlay_marker = gh.beside("overlay-seen.txt");
+    let _ = std::fs::remove_file(&overlay_marker);
+    gh.push(&sandbox, "earlyenv", "main", &[("earlyenv", "work\n")]);
+    open_pr(&gh.state, "earlyenv", not_yet(5));
+    let early = workstream(&mut j, &c, &project, "earlyenv").await;
+    join(&mut j, &c, &early, MergePlace::Back).await;
+    until(&c, &project, |line| {
+        entry(line, "earlyenv")["githubChecksPending"] == json!(true)
+    })
+    .await;
+    drop(events);
+    server.shutdown(&c).await;
+
+    let server = Server::start(&sandbox).await;
+    let c = server.client();
+    let mut events = c.take_events().expect("events after restart");
+    announce(&mut j, &c).await;
+    c.watch_worktree(Some(early.clone()))
+        .await
+        .expect("watch_worktree after restart");
+    c.set_foreground(true)
+        .await
+        .expect("set_foreground after restart");
+    let _ = events_until(&mut events, IO, |e| {
+        matches!(e, RuntimeEvent::PrStatusChanged { workstream_id, .. } if *workstream_id == early)
+    })
+    .await;
+    open_pr(&gh.state, "earlyenv", ready(5));
+    let got_ready_event = !events_until(&mut events, IO, |e| {
+        matches!(e, RuntimeEvent::PrStatusChanged { workstream_id, .. } if *workstream_id == early)
+    })
+    .await
+    .is_empty();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let ran_before_overlay = overlay_marker.exists();
+    let mut overlay = std::collections::BTreeMap::new();
+    overlay.insert("HL_TEST_OVERLAY".to_string(), "arrived".to_string());
+    c.set_env_overlay(overlay)
+        .await
+        .expect("deliver env overlay");
+    let after_overlay = until(&c, &project, |line| !token(line).is_empty()).await;
+    let seen_overlay = std::fs::read_to_string(&overlay_marker)
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    j.guard(
+        "early PR wake does not run checks before the client environment arrives, then runs with it",
+        got_ready_event
+            && !ran_before_overlay
+            && kind(&after_overlay, "earlyenv") == "needs_ok"
+            && seen_overlay == "arrived",
+        json!({
+            "gotReadyEvent": got_ready_event,
+            "ranBeforeOverlay": ran_before_overlay,
+            "state": kind(&after_overlay, "earlyenv"),
+            "seenOverlay": seen_overlay,
+        }),
     );
     drop(events);
     server.shutdown(&c).await;
@@ -797,7 +964,9 @@ async fn merge_line_bad_ones_go_out() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn merge_line_stack() {
     let mut sandbox = Sandbox::new();
-    let gh = stage(&mut sandbox, &[("shared", "start\n")]);
+    goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
+    goal_stub::control(&sandbox, "lifecycle", "");
+    let gh = stage(&mut sandbox, &[("shared", "start\n"), ("price", "100\n")]);
     let mut j = Journey::new("merge_line_stack", &sandbox);
     gh.push(&sandbox, "lower", "main", &[("shared", "lower\n")]);
     gh.push(&sandbox, "middle", "lower", &[("middle", "work\n")]);
@@ -861,6 +1030,71 @@ async fn merge_line_stack() {
         fake_gh::merges(&gh.state).last().map(String::as_str) == Some("#3 --squash main")
             && shared == "upper",
         json!({ "merges": fake_gh::merges(&gh.state), "shared": shared }),
+    );
+
+    j.step("a stacked conflict after another change on main warns the agent to keep main's other changes");
+    gh.push(&sandbox, "price1", "main", &[("price", "110\n")]);
+    gh.push(&sandbox, "price2", "price1", &[("price", "120\n")]);
+    open_pr(&gh.state, "price1", ready(4));
+    open_pr(&gh.state, "price2", stacked("price1", not_yet(5)));
+    let ws_p1 = workstream(&mut j, &c, &project, "price1").await;
+    let ws_p2 = workstream(&mut j, &c, &project, "price2").await;
+    let p2_agent = start_agent(&c, &ws_p2).await;
+    j.alias(&p2_agent, "$P2_AGENT");
+    join(&mut j, &c, &ws_p1, MergePlace::Back).await;
+    join(&mut j, &c, &ws_p2, MergePlace::Back).await;
+    let line = until(&c, &project, |line| !token(line).is_empty()).await;
+    approve(&c, &project, &token(&line))
+        .await
+        .expect("approve price1");
+    until(&c, &project, |line| kind(line, "price1") == "merged").await;
+    git(&["fetch", "--quiet", "origin", "main"]);
+    git(&["checkout", "--quiet", "-B", "main", "FETCH_HEAD"]);
+    std::fs::write(gh.repo.join("price"), "999\n").expect("colleague updates price on main");
+    git(&["add", "price"]);
+    git(&["commit", "--quiet", "-m", "colleague sets price to 999"]);
+    git(&["push", "--quiet", "origin", "main"]);
+    open_pr(&gh.state, "price2", stacked("price1", ready(5)));
+    look_again(&c, &project).await;
+    let line = until(&c, &project, |line| kind(line, "price2") == "conflict").await;
+    let read_note = || {
+        goal_stub::stdin(&sandbox, &p2_agent)
+            .into_iter()
+            .filter_map(|v| {
+                v.pointer("/message/content")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .or_else(|| Some(v.to_string()))
+            })
+            .find(|text| text.contains("[from hyprlayer]"))
+    };
+    let heard = eventually(IO, || read_note().is_some()).await;
+    let prompt = read_note().unwrap_or_default();
+    let names_below = prompt.contains("pull request #4 \"E2E #4\"");
+    let mentions_landed = prompt.contains("already landed on main");
+    let scopes_own_side =
+        prompt.contains("For lines that came from") && prompt.contains("keep this branch's side");
+    let keeps_other_changes = prompt.contains("keep every other change main has")
+        && prompt.contains("check the result before pushing");
+    let no_blanket_ours =
+        !prompt.contains("own side of each conflict") && !prompt.contains("side of each conflict");
+    j.guard(
+        "agent note names the landed PR below, limits keeping this branch's side to its lines, and preserves main's other changes",
+        heard
+            && kind(&line, "price2") == "conflict"
+            && names_below
+            && mentions_landed
+            && scopes_own_side
+            && keeps_other_changes
+            && no_blanket_ours,
+        json!({
+            "heard": heard,
+            "namesBelow": names_below,
+            "mentionsLanded": mentions_landed,
+            "scopesOwnSide": scopes_own_side,
+            "keepsOtherChanges": keeps_other_changes,
+            "noBlanketOurs": no_blanket_ours,
+        }),
     );
     server.shutdown(&c).await;
     j.finish();
