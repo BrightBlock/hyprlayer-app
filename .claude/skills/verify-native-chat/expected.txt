@@ -12,6 +12,10 @@ PASS SessionTurns.InterruptSafe
 PASS SessionTurns.InterruptHonored
 PASS SessionTurns.NowAnswered
 PASS SessionTurns.OneUnread
+PASS SessionTurns-thirdlaunch.NoLostUserMessage
+FAIL SessionTurns-thirdlaunch.NoLostAgentMessage  # a message with no sender to tell is sent again once; a second exit before claude reads it drops it with only a log line (held.rs, relaunch_held)
+PASS SessionTurns-thirdlaunch.SenderTold
+PASS SessionTurns-thirdlaunch.NoDoubleSend
 PASS SessionTurns-context.TypeOK
 PASS SessionTurns-context.NoLostUserMessage
 PASS SessionTurns-context.NoLostAgentMessage
@@ -104,6 +108,16 @@ PASS CodexTurns.InterruptSafe
 PASS CodexTurns.InterruptHonored
 PASS CodexTurns.NowAnswered
 PASS CodexTurns.RestartWanted
+PASS CodexTurns-compact.TypeOK
+PASS CodexTurns-compact.NoLostUserMessage
+PASS CodexTurns-compact.NoLostAgentMessage
+PASS CodexTurns-compact.SenderTold
+PASS CodexTurns-compact.NoDoubleSend
+PASS CodexTurns-compact.TurnProgress
+PASS CodexTurns-compact.AskResolution
+PASS CodexTurns-compact.AskVisible
+PASS CodexTurns-compact.InterruptSafe
+PASS CodexTurns-compact.InterruptHonored
 PASS CodexTurns-agentcompact.TypeOK
 PASS CodexTurns-agentcompact.NoLostUserMessage
 PASS CodexTurns-agentcompact.NoLostAgentMessage
@@ -116,22 +130,8 @@ PASS CodexTurns-agentcompact.InterruptSafe
 PASS CodexTurns-agentcompact.InterruptHonored
 PASS CodexTurns-agentcompact.NowAnswered
 PASS CodexTurns-agentcompact.RestartWanted
-PASS CodexTurns-compact.TypeOK
-PASS CodexTurns-compact.NoLostUserMessage
-PASS CodexTurns-compact.NoLostAgentMessage
-PASS CodexTurns-compact.SenderTold
-PASS CodexTurns-compact.NoDoubleSend
-PASS CodexTurns-compact.TurnProgress
-PASS CodexTurns-compact.AskResolution
-PASS CodexTurns-compact.AskVisible
-PASS CodexTurns-compact.InterruptSafe
-PASS CodexTurns-compact.InterruptHonored
-PASS CodexTurns-compact.NowAnswered
-PASS CodexTurns-compact.RestartWanted
 PASS CodexTurns-now.TypeOK
 PASS CodexTurns-now.NoLostUserMessage
-PASS CodexTurns-now.NoLostAgentMessage
-PASS CodexTurns-now.SenderTold
 PASS CodexTurns-now.NoDoubleSend
 PASS CodexTurns-now.TurnProgress
 PASS CodexTurns-now.AskResolution
@@ -140,18 +140,26 @@ PASS CodexTurns-now.InterruptSafe
 PASS CodexTurns-now.InterruptHonored
 PASS CodexTurns-now.NowAnswered
 PASS CodexTurns-now.RestartWanted
-PASS CodexTurns-nowagent.TypeOK
-PASS CodexTurns-nowagent.NoLostUserMessage
-PASS CodexTurns-nowagent.NoLostAgentMessage
-PASS CodexTurns-nowagent.SenderTold
-PASS CodexTurns-nowagent.NoDoubleSend
-PASS CodexTurns-nowagent.TurnProgress
-PASS CodexTurns-nowagent.AskResolution
-PASS CodexTurns-nowagent.AskVisible
-PASS CodexTurns-nowagent.InterruptSafe
-PASS CodexTurns-nowagent.InterruptHonored
-PASS CodexTurns-nowagent.NowAnswered
-PASS CodexTurns-nowagent.RestartWanted
+PASS CodexTurns-nowcompact.TypeOK
+PASS CodexTurns-nowcompact.NoLostUserMessage
+PASS CodexTurns-nowcompact.NoDoubleSend
+PASS CodexTurns-nowcompact.TurnProgress
+PASS CodexTurns-nowcompact.AskResolution
+PASS CodexTurns-nowcompact.AskVisible
+PASS CodexTurns-nowcompact.InterruptSafe
+PASS CodexTurns-nowcompact.InterruptHonored
+PASS CodexTurns-nowcompact.NowAnswered
+PASS CodexTurns-nowcompact.RestartWanted
+PASS CodexTurns-three.TypeOK
+PASS CodexTurns-three.NoLostUserMessage
+PASS CodexTurns-three.NoLostAgentMessage
+PASS CodexTurns-three.SenderTold
+PASS CodexTurns-three.NoDoubleSend
+PASS CodexTurns-three.TurnProgress
+PASS CodexTurns-three.InterruptSafe
+PASS CodexTurns-three.InterruptHonored
+PASS CodexTurns-three.NowAnswered
+PASS CodexTurns-three.RestartWanted
 PASS OpenCodeTurns.TypeOK
 PASS OpenCodeTurns.NoLostUserMessage
 PASS OpenCodeTurns.NoLostAgentMessage
@@ -377,6 +385,7 @@ PASS AgyTurns.NoEarlyTurnEnd
 PASS AgyTurns.OwedSettles
 PASS AgyTurns.StoppedStaysStopped
 PASS AgyTurns.NoteOncePerCut
+PASS AgyTurns.GoesOn
 PASS AgyTurns-stops.TypeOK
 PASS AgyTurns-stops.NoLostUserMessage
 PASS AgyTurns-stops.NoLostAgentMessage
@@ -393,6 +402,92 @@ PASS AgyTurns-stops.NoEarlyTurnEnd
 PASS AgyTurns-stops.OwedSettles
 PASS AgyTurns-stops.StoppedStaysStopped
 PASS AgyTurns-stops.NoteOncePerCut
+PASS AgyTurns-stops.GoesOn
+PASS AgyTurns-steered.TypeOK
+PASS AgyTurns-steered.NoLostUserMessage
+PASS AgyTurns-steered.NoLostAgentMessage
+PASS AgyTurns-steered.RestartKeeps
+PASS AgyTurns-steered.EndedStaysEnded
+PASS AgyTurns-steered.SenderTold
+PASS AgyTurns-steered.NoDoubleSend
+PASS AgyTurns-steered.TurnProgress
+PASS AgyTurns-steered.AskResolution
+PASS AgyTurns-steered.AskVisible
+PASS AgyTurns-steered.InterruptSafe
+PASS AgyTurns-steered.InterruptHonored
+PASS AgyTurns-steered.NoEarlyTurnEnd
+PASS AgyTurns-steered.OwedSettles
+PASS AgyTurns-steered.StoppedStaysStopped
+PASS AgyTurns-steered.NoteOncePerCut
+PASS AgyTurns-steered.GoesOn
+PASS AgyTurns-twice.TypeOK
+PASS AgyTurns-twice.NoLostUserMessage
+PASS AgyTurns-twice.NoLostAgentMessage
+PASS AgyTurns-twice.RestartKeeps
+PASS AgyTurns-twice.EndedStaysEnded
+PASS AgyTurns-twice.SenderTold
+PASS AgyTurns-twice.NoDoubleSend
+PASS AgyTurns-twice.TurnProgress
+PASS AgyTurns-twice.AskResolution
+PASS AgyTurns-twice.AskVisible
+PASS AgyTurns-twice.InterruptSafe
+PASS AgyTurns-twice.InterruptHonored
+PASS AgyTurns-twice.NoEarlyTurnEnd
+PASS AgyTurns-twice.OwedSettles
+PASS AgyTurns-twice.StoppedStaysStopped
+PASS AgyTurns-twice.NoteOncePerCut
+PASS AgyTurns-twice.GoesOn
+PASS AgyTurns-agents.TypeOK
+PASS AgyTurns-agents.NoLostUserMessage
+PASS AgyTurns-agents.NoLostAgentMessage
+PASS AgyTurns-agents.RestartKeeps
+PASS AgyTurns-agents.EndedStaysEnded
+PASS AgyTurns-agents.SenderTold
+PASS AgyTurns-agents.NoDoubleSend
+PASS AgyTurns-agents.TurnProgress
+PASS AgyTurns-agents.AskResolution
+PASS AgyTurns-agents.AskVisible
+PASS AgyTurns-agents.InterruptSafe
+PASS AgyTurns-agents.InterruptHonored
+PASS AgyTurns-agents.NoEarlyTurnEnd
+PASS AgyTurns-agents.OwedSettles
+PASS AgyTurns-agents.StoppedStaysStopped
+PASS AgyTurns-agents.NoteOncePerCut
+PASS AgyTurns-agents.GoesOn
+PASS AgyTurns-nosender.TypeOK
+PASS AgyTurns-nosender.NoLostUserMessage
+FAIL AgyTurns-nosender.NoLostAgentMessage  # a message with no sender is given up after one resend, and no one is told
+PASS AgyTurns-nosender.RestartKeeps
+PASS AgyTurns-nosender.EndedStaysEnded
+PASS AgyTurns-nosender.SenderTold
+PASS AgyTurns-nosender.NoDoubleSend
+PASS AgyTurns-nosender.TurnProgress
+PASS AgyTurns-nosender.AskResolution
+PASS AgyTurns-nosender.AskVisible
+PASS AgyTurns-nosender.InterruptSafe
+PASS AgyTurns-nosender.InterruptHonored
+PASS AgyTurns-nosender.NoEarlyTurnEnd
+PASS AgyTurns-nosender.OwedSettles
+PASS AgyTurns-nosender.StoppedStaysStopped
+PASS AgyTurns-nosender.NoteOncePerCut
+PASS AgyTurns-nosender.GoesOn
+PASS AgyTurns-late.TypeOK
+PASS AgyTurns-late.NoLostUserMessage
+PASS AgyTurns-late.NoLostAgentMessage
+PASS AgyTurns-late.RestartKeeps
+PASS AgyTurns-late.EndedStaysEnded
+PASS AgyTurns-late.SenderTold
+PASS AgyTurns-late.NoDoubleSend
+PASS AgyTurns-late.TurnProgress
+PASS AgyTurns-late.AskResolution
+PASS AgyTurns-late.AskVisible
+PASS AgyTurns-late.InterruptSafe
+PASS AgyTurns-late.InterruptHonored
+PASS AgyTurns-late.NoEarlyTurnEnd
+PASS AgyTurns-late.OwedSettles
+FAIL AgyTurns-late.StoppedStaysStopped  # a Stop stored ahead of a waiting Relaunched row is forgotten by it: stop_note.rs, Ledger::after
+PASS AgyTurns-late.NoteOncePerCut
+PASS AgyTurns-late.GoesOn
 PASS RestartWake.TypeOK
 PASS RestartWake.WakeBounded
 PASS RestartWake.NoWakeWhenArchived
@@ -404,6 +499,7 @@ PASS PtyResume.NoResumeWhenArchived
 PASS PtyResume.NoResumeOfIdle
 PASS PtyResume.NoResumeOverHeld
 PASS PtyResume.ExitedStaysDown
+FAIL PtyResume.NothingHangs  # real, open: a desktop relaunch holds the workstream's lock and waits for the terminal's; a resume holds the terminal's and waits for the workstream's
 PASS PtyResume-nowait.TypeOK
 PASS PtyResume-nowait.NoDoubleResume
 PASS PtyResume-nowait.ResumeBounded
@@ -411,6 +507,23 @@ PASS PtyResume-nowait.NoResumeWhenArchived
 PASS PtyResume-nowait.NoResumeOfIdle
 FAIL PtyResume-nowait.NoResumeOverHeld  # the launch before let_go: a Restart's resume meets "open in another app"
 PASS PtyResume-nowait.ExitedStaysDown
+FAIL PtyResume-nowait.NothingHangs  # as in PtyResume
+PASS PtyResume-rolledback.TypeOK
+FAIL PtyResume-rolledback.NoDoubleResume  # real, open: a resume past its row check waits out an archive that drops the row and rolls back, and launches beside the desktop's new agent
+PASS PtyResume-rolledback.ResumeBounded
+PASS PtyResume-rolledback.NoResumeWhenArchived
+FAIL PtyResume-rolledback.NoResumeOfIdle  # the same: it nudges by the row it read before the archive
+PASS PtyResume-rolledback.NoResumeOverHeld
+FAIL PtyResume-rolledback.ExitedStaysDown  # the same: the desktop's new agent exited meanwhile
+FAIL PtyResume-rolledback.NothingHangs  # as in PtyResume
+PASS PtyResume-fixed.TypeOK
+PASS PtyResume-fixed.NoDoubleResume
+PASS PtyResume-fixed.ResumeBounded
+PASS PtyResume-fixed.NoResumeWhenArchived
+PASS PtyResume-fixed.NoResumeOfIdle
+PASS PtyResume-fixed.NoResumeOverHeld
+PASS PtyResume-fixed.ExitedStaysDown
+PASS PtyResume-fixed.NothingHangs
 PASS SessionSync.TypeOK
 PASS SessionSync.NoSkippedSeq
 PASS SessionSync.ClientsConverge
@@ -418,6 +531,7 @@ PASS SessionSync.ReopenShowsTurn
 PASS SessionSync.FollowsTurn
 PASS SessionSync.NoPhantomDevice
 PASS SessionSync.NoLostEvent
+PASS SessionSync.GoesOn
 PASS SessionSync-restart.TypeOK
 PASS SessionSync-restart.NoSkippedSeq
 PASS SessionSync-restart.ClientsConverge
@@ -425,11 +539,13 @@ PASS SessionSync-restart.ReopenShowsTurn
 PASS SessionSync-restart.FollowsTurn
 PASS SessionSync-restart.NoPhantomDevice
 PASS SessionSync-restart.NoLostEvent
+PASS SessionSync-restart.GoesOn
 PASS LeadNotices.TypeOK
 PASS LeadNotices.NoLostNotice
 PASS LeadNotices.DroppedOnlyAfterSend
 PASS LeadNotices.NoDoubleDelivery
 PASS LeadNotices.NothingStranded
+PASS LeadNotices.NothingStuck
 PASS LeadNotices.DroppedOnlyWhenStale
 PASS LeadNotices.LiveNeverDropped
 PASS StartCrashes.TypeOK
@@ -439,7 +555,7 @@ PASS StartCrashes.MessageKept
 PASS StartCrashes.NoDoubleSend
 PASS StartCrashes-main.TypeOK
 FAIL StartCrashes-main.StormBounded  # the code before the guard: every resume relaunches a harness that exits at start
-PASS StartCrashes-main.StopShown
+FAIL StartCrashes-main.StopShown  # the code before the guard: however often the harness exits at start, no failed-start card follows a Retry
 PASS StartCrashes-main.MessageKept
 PASS StartCrashes-main.NoDoubleSend
 PASS FailedStart.TypeOK
@@ -450,6 +566,30 @@ PASS FailedStart.TakenOnce
 PASS FailedStart.NeverAlone
 PASS FailedStart.RetryGoesThrough
 PASS FailedStart.OneHarness
+PASS FailedStart-main.TypeOK
+FAIL FailedStart-main.RetrySendsPrompt  # the code before the fix: startup skips a start with its prompt stored and no exit
+FAIL FailedStart-main.FailureShown  # the same row, settled to idle
+PASS FailedStart-main.PromptOnce
+PASS FailedStart-main.TakenOnce
+PASS FailedStart-main.NeverAlone
+PASS FailedStart-main.RetryGoesThrough
+PASS FailedStart-main.OneHarness
+PASS FailedStart-leftover.TypeOK
+PASS FailedStart-leftover.RetrySendsPrompt
+PASS FailedStart-leftover.FailureShown
+PASS FailedStart-leftover.PromptOnce
+FAIL FailedStart-leftover.TakenOnce  # the leftover reads the prompt as the Retry sends it again
+PASS FailedStart-leftover.NeverAlone
+PASS FailedStart-leftover.RetryGoesThrough
+FAIL FailedStart-leftover.OneHarness  # a Retry starts beside a leftover that startup could not end
+PASS FailedStart-resume.TypeOK
+PASS FailedStart-resume.RetrySendsPrompt
+PASS FailedStart-resume.FailureShown
+PASS FailedStart-resume.PromptOnce
+PASS FailedStart-resume.TakenOnce
+PASS FailedStart-resume.NeverAlone
+FAIL FailedStart-resume.RetryGoesThrough  # the code before the fix: the id of a conversation the leftover wrote is refused
+PASS FailedStart-resume.OneHarness
 PASS FailedStart-aside.TypeOK
 PASS FailedStart-aside.RetrySendsPrompt
 PASS FailedStart-aside.FailureShown
@@ -466,30 +606,14 @@ FAIL FailedStart-carry.TakenOnce  # a resumed conversation that holds the prompt
 PASS FailedStart-carry.NeverAlone
 PASS FailedStart-carry.RetryGoesThrough
 PASS FailedStart-carry.OneHarness
-PASS FailedStart-leftover.TypeOK
-PASS FailedStart-leftover.RetrySendsPrompt
-PASS FailedStart-leftover.FailureShown
-PASS FailedStart-leftover.PromptOnce
-FAIL FailedStart-leftover.TakenOnce  # the leftover reads the prompt as the Retry sends it again
-PASS FailedStart-leftover.NeverAlone
-PASS FailedStart-leftover.RetryGoesThrough
-FAIL FailedStart-leftover.OneHarness  # a Retry starts beside a leftover that startup could not end
-PASS FailedStart-main.TypeOK
-FAIL FailedStart-main.RetrySendsPrompt  # the code before the fix: startup skips a start with its prompt stored and no exit
-FAIL FailedStart-main.FailureShown  # the same row, settled to idle
-PASS FailedStart-main.PromptOnce
-PASS FailedStart-main.TakenOnce
-PASS FailedStart-main.NeverAlone
-PASS FailedStart-main.RetryGoesThrough
-PASS FailedStart-main.OneHarness
-PASS FailedStart-resume.TypeOK
-PASS FailedStart-resume.RetrySendsPrompt
-PASS FailedStart-resume.FailureShown
-PASS FailedStart-resume.PromptOnce
-PASS FailedStart-resume.TakenOnce
-PASS FailedStart-resume.NeverAlone
-FAIL FailedStart-resume.RetryGoesThrough  # the code before the fix: the id of a conversation the leftover wrote is refused
-PASS FailedStart-resume.OneHarness
+PASS FailedStart-alone.TypeOK
+PASS FailedStart-alone.RetrySendsPrompt
+PASS FailedStart-alone.FailureShown
+PASS FailedStart-alone.PromptOnce
+PASS FailedStart-alone.TakenOnce
+FAIL FailedStart-alone.NeverAlone  # a restart wake that does not look for the conversation launches a start that never came up
+PASS FailedStart-alone.RetryGoesThrough
+PASS FailedStart-alone.OneHarness
 PASS StopMark.TypeOK
 PASS StopMark.StopRemembered
 PASS StopMark.NoFalseReminder
@@ -515,15 +639,6 @@ PASS HeldReads.CutStaysCut
 PASS HeldReads.StoppedStaysDown
 PASS HeldReads.NoReportWakesStopped
 PASS HeldReads.StoppingWritesNothing
-PASS HeldReads-cut.TypeOK
-PASS HeldReads-cut.ReadOrTold
-PASS HeldReads-cut.ReadOnce
-PASS HeldReads-cut.ShownOnce
-PASS HeldReads-cut.NotRefused
-FAIL HeldReads-cut.CutStaysCut  # a Stop leaves the message on show held, and the next relaunch gives it again
-PASS HeldReads-cut.StoppedStaysDown
-PASS HeldReads-cut.NoReportWakesStopped
-PASS HeldReads-cut.StoppingWritesNothing
 PASS HeldReads-echo.TypeOK
 FAIL HeldReads-echo.ReadOrTold  # the code before the fix: the echo of a message claude has not read releases it
 PASS HeldReads-echo.ReadOnce
@@ -542,42 +657,6 @@ PASS HeldReads-lasttry.CutStaysCut
 PASS HeldReads-lasttry.StoppedStaysDown
 PASS HeldReads-lasttry.NoReportWakesStopped
 FAIL HeldReads-lasttry.StoppingWritesNothing  # the code before the fix: a report raised as the server stops is written, or relaunches its spawner
-PASS HeldReads-latestop.TypeOK
-PASS HeldReads-latestop.ReadOrTold
-FAIL HeldReads-latestop.ReadOnce  # a server killed before it stored that claude read the message gives it again
-PASS HeldReads-latestop.ShownOnce
-PASS HeldReads-latestop.NotRefused
-FAIL HeldReads-latestop.CutStaysCut  # the same, for one a Stop had cut
-PASS HeldReads-latestop.StoppedStaysDown
-PASS HeldReads-latestop.NoReportWakesStopped
-PASS HeldReads-latestop.StoppingWritesNothing
-PASS HeldReads-refuse.TypeOK
-PASS HeldReads-refuse.ReadOrTold
-PASS HeldReads-refuse.ReadOnce
-PASS HeldReads-refuse.ShownOnce
-FAIL HeldReads-refuse.NotRefused  # the code before the fix: a harness on its way out refuses a send
-PASS HeldReads-refuse.CutStaysCut
-PASS HeldReads-refuse.StoppedStaysDown
-PASS HeldReads-refuse.NoReportWakesStopped
-PASS HeldReads-refuse.StoppingWritesNothing
-PASS HeldReads-stopped.TypeOK
-PASS HeldReads-stopped.ReadOrTold
-PASS HeldReads-stopped.ReadOnce
-PASS HeldReads-stopped.ShownOnce
-PASS HeldReads-stopped.NotRefused
-PASS HeldReads-stopped.CutStaysCut
-PASS HeldReads-stopped.StoppedStaysDown
-FAIL HeldReads-stopped.NoReportWakesStopped  # the code before the fix: a restart resumes a stopped session for a report alone
-PASS HeldReads-stopped.StoppingWritesNothing
-PASS HeldReads-store.TypeOK
-PASS HeldReads-store.ReadOrTold
-PASS HeldReads-store.ReadOnce
-FAIL HeldReads-store.ShownOnce  # a resent message's echo is stored again
-PASS HeldReads-store.NotRefused
-PASS HeldReads-store.CutStaysCut
-PASS HeldReads-store.StoppedStaysDown
-PASS HeldReads-store.NoReportWakesStopped
-PASS HeldReads-store.StoppingWritesNothing
 PASS HeldReads-sweep.TypeOK
 FAIL HeldReads-sweep.ReadOrTold  # the code before the fix: the next server drops what an idle or exited session holds
 PASS HeldReads-sweep.ReadOnce
@@ -587,6 +666,33 @@ PASS HeldReads-sweep.CutStaysCut
 PASS HeldReads-sweep.StoppedStaysDown
 PASS HeldReads-sweep.NoReportWakesStopped
 PASS HeldReads-sweep.StoppingWritesNothing
+PASS HeldReads-refuse.TypeOK
+PASS HeldReads-refuse.ReadOrTold
+PASS HeldReads-refuse.ReadOnce
+PASS HeldReads-refuse.ShownOnce
+FAIL HeldReads-refuse.NotRefused  # the code before the fix: a harness on its way out refuses a send
+PASS HeldReads-refuse.CutStaysCut
+PASS HeldReads-refuse.StoppedStaysDown
+PASS HeldReads-refuse.NoReportWakesStopped
+PASS HeldReads-refuse.StoppingWritesNothing
+PASS HeldReads-store.TypeOK
+PASS HeldReads-store.ReadOrTold
+PASS HeldReads-store.ReadOnce
+FAIL HeldReads-store.ShownOnce  # a resent message's echo is stored again
+PASS HeldReads-store.NotRefused
+PASS HeldReads-store.CutStaysCut
+PASS HeldReads-store.StoppedStaysDown
+PASS HeldReads-store.NoReportWakesStopped
+PASS HeldReads-store.StoppingWritesNothing
+PASS HeldReads-cut.TypeOK
+PASS HeldReads-cut.ReadOrTold
+PASS HeldReads-cut.ReadOnce
+PASS HeldReads-cut.ShownOnce
+PASS HeldReads-cut.NotRefused
+FAIL HeldReads-cut.CutStaysCut  # a Stop leaves the message on show held, and the next relaunch gives it again
+PASS HeldReads-cut.StoppedStaysDown
+PASS HeldReads-cut.NoReportWakesStopped
+PASS HeldReads-cut.StoppingWritesNothing
 PASS HeldReads-wait.TypeOK
 FAIL HeldReads-wait.ReadOrTold  # the code before the fix: a report that waits for its spawner to exit is lost when the server stops meanwhile
 PASS HeldReads-wait.ReadOnce
@@ -596,6 +702,24 @@ PASS HeldReads-wait.CutStaysCut
 PASS HeldReads-wait.StoppedStaysDown
 PASS HeldReads-wait.NoReportWakesStopped
 PASS HeldReads-wait.StoppingWritesNothing
+PASS HeldReads-stopped.TypeOK
+PASS HeldReads-stopped.ReadOrTold
+PASS HeldReads-stopped.ReadOnce
+PASS HeldReads-stopped.ShownOnce
+PASS HeldReads-stopped.NotRefused
+PASS HeldReads-stopped.CutStaysCut
+PASS HeldReads-stopped.StoppedStaysDown
+FAIL HeldReads-stopped.NoReportWakesStopped  # the code before the fix: a restart resumes a stopped session for a report alone
+PASS HeldReads-stopped.StoppingWritesNothing
+PASS HeldReads-latestop.TypeOK
+PASS HeldReads-latestop.ReadOrTold
+FAIL HeldReads-latestop.ReadOnce  # a server killed before it stored that claude read the message gives it again
+PASS HeldReads-latestop.ShownOnce
+PASS HeldReads-latestop.NotRefused
+FAIL HeldReads-latestop.CutStaysCut  # the same, for one a Stop had cut
+PASS HeldReads-latestop.StoppedStaysDown
+PASS HeldReads-latestop.NoReportWakesStopped
+PASS HeldReads-latestop.StoppingWritesNothing
 PASS CutReply.TypeOK
 PASS CutReply.ReplyOnce
 PASS CutReply.SavedIsKept
@@ -612,6 +736,16 @@ PASS KeptSends.InTypedOrder
 PASS KeptSends.TakenBackStays
 PASS KeptSends.ReadIsShown
 PASS KeptSends.RewindReachesClaude
+PASS KeptSends.GoesOn
+PASS KeptSends-overtaken.TypeOK
+PASS KeptSends-overtaken.NothingLost
+PASS KeptSends-overtaken.NothingStuck
+FAIL KeptSends-overtaken.GoesOn  # a message declined before its send is answered waits for the next event: delivery.rs, reask flushes nothing
+PASS KeptSends-overtaken.ReadOnce
+FAIL KeptSends-overtaken.InTypedOrder  # the next message is sent on ahead of one whose decline waits for its reply: dispatch.rs sets no hold
+PASS KeptSends-overtaken.TakenBackStays
+PASS KeptSends-overtaken.ReadIsShown
+PASS KeptSends-overtaken.RewindReachesClaude
 PASS KeptSends-ahead.TypeOK
 PASS KeptSends-ahead.NothingLost
 PASS KeptSends-ahead.NothingStuck
@@ -620,6 +754,7 @@ FAIL KeptSends-ahead.InTypedOrder  # a message asked about again passes one refu
 PASS KeptSends-ahead.TakenBackStays
 PASS KeptSends-ahead.ReadIsShown
 PASS KeptSends-ahead.RewindReachesClaude
+PASS KeptSends-ahead.GoesOn
 PASS KeptSends-ask.TypeOK
 PASS KeptSends-ask.NothingLost
 FAIL KeptSends-ask.NothingStuck  # nobody asks about a send whose reply was lost
@@ -628,6 +763,7 @@ PASS KeptSends-ask.InTypedOrder
 PASS KeptSends-ask.TakenBackStays
 PASS KeptSends-ask.ReadIsShown
 PASS KeptSends-ask.RewindReachesClaude
+FAIL KeptSends-ask.GoesOn  # a desktop that never asks again waits for a reply that will not come
 PASS KeptSends-cutonly.TypeOK
 PASS KeptSends-cutonly.NothingLost
 PASS KeptSends-cutonly.NothingStuck
@@ -636,6 +772,7 @@ PASS KeptSends-cutonly.InTypedOrder
 PASS KeptSends-cutonly.TakenBackStays
 PASS KeptSends-cutonly.ReadIsShown
 FAIL KeptSends-cutonly.RewindReachesClaude  # the code before the fix: with a message waiting, only the log is cut and claude resumes with all it knew
+PASS KeptSends-cutonly.GoesOn
 PASS KeptSends-early.TypeOK
 PASS KeptSends-early.NothingLost
 FAIL KeptSends-early.NothingStuck  # a send is asked about while its own reply is still to come
@@ -644,6 +781,7 @@ FAIL KeptSends-early.InTypedOrder  # the same message, after a later one
 FAIL KeptSends-early.TakenBackStays  # the same, with a rewind
 PASS KeptSends-early.ReadIsShown
 PASS KeptSends-early.RewindReachesClaude
+FAIL KeptSends-early.GoesOn  # a send asked about before its reply is waited for with nothing on the way
 PASS KeptSends-forgets.TypeOK
 PASS KeptSends-forgets.NothingLost
 FAIL KeptSends-forgets.NothingStuck  # a second rewind cuts the first one's decline, and the old id is taken in again
@@ -652,6 +790,7 @@ FAIL KeptSends-forgets.InTypedOrder  # the same
 FAIL KeptSends-forgets.TakenBackStays  # a taken-back message is asked about again under its old id, and taken in
 PASS KeptSends-forgets.ReadIsShown
 PASS KeptSends-forgets.RewindReachesClaude
+FAIL KeptSends-forgets.GoesOn  # a boundary that drops earlier declines leaves the desktop waiting
 PASS KeptSends-gate.TypeOK
 PASS KeptSends-gate.NothingLost
 PASS KeptSends-gate.NothingStuck
@@ -660,6 +799,7 @@ FAIL KeptSends-gate.InTypedOrder  # the code before the fix: a later message goe
 PASS KeptSends-gate.TakenBackStays
 PASS KeptSends-gate.ReadIsShown
 PASS KeptSends-gate.RewindReachesClaude
+PASS KeptSends-gate.GoesOn
 PASS KeptSends-held.TypeOK
 PASS KeptSends-held.NothingLost
 PASS KeptSends-held.NothingStuck
@@ -668,6 +808,7 @@ FAIL KeptSends-held.InTypedOrder  # the same
 PASS KeptSends-held.TakenBackStays
 PASS KeptSends-held.ReadIsShown
 PASS KeptSends-held.RewindReachesClaude
+PASS KeptSends-held.GoesOn
 PASS KeptSends-late.TypeOK
 PASS KeptSends-late.NothingLost
 PASS KeptSends-late.NothingStuck
@@ -676,6 +817,7 @@ FAIL KeptSends-late.InTypedOrder  # the message below, after a later one
 FAIL KeptSends-late.TakenBackStays  # the code before the fix: a crash right after a Stop leaves the row, and the next launch gives the message again
 PASS KeptSends-late.ReadIsShown
 PASS KeptSends-late.RewindReachesClaude
+PASS KeptSends-late.GoesOn
 PASS KeptSends-mark.TypeOK
 PASS KeptSends-mark.NothingLost
 PASS KeptSends-mark.NothingStuck
@@ -684,6 +826,7 @@ PASS KeptSends-mark.InTypedOrder
 FAIL KeptSends-mark.TakenBackStays  # the code before the fix: a crash right after a force stop's mark leaves the row, and the next launch gives the message again
 PASS KeptSends-mark.ReadIsShown
 PASS KeptSends-mark.RewindReachesClaude
+PASS KeptSends-mark.GoesOn
 PASS KeptSends-newid.TypeOK
 PASS KeptSends-newid.NothingLost
 FAIL KeptSends-newid.NothingStuck  # the server takes in a message it has
@@ -692,6 +835,7 @@ FAIL KeptSends-newid.InTypedOrder  # the same
 FAIL KeptSends-newid.TakenBackStays  # the same, after a Stop or a rewind
 PASS KeptSends-newid.ReadIsShown
 PASS KeptSends-newid.RewindReachesClaude
+PASS KeptSends-newid.GoesOn
 PASS KeptSends-removed.TypeOK
 PASS KeptSends-removed.NothingLost
 PASS KeptSends-removed.NothingStuck
@@ -700,6 +844,7 @@ FAIL KeptSends-removed.InTypedOrder  # the same
 FAIL KeptSends-removed.TakenBackStays  # the code before the fix: an away desktop sends again what a rewind removed
 PASS KeptSends-removed.ReadIsShown
 PASS KeptSends-removed.RewindReachesClaude
+PASS KeptSends-removed.GoesOn
 PASS KeptSends-reply.TypeOK
 PASS KeptSends-reply.NothingLost
 PASS KeptSends-reply.NothingStuck
@@ -708,6 +853,7 @@ PASS KeptSends-reply.InTypedOrder
 FAIL KeptSends-reply.TakenBackStays  # the code before the fix: the link drops before the reply, and the app sends a rewound message on its own
 PASS KeptSends-reply.ReadIsShown
 PASS KeptSends-reply.RewindReachesClaude
+PASS KeptSends-reply.GoesOn
 PASS KeptSends-row.TypeOK
 FAIL KeptSends-row.NothingLost  # the code before the fix: the desktop lets go on the echo, and nobody keeps the message until claude reads it
 PASS KeptSends-row.NothingStuck
@@ -716,6 +862,7 @@ FAIL KeptSends-row.InTypedOrder  # the same
 PASS KeptSends-row.TakenBackStays
 FAIL KeptSends-row.ReadIsShown  # claude read it, and a crash came before the chat showed it
 PASS KeptSends-row.RewindReachesClaude
+PASS KeptSends-row.GoesOn
 PASS KeptSends-spent.TypeOK
 PASS KeptSends-spent.NothingLost
 FAIL KeptSends-spent.NothingStuck  # a declined message is taken in again under its old id
@@ -724,6 +871,7 @@ PASS KeptSends-spent.InTypedOrder
 FAIL KeptSends-spent.TakenBackStays  # the same, after a rewind
 PASS KeptSends-spent.ReadIsShown
 PASS KeptSends-spent.RewindReachesClaude
+PASS KeptSends-spent.GoesOn
 PASS KeptSends-stop.TypeOK
 PASS KeptSends-stop.NothingLost
 PASS KeptSends-stop.NothingStuck
@@ -732,6 +880,7 @@ FAIL KeptSends-stop.InTypedOrder  # the message below, after a later one
 FAIL KeptSends-stop.TakenBackStays  # a Stop leaves the row, and the next launch gives the message again
 PASS KeptSends-stop.ReadIsShown
 PASS KeptSends-stop.RewindReachesClaude
+PASS KeptSends-stop.GoesOn
 PASS KeptSends-twostep.TypeOK
 PASS KeptSends-twostep.NothingLost
 PASS KeptSends-twostep.NothingStuck
@@ -740,6 +889,7 @@ FAIL KeptSends-twostep.InTypedOrder  # the same
 FAIL KeptSends-twostep.TakenBackStays  # the code before the fix: a crash between a rewind's cut and its boundary, and the log never says what was removed
 PASS KeptSends-twostep.ReadIsShown
 PASS KeptSends-twostep.RewindReachesClaude
+PASS KeptSends-twostep.GoesOn
 PASS KeptSends-unlogged.TypeOK
 PASS KeptSends-unlogged.NothingLost
 PASS KeptSends-unlogged.NothingStuck
@@ -748,6 +898,7 @@ PASS KeptSends-unlogged.InTypedOrder
 FAIL KeptSends-unlogged.TakenBackStays  # the code before the fix: the link drops before a Stop's answer, and the app sends the message it took back
 PASS KeptSends-unlogged.ReadIsShown
 PASS KeptSends-unlogged.RewindReachesClaude
+PASS KeptSends-unlogged.GoesOn
 PASS KeptSends-unshown.TypeOK
 PASS KeptSends-unshown.NothingLost
 PASS KeptSends-unshown.NothingStuck
@@ -756,6 +907,7 @@ FAIL KeptSends-unshown.InTypedOrder  # the same
 PASS KeptSends-unshown.TakenBackStays
 FAIL KeptSends-unshown.ReadIsShown  # the log lets the row go without showing what was read
 PASS KeptSends-unshown.RewindReachesClaude
+PASS KeptSends-unshown.GoesOn
 PASS KeptSends-unstored.TypeOK
 PASS KeptSends-unstored.NothingLost
 PASS KeptSends-unstored.NothingStuck
@@ -764,6 +916,7 @@ FAIL KeptSends-unstored.InTypedOrder  # the same
 PASS KeptSends-unstored.TakenBackStays
 FAIL KeptSends-unstored.ReadIsShown  # the code before the fix: the row goes before the log has the message, and a crash comes between
 PASS KeptSends-unstored.RewindReachesClaude
+PASS KeptSends-unstored.GoesOn
 PASS OldHarness.TypeOK
 PASS OldHarness.OneHarness
 PASS OldHarness.Reachable
@@ -787,33 +940,44 @@ FAIL OldHarness-who.StrangersLive  # the code before the fix: the old one ended,
 PASS RewindOwed.TypeOK
 PASS RewindOwed.AgentForgets
 PASS RewindOwed.AgentKeeps
+PASS RewindOwed.NothingHangs
 PASS RewindOwed-again.TypeOK
 FAIL RewindOwed-again.AgentForgets  # a second rewind before any launch stores only its own count, and the harness still holds the older one
 PASS RewindOwed-again.AgentKeeps
+PASS RewindOwed-again.NothingHangs
 PASS RewindOwed-early.TypeOK
 FAIL RewindOwed-early.AgentForgets  # a Restart launches from the session it read before the fork's Init, and the debt is settled
 FAIL RewindOwed-early.AgentKeeps  # the same: the old conversation has no turn sent since
+PASS RewindOwed-early.NothingHangs
 PASS RewindOwed-echo.TypeOK
 FAIL RewindOwed-echo.AgentForgets  # as in -gap: the stored rewind is dropped for a message the harness had read before its cut
 FAIL RewindOwed-echo.AgentKeeps  # the same
+PASS RewindOwed-echo.NothingHangs
 PASS RewindOwed-first.TypeOK
 FAIL RewindOwed-first.AgentForgets  # the same, storing only the oldest: a cut nobody heard of left the harness between the two
 PASS RewindOwed-first.AgentKeeps
+PASS RewindOwed-first.NothingHangs
 PASS RewindOwed-gap.TypeOK
 FAIL RewindOwed-gap.AgentForgets  # the code before the fix: the server dies after codex cut its thread, and a later rewind stores a count it no longer has
 FAIL RewindOwed-gap.AgentKeeps  # the code before the fix: the server dies after codex cut its thread, before the log is cut
+PASS RewindOwed-gap.NothingHangs
 PASS RewindOwed-half.TypeOK
 PASS RewindOwed-half.AgentForgets
 FAIL RewindOwed-half.AgentKeeps  # the code before the fix: claude refuses the second turn of a rewind, and the log keeps the first
+PASS RewindOwed-half.NothingHangs
 PASS RewindOwed-main.TypeOK
 FAIL RewindOwed-main.AgentForgets  # the code before the fix: only the log is cut, and the relaunch brings the turns back
 FAIL RewindOwed-main.AgentKeeps  # the same: codex counts turns from the log, and a later rewind takes one the chat keeps
+PASS RewindOwed-main.NothingHangs
 PASS RewindOwed-revert.TypeOK
 FAIL RewindOwed-revert.AgentForgets  # OpenCode reverted, its launch failed, and the log put back does not say so
 FAIL RewindOwed-revert.AgentKeeps  # the same: the chat shows a turn OpenCode dropped
+PASS RewindOwed-revert.NothingHangs
 PASS RewindOwed-uncut.TypeOK
 FAIL RewindOwed-uncut.AgentForgets  # the log's cut fails, codex goes on without the turns, and a later rewind counts them
 FAIL RewindOwed-uncut.AgentKeeps  # the same: the chat still shows the turns codex cut
+PASS RewindOwed-uncut.NothingHangs
 PASS RewindOwed-undo.TypeOK
 FAIL RewindOwed-undo.AgentForgets  # as in -revert, for a codex that cut its thread and never answered
 FAIL RewindOwed-undo.AgentKeeps  # the same: the log is put back over it
+PASS RewindOwed-undo.NothingHangs

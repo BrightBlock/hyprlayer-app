@@ -1,44 +1,6 @@
 #!/bin/sh
-# Model-checks GoalRunners.tla one rule at a time and compares with expected.txt.
-# Usage: check.sh [SPEC.tla]   (defaults to the GoalRunners.tla beside this script)
-# Prints one line per rule, PASS or FAIL, and keeps each TLC log in $OUT (default: a temp dir).
+# Checks the goal runner model with klaw and compares the verdicts with expected.txt.
+# Usage: check.sh [--only TEXT] [--out DIR]   (hyprlayer-verify's own options)
 set -eu
-
-here=$(cd "$(dirname "$0")" && pwd)
-spec=${1:-$here/GoalRunners.tla}
-. "$here/../tlc.sh"
-out=${OUT:-$(mktemp -d)}
-mkdir -p "$out"
-
-rules=$(sed -n '/^INVARIANTS/,$p' "$here/GoalRunners.cfg" | tail -n +2 | tr -d ' ')
-consts=$(sed -n '/^CONSTANTS/,/^SPECIFICATION/p' "$here/GoalRunners.cfg" | sed '$d')
-
-got=$out/result.txt
-check() {
-  : > "$got"
-  for rule in $rules; do
-    dir=$out/$rule
-    mkdir -p "$dir"
-    cp "$spec" "$dir/GoalRunners.tla"
-    printf '%s\nSPECIFICATION Spec\nINVARIANT %s\n' "$consts" "$rule" > "$dir/GoalRunners.cfg"
-    (cd "$dir" && "$java" $jvm -cp "$TLA2TOOLS" tlc2.TLC \
-        -workers "$workers" -deadlock -metadir "$dir/states" GoalRunners.tla > tlc.out 2>&1) || true
-    if grep -q "Invariant $rule is violated" "$dir/tlc.out"; then
-      verdict=FAIL
-    elif grep -q "No error has been found" "$dir/tlc.out"; then
-      verdict=PASS
-    else
-      verdict=ERROR
-    fi
-    printf '%s %s\n' "$verdict" "$rule" | tee -a "$got"
-  done
-}
-tlc_run check "$@"
-
-echo "logs: $out"
-if diff -u "$here/expected.txt" "$got"; then
-  echo "matches expected.txt"
-else
-  echo "differs from expected.txt"
-  exit 1
-fi
+cd "$(dirname "$0")/../../.."
+exec cargo run -q --profile verify -p hyprlayer-verify -- goal-runners "$@"

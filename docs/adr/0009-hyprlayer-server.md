@@ -20,7 +20,7 @@ events leave large frames and stream data their share; a queued revision gives w
 newer one, and a device streaming a session hears none of its commits) · amended 2026-12-12
 (the unit and crate tests this record names as guards are deleted, `hyprlayer-core`'s
 `test-support` feature with them: the E2E scenarios in `crates/hyprlayer-e2e/tests`, the
-verify skills and the TLA+ models are the only automated proof; the dated entries below keep
+verify skills and the klaw models are the only automated proof; the dated entries below keep
 the test names they shipped with)
 
 ## Decision
