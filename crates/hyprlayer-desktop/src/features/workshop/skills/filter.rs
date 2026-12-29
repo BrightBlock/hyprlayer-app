@@ -5,10 +5,10 @@ use gpui::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
 };
 use gpui_component::input::{InputEvent, InputState};
-use hyprlayer_core::skill_sources::skills_sh::{self, SkillSearchResult, SkillsShTopic};
+use hyprlayer_core::skill_sources::skills_sh;
 use hyprlayer_ui::field;
 use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
-use hyprlayer_ui::popover::{close_under_modal, end_aligned, menu_item, panel, roving_step};
+use hyprlayer_ui::popover::{close_under_modal, end_aligned, menu_item, panel};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
@@ -18,14 +18,12 @@ use serde_json::{Value, json};
 use crate::keymap::Dismiss;
 
 const MENU_ID: &str = "skills-sh-filter-menu";
-const MENU_ITEMS: usize = 1 + SkillsShTopic::ALL.len();
 const MENU_WIDTH: f32 = 212.0;
 const OWNER_LABEL_MAX_WIDTH: f32 = 136.0;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SkillsShFilter {
     Official,
-    Topic(SkillsShTopic),
     Owner(String),
 }
 
@@ -33,7 +31,6 @@ impl SkillsShFilter {
     pub fn label(&self) -> String {
         match self {
             Self::Official => "Official".into(),
-            Self::Topic(topic) => topic.label().into(),
             Self::Owner(owner) => owner.clone(),
         }
     }
@@ -41,11 +38,6 @@ impl SkillsShFilter {
     pub fn dump(&self) -> Value {
         match self {
             Self::Official => json!({ "kind": "official" }),
-            Self::Topic(topic) => json!({
-                "kind": "topic",
-                "topic": topic.as_str(),
-                "label": topic.label(),
-            }),
             Self::Owner(owner) => json!({ "kind": "owner", "owner": owner }),
         }
     }
@@ -57,26 +49,10 @@ pub fn empty_text(filter: Option<&SkillsShFilter>, query: &str) -> String {
             format!("No skills by {owner} match “{q}”")
         }
         (Some(SkillsShFilter::Owner(owner)), _) => format!("No skills by {owner}"),
-        (Some(SkillsShFilter::Official), q) if !q.is_empty() => {
-            format!("No official skills match “{q}”")
-        }
         (Some(SkillsShFilter::Official), _) => "No official skills".into(),
-        (Some(SkillsShFilter::Topic(topic)), q) if !q.is_empty() => {
-            format!("No {} skills match “{q}”", topic.label())
-        }
-        (Some(SkillsShFilter::Topic(topic)), _) => format!("No {} skills", topic.label()),
         (None, q) if !q.is_empty() => format!("No skills match “{q}”"),
         (None, _) => "No skills".into(),
     }
-}
-
-pub fn matches_query(row: &SkillSearchResult, query: &str) -> bool {
-    let q = query.trim();
-    if q.is_empty() {
-        return true;
-    }
-    let needle = q.to_lowercase();
-    row.name.to_lowercase().contains(&needle) || row.source.to_lowercase().contains(&needle)
 }
 
 pub enum FilterMenuEvent {
@@ -144,27 +120,6 @@ impl FilterMenu {
         self.owner_error = None;
     }
 
-    fn active_index(&self) -> Option<usize> {
-        match &self.active {
-            Some(SkillsShFilter::Official) => Some(0),
-            Some(SkillsShFilter::Topic(topic)) => SkillsShTopic::ALL
-                .iter()
-                .position(|t| t == topic)
-                .map(|i| i + 1),
-            _ => None,
-        }
-    }
-
-    fn filter_at(index: usize) -> Option<SkillsShFilter> {
-        match index {
-            0 => Some(SkillsShFilter::Official),
-            i => SkillsShTopic::ALL
-                .get(i - 1)
-                .copied()
-                .map(SkillsShFilter::Topic),
-        }
-    }
-
     fn open_menu(&mut self, keyboard: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.open = true;
         self.owner_error = None;
@@ -174,7 +129,7 @@ impl FilterMenu {
         };
         self.owner_input
             .update(cx, |input, cx| input.set_value(owner_value, window, cx));
-        self.cursor = keyboard.then(|| self.active_index().unwrap_or(0));
+        self.cursor = keyboard.then_some(0);
         self.menu_focus.focus(window, cx);
         close_under_modal(&cx.entity(), |m, _| m.close_silent(), cx);
         cx.notify();
@@ -199,12 +154,9 @@ impl FilterMenu {
         }
     }
 
-    fn pick_index(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(filter) = Self::filter_at(index) else {
-            return;
-        };
+    fn pick_official(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_menu(true, window, cx);
-        cx.emit(FilterMenuEvent::Apply(filter));
+        cx.emit(FilterMenuEvent::Apply(SkillsShFilter::Official));
     }
 
     fn submit_owner(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -280,13 +232,13 @@ impl FilterMenu {
                 }
                 "up" => {
                     cx.stop_propagation();
-                    self.cursor = Some(MENU_ITEMS - 1);
+                    self.cursor = Some(0);
                     self.menu_focus.focus(window, cx);
                     cx.notify();
                 }
                 "tab" if mods.shift => {
                     cx.stop_propagation();
-                    self.cursor = Some(MENU_ITEMS - 1);
+                    self.cursor = Some(0);
                     self.menu_focus.focus(window, cx);
                     cx.notify();
                 }
@@ -299,9 +251,6 @@ impl FilterMenu {
                 cx.stop_propagation();
                 match self.cursor {
                     None => self.cursor = Some(0),
-                    Some(at) if at + 1 < MENU_ITEMS => {
-                        self.cursor = roving_step(at, MENU_ITEMS, "down");
-                    }
                     Some(_) => {
                         self.cursor = None;
                         self.owner_input.read(cx).focus_handle(cx).focus(window, cx);
@@ -309,15 +258,7 @@ impl FilterMenu {
                 }
                 cx.notify();
             }
-            "up" => {
-                cx.stop_propagation();
-                self.cursor = Some(match self.cursor {
-                    None => MENU_ITEMS - 1,
-                    Some(at) => roving_step(at, MENU_ITEMS, "up").unwrap_or(0),
-                });
-                cx.notify();
-            }
-            "home" => {
+            "up" | "home" => {
                 cx.stop_propagation();
                 self.cursor = Some(0);
                 cx.notify();
@@ -330,8 +271,8 @@ impl FilterMenu {
             }
             "enter" | "space" => {
                 cx.stop_propagation();
-                if let Some(index) = self.cursor {
-                    self.pick_index(index, window, cx);
+                if self.cursor == Some(0) {
+                    self.pick_official(window, cx);
                 }
             }
             _ => {}
@@ -446,66 +387,40 @@ impl FilterMenu {
         }
     }
 
-    fn render_option(
-        &self,
-        index: usize,
-        id: String,
-        label: &'static str,
-        selected: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn render_panel(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = tokens(cx);
-        let highlighted = self.cursor == Some(index);
+        let selected = self.active == Some(SkillsShFilter::Official);
+        let highlighted = self.cursor == Some(0);
         let row_label = div()
             .w_full()
             .flex()
             .items_center()
             .justify_between()
             .gap(zpx(8.0))
-            .child(div().min_w_0().truncate().child(label))
+            .child(div().min_w_0().truncate().child("Official"))
             .children(selected.then(|| {
                 div()
                     .flex_none()
                     .text_color(t.ink_dim)
                     .child(icon(Key::Check, IconSize::Xs))
             }));
-        menu_item(id, row_label, false, false, None, cx)
-            .when(highlighted, |el| el.bg(t.panel_2))
-            .on_click(cx.listener(move |this, _, window, cx| this.pick_index(index, window, cx)))
-            .into_any_element()
-    }
-
-    fn render_panel(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let t = tokens(cx);
-        let official = self.render_option(
-            0,
-            "skills-sh-filter-item:official".into(),
-            "Official",
-            self.active == Some(SkillsShFilter::Official),
+        let official = menu_item(
+            "skills-sh-filter-item:official".to_string(),
+            row_label,
+            false,
+            false,
+            None,
             cx,
-        );
-        let topics: Vec<AnyElement> = SkillsShTopic::ALL
-            .into_iter()
-            .enumerate()
-            .map(|(i, topic)| {
-                self.render_option(
-                    i + 1,
-                    format!("skills-sh-filter-item:{}", topic.as_str()),
-                    topic.label(),
-                    self.active == Some(SkillsShFilter::Topic(topic)),
-                    cx,
-                )
-            })
-            .collect();
-        let section_heading = |title: &'static str, bottom: f32| {
-            div()
-                .px(zpx(10.0))
-                .pt(zpx(8.0))
-                .pb(zpx(bottom))
-                .typed(Type::Label)
-                .text_color(t.ink_dim)
-                .child(title)
-        };
+        )
+        .when(highlighted, |el| el.bg(t.panel_2))
+        .on_click(cx.listener(|this, _, window, cx| this.pick_official(window, cx)));
+        let owner_heading = div()
+            .px(zpx(10.0))
+            .pt(zpx(8.0))
+            .pb(zpx(4.0))
+            .typed(Type::Label)
+            .text_color(t.ink_dim)
+            .child("OWNER");
         let owner_box = div()
             .px(zpx(6.0))
             .pb(zpx(4.0))
@@ -539,9 +454,7 @@ impl FilterMenu {
                 .track_focus(&self.menu_focus)
                 .capture_key_down(cx.listener(Self::on_menu_key))
                 .child(official)
-                .child(section_heading("TOPICS", 2.0))
-                .children(topics)
-                .child(section_heading("OWNER", 4.0))
+                .child(owner_heading)
                 .child(owner_box),
         )
     }

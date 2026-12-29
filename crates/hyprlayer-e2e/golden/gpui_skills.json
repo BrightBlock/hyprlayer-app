@@ -458,29 +458,22 @@
             "afterClear": [
               "code/skill-src/demo"
             ],
-            "emptyTopicError": {
-              "code": "skill_source_unreadable",
-              "message": "Couldn't read skills from skills.sh.",
-              "remedy": null
-            },
             "keptAcrossDisconnect": true,
             "lateDropped": true,
             "mouseClearFocus": true,
             "mouseEnterNoop": true,
-            "officialError": {
-              "code": "skill_source_unreadable",
-              "message": "Couldn't read skills from skills.sh.",
-              "remedy": null
-            },
-            "officialFirst": "vercel-labs/skills/official-pick",
-            "officialInitialCount": 200,
-            "officialLast": "stripe/skills/stripe-billing",
-            "officialMoreLocalOnly": true,
-            "officialNoneText": "No official skills match “nonexistent-xyz”",
-            "officialRedirected": true,
-            "officialStripe": [
-              "stripe/skills/stripe-billing"
+            "officialClearedQuery": true,
+            "officialFirst": [
+              "vercel-labs/skills/official-pick"
             ],
+            "officialMore": [
+              "vercel-labs/skills/official-pick",
+              "anthropics/skills/official-next"
+            ],
+            "officialShared": [
+              "code/skill-src/demo"
+            ],
+            "officialZeroRequests": true,
             "ownerDeploy": [
               "vercel-labs/agent-skills/deploy-to-vercel"
             ],
@@ -489,18 +482,13 @@
               "vercel-labs/agent-skills/deploy-to-vercel",
               "vercel-labs/agent-skills/vercel-optimize"
             ],
-            "reactFetches": 1,
-            "reactRows": [
-              "vercel-labs/agent-skills/vercel-react-best-practices",
-              "shadcn/ui/shadcn"
-            ],
-            "topicNoneText": "No React skills match “kubernetes”"
+            "typingClearedOfficial": true
           },
-          "guard": "filter menu supports keyboard use, complete Official list with local paging, cached topics, owner search, late-answer dropping, and clear keeping query",
+          "guard": "filter menu supports Official on shared All time pages, search/Official exclusion, empty-page skip, owner search, late-answer dropping, and clear",
           "ok": true
         }
       ],
-      "step": "skills.sh filter menu, Official auto-paging, topics, owner search, late answers, and clear"
+      "step": "skills.sh filter menu, Official shared paging, search exclusion, owner search, late answers, and clear"
     },
     {
       "guards": [

@@ -620,85 +620,6 @@
         },
         {
           "evidence": {
-            "changed": {
-              "code": "skill_source_unreadable",
-              "message": "Couldn't read skills from skills.sh.",
-              "remedy": null
-            },
-            "refused": {
-              "code": "skill_source_refused",
-              "message": "The skill source refused the request (HTTP 429).",
-              "remedy": null
-            },
-            "requests": [
-              "GET /official HTTP/1.1",
-              "GET /official-resolved HTTP/1.1"
-            ],
-            "rows": [
-              {
-                "installs": 500.0,
-                "isOfficial": true,
-                "name": "stripe-best-practices",
-                "skillId": "stripe-best-practices",
-                "source": "stripe/ai"
-              },
-              {
-                "installs": 100.0,
-                "isOfficial": true,
-                "name": "pdf",
-                "skillId": "pdf",
-                "source": "anthropics/skills"
-              }
-            ],
-            "truncated": {
-              "code": "skill_source_unreadable",
-              "message": "Couldn't read skills from skills.sh.",
-              "remedy": null
-            }
-          },
-          "guard": "official page follows 308 redirect, sorts valid unique rows by installs, drops invalid rows, and refuses truncated or changed pages",
-          "ok": true
-        },
-        {
-          "evidence": {
-            "cappedLen": 500,
-            "emptyTopic": {
-              "code": "skill_source_unreadable",
-              "message": "Couldn't read skills from skills.sh.",
-              "remedy": null
-            },
-            "refusedTopic": {
-              "code": "skill_source_refused",
-              "message": "The skill source refused the request (HTTP 502).",
-              "remedy": null
-            },
-            "request": "GET /topic/react HTTP/1.1",
-            "rows": [
-              {
-                "installs": null,
-                "name": "vercel-react-best-practices",
-                "skillId": "vercel-react-best-practices",
-                "source": "vercel-labs/agent-skills"
-              },
-              {
-                "installs": null,
-                "name": "shadcn",
-                "skillId": "shadcn",
-                "source": "shadcn/ui"
-              },
-              {
-                "installs": null,
-                "name": "webapp-testing",
-                "skillId": "webapp-testing",
-                "source": "anthropics/skills"
-              }
-            ]
-          },
-          "guard": "a topic page extracts only valid unique skill links in page order and never leaks page text",
-          "ok": true
-        },
-        {
-          "evidence": {
             "badOwnerCodes": [
               "skill_owner_invalid",
               "skill_owner_invalid",
@@ -777,15 +698,6 @@
             "path": ""
           },
           "guard": "a pick whose skill is the repo root falls back to the root SKILL.md",
-          "ok": true
-        },
-        {
-          "evidence": {
-            "error": null,
-            "name": "agent-development",
-            "path": "skills/agent-development"
-          },
-          "guard": "an official name with spaces resolves its hyphenated skill folder",
           "ok": true
         },
         {

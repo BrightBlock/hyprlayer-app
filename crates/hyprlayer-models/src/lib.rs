@@ -64,7 +64,7 @@ pub use session::{
     SessionLogEntry, SessionOrigin, SessionRev, SessionState, SessionStreamItem, SessionTurns,
     TaskProgress, TurnKind, TurnStatus,
 };
-pub use skill::{SkillScope, SkillSourceKind, SkillTarget, SkillsShTopic};
+pub use skill::{SkillScope, SkillSourceKind, SkillTarget};
 pub use swap::idle_for_swap;
 pub use terminal::{
     PtyFirstPrompt, PtyLaunchSession, PtyLaunched, Rgb, TerminalEvent, TerminalTheme,

@@ -398,23 +398,6 @@ fn discover(files: &[(String, bool)]) -> Result<String> {
     }
 }
 
-fn slug_hint(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut dash = false;
-    for ch in s.chars() {
-        if ch.is_ascii_alphanumeric() {
-            if dash && !out.is_empty() {
-                out.push('-');
-            }
-            dash = false;
-            out.push(ch.to_ascii_lowercase());
-        } else {
-            dash = true;
-        }
-    }
-    out
-}
-
 /// A skills.sh pick: the folder named `hint`, else the one whose frontmatter `name` is it,
 /// else a root `SKILL.md`.
 async fn pick_hinted(
@@ -429,39 +412,12 @@ async fn pick_hinted(
         .filter_map(|(p, _)| p.strip_suffix("/SKILL.md"))
         .collect();
     dirs.sort_unstable();
-    let hint_slug = slug_hint(hint);
     let mut matches: Vec<&str> = dirs
         .iter()
         .copied()
         .filter(|d| d.rsplit('/').next() == Some(hint))
         .collect();
-    if matches.is_empty() && hint.contains('/') {
-        let suffix = format!("/{hint}");
-        matches = dirs
-            .iter()
-            .copied()
-            .filter(|d| {
-                d.eq_ignore_ascii_case(hint)
-                    || d.to_ascii_lowercase()
-                        .ends_with(&suffix.to_ascii_lowercase())
-            })
-            .collect();
-    }
-    if matches.is_empty() && !hint_slug.is_empty() {
-        matches = dirs
-            .iter()
-            .copied()
-            .filter(|d| {
-                d.rsplit('/')
-                    .next()
-                    .is_some_and(|b| slug_hint(b) == hint_slug)
-            })
-            .collect();
-    }
     if matches.is_empty() {
-        let mut exact = Vec::new();
-        let mut folded = Vec::new();
-        let mut slugged = Vec::new();
         for dir in dirs.iter().take(MAX_HINT_CANDIDATES) {
             let spec = format!("{commit}:{dir}/SKILL.md");
             let Ok(text) = git
@@ -471,24 +427,10 @@ async fn pick_hinted(
                 continue;
             };
             let parsed = crate::docs::frontmatter::parse(&text);
-            let Some(name) = parsed.fm.extra.get("name").map(|n| n.trim()) else {
-                continue;
-            };
-            if name == hint {
-                exact.push(*dir);
-            } else if name.eq_ignore_ascii_case(hint) {
-                folded.push(*dir);
-            } else if !hint_slug.is_empty() && slug_hint(name) == hint_slug {
-                slugged.push(*dir);
+            if parsed.fm.extra.get("name").map(|n| n.trim()) == Some(hint) {
+                matches.push(dir);
             }
         }
-        matches = if !exact.is_empty() {
-            exact
-        } else if !folded.is_empty() {
-            folded
-        } else {
-            slugged
-        };
     }
     match matches.as_slice() {
         [one] => Ok((*one).to_string()),

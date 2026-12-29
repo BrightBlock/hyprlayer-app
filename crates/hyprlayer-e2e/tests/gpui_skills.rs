@@ -142,49 +142,27 @@ struct SkillsShStub {
     addr: std::net::SocketAddr,
     requests: Arc<Mutex<Vec<String>>>,
     release: Arc<Notify>,
-    official_broken: Arc<AtomicBool>,
-    hold_nextjs: Arc<AtomicBool>,
-    release_nextjs: Arc<Notify>,
+    official_skip_mode: Arc<AtomicBool>,
+    hold_slow_owner: Arc<AtomicBool>,
+    release_slow_owner: Arc<Notify>,
     release_search: Arc<Notify>,
-}
-
-fn official_page_html(total: usize) -> String {
-    let mut skills = Vec::with_capacity(total);
-    skills.push(r#"{"name":"official-pick","installs":9000}"#.to_string());
-    let fillers = total.saturating_sub(2);
-    for i in 0..fillers {
-        skills.push(format!(
-            r#"{{"name":"pack-skill-{i:03}","installs":{}}}"#,
-            5000 - i
-        ));
-    }
-    let payload = format!(
-        r#"{{"owners":[{{"owner":"vercel-labs","repos":[{{"repo":"vercel-labs/skills","totalInstalls":9000,"skills":[{}]}}]}},{{"owner":"anthropics","repos":[{{"repo":"anthropics/pack","totalInstalls":50000,"skills":[{}]}}]}},{{"owner":"stripe","repos":[{{"repo":"stripe/skills","totalInstalls":50,"skills":[{{"name":"stripe-billing","installs":50}}]}}]}}],"totalOwners":3,"totalRepos":3,"totalSkills":{total},"generatedAt":"2026-05-28T00:00:00Z"}}"#,
-        skills[0],
-        skills[1..].join(","),
-    );
-    let chunk = format!(r#"2e:["$","$L38",null,{{"data":{payload}}}]"#);
-    let encoded = serde_json::to_string(&chunk).expect("encode flight chunk");
-    format!(
-        "<!doctype html><html><body><script>self.__next_f.push([1,{encoded}])</script></body></html>"
-    )
 }
 
 async fn skills_sh_stub() -> SkillsShStub {
     const PAGE_0: &str = r#"{"skills":[{"source":"code/skill-src","skillId":"demo","name":"demo","installs":3700000,"isOfficial":true},{"source":"code/skill-src","skillId":"other","name":"other","installs":1200,"isOfficial":false}],"total":3,"hasMore":true,"page":0}"#;
     const PAGE_1: &str = r#"{"skills":[{"source":"code/skill-src","skillId":"third","name":"third","installs":40,"isOfficial":false}],"total":3,"hasMore":false,"page":1}"#;
+    const SKIP_PAGE_0: &str = r#"{"skills":[{"source":"code/skill-src","skillId":"other","name":"other","installs":1200,"isOfficial":false}],"total":5,"hasMore":true,"page":0}"#;
+    const SKIP_PAGE_1: &str = r#"{"skills":[{"source":"code/skill-src","skillId":"third","name":"third","installs":40,"isOfficial":false}],"total":5,"hasMore":true,"page":1}"#;
+    const SKIP_PAGE_2: &str = r#"{"skills":[{"source":"vercel-labs/skills","skillId":"official-pick","name":"official-pick","installs":9000,"isOfficial":true}],"total":5,"hasMore":true,"page":2}"#;
+    const SKIP_PAGE_3: &str = r#"{"skills":[{"source":"code/skill-src","skillId":"p3","name":"p3","installs":30,"isOfficial":false}],"total":5,"hasMore":true,"page":3}"#;
+    const SKIP_PAGE_4: &str = r#"{"skills":[{"source":"anthropics/skills","skillId":"official-next","name":"official-next","installs":5000,"isOfficial":true}],"total":5,"hasMore":false,"page":4}"#;
     const SEARCH: &str = r#"{"skills":[{"id":"code/skill-src/other","source":"code/skill-src","skillId":"other","name":"other","installs":1200}]}"#;
     const SEARCH_KUBE: &str = r#"{"skills":[{"id":"code/skill-src/demo","source":"code/skill-src","skillId":"demo","name":"demo","installs":3700000}]}"#;
     const OWNER_ALL: &str = r#"{"skills":[{"id":"vercel-labs/agent-skills/deploy-to-vercel","source":"vercel-labs/agent-skills","skillId":"deploy-to-vercel","name":"deploy-to-vercel","installs":241000},{"id":"vercel-labs/agent-skills/vercel-optimize","source":"vercel-labs/agent-skills","skillId":"vercel-optimize","name":"vercel-optimize","installs":174000}]}"#;
     const OWNER_DEPLOY: &str = r#"{"skills":[{"id":"vercel-labs/agent-skills/deploy-to-vercel","source":"vercel-labs/agent-skills","skillId":"deploy-to-vercel","name":"deploy-to-vercel","installs":241000}]}"#;
+    const OWNER_SLOW: &str = r#"{"skills":[{"id":"slow-owner/skills/late-row","source":"slow-owner/skills","skillId":"late-row","name":"late-row","installs":10}]}"#;
     const OWNER_EMPTY: &str = r#"{"skills":[]}"#;
     const EMPTY: &str = r#"{"skills":[]}"#;
-    const TOPIC_REACT: &str = r#"<!doctype html><html><body><a href="/vercel-labs/agent-skills/vercel-react-best-practices">r</a><a href="/shadcn/ui/shadcn">s</a></body></html>"#;
-    const TOPIC_NEXTJS: &str = r#"<!doctype html><html><body><a href="/vercel-labs/next-skills/next-best-practices">n</a></body></html>"#;
-    const TOPIC_EMPTY: &str =
-        r#"<!doctype html><html><body><a href="/topic/react">none</a></body></html>"#;
-    const OFFICIAL_BROKEN: &str = "<!doctype html><html><body>changed shape</body></html>";
-    let official_ok = Arc::new(official_page_html(205));
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind the stub");
@@ -192,39 +170,29 @@ async fn skills_sh_stub() -> SkillsShStub {
     let requests = Arc::new(Mutex::new(Vec::new()));
     let hold_first = Arc::new(AtomicBool::new(true));
     let release = Arc::new(Notify::new());
-    let official_broken = Arc::new(AtomicBool::new(false));
-    let hold_nextjs = Arc::new(AtomicBool::new(false));
-    let release_nextjs = Arc::new(Notify::new());
+    let official_skip_mode = Arc::new(AtomicBool::new(false));
+    let hold_slow_owner = Arc::new(AtomicBool::new(false));
+    let release_slow_owner = Arc::new(Notify::new());
     let release_search = Arc::new(Notify::new());
-    let (log, gate, notify, broken_flag, next_gate, next_notify, notify_search) = (
+    let (log, gate, notify, skip_mode, slow_gate, slow_notify, notify_search) = (
         requests.clone(),
         hold_first.clone(),
         release.clone(),
-        official_broken.clone(),
-        hold_nextjs.clone(),
-        release_nextjs.clone(),
+        official_skip_mode.clone(),
+        hold_slow_owner.clone(),
+        release_slow_owner.clone(),
         release_search.clone(),
     );
     tokio::spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
-            let (
-                log,
-                gate,
-                notify,
-                broken_flag,
-                next_gate,
-                next_notify,
-                notify_search,
-                official_ok,
-            ) = (
+            let (log, gate, notify, skip_mode, slow_gate, slow_notify, notify_search) = (
                 log.clone(),
                 gate.clone(),
                 notify.clone(),
-                broken_flag.clone(),
-                next_gate.clone(),
-                next_notify.clone(),
+                skip_mode.clone(),
+                slow_gate.clone(),
+                slow_notify.clone(),
                 notify_search.clone(),
-                official_ok.clone(),
             );
             tokio::spawn(async move {
                 let mut head = Vec::new();
@@ -238,20 +206,12 @@ async fn skills_sh_stub() -> SkillsShStub {
                 let line = String::from_utf8_lossy(&head);
                 let first = line.lines().next().unwrap_or_default().to_string();
                 log.lock().expect("request log").push(first.clone());
-                if first.starts_with("GET /official ") {
-                    let response = "HTTP/1.1 308 Permanent Redirect\r\nLocation: /official-resolved\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-                    let _ = stream.write_all(response.as_bytes()).await;
-                    return;
-                }
+                let skip = skip_mode.load(Ordering::SeqCst);
                 let (status, content_type, body): (&str, &str, &str) =
-                    if first.starts_with("GET /official-resolved ") {
-                        if broken_flag.load(Ordering::SeqCst) {
-                            ("200 OK", "text/html; charset=utf-8", OFFICIAL_BROKEN)
-                        } else {
-                            ("200 OK", "text/html; charset=utf-8", official_ok.as_str())
-                        }
-                    } else if first.starts_with("GET /api/skills/all-time/0") {
-                        if gate.swap(false, Ordering::SeqCst) {
+                    if first.starts_with("GET /api/skills/all-time/0") {
+                        if skip {
+                            ("200 OK", "application/json", SKIP_PAGE_0)
+                        } else if gate.swap(false, Ordering::SeqCst) {
                             notify.notified().await;
                             (
                                 "400 Bad Request",
@@ -262,22 +222,30 @@ async fn skills_sh_stub() -> SkillsShStub {
                             ("200 OK", "application/json", PAGE_0)
                         }
                     } else if first.starts_with("GET /api/skills/all-time/1") {
-                        ("200 OK", "application/json", PAGE_1)
+                        (
+                            "200 OK",
+                            "application/json",
+                            if skip { SKIP_PAGE_1 } else { PAGE_1 },
+                        )
+                    } else if first.starts_with("GET /api/skills/all-time/2") {
+                        ("200 OK", "application/json", SKIP_PAGE_2)
+                    } else if first.starts_with("GET /api/skills/all-time/3") {
+                        ("200 OK", "application/json", SKIP_PAGE_3)
+                    } else if first.starts_with("GET /api/skills/all-time/4") {
+                        ("200 OK", "application/json", SKIP_PAGE_4)
                     } else if first.starts_with("GET /api/skills/") {
                         (
                             "400 Bad Request",
                             "application/json",
                             r#"{"error":"Invalid view"}"#,
                         )
-                    } else if first.starts_with("GET /topic/react") {
-                        ("200 OK", "text/html; charset=utf-8", TOPIC_REACT)
-                    } else if first.starts_with("GET /topic/nextjs") {
-                        if next_gate.swap(false, Ordering::SeqCst) {
-                            next_notify.notified().await;
+                    } else if first.starts_with("GET /api/search?")
+                        && first.contains("owner=slow-owner")
+                    {
+                        if slow_gate.swap(false, Ordering::SeqCst) {
+                            slow_notify.notified().await;
                         }
-                        ("200 OK", "text/html; charset=utf-8", TOPIC_NEXTJS)
-                    } else if first.starts_with("GET /topic/marketing") {
-                        ("200 OK", "text/html; charset=utf-8", TOPIC_EMPTY)
+                        ("200 OK", "application/json", OWNER_SLOW)
                     } else if first.starts_with("GET /api/search?")
                         && first.contains("owner=vercel-labs")
                     {
@@ -308,9 +276,9 @@ async fn skills_sh_stub() -> SkillsShStub {
         addr,
         requests,
         release,
-        official_broken,
-        hold_nextjs,
-        release_nextjs,
+        official_skip_mode,
+        hold_slow_owner,
+        release_slow_owner,
         release_search,
     }
 }
@@ -1006,6 +974,7 @@ fn gpui_skills() {
     let (refused, d) = shell.wait(SETTLE, |d| {
         painted(d, "skills-sh-error") && painted(d, "skills-sh-list-retry")
     });
+    let blank_detail_on_empty = !painted(&d, "skills-sh-detail-empty");
     let refusal = view(&d)["browse"]["error"].clone();
     shell.click("skills-sh-list-retry");
     let (board, d) = shell.wait(SETTLE, |d| {
@@ -1013,6 +982,7 @@ fn gpui_skills() {
             .as_array()
             .is_some_and(|r| r.len() == 2)
             && view(d)["browse"]["hasMore"] == true
+            && painted(d, "skills-sh-detail-empty")
     });
     let leaderboard = view(&d)["browse"]["rows"].clone();
     shell.click("skills-sh-more");
@@ -1079,6 +1049,7 @@ fn gpui_skills() {
             && spin_redraws == 0
             && no_tabs
             && refused
+            && blank_detail_on_empty
             && refusal
                 == json!({
                     "code": "skill_source_refused",
@@ -1117,7 +1088,7 @@ fn gpui_skills() {
         }),
     );
 
-    j.step("skills.sh filter menu, Official auto-paging, topics, owner search, late answers, and clear");
+    j.step("skills.sh filter menu, Official shared paging, search exclusion, owner search, late answers, and clear");
     let clear_search = |shell: &mut Shell| {
         shell.click("skills-sh-search");
         shell.key(if cfg!(target_os = "macos") {
@@ -1144,87 +1115,66 @@ fn gpui_skills() {
     let (menu_escaped, _) = shell.wait(SETTLE, |d| {
         view(d)["browse"]["filterMenu"]["open"] == false && !painted(d, "skills-sh-filter-menu")
     });
+    let reqs_before_official = stub.requests.lock().expect("request log").len();
     shell.key("enter");
     let (kb_open, _) = shell.wait(SETTLE, |d| {
         view(d)["browse"]["filterMenu"]["open"] == true
             && view(d)["browse"]["filterMenu"]["cursor"] == 0
     });
-    shell.key("down");
-    let (kb_moved, _) = shell.wait(SETTLE, |d| view(d)["browse"]["filterMenu"]["cursor"] == 1);
     shell.key("enter");
-    let (topic_loaded, d) = shell.wait(SETTLE, |d| {
-        view(d)["browse"]["filter"]["topic"] == "react"
+    let (official_shared, d) = shell.wait(Duration::from_secs(5), |d| {
+        view(d)["browse"]["filter"]["kind"] == "official"
+            && view(d)["browse"]["rows"] == json!(["code/skill-src/demo"])
+            && view(d)["browse"]["loading"] == false
+    });
+    let official_zero_requests =
+        stub.requests.lock().expect("request log").len() == reqs_before_official;
+    let official_shared_rows = view(&d)["browse"]["rows"].clone();
+    shell.key("tab");
+    shell.key("enter");
+    let (official_kb_cleared, _) = shell.wait(SETTLE, |d| {
+        view(d)["browse"]["filter"].is_null()
             && view(d)["browse"]["rows"]
                 == json!([
-                    "vercel-labs/agent-skills/vercel-react-best-practices",
-                    "shadcn/ui/shadcn",
+                    "code/skill-src/demo",
+                    "code/skill-src/other",
+                    "code/skill-src/third",
                 ])
     });
-    let react_rows = view(&d)["browse"]["rows"].clone();
-    let reqs_before_topic_narrow = stub.requests.lock().expect("request log").len();
-    shell.click("skills-sh-search");
-    shell.type_text("shadcn");
-    let (topic_narrowed, _) = shell.wait(SETTLE, |d| {
-        view(d)["browse"]["rows"] == json!(["shadcn/ui/shadcn"])
-    });
-    let reqs_after_topic_narrow = stub.requests.lock().expect("request log").len();
-    let topic_local_only = reqs_after_topic_narrow == reqs_before_topic_narrow;
-    clear_search(&mut shell);
-    shell.type_text("kubernetes");
-    let (topic_none, d) = shell.wait(SETTLE, |d| {
-        view(d)["browse"]["rows"] == json!([])
-            && view(d)["browse"]["emptyText"] == "No React skills match “kubernetes”"
-            && !painted(d, "skills-sh-clear-filter")
-            && !painted(d, "skills-sh-more")
-    });
-    let topic_none_text = view(&d)["browse"]["emptyText"].clone();
-    clear_search(&mut shell);
-    shell.wait(SETTLE, |d| {
-        view(d)["browse"]["rows"]
-            .as_array()
-            .is_some_and(|r| r.len() == 2)
-    });
-    shell.click("skills-sh-filter");
-    shell.wait(SETTLE, |d| painted(d, "skills-sh-filter-item:marketing"));
-    shell.click("skills-sh-filter-item:marketing");
-    let (topic_error, d) = shell.wait(SETTLE, |d| {
-        view(d)["browse"]["filter"]["topic"] == "marketing"
-            && view(d)["browse"]["error"]["code"] == "skill_source_unreadable"
-    });
-    let empty_topic_error = view(&d)["browse"]["error"].clone();
-    let react_hits_before = stub
-        .requests
-        .lock()
-        .expect("request log")
-        .iter()
-        .filter(|r| r.starts_with("GET /topic/react"))
-        .count();
-    shell.click("skills-sh-filter");
-    shell.wait(SETTLE, |d| painted(d, "skills-sh-filter-item:react"));
-    shell.click("skills-sh-filter-item:react");
-    let (topic_cached, _) = shell.wait(SETTLE, |d| {
-        view(d)["browse"]["filter"]["topic"] == "react"
-            && view(d)["browse"]["rows"]
-                == json!([
-                    "vercel-labs/agent-skills/vercel-react-best-practices",
-                    "shadcn/ui/shadcn",
-                ])
-    });
-    let react_hits_after = stub
-        .requests
-        .lock()
-        .expect("request log")
-        .iter()
-        .filter(|r| r.starts_with("GET /topic/react"))
-        .count();
+    let toggle_zero_requests =
+        stub.requests.lock().expect("request log").len() == reqs_before_official;
 
-    stub.hold_nextjs.store(true, Ordering::SeqCst);
-    shell.click("skills-sh-filter");
-    shell.wait(SETTLE, |d| painted(d, "skills-sh-filter-item:nextjs"));
-    shell.click("skills-sh-filter-item:nextjs");
-    let (nextjs_loading, _) = shell.wait(SETTLE, |d| {
-        view(d)["browse"]["filter"]["topic"] == "nextjs" && view(d)["browse"]["loading"] == true
+    shell.key("enter");
+    shell.wait(SETTLE, |d| {
+        view(d)["browse"]["filterMenu"]["open"] == true
+            && view(d)["browse"]["filterMenu"]["cursor"] == 0
     });
+    shell.key("enter");
+    shell.wait(Duration::from_secs(5), |d| {
+        view(d)["browse"]["filter"]["kind"] == "official"
+    });
+    shell.click("skills-sh-search");
+    shell.type_text("oth");
+    let (typing_dropped_official, d) = shell.wait(Duration::from_secs(5), |d| {
+        view(d)["browse"]["filter"].is_null()
+            && view(d)["browse"]["query"] == "oth"
+            && view(d)["browse"]["rows"] == json!(["code/skill-src/other"])
+    });
+    let after_typing_filter = view(&d)["browse"]["filter"].clone();
+    let reqs_before_re_official = stub.requests.lock().expect("request log").len();
+    shell.click("skills-sh-filter");
+    shell.wait(SETTLE, |d| painted(d, "skills-sh-filter-item:official"));
+    shell.click("skills-sh-filter-item:official");
+    let (official_cleared_text, d) = shell.wait(Duration::from_secs(5), |d| {
+        view(d)["browse"]["filter"]["kind"] == "official"
+            && view(d)["browse"]["query"] == ""
+            && view(d)["browse"]["rows"] == json!(["code/skill-src/demo"])
+    });
+    let official_re_zero_requests =
+        stub.requests.lock().expect("request log").len() == reqs_before_re_official;
+    let query_after_official = view(&d)["browse"]["query"].clone();
+
+    stub.hold_slow_owner.store(true, Ordering::SeqCst);
     shell.click("skills-sh-filter");
     shell.wait(SETTLE, |d| painted(d, "skills-sh-filter-owner"));
     shell.click("skills-sh-filter-owner");
@@ -1234,6 +1184,19 @@ fn gpui_skills() {
         view(d)["browse"]["filterMenu"]["open"] == true
             && painted(d, "skills-sh-filter-owner-error")
     });
+    shell.key(if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    });
+    shell.type_text("slow-owner");
+    shell.key("enter");
+    let (slow_owner_loading, _) = shell.wait(SETTLE, |d| {
+        view(d)["browse"]["filter"]["owner"] == "slow-owner" && view(d)["browse"]["loading"] == true
+    });
+    shell.click("skills-sh-filter");
+    shell.wait(SETTLE, |d| painted(d, "skills-sh-filter-owner"));
+    shell.click("skills-sh-filter-owner");
     shell.key(if cfg!(target_os = "macos") {
         "cmd-a"
     } else {
@@ -1249,7 +1212,7 @@ fn gpui_skills() {
                     "vercel-labs/agent-skills/vercel-optimize",
                 ])
     });
-    stub.release_nextjs.notify_one();
+    stub.release_slow_owner.notify_one();
     shell.wait(Duration::from_millis(300), |_| false);
     let late_dropped = view(&shell.dump())["browse"]["rows"]
         == json!([
@@ -1294,161 +1257,63 @@ fn gpui_skills() {
         view(d)["browse"]["filterMenu"]["open"] == false && !painted(d, "skills-sh-filter-menu")
     });
 
-    clear_search(&mut shell);
-    stub.official_broken.store(true, Ordering::SeqCst);
+    stub.official_skip_mode.store(true, Ordering::SeqCst);
+    shell.click("skills-filter:all");
+    shell.wait(SETTLE, |d| view(d)["browsing"] == false);
+    shell.click("skills-browse");
+    shell.wait(SETTLE, |d| {
+        view(d)["browse"]["rows"] == json!(["code/skill-src/other"])
+    });
     shell.click("skills-sh-filter");
     shell.wait(SETTLE, |d| painted(d, "skills-sh-filter-item:official"));
     shell.click("skills-sh-filter-item:official");
-    let (official_shape_error, d) = shell.wait(Duration::from_secs(10), |d| {
+    let (official_skipped_empty, d) = shell.wait(Duration::from_secs(5), |d| {
         view(d)["browse"]["filter"]["kind"] == "official"
-            && view(d)["browse"]["error"]["code"] == "skill_source_unreadable"
-            && painted(d, "skills-sh-list-retry")
-            && !painted(d, "skills-sh-more")
-    });
-    let official_error = view(&d)["browse"]["error"].clone();
-    stub.official_broken.store(false, Ordering::SeqCst);
-    shell.click("skills-sh-list-retry");
-    let (official_loaded, d) = shell.wait(Duration::from_secs(10), |d| {
-        view(d)["browse"]["filter"]["kind"] == "official"
-            && view(d)["browse"]["rows"]
-                .as_array()
-                .is_some_and(|r| r.len() == 200)
+            && view(d)["browse"]["rows"] == json!(["vercel-labs/skills/official-pick"])
             && view(d)["browse"]["hasMore"] == true
             && view(d)["browse"]["loading"] == false
     });
-    let official_first = view(&d)["browse"]["rows"]
-        .as_array()
-        .and_then(|r| r.first())
-        .cloned()
-        .unwrap_or(Value::Null);
-    let official_initial_count = view(&d)["browse"]["rows"].as_array().map_or(0, Vec::len);
-    let reqs_before_local_more = stub.requests.lock().expect("request log").len();
-    if let Some(b) = shell.bounds_of("skills-sh-row:vercel-labs/skills/official-pick") {
-        let at = b.center();
-        for _ in 0..8 {
-            if shell
-                .bounds_of("skills-sh-more")
-                .is_some_and(|m| f32::from(m.bottom()) <= 900.0)
-            {
-                break;
-            }
-            shell.scroll(at, -4000.0);
-        }
-    }
-    let official_more_painted = painted(&shell.dump(), "skills-sh-more");
+    let official_first = view(&d)["browse"]["rows"].clone();
     shell.click("skills-sh-more");
-    let (official_revealed, d) = shell.wait(Duration::from_secs(10), |d| {
+    let (official_loaded_more, d) = shell.wait(Duration::from_secs(5), |d| {
         view(d)["browse"]["rows"]
-            .as_array()
-            .is_some_and(|r| r.len() == 205)
+            == json!([
+                "vercel-labs/skills/official-pick",
+                "anthropics/skills/official-next",
+            ])
             && view(d)["browse"]["hasMore"] == false
             && !painted(d, "skills-sh-more")
     });
-    let official_more_local_only =
-        stub.requests.lock().expect("request log").len() == reqs_before_local_more;
-    let official_last = view(&d)["browse"]["rows"]
-        .as_array()
-        .and_then(|r| r.last())
-        .cloned()
-        .unwrap_or(Value::Null);
-    let reqs_before_official_search = stub.requests.lock().expect("request log").len();
-    shell.click("skills-sh-search");
-    shell.type_text("stripe");
-    let (official_deep_match, d) = shell.wait(SETTLE, |d| {
-        view(d)["browse"]["rows"] == json!(["stripe/skills/stripe-billing"])
-            && view(d)["browse"]["loading"] == false
-            && view(d)["browse"]["hasMore"] == false
-            && !painted(d, "skills-sh-more")
-    });
-    let official_stripe = view(&d)["browse"]["rows"].clone();
-    clear_search(&mut shell);
-    shell.type_text("nonexistent-xyz");
-    let (official_none, d) = shell.wait(SETTLE, |d| {
-        view(d)["browse"]["rows"] == json!([])
-            && view(d)["browse"]["loading"] == false
-            && view(d)["browse"]["hasMore"] == false
-            && !painted(d, "skills-sh-more")
-            && !painted(d, "skills-sh-clear-filter")
-            && view(d)["browse"]["emptyText"] == "No official skills match “nonexistent-xyz”"
-    });
-    let official_none_text = view(&d)["browse"]["emptyText"].clone();
-    let official_local_only =
-        stub.requests.lock().expect("request log").len() == reqs_before_official_search;
-    let official_hits_before_cache = stub
-        .requests
-        .lock()
-        .expect("request log")
-        .iter()
-        .filter(|r| r.starts_with("GET /official "))
-        .count();
-    shell.click("skills-sh-filter");
-    shell.wait(SETTLE, |d| painted(d, "skills-sh-filter-item:react"));
-    shell.click("skills-sh-filter-item:react");
-    shell.wait(SETTLE, |d| view(d)["browse"]["filter"]["topic"] == "react");
-    shell.click("skills-sh-filter");
-    shell.wait(SETTLE, |d| painted(d, "skills-sh-filter-item:official"));
-    shell.click("skills-sh-filter-item:official");
-    let (official_cached, _) = shell.wait(SETTLE, |d| {
-        view(d)["browse"]["filter"]["kind"] == "official"
-            && view(d)["browse"]["emptyText"] == "No official skills match “nonexistent-xyz”"
-    });
-    let official_hits_after_cache = stub
-        .requests
-        .lock()
-        .expect("request log")
-        .iter()
-        .filter(|r| r.starts_with("GET /official "))
-        .count();
-    let official_redirected = stub
-        .requests
-        .lock()
-        .expect("request log")
-        .iter()
-        .any(|r| r.starts_with("GET /official-resolved "));
-    shell.click("skills-sh-filter");
-    shell.wait(SETTLE, |d| painted(d, "skills-sh-filter-menu"));
-    shell.key("escape");
-    shell.wait(SETTLE, |d| !painted(d, "skills-sh-filter-menu"));
-    shell.key("tab");
-    shell.key("enter");
-    let (official_cleared, _) = shell.wait(Duration::from_secs(10), |d| {
-        view(d)["browse"]["filter"].is_null() && view(d)["browse"]["query"] == "nonexistent-xyz"
-    });
-    clear_search(&mut shell);
-    shell.click("skills-sh-filter");
-    shell.wait(SETTLE, |d| painted(d, "skills-sh-filter-item:react"));
-    shell.click("skills-sh-filter-item:react");
-    shell.wait(SETTLE, |d| view(d)["browse"]["filter"]["topic"] == "react");
+    let official_more = view(&d)["browse"]["rows"].clone();
     shell.link().cut(true);
     let (dropped_keeps_filter, _) = shell.wait(SETTLE, |d| {
-        d["connection"]["state"] == "lost" && view(d)["browse"]["filter"]["topic"] == "react"
+        d["connection"]["state"] == "lost" && view(d)["browse"]["filter"]["kind"] == "official"
     });
     shell.link().cut(false);
     if painted(&shell.dump(), "recovery-retry") {
         shell.click("recovery-retry");
     }
     let (reconnected_keeps_filter, _) = shell.wait(SETTLE, |d| {
-        d["connection"]["state"] == "connected" && view(d)["browse"]["filter"]["topic"] == "react"
+        d["connection"]["state"] == "connected" && view(d)["browse"]["filter"]["kind"] == "official"
     });
+    stub.official_skip_mode.store(false, Ordering::SeqCst);
 
     j.guard(
-        "filter menu supports keyboard use, complete Official list with local paging, cached topics, owner search, late-answer dropping, and clear keeping query",
+        "filter menu supports Official on shared All time pages, search/Official exclusion, empty-page skip, owner search, late-answer dropping, and clear",
         back_to_board
             && menu_open
             && mouse_enter_noop
             && menu_escaped
             && kb_open
-            && kb_moved
-            && topic_loaded
-            && topic_narrowed
-            && topic_local_only
-            && topic_none
-            && topic_error
-            && topic_cached
-            && react_hits_before == 1
-            && react_hits_after == 1
-            && nextjs_loading
+            && official_shared
+            && official_zero_requests
+            && official_kb_cleared
+            && toggle_zero_requests
+            && typing_dropped_official
+            && official_cleared_text
+            && official_re_zero_requests
             && bad_owner_rejected
+            && slow_owner_loading
             && owner_loaded
             && late_dropped
             && owner_searched
@@ -1456,40 +1321,24 @@ fn gpui_skills() {
             && cleared_kept_query
             && mouse_clear_focused_trigger
             && mouse_clear_escaped
-            && official_shape_error
-            && official_loaded
-            && official_more_painted
-            && official_revealed
-            && official_more_local_only
-            && official_deep_match
-            && official_none
-            && official_local_only
-            && official_cached
-            && official_hits_before_cache == official_hits_after_cache
-            && official_redirected
-            && official_cleared
+            && official_skipped_empty
+            && official_loaded_more
             && dropped_keeps_filter
             && reconnected_keeps_filter,
         json!({
             "mouseEnterNoop": mouse_enter_noop,
             "mouseClearFocus": mouse_clear_focused_trigger && mouse_clear_escaped,
-            "reactRows": react_rows,
-            "topicNoneText": topic_none_text,
-            "emptyTopicError": empty_topic_error,
-            "reactFetches": react_hits_after,
+            "officialShared": official_shared_rows,
+            "officialZeroRequests": official_zero_requests && toggle_zero_requests && official_re_zero_requests,
+            "typingClearedOfficial": typing_dropped_official && after_typing_filter.is_null(),
+            "officialClearedQuery": official_cleared_text && query_after_official == "",
             "lateDropped": late_dropped,
             "ownerRows": owner_rows,
             "ownerDeploy": owner_deploy_rows,
             "ownerEmptyText": owner_empty_text,
             "afterClear": after_clear,
-            "officialError": official_error,
             "officialFirst": official_first,
-            "officialInitialCount": official_initial_count,
-            "officialLast": official_last,
-            "officialMoreLocalOnly": official_more_local_only,
-            "officialStripe": official_stripe,
-            "officialNoneText": official_none_text,
-            "officialRedirected": official_redirected,
+            "officialMore": official_more,
             "keptAcrossDisconnect": dropped_keeps_filter && reconnected_keeps_filter,
         }),
     );
@@ -1611,8 +1460,9 @@ fn gpui_skills() {
 mod capture {
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
+
+    use tokio::sync::Notify;
 
     use gpui::{AppContext as _, Entity, HeadlessAppContext, MouseButton, WindowHandle, px, size};
     use gpui_component::Root;
@@ -1652,97 +1502,19 @@ mod capture {
         image.save(path).expect("save screenshot png");
     }
 
-    async fn capture_stub() -> (std::net::SocketAddr, Arc<AtomicBool>) {
-        fn leaderboard_page(page: usize) -> String {
-            let mut skills = Vec::with_capacity(200);
-            if page == 0 {
-                let top = [
-                    ("vercel-labs/skills", "find-skills", 4900000, true),
-                    ("vercel-labs/agent-browser", "agent-browser", 2200000, true),
-                    ("heygen-com/hyperframes", "hyperframes-cli", 2000000, false),
-                    ("heygen-com/hyperframes", "hyperframes", 2000000, false),
-                    ("heygen-com/hyperframes", "media-use", 1900000, false),
-                    ("mattpocock/skills", "grill-me", 1700000, false),
-                    ("anthropics/skills", "frontend-design", 1300000, true),
-                    (
-                        "remotion-dev/skills",
-                        "remotion-best-practices",
-                        1100000,
-                        true,
-                    ),
-                    (
-                        "vercel-labs/agent-skills",
-                        "web-design-guidelines",
-                        1000000,
-                        true,
-                    ),
-                    (
-                        "vercel-labs/agent-skills",
-                        "vercel-react-best-practices",
-                        1000000,
-                        true,
-                    ),
-                    ("microsoft/azure-skills", "microsoft-foundry", 962000, true),
-                    ("microsoft/azure-skills", "azure-diagnostics", 953000, true),
-                ];
-                for (source, name, installs, official) in top {
-                    skills.push(format!(
-                        r#"{{"source":"{source}","skillId":"{name}","name":"{name}","installs":{installs},"isOfficial":{official}}}"#
-                    ));
-                }
-            }
-            while skills.len() < 200 {
-                let n = page * 200 + skills.len();
-                skills.push(format!(
-                    r#"{{"source":"community/pack","skillId":"skill-{n}","name":"skill-{n}","installs":100,"isOfficial":false}}"#
-                ));
-            }
-            format!(
-                r#"{{"skills":[{}],"total":9641,"hasMore":true,"page":{page}}}"#,
-                skills.join(",")
-            )
-        }
-        let official_html: String = {
-            let mut extra = Vec::with_capacity(200);
-            for i in 0..200 {
-                extra.push(format!(
-                    r#"{{"name":"azure-skill-{i:03}","installs":{}}}"#,
-                    900 - i
-                ));
-            }
-            let payload = format!(
-                concat!(
-                    r#"{{"owners":["#,
-                    r#"{{"owner":"vercel-labs","repos":["#,
-                    r#"{{"repo":"vercel-labs/skills","totalInstalls":4900000,"skills":[{{"name":"find-skills","installs":4900000}}]}},"#,
-                    r#"{{"repo":"vercel-labs/agent-browser","totalInstalls":2200000,"skills":[{{"name":"agent-browser","installs":2200000}}]}},"#,
-                    r#"{{"repo":"vercel-labs/agent-skills","totalInstalls":2000000,"skills":[{{"name":"web-design-guidelines","installs":1000000}},{{"name":"vercel-react-best-practices","installs":1000000}}]}}"#,
-                    r#"]}},"#,
-                    r#"{{"owner":"anthropics","repos":[{{"repo":"anthropics/skills","totalInstalls":1300000,"skills":[{{"name":"frontend-design","installs":1300000}}]}}]}},"#,
-                    r#"{{"owner":"remotion-dev","repos":[{{"repo":"remotion-dev/skills","totalInstalls":1100000,"skills":[{{"name":"remotion-best-practices","installs":1100000}}]}}]}},"#,
-                    r#"{{"owner":"microsoft","repos":[{{"repo":"microsoft/azure-skills","totalInstalls":1915000,"skills":[{{"name":"microsoft-foundry","installs":962000}},{{"name":"azure-diagnostics","installs":953000}},{}]}}]}},"#,
-                    r#"{{"owner":"stripe","repos":[{{"repo":"stripe/ai","totalInstalls":7616,"skills":[{{"name":"stripe-best-practices","installs":7616}}]}}]}}"#,
-                    r#"],"totalOwners":5,"totalRepos":7,"totalSkills":209,"generatedAt":"2026-05-28T00:00:00Z"}}"#
-                ),
-                extra.join(","),
-            );
-            let chunk = format!(r#"2e:["$","$L38",null,{{"data":{payload}}}]"#);
-            let encoded = serde_json::to_string(&chunk).expect("encode capture official chunk");
-            format!(
-                "<!doctype html><html><body><script>self.__next_f.push([1,{encoded}])</script></body></html>"
-            )
-        };
-        const OFFICIAL_BROKEN: &str = "<!doctype html><html><body>changed layout</body></html>";
-        const TOPIC_REACT: &str = concat!(
-            "<!doctype html><html><body>",
-            "<a href=\"/vercel-labs/agent-skills/vercel-react-best-practices\">1</a>",
-            "<a href=\"/vercel-labs/agent-skills/vercel-composition-patterns\">2</a>",
-            "<a href=\"/shadcn/ui/shadcn\">3</a>",
-            "<a href=\"/anthropics/skills/webapp-testing\">4</a>",
-            "<a href=\"/wshobson/agents/typescript-advanced-types\">5</a>",
-            "<a href=\"/wshobson/agents/tailwind-design-system\">6</a>",
-            "</body></html>"
-        );
+    async fn capture_stub() -> (std::net::SocketAddr, Arc<Notify>) {
+        const PAGE_0: &str = r#"{"skills":[
+            {"source":"vercel-labs/skills","skillId":"find-skills","name":"find-skills","installs":4900000,"isOfficial":true},
+            {"source":"vercel-labs/agent-browser","skillId":"agent-browser","name":"agent-browser","installs":2200000,"isOfficial":true},
+            {"source":"heygen-com/hyperframes","skillId":"hyperframes-cli","name":"hyperframes-cli","installs":2000000,"isOfficial":false},
+            {"source":"mattpocock/skills","skillId":"grill-me","name":"grill-me","installs":1700000,"isOfficial":false},
+            {"source":"anthropics/skills","skillId":"frontend-design","name":"frontend-design","installs":1300000,"isOfficial":true},
+            {"source":"remotion-dev/skills","skillId":"remotion-best-practices","name":"remotion-best-practices","installs":1100000,"isOfficial":true},
+            {"source":"vercel-labs/agent-skills","skillId":"web-design-guidelines","name":"web-design-guidelines","installs":1000000,"isOfficial":true}
+        ],"total":9641,"hasMore":true,"page":0}"#;
+        const PAGE_1: &str = r#"{"skills":[
+            {"source":"microsoft/azure-skills","skillId":"microsoft-foundry","name":"microsoft-foundry","installs":962000,"isOfficial":true}
+        ],"total":9641,"hasMore":true,"page":1}"#;
         const OWNER_DEPLOY: &str = r#"{"skills":[
             {"source":"vercel-labs/agent-skills","skillId":"deploy-to-vercel","name":"deploy-to-vercel","installs":241000},
             {"source":"vercel-labs/agent-skills","skillId":"vercel-deploy","name":"vercel-deploy","installs":535},
@@ -1751,22 +1523,17 @@ mod capture {
             {"source":"vercel-labs/sitecore-skills","skillId":"marketplace-deploy","name":"marketplace-deploy","installs":59},
             {"source":"vercel-labs/agent-browser","skillId":"protected-vercel-deployments","name":"protected-vercel-deployments","installs":56}
         ]}"#;
-        const OWNER_LONG: &str = r#"{"skills":[
-            {"source":"very-long-github-organization-name-here/skills","skillId":"demo-skill","name":"demo-skill","installs":1200}
-        ]}"#;
         const EMPTY: &str = r#"{"skills":[]}"#;
 
-        let official_html = Arc::new(official_html);
-        let official_broken = Arc::new(AtomicBool::new(false));
-        let broken_ref = official_broken.clone();
+        let release_page_1 = Arc::new(Notify::new());
+        let page_1_gate = release_page_1.clone();
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind capture stub");
         let addr = listener.local_addr().expect("capture stub addr");
         tokio::spawn(async move {
             while let Ok((mut stream, _)) = listener.accept().await {
-                let official_html = official_html.clone();
-                let broken_ref = broken_ref.clone();
+                let page_1_gate = page_1_gate.clone();
                 tokio::spawn(async move {
                     let mut head = Vec::new();
                     let mut buf = [0u8; 1024];
@@ -1778,47 +1545,32 @@ mod capture {
                     }
                     let line = String::from_utf8_lossy(&head);
                     let first = line.lines().next().unwrap_or_default();
-                    if first.starts_with("GET /official ") {
-                        let response = "HTTP/1.1 308 Permanent Redirect\r\nLocation: /official-resolved\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-                        let _ = stream.write_all(response.as_bytes()).await;
-                        return;
-                    }
-                    let (content_type, body): (&str, String) = if first
-                        .starts_with("GET /official-resolved ")
+                    let (status, body): (&str, &str) = if first
+                        .starts_with("GET /api/skills/all-time/0")
                     {
-                        if broken_ref.load(Ordering::SeqCst) {
-                            ("text/html; charset=utf-8", OFFICIAL_BROKEN.into())
-                        } else {
-                            ("text/html; charset=utf-8", official_html.as_str().into())
-                        }
-                    } else if let Some(rest) = first.strip_prefix("GET /api/skills/all-time/") {
-                        let page = rest
-                            .split_whitespace()
-                            .next()
-                            .and_then(|s| s.parse::<usize>().ok())
-                            .unwrap_or(0);
-                        ("application/json", leaderboard_page(page))
-                    } else if first.starts_with("GET /topic/react") {
-                        ("text/html; charset=utf-8", TOPIC_REACT.into())
-                    } else if first.contains("owner=very-long-github-organization-name-here") {
-                        ("application/json", OWNER_LONG.into())
+                        ("200 OK", PAGE_0)
+                    } else if first.starts_with("GET /api/skills/all-time/1") {
+                        page_1_gate.notified().await;
+                        ("200 OK", PAGE_1)
+                    } else if first.contains("owner=broken-owner") {
+                        ("503 Service Unavailable", r#"{"error":"Unavailable"}"#)
                     } else if first.contains("owner=vercel-labs") && first.contains("q=kubernetes")
                     {
-                        ("application/json", EMPTY.into())
+                        ("200 OK", EMPTY)
                     } else if first.contains("owner=vercel-labs") {
-                        ("application/json", OWNER_DEPLOY.into())
+                        ("200 OK", OWNER_DEPLOY)
                     } else {
-                        ("application/json", EMPTY.into())
+                        ("200 OK", EMPTY)
                     };
                     let response = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                         body.len()
                     );
                     let _ = stream.write_all(response.as_bytes()).await;
                 });
             }
         });
-        (addr, official_broken)
+        (addr, release_page_1)
     }
 
     struct HeadlessShell {
@@ -1954,7 +1706,7 @@ mod capture {
 
     pub fn run(io: &Io) {
         let mut sandbox = Sandbox::new();
-        let (addr, official_broken) = io.handle().block_on(capture_stub());
+        let (addr, release_page_1) = io.handle().block_on(capture_stub());
         sandbox.set_env("HYPRLAYER_SKILLS_API_URL", format!("http://{addr}"));
         let repo = sandbox.fixture_repo("notes", &[("README.md", "# notes\n")]);
         let mut j = Journey::new("gpui_skills_capture", &sandbox);
@@ -1975,12 +1727,11 @@ mod capture {
         s.wait(SETTLE, |d| {
             view(d)["browse"]["rows"]
                 .as_array()
-                .is_some_and(|r| r.len() >= 10)
+                .is_some_and(|r| r.len() == 7)
                 && painted(d, "skills-sh-filter")
+                && painted(d, "skills-sh-detail-empty")
         });
 
-        let out = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/e2e/skills-filters-captures");
         let verify_out =
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/verify/filters");
         let select_all = if cfg!(target_os = "macos") {
@@ -1990,85 +1741,45 @@ mod capture {
         };
 
         s.set_theme(ThemeMode::Dark);
-        s.save(&out, "A-Rest");
+        s.save(&verify_out, "plain-dark");
+        s.set_theme(ThemeMode::Light);
+        s.save(&verify_out, "plain-light");
+        s.set_theme(ThemeMode::Dark);
 
         s.click("skills-sh-filter");
         s.wait(SETTLE, |d| painted(d, "skills-sh-filter-menu"));
-        s.save(&out, "A-Menu");
-
-        s.click("skills-sh-filter-item:react");
-        s.wait(SETTLE, |d| {
-            view(d)["browse"]["filter"]["topic"] == "react"
-                && view(d)["browse"]["rows"]
-                    .as_array()
-                    .is_some_and(|r| r.len() == 6)
-        });
-        s.save(&out, "A-Topic");
-
+        s.save(&verify_out, "menu-dark");
         s.set_theme(ThemeMode::Light);
-        s.save(&out, "A-TopicLight");
+        s.save(&verify_out, "menu-light");
         s.set_theme(ThemeMode::Dark);
 
-        s.click("skills-sh-search");
-        s.type_text("kubernetes");
-        s.wait(SETTLE, |d| {
-            view(d)["browse"]["emptyText"] == "No React skills match “kubernetes”"
-                && !painted(d, "skills-sh-clear-filter")
-                && !painted(d, "skills-sh-more")
-        });
-        s.save(&verify_out, "topic-none-dark");
-        s.set_theme(ThemeMode::Light);
-        s.save(&verify_out, "topic-none-light");
-        s.set_theme(ThemeMode::Dark);
-
-        s.click("skills-sh-search");
-        s.key(select_all);
-        s.key("backspace");
-
-        official_broken.store(true, Ordering::SeqCst);
-        s.click("skills-sh-filter");
-        s.wait(SETTLE, |d| painted(d, "skills-sh-filter-item:official"));
         s.click("skills-sh-filter-item:official");
         s.wait(SETTLE, |d| {
             view(d)["browse"]["filter"]["kind"] == "official"
-                && view(d)["browse"]["error"]["code"] == "skill_source_unreadable"
-                && painted(d, "skills-sh-list-retry")
-        });
-        s.save(&verify_out, "official-error-dark");
-        s.set_theme(ThemeMode::Light);
-        s.save(&verify_out, "official-error-light");
-        s.set_theme(ThemeMode::Dark);
-
-        official_broken.store(false, Ordering::SeqCst);
-        s.click("skills-sh-list-retry");
-        s.wait(SETTLE, |d| {
-            view(d)["browse"]["filter"]["kind"] == "official"
                 && view(d)["browse"]["rows"]
                     .as_array()
-                    .is_some_and(|r| r.len() == 200)
-                && view(d)["browse"]["hasMore"] == true
+                    .is_some_and(|r| r.len() == 5)
+                && painted(d, "skills-sh-more")
+                && painted(d, "skills-sh-detail-empty")
         });
-        s.save(&out, "A-Official");
-        s.save(&verify_out, "official-results-dark");
+        s.save(&verify_out, "official-rows-dark");
         s.set_theme(ThemeMode::Light);
-        s.save(&verify_out, "official-results-light");
+        s.save(&verify_out, "official-rows-light");
         s.set_theme(ThemeMode::Dark);
 
-        s.click("skills-sh-search");
-        s.type_text("stripe-nope");
+        s.click("skills-sh-more");
         s.wait(SETTLE, |d| {
-            view(d)["browse"]["emptyText"] == "No official skills match “stripe-nope”"
-                && !painted(d, "skills-sh-more")
-                && !painted(d, "skills-sh-clear-filter")
+            view(d)["browse"]["filter"]["kind"] == "official"
+                && view(d)["browse"]["loading"] == true
+                && painted(d, "skills-sh-more")
         });
-        s.save(&verify_out, "official-none-dark");
+        s.save(&verify_out, "official-loading-dark");
         s.set_theme(ThemeMode::Light);
-        s.save(&verify_out, "official-none-light");
+        s.save(&verify_out, "official-loading-light");
         s.set_theme(ThemeMode::Dark);
+        release_page_1.notify_one();
+        s.wait(SETTLE, |d| view(d)["browse"]["loading"] == false);
 
-        s.click("skills-sh-search");
-        s.key(select_all);
-        s.type_text("deploy");
         s.click("skills-sh-filter");
         s.wait(SETTLE, |d| painted(d, "skills-sh-filter-owner"));
         s.click("skills-sh-filter-owner");
@@ -2079,20 +1790,28 @@ mod capture {
                 && view(d)["browse"]["rows"]
                     .as_array()
                     .is_some_and(|r| r.len() == 6)
+                && painted(d, "skills-sh-detail-empty")
         });
-        s.save(&out, "A-Owner");
+        s.save(&verify_out, "owner-rows-dark");
+        s.set_theme(ThemeMode::Light);
+        s.save(&verify_out, "owner-rows-light");
+        s.set_theme(ThemeMode::Dark);
 
         s.click("skills-sh-search");
-        s.key(select_all);
         s.type_text("kubernetes");
         s.wait(SETTLE, |d| {
             view(d)["browse"]["rows"]
                 .as_array()
                 .is_some_and(Vec::is_empty)
+                && view(d)["browse"]["emptyText"] == "No skills by vercel-labs match “kubernetes”"
                 && !painted(d, "skills-sh-clear-filter")
                 && !painted(d, "skills-sh-more")
+                && !painted(d, "skills-sh-detail-empty")
         });
-        s.save(&out, "A-None");
+        s.save(&verify_out, "owner-none-dark");
+        s.set_theme(ThemeMode::Light);
+        s.save(&verify_out, "owner-none-light");
+        s.set_theme(ThemeMode::Dark);
 
         s.click("skills-sh-search");
         s.key(select_all);
@@ -2101,20 +1820,18 @@ mod capture {
         s.wait(SETTLE, |d| painted(d, "skills-sh-filter-owner"));
         s.click("skills-sh-filter-owner");
         s.key(select_all);
-        s.type_text("very-long-github-organization-name-here");
+        s.type_text("broken-owner");
         s.key("enter");
         s.wait(SETTLE, |d| {
-            view(d)["browse"]["filter"]["owner"] == "very-long-github-organization-name-here"
-                && view(d)["browse"]["rows"]
-                    .as_array()
-                    .is_some_and(|r| r.len() == 1)
+            view(d)["browse"]["filter"]["owner"] == "broken-owner"
+                && view(d)["browse"]["error"]["code"] == "skill_source_refused"
+                && painted(d, "skills-sh-list-retry")
+                && !painted(d, "skills-sh-detail-empty")
         });
-        s.save(&out, "A-LongOwner");
+        s.save(&verify_out, "error-dark");
+        s.set_theme(ThemeMode::Light);
+        s.save(&verify_out, "error-light");
 
-        eprintln!(
-            "saved skills-filters captures to {} and {}",
-            out.display(),
-            verify_out.display()
-        );
+        eprintln!("saved skills-filters captures to {}", verify_out.display());
     }
 }

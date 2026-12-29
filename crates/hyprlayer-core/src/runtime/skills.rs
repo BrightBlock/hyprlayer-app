@@ -12,7 +12,7 @@ use crate::skill_sources::layout::{self, Layout};
 use crate::skill_sources::lock::{self, LockEntry, SkillLock};
 use crate::skill_sources::repair;
 use crate::skill_sources::skills_sh::{
-    self, SkillLeaderboardPage, SkillSearchResult, SkillsShTopic, SkillsShView,
+    self, SkillLeaderboardPage, SkillSearchResult, SkillsShView,
 };
 use crate::skill_sources::{
     SkillInstallPreview, SkillInstallReport, SkillInstallStepKind, SkillLockStatus,
@@ -26,7 +26,6 @@ use super::ports::ProviderHttpRequest;
 
 const SEARCH_TIMEOUT: Duration = Duration::from_secs(18);
 const SEARCH_MAX_BYTES: usize = 512 * 1024;
-const PAGE_MAX_BYTES: usize = 1024 * 1024;
 const SEARCH_LIMIT: u32 = 20;
 const OWNER_SEARCH_LIMIT: u32 = 200;
 const SEARCH_MIN_CHARS: usize = 2;
@@ -769,38 +768,6 @@ impl SkillService<'_> {
             });
         }
         skills_sh::parse_leaderboard(&response.body)
-    }
-
-    async fn fetch_page(&self, url: String) -> Result<String> {
-        let request = ProviderHttpRequest::new(url)
-            .timeout(SEARCH_TIMEOUT)
-            .max_bytes(PAGE_MAX_BYTES);
-        let response = self.runtime.provider_http.get(request).await.map_err(|e| {
-            CoreError::SkillFetchFailed {
-                detail: e.to_string(),
-            }
-        })?;
-        if !(200..300).contains(&response.status) {
-            return Err(CoreError::SkillSourceRefused {
-                status: response.status,
-                detail: format!("skills.sh answered {}", response.status),
-            });
-        }
-        Ok(response.body)
-    }
-
-    pub async fn topic(&self, topic: SkillsShTopic) -> Result<Vec<SkillSearchResult>> {
-        ensure_running(self.runtime)?;
-        let base = skills_sh::api_base(&self.runtime.environment);
-        let body = self.fetch_page(skills_sh::topic_url(&base, topic)).await?;
-        skills_sh::parse_topic_page(&body)
-    }
-
-    pub async fn official(&self) -> Result<Vec<SkillSearchResult>> {
-        ensure_running(self.runtime)?;
-        let base = skills_sh::api_base(&self.runtime.environment);
-        let body = self.fetch_page(skills_sh::official_url(&base)).await?;
-        skills_sh::parse_official_page(&body)
     }
 
     pub async fn search_owner(

@@ -86,7 +86,7 @@ use hyprlayer_core::runtime::workstreams::{
 };
 use hyprlayer_core::settings::AppSettings;
 use hyprlayer_core::skill_sources::skills_sh::{
-    SkillLeaderboardPage, SkillSearchResult, SkillsShTopic, SkillsShView,
+    SkillLeaderboardPage, SkillSearchResult, SkillsShView,
 };
 use hyprlayer_core::skill_sources::{
     SkillInstallPreview, SkillInstallReport, SkillLockStatus, SkillRestoreReport, SkillSourceInput,
@@ -418,9 +418,6 @@ pub fn wire_error(e: CoreError) -> WireError {
         CoreError::SkillFetchFailed { detail } => tracing::warn!("skill fetch failed: {detail}"),
         CoreError::SkillSourceRefused { detail, .. } => {
             tracing::warn!("skill source refused: {detail}")
-        }
-        CoreError::SkillSourceUnreadable { detail } => {
-            tracing::warn!("skill source unreadable: {detail}")
         }
         CoreError::AccountSignInFailed { detail } => {
             tracing::warn!("Cloud sign-in failed: {detail}")
@@ -3640,17 +3637,6 @@ impl Dispatch for Server {
         page: u32,
     ) -> Result<SkillLeaderboardPage, WireError> {
         self.runtime.skills().leaderboard(view, page).await.wire()
-    }
-
-    async fn skill_official_list(&self) -> Result<Vec<SkillSearchResult>, WireError> {
-        self.runtime.skills().official().await.wire()
-    }
-
-    async fn skill_topic_list(
-        &self,
-        topic: SkillsShTopic,
-    ) -> Result<Vec<SkillSearchResult>, WireError> {
-        self.runtime.skills().topic(topic).await.wire()
     }
 
     async fn skill_owner_search(
