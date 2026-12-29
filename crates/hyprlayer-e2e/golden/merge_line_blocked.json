@@ -265,6 +265,58 @@
         }
       ],
       "step": "the user takes a held one out and puts it back, and it is closed at GitHub"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "alone": true,
+            "named": [
+              "ci",
+              "ci",
+              "ci"
+            ],
+            "then": [
+              "blocked",
+              "blocked",
+              "merged"
+            ]
+          },
+          "guard": "the first two are held by name, and the stale one doesn't hold its pull request",
+          "ok": true
+        }
+      ],
+      "step": "a workflow can't start, a check ends in a way the app doesn't know, and one goes stale"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "groups": 0,
+            "held": "checks_failing",
+            "out": [
+              "draft",
+              "needs_review"
+            ],
+            "stays": true,
+            "still": true,
+            "waits": [
+              true,
+              true
+            ]
+          },
+          "guard": "both come back to wait for the check that runs again, and nothing goes back and forth",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "merges": 11
+          },
+          "guard": "both merge once it passed",
+          "ok": true
+        }
+      ],
+      "step": "a draft and one that needs a review have a failing check, and then only the check is left"
     }
   ]
 }

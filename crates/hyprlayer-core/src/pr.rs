@@ -432,11 +432,19 @@ impl RawPr {
         commit.status_check_rollup.as_mut().map(|r| &mut r.contexts)
     }
 
-    fn next_page(&mut self) -> Option<String> {
-        let info = &self.contexts()?.page_info;
-        info.has_next_page
-            .then(|| info.end_cursor.clone())
-            .flatten()
+    fn next_page(&mut self) -> Result<Option<String>> {
+        self.contexts()
+            .map(|contexts| &contexts.page_info)
+            .filter(|info| info.has_next_page)
+            .map(|info| {
+                info.end_cursor
+                    .clone()
+                    .ok_or_else(|| CoreError::OutputParse {
+                        program: "gh".into(),
+                        detail: "GitHub has more checks but didn't say where they start".into(),
+                    })
+            })
+            .transpose()
     }
 
     fn append_page(&mut self, page: Option<RawPr>) -> Result<()> {
@@ -545,19 +553,21 @@ fn latest_runs(mut rollup: Vec<RollupEntry>) -> Vec<RollupEntry> {
 }
 
 fn bucket(e: &RollupEntry) -> CheckBucket {
-    let raw = match (&e.state, &e.status) {
-        (Some(state), _) => state.as_str(),
+    let (raw, unknown) = match (&e.state, &e.status) {
+        (Some(state), _) => (state.as_str(), CheckBucket::Pending),
         (None, Some(status)) if status.eq_ignore_ascii_case("COMPLETED") => {
-            e.conclusion.as_deref().unwrap_or("")
+            (e.conclusion.as_deref().unwrap_or(""), CheckBucket::Fail)
         }
-        (None, status) => status.as_deref().unwrap_or(""),
+        (None, status) => (status.as_deref().unwrap_or(""), CheckBucket::Pending),
     };
     match raw.to_ascii_uppercase().as_str() {
         "SUCCESS" => CheckBucket::Pass,
-        "SKIPPED" | "NEUTRAL" => CheckBucket::Skipping,
-        "ERROR" | "FAILURE" | "TIMED_OUT" | "ACTION_REQUIRED" => CheckBucket::Fail,
+        "SKIPPED" | "NEUTRAL" | "STALE" => CheckBucket::Skipping,
+        "ERROR" | "FAILURE" | "TIMED_OUT" | "ACTION_REQUIRED" | "STARTUP_FAILURE" => {
+            CheckBucket::Fail
+        }
         "CANCELLED" => CheckBucket::Cancel,
-        _ => CheckBucket::Pending,
+        _ => unknown,
     }
 }
 
@@ -1049,7 +1059,7 @@ async fn read_all_checks(
     overlay: &[(String, String)],
 ) -> Result<Option<Quota>> {
     let mut quota = None;
-    while let Some(after) = pr.next_page() {
+    while let Some(after) = pr.next_page()? {
         let vars = [
             ("-F", format!("number={}", pr.number)),
             ("-f", format!("after={after}")),

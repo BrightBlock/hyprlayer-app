@@ -45,13 +45,15 @@ pub enum Owe {
     },
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Awaits {
     #[default]
     Nothing,
     Checks,
     FirstCheck {
+        #[serde(default)]
+        head: String,
         since: f64,
     },
 }
@@ -439,7 +441,7 @@ impl Line {
         if let Some(known) = known {
             entry.note.told.clone_from(&known.note.told);
             entry.was_on.clone_from(&known.was_on);
-            entry.awaits = known.awaits;
+            entry.awaits.clone_from(&known.awaits);
             if entry.prior.is_none() && entry.status == Status::Waiting {
                 let carried = match &known.status {
                     Status::Failed { .. } | Status::Conflict { .. } | Status::Blocked { .. } => {

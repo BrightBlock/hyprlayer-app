@@ -946,6 +946,95 @@ async fn merge_line_bad_ones_go_out() {
         json!({ "merges": fake_gh::merges(&gh.state) }),
     );
 
+    j.step("a failed one is put back while a GitHub check of it fails too");
+    open_pr(
+        &gh.state,
+        "half2",
+        with_checks(5, vec![ran("lint", "FAILURE", 1)]),
+    );
+    join(&mut j, &c, &ids[4], MergePlace::Back).await;
+    let red = until(&c, &project, |line| kind(line, "half2") == "blocked").await;
+    let red = entry(&red, "half2").clone();
+    open_pr(&gh.state, "half2", with_checks(5, vec![running("lint", 2)]));
+    look_again(&c, &project).await;
+    let after = until(&c, &project, |line| kind(line, "half2") == "waiting").await;
+    let after = entry(&after, "half2").clone();
+    open_pr(
+        &gh.state,
+        "half2",
+        with_checks(5, vec![ran("lint", "SUCCESS", 2)]),
+    );
+    look_again(&c, &project).await;
+    let line = until(&c, &project, |line| kind(line, "half2") == "failed").await;
+    j.guard(
+        "the failing check shows first, then its earlier result until it is checked again",
+        red["state"]["detail"] == json!("lint")
+            && red["lastFailure"].is_null()
+            && after["lastFailure"]["kind"] == json!("failed")
+            && after["githubChecksPending"] == json!(true)
+            && kind(&line, "half2") == "failed",
+        json!({ "red": red["state"]["detail"], "then": after["lastFailure"]["kind"],
+            "end": kind(&line, "half2") }),
+    );
+
+    j.step("a GitHub check fails on one that conflicts and on one that failed, then each gets a new push");
+    let lint = |end: &str, at: u32| vec![ran("lint", end, at)];
+    let both = |line: &Value, want: &dyn Fn(&str) -> bool| {
+        ["clash", "half2"].iter().all(|b| want(&kind(line, b)))
+    };
+    let since = |line: &Value| ["clash", "half2"].map(|b| entry(line, b)["state"]["since"].clone());
+    let before = since(&line);
+    open_pr(&gh.state, "clash", with_checks(2, lint("FAILURE", 1)));
+    open_pr(&gh.state, "half2", with_checks(5, lint("FAILURE", 1)));
+    let mut kept = true;
+    for _ in 0..3 {
+        look_again(&c, &project).await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let line = until(&c, &project, |_| true).await;
+        kept &= since(&line) == before
+            && kind(&line, "clash") == "conflict"
+            && kind(&line, "half2") == "failed";
+    }
+    gh.push(&sandbox, "clash", "main", &[("calm", "work\n")]);
+    gh.push(&sandbox, "half2", "main", &[("mended", "work\n")]);
+    look_again(&c, &project).await;
+    let first = until(&c, &project, |line| {
+        both(line, &|k| k == "blocked" || k == "waiting")
+    })
+    .await;
+    let rerun = || vec![ran("lint", "FAILURE", 1), running("lint", 2)];
+    open_pr(&gh.state, "clash", with_checks(2, rerun()));
+    open_pr(&gh.state, "half2", with_checks(5, rerun()));
+    look_again(&c, &project).await;
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    let then = until(&c, &project, |_| true).await;
+    let merged = fake_gh::merges(&gh.state).len();
+    j.guard(
+        "neither moves before its push, and then both wait for the check",
+        kept && both(&first, &|k| k == "blocked")
+            && both(&then, &|k| k == "waiting")
+            && then["groups"] == json!([])
+            && merged == 4,
+        json!({ "kept": kept, "first": [kind(&first, "clash"), kind(&first, "half2")],
+            "then": [kind(&then, "clash"), kind(&then, "half2")],
+            "groups": then["groups"].as_array().map(Vec::len), "merges": merged }),
+    );
+    open_pr(&gh.state, "clash", with_checks(2, lint("SUCCESS", 2)));
+    open_pr(&gh.state, "half2", with_checks(5, lint("SUCCESS", 2)));
+    look_again(&c, &project).await;
+    let line = until(&c, &project, |line| {
+        line["groups"][0]["workstreamIds"].as_array().map(Vec::len) == Some(2)
+            && !token(line).is_empty()
+    })
+    .await;
+    let _ = approve(&c, &project, &token(&line)).await;
+    let line = until(&c, &project, |line| both(line, &|k| k == "merged")).await;
+    j.guard(
+        "both merge once it passed",
+        both(&line, &|k| k == "merged"),
+        json!({ "merges": fake_gh::merges(&gh.state) }),
+    );
+
     j.step("a late conflict at merge time reports Conflict instead of Blocked at GitHub");
     gh.push(&sandbox, "late", "main", &[("late_shared", "late\n")]);
     open_pr(&gh.state, "late", ready(7));
@@ -2091,6 +2180,131 @@ async fn merge_line_blocked() {
             && kind(&closed, "slow").is_empty()
             && fake_gh::merges(&gh.state).len() == 8,
         json!({ "back": kind(&back, "slow"), "merges": fake_gh::merges(&gh.state).len() }),
+    );
+
+    j.step(
+        "a workflow can't start, a check ends in a way the app doesn't know, and one goes stale",
+    );
+    let endings = [
+        ("broken", 10, "STARTUP_FAILURE"),
+        ("odd", 11, "SOMETHING_NEW"),
+        ("aged", 12, "FAILURE"),
+    ];
+    let mut ids = Vec::new();
+    for (branch, number, end) in endings {
+        gh.push(&sandbox, branch, "main", &[(branch, "work\n")]);
+        open_pr(
+            &gh.state,
+            branch,
+            with_checks(number, vec![ran("ci", end, 1)]),
+        );
+        let id = workstream(&mut j, &c, &project, branch).await;
+        join(&mut j, &c, &id, MergePlace::Back).await;
+        ids.push(id);
+    }
+    let ends = |line: &Value| endings.map(|(b, ..)| kind(line, b));
+    let line = until(&c, &project, |line| {
+        ends(line).iter().all(|k| k == "blocked") || !token(line).is_empty()
+    })
+    .await;
+    let named = endings.map(|(b, ..)| entry(&line, b)["state"]["detail"].clone());
+    let stale = vec![ran("ci", "FAILURE", 1), ran("ci", "STALE", 2)];
+    open_pr(&gh.state, "aged", with_checks(12, stale));
+    look_again(&c, &project).await;
+    let line = until(&c, &project, |line| {
+        line["groups"][0]["workstreamIds"] == json!([ids[2]]) && !token(line).is_empty()
+    })
+    .await;
+    let group = line["groups"][0]["workstreamIds"].clone();
+    let _ = approve(&c, &project, &token(&line)).await;
+    let line = until(&c, &project, |line| kind(line, "aged") == "merged").await;
+    j.guard(
+        "the first two are held by name, and the stale one doesn't hold its pull request",
+        named == ["ci"; 3].map(|n| json!(n))
+            && group == json!([ids[2]])
+            && ends(&line) == ["blocked", "blocked", "merged"]
+            && fake_gh::merges(&gh.state).len() == 9,
+        json!({ "named": named, "alone": group == json!([ids[2]]), "then": ends(&line) }),
+    );
+
+    j.step(
+        "a draft and one that needs a review have a failing check, and then only the check is left",
+    );
+    let two = ["broken", "odd"];
+    let states = |line: &Value| two.map(|b| entry(line, b)["state"]["block"].clone());
+    let since = |line: &Value| two.map(|b| entry(line, b)["state"]["since"].clone());
+    let failed = || vec![ran("ci", "FAILURE", 2)];
+    let rerun = || vec![ran("ci", "FAILURE", 2), running("ci", 3)];
+    open_pr(
+        &gh.state,
+        "broken",
+        FakePr {
+            is_draft: true,
+            ..with_checks(10, failed())
+        },
+    );
+    let unreviewed = FakePr {
+        merge_state: "BLOCKED",
+        review_decision: "REVIEW_REQUIRED",
+        ..with_checks(11, failed())
+    };
+    open_pr(&gh.state, "odd", unreviewed);
+    look_again(&c, &project).await;
+    let line = until(&c, &project, |line| {
+        states(line) == [json!("draft"), json!("needs_review")]
+    })
+    .await;
+    let (out, before) = (states(&line), since(&line));
+    look_again(&c, &project).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let line = until(&c, &project, |_| true).await;
+    let still = since(&line) == before && titles(&line, "inLine").is_empty();
+    open_pr(&gh.state, "broken", with_checks(10, failed()));
+    open_pr(&gh.state, "odd", with_checks(11, rerun()));
+    look_again(&c, &project).await;
+    let line = until(&c, &project, |line| {
+        states(line)[0] == json!("checks_failing") && waits(line, "odd")
+    })
+    .await;
+    let (held, since_held) = (states(&line)[0].clone(), since(&line)[0].clone());
+    look_again(&c, &project).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let line = until(&c, &project, |_| true).await;
+    let stays = since(&line)[0] == since_held && titles(&line, "inLine").len() == 2;
+    open_pr(&gh.state, "broken", with_checks(10, rerun()));
+    look_again(&c, &project).await;
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    let line = until(&c, &project, |line| two.iter().all(|b| waits(line, b))).await;
+    j.guard(
+        "both come back to wait for the check that runs again, and nothing goes back and forth",
+        out == [json!("draft"), json!("needs_review")]
+            && still
+            && held == json!("checks_failing")
+            && stays
+            && two.iter().all(|b| waits(&line, b))
+            && line["groups"] == json!([])
+            && fake_gh::merges(&gh.state).len() == 9,
+        json!({ "out": out, "still": still, "held": held, "stays": stays,
+            "waits": two.map(|b| waits(&line, b)), "groups": line["groups"].as_array().map(Vec::len) }),
+    );
+    for (branch, number) in [("broken", 10), ("odd", 11)] {
+        open_pr(
+            &gh.state,
+            branch,
+            with_checks(number, vec![ran("ci", "SUCCESS", 3)]),
+        );
+    }
+    look_again(&c, &project).await;
+    let line = until(&c, &project, |line| !token(line).is_empty()).await;
+    let _ = approve(&c, &project, &token(&line)).await;
+    let line = until(&c, &project, |line| {
+        two.iter().all(|b| kind(line, b) == "merged")
+    })
+    .await;
+    j.guard(
+        "both merge once it passed",
+        two.iter().all(|b| kind(&line, b) == "merged"),
+        json!({ "merges": fake_gh::merges(&gh.state).len() }),
     );
     server.shutdown(&c).await;
     j.finish();

@@ -118,13 +118,18 @@ impl Entry {
                         .is_some_and(|o| o.facts != seen.facts)
                     || now >= since + wait
             }
-            Status::Blocked { .. } => !matches!(seen.ready, Ready::Blocked(..)),
+            Status::Blocked { block, .. } => match &seen.ready {
+                Ready::Blocked(MergeBlock::ChecksFailing, _) => *block != MergeBlock::ChecksFailing,
+                Ready::Blocked(..) => false,
+                Ready::Yes | Ready::NotYet => true,
+            },
             Status::Held { .. } | Status::Waiting | Status::Merged { .. } => false,
         }
     }
 
-    fn still_awaits(&self, checks: SeenChecks, now: f64) -> Awaits {
-        let held = self.awaits != Awaits::Nothing
+    fn still_awaits(&self, seen: &Seen, now: f64) -> Awaits {
+        let held = seen.checks == SeenChecks::Red
+            || self.awaits != Awaits::Nothing
             || matches!(
                 self.status,
                 Status::Blocked {
@@ -132,17 +137,22 @@ impl Entry {
                     ..
                 }
             );
-        match (checks, self.awaits) {
+        match (seen.checks, &self.awaits) {
             _ if !held => Awaits::Nothing,
             (SeenChecks::Red | SeenChecks::Running, _) => Awaits::Checks,
             (SeenChecks::Ended, _) => Awaits::Nothing,
-            (SeenChecks::Missing, Awaits::FirstCheck { since })
-                if now >= since + FIRST_CHECK_MS =>
+            (SeenChecks::Missing, first @ Awaits::FirstCheck { head, since })
+                if *head == seen.head =>
             {
-                Awaits::Nothing
+                match now >= since + FIRST_CHECK_MS {
+                    true => Awaits::Nothing,
+                    false => first.clone(),
+                }
             }
-            (SeenChecks::Missing, first @ Awaits::FirstCheck { .. }) => first,
-            (SeenChecks::Missing, _) => Awaits::FirstCheck { since: now },
+            (SeenChecks::Missing, _) => Awaits::FirstCheck {
+                head: seen.head.clone(),
+                since: now,
+            },
         }
     }
 
@@ -206,7 +216,7 @@ impl Line {
                 e.base_ref.clone_from(&s.base_ref);
                 e.url.clone_from(&s.url);
                 e.title.clone_from(&s.title);
-                e.awaits = e.still_awaits(s.checks, now);
+                e.awaits = e.still_awaits(s, now);
                 e.checks_pending = s.checks == SeenChecks::Running || e.awaits != Awaits::Nothing;
                 if s.own {
                     e.trusted = Some(s.head.clone());
@@ -245,8 +255,8 @@ impl Line {
                 _ => self.leave(&id, now),
             }
         }
-        self.block(seen, now);
         self.bring_back(seen, now);
+        self.block(seen, now);
         let fresh = self.group.as_ref().is_none_or(|group| {
             group.onto == onto
                 && group
@@ -267,7 +277,7 @@ impl Line {
             .filter(|e| !self.merging(&e.workstream_id))
             .filter_map(|e| {
                 let s = seen.get(&e.pr)?;
-                if red(s) && matches!(e.status, Status::Conflict { .. }) && !e.moved(s) {
+                if red(s) && matches!(e.status, Status::Conflict { .. }) {
                     return None;
                 }
                 let off_target = e.base_ref != self.target;
@@ -400,7 +410,6 @@ impl Line {
         let prior = self.entry(id).and_then(|e| e.prior.clone());
         self.hold_in_place(id, status, at, false);
         if let Some(e) = self.entries.iter_mut().find(|e| e.workstream_id == id) {
-            e.awaits = Awaits::Checks;
             e.prior = prior;
         }
     }
