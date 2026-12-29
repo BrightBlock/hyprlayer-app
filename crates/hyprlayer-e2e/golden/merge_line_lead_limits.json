@@ -8,11 +8,11 @@
             "refusals": [
               {
                 "failed": true,
-                "said": "merge_user_only: #2 has work by someone else, so only the user puts it in line."
+                "said": "merge_user_only: #2 has work by someone else, so only the user puts it in the queue."
               },
               {
                 "failed": true,
-                "said": "merge_user_only: #3 has work by someone else, so only the user puts it in line."
+                "said": "merge_user_only: #3 has work by someone else, so only the user puts it in the queue."
               }
             ]
           },
@@ -143,7 +143,7 @@
       "guards": [
         {
           "evidence": {
-            "refused": "agent_control_denied: agent control refused this: the target merges through GitHub's own queue; the line goes on by itself once that is off",
+            "refused": "agent_control_denied: agent control refused this: the target merges through GitHub's own merge queue; the queue goes on by itself once that is off",
             "stop": "github_queue",
             "then": "merged"
           },

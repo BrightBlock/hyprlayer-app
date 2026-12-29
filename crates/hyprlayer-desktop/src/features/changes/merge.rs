@@ -66,9 +66,9 @@ pub fn merge(pr: &PrStatus, automerge: bool, pending: bool, merge_line: bool) ->
         }
         _ if queues => "Queue auto-merge. GitHub merges once requirements are met".into(),
         _ if merge_line && wait_for_ready => {
-            "Put in the merge line. Merges once requirements are met".into()
+            "Put in the merge queue. Merges once requirements are met".into()
         }
-        _ if merge_line && can => "Put this pull request in the merge line".into(),
+        _ if merge_line && can => "Put this pull request in the merge queue".into(),
         _ if can => "Merge this pull request".into(),
         _ if checks == ChecksState::Pending => "Waiting for checks to finish".into(),
         _ if checks == ChecksState::Failing => "Fix the failing checks before merging".into(),

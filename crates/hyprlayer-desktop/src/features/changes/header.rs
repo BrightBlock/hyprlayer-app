@@ -494,7 +494,7 @@ impl ChangesPanel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = tokens(cx);
-        let label = crate::state::merge_line::entry_place_pill(entry);
+        let label = crate::state::merge_line::entry_place_pill(line, entry);
         let button = pr_pill("changes-pr-merge")
             .border_color(t.edge)
             .bg(t.panel)
@@ -509,9 +509,7 @@ impl ChangesPanel {
                     .text_color(t.ink_dim)
                     .child(icon(Key::ChevronDown, IconSize::Xs)),
             );
-        let can_next = entry.places.next
-            && !crate::state::merge_line::entry_under_test(entry)
-            && !crate::state::merge_line::entry_needs_ok(entry);
+        let can_next = crate::state::merge_line::can_move_next(line, entry);
         let can_take_out = !matches!(
             entry.state,
             MergeEntryState::Merging { .. } | MergeEntryState::Merged { .. }
@@ -603,7 +601,7 @@ impl ChangesPanel {
                     items.push(
                         menu_item(
                             "changes-pr-merge:take-out",
-                            "Take out of line",
+                            "Take out of queue",
                             false,
                             false,
                             None,

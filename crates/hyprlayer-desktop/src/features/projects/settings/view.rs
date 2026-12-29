@@ -757,7 +757,7 @@ impl ProjectSettings {
             section("psettings-merge")
                 .child(section_heading("Merge", cx))
                 .child(card_copy(
-                    "How pull requests merge when they reach the front of the line.",
+                    "How pull requests merge when they reach the front of the queue.",
                     cx,
                 ))
                 .when(matches!(card.read, super::Load::Loading), |el| {
