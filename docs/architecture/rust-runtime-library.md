@@ -691,6 +691,15 @@ with the end of the output. The check has `HL_WORKTREE_PATH`, `HL_BRANCH` (the t
 When it ends, or the server shuts down, so does everything still in its session (on Windows, its job).
 Without a check command, a clean combination and the pull requests' own checks decide.
 
+A pull request with a failing or cancelled GitHub check, required or not, is held as `checks_failing` with or without a
+check command. Only a check's newest run counts; skipped, neutral and stale ones pass, and one that ended in a way the app doesn't know fails. Every page of its checks is read; while one can't be, the queue is held and
+merges nothing. The held one keeps its place, the
+ones stacked on it wait, and the others pass it. A group it was in is void, and the rest is tested without it. It goes on
+once no check fails and none still runs, on the same commit or a new one; meanwhile it reads as waiting, with
+`github_checks_pending`. A waiting one's `place` counts only those that aren't held, so it has no gaps. A new commit without checks counts as checked after a minute. `detail` has the names, one per
+line. With a check command, checks that still run don't hold a pull request the queue never saw a failing check on; without one they do.
+One that is out for another reason, such as a draft, comes back held once only the failing check is left.
+
 A group that passed merges by itself when the project's Lead runs in bypass and every commit
 in it was pushed by the signed-in GitHub user. Otherwise it waits for `approve`, whose token
 names the exact commits and the final tree. Each merge is one `gh pr merge` pinned with
@@ -736,7 +745,7 @@ A branch rule that a pull request must be up to date before it merges leaves roo
 a time: after each merge the next is `behind` until its branch has the target merged in.
 
 An entry that went out comes back at the end once its head changes, or, when GitHub was what
-blocked it, once the reason is gone. When GitHub doesn't say why it refused, the runner also
+blocked it, once the reason is gone. One held for its checks never went out. When GitHub doesn't say why it refused, the runner also
 tries again after an hour, then after ever longer waits up to 32 hours.
 
 ### `AttachmentService`

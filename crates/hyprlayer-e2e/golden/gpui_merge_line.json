@@ -22,6 +22,72 @@
       "guards": [
         {
           "evidence": {
+            "cleared": [
+              1,
+              2,
+              3,
+              null,
+              4
+            ],
+            "clearedPill": "Queue 4",
+            "clearedTags": [
+              "CHECKING 1",
+              "CHECKING 2",
+              "MERGE 3",
+              null,
+              "MERGE 4"
+            ],
+            "gaps": [
+              [
+                true,
+                3,
+                null
+              ],
+              [
+                true,
+                null,
+                3
+              ]
+            ],
+            "held": [
+              1,
+              2,
+              null,
+              null,
+              3
+            ],
+            "pill": "Queue 3",
+            "tags": [
+              "CHECKING 1",
+              "CHECKING 2",
+              null,
+              null,
+              "MERGE 3"
+            ]
+          },
+          "guard": "the numbers read as merge order: a held card has none, and takes its own back once it carries on",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "ended": "Check failed",
+            "opens": [
+              false,
+              true
+            ],
+            "red": "Checks failing: lint",
+            "running": "GitHub checks"
+          },
+          "guard": "a red check shows first, then the checks it waits for, and its earlier result only after them",
+          "ok": true
+        }
+      ],
+      "step": "cards held for a failing check, between two under test and one that waits"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "inLine1": [
               "$WS_2"
             ],
@@ -293,6 +359,16 @@
     },
     {
       "guards": [
+        {
+          "evidence": {
+            "count": true,
+            "one": "Checks failing: lint",
+            "sameHeight": true,
+            "three": "Checks failing: integration tests on every supported platform (ubuntu-latest, stable, release)"
+          },
+          "guard": "a held card names its failing check, counts the others and stays as tall with a long name",
+          "ok": true
+        },
         {
           "evidence": {
             "closedByButton": true,

@@ -1773,7 +1773,7 @@ impl BoardView {
                         .and_then(|id| {
                             find_entry(numbered_lines, id).and_then(|m| queue_number(m.line, id))
                         })
-                        .unwrap_or(1);
+                        .unwrap_or_default();
                     gap_segment(&line_inputs, slot.visual_index, &slot.target, n)
                 });
                 let has_line = segments.iter().any(Option::is_some) || gap_seg.is_some();
