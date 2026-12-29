@@ -15,7 +15,9 @@ use super::pr_watcher::{PrBudget, cached_lookup_any_ref, failure_cause};
 use super::scripts::StartedBy;
 use super::workstreams::WorkstreamPrStatusRequest;
 use crate::error::{CoreError, Result};
-use crate::merge_line::{Awaits, Check, Entry, Line, Note, Status, Stop, refused};
+use crate::merge_line::{
+    Awaits, Check, Entry, Line, Note, Status, Stop, refused, status_fingerprint,
+};
 use crate::pr::{
     self, ChecksState, MergeFacts, PrLookup, PrLookupFailure, PrState, PrStatus, Repository,
 };
@@ -126,6 +128,7 @@ impl MergeLineService<'_> {
             refusals: 0,
             checks_pending: false,
             awaits: Awaits::default(),
+            prior: None,
         };
         let stacked = lines.iter().find(|line| line.below(&entry).is_some());
         let open_below = workstreams.iter().any(|w| {
@@ -182,6 +185,8 @@ impl MergeLineService<'_> {
                 ),
             ));
         }
+        let head = facts.status.head_ref_oid.clone();
+        let fp = status_fingerprint(&facts.status);
         let entry = Entry {
             workstream_id: item.id.clone(),
             pr: number,
@@ -191,13 +196,14 @@ impl MergeLineService<'_> {
             base_ref: facts.status.base_ref_name.clone(),
             method,
             status: Status::Waiting,
-            trusted: Some(facts.status.head_ref_oid.clone()),
+            trusted: Some(head.clone()),
             was_on: None,
             went_out: None,
             note: Note::default(),
             refusals: 0,
             checks_pending: facts.status.checks.state == ChecksState::Pending,
             awaits: Awaits::default(),
+            prior: None,
         };
         let (path, ws) = (item.project_path.clone(), item.id.clone());
         self.edit(&item.project_path, move |lines| {
@@ -226,6 +232,7 @@ impl MergeLineService<'_> {
             }
             line.repo = repo;
             line.put(entry, &place)?;
+            line.clear_stale_prior(&ws, &head, &fp);
             Ok(target)
         })
         .await
@@ -412,10 +419,26 @@ impl MergeLineService<'_> {
             return;
         };
         let (db, path) = (self.runtime.db.clone(), item.project_path.clone());
-        for line in blocking(move || db.merge_lines(&path))
+        let lines = blocking(move || db.merge_lines(&path))
             .await
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if lines
+            .iter()
+            .any(|line| line.entry(workstream_id).is_some_and(|e| e.prior.is_some()))
         {
+            let ws = workstream_id.to_string();
+            let head = pr.head_ref_oid.clone();
+            let fp = status_fingerprint(&pr);
+            let _ = self
+                .change(&item.project_path, move |lines| {
+                    for line in lines.iter_mut() {
+                        line.clear_stale_prior(&ws, &head, &fp);
+                    }
+                    Ok(())
+                })
+                .await;
+        }
+        for line in lines {
             if line.has_work() && line.should_wake_for(workstream_id, &pr) {
                 self.kick(&line.project_path, &line.target);
             }

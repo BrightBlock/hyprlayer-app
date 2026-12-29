@@ -79,6 +79,14 @@ pub struct Entry {
     pub checks_pending: bool,
     #[serde(default)]
     pub awaits: Awaits,
+    #[serde(default)]
+    pub prior: Option<PriorFailure>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PriorFailure {
+    pub status: Status,
+    pub at: WentOut,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -432,12 +440,43 @@ impl Line {
             entry.note.told.clone_from(&known.note.told);
             entry.was_on.clone_from(&known.was_on);
             entry.awaits = known.awaits;
+            if entry.prior.is_none() && entry.status == Status::Waiting {
+                let carried = match &known.status {
+                    Status::Failed { .. } | Status::Conflict { .. } | Status::Blocked { .. } => {
+                        known.went_out.clone().map(|at| PriorFailure {
+                            status: known.status.clone(),
+                            at,
+                        })
+                    }
+                    _ => known.prior.clone(),
+                };
+                entry.prior =
+                    carried.filter(|p| entry.trusted.as_deref() == Some(p.at.head.as_str()));
+            }
         }
         self.out.retain(|e| e.workstream_id != entry.workstream_id);
         self.entries
             .retain(|e| e.workstream_id != entry.workstream_id);
         self.entries.insert(index, entry);
         Ok(())
+    }
+
+    pub fn clear_stale_prior(&mut self, workstream_id: &str, head: &str, facts: &str) {
+        if let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|e| e.workstream_id == workstream_id)
+            && let Some(prior) = &entry.prior
+        {
+            let stale = match &prior.status {
+                Status::Failed { .. } | Status::Conflict { .. } => prior.at.head != head,
+                Status::Blocked { .. } => prior.at.head != head || prior.at.facts != facts,
+                _ => true,
+            };
+            if stale {
+                entry.prior = None;
+            }
+        }
     }
 
     fn above(&self, workstream_id: &str) -> Vec<String> {

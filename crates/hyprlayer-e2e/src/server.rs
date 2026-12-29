@@ -38,18 +38,8 @@ impl Server {
             .unwrap_or_else(|said| panic!("hyprlayer-server exited before listening: {said}"))
     }
 
-    // WHY: codex runs its hook command unquoted, so a server on a path with a space gives it none.
-    pub async fn start_on_plain_path(sandbox: &Sandbox) -> Self {
-        let plain = match binary().to_string_lossy().contains(char::is_whitespace) {
-            true => {
-                let name = binary().file_name().expect("the server's name");
-                let copy = sandbox.root.join(name);
-                hyprlayer_core::process::copy_executable(binary(), &copy).expect("copy the server");
-                copy
-            }
-            false => binary().to_path_buf(),
-        };
-        Self::try_start_from(&plain, sandbox, "server-stderr")
+    pub async fn start_from(bin: &Path, sandbox: &Sandbox) -> Self {
+        Self::try_start_from(bin, sandbox, "server-stderr")
             .await
             .unwrap_or_else(|said| panic!("hyprlayer-server exited before listening: {said}"))
     }

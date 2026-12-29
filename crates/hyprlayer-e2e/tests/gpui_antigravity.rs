@@ -25,6 +25,44 @@ fn controls(d: &Value) -> &Value {
     &d["shell"]["controls"]
 }
 
+fn unstarted_composer_text(d: &Value) -> Option<String> {
+    let focused = d["shell"]["tabs"]["focused"].as_u64()?;
+    let pane = d["shell"]["tabs"]["panes"]
+        .as_array()?
+        .iter()
+        .find(|p| p["id"].as_u64() == Some(focused))?;
+    let active = pane["active"].as_u64()?;
+    pane["tabs"]
+        .as_array()?
+        .iter()
+        .find(|t| t["id"].as_u64() == Some(active))
+        .and_then(|t| t.pointer("/view/composer/text"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+}
+
+fn user_row_id(d: &Value, wanted: &str) -> Option<String> {
+    d["session"]["rows"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .rev()
+        .find(|r| r["kind"] == "user" && r["text"] == json!(wanted))
+        .and_then(|r| r["id"].as_str())
+        .map(str::to_string)
+}
+
+fn fork_message_ids(reqs: &[Value]) -> Vec<String> {
+    reqs.iter()
+        .filter(|req| req["method"] == "session/fork")
+        .filter_map(|req| {
+            req.pointer("/params/_meta/jetbrains/air/fork/messageId")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .collect()
+}
+
 fn goal_view(d: &Value) -> &Value {
     d["shell"]["tabs"]["panes"]
         .as_array()
@@ -845,7 +883,7 @@ fn gpui_antigravity() {
         json!({ "rows": rows, "stoppedRequestsRun": ran }),
     );
 
-    j.step("Antigravity transcript hides rewind and slash autocomplete omits /rewind");
+    j.step("Antigravity transcript shows rewind and slash autocomplete lists /rewind");
     let user_id = d_started["session"]["rows"]
         .as_array()
         .into_iter()
@@ -869,6 +907,7 @@ fn gpui_antigravity() {
         "/effort",
         "/permissions",
         "/plan",
+        "/rewind",
         "/goal",
     ];
     let builtins_present = expected_builtins
@@ -877,8 +916,8 @@ fn gpui_antigravity() {
     let has_rewind_cmd = slash_rows.iter().any(|r| r == "/rewind");
     shell.clear_field();
     j.guard(
-        "Copy button paints, rewind button is hidden, and slash menu lists Antigravity built-ins without /rewind",
-        copy_painted && !rewind_painted && slash_open && builtins_present && !has_rewind_cmd,
+        "Copy and rewind buttons paint, and slash menu lists Antigravity built-ins including /rewind",
+        copy_painted && rewind_painted && slash_open && builtins_present && has_rewind_cmd,
         json!({
             "copyPainted": copy_painted,
             "rewindPainted": rewind_painted,
@@ -1472,6 +1511,244 @@ done
             "liveKept": live_kept,
             "liveCleared": live_cleared,
             "restarted": restarted,
+        }),
+    );
+
+    j.step("Clicking Rewind to here in an Antigravity chat forks, restores the draft, and shows no warning");
+    let rewind_tab = shell.click(&format!("tab-new:{pane}"))
+        && shell
+            .wait(SETTLE, |d| {
+                d["session"].is_null() && painted(d, "composer:input") && painted(d, "status:model")
+            })
+            .0;
+    shell.click("status:model");
+    let (rw_model_menu, _) = shell.wait(PAINT, |d| {
+        painted(d, "status:model:antigravity:gemini-4-neon")
+    });
+    shell.click("status:model:antigravity:gemini-4-neon");
+    let (rw_model_picked, _) = shell.wait(PAINT, |d| {
+        controls(d)["harness"] == json!("antigravity")
+            && controls(d)["model"]["active"] == json!("antigravity:gemini-4-neon")
+    });
+    let send_and_wait = |shell: &mut Shell, prompt: &str, reply: &str| {
+        shell.fill("composer:input", prompt);
+        shell.click("composer:send");
+        shell.wait(SETTLE, |d| {
+            d["session"]["link"] == json!("attached")
+                && d["session"]["streaming"] == json!(false)
+                && has_row(d, "assistant", reply)
+        })
+    };
+    let (t1_ok, _) = send_and_wait(&mut shell, "ALPHA kept", "echo: ALPHA kept");
+    let (t2_ok, _) = send_and_wait(&mut shell, "BRAVO rewound", "echo: BRAVO rewound");
+    let (t3_ok, d_three) = send_and_wait(&mut shell, "CHARLIE gone", "echo: CHARLIE gone");
+    let rewind_sid = text(&d_three, "/session/id");
+    let reqs_before_click = agy_stub::requests(&sandbox).len();
+    let bravo_id = user_row_id(&d_three, "BRAVO rewound").unwrap_or_default();
+    let bravo_hovered = !bravo_id.is_empty() && shell.hover(&format!("row:{bravo_id}"));
+    let bravo_clicked = !bravo_id.is_empty() && shell.click(&format!("row:{bravo_id}:rewind"));
+    let (click_rewound, d_after_click) = shell.wait(SETTLE, |d| {
+        d["session"]["link"] == json!("attached")
+            && d["session"]["streaming"] == json!(false)
+            && d["session"]["phase"] == json!("inSync")
+            && has_row(d, "user", "ALPHA kept")
+            && !has_row(d, "user", "BRAVO rewound")
+            && !has_row(d, "user", "CHARLIE gone")
+            && d["session"]["composer"]["text"] == json!("BRAVO rewound")
+    });
+    let click_toast = d_after_click["shell"]["toast"]["message"].clone();
+    let click_forks = fork_message_ids(&agy_stub::requests(&sandbox).split_off(reqs_before_click));
+    shell.fill("composer:input", "E2E_RECALL");
+    shell.click("composer:send");
+    let (recalled_done, d_recalled) = shell.wait(SETTLE, |d| {
+        d["session"]["link"] == json!("attached")
+            && d["session"]["streaming"] == json!(false)
+            && d["session"]["rows"].as_array().is_some_and(|rows| {
+                rows.iter().any(|r| {
+                    r["kind"] == "assistant"
+                        && r["text"]
+                            .as_str()
+                            .is_some_and(|t| t.starts_with("earlier=["))
+                })
+            })
+    });
+    let recalled_reply = d_recalled["session"]["rows"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .rev()
+        .find(|r| r["kind"] == "assistant")
+        .and_then(|r| r["text"].as_str())
+        .unwrap_or_default()
+        .to_string();
+    let recalled_ok = recalled_done
+        && recalled_reply.contains("ALPHA kept")
+        && !recalled_reply.contains("BRAVO")
+        && !recalled_reply.contains("CHARLIE");
+    j.guard(
+        "Clicking the rewind button removes the turns, restores the prompt as draft, forks after the kept reply with no warning, and the agent forgets the removed turns",
+        rewind_tab
+            && rw_model_menu
+            && rw_model_picked
+            && t1_ok
+            && t2_ok
+            && t3_ok
+            && bravo_hovered
+            && bravo_clicked
+            && click_rewound
+            && click_toast.is_null()
+            && click_forks == ["step-0"]
+            && recalled_ok,
+        json!({
+            "draft": d_after_click["session"]["composer"]["text"],
+            "toast": click_toast,
+            "forkAfter": click_forks,
+            "agentForgotRemoved": recalled_ok,
+        }),
+    );
+
+    j.step("/rewind in an Antigravity chat rewinds the newest prompt and forks cleanly");
+    let reqs_before_cmd = agy_stub::requests(&sandbox).len();
+    shell.fill("composer:input", "/rewind");
+    shell.click("composer:send");
+    let (cmd_rewound, d_after_cmd) = shell.wait(SETTLE, |d| {
+        d["session"]["link"] == json!("attached")
+            && d["session"]["streaming"] == json!(false)
+            && d["session"]["phase"] == json!("inSync")
+            && has_row(d, "user", "ALPHA kept")
+            && !has_row(d, "user", "E2E_RECALL")
+            && d["session"]["composer"]["text"] == json!("E2E_RECALL")
+    });
+    let cmd_toast = d_after_cmd["shell"]["toast"]["message"].clone();
+    let cmd_forks = fork_message_ids(&agy_stub::requests(&sandbox).split_off(reqs_before_cmd));
+    j.guard(
+        "/rewind cuts the newest turn, restores its text as draft, forks after the kept reply, and shows no warning",
+        cmd_rewound && cmd_toast.is_null() && cmd_forks == ["step-0"],
+        json!({
+            "draft": d_after_cmd["session"]["composer"]["text"],
+            "toast": cmd_toast,
+            "forkAfter": cmd_forks,
+        }),
+    );
+
+    j.step("Rewinding while Antigravity is working cuts the chat and stops the running turn");
+    let (before_busy_ok, _) =
+        send_and_wait(&mut shell, "BRAVO before busy", "echo: BRAVO before busy");
+    shell.fill("composer:input", "E2E_COMMAND_RUNNING busy turn");
+    shell.click("composer:send");
+    let (busy_running, d_busy) = shell.wait(SETTLE, |d| {
+        painted(d, "composer:stop") && has_row(d, "user", "E2E_COMMAND_RUNNING busy turn")
+    });
+    let busy_id = user_row_id(&d_busy, "E2E_COMMAND_RUNNING busy turn").unwrap_or_default();
+    let busy_clicked = !busy_id.is_empty()
+        && shell.hover(&format!("row:{busy_id}"))
+        && shell.click(&format!("row:{busy_id}:rewind"));
+    let (busy_rewound, d_after_busy) = shell.wait(SETTLE, |d| {
+        d["session"]["link"] == json!("attached")
+            && d["session"]["streaming"] == json!(false)
+            && !painted(d, "composer:stop")
+            && has_row(d, "user", "BRAVO before busy")
+            && !has_row(d, "user", "E2E_COMMAND_RUNNING busy turn")
+            && d["session"]["composer"]["text"] == json!("E2E_COMMAND_RUNNING busy turn")
+    });
+    let busy_toast = d_after_busy["shell"]["toast"]["message"].clone();
+    if painted(&d_after_busy, "toast:dismiss") {
+        shell.click("toast:dismiss");
+        shell.wait(PAINT, |d| d["shell"]["toast"].is_null());
+    }
+    j.guard(
+        "Rewinding during a running turn stops it, removes it from the chat, and puts its prompt back in the composer",
+        before_busy_ok && busy_running && busy_clicked && busy_rewound,
+        json!({
+            "draft": d_after_busy["session"]["composer"]["text"],
+            "toast": busy_toast,
+        }),
+    );
+
+    j.step("Rewinding an Antigravity chat whose conversation length disagrees shows the transcript-only notice");
+    shell.fill("composer:input", "E2E_COMMAND_RUNNING mismatch base");
+    shell.click("composer:send");
+    let (mm_running, _) = shell.wait(SETTLE, |d| {
+        painted(d, "composer:stop") && has_row(d, "user", "E2E_COMMAND_RUNNING mismatch base")
+    });
+    shell.fill("composer:input", "joined mid-turn");
+    shell.key("enter");
+    let (mm_joined, _) = shell.wait(PAINT, |d| has_row(d, "user", "joined mid-turn"));
+    agy_stub::release_command(&sandbox);
+    let (mm_idle, d_mm) = shell.wait(SETTLE, |d| {
+        d["session"]["streaming"] == json!(false)
+            && has_row(d, "assistant", "command done, answering: joined mid-turn")
+    });
+    let reqs_before_mm = agy_stub::requests(&sandbox).len();
+    let mm_target = user_row_id(&d_mm, "BRAVO before busy").unwrap_or_default();
+    let mm_clicked = !mm_target.is_empty()
+        && shell.hover(&format!("row:{mm_target}"))
+        && shell.click(&format!("row:{mm_target}:rewind"));
+    let (mm_rewound, d_after_mm) = shell.wait(SETTLE, |d| {
+        d["session"]["link"] == json!("attached")
+            && d["session"]["streaming"] == json!(false)
+            && has_row(d, "user", "ALPHA kept")
+            && !has_row(d, "user", "BRAVO before busy")
+            && d["session"]["composer"]["text"] == json!("BRAVO before busy")
+            && d["shell"]["toast"]["message"] == json!("Rewound the transcript only")
+    });
+    let mm_toast = d_after_mm["shell"]["toast"].clone();
+    let mm_forks = fork_message_ids(&agy_stub::requests(&sandbox).split_off(reqs_before_mm));
+    if painted(&d_after_mm, "toast:dismiss") {
+        shell.click("toast:dismiss");
+        shell.wait(PAINT, |d| d["shell"]["toast"].is_null());
+    }
+    j.guard(
+        "When Antigravity's replayed turn count disagrees with the chat, no fork is sent and the transcript-only warn toast shows",
+        mm_running
+            && mm_joined
+            && mm_idle
+            && mm_clicked
+            && mm_rewound
+            && mm_toast["tone"] == json!("warn")
+            && mm_forks.is_empty(),
+        json!({
+            "toast": mm_toast["message"],
+            "tone": mm_toast["tone"],
+            "forkAfter": mm_forks,
+        }),
+    );
+
+    j.step("Rewinding to the first message resets the Antigravity tab with the prompt as draft");
+    let first_id = user_row_id(&d_after_mm, "ALPHA kept").unwrap_or_default();
+    let first_clicked = !first_id.is_empty()
+        && shell.hover(&format!("row:{first_id}"))
+        && shell.click(&format!("row:{first_id}:rewind"));
+    let (first_reset, d_first_reset) = shell.wait(SETTLE, |d| {
+        d["session"].is_null()
+            && painted(d, "composer:input")
+            && controls(d)["harness"] == json!("antigravity")
+            && unstarted_composer_text(d).as_deref() == Some("ALPHA kept")
+    });
+    let first_toast = d_first_reset["shell"]["toast"]["message"].clone();
+    shell.click("composer:send");
+    let (first_restarted, d_first_new) = shell.wait(SETTLE, |d| {
+        d["session"]["link"] == json!("attached")
+            && d["session"]["streaming"] == json!(false)
+            && d["session"]["id"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty() && id != rewind_sid)
+            && has_row(d, "assistant", "echo: ALPHA kept")
+    });
+    let (first_clean, _) = send_and_wait(&mut shell, "E2E_RECALL", "earlier=[ALPHA kept]");
+    j.guard(
+        "Rewinding the first message unbinds the tab with the prompt in the composer, keeps Antigravity selected with no warning, and sending starts a fresh session",
+        first_clicked
+            && first_reset
+            && first_toast.is_null()
+            && first_restarted
+            && first_clean,
+        json!({
+            "resetDraft": unstarted_composer_text(&d_first_reset),
+            "resetHarness": controls(&d_first_reset)["harness"],
+            "toast": first_toast,
+            "newSession": d_first_new["session"]["id"] != json!(rewind_sid),
+            "freshMemory": first_clean,
         }),
     );
 

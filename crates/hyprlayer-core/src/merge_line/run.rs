@@ -149,6 +149,7 @@ impl Entry {
     fn waits_again(&mut self) {
         self.status = Status::Waiting;
         self.went_out = None;
+        self.prior = None;
         self.note.agent_since = None;
         self.note.owed = false;
     }
@@ -160,6 +161,7 @@ impl Entry {
         };
         self.status = status;
         self.went_out = Some(at);
+        self.prior = None;
     }
 }
 
@@ -208,6 +210,22 @@ impl Line {
                 e.checks_pending = s.checks == SeenChecks::Running || e.awaits != Awaits::Nothing;
                 if s.own {
                     e.trusted = Some(s.head.clone());
+                }
+                if let Some(prior) = &e.prior {
+                    let stale = match &prior.status {
+                        Status::Failed { .. } | Status::Conflict { .. } => prior.at.head != s.head,
+                        Status::Blocked {
+                            block: MergeBlock::Refused,
+                            ..
+                        } => prior.at.head != s.head || prior.at.facts != s.facts,
+                        Status::Blocked { .. } => {
+                            prior.at.head != s.head || !matches!(s.ready, Ready::Blocked(..))
+                        }
+                        _ => true,
+                    };
+                    if stale {
+                        e.prior = None;
+                    }
                 }
             }
         }
@@ -288,7 +306,9 @@ impl Line {
                 && matches!(e.status, Status::Conflict { .. } | Status::Blocked { .. })
                 && e.may_return(s, now)
             {
+                let prior = e.prior.take();
                 e.waits_again();
+                e.prior = prior;
             }
         }
         while let Some(at) = self.out.iter().position(|e| {
@@ -345,6 +365,7 @@ impl Line {
         }
         merged.status = Status::Merged { at: now };
         merged.note = Note::default();
+        merged.prior = None;
         self.entries.retain(|e| e.workstream_id != id);
         self.out.retain(|e| e.workstream_id != id);
         self.out.push(merged);
@@ -376,9 +397,11 @@ impl Line {
     }
 
     fn hold_for_checks(&mut self, id: &str, status: Status, at: WentOut) {
+        let prior = self.entry(id).and_then(|e| e.prior.clone());
         self.hold_in_place(id, status, at, false);
         if let Some(e) = self.entries.iter_mut().find(|e| e.workstream_id == id) {
             e.awaits = Awaits::Checks;
+            e.prior = prior;
         }
     }
 
@@ -443,6 +466,15 @@ impl Line {
             && self.stop.is_none()
             && !matches!(self.owe, Owe::CheckNow { .. });
         if may {
+            for e in &mut self.entries {
+                if group
+                    .steps
+                    .iter()
+                    .any(|s| s.workstream_id == e.workstream_id)
+                {
+                    e.prior = None;
+                }
+            }
             self.group = Some(group);
         }
         may
