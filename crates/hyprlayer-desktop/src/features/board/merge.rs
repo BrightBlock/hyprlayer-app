@@ -726,6 +726,7 @@ pub(super) struct MenuContext {
     pub join_has_waiting: bool,
     pub base_pr: Option<u32>,
     pub titles: HashMap<String, String>,
+    pub include_separator: bool,
 }
 
 pub(super) struct InLineMenu {
@@ -792,6 +793,7 @@ impl MenuContext {
             join_has_waiting,
             base_pr,
             titles: all_titles,
+            include_separator: true,
         }
     }
 }
@@ -820,7 +822,11 @@ pub(super) fn append_merge_menu_items(
         if !show_next && !show_after && !show_take_out && !show_resume {
             return menu;
         }
-        let mut menu = menu.separator();
+        let mut menu = if ctx.include_separator {
+            menu.separator()
+        } else {
+            menu
+        };
         if show_resume {
             let (board, project, target, approval) = (
                 board.clone(),
@@ -913,7 +919,11 @@ pub(super) fn append_merge_menu_items(
         return menu;
     }
     let (title, pr_number) = (ctx.title, ctx.pr_number);
-    let mut menu = menu.separator();
+    let mut menu = if ctx.include_separator {
+        menu.separator()
+    } else {
+        menu
+    };
     {
         let (board, id, title) = (board.clone(), id.clone(), title.clone());
         menu = menu.item(

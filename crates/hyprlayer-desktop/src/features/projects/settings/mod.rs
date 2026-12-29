@@ -226,6 +226,9 @@ pub struct ProjectSettings {
     body: ScrollHandle,
     page: view::Page,
     focus: FocusHandle,
+    read_only: bool,
+    scroll_check_passes: u8,
+    last_view: Option<(gpui::Size<gpui::Pixels>, gpui::Pixels)>,
     _subs: Vec<Subscription>,
 }
 
@@ -305,6 +308,9 @@ impl ProjectSettings {
             },
             icon: icon::IconCard::new(nav.sidebar.clone()),
             focus: cx.focus_handle(),
+            read_only: false,
+            scroll_check_passes: 0,
+            last_view: None,
             _subs: vec![cx.on_release(|this: &mut Self, cx| this.flush(cx))],
         };
         let watched = [
@@ -315,6 +321,73 @@ impl ProjectSettings {
         this._subs.extend(watched);
         this.load_detail(window, cx);
         this.check(window, cx);
+        this
+    }
+
+    fn new_read_only(
+        path: Option<&str>,
+        nav: &Navigation,
+        nav_weak: WeakEntity<Navigation>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut this = Self {
+            path: path.unwrap_or_default().to_string(),
+            nav: nav_weak,
+            connection: nav.connection.clone(),
+            io: nav.io.clone(),
+            this: cx.weak_entity(),
+            detail: Load::Loading,
+            files: None,
+            types: None,
+            lead: LeadCard {
+                leads: nav.leads.clone(),
+                store: nav.services.settings.clone(),
+                save: Save::Idle,
+            },
+            body: ScrollHandle::new(),
+            page: view::Page::Scripts,
+            scripts: Scripts {
+                saved: Load::Loading,
+                draft: None,
+                editors: Vec::new(),
+                save: Save::Idle,
+                saved_once: false,
+                sent: 0,
+                check_in_flight: 0,
+                pending: None,
+                timer: None,
+            },
+            merge_method: None,
+            health: Health {
+                read: Load::Loading,
+                checking: false,
+                runs: 0,
+            },
+            icon: icon::IconCard::new(nav.sidebar.clone()),
+            focus: cx.focus_handle(),
+            read_only: true,
+            scroll_check_passes: 2,
+            last_view: None,
+            _subs: Vec::new(),
+        };
+        match path {
+            Some(_) => this.load_detail(window, cx),
+            None => {
+                let sample = crate::features::tour::practice::sample_project_inspection();
+                this.path = sample.project.path.clone();
+                this.detail = Load::Ready(sample);
+                this.merge_method = Some(MergeCard {
+                    read: Load::Ready(MergeMethod::Squash),
+                    save: Save::Idle,
+                });
+                this.scripts.saved = Load::Ready(ScriptSettings {
+                    check: Some("cargo test".to_string()),
+                    ..ScriptSettings::default()
+                });
+                this.seed_scripts(window, cx);
+            }
+        }
         this
     }
 
@@ -367,6 +440,17 @@ impl ProjectSettings {
     /// The cards, as `ProjectSettingsDialog` mounts them once the detail lands.
     fn mount(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.detail.ready().is_none() {
+            return;
+        }
+        if self.read_only {
+            if is_git(&self.detail) && self.merge_line_enabled(cx) {
+                self.merge_method = Some(MergeCard {
+                    read: Load::Loading,
+                    save: Save::Idle,
+                });
+                self.load_merge_method(window, cx);
+            }
+            self.load_scripts(window, cx);
             return;
         }
         if is_git(&self.detail) {
@@ -423,6 +507,9 @@ impl ProjectSettings {
     }
 
     pub(super) fn merge_line_enabled(&self, cx: &App) -> bool {
+        if self.read_only {
+            return true;
+        }
         cx.try_global::<crate::services::Services>()
             .is_some_and(|s| s.merge_lines.read(cx).enabled(cx))
     }
@@ -458,6 +545,9 @@ impl ProjectSettings {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.read_only {
+            return;
+        }
         let Some(card) = self.merge_method.as_mut() else {
             return;
         };
@@ -511,6 +601,9 @@ impl ProjectSettings {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.read_only {
+            return;
+        }
         self.lead.save = Save::Pending;
         self.call(
             move |c, path| async move {
@@ -538,6 +631,9 @@ impl ProjectSettings {
     }
 
     fn set_remote_control(&mut self, enabled: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
         self.lead.save = Save::Pending;
         self.call(
             move |c, path| async move { c.set_lead_remote_control(path, enabled).await },
@@ -615,6 +711,9 @@ impl ProjectSettings {
     }
 
     fn set_follows_rules_file(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
         let path = self.path.clone();
         let scope = if on {
             LeadRuleScope::InheritAndFile
@@ -670,6 +769,9 @@ impl ProjectSettings {
     }
 
     fn save_files(&mut self, next: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
         let Some(files) = self.files.as_mut() else {
             return;
         };
@@ -736,6 +838,9 @@ impl ProjectSettings {
     }
 
     fn save_types(&mut self, next: Vec<BranchPrefix>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
         let Some(types) = self.types.as_mut() else {
             return;
         };
@@ -786,7 +891,9 @@ impl ProjectSettings {
         self.call(
             |c, path| async move { c.get_scripts(path).await },
             |this, result, window, cx| {
-                if let Ok(scripts) = &result {
+                if !this.read_only
+                    && let Ok(scripts) = &result
+                {
                     this.sync_dock_scripts(scripts.clone(), cx);
                 }
                 this.scripts.saved = result.into();
@@ -806,41 +913,52 @@ impl ProjectSettings {
             return;
         }
         let t = tokens(cx);
-        let slots: &[ScriptSlot] = if self.is_git_backed() && self.merge_line_enabled(cx) {
-            &MERGE_SLOTS
-        } else {
-            &BASE_SLOTS
-        };
+        let slots: &[ScriptSlot] =
+            if self.read_only || (self.is_git_backed() && self.merge_line_enabled(cx)) {
+                &MERGE_SLOTS
+            } else {
+                &BASE_SLOTS
+            };
+        let read_only = self.read_only;
         let editors = slots
             .iter()
             .map(|&kind| {
                 let state = script::state(
                     script(&saved, kind),
                     view::placeholder(kind),
+                    read_only,
                     &t,
                     window,
                     cx,
                 );
-                self._subs.push(cx.subscribe_in(
-                    &state,
-                    window,
-                    move |this, state, e: &InputEvent, _, cx| {
-                        if matches!(e, InputEvent::Change) {
-                            let value = state.read(cx).value().to_string();
-                            let t = tokens(cx);
-                            state.update(cx, |s, cx| script::highlight(s, &t, cx));
-                            this.edit_script(kind, value, cx);
-                        }
-                    },
-                ));
+                if !read_only {
+                    self._subs.push(cx.subscribe_in(
+                        &state,
+                        window,
+                        move |this, state, e: &InputEvent, _, cx| {
+                            if matches!(e, InputEvent::Change) {
+                                let value = state.read(cx).value().to_string();
+                                let t = tokens(cx);
+                                state.update(cx, |s, cx| script::highlight(s, &t, cx));
+                                this.edit_script(kind, value, cx);
+                            }
+                        },
+                    ));
+                }
                 (kind, state)
             })
             .collect();
         self.scripts.editors = editors;
         self.scripts.draft = Some(saved);
+        if self.read_only {
+            self.scroll_check_passes = 2;
+        }
     }
 
     fn edit_script(&mut self, kind: ScriptSlot, value: String, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
         let Some(draft) = self.scripts.draft.as_ref() else {
             return;
         };
@@ -872,6 +990,9 @@ impl ProjectSettings {
     }
 
     fn save_scripts(&mut self, next: ScriptSettings, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
         self.scripts.sent += 1;
         let seq = self.scripts.sent;
         self.scripts.save = Save::Pending;
@@ -925,6 +1046,9 @@ impl ProjectSettings {
 
     /// The unmount effect: an armed autosave sends now, even as the dialog goes away.
     fn flush(&mut self, cx: &mut App) {
+        if self.read_only {
+            return;
+        }
         self.scripts.timer = None;
         let (Some(next), Some(client)) = (
             self.scripts.pending.take(),
@@ -982,6 +1106,9 @@ impl ProjectSettings {
 
     /// Shows `page` from its top. Focus leaves for the dialog, since the field that held it may be gone.
     fn select(&mut self, page: view::Page, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
         self.page = page;
         self.body.set_offset(gpui::Point::default());
         self.focus.focus(window, cx);
@@ -1070,6 +1197,17 @@ impl ProjectSettings {
                 "error": error(self.scripts.saved.error()),
                 "saved": self.scripts.saved.ready(),
                 "draft": self.scripts.draft,
+                "shown": self
+                    .scripts
+                    .editors
+                    .iter()
+                    .map(|(slot, state)| {
+                        (
+                            slot.as_str().to_string(),
+                            Value::String(state.read(cx).value().to_string()),
+                        )
+                    })
+                    .collect::<serde_json::Map<String, Value>>(),
                 "status": self.scripts.status(),
                 "pending": self.scripts.pending.is_some(),
                 "saveError": error(self.scripts.save.error()),
@@ -1101,6 +1239,9 @@ impl ProjectSettings {
 impl Navigation {
     /// `ProjectSettingsDialog` for `path`, one at a time.
     pub fn project_settings(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.in_practice(cx) {
+            return;
+        }
         if self
             .project_settings_dialog
             .as_ref()
@@ -1133,5 +1274,39 @@ impl Navigation {
                 })
                 .content(move |c, _, _| c.p_0().min_h_0().child(content.clone()))
         });
+    }
+
+    pub(crate) fn open_tour_project_settings(
+        &mut self,
+        path: Option<&str>,
+        on_close: impl Fn(&mut App) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<ProjectSettings> {
+        let nav_weak = cx.weak_entity();
+        let settings =
+            cx.new(|cx| ProjectSettings::new_read_only(path, self, nav_weak, window, cx));
+        self.project_settings_dialog = Some(settings.downgrade());
+        let on_close = std::rc::Rc::new(on_close);
+        hyprlayer_ui::dialog::open(window, cx, move |dialog, window, cx| {
+            let t = tokens(cx);
+            let content = settings.clone();
+            let on_close = on_close.clone();
+            sized(dialog, Size::X4, window)
+                .h(zpx(720.0))
+                .centered()
+                .overlay_closable(false)
+                .close_button(false)
+                .p_0()
+                .rounded(zpx(5.0))
+                .bg(t.panel)
+                .on_ok(|_, _, _| false)
+                .on_close(move |_, _, cx| on_close(cx))
+                .content(move |c, _, _| c.p_0().min_h_0().child(content.clone()))
+        });
+        self.project_settings_dialog
+            .as_ref()
+            .and_then(WeakEntity::upgrade)
+            .expect("tour project settings dialog")
     }
 }

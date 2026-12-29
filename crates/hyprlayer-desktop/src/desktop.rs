@@ -710,29 +710,61 @@ impl Render for Desktop {
         let shell = !blocked && matches!(self.setup, Setup::Hidden);
         let tour_active = shell && self.tour.read(cx).active_step();
         Anchors::begin(cx, tour_active);
-        let tour = shell.then(|| self.tour.clone());
+        let tour = shell.then(|| {
+            let over_dialog = self.tour.read(cx).over_dialog();
+            let el = self.tour.clone();
+            if over_dialog {
+                gpui::deferred(el).with_priority(100).into_any_element()
+            } else {
+                el.into_any_element()
+            }
+        });
         let body = match &self.setup {
             Setup::Shown(wizard, _) => wizard.clone().into_any_element(),
             Setup::Hidden => self.navigation.clone().into_any_element(),
         };
+        let practice = shell && self.navigation.read(cx).in_practice(cx);
         root(t)
-            // Esc pauses a running step before the shell's Dismiss sees it.
             .when(shell, |el| {
                 el.capture_action(cx.listener(|this, _: &Dismiss, _, cx| {
                     if this.tour.read(cx).active_step() {
-                        this.tour.update(cx, |t, cx| t.pause(cx));
-                        cx.stop_propagation();
+                        let board = this.navigation.read(cx).board.clone();
+                        if board.read(cx).is_dragging() {
+                            board.update(cx, |b, cx| b.cancel_drag(cx));
+                            cx.stop_propagation();
+                            return;
+                        }
+                        if board.read(cx).context_menu_open() {
+                            return;
+                        }
+                        if this.navigation.read(cx).status_open {
+                            this.navigation.update(cx, |n, cx| {
+                                n.status_open = false;
+                                cx.notify();
+                            });
+                            cx.stop_propagation();
+                            return;
+                        }
+                        let topmost = this.navigation.update(cx, |n, cx| n.tour_is_topmost(cx));
+                        if topmost {
+                            this.tour.update(cx, |t, cx| t.pause(cx));
+                            cx.stop_propagation();
+                        }
                     }
                 }))
-                .on_action(cx.listener(|this, _: &HelpTour, _, cx| {
-                    this.tour.update(cx, |t, cx| t.take_the_tour(cx))
-                }))
-                .on_action(cx.listener(|this, _: &HelpWhatsNew, _, cx| {
-                    this.tour.update(cx, |t, cx| t.show_whats_new(cx))
-                }))
-                .on_action(cx.listener(|this, _: &HelpResumeTour, _, cx| {
-                    this.tour.update(cx, |t, cx| t.resume(cx))
-                }))
+                .when(!practice, |el| {
+                    el.on_action(cx.listener(|this, _: &HelpTour, _, cx| {
+                        this.tour.update(cx, |t, cx| t.take_the_tour(cx))
+                    }))
+                    .on_action(cx.listener(|this, _: &HelpWhatsNew, _, cx| {
+                        this.tour.update(cx, |t, cx| t.show_whats_new(cx))
+                    }))
+                    .on_action(cx.listener(
+                        |this, _: &HelpResumeTour, _, cx| {
+                            this.tour.update(cx, |t, cx| t.resume(cx))
+                        },
+                    ))
+                })
             })
             .child(body)
             .child(self.hosts_layer.clone())

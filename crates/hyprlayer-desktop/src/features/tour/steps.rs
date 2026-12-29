@@ -6,23 +6,30 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "camelCase")]
 pub enum TourPath {
     FirstRun,
-    WhatsNew,
+    MergeQueue,
 }
 
 impl TourPath {
-    pub const ALL: [Self; 2] = [Self::FirstRun, Self::WhatsNew];
+    pub const ALL: [Self; 2] = [Self::FirstRun, Self::MergeQueue];
 
     pub fn other(self) -> Self {
         match self {
-            Self::FirstRun => Self::WhatsNew,
-            Self::WhatsNew => Self::FirstRun,
+            Self::FirstRun => Self::MergeQueue,
+            Self::MergeQueue => Self::FirstRun,
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::FirstRun => "Lead Engineer",
+            Self::MergeQueue => "Merge queue",
         }
     }
 
     pub fn label(self) -> &'static str {
         match self {
             Self::FirstRun => "First run",
-            Self::WhatsNew => "What’s new",
+            Self::MergeQueue => "Merge queue",
         }
     }
 }
@@ -35,13 +42,16 @@ pub enum Anchor {
     LeadDockHeader,
     LeadDockExpand,
     LeadDockInput,
-    LeadDockRemote,
     LeadPanelRunning,
     LeadPanelQueue,
     LeadPanelHost,
     LeadPanelEdge,
     AgentTab,
     StatusbarServer,
+    PracticeReview,
+    PracticeOk,
+    ProjectSettingsCheck,
+    ProjectSettingsMerge,
 }
 
 impl Anchor {
@@ -53,13 +63,16 @@ impl Anchor {
             Self::LeadDockHeader => "lead.dock.header",
             Self::LeadDockExpand => "lead.dock.expand",
             Self::LeadDockInput => "lead.dock.input",
-            Self::LeadDockRemote => "lead.dock.remote",
             Self::LeadPanelRunning => "lead.panel.running",
             Self::LeadPanelQueue => "lead.panel.queue",
             Self::LeadPanelHost => "lead.panel.host",
             Self::LeadPanelEdge => "lead.panel.edge",
             Self::AgentTab => "agent.tab",
             Self::StatusbarServer => "statusbar.server",
+            Self::PracticeReview => "practice.review",
+            Self::PracticeOk => "practice.ok",
+            Self::ProjectSettingsCheck => "project.settings.check",
+            Self::ProjectSettingsMerge => "project.settings.merge",
         }
     }
 }
@@ -99,6 +112,8 @@ pub enum Reveal {
     ProjectBoard,
     LeadExpanded,
     TourAgentTab,
+    PracticeBoard,
+    ProjectSettingsCheck,
 }
 
 /// The existing signal that completes a TRY IT step.
@@ -111,6 +126,10 @@ pub enum Signal {
     AgentSpawned,
     LeadPanelAdjusted,
     LeadAnswered,
+    PracticeAdded,
+    PracticeOrdered,
+    PracticeChecked,
+    PracticeMerged,
 }
 
 /// What must hold before the step can run in place.
@@ -177,9 +196,8 @@ pub const SAFE_FIRST_TASK: &str = concat!(
     "Read only: no edits, commits or PRs. Archive its workstream when it reports back."
 );
 
-/// The last release before the tour: an upgrade with no tour store saw this one.
-pub const PRE_TOUR_VERSION: &str = "0.8.24";
 const LEAD_RELEASE: &str = "0.8.25";
+const MERGE_QUEUE_RELEASE: &str = "0.11.0";
 
 const FIRST_RUN_TAIL: &str = "Take the tour again any time from Help in quick settings.";
 
@@ -417,96 +435,113 @@ pub static STEPS: &[Step] = &[
         ..STEP
     },
     Step {
-        id: "wn.remote",
-        path: TourPath::WhatsNew,
-        feature: "lead.remoteControl",
-        anchor: Some(Anchor::LeadDockRemote),
-        side: Side::Top,
-        reveal: Reveal::ProjectBoard,
-        needs: &[Need::Server, Need::Project, Need::Lead],
-        title: "Reach the Lead from your phone",
+        id: "mq.intro",
+        path: TourPath::MergeQueue,
+        feature: "mq.intro",
+        since: MERGE_QUEUE_RELEASE,
+        reveal: Reveal::PracticeBoard,
+        title: "Finished work, merged in order",
         body: concat!(
-            "Turn on Remote Control and this Lead shows up in the Claude app. Open in Claude and Copy link appear ",
-            "here once the Lead is running."
+            "When pull requests are ready, put them in the merge queue. It tests them together, then merges them one ",
+            "at a time, in the order you see.\n\nIf one breaks the others, the queue finds it before it reaches your ",
+            "main branch."
         ),
+        note: Some("Try it on a practice board. Nothing here touches GitHub or your project."),
         ..STEP
     },
     Step {
-        id: "wn.resume",
-        path: TourPath::WhatsNew,
-        feature: "agents.resume",
-        anchor: Some(Anchor::AgentTab),
-        anchor_optional: true,
+        id: "mq.add",
+        path: TourPath::MergeQueue,
+        feature: "mq.add",
+        since: MERGE_QUEUE_RELEASE,
+        anchor: Some(Anchor::PracticeReview),
+        side: Side::Left,
+        reveal: Reveal::PracticeBoard,
+        title: "Put a card in the queue",
+        body: "The numbers are the merge order. A card without a number isn’t in the queue.\n\nDrag a card up into the queue to add it.",
+        try_it: Some(TryIt {
+            signal: Signal::PracticeAdded,
+            waiting: "Drag Export to CSV into the queue",
+            done: "Export to CSV is in the queue",
+            prompt: None,
+            prompt_label: None,
+        }),
+        ..STEP
+    },
+    Step {
+        id: "mq.order",
+        path: TourPath::MergeQueue,
+        feature: "mq.order",
+        since: MERGE_QUEUE_RELEASE,
+        anchor: Some(Anchor::PracticeReview),
+        side: Side::Left,
+        reveal: Reveal::PracticeBoard,
+        title: "Change the order",
+        body: "Drag a card up or down, or right-click it and pick Merge next. The numbers follow.\n\nTake out of queue removes it.",
+        try_it: Some(TryIt {
+            signal: Signal::PracticeOrdered,
+            waiting: "Move Export to CSV to number 1",
+            done: "Export to CSV merges first",
+            prompt: None,
+            prompt_label: None,
+        }),
+        ..STEP
+    },
+    Step {
+        id: "mq.check",
+        path: TourPath::MergeQueue,
+        feature: "mq.check",
+        since: MERGE_QUEUE_RELEASE,
+        anchor: Some(Anchor::PracticeReview),
+        side: Side::Left,
+        reveal: Reveal::PracticeBoard,
+        title: "Watch the check",
+        body: "The bright cards are tested together.\n\nIf one fails, it drops out of the queue and the rest go on. Click Check failed on its card to see why.",
+        try_it: Some(TryIt {
+            signal: Signal::PracticeChecked,
+            waiting: "Checking 3 cards",
+            done: "Faster search is out. The rest go on.",
+            prompt: None,
+            prompt_label: None,
+        }),
+        ..STEP
+    },
+    Step {
+        id: "mq.ok",
+        path: TourPath::MergeQueue,
+        feature: "mq.ok",
+        since: MERGE_QUEUE_RELEASE,
+        anchor: Some(Anchor::PracticeOk),
         side: Side::Bottom,
-        needs: &[Need::Server],
-        title: "Agents pick up where they left off",
-        body: concat!(
-            "If the server restarts, a terminal agent that was mid-turn resumes in its own tab and conversation. Only ",
-            "the tab you’re looking at resizes an agent’s terminal, so a second window can’t squash it."
-        ),
+        reveal: Reveal::PracticeBoard,
+        title: "Give the OK",
+        body: "Cards that pass wait for your OK. One click merges the whole group, in order.\n\nWhen your Lead runs in bypass mode, they merge without asking.",
+        try_it: Some(TryIt {
+            signal: Signal::PracticeMerged,
+            waiting: "Click Merge both",
+            done: "Both are merged",
+            prompt: None,
+            prompt_label: None,
+        }),
         ..STEP
     },
     Step {
-        id: "wn.server",
-        path: TourPath::WhatsNew,
-        feature: "server.button",
-        anchor: Some(Anchor::StatusbarServer),
+        id: "mq.settings",
+        path: TourPath::MergeQueue,
+        feature: "mq.settings",
+        since: MERGE_QUEUE_RELEASE,
+        anchor: Some(Anchor::ProjectSettingsCheck),
+        also: Some(Also {
+            anchor: Anchor::ProjectSettingsMerge,
+            label: "",
+        }),
         side: Side::Top,
-        title: "Your server, at a glance",
-        body: concat!(
-            "The app is a client of a hyprlayer-server, on this machine or over ssh. Click the Server button for that ",
-            "host’s CPU, memory and running agents, or to switch servers. Turn on Show server stats in status bar, in ",
-            "quick settings, to keep them on the button."
-        ),
+        reveal: Reveal::ProjectSettingsCheck,
+        title: "Set it up for your project",
+        body: "The queue runs Check before it merges. Leave it empty to rely on GitHub’s checks alone.\n\nUnder Merge, choose squash, merge or rebase.",
         ..STEP
     },
 ];
-
-pub struct CardIntro {
-    pub title: &'static str,
-    pub body: &'static str,
-    pub note: &'static str,
-}
-
-/// The what's-new card's lead-in per version: what a user upgrading from it has never seen.
-pub fn card_intro(version: &str) -> Option<CardIntro> {
-    (version == LEAD_RELEASE).then_some(CardIntro {
-        title: "Meet the Lead Engineer",
-        body: concat!(
-            "Every project now has a Lead Engineer: an engineering lead you talk to. Say what you want. It plans the ",
-            "work, starts agents in their own workstreams, brings you their questions, and merges what validates. It ",
-            "never writes code itself."
-        ),
-        note: "One small read-only job. Nothing in your checkout changes.",
-    })
-}
-
-/// The card's one-liner per step.
-pub fn card_line(id: &str) -> Option<&'static str> {
-    match id {
-        "wn.remote" => Some("Reach the Lead from the Claude app on your phone."),
-        "wn.resume" => Some("In their own tabs, mid-conversation."),
-        "wn.server" => Some("CPU, memory and agents for the server you’re on."),
-        _ => None,
-    }
-}
-
-pub fn card_title(id: &str) -> Option<&'static str> {
-    match id {
-        "wn.remote" => Some("Remote Control"),
-        "wn.resume" => Some("Agents resume after a restart"),
-        "wn.server" => Some("Server stats in the status bar"),
-        _ => None,
-    }
-}
-
-/// The card's "Also" line per version: no step, no anchor.
-pub fn also_new(version: &str) -> Option<&'static str> {
-    (version == LEAD_RELEASE).then_some(concat!(
-        "OpenCode 2.4, with sign-in under Settings → OpenCode. Long chats open faster, and busy indicators hold ",
-        "still when the GPU can’t composite."
-    ))
-}
 
 pub fn by_id(id: &str) -> Option<&'static Step> {
     STEPS.iter().find(|s| s.id == id)

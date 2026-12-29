@@ -38,7 +38,7 @@
               },
               {
                 "enabled": true,
-                "meta": "9 steps",
+                "meta": "2 tours",
                 "to": "tour"
               },
               {
@@ -271,11 +271,11 @@
             "releaseNotes": true,
             "tour": "fr.intro"
           },
-          "guard": "Take the tour starts first run at its intro, and What's new opens this release's notes",
+          "guard": "Take the tour opens the picker for Lead Engineer and Merge queue, and What's new opens this release's notes",
           "ok": true
         }
       ],
-      "step": "Take the tour and What's new open the tour and the notes, and close the popover"
+      "step": "Take the tour opens the tour picker, and What's new opens the release notes"
     },
     {
       "guards": [

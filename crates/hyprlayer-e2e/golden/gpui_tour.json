@@ -365,6 +365,25 @@
         }
       ],
       "step": "clicking a project that opens a remembered workstream does not tick the Lead dock step"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "downOk": true,
+            "jOk": true,
+            "leadShown": true,
+            "reviewOpen": true,
+            "reviewTourPaused": true,
+            "searchAfterReviewTour": true,
+            "selected": "a.rs",
+            "vOk": true
+          },
+          "guard": "Down, j, and v work in Review while a Lead tour step shows, and Escape + search still work after",
+          "ok": true
+        }
+      ],
+      "step": "Review keyboard shortcuts (Down, j, v) keep working while a Lead tour step shows"
     }
   ]
 }

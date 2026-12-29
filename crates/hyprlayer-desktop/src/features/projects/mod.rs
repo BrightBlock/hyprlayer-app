@@ -112,6 +112,7 @@ pub(crate) struct SidebarProps {
     pub drawer_open: bool,
     pub sidebar_collapsed: bool,
     pub setup_required: bool,
+    pub practice: bool,
     pub pins: Vec<String>,
     pub collapsed_parents: BTreeSet<String>,
     pub archiving: BTreeSet<String>,
@@ -129,6 +130,7 @@ impl Default for SidebarProps {
             drawer_open: false,
             sidebar_collapsed: false,
             setup_required: false,
+            practice: false,
             pins: Vec::new(),
             collapsed_parents: BTreeSet::new(),
             archiving: BTreeSet::new(),
@@ -880,6 +882,27 @@ impl Sidebar {
         let Some(project) = project else {
             return row.into_any_element();
         };
+        if self.props.practice {
+            return row
+                .child(
+                    div()
+                        .min_w_0()
+                        .px(zpx(8.0))
+                        .flex()
+                        .items_center()
+                        .gap(zpx(6.0))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .typed(Type::Title)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.ink)
+                                .child(project.mapped_name.clone()),
+                        ),
+                )
+                .into_any_element();
+        }
         let path = project.path.clone();
         let nav = self.nav.clone();
         let name = Button::new("projects-menu")
@@ -1116,7 +1139,8 @@ impl Sidebar {
         let collapsed = self.props.collapsed_parents.contains(&id);
         let pinned = self.props.pins.contains(&id);
         let archiving = self.props.archiving.contains(&id);
-        let toggle = (children > 0).then(|| {
+        let practice = self.props.practice;
+        let toggle = (children > 0 && !practice).then(|| {
             let id = id.clone();
             div()
                 .id(SharedString::from(format!("workstreams-toggle:{id}")))
@@ -1208,7 +1232,8 @@ impl Sidebar {
             text: branch_line(w),
         };
         let lines = row::lines(&id, w.item.title.clone(), marks, status, place, t);
-        let el =
+        let el = tracked(
+            key.clone(),
             row::row(
                 SharedString::from(key.clone()),
                 hue,
@@ -1223,8 +1248,12 @@ impl Sidebar {
                 move |_, _, cx| {
                     let _ = nav.update(cx, |this, cx| this.open_workstream(&id, cx));
                 }
-            })
-            .context_menu({
+            }),
+        );
+        let el: AnyElement = if practice {
+            el.into_any_element()
+        } else {
+            el.context_menu({
                 let id = id.clone();
                 let title = w.item.title.clone();
                 let broken = w.git.exists && w.git.thoughts == LinkStatus::Broken;
@@ -1281,11 +1310,13 @@ impl Sidebar {
                         ),
                     )
                 }
-            });
+            })
+            .into_any_element()
+        };
         div()
             .w_full()
             .pl(zpx(row::INDENT * depth as f32))
-            .child(tracked(key, el))
+            .child(el)
             .into_any_element()
     }
 }
@@ -1451,7 +1482,8 @@ impl Sidebar {
             Some(drag) => rail_drag::preview_order(&ordered, drag),
             None => ordered,
         };
-        let can_drag = projects.len() > 1;
+        let practice = self.props.practice;
+        let can_drag = projects.len() > 1 && !practice;
         let dragged_slot = self
             .rail_drag
             .as_ref()
@@ -1542,56 +1574,52 @@ impl Sidebar {
                     t,
                     None,
                     |tile| {
+                        let tile = tile
+                            .on_click(move |_, _, cx| {
+                                let _ = click_sidebar.update(cx, |this, _| {
+                                    this.clear_rail_press();
+                                });
+                                let _ = nav.update(cx, |n, cx| n.open_project(&path, cx));
+                            })
+                            .when(can_drag, |el| {
+                                let ghost_sidebar = drag_sidebar.clone();
+                                el.on_mouse_down(MouseButton::Left, move |e, _, cx| {
+                                    let _ = press_sidebar.update(cx, |this, _| {
+                                        this.record_rail_press(press_path.clone(), e.position);
+                                    });
+                                })
+                                .on_drag(
+                                    rail_drag::DraggedProject { path: drag_path },
+                                    move |dragged, _, window, cx| {
+                                        let _ = drag_sidebar.update(cx, |this, cx| {
+                                            this.begin_rail_drag(dragged.path.clone(), window, cx);
+                                        });
+                                        cx.new(|_| {
+                                            rail_drag::DraggedProjectTile::new(
+                                                ghost_sidebar.clone(),
+                                                drag_face.clone(),
+                                                drag_name.clone(),
+                                                dragged.path.clone(),
+                                                needs,
+                                            )
+                                        })
+                                    },
+                                )
+                            })
+                            .child(body);
+                        let tile: AnyElement = if practice {
+                            tile.into_any_element()
+                        } else {
+                            tile.context_menu(move |menu, window, _| {
+                                project_menu(sized_menu(menu, window), &menu_nav, &menu_path, true)
+                            })
+                            .into_any_element()
+                        };
                         div()
                             .relative()
                             .flex_none()
                             .size(zpx(TILE))
-                            .child(
-                                tile.on_click(move |_, _, cx| {
-                                    let _ = click_sidebar.update(cx, |this, _| {
-                                        this.clear_rail_press();
-                                    });
-                                    let _ = nav.update(cx, |n, cx| n.open_project(&path, cx));
-                                })
-                                .when(can_drag, |el| {
-                                    let ghost_sidebar = drag_sidebar.clone();
-                                    el.on_mouse_down(MouseButton::Left, move |e, _, cx| {
-                                        let _ = press_sidebar.update(cx, |this, _| {
-                                            this.record_rail_press(press_path.clone(), e.position);
-                                        });
-                                    })
-                                    .on_drag(
-                                        rail_drag::DraggedProject { path: drag_path },
-                                        move |dragged, _, window, cx| {
-                                            let _ = drag_sidebar.update(cx, |this, cx| {
-                                                this.begin_rail_drag(
-                                                    dragged.path.clone(),
-                                                    window,
-                                                    cx,
-                                                );
-                                            });
-                                            cx.new(|_| {
-                                                rail_drag::DraggedProjectTile::new(
-                                                    ghost_sidebar.clone(),
-                                                    drag_face.clone(),
-                                                    drag_name.clone(),
-                                                    dragged.path.clone(),
-                                                    needs,
-                                                )
-                                            })
-                                        },
-                                    )
-                                })
-                                .context_menu(move |menu, window, _| {
-                                    project_menu(
-                                        sized_menu(menu, window),
-                                        &menu_nav,
-                                        &menu_path,
-                                        true,
-                                    )
-                                })
-                                .child(body),
-                            )
+                            .child(tile)
                             .children(badge)
                     },
                 )
@@ -1612,10 +1640,12 @@ impl Sidebar {
                     None,
                     |tile| {
                         let nav = nav.clone();
-                        tile.on_click(move |_, window, cx| {
-                            let _ = nav.update(cx, |this, cx| {
-                                this.add_project(Mode::Clone, None, window, cx)
-                            });
+                        tile.when(!practice, |el| {
+                            el.on_click(move |_, window, cx| {
+                                let _ = nav.update(cx, |this, cx| {
+                                    this.add_project(Mode::Clone, None, window, cx)
+                                });
+                            })
                         })
                         .child(
                             div()
@@ -1667,22 +1697,24 @@ impl Sidebar {
                         .hover(move |s| s.text_color(t.ink))
                         .track_focus(&focus)
                         .on_click(move |_, _, cx| toggle_library(&nav, cx))
-                        .on_mouse_down(MouseButton::Right, move |_, window, cx| {
-                            window.focus(&focus_on_menu, cx);
-                            if let Some(sync) = &menu {
-                                sync.update(cx, |s, cx| s.open_card(cx));
-                            }
+                        .when(!practice, |el| {
+                            el.on_mouse_down(MouseButton::Right, move |_, window, cx| {
+                                window.focus(&focus_on_menu, cx);
+                                if let Some(sync) = &menu {
+                                    sync.update(cx, |s, cx| s.open_card(cx));
+                                }
+                            })
+                            .on_key_down(move |event, _, cx| {
+                                let key = event.keystroke.key.as_str();
+                                let opens = key == "menu"
+                                    || (key == "f10" && event.keystroke.modifiers.shift);
+                                if let Some(sync) = keys.as_ref().filter(|_| opens) {
+                                    sync.update(cx, |s, cx| s.open_card(cx));
+                                }
+                            })
                         })
                         .focus_visible(move |s| {
                             s.text_color(t.ink).shadow(ring(t.ink.opacity(0.14)))
-                        })
-                        .on_key_down(move |event, _, cx| {
-                            let key = event.keystroke.key.as_str();
-                            let opens =
-                                key == "menu" || (key == "f10" && event.keystroke.modifiers.shift);
-                            if let Some(sync) = keys.as_ref().filter(|_| opens) {
-                                sync.update(cx, |s, cx| s.open_card(cx));
-                            }
                         })
                         .on_action(move |_: &Dismiss, _, cx| match &dismiss {
                             Some(sync) if sync.read(cx).card_open(cx) => {
@@ -1764,6 +1796,10 @@ impl Render for Sidebar {
 
 impl Navigation {
     pub fn open_project(&mut self, path: &str, cx: &mut Context<Self>) {
+        if self.in_practice(cx) {
+            self.pause_practice(cx);
+            return self.show_project(path, cx);
+        }
         if self.route.project_path() == Some(path) {
             return self.toggle_project_sidebar(cx);
         }
@@ -1799,6 +1835,9 @@ impl Navigation {
     }
 
     pub fn toggle_pin(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.in_practice(cx) {
+            return;
+        }
         if let Some(at) = self.state.pins.iter().position(|p| p == id) {
             self.state.pins.remove(at);
         } else {

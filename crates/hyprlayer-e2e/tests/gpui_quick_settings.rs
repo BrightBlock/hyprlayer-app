@@ -502,21 +502,27 @@ fn gpui_quick_settings() {
     shell.key("escape");
     shell.wait(PAINT, |d| !painted(d, "archive"));
 
-    j.step("Take the tour and What's new open the tour and the notes, and close the popover");
+    j.step("Take the tour opens the tour picker, and What's new opens the release notes");
     open_popover(&mut shell);
     shell.click("quick-settings:link:tour");
-    let (toured, d) = shell.wait(SETTLE, |d| {
+    let (picker_open, _) = shell.wait(PAINT, |d| {
+        qs(d)["toursOpen"] == json!(true)
+            && painted(d, "quick-settings:tour:lead-engineer")
+            && painted(d, "quick-settings:tour:merge-queue")
+    });
+    shell.click("quick-settings:tour:lead-engineer");
+    let (toured, d_tour) = shell.wait(SETTLE, |d| {
         d["tour"]["active"]["step"] == json!("fr.intro") && painted(d, "tour-coach") && closed(d)
     });
-    let tour_at = d["tour"]["active"]["step"].clone();
+    let tour_at = d_tour["tour"]["active"]["step"].clone();
     shell.click("tour-skip-tour");
     shell.wait(PAINT, |d| d["tour"]["active"].is_null());
     open_popover(&mut shell);
     shell.click("quick-settings:link:whats-new");
     let (noted, d) = shell.wait(SETTLE, |d| painted(d, "release-notes") && closed(d));
     j.guard(
-        "Take the tour starts first run at its intro, and What's new opens this release's notes",
-        toured && noted,
+        "Take the tour opens the picker for Lead Engineer and Merge queue, and What's new opens this release's notes",
+        picker_open && toured && noted,
         json!({ "tour": tour_at, "releaseNotes": painted(&d, "release-notes") }),
     );
     shell.click("release-notes-dismiss");

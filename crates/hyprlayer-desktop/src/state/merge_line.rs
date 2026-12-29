@@ -1331,7 +1331,6 @@ impl MergeLines {
     }
 }
 
-#[cfg(feature = "test-support")]
 pub fn renumber_waiting(line: &mut MergeLine) {
     for (idx, entry) in line.in_line.iter_mut().enumerate() {
         if let MergeEntryState::Waiting { place: p } = &mut entry.state {
@@ -1404,7 +1403,6 @@ fn join_in_test_state(
     Some(line.clone())
 }
 
-#[cfg(feature = "test-support")]
 pub fn move_in_test_line(line: &mut MergeLine, workstream_id: &str, place: &MergePlace) -> bool {
     let Some(idx) = line
         .in_line

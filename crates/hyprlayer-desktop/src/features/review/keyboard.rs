@@ -228,7 +228,7 @@ impl ReviewTab {
             ReviewPrevComment => |t, _, cx| t.next_comment(false, cx),
         );
         let el = on!(el, cx, once,
-            ReviewBack => |t, w, cx| match t.covered(cx) {
+            ReviewBack => |t, w, cx| match t.covered_for_escape(cx) {
                 true => Did::Passed,
                 false => t.step_back(w, cx),
             },
@@ -265,6 +265,12 @@ impl ReviewTab {
     fn covered(&self, cx: &mut Context<Self>) -> bool {
         (self.services.nav)
             .update(cx, |n, cx| n.layered(cx))
+            .unwrap_or_default()
+    }
+
+    fn covered_for_escape(&self, cx: &mut Context<Self>) -> bool {
+        (self.services.nav)
+            .update(cx, |n, cx| n.layered_for_escape(cx))
             .unwrap_or_default()
     }
 

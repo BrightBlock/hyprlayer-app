@@ -535,11 +535,17 @@ impl Render for AttachPr {
 
 impl Navigation {
     pub fn attach_pr_dialog(&self, id: &str, window: &mut Window, cx: &mut App) {
+        if self.in_practice(cx) {
+            return;
+        }
         attach_pr_dialog(self.services(), id, window, cx);
     }
 
     /// `useDetachPr`.
     pub fn detach_pr(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.in_practice(cx) {
+            return;
+        }
         let id = id.to_string();
         self.rpc(
             move |c| async move { c.detach_workstream_pr(id).await },

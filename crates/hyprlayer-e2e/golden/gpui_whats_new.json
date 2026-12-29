@@ -44,9 +44,9 @@
         },
         {
           "evidence": {
-            "cardOpen": false
+            "tourButton": true
           },
-          "guard": "the tour's own card stays closed",
+          "guard": "the release notes card offers Take the Merge queue tour and no Feature tours card",
           "ok": true
         }
       ],
@@ -136,137 +136,32 @@
         },
         {
           "evidence": {
-            "card": {
-              "also": "OpenCode 2.4, with sign-in under Settings → OpenCode. Long chats open faster, and busy indicators hold still when the GPU can’t composite.",
-              "label": "NEW SINCE 0.8.24",
-              "replay": false,
-              "rows": [
-                {
-                  "icon": "LeadRemote",
-                  "id": "wn.remote",
-                  "line": "Reach the Lead from the Claude app on your phone.",
-                  "title": "Remote Control"
-                },
-                {
-                  "icon": "History",
-                  "id": "wn.resume",
-                  "line": "In their own tabs, mid-conversation.",
-                  "title": "Agents resume after a restart"
-                },
-                {
-                  "icon": "Server",
-                  "id": "wn.server",
-                  "line": "CPU, memory and agents for the server you’re on.",
-                  "title": "Server stats in the status bar"
-                }
-              ],
-              "since": "0.8.24",
-              "title": "Meet the Lead Engineer"
-            }
-          },
-          "guard": "it lists the three help steps, with the walkthrough on top",
-          "ok": true
-        },
-        {
-          "evidence": {
-            "icons": [
-              "LeadRemote",
-              "History",
-              "Server"
-            ]
-          },
-          "guard": "each row takes `WhatsNewCard`'s icon, a phone for Remote Control",
-          "ok": true
-        },
-        {
-          "evidence": {
-            "lastSeenVersion": "1.4.0-rc.1",
-            "onDisk": "1.4.0-rc.1"
-          },
-          "guard": "Later closes it and records this version as seen, in memory and on disk",
-          "ok": true
-        }
-      ],
-      "step": "Help › What's new opens this build's notes, and Feature tours the tour's card"
-    },
-    {
-      "guards": [
-        {
-          "evidence": {
-            "card": {
-              "also": "OpenCode 2.4, with sign-in under Settings → OpenCode. Long chats open faster, and busy indicators hold still when the GPU can’t composite.",
-              "label": "FEATURE TOURS",
-              "replay": true,
-              "rows": [
-                {
-                  "icon": "LeadRemote",
-                  "id": "wn.remote",
-                  "line": "Reach the Lead from the Claude app on your phone.",
-                  "title": "Remote Control"
-                },
-                {
-                  "icon": "History",
-                  "id": "wn.resume",
-                  "line": "In their own tabs, mid-conversation.",
-                  "title": "Agents resume after a restart"
-                },
-                {
-                  "icon": "Server",
-                  "id": "wn.server",
-                  "line": "CPU, memory and agents for the server you’re on.",
-                  "title": "Server stats in the status bar"
-                }
-              ],
-              "since": "0.8.25",
-              "title": "Meet the Lead Engineer"
-            }
-          },
-          "guard": "the card shows the newest version's steps as a replay",
-          "ok": true
-        }
-      ],
-      "step": "Feature tours replays the newest version once nothing is new"
-    },
-    {
-      "guards": [
-        {
-          "evidence": {
             "active": {
-              "index": 2,
-              "step": "wn.server",
-              "target": "status",
-              "total": 3
-            }
+              "anchor": null,
+              "attempt": 0,
+              "index": 0,
+              "path": "mergeQueue",
+              "project": "$SANDBOX/home/code/demo",
+              "search": "searching",
+              "step": "mq.intro",
+              "target": null,
+              "total": 6,
+              "tryIt": null
+            },
+            "practice": true
           },
-          "guard": "the step is the server button's, anchored at the status bar's Server",
-          "ok": true
-        },
-        {
-          "evidence": {},
-          "guard": "the highlight outlines the button 2px out, and the card has closed",
-          "ok": true
-        },
-        {
-          "evidence": {
-            "side": "top"
-          },
-          "guard": "the coach mark sits above it",
+          "guard": "Take the Merge queue tour closes the notes card and opens the practice board at step 1",
           "ok": true
         },
         {
           "evidence": {
-            "seen": [
-              "server.button",
-              "lead.remoteControl",
-              "agents.resume"
-            ],
-            "whatsNew": "done"
+            "mergeQueue": "skipped"
           },
-          "guard": "Done on the last step finishes what's new and marks its features seen",
+          "guard": "Skip tour ends the Merge queue tour and leaves practice mode",
           "ok": true
         }
       ],
-      "step": "Show me starts what's new at that step, pointing at its control"
+      "step": "Help › What's new opens this build's notes, and Take the Merge queue tour starts it"
     },
     {
       "guards": [

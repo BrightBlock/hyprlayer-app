@@ -362,7 +362,10 @@ impl BoardView {
     }
 
     pub(super) fn want_join_preview(&mut self, project: &str, id: &str, cx: &mut Context<Self>) {
-        if self.cards.previews.contains_key(id) || !self.services.merge_lines.read(cx).enabled(cx) {
+        if self.is_practice()
+            || self.cards.previews.contains_key(id)
+            || !self.services.merge_lines.read(cx).enabled(cx)
+        {
             return;
         }
         let read = fetch(|c: Arc<RpcClient>, ws: String| rpc_preview_join(c, ws));
@@ -384,6 +387,9 @@ impl BoardView {
     }
 
     pub(super) fn join_preview_for(&self, id: &str, cx: &App) -> Option<MergeJoinPreview> {
+        if let Some(preview) = self.practice_preview(id, cx) {
+            return Some(preview);
+        }
         #[cfg(feature = "test-support")]
         if let Some(preview) = self.services.merge_lines.read(cx).test_preview(id) {
             return Some(preview);
@@ -728,6 +734,9 @@ impl BoardView {
                 .then(|| pr_number(w))
                 .flatten()
                 .map(|n| {
+                    if let Some(status) = self.practice_pr_status(id, cx) {
+                        return pr_summary(n, Some(&status));
+                    }
                     let lookup = self
                         .cards
                         .prs

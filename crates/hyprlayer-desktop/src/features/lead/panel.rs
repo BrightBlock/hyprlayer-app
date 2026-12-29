@@ -453,6 +453,7 @@ impl LeadDockView {
             .flex()
             .flex_col()
             .overflow_y_scroll()
+            .track_scroll(&self.panel_scroll)
             .child(self.section(
                 Section {
                     id: "lead-panel-queue",
