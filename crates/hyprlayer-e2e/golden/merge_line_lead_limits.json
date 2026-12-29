@@ -143,7 +143,7 @@
       "guards": [
         {
           "evidence": {
-            "refused": "agent_control_denied: agent control refused this: the target merges through GitHub's own queue; the line goes on by itself once that is off",
+            "refused": "agent_control_denied: agent control refused this: the target merges through GitHub's own merge queue; the queue goes on by itself once that is off",
             "stop": "github_queue",
             "then": "merged"
           },

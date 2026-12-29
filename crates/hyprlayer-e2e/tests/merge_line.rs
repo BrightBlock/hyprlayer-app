@@ -1235,7 +1235,7 @@ async fn merge_line_lead_limits() {
     j.guard(
         "the Lead is refused, and the line goes on by itself once the queue is off",
         line["state"]["stop"] == json!("github_queue")
-            && refused.contains("GitHub's own queue")
+            && refused.contains("GitHub's own merge queue")
             && kind(&after, "queued") == "merged",
         json!({ "stop": line["state"]["stop"], "refused": refused, "then": kind(&after, "queued") }),
     );

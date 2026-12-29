@@ -439,10 +439,10 @@ impl Line {
                 Some("the check command changed, and only the user approves the new one")
             }
             (Some(MergeStop::TargetChanged), _) => Some(
-                "a pull request merged into another branch than this line's, so the user looks at it first",
+                "a pull request merged into another branch than this queue's, so the user looks at it first",
             ),
             (Some(MergeStop::GithubQueue), _) => Some(
-                "the target merges through GitHub's own queue; the line goes on by itself once that is off",
+                "the target merges through GitHub's own merge queue; the queue goes on by itself once that is off",
             ),
             (Some(MergeStop::TargetFails | MergeStop::CheckBroken) | None, _) => None,
         };

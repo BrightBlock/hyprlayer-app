@@ -584,11 +584,11 @@ const TOOLS: [Tool; 52] = [
     },
     Tool {
         name: "merge_line_resume",
-        description: "Starts a stopped merge line again, in bypass mode only. Read why it stopped with `merge_line` and fix that first. A changed check, a merge into another branch and GitHub's own queue are the user's to look at.",
+        description: "Starts a stopped merge queue again, in bypass mode only. Read why it stopped with `merge_line` and fix that first. A changed check, a merge into another branch and GitHub's own merge queue are the user's to look at.",
         read_only: false,
         schema: || {
             json!({ "type": "object", "required": ["target"], "properties": {
-                "target": { "type": "string", "description": "The line's target branch, as merge_line names it." },
+                "target": { "type": "string", "description": "The queue's target branch, as merge_line names it." },
             } })
         },
     },

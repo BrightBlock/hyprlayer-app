@@ -318,7 +318,7 @@ impl MergeLineService<'_> {
                 .ok_or_else(|| {
                     refused(
                         MergeRefusal::NotInLine,
-                        format!("This project has no merge line for {named}."),
+                        format!("This project has no merge queue for {named}."),
                     )
                 })?;
             Ok(line.lead_resumes(&check, now_ms()))
