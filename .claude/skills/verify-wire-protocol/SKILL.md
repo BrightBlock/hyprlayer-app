@@ -1,24 +1,24 @@
 ---
 name: verify-wire-protocol
-description: Model-check the client–server wire protocol's stream credit (Hello.stream_window, Credit), stream cancel, and runtime-event gap counting (Event.seq, EventsMissed) with TLA+. Use before merging any change to hyprlayer-proto's ControlFrame, client.rs's StreamReceiver/open_stream/data/skip_to/events_missed, streams.rs's StreamRegistry/spawn_stream/StreamTx, outbound.rs's push_event/note_missed/next_event, or lib.rs's Cancel/Credit/StreamRequest handling, and whenever a stream is reported stalled, a cancelled stream keeps sending, or the app re-reads too often or misses a change after a gap.
+description: Model-check the client–server wire protocol's stream credit (Hello.stream_window, Credit), stream cancel, and runtime-event gap counting (Event.seq, EventsMissed) with klaw. Use before merging any change to hyprlayer-proto's ControlFrame, client.rs's StreamReceiver/open_stream/data/skip_to/events_missed, streams.rs's StreamRegistry/spawn_stream/StreamTx, outbound.rs's push_event/note_missed/next_event, or lib.rs's Cancel/Credit/StreamRequest handling, and whenever a stream is reported stalled, a cancelled stream keeps sending, or the app re-reads too often or misses a change after a gap.
 ---
 
 # Verify the wire protocol
 
-Two TLA+ models, each checked by TLC over every interleaving of its steps, up
-to the bounds in its `.cfg`:
+Two Rust models in `crates/hyprlayer-verify/src/models/wire_protocol/`, each checked
+by klaw over every interleaving of its steps, up to the bounds in its `check()`:
 
-- `StreamCredit.tla` covers one data-plane stream on one connection. It models
+- `StreamCredit` (`stream_credit.rs`) covers one data-plane stream on one connection. It models
   the server's stream open (`reserve`, the written `StreamResponse`,
   `spawn_stream`), the forwarder's credit (`StreamTx::ready`, `Ready::push`),
   `Credit` and `Cancel` as the server's read loop handles them, and the
   client's `open_stream`, `Loop::data`, `StreamReceiver::recv` (credit batches)
   and `StreamReceiver::drop` (cancel).
-- `EventGaps.tla` covers the runtime-event lane of one connection: the
+- `EventGaps` (`event_gaps.rs`) covers the runtime-event lane of one connection: the
   server's `push_event`, `missed`, `note_missed` and the writer's
   `next_event`, and the client's `Loop::event`, `skip_to`, `events_missed` and
-  its skip of events it cannot decode. It checks the arithmetic as TLA+
-  integers. This repo has no test file for it; the user declined generated-input tests.
+  its skip of events it cannot decode. It checks the arithmetic on
+  small integers that panic on overflow. This repo has no test file for it; the user declined generated-input tests.
 
 ## The rules
 
@@ -40,25 +40,20 @@ From the repo root:
 .claude/skills/verify-wire-protocol/check.sh
 ```
 
-It runs TLC on the Linux test host (`HL_LINUX_HOST`) through [`tlc.sh`](../tlc.sh) (16 workers, a 24g heap; `TLC_HOST=local` runs it on this machine, `TLC_HOST=<host>` elsewhere) and fetches the logs back. That host needs `java` (11+) and `mise`. It installs TLC 1.7.4 through mise, pinned by
-checksum (set `TLA2TOOLS=/path/tla2tools.jar` to skip mise), and runs TLC once
-per rule with `TLC_WORKERS` threads (default a quarter of the cores, at least 2)
-and a `TLC_HEAP` heap (default `6g`). It prints
-`PASS`/`FAIL` per rule, compares the list with `expected.txt`, and exits
-non-zero when they differ. TLC's deadlock check is on: each model's `Done`
-action marks its real end states, so any other state with no step out shows as
-`ERROR`. About 6 s in all: each model has about 15,000 distinct states.
-`OUT=dir` keeps the logs. Each rule's TLC output is in
-`$OUT/<Model>.<Rule>/tlc.out`.
+It builds `crates/hyprlayer-verify` and checks the area `wire-protocol` with klaw, a
+model checker in Rust, on this machine; it needs only cargo. It prints `PASS` or
+`FAIL` per rule and the distinct states of each config, compares the lines with
+`expected.txt`, and exits non-zero when they differ. Once built it takes
+about 0.01 s on 4 threads: `StreamCredit` has 14,821 distinct states and `EventGaps` 13,560.
+A state with no step out shows as `ERROR`, because both models set
+`MUST_NOT_DEADLOCK`: each model's `Done` action marks its real end states.
+`HYPRLAYER_VERIFY_THREADS` sets the threads (default: half of the machine's).
 
-**Run the pstack `/statechart` skill only when a rule fails or the output differs
-from `expected.txt`,** after `check.sh` finishes and as the host's one heavy job: on
-a pass of a large model it only reruns TLC on one worker and draws nothing. Give it the spec,
-its `.cfg`, and the view module beside it (`StreamCredit-view.ts`,
-`EventGaps-view.ts`), which labels the states and steps in the user's words.
-Add a label there for any new action. It prints each broken rule as its
-shortest path in plain words. Use it for the report to the user, not as the
-verdict: `check.sh` gives the verdict.
+The shortest path to each broken rule goes to `target/verify/wire-protocol/<Model>.<Rule>.txt`
+(`--out DIR` puts it elsewhere), in plain words with the full state under each step.
+A break `expected.txt` doesn't list is printed too. `--only TEXT` checks only the
+configs whose name contains TEXT and compares nothing; `--configs` prints each
+config's constants and rules. For a new action, add its words to `say` in the model.
 
 ## Known findings (the baseline in `expected.txt`)
 
@@ -124,12 +119,12 @@ what credit a frame takes or returns, the client's batch size, when
 entries, how seqs are numbered or merged into a `Missed` item, or how the
 client counts `lost` does move them.
 
-`StreamCredit.tla`:
+`StreamCredit`:
 
 | Model action | Code (at the sync commit) |
 |---|---|
-| `Batch` | `credit_batch` in `RpcClient`'s hello handling, client.rs:243 (`stream_window / 4`, at least 1, only with `flow_control`) |
-| `Window`, `Announced` | `STREAM_WINDOW`, proto lib.rs:173; the server's hello, server lib.rs:783; `spawn_stream`'s `Credit::new(window)`, streams.rs:1239 |
+| `Consts::batch` | `credit_batch` in `RpcClient`'s hello handling, client.rs:243 (`stream_window / 4`, at least 1, only with `flow_control`) |
+| `window`, `announced` | `STREAM_WINDOW`, proto lib.rs:173; the server's hello, server lib.rs:783; `spawn_stream`'s `Credit::new(window)`, streams.rs:1239 |
 | `SrvRespond` | `streams.reserve` then `push_frame_written`, server lib.rs:1034–1039 |
 | `SrvSpawn` | `spawn_stream`, streams.rs:1225 (the `Reserved { cancelled: true }` check at 1250, under the registry lock) |
 | `SrvReady` | `StreamTx::ready`, streams.rs:515 (`credit.available()`: at least 1 byte) |
@@ -142,13 +137,13 @@ client counts `lost` does move them.
 | `CliRecv` | `StreamReceiver::recv_buf`, client.rs:773, under every `recv` (`owed`, `batch`) |
 | `CliDrop` | `impl Drop for StreamReceiver`, client.rs:796 |
 
-`EventGaps.tla`:
+`EventGaps`:
 
 | Model action | Code (at the sync commit) |
 |---|---|
 | `SrvQueue`, `SrvDrop` | `Outbound::push_event`, outbound.rs:493 (no room while a gap is open, past `EVENT_QUEUE_FRAMES`, or past `EVENT_QUEUE_BYTES`; an unserializable event is dropped too) |
 | `SrvLag` | `Outbound::missed`, outbound.rs:539, from `clients.missed(n)` on a lagged broadcast, events.rs:495 |
-| `NoteMissed` | `Lanes::note_missed`, outbound.rs:373 (merges into a trailing `Missed`) |
+| `note_missed` | `Lanes::note_missed`, outbound.rs:373 (merges into a trailing `Missed`) |
 | `SrvWrite` | `Lanes::next_event`, outbound.rs:321 (a `Missed` item is dropped without `flow_control`, line 340) |
 | `CliEventKept`, `CliEventFull` | `Loop::event` → `skip_to`, client.rs:540/549 (`try_send` `Full` adds one) |
 | `CliEventSkipped` | `read_loop`'s undecodable-event arm, client.rs:677 |
@@ -163,7 +158,7 @@ while the forwarder is between them lets it push once more (`aborting`).
 
 ## Bounds and what the models leave out
 
-- `StreamCredit`: one stream, `Window = 8`, `Announced = 8` (so `Batch = 2`),
+- `StreamCredit`: one stream, `window: 8`, `announced: 8` (so a batch is 2),
   frame sizes 1, 3 and 9 (one larger than the window, which the code allows:
   credit "may go negative by one frame"), at most 6 frames. `EventGaps`: seqs
   0–5, `EVENT_QUEUE_FRAMES` = 2, a lag of 1 or 2, with gap markers on or off.
@@ -186,8 +181,8 @@ while the forwarder is between them lets it push once more (`aborting`).
 
 ## Real bug or modeling error?
 
-For each FAIL, take its trace (`/statechart` gives it in words, or
-`$OUT/<Model>.<Rule>/tlc.out`) and walk it action by action through the code
+For each FAIL, take its path (`target/verify/wire-protocol/<Model>.<Rule>.txt`)
+and walk it action by action through the code
 in the tables above. If every step is possible in the code, it is a bug.
 Report it with the path in the code's words. Do not weaken the rule or the
 model to make it pass. If a step is impossible in the code (the code holds a
@@ -201,15 +196,16 @@ is wrong: fix the action, re-run, and say what you changed.
 2. Prove the rule you touched can still fail. Break that code path in the model
    on purpose and see `check.sh` report it, then undo the break. Breaks that
    were each confirmed to fail their rule:
-   - `NoStall`: `Announced = 40` in `StreamCredit.cfg`, a window announced
+   - `NoStall`: `announced: 40` in `stream_credit.rs`'s `check()`, a window announced
      larger than the one kept, so a batch outgrows the window.
-   - `CreditBalance`: `Charge(n) == n + 1`, the server counting a byte of
+   - `CreditBalance`: `SrvPush` taking `bytes + 1` from the credit, the server counting a byte of
      header the client does not.
-   - `CancelLeaksNoCredit`: `IF FALSE` for `SrvSpawn`'s
-     `entry = "reservedCancelled"` test, or an abort that leaves a pushing
-     forwarder `pushing`.
-   - `GapsCountedOnce`: `next' = next` in `NoteMissed` (seqs reused after a
-     drop), or `SrvWrite` dropping `Missed` items even with gap markers on.
+   - `CancelLeaksNoCredit`: `if false` for `SrvSpawn`'s
+     `Entry::ReservedCancelled` test, or a `read_cancel` that leaves a pushing
+     forwarder `Pushing`.
+   - `GapsCountedOnce`: `SrvWrite` dropping `Missed` items even with gap markers
+     on. (Reusing seqs after a drop, by not moving `next_seq` in `note_missed`,
+     has no bound on its states: klaw stops with a panic instead of a verdict.)
 3. Run `check.sh`. Update `expected.txt` only for a rule whose verdict the
    change was meant to move, and say so in the PR.
 4. Move the sync commit (the hash in the `git diff` command above and below)

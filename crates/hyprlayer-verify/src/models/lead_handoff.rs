@@ -1,0 +1,903 @@
+use std::iter::successors;
+
+use crate::check::{Check, Config, Model, Rule};
+use crate::kit::Set;
+
+const ROWS: usize = 4;
+const KIDS: usize = 1;
+const MAX_CHANGES: u8 = 2;
+const MAX_CRASHES: u8 = 1;
+
+type Row = u8;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Design {
+    Current,
+    SeatsReplacedRows,
+    ArchivesRunningLeads,
+    AdoptsFromNobody,
+    LeavesReplacedRowRunning,
+    KeepsPreviousRunning,
+    MovesNoHoldings,
+    WritesHandoffAfterRow,
+    HandsOverFromUnlaunched,
+    DropsReportsToStoppedLeads,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Actor {
+    Archives,
+    Crashes,
+    LaunchFails,
+    Resumes,
+}
+
+#[derive(Debug)]
+pub struct Consts {
+    design: Design,
+    actors: &'static [Actor],
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Engine {
+    #[default]
+    Claude,
+    Codex,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Phase {
+    Idle,
+    Prepared,
+    Stopped,
+    Launching,
+    Failed,
+    PersonSend,
+    Redirect,
+    Retired,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+struct Lead {
+    engine: Engine,
+    archived: bool,
+    person_stopped: bool,
+    has_no_turn: bool,
+    live: bool,
+    has_run: bool,
+    handed_to: Set,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct LeadHandoff {
+    rows: u8,
+    leads: [Lead; ROWS],
+    holders: [Option<Row>; KIDS],
+    setting: Engine,
+    changes: u8,
+    crashes: u8,
+    wakes: Set,
+    phase: Phase,
+    previous: Option<Row>,
+    new: Option<Row>,
+    sent_into: Option<Row>,
+    reports_held: Set,
+    last_engine: Option<Engine>,
+    unasked: bool,
+    lost: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Relaunch {
+    Works,
+    Fails,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Action {
+    MessageLead(Relaunch),
+    Redeliver(Relaunch),
+    PersonResumes(Row),
+    RestartLead,
+    PersonSends,
+    Redirect(Relaunch),
+    MarkPrevStopped,
+    MoveHoldings,
+    Launched,
+    LaunchFailed,
+    TakeBack,
+    Crash,
+    RestartWake(Row),
+    ChangeSetting(Engine),
+    LeadExits(Row),
+    PersonStops(Row),
+    Archive(Row),
+    LeadSpawns { lead: Row, kid: usize },
+    ChildReports(usize),
+}
+
+impl Consts {
+    fn has(&self, actor: Actor) -> bool {
+        self.actors.contains(&actor)
+    }
+}
+
+impl Engine {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+        }
+    }
+}
+
+impl Lead {
+    fn never_ran(&self) -> bool {
+        !self.has_run && !self.live
+    }
+
+    fn can_be_revived(&self) -> bool {
+        !self.archived && self.has_run && !self.person_stopped
+    }
+
+    fn launch(&mut self) {
+        self.person_stopped &= self.live;
+        self.live = true;
+        self.has_run = true;
+        self.has_no_turn = false;
+    }
+}
+
+impl LeadHandoff {
+    fn lead(&self, row: Row) -> &Lead {
+        &self.leads[usize::from(row) - 1]
+    }
+
+    fn lead_mut(&mut self, row: Row) -> &mut Lead {
+        &mut self.leads[usize::from(row) - 1]
+    }
+
+    fn existing(&self) -> impl DoubleEndedIterator<Item = Row> {
+        1..=self.rows
+    }
+
+    fn latest_handoff(&self, row: Row) -> Option<Row> {
+        self.lead(row).handed_to.max()
+    }
+
+    fn successor(&self, row: Row) -> Option<Row> {
+        successors(self.latest_handoff(row), |at| self.latest_handoff(*at)).last()
+    }
+
+    fn replacement(&self, row: Row) -> Option<Row> {
+        self.lead(row)
+            .person_stopped
+            .then(|| self.successor(row))
+            .flatten()
+    }
+
+    fn newest_lead(&self, design: Design) -> Option<Row> {
+        self.existing().rev().find(|row| {
+            !self.lead(*row).archived
+                && (design == Design::SeatsReplacedRows || self.replacement(*row).is_none())
+        })
+    }
+
+    fn adoptee(&self, design: Design) -> Option<Row> {
+        let left_something = |row: &Row| {
+            self.lead(*row).archived
+                && self.replacement(*row).is_none()
+                && self.holders.contains(&Some(*row))
+        };
+        match design {
+            Design::AdoptsFromNobody => None,
+            _ => self.existing().rev().find(left_something),
+        }
+    }
+
+    fn stop(&mut self, row: Option<Row>) {
+        if let Some(row) = row {
+            self.lead_mut(row).live = false;
+        }
+    }
+
+    fn stop_after_failure(&mut self, design: Design, row: Option<Row>) {
+        if design != Design::LeavesReplacedRowRunning {
+            self.stop(row);
+        }
+    }
+
+    fn move_holdings(&mut self, design: Design, from: Row, to: Row) {
+        if design != Design::MovesNoHoldings {
+            for holder in &mut self.holders {
+                if *holder == Some(from) {
+                    *holder = Some(to);
+                }
+            }
+        }
+        if self.reports_held.has(from) {
+            self.reports_held = self.reports_held.without(from).with(to);
+        }
+    }
+
+    fn tell_if_running(&mut self, row: Row) {
+        if self.lead(row).live {
+            self.reports_held.remove(row);
+        }
+    }
+
+    fn settle(&mut self) {
+        self.phase = Phase::Idle;
+        self.previous = None;
+        self.new = None;
+        self.sent_into = None;
+    }
+
+    fn deliver(
+        &mut self,
+        consts: &Consts,
+        previous: Option<Row>,
+        sent_into: Option<Row>,
+        relaunch: Relaunch,
+    ) -> Option<()> {
+        match (previous, relaunch) {
+            (Some(row), _) if self.lead(row).engine == self.setting => {
+                self.relaunch(consts, row, sent_into, relaunch)
+            }
+            (_, Relaunch::Fails) => None,
+            (Some(row), Relaunch::Works)
+                if self.lead(row).never_ran()
+                    && consts.design != Design::HandsOverFromUnlaunched =>
+            {
+                self.retire_unlaunched(consts.design, row);
+                self.sent_into = sent_into;
+                Some(())
+            }
+            (_, Relaunch::Works) => self.start_new_lead(consts.design, previous, sent_into),
+        }
+    }
+
+    fn relaunch(
+        &mut self,
+        consts: &Consts,
+        row: Row,
+        sent_into: Option<Row>,
+        relaunch: Relaunch,
+    ) -> Option<()> {
+        let replaced = sent_into.filter(|into| *into != row);
+        match relaunch {
+            Relaunch::Works => {
+                let lead = self.lead_mut(row);
+                lead.launch();
+                lead.archived = false;
+                self.wakes.remove(row);
+                self.stop(replaced);
+                self.reports_held.remove(row);
+                self.last_engine = Some(self.lead(row).engine);
+            }
+            Relaunch::Fails => {
+                if !consts.has(Actor::LaunchFails) || self.lead(row).live {
+                    return None;
+                }
+                self.stop_after_failure(consts.design, replaced);
+            }
+        }
+        self.settle();
+        Some(())
+    }
+
+    fn retire_unlaunched(&mut self, design: Design, row: Row) {
+        let source = self
+            .existing()
+            .find(|from| self.lead(*from).handed_to.has(row));
+        self.lead_mut(row).archived = true;
+        if let Some(source) = source {
+            let source_lead = self.lead_mut(source);
+            source_lead.handed_to.remove(row);
+            source_lead.person_stopped = false;
+            self.move_holdings(design, row, source);
+            self.tell_if_running(source);
+        }
+        self.phase = Phase::Retired;
+    }
+
+    fn start_new_lead(
+        &mut self,
+        design: Design,
+        previous: Option<Row>,
+        sent_into: Option<Row>,
+    ) -> Option<()> {
+        if usize::from(self.rows) >= ROWS {
+            return None;
+        }
+        let from = previous.or_else(|| self.adoptee(design));
+        self.unasked |= previous.is_some() && self.last_engine == Some(self.setting);
+        self.rows += 1;
+        let new = self.rows;
+        self.lead_mut(new).engine = self.setting;
+        self.new = Some(new);
+        self.previous = from;
+        self.sent_into = sent_into;
+        self.phase = match from {
+            Some(_) if design == Design::WritesHandoffAfterRow => Phase::Prepared,
+            Some(from) => {
+                self.lead_mut(from).person_stopped = true;
+                self.hand_over(design, from, new);
+                Phase::Launching
+            }
+            None => Phase::Launching,
+        };
+        Some(())
+    }
+
+    fn hand_over(&mut self, design: Design, from: Row, to: Row) {
+        self.move_holdings(design, from, to);
+        self.lead_mut(from).handed_to.insert(to);
+    }
+
+    fn take_back(&mut self, design: Design, previous: Row, new: Row) {
+        self.move_holdings(design, new, previous);
+        let lead = self.lead_mut(previous);
+        lead.handed_to.remove(new);
+        lead.person_stopped = false;
+        self.tell_if_running(previous);
+        self.stop_after_failure(design, self.sent_into);
+        self.settle();
+    }
+
+    fn person_sends(&mut self, consts: &Consts) -> Option<()> {
+        let into = self.sent_into?;
+        match self.newest_lead(consts.design) {
+            Some(sitting) if sitting != into => {
+                if consts.design != Design::LeavesReplacedRowRunning {
+                    self.lead_mut(into).person_stopped = true;
+                }
+                self.phase = Phase::Redirect;
+                self.previous = Some(sitting);
+            }
+            Some(sitting) if self.lead(sitting).engine != self.setting => {
+                self.last_engine = Some(self.lead(sitting).engine);
+                return self.deliver(consts, Some(sitting), None, Relaunch::Works);
+            }
+            _ => {
+                let lead = self.lead_mut(into);
+                lead.archived = false;
+                lead.has_no_turn = false;
+                self.last_engine = Some(lead.engine);
+                self.phase = Phase::Idle;
+                self.sent_into = None;
+            }
+        }
+        Some(())
+    }
+
+    fn launch_fails(&mut self, design: Design) -> Option<()> {
+        let new = self.new?;
+        match self.previous {
+            None => {
+                self.stop_after_failure(design, self.sent_into);
+                self.settle();
+            }
+            Some(previous) => {
+                self.lead_mut(new).archived = true;
+                if design == Design::WritesHandoffAfterRow {
+                    self.phase = Phase::Failed;
+                } else {
+                    self.take_back(design, previous, new);
+                }
+            }
+        }
+        Some(())
+    }
+
+    fn crash(&mut self) {
+        self.crashes += 1;
+        let cut_off: Set = self
+            .existing()
+            .filter(|row| self.lead(*row).live && !self.lead(*row).has_no_turn)
+            .collect();
+        self.wakes = self.wakes.or(cut_off).or(self.reports_held);
+        for lead in &mut self.leads {
+            lead.live = false;
+            lead.has_no_turn = false;
+        }
+        self.settle();
+    }
+
+    fn is_starting(&self, row: Row) -> bool {
+        self.new == Some(row)
+            && matches!(
+                self.phase,
+                Phase::Prepared | Phase::Stopped | Phase::Launching
+            )
+    }
+
+    fn heir(&self, design: Design, row: Row) -> Option<Row> {
+        self.replacement(row).or_else(|| {
+            let sitting = self.newest_lead(design);
+            sitting.filter(|_| sitting != Some(row) && !self.lead(row).live)
+        })
+    }
+
+    fn hearer(&self, design: Design, row: Row) -> Row {
+        let heir = |row| self.heir(design, row);
+        heir(row).map_or(row, |first| heir(first).unwrap_or(first))
+    }
+
+    fn child_reports(&mut self, design: Design, kid: usize) -> Option<()> {
+        let hearer = self.hearer(design, self.holders[kid]?);
+        let lead = *self.lead(hearer);
+        if lead.live {
+            return None;
+        }
+        if lead.can_be_revived() {
+            self.lead_mut(hearer).live = true;
+            self.reports_held.remove(hearer);
+        } else if design == Design::DropsReportsToStoppedLeads && lead.person_stopped {
+            self.lost = true;
+        } else if self.reports_held.has(hearer) {
+            return None;
+        } else {
+            self.reports_held.insert(hearer);
+        }
+        Some(())
+    }
+
+    fn take(&mut self, consts: &Consts, action: Action) -> Option<()> {
+        let design = consts.design;
+        match action {
+            Action::MessageLead(relaunch) => {
+                self.deliver(consts, self.newest_lead(design), None, relaunch)?;
+            }
+            Action::Redeliver(relaunch) => {
+                self.deliver(consts, self.newest_lead(design), self.sent_into, relaunch)?;
+            }
+            Action::Redirect(relaunch) => {
+                self.deliver(consts, self.previous, self.sent_into, relaunch)?;
+            }
+            Action::PersonResumes(row) => {
+                let was_running = self.lead(row).live;
+                let may_crash = consts.has(Actor::Crashes) && self.crashes < MAX_CRASHES;
+                let lead = self.lead_mut(row);
+                lead.launch();
+                lead.has_no_turn = !was_running && may_crash;
+                self.reports_held.remove(row);
+                self.wakes.remove(row);
+                self.phase = Phase::PersonSend;
+                self.sent_into = Some(row);
+            }
+            Action::RestartLead => {
+                let row = self
+                    .newest_lead(design)
+                    .filter(|row| !self.lead(*row).live)?;
+                if !self.lead(row).has_run {
+                    self.last_engine = Some(self.lead(row).engine);
+                }
+                self.lead_mut(row).launch();
+                self.reports_held.remove(row);
+                self.wakes.remove(row);
+            }
+            Action::PersonSends => self.person_sends(consts)?,
+            Action::MarkPrevStopped => {
+                self.lead_mut(self.previous?).person_stopped = true;
+                self.phase = Phase::Stopped;
+            }
+            Action::MoveHoldings => {
+                self.hand_over(design, self.previous?, self.new?);
+                self.phase = Phase::Launching;
+            }
+            Action::Launched => {
+                let new = self.new?;
+                let lead = self.lead_mut(new);
+                lead.live = true;
+                lead.has_run = true;
+                self.last_engine = Some(lead.engine);
+                if design != Design::KeepsPreviousRunning {
+                    self.stop(self.previous);
+                }
+                self.stop(self.sent_into);
+                self.reports_held.remove(new);
+                self.settle();
+            }
+            Action::LaunchFailed => self.launch_fails(design)?,
+            Action::TakeBack => self.take_back(design, self.previous?, self.new?),
+            Action::Crash => self.crash(),
+            Action::RestartWake(row) => {
+                self.wakes.remove(row);
+                if self.lead(row).can_be_revived() {
+                    self.lead_mut(row).live = true;
+                    self.reports_held.remove(row);
+                }
+            }
+            Action::ChangeSetting(engine) => {
+                self.setting = engine;
+                self.changes += 1;
+            }
+            Action::LeadExits(row) => self.lead_mut(row).live = false,
+            Action::PersonStops(row) => {
+                let lead = self.lead_mut(row);
+                lead.live = false;
+                lead.person_stopped = true;
+            }
+            Action::Archive(row) => {
+                let runs = self.lead(row).live && design != Design::ArchivesRunningLeads;
+                if runs || self.is_starting(row) {
+                    return None;
+                }
+                self.lead_mut(row).archived = true;
+            }
+            Action::LeadSpawns { lead, kid } => {
+                if self.replacement(lead).is_some() {
+                    return None;
+                }
+                self.holders[kid] = Some(lead);
+            }
+            Action::ChildReports(kid) => self.child_reports(design, kid)?,
+        }
+        Some(())
+    }
+
+    fn phase_actions(&self, consts: &Consts, out: &mut Vec<Action>) {
+        const RELAUNCHES: [Relaunch; 2] = [Relaunch::Works, Relaunch::Fails];
+        match self.phase {
+            Phase::Idle => {
+                out.extend(RELAUNCHES.map(Action::MessageLead));
+                if consts.has(Actor::Resumes) {
+                    out.extend(self.existing().map(Action::PersonResumes));
+                    out.push(Action::RestartLead);
+                }
+                for kid in 0..KIDS {
+                    if self.holders[kid].is_some() {
+                        out.push(Action::ChildReports(kid));
+                    } else {
+                        let live = self.existing().filter(|row| self.lead(*row).live);
+                        out.extend(live.map(|lead| Action::LeadSpawns { lead, kid }));
+                    }
+                }
+            }
+            Phase::Prepared => out.push(Action::MarkPrevStopped),
+            Phase::Stopped => out.push(Action::MoveHoldings),
+            Phase::Launching => {
+                out.push(Action::Launched);
+                if consts.has(Actor::LaunchFails) {
+                    out.push(Action::LaunchFailed);
+                }
+            }
+            Phase::Failed => out.push(Action::TakeBack),
+            Phase::PersonSend => out.push(Action::PersonSends),
+            Phase::Redirect => out.extend(RELAUNCHES.map(Action::Redirect)),
+            Phase::Retired => out.extend(RELAUNCHES.map(Action::Redeliver)),
+        }
+    }
+
+    fn holdings_follow(&self, seat: Option<Row>) -> bool {
+        self.holders
+            .iter()
+            .all(|holder| holder.is_none() || *holder == seat)
+    }
+
+    fn title(&self, row: Row) -> String {
+        let engine = self.lead(row).engine.name();
+        if self.rows > 1 {
+            format!("the {engine} Lead #{row}")
+        } else {
+            format!("the {engine} Lead")
+        }
+    }
+}
+
+impl Model for LeadHandoff {
+    type Consts = Consts;
+    type Action = Action;
+
+    const DROPS_DEAD_VALUES: bool = true;
+
+    const RULES: &'static [Rule<Self>] = &[
+        Rule {
+            name: "TypeOK",
+            means: "What the server keeps agrees: only existing rows are named, a Lead is taken over by a later one, and with nothing in flight no switch or send is left open.",
+            holds: |s, _| {
+                let is_a_row = |row: Option<Row>| row.is_none_or(|row| (1..=s.rows).contains(&row));
+                let in_flight = [s.previous, s.new, s.sent_into];
+                usize::from(s.rows) <= ROWS
+                    && in_flight.into_iter().chain(s.holders).all(is_a_row)
+                    && s.existing().all(|row| {
+                        let mut heirs = s.lead(row).handed_to.iter();
+                        heirs.all(|heir| heir > row && heir <= s.rows)
+                    })
+                    && (s.phase != Phase::Idle || in_flight == [None; 3])
+            },
+        },
+        Rule {
+            name: "NoUnaskedHandoff",
+            means: "A Lead changes engine only when the Lead engine setting has changed since the Lead you last talked to.",
+            holds: |s, _| !s.unasked,
+        },
+        Rule {
+            name: "OneLiveLead",
+            means: "Once no handoff or send is in flight, at most one Lead runs per project.",
+            holds: |s, _| {
+                s.phase != Phase::Idle || s.leads.iter().filter(|lead| lead.live).count() <= 1
+            },
+        },
+        Rule {
+            name: "HoldingsFollowSeat",
+            means: "Once no handoff or send is in flight, every agent and worktree a Lead started belongs to the Lead that sits.",
+            holds: |s, c| s.phase != Phase::Idle || s.holdings_follow(s.newest_lead(c.design)),
+        },
+        Rule {
+            name: "SeatedLeadHolds",
+            means: "Whenever a Lead sits and nothing is in flight, everything a Lead started belongs to it, also what an archived one left.",
+            holds: |s, c| {
+                let seat = s.newest_lead(c.design);
+                s.phase != Phase::Idle || seat.is_none() || s.holdings_follow(seat)
+            },
+        },
+        Rule {
+            name: "ReportsKept",
+            means: "No child's report to a Lead is thrown away: it waits on a row nobody has taken over from, and not on a running one once nothing is in flight.",
+            holds: |s, _| {
+                let waits_well = |row| s.replacement(row).is_none() && !s.lead(row).live;
+                !s.lost && (s.phase != Phase::Idle || s.reports_held.iter().all(waits_well))
+            },
+        },
+        Rule {
+            name: "IncidentUnreachable",
+            means: "No handoff begins from a stale codex Lead while the setting and the Lead last talked to are both claude and the newer claude Lead is stopped and archived.",
+            holds: |s, _| {
+                let begins = matches!(s.phase, Phase::Prepared | Phase::Launching);
+                let newer_was_archived = |previous: Row| {
+                    (previous + 1..=s.rows)
+                        .map(|row| s.lead(row))
+                        .any(|lead| lead.engine == Engine::Claude && lead.archived && !lead.live)
+                };
+                !(begins
+                    && s.setting == Engine::Claude
+                    && s.last_engine == Some(Engine::Claude)
+                    && s.previous.is_some_and(|previous| {
+                        s.lead(previous).engine == Engine::Codex && newer_was_archived(previous)
+                    }))
+            },
+        },
+    ];
+
+    fn init(_: &Consts) -> Vec<Self> {
+        let start = |setting| Self {
+            rows: 0,
+            leads: [Lead::default(); ROWS],
+            holders: [None; KIDS],
+            setting,
+            changes: 0,
+            crashes: 0,
+            wakes: Set::EMPTY,
+            phase: Phase::Idle,
+            previous: None,
+            new: None,
+            sent_into: None,
+            reports_held: Set::EMPTY,
+            last_engine: None,
+            unasked: false,
+            lost: false,
+        };
+        [Engine::Claude, Engine::Codex].map(start).to_vec()
+    }
+
+    fn actions(&self, consts: &Consts, out: &mut Vec<Action>) {
+        self.phase_actions(consts, out);
+        if consts.has(Actor::Crashes) && self.crashes < MAX_CRASHES {
+            out.push(Action::Crash);
+        }
+        let wakeable = |row: &Row| !self.lead(*row).archived;
+        out.extend(self.wakes.iter().filter(wakeable).map(Action::RestartWake));
+        if self.changes < MAX_CHANGES {
+            out.push(Action::ChangeSetting(match self.setting {
+                Engine::Claude => Engine::Codex,
+                Engine::Codex => Engine::Claude,
+            }));
+        }
+        for row in self.existing() {
+            let lead = self.lead(row);
+            if lead.live {
+                out.extend([Action::LeadExits(row), Action::PersonStops(row)]);
+            }
+            if consts.has(Actor::Archives) && !lead.archived {
+                out.push(Action::Archive(row));
+            }
+        }
+    }
+
+    fn next(&self, consts: &Consts, action: &Action) -> Option<Self> {
+        let mut next = *self;
+        next.take(consts, *action)?;
+        Some(next)
+    }
+
+    fn without_dead_values(&self, consts: &Consts) -> Self {
+        let mut live = *self;
+        for row in self.existing() {
+            let old = self.lead(row);
+            let lead = live.lead_mut(row);
+            let ran = old.handed_to.iter().filter(|to| self.lead(*to).has_run);
+            if let Some(last_run) = ran.max() {
+                lead.handed_to = old.handed_to.iter().filter(|to| *to >= last_run).collect();
+            }
+            let redirected_to = self.previous.filter(|_| self.phase == Phase::Redirect);
+            let in_flight = [redirected_to, self.new, self.sent_into].contains(&Some(row));
+            if old.archived && !old.live && !in_flight {
+                lead.has_run = false;
+                lead.person_stopped &= !old.handed_to.is_empty()
+                    || consts.design == Design::DropsReportsToStoppedLeads;
+                live.wakes.remove(row);
+            }
+        }
+        live
+    }
+
+    fn say(action: &Action) -> String {
+        match action {
+            Action::MessageLead(Relaunch::Works) => "you message the project's Lead",
+            Action::MessageLead(Relaunch::Fails) => {
+                "you message the project's Lead, and it fails to start"
+            }
+            Action::Redeliver(Relaunch::Works) => "your message goes to the Lead that sits now",
+            Action::Redeliver(Relaunch::Fails) => {
+                "your message goes to the Lead that sits now, and it fails to start"
+            }
+            Action::PersonResumes(_) => "you reopen a Lead's chat to send to it",
+            Action::RestartLead => "you restart the Lead that sits",
+            Action::PersonSends => "the server takes your send",
+            Action::Redirect(Relaunch::Works) => "your message goes to the Lead that sits",
+            Action::Redirect(Relaunch::Fails) => {
+                "your message goes to the Lead that sits, and it fails to start"
+            }
+            Action::MarkPrevStopped => "the old Lead is marked stopped",
+            Action::MoveHoldings => "its agents and worktrees move to the new Lead",
+            Action::Launched => "the new Lead starts and the old one is stopped",
+            Action::LaunchFailed => "the new Lead fails to start",
+            Action::TakeBack => "the old Lead takes its agents back",
+            Action::Crash => "the server stops",
+            Action::RestartWake(_) => "a restart wake resumes a Lead",
+            Action::ChangeSetting(_) => "you change the Lead engine",
+            Action::LeadExits(_) => "a Lead exits",
+            Action::PersonStops(_) => "you stop a Lead",
+            Action::Archive(_) => "you archive a Lead",
+            Action::LeadSpawns { .. } => "a Lead starts an agent",
+            Action::ChildReports(_) => "an agent reports and revives its Lead",
+        }
+        .into()
+    }
+
+    fn scene(&self) -> String {
+        let seat = self.newest_lead(Design::Current);
+        let seated = seat.map_or("No Lead sits".into(), |row| {
+            format!("{} sits", self.title(row))
+        });
+        let running: Vec<_> = self
+            .existing()
+            .filter(|row| self.lead(*row).live)
+            .map(|row| self.title(row))
+            .collect();
+        let runs = if running.is_empty() {
+            String::new()
+        } else {
+            format!(", {} running", running.join(" and "))
+        };
+        let held = if self.holdings_follow(seat) {
+            ""
+        } else {
+            ", its agents held by another row"
+        };
+        let phase = match self.phase {
+            Phase::Idle => "",
+            Phase::Prepared => ", a new Lead row is in",
+            Phase::Stopped => ", the old Lead is marked stopped",
+            Phase::Launching => ", the new Lead is starting",
+            Phase::Failed => ", the new Lead failed and is archived",
+            Phase::PersonSend => ", a person resumed a Lead to send to it",
+            Phase::Redirect => {
+                ", the resumed Lead is marked stopped and the message goes to the one that sits"
+            }
+            Phase::Retired => ", a Lead that never ran is archived and the seat is read again",
+        };
+        format!(
+            "{seated} (setting {}){runs}{held}{phase}",
+            self.setting.name()
+        )
+    }
+}
+
+const SEAT_RULES: &[&str] = &[
+    "TypeOK",
+    "NoUnaskedHandoff",
+    "OneLiveLead",
+    "HoldingsFollowSeat",
+    "SeatedLeadHolds",
+    "ReportsKept",
+];
+
+const SEAT_RULES_AND_THE_INCIDENT: &[&str] = &[
+    "TypeOK",
+    "NoUnaskedHandoff",
+    "OneLiveLead",
+    "HoldingsFollowSeat",
+    "SeatedLeadHolds",
+    "ReportsKept",
+    "IncidentUnreachable",
+];
+
+fn config(name: &'static str, design: Design, actors: &'static [Actor]) -> Box<dyn Check> {
+    Box::new(Config::<LeadHandoff> {
+        name,
+        consts: Consts { design, actors },
+        rules: match actors {
+            [Actor::Archives] => SEAT_RULES_AND_THE_INCIDENT,
+            _ => SEAT_RULES,
+        },
+    })
+}
+
+pub fn checks() -> Vec<Box<dyn Check>> {
+    use Actor::{Archives, Crashes, LaunchFails, Resumes};
+    use Design::Current;
+    vec![
+        config("current-calm", Current, &[]),
+        config("current-launchfail", Current, &[LaunchFails]),
+        config("current-resume", Current, &[Resumes]),
+        config(
+            "current-resume_launchfail",
+            Current,
+            &[LaunchFails, Resumes],
+        ),
+        config("current-archive", Current, &[Archives]),
+        config(
+            "current-archive_launchfail",
+            Current,
+            &[Archives, LaunchFails],
+        ),
+        config("current-crash", Current, &[Crashes]),
+        config(
+            "current-crash_launchfail_resume",
+            Current,
+            &[Crashes, LaunchFails, Resumes],
+        ),
+        config(
+            "current-archive_crash_launchfail",
+            Current,
+            &[Archives, Crashes, LaunchFails],
+        ),
+        config(
+            "current-archive_launchfail_resume",
+            Current,
+            &[Archives, LaunchFails, Resumes],
+        ),
+        config("seat_any-archive", Design::SeatsReplacedRows, &[Archives]),
+        config(
+            "archive_live-archive",
+            Design::ArchivesRunningLeads,
+            &[Archives],
+        ),
+        config("no_adopt-archive", Design::AdoptsFromNobody, &[Archives]),
+        config(
+            "no_retire-resume_launchfail",
+            Design::LeavesReplacedRowRunning,
+            &[LaunchFails, Resumes],
+        ),
+        config("keep_from-calm", Design::KeepsPreviousRunning, &[]),
+        config("no_move-calm", Design::MovesNoHoldings, &[]),
+        config(
+            "split_start-crash",
+            Design::WritesHandoffAfterRow,
+            &[Crashes],
+        ),
+        config(
+            "from_unlaunched-archive_launchfail",
+            Design::HandsOverFromUnlaunched,
+            &[Archives, LaunchFails],
+        ),
+        config(
+            "drop_stopped-archive",
+            Design::DropsReportsToStoppedLeads,
+            &[Archives],
+        ),
+    ]
+}

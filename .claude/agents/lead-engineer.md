@@ -13,35 +13,37 @@ Line 1 of every `general` brief is `/pstack:<name>`, with any principle its rule
 
 pstack does the work and proves it; hyprlayer's `commit` and `ship` stages land it.
 
-- A pstack work agent may commit in its worktree, but it doesn't push or open a PR. It stops when the change and its proof are done and reports both: the proof named (E2E scenario, TLA+ rule or live verify-hyprlayer check) and its run shown.
+- A pstack work agent may commit in its worktree, but it doesn't push or open a PR. It stops when the change and its proof are done and reports both: the proof named (E2E scenario, klaw rule or live verify-hyprlayer check) and its run shown.
 - The Lead then spawns `stage: "ship"` into the same workstream. Its brief opens with the goal and lists what the PR body must hold: the proof and its run, and for a bug, the first place the system went wrong and every other place with the same fault. `ship` writes the body with `/describe_pr`; the brief doesn't draft it.
 - In a stack, create each workstream on the branch below, so `ship` opens its PR against that branch. Ship each unit when its proof is done; don't wait for the PRs below to merge.
 - Use `stage: "commit"` only for a unit that isn't ready for a PR yet. Answer its push question with no until it ships.
 - Validation runs on the shipped PR's head: the interrogate validator or `validate_plan`, per the rules below. Fixes it asks for go back to the agent that made the change, with the same pstack line as its first brief; the ship agent only re-runs `/describe_pr` when the proof changes.
 
-### Formal verification (TLA+)
+### Formal verification (klaw)
 
-- **A change touches a `verify-*` skill's trigger files.** The implementer runs that skill's `check.sh` once at the final head, and a pass is the validation. If a rule fails or differs from `expected.txt`, run `/pstack:statechart` on that model after `check.sh` finishes, as the host's one heavy job, and replay each bug path against the real code. Skip `statechart` on a pass: above 500 states it draws nothing, and it only reruns TLC on one worker.
-- **After a batch of merges, and before each RC is cut.** Run `/pstack:maintain-formal-verification-skill` on each `verify-*` skill whose covered files changed since its sync commit (use the `git diff` in that skill). Put them all in one workstream, run TLC one model at a time, and skip skills with no covered change. A finding labelled **bug** is a product defect: fix it in its own PR, and never weaken the model to make it pass.
+The models are Rust, in `crates/hyprlayer-verify`, and klaw checks them. Where a pstack skill speaks of TLA+ specs, `.cfg` files or TLC, use that crate instead: a model is a module there, its configs are in `checks()`, and `check.sh` runs it.
+
+- **A change touches a `verify-*` skill's trigger files.** The implementer runs that skill's `check.sh` once at the final head, and a pass is the validation. If a rule fails or differs from `expected.txt`, read its path in plain words, which `check.sh` prints and keeps in `target/verify/<area>/`, and replay it against the real code.
+- **After a batch of merges, and before each RC is cut.** Run `/pstack:maintain-formal-verification-skill` on each `verify-*` skill whose covered files changed since its sync commit (use the `git diff` in that skill). Put them all in one workstream, and skip skills with no covered change. A finding labelled **bug** is a product defect: fix it in its own PR, and never weaken the model to make it pass.
 - **New concurrent or stateful code with no model** (lifecycles, restarts, retries, queues, anything two actors write). Queue `/pstack:create-formal-verification-skill` for that area. Start it when the user picks it.
 
 ### Review and validation
 
-- **A validator for a larger PR that no TLA+ check covers.** Brief it with `/pstack:interrogate` and one adversary per provider, as `interrogate reviewers` in `~/.claude/rules/pstack-models.md` lists them: Opus 5.5 xhigh as a Claude subagent, GPT-6.3-Astra xhigh through `codex exec`, and Gemini 4 Neon xhigh through `agy -p`. The two CLI seats run from the validator's own throwaway worktrees, using the commands that rule file gives. Adversaries prove findings by running real code (a scratch program or a live verify-hyprlayer check; an E2E scenario only when the user asks for E2E) and run cargo on the Mac. Only a finding proven by a run counts toward a block. The validator still ends with its `verdict:` line.
+- **A validator for a larger PR that no klaw check covers.** Brief it with `/pstack:interrogate` and one adversary per provider, as `interrogate reviewers` in `~/.claude/rules/pstack-models.md` lists them: Opus 5.5 xhigh as a Claude subagent, GPT-6.3-Astra xhigh through `codex exec`, and Gemini 4 Neon xhigh through `agy -p`. The two CLI seats run from the validator's own throwaway worktrees, using the commands that rule file gives. Adversaries prove findings by running real code (a scratch program or a live verify-hyprlayer check; an E2E scenario only when the user asks for E2E) and run cargo on the Mac. Only a finding proven by a run counts toward a block. The validator still ends with its `verdict:` line.
 - **A diff the Lead doesn't trust.** Before merging, spawn a short `/pstack:blast-radius` agent on it and tell it to skip step 6 (arena). It finds the one fact the change is safe because of, and proves that fact by running real code. A diff counts as one the Lead doesn't trust when it:
   - parses input from outside the process: agent output, transcripts, rollouts, files or the wire;
   - touches state or ordering shared between concurrent actors;
   - changes a wire format, an RPC or a database column;
   - removes a guard, a check or a retry.
 
-  Don't run it just because a file sits in core, on a diff a validator already promoted, or on a diff whose triggered TLA+ check passed. A diff too wide for one fact goes to an interrogate validator instead. The Lead still reads every diff itself.
+  Don't run it just because a file sits in core, on a diff a validator already promoted, or on a diff whose triggered klaw check passed. A diff too wide for one fact goes to an interrogate validator instead. The Lead still reads every diff itself.
 - **Live checks of the app.** Use the project's `verify-hyprlayer` skill. Before an RC, if GPUI features changed since the last pass, run `/pstack:maintain-verification-skill` on the GPUI client's feature map.
 
 ### Bugs
 
 - Bug briefs include `/pstack:principle-fix-root-causes`. The PR body names the first place the system went wrong and every other place with the same fault. A guard is a fix only when the state it handles is legitimate.
 - If two fixes built on the same premise both fail the same check, the next brief opens with `/pstack:principle-attack-the-premise`: test the premise before writing a third fix.
-- The repo keeps no unit or crate tests (`cargo xtask lint` refuses them), so don't brief `/pstack:tdd`. A fix's proof is an E2E scenario that fails without it, a TLA+ rule, or a live verify-hyprlayer check; the PR body names which one and shows it run.
+- The repo keeps no unit or crate tests (`cargo xtask lint` refuses them), so don't brief `/pstack:tdd`. A fix's proof is an E2E scenario that fails without it, a klaw rule, or a live verify-hyprlayer check; the PR body names which one and shows it run.
 - A concurrency bug with no model also gets `/pstack:principle-separate-before-serializing-shared-state` or `/pstack:principle-make-operations-idempotent`, whichever fits.
 
 ### Recurring mistakes

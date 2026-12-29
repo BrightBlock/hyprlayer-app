@@ -1,15 +1,16 @@
 ---
 name: verify-goal-runners
-description: Model-check the goal runner protocol (one runner per goal; pause, stop and resume; server restarts; the restart resumer and waker) with TLA+. Use before merging any change to runtime/goals/mod.rs, sessions/goal_loop.rs's run/open/resume/boundary/gate/send/after/judge/check/apply/conclude, or sessions/wake.rs's check and spawn_after_restart, and whenever a goal is reported stuck running, running twice, or ignoring a pause or stop.
+description: Model-check the goal runner protocol (one runner per goal; pause, stop and resume; server restarts; the restart resumer and waker) with klaw. Use before merging any change to runtime/goals/mod.rs, sessions/goal_loop.rs's run/open/resume/boundary/gate/send/after/judge/check/apply/conclude, or sessions/wake.rs's check and spawn_after_restart, and whenever a goal is reported stuck running, running twice, or ignoring a pause or stop.
 ---
 
 # Verify the goal runners
 
-`GoalRunners.tla` is a model of how one goal is driven: the runner registry in
+[`goal_runners.rs`](../../../crates/hyprlayer-verify/src/models/goal_runners.rs) is a
+model of how one goal is driven: the runner registry in
 `GoalRunners`, the runner task in `goal_loop::run`, the service calls
 `pause`/`stop`/`resume`, a server restart, and the two tasks a restarted server
-starts (`resume_running` and the session waker). TLC checks every interleaving
-of those steps, up to the bounds in `GoalRunners.cfg`.
+starts (`resume_running` and the session waker). klaw checks every interleaving
+of those steps, up to the bounds in the model's `checks()`.
 
 ## The rules
 
@@ -32,21 +33,16 @@ From the repo root:
 .claude/skills/verify-goal-runners/check.sh
 ```
 
-It runs TLC on the Linux test host (`HL_LINUX_HOST`) through [`tlc.sh`](../tlc.sh) (16 workers, a 24g heap; `TLC_HOST=local` runs it on this machine, `TLC_HOST=<host>` elsewhere) and fetches the logs back. That host needs `java` (11+) and `mise`. It installs TLC 1.7.4 through mise, pinned by
-checksum (set `TLA2TOOLS=/path/tla2tools.jar` to skip mise), and runs TLC once per rule.
+It runs on this machine, on half its threads (`HYPRLAYER_VERIFY_THREADS` sets another number).
 It prints `PASS`/`FAIL` per rule, compares the list with `expected.txt`, and exits
-non-zero when they differ. Each passing rule explores about 27 M states (about
-36 s on 24 cores), while failing rules stop at their first, shortest
-counterexample. `OUT=dir` keeps the logs. Each rule's TLC output is in
-`$OUT/<Rule>/tlc.out`.
+non-zero when they differ. The model has about 12 M states, or 509,370 once the values nothing
+reads again are dropped (`without_dead_values`), and takes well under a second. `--every-value`
+keeps those values. `--audit 400000` checks on that many states that dropping them changes
+nothing: run it after a change to `without_dead_values` or to what a step reads.
 
-**Run the pstack `/statechart` skill only when a rule fails or the output differs
-from `expected.txt`,** after `check.sh` finishes and as the host's one heavy job: on
-a pass of a large model it only reruns TLC on one worker and draws nothing. Give it this spec and
-the view module `statechart-view.ts` beside it, which labels the states and steps in the user's words. Add a label there for any new action. It prints each
-broken rule as its shortest path in plain words. Use it for the report to the
-user, not as the verdict: past the first break it bounds each run at 100,000
-states, so it can list rules as not checked. `check.sh` gives the verdict.
+**When a rule fails,** its shortest path is printed in the user's words, with each action and
+state, and kept in `target/verify/goal-runners/<Rule>.txt` (`--out DIR` moves it). `say` and
+`scene` in the model give the words: add a line there for any new action.
 
 ## Known findings (the baseline in `expected.txt`)
 
@@ -158,7 +154,7 @@ holds `transitions`, during which only the runner's `conclude` could change
   `Reload`/`UserInterrupt` controls, `Waiting` (merged into `Working`), the
   `restart_resumes` counter (its pause after 3 never triggers within 2 restarts),
   `stop_for_workstream` and `note_session_killed` (with the person-stop mark a
-  person's `kill_session` sets, which `wake_one` reads; `RestartWake.tla` in
+  person's `kill_session` sets, which `wake_one` reads; `restart_wake.rs` in
   verify-native-chat models that), which subagent events reopen an iteration's
   turn or void its checks (`IterationWatch`, `supersedes_checks`: the model's turn
   end and judge are free choices), multiple goals and sessions,
@@ -168,7 +164,7 @@ holds `transitions`, during which only the runner's `conclude` could change
 
 ## Real bug or modeling error?
 
-For each FAIL, take its trace (`/statechart` gives it in words, or `$OUT/<Rule>/tlc.out`)
+For each FAIL, take its path (`target/verify/goal-runners/<Rule>.txt`)
 and walk it action by action through the code in the table above. If every
 step is possible in the code, it is a bug. Report it with the path in the
 code's words. Do not weaken the rule or the model to make it pass. If a step is
@@ -181,7 +177,7 @@ what you changed.
 1. Change the actions that mirror the changed code, keeping one action per
    indivisible code step, and update the table.
 2. Prove the rule you touched can still fail. Break that code path in the model on
-   purpose (for `SingleDriver`, make `RunnerChain`'s guard `TRUE`, which removes
+   purpose (for `SingleDriver`, drop `RunnerChain`'s `return None`, which removes
    the wait for the earlier runner) and see `check.sh` report it, then undo the break.
 3. Run `check.sh`. Update `expected.txt` only for a rule whose verdict the
    change was meant to move, and say so in the PR.

@@ -1,7 +1,3 @@
-//! Fails on any unit or crate test: proof lives in hyprlayer-e2e's scenarios, the verify skills and the TLA+
-//! models. Only crates/hyprlayer-e2e/tests/ (the scenarios) and third-party vendor/ may hold tests; everything
-//! else, the e2e crate's own src/ included, may not.
-
 use anyhow::{Context, Result, bail};
 use regex::Regex;
 use std::collections::HashSet;
@@ -401,7 +397,7 @@ pub fn check(root: &Path) -> Result<()> {
     if !hits.is_empty() {
         bail!(
             "check-no-unit-tests: unit and crate tests are not kept here. Prove a change with an E2E scenario in \
-             crates/hyprlayer-e2e/tests, a TLA+ rule (.claude/skills/verify-*), or a live verify-hyprlayer check:\n  {}",
+             crates/hyprlayer-e2e/tests, a klaw rule (crates/hyprlayer-verify), or a live verify-hyprlayer check:\n  {}",
             hits.join("\n  ")
         );
     }
