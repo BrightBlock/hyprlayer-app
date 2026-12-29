@@ -78,8 +78,9 @@ impl<T: Serialize + Send + 'static> Saved<T> {
         self.flush();
     }
 
-    pub fn flush(&self) {
-        write_pending(&self.path, &self.pending, &self.write_lock);
+    // WHY: a failed write stays pending, so nothing pending means the last value is on disk.
+    pub fn flush(&self) -> bool {
+        write_pending(&self.path, &self.pending, &self.write_lock)
     }
 }
 
@@ -117,22 +118,26 @@ fn set_aside(path: &Path, err: &serde_json::Error) {
 
 /// Takes the latest pending value after acquiring the write lock, so `save` never blocks on I/O
 /// while `flush` still waits for an in-flight write to finish.
-fn write_pending<T: Serialize>(path: &Path, pending: &Mutex<Option<T>>, write_lock: &Mutex<()>) {
+fn write_pending<T: Serialize>(
+    path: &Path,
+    pending: &Mutex<Option<T>>,
+    write_lock: &Mutex<()>,
+) -> bool {
     let _guard = write_lock.lock().unwrap_or_else(|e| e.into_inner());
     let value = pending.lock().unwrap_or_else(|e| e.into_inner()).take();
     let Some(value) = value else {
-        return;
-    };
-    let json = match serde_json::to_vec_pretty(&value) {
-        Ok(bytes) => bytes,
-        Err(e) => {
-            log::warn!("could not encode {}: {e}", path.display());
-            return;
-        }
+        return true;
     };
     // A crash mid-write leaves the previous file whole.
     let tmp = path.with_extension("json.tmp");
-    if let Err(e) = std::fs::write(&tmp, json).and_then(|()| std::fs::rename(&tmp, path)) {
+    let written = serde_json::to_vec_pretty(&value)
+        .map_err(std::io::Error::from)
+        .and_then(|json| std::fs::write(&tmp, json))
+        .and_then(|()| std::fs::rename(&tmp, path));
+    if let Err(e) = &written {
         log::warn!("could not save {}: {e}", path.display());
+        let mut pending = pending.lock().unwrap_or_else(|e| e.into_inner());
+        pending.get_or_insert(value);
     }
+    written.is_ok()
 }

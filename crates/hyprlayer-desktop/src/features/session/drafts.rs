@@ -60,7 +60,7 @@ impl Drafts {
     }
 
     /// Writes a save still waiting out its debounce.
-    pub fn flush(&self) {
-        self.file.flush();
+    pub fn flush(&self) -> bool {
+        self.file.flush()
     }
 }

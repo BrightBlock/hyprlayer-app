@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui::{App, Context, Focusable as _, Window};
 use hyprlayer_client::client::RpcClient;
@@ -15,6 +16,8 @@ use super::super::history::{self, Nav, Recall, Shown};
 use super::super::store::{self, Timing};
 use super::{Composer, ComposerEvent};
 use crate::features::goals::{Launch, StartRequest, Target as GoalTarget};
+
+const RETRY_DRAFT: Duration = Duration::from_secs(2);
 
 impl Composer {
     pub(super) fn end_walk(&mut self) {
@@ -107,6 +110,7 @@ impl Composer {
         }
         let key = self.draft_key.clone();
         self.drafts.update(cx, |d, _| d.set(&key, &text));
+        self.settle_returned(cx);
         self.update_session(cx, |m, cx| m.note_composer_input(&text, cx));
         self.search_files(cx);
         cx.notify();
@@ -166,13 +170,35 @@ impl Composer {
         }
         let caret = text.len();
         self.set_text(&text, caret, window, cx);
-        self.keep_draft(cx);
-        self.update_session(cx, |m, cx| m.returned_kept(cx));
+        if self.settle_returned(cx) {
+            return;
+        }
+        self._keep_returned = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(RETRY_DRAFT).await;
+                if this
+                    .update(cx, |c, cx| c.settle_returned(cx))
+                    .unwrap_or(true)
+                {
+                    return;
+                }
+            }
+        }));
+    }
+
+    // WHY: what came back stays in the saved queue until the draft is on disk, or the user cleared or sent it.
+    fn settle_returned(&mut self, cx: &mut Context<Self>) -> bool {
+        let held = (self.session.as_ref()).is_some_and(|m| m.read(cx).holds_returned());
+        let settled = !held || self.keep_draft(cx) || self.text(cx).trim().is_empty();
+        if held && settled {
+            self.update_session(cx, |m, cx| m.returned_kept(cx));
+        }
+        settled
     }
 
     // WHY: a rewind deletes the text from the log, so a crash must find it on disk.
-    pub fn keep_draft(&self, cx: &App) {
-        self.drafts.read(cx).flush();
+    pub fn keep_draft(&self, cx: &App) -> bool {
+        self.drafts.read(cx).flush()
     }
 
     fn sync_blocks(&self, cx: &App) -> bool {

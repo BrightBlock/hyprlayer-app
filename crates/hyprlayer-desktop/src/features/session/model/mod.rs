@@ -243,6 +243,8 @@ pub struct SessionModel {
     auth_polling: bool,
     sign_in_at: SignInAt,
     returned: Vec<QueuedMessage>,
+    /// How many of `returned` the composer shows already, its draft not yet on disk.
+    shown_back: usize,
     // WHY: a crash can leave it both saved here and in the draft.
     returned_on_open: bool,
     /// Where the entry's sends are saved, by `drafts::key`, and what was saved last.
@@ -424,6 +426,7 @@ impl SessionModel {
             auth_polling: false,
             sign_in_at: SignInAt::Unknown,
             returned: Vec::new(),
+            shown_back: 0,
             returned_on_open: false,
             kept,
             kept_key,
@@ -511,12 +514,17 @@ impl SessionModel {
     pub fn returned(&mut self, cx: &mut Context<Self>) -> (Vec<QueuedMessage>, bool) {
         self.keep_unsent(cx);
         self.kept.read(cx).flush();
-        (self.returned.clone(), self.returned_on_open)
+        let new = self.returned[self.shown_back..].to_vec();
+        self.shown_back = self.returned.len();
+        (new, std::mem::take(&mut self.returned_on_open))
+    }
+
+    pub fn holds_returned(&self) -> bool {
+        self.shown_back > 0
     }
 
     pub fn returned_kept(&mut self, cx: &mut Context<Self>) {
-        self.returned.clear();
-        self.returned_on_open = false;
+        self.returned.drain(..std::mem::take(&mut self.shown_back));
         self.keep_unsent(cx);
     }
 

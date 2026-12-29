@@ -683,7 +683,7 @@ fn gpui_mid_turn() {
         times(d, "fourteenth note") == 1 && !saved(&unsent).contains("fourteenth note")
     });
     let (draft, let_go) = (saved(&drafts), saved(&unsent));
-    let crash = |mut shell: Shell, draft: &str, queue: &str| {
+    let crash = |mut shell: Shell, note: &str, draft: &str, queue: &str| {
         let proxy = shell.quit();
         std::thread::sleep(WRITES_LAND);
         std::fs::write(&drafts, draft).expect("restore the drafts");
@@ -695,18 +695,18 @@ fn gpui_mid_turn() {
         shell.wait(SETTLE, |d| painted(d, "composer:input") && idle(d));
         shell.wait(QUIET, |_| false);
         let d = shell.dump();
-        let once = queued(&d).is_empty()
-            && times(&d, "fourteenth note") == 1
-            && given("fourteenth note") == 1
-            && !sent().iter().any(|t| t == "fourteenth note")
-            && !saved(&unsent).contains("fourteenth note");
-        (shell, once)
+        let copies = times(&d, note);
+        let quiet = queued(&d).is_empty()
+            && given(note) == 1
+            && !sent().iter().any(|t| t == note)
+            && !saved(&unsent).contains(note);
+        (shell, quiet.then_some(copies))
     };
-    let (after, after_reply) = crash(shell, &draft, &let_go);
+    let (after, after_reply) = crash(shell, "fourteenth note", &draft, &let_go);
     j.guard(
         "the message is in the composer once and is not sent on its own",
-        working && waiting && reached && kept && asked && returned && after_reply,
-        json!({ "returned": returned, "once": after_reply }),
+        working && waiting && reached && kept && asked && returned && after_reply == Some(1),
+        json!({ "returned": returned, "once": after_reply == Some(1) }),
     );
     let mut returning: Value = serde_json::from_str(&still_queued).expect("the unsent file");
     for held in returning
@@ -719,14 +719,62 @@ fn gpui_mid_turn() {
         held["queued"] = json!([]);
     }
     let returning = returning.to_string();
-    let (after, queue_behind) = crash(after, &draft, &still_queued);
-    let (after, draft_first) = crash(after, &draft, &returning);
-    let (after, draft_behind) = crash(after, "{}", &returning);
+    let (after, queue_behind) = crash(after, "fourteenth note", &draft, &still_queued);
+    let (after, draft_first) = crash(after, "fourteenth note", &draft, &returning);
+    let (after, draft_behind) = crash(after, "fourteenth note", "{}", &returning);
     shell = after;
     j.guard(
         "a crash between the two writes leaves one copy, and nothing is sent",
-        queue_behind && draft_first && draft_behind,
+        [queue_behind, draft_first, draft_behind] == [Some(1); 3],
         json!({ "queueBehind": queue_behind, "draftFirst": draft_first, "draftBehind": draft_behind }),
+    );
+
+    shell.click("composer:input");
+    shell.clear_field();
+    shell.type_text("E2E_SLOW run it");
+    shell.key("enter");
+    let (working, _) = shell.wait(SETTLE, |d| last_kind(d) == Some("tool"));
+    shell.type_text("fifteenth note");
+    shell.key("enter");
+    let (waiting, _) = shell.wait(SETTLE, |d| queued(d) == ["fifteenth note"]);
+    let reached = shell.wait(SETTLE, |_| given("fifteenth note") == 1).0;
+    let blocked = drafts.with_extension("json.tmp");
+    std::fs::create_dir(&blocked).expect("block the drafts file");
+    let asked = rewind_last(&mut shell);
+    let (returned, _) = shell.wait(SETTLE, |d| times(d, "fifteenth note") == 1);
+    shell.wait(QUIET, |_| false);
+    let back = come_back(&mut shell);
+    shell.wait(QUIET, |_| false);
+    let shown = times(&shell.dump(), "fifteenth note");
+    let (draft, queue) = (saved(&drafts), saved(&unsent));
+    let kept = !draft.contains("fifteenth note") && queue.contains("fifteenth note");
+    std::fs::remove_dir(&blocked).expect("unblock the drafts file");
+    let (let_go, _) = shell.wait(SETTLE, |_| {
+        saved(&drafts).contains("fifteenth note") && !saved(&unsent).contains("fifteenth note")
+    });
+    shell.click("composer:input");
+    shell.clear_field();
+    let (cleared, _) = shell.wait(SETTLE, |_| !saved(&drafts).contains("fifteenth note"));
+    let (after, ghost) = crash(shell, "fifteenth note", &saved(&drafts), &saved(&unsent));
+    let (after, unwritten) = crash(after, "fifteenth note", &draft, &queue);
+    shell = after;
+    j.guard(
+        "a draft that can't be written leaves the message saved, shown once and never sent",
+        working
+            && waiting
+            && reached
+            && asked
+            && returned
+            && back
+            && shown == 1
+            && kept
+            && unwritten == Some(1),
+        json!({ "shown": shown, "kept": kept, "afterCrash": unwritten }),
+    );
+    j.guard(
+        "once the draft is written the saved copy goes, and a cleared message stays gone",
+        let_go && cleared && ghost == Some(0),
+        json!({ "letGo": let_go, "cleared": cleared, "afterClear": ghost }),
     );
     codex_lead_stub::clear_control(&sandbox, "rewind");
 

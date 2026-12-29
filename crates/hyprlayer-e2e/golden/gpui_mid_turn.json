@@ -948,11 +948,29 @@
         },
         {
           "evidence": {
-            "draftBehind": true,
-            "draftFirst": true,
-            "queueBehind": true
+            "draftBehind": 1,
+            "draftFirst": 1,
+            "queueBehind": 1
           },
           "guard": "a crash between the two writes leaves one copy, and nothing is sent",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "afterCrash": 1,
+            "kept": true,
+            "shown": 1
+          },
+          "guard": "a draft that can't be written leaves the message saved, shown once and never sent",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "afterClear": 0,
+            "cleared": true,
+            "letGo": true
+          },
+          "guard": "once the draft is written the saved copy goes, and a cleared message stays gone",
           "ok": true
         }
       ],
@@ -1013,6 +1031,7 @@
                 "rewound",
                 "user",
                 "interrupted",
+                "rewound",
                 "rewound",
                 "rewound",
                 "rewound",
