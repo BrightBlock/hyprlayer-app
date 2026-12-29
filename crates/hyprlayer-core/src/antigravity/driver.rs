@@ -14,7 +14,7 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 use super::guard::{AgyGuardPolicy, AgyPosture};
 use super::protocol::{Incoming, RpcError, Translator, TranslatorConfig, decode_line};
 use super::stop_note::Debt;
-use crate::agent::{AskReply, AskTaken, KillFlag, OpenPrompt, UsageSoFar};
+use crate::agent::{AskReply, AskTaken, KillFlag, OpenPrompt, UsageSoFar, echoed_id};
 use crate::error::{CoreError, Result};
 
 const STDERR_RING_LINES: usize = 200;
@@ -522,6 +522,12 @@ impl AgyDriver {
             self.write(reply)?;
         }
         Ok(())
+    }
+
+    pub fn waiting(&self) -> Vec<String> {
+        (lock(&self.state).held_back.iter())
+            .filter_map(|queued| queued.echo.as_ref().and_then(echoed_id))
+            .collect()
     }
 
     pub fn open_prompts(&self) -> Vec<OpenPrompt> {

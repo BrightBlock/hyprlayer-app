@@ -15,7 +15,7 @@ use super::events::{ExitOutcome, SessionEvent};
 use super::protocol::{self, Block, Origin, ParsedLine};
 use crate::agent::{
     AskReply, AskTaken, ContextReply, KillFlag, Message, Pace, UsageSoFar, declined_message,
-    read_message,
+    echoed_id, read_message,
 };
 use crate::error::{CoreError, Result};
 use crate::pipeline::from_hyprlayer;
@@ -294,7 +294,7 @@ impl Inbox {
                 .into_iter()
                 .map(|waiting| {
                     self.shown_unread
-                        .extend(message_id(&waiting.echo).map(|id| (waiting.wire, id)));
+                        .extend(echoed_id(&waiting.echo).map(|id| (waiting.wire, id)));
                     waiting.echo
                 })
                 .collect(),
@@ -333,6 +333,13 @@ impl Inbox {
         self.shown_unread
             .extract_if(|wire, _| !notices.contains_key(wire))
             .map(|(_, id)| read_message(id))
+            .collect()
+    }
+
+    fn unread_on_show(&self) -> Vec<String> {
+        (self.shown_unread.iter())
+            .filter(|(wire, _)| !self.stop.notices.contains_key(*wire))
+            .map(|(_, id)| id.clone())
             .collect()
     }
 
@@ -377,7 +384,7 @@ impl Inbox {
                 self.busy = true;
                 self.cut = false;
                 let echo = self.take(wire);
-                let read = echo.as_ref().and_then(message_id);
+                let read = echo.as_ref().and_then(echoed_id);
                 let read = read.or_else(|| self.shown_unread.remove(wire));
                 echo.into_iter().chain(read.map(read_message)).collect()
             }
@@ -395,15 +402,6 @@ impl Inbox {
                     .collect()
             }
         })
-    }
-}
-
-fn message_id(echo: &SessionEvent) -> Option<String> {
-    match echo {
-        SessionEvent::UserMessage {
-            client_message_id, ..
-        } => client_message_id.clone(),
-        _ => None,
     }
 }
 
@@ -837,7 +835,7 @@ impl ClaudeDriver {
             inbox.cut = false;
             inbox
                 .shown_unread
-                .extend(message_id(&echo).map(|id| (wire.clone(), id)));
+                .extend(echoed_id(&echo).map(|id| (wire.clone(), id)));
             let _ = self.events.send(echo);
         }
         let written = match booting {
@@ -1038,6 +1036,16 @@ impl ClaudeDriver {
             ));
         }
         Ok(())
+    }
+
+    pub fn waiting(&self) -> Vec<String> {
+        (lock(&self.inbox).waiting.iter())
+            .filter_map(|waiting| echoed_id(&waiting.echo))
+            .collect()
+    }
+
+    pub fn unread_on_show(&self) -> Vec<String> {
+        lock(&self.inbox).unread_on_show()
     }
 
     pub fn stay_stopped(&self) -> Result<()> {

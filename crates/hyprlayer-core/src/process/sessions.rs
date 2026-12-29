@@ -19,9 +19,27 @@ pub(crate) enum Fate {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-struct Identity {
+pub(crate) struct Identity {
     pid: u32,
     start: u64,
+}
+
+impl Identity {
+    pub(crate) fn of(pid: u32) -> Option<Self> {
+        sys::started(pid).map(|start| Self { pid, start })
+    }
+
+    pub(crate) fn runs(self) -> bool {
+        sys::is(self) == Some(true)
+    }
+
+    pub(crate) fn is_gone(self) -> bool {
+        gone(self)
+    }
+
+    pub(crate) fn pid(self) -> u32 {
+        self.pid
+    }
 }
 
 struct Server {

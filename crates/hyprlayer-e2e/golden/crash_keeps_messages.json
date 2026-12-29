@@ -29,6 +29,52 @@
       "guards": [
         {
           "evidence": {
+            "asked": 34,
+            "notReadOnce": [],
+            "shown": 34
+          },
+          "guard": "claude reads each of them once, and the chat shows each once",
+          "ok": true
+        }
+      ],
+      "step": "a desktop asks again about every message that has waited longer than the server tracks"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "givenBack": true,
+            "refused": {
+              "code": "rewind_refused",
+              "message": "claude could not take back those turns while a message was waiting, so nothing was rewound.",
+              "remedy": "Stop the agent, then rewind again."
+            },
+            "shown": 1
+          },
+          "guard": "one claude refuses says so, cuts nothing and gives the message back",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "givenBack": true,
+            "read": 1,
+            "remembers": 2,
+            "remembersTheMistake": false,
+            "rewound": {
+              "Ok": true
+            },
+            "shown": 1
+          },
+          "guard": "one it takes leaves claude without the removed turn, and the message goes in once after it",
+          "ok": true
+        }
+      ],
+      "step": "a rewind while a message waits"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "carryOn": true,
             "hooks": 0,
             "stopStands": false,
@@ -123,6 +169,19 @@
         }
       ],
       "step": "the server stops right after a message is sent, before claude reads it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "givenAgain": 0,
+            "sessions": 4
+          },
+          "guard": "no message a Stop cut comes back",
+          "ok": true
+        }
+      ],
+      "step": "the server crashes right after a Stop"
     }
   ]
 }

@@ -3,9 +3,8 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use hyprlayer_core::process::orphan;
 use hyprlayer_core::{Harness, SessionEvent, Stage};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, eventually, json, text};
@@ -14,11 +13,14 @@ use hyprlayer_server::streams::StreamStartOpts;
 
 const IO: Duration = Duration::from_secs(30);
 const QUIET: Duration = Duration::from_secs(3);
+const PAST_THE_RESERVATIONS: Duration = Duration::from_secs(33);
+const MANY: usize = 34;
 const CARRY_ON: &str = "carry on";
 const STOPPED_WORK: &str = "do not start or go on with the stopped work";
 
 // WHY: measured on claude 2.1.358: it refuses `--session-id` for an id with a transcript, refuses to
 // `--resume` one with no whole message, and keeps each message it reads under the uuid it came with.
+// It gives a queued message back when asked, and refuses to rewind while it holds one.
 const FAKE_CLAUDE: &str = r#"#!/bin/sh
 sid=""
 stubborn=""
@@ -52,6 +54,34 @@ linger() { while :; do sleep 1; done; }
 lifecycle() { printf '{"type":"command_lifecycle","command_uuid":"%s","state":"%s","session_id":"%s"}\n' "$uuid" "$1" "$sid"; }
 init() { printf '{"type":"system","subtype":"init","session_id":"%s","model":"claude-e2e","tools":[]}\n' "$sid"; }
 result() { printf '{"type":"result","subtype":"%s","is_error":%s,"terminal_reason":"%s","session_id":"%s","num_turns":1,"total_cost_usd":0,"usage":{"input_tokens":1,"output_tokens":1,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}\n' "$1" "$2" "$3" "$sid"; }
+answer() {
+  request="$(printf '%s' "$1" | sed 's/.*"request_id":"\([^"]*\)".*/\1/')"
+  printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":%s}}\n' "$request" "$2"
+}
+work() {
+  waits=""
+  while IFS= read -r next; do
+    case "$next" in
+      *'"type":"user"'*) waits="$(printf '%s' "$next" | sed 's/.*"uuid":"\([^"]*\)".*/\1/')" ;;
+      *'"subtype":"cancel_async_message"'*)
+        answer "$next" '{"cancelled":true}'
+        printf '{"type":"command_lifecycle","command_uuid":"%s","state":"cancelled","session_id":"%s"}\n' "$waits" "$sid"
+        waits=""
+        ;;
+      *'"subtype":"rewind_conversation"'*)
+        if [ -n "$waits" ]; then
+          answer "$next" '{"rewound":false,"error":"commands queued"}'
+          continue
+        fi
+        sed '$d' "$stub/$sid.memory" > "$stub/$sid.kept" && mv "$stub/$sid.kept" "$stub/$sid.memory"
+        answer "$next" '{"rewound":true}'
+        return
+        ;;
+      *'"subtype":"interrupt"'*) return ;;
+    esac
+  done
+}
+if [ "$how" = "resume" ]; then cp "$transcript" "$stub/$sid.memory"; fi
 while IFS= read -r line; do
   case "$line" in
     *'"subtype":"initialize"'*) printf 'hook\n' >> "$stub/$sid.hooks"; continue ;;
@@ -68,6 +98,7 @@ while IFS= read -r line; do
   esac
   printf '%s\n' "$line" >> "$stub/$sid.reads"
   printf '%s\n' "$line" >> "$transcript"
+  printf '%s\n' "$line" >> "$stub/$sid.memory"
   case "$line" in
     *DIES_WORKING*) trap '' TERM; linger ;;
     *READ_UNSAID*) linger ;;
@@ -79,6 +110,14 @@ while IFS= read -r line; do
       trap '' TERM PIPE
       while [ ! -e "$stub/crashed" ]; do sleep 0.1; done
       continue
+      ;;
+    *HOLDS_THE_TURN*)
+      while [ ! -e "$stub/go" ]; do sleep 0.1; done
+      result success false completed
+      ;;
+    *WORKS_ON*)
+      work
+      result error_during_execution true aborted_streaming
       ;;
     *CUT_SHORT*)
       while IFS= read -r stop; do
@@ -162,6 +201,20 @@ async fn crash_keeps_messages() {
         "/item/id",
     );
 
+    let (busy, events) = start(&mut j, &client, &ws, "HOLDS_THE_TURN").await;
+    j.alias(&busy, "$BUSY");
+    eventually(IO, || stub.reads_of(&busy, "HOLDS_THE_TURN") == 1).await;
+    drop(until(events, |e| matches!(e, SessionEvent::Init { .. })).await);
+    let ids: Vec<String> = std::iter::repeat_with(|| uuid::Uuid::new_v4().to_string())
+        .take(MANY)
+        .collect();
+    for (n, id) in ids.iter().enumerate() {
+        send_as(&client, &busy, &format!("NOTE_{n:02}"), id)
+            .await
+            .expect("send a note");
+    }
+    let all_sent = Instant::now();
+
     j.step("a person restarts a harness that ignores its first signal");
     let (slow, events) = start(&mut j, &client, &ws, "IGNORE_TERM first").await;
     j.alias(&slow, "$SLOW");
@@ -172,7 +225,10 @@ async fn crash_keeps_messages() {
         .await;
     send(&client, &slow, "after the restart").await.ok();
     eventually(IO, || stub.reads_of(&slow, "after the restart") == 1).await;
-    orphan::kill_group_now(old);
+    std::process::Command::new("kill")
+        .args(["-9", &format!("-{old}")])
+        .status()
+        .expect("end the old harness");
     tokio::time::sleep(Duration::from_secs(1)).await;
     let sent = send(&client, &slow, "once the old one is gone").await;
     let read = eventually(IO, || stub.reads_of(&slow, "once the old one is gone") == 1).await;
@@ -188,6 +244,101 @@ async fn crash_keeps_messages() {
         json!({ "restarted": restarted.is_ok(), "sent": sent.err().map(|e| e.code), "read": read }),
     );
     drop(restarted);
+
+    j.step(
+        "a desktop asks again about every message that has waited longer than the server tracks",
+    );
+    tokio::time::sleep(PAST_THE_RESERVATIONS.saturating_sub(all_sent.elapsed())).await;
+    let mut asked = 0;
+    for (n, id) in ids.iter().enumerate() {
+        asked += usize::from(
+            send_as(&client, &busy, &format!("NOTE_{n:02}"), id)
+                .await
+                .is_ok(),
+        );
+    }
+    std::fs::write(stub.dir.join("go"), "").expect("end the held turn");
+    let last = format!("NOTE_{:02}", MANY - 1);
+    eventually(IO, || stub.reads_of(&busy, &last) == 1).await;
+    tokio::time::sleep(QUIET).await;
+    let twice: Vec<String> = (0..MANY)
+        .map(|n| format!("NOTE_{n:02}"))
+        .filter(|note| stub.reads_of(&busy, note) != 1)
+        .collect();
+    let shown = user_rows(&mut j, &client, &busy, "NOTE_").await;
+    j.guard(
+        "claude reads each of them once, and the chat shows each once",
+        asked == MANY && twice.is_empty() && shown == MANY,
+        json!({ "asked": asked, "notReadOnce": twice, "shown": shown }),
+    );
+
+    j.step("a rewind while a message waits");
+    let (rewound, events) = start(&mut j, &client, &ws, "hello").await;
+    j.alias(&rewound, "$REWOUND");
+    done(events).await;
+    send(&client, &rewound, "WORKS_ON a mistake")
+        .await
+        .expect("send");
+    eventually(IO, || stub.reads_of(&rewound, "WORKS_ON") == 1).await;
+    let waited = uuid::Uuid::new_v4().to_string();
+    send_as(&client, &rewound, "THE_FOLLOW_UP", &waited)
+        .await
+        .expect("send");
+    let refused = client
+        .rewind_session_stream(rewound.clone(), 1, None)
+        .await
+        .err();
+    let kept = user_rows(&mut j, &client, &rewound, "WORKS_ON").await;
+    let given_back = declined(&mut j, &client, &rewound, &waited).await;
+    j.guard(
+        "one claude refuses says so, cuts nothing and gives the message back",
+        refused.as_ref().is_some_and(|e| e.code == "rewind_refused")
+            && kept == 1
+            && given_back
+            && stub.lines(&rewound, "launches") == ["new alone"],
+        json!({
+            "refused": refused.map(|e| json!({ "code": e.code, "message": e.message, "remedy": e.remedy })),
+            "shown": kept,
+            "givenBack": given_back,
+        }),
+    );
+    let waited = uuid::Uuid::new_v4().to_string();
+    send_as(&client, &rewound, "THE_FOLLOW_UP", &waited)
+        .await
+        .expect("send");
+    let live = client
+        .rewind_session_stream(rewound.clone(), 2, None)
+        .await
+        .map(|(_, live, ..)| live);
+    let given_back = declined(&mut j, &client, &rewound, &waited).await;
+    let asked = send_as(&client, &rewound, "THE_FOLLOW_UP", &waited).await;
+    let sent = send(&client, &rewound, "THE_FOLLOW_UP").await;
+    eventually(IO, || stub.reads_of(&rewound, "THE_FOLLOW_UP") == 1).await;
+    tokio::time::sleep(QUIET).await;
+    let remembered = stub.lines(&rewound, "memory");
+    let mistake = remembered.iter().any(|line| line.contains("WORKS_ON"));
+    let rows = user_rows(&mut j, &client, &rewound, "THE_FOLLOW_UP").await;
+    let still_shown = user_rows(&mut j, &client, &rewound, "WORKS_ON").await;
+    j.guard(
+        "one it takes leaves claude without the removed turn, and the message goes in once after it",
+        matches!(live, Ok(true))
+            && given_back
+            && asked.is_ok()
+            && sent.is_ok()
+            && !mistake
+            && remembered.len() == 2
+            && stub.reads_of(&rewound, "THE_FOLLOW_UP") == 1
+            && rows == 1
+            && still_shown == 0,
+        json!({
+            "rewound": live.map_err(|e| e.code),
+            "givenBack": given_back,
+            "remembers": remembered.len(),
+            "remembersTheMistake": mistake,
+            "read": stub.reads_of(&rewound, "THE_FOLLOW_UP"),
+            "shown": rows,
+        }),
+    );
 
     j.step("the server crashes while another session's message, sent after a Stop, is worked on");
     let (told, events) = start(&mut j, &client, &ws, "CUT_SHORT the build").await;
@@ -379,6 +530,40 @@ async fn crash_keeps_messages() {
         }),
     );
 
+    j.step("the server crashes right after a Stop");
+    let mut cut = Vec::new();
+    for n in 0..4 {
+        let (id, events) = start(&mut j, &client, &ws, "GO_DEAF").await;
+        j.alias(&id, format!("$CUT{n}"));
+        done(events).await;
+        send(&client, &id, "UNREAD then stopped")
+            .await
+            .expect("send");
+        while user_rows(&mut j, &client, &id, "UNREAD").await == 0 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        cut.push(id);
+    }
+    let stop = |n: usize| client.interrupt_session(cut[n].clone());
+    let stopped = <[_; 4]>::from(tokio::join!(stop(0), stop(1), stop(2), stop(3)));
+    let crashed = server.crash().await;
+    let (server, client) = boot(&mut j, &sandbox).await;
+    for id in &cut {
+        client
+            .resume_session_stream(id.clone(), None, None, None, None)
+            .await
+            .expect("resume_session");
+        send(&client, id, "what I write next").await.expect("send");
+        eventually(IO, || stub.reads_of(id, "what I write next") == 1).await;
+    }
+    tokio::time::sleep(QUIET).await;
+    let again: usize = cut.iter().map(|id| stub.reads_of(id, "UNREAD")).sum();
+    j.guard(
+        "no message a Stop cut comes back",
+        crashed && stopped.iter().all(Result::is_ok) && again == 0,
+        json!({ "sessions": cut.len(), "givenAgain": again }),
+    );
+
     server.shutdown(&client).await;
     j.finish();
 }
@@ -519,6 +704,12 @@ async fn user_rows(j: &mut Journey, client: &RpcClient, id: &str, said: &str) ->
             text(row, "/event/kind") == "userMessage" && text(row, "/event/text").contains(said)
         })
         .count()
+}
+
+async fn declined(j: &mut Journey, client: &RpcClient, id: &str, message: &str) -> bool {
+    log(j, client, id).await.iter().any(|row| {
+        text(row, "/event/commandUuid") == message && text(row, "/event/state") == "cancelled"
+    })
 }
 
 async fn prompt_names(j: &mut Journey, client: &RpcClient, id: &str) -> Vec<Value> {

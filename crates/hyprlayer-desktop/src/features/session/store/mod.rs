@@ -26,6 +26,7 @@ pub struct Ctx<'a> {
     pub self_id: Option<&'a str>,
     pub mint: &'a dyn Fn() -> String,
     pub send_now: bool,
+    pub asks_again: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,6 +58,8 @@ pub struct QueuedMessage {
     #[serde(default)]
     pub unconfirmed: bool,
     #[serde(default)]
+    pub cancelling: bool,
+    #[serde(default)]
     pub timing: Timing,
     /// The `send_tracked` call it came from; a requeue keeps it.
     #[serde(skip)]
@@ -76,6 +79,7 @@ impl QueuedMessage {
             held_after_seq: None,
             undelivered: false,
             unconfirmed: false,
+            cancelling: false,
             timing: Timing::TurnEnd,
             ticket: None,
             resume: None,

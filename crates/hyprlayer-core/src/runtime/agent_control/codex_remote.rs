@@ -29,7 +29,7 @@ mod unix {
     use crate::codex::probe::parse_models;
     use crate::error::{CoreError, Result};
     use crate::process::login_shell::LoginCommand;
-    use crate::process::orphan;
+    use crate::process::{Identity, orphan};
     use crate::runtime::terminals::{agent_command_line, login_command};
     use crate::terminal::PtySession;
 
@@ -78,6 +78,7 @@ mod unix {
         pid_file: PathBuf,
         /// Leads the app-server's process group: the wrapper and the native binary both.
         pid: u32,
+        process: Option<Identity>,
         stopped: AtomicBool,
         /// True once the app-server's process has exited, and with it its thread's writer lock.
         exited: watch::Receiver<bool>,
@@ -238,6 +239,7 @@ mod unix {
                 socket: spec.socket,
                 pid_file: spec.pid_file,
                 pid,
+                process: Identity::of(pid),
                 stopped: AtomicBool::new(false),
                 exited,
                 agents: Arc::downgrade(agents),
@@ -313,13 +315,12 @@ mod unix {
             }
             orphan::kill_group(self.pid);
             let _ = std::fs::remove_file(&self.socket);
-            let pid = self.pid;
-            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            if let Ok(runtime) = tokio::runtime::Handle::try_current()
+                && let Some(process) = self.process
+            {
                 runtime.spawn(async move {
                     tokio::time::sleep(STOP_GRACE).await;
-                    if orphan::alive(pid) {
-                        orphan::kill_group_now(pid);
-                    }
+                    orphan::kill_group_of(process);
                 });
             }
         }
@@ -343,7 +344,9 @@ mod unix {
         }
 
         pub(crate) fn kill_now(&self) {
-            orphan::kill_group_now(self.pid);
+            if let Some(process) = self.process {
+                orphan::kill_group_of(process);
+            }
         }
 
         pub(crate) fn mode_reported(&self) -> bool {

@@ -10,7 +10,7 @@ use hyprlayer_models::{
     SessionTurns, UiRequest,
 };
 
-use crate::agent::{AgentDriver, OpenPrompt};
+use crate::agent::AgentDriver;
 use crate::claude::{ExitOutcome, SessionEvent, SessionState, TurnStatus};
 use crate::error::{CoreError, Result};
 use crate::runtime::attribution::{self, DocAttribution};
@@ -74,6 +74,7 @@ pub(crate) enum Control {
     Rewind {
         cutoff: i64,
         live: Option<(Arc<dyn AgentDriver>, usize)>,
+        in_place: bool,
         reply: oneshot::Sender<Result<RewindOutcome>>,
     },
     RestoreAfterFailedRelaunch {
@@ -261,12 +262,14 @@ impl ActorHandle {
         &self,
         cutoff: i64,
         live: Option<(Arc<dyn AgentDriver>, usize)>,
+        in_place: bool,
     ) -> Result<RewindOutcome> {
         let (reply, reply_rx) = oneshot::channel();
         self.control
             .send(Control::Rewind {
                 cutoff,
                 live,
+                in_place,
                 reply,
             })
             .map_err(|_| actor_gone())?;
@@ -554,14 +557,14 @@ async fn run(
                     Some(Control::AttachFrom { cursor, echo_user_messages, reply }) => {
                         let _ = reply.send(state.attach_from(cursor, echo_user_messages).await);
                     }
-                    Some(Control::Rewind { cutoff, live, reply }) => {
-                        let _ = reply.send(state.rewind(cutoff, live, &mut ingress_rx).await);
+                    Some(Control::Rewind { cutoff, live, in_place, reply }) => {
+                        let _ = reply.send(state.rewind(cutoff, live, in_place, &mut ingress_rx).await);
                     }
                     Some(Control::RestoreAfterFailedRelaunch { cutoff, removed, removed_stops, reply }) => {
                         let _ = reply.send(state.restore_after_failed_relaunch(cutoff, removed, removed_stops).await);
                     }
                     Some(Control::RecordStop { driver, reply }) => {
-                        state.record_stop(driver.open_prompts()).await;
+                        state.record_stop(driver.as_ref(), false).await;
                         let _ = reply.send(());
                     }
                     Some(Control::Cut { driver, how, on_cut, reply }) => {
@@ -578,6 +581,7 @@ async fn run(
                         let _ = reply.send(state.last_cut);
                     }
                     Some(Control::Launched { driver, workflow, reply }) => {
+                        state.echo_is_read = driver.upgrade().is_some_and(|d| !d.tells_reads());
                         let launch = state.meter(|meter, _| meter.launched(driver)).await;
                         state.publish_glance();
                         state.set_workflow(workflow);
@@ -695,6 +699,7 @@ struct ActorState {
     /// Authors of reservations that lapsed unechoed: a steer can wait behind a long tool.
     lapsed: VecDeque<(String, Option<ClientRef>)>,
     echoed: VecDeque<String>,
+    echo_is_read: bool,
     attribution: Option<Arc<DocAttribution>>,
     /// Write tool id → its paths, until the result says whether it landed.
     pending_writes: HashMap<String, Vec<String>>,
@@ -827,6 +832,7 @@ impl ActorState {
             reservations: HashMap::new(),
             lapsed: VecDeque::new(),
             echoed: VecDeque::new(),
+            echo_is_read: false,
             attribution,
             pending_writes: HashMap::new(),
             open_asks: HashSet::new(),
@@ -858,6 +864,7 @@ impl ActorState {
         let own_senders = 2 + usize::from(self.workflow.is_some());
         self.attachments.is_empty()
             && self.reservations.is_empty()
+            && self.lapsed.is_empty()
             && workflow_done
             && self.pending_writes.is_empty()
             && !self.in_turn
@@ -1011,14 +1018,14 @@ impl ActorState {
         &mut self,
         cutoff: i64,
         live: Option<(Arc<dyn AgentDriver>, usize)>,
+        in_place: bool,
         arrivals: &mut mpsc::Receiver<Arrival>,
     ) -> Result<RewindOutcome> {
         let mut live_rewound = false;
-        // WHY: a message still waiting in the harness goes with it, or it would run after the rewind.
-        let waits = !self.reservations.is_empty() || !self.lapsed.is_empty();
-        if let Some((driver, ordinal)) = live.as_ref().filter(|_| !waits) {
+        if let Some((driver, ordinal)) = &live {
             match driver.rewind_to_ordinal(*ordinal).await {
                 Ok(()) => live_rewound = true,
+                Err(e) if in_place => return Err(e),
                 Err(e) => {
                     tracing::info!(
                         "session {}: model-level rewind unavailable ({e}); truncating the app log only",
@@ -1053,6 +1060,7 @@ impl ActorState {
 
         let boundary = SessionEvent::Rewound {
             removed: removed.iter().flat_map(messages_of).collect(),
+            declined: removed.iter().flat_map(declined_in).collect(),
         };
         let kind = boundary.kind();
         if let Ok(payload) = encode_raw_event(&boundary) {
@@ -1515,6 +1523,13 @@ impl ActorState {
             if resumed {
                 mutation.state = FieldOp::Set(SessionState::Running);
             }
+            if let SessionEvent::UserMessage {
+                client_message_id, ..
+            } = &event
+                && self.echo_is_read
+            {
+                mutation.reads.clone_from(client_message_id);
+            }
             let db = self.db.clone();
             let session_id = self.session_id.clone();
             let outcome = blocking(move || {
@@ -1618,7 +1633,7 @@ impl ActorState {
         };
         // Follow-ups are reserved like sends; an unmatched message is author-less, nonce or not.
         self.echoed.extend(client_message_id.clone());
-        while self.echoed.len() > LAPSED_KEPT {
+        while self.echoed.len() > ECHOES_KEPT {
             self.echoed.pop_front();
         }
         let author = client_message_id
@@ -1715,7 +1730,7 @@ impl ActorState {
                 (None, None, None) => {}
             }
         }
-        self.record_stop(driver.open_prompts()).await;
+        self.record_stop(driver, matches!(how, Halt::Kill)).await;
         match how {
             Halt::Kill => {
                 driver.kill();
@@ -1728,8 +1743,10 @@ impl ActorState {
         }
     }
 
-    async fn record_stop(&self, open: Vec<OpenPrompt>) {
-        if open.is_empty() {
+    // WHY: written before the harness hears of the stop, so a crash can't bring back what it cut.
+    async fn record_stop(&self, driver: &dyn AgentDriver, killed: bool) {
+        let (open, cut) = (driver.open_prompts(), driver.unread_on_show());
+        if open.is_empty() && cut.is_empty() && !killed {
             return;
         }
         let (db, sid, seq) = (self.db.clone(), self.session_id.clone(), self.seq);
@@ -1740,7 +1757,8 @@ impl ActorState {
                 client_message_id: prompt.client_message_id,
             })
             .collect();
-        if let Err(e) = blocking(move || db.record_session_stops(&sid, &stops)).await {
+        if let Err(e) = blocking(move || db.record_session_stops(&sid, &stops, &cut, killed)).await
+        {
             tracing::warn!(
                 "session {}: its Stop was not recorded: {e}",
                 self.session_id
@@ -1967,7 +1985,7 @@ struct Reservation {
 
 // A UserMessage the relay dropped on lag never releases its slot.
 pub(crate) const RESERVATION_TTL: Duration = Duration::from_secs(30);
-const LAPSED_KEPT: usize = 32;
+const ECHOES_KEPT: usize = 32;
 
 const TURNS_PAGE_MAX: u32 = 2000;
 // About a second of a 256 KiB/s link, so a call queued behind a page waits no longer.
@@ -2066,9 +2084,6 @@ impl ActorState {
             .extract_if(|_, r| r.at.elapsed() >= RESERVATION_TTL)
             .map(|(id, reserved)| (id, reserved.author));
         self.lapsed.extend(expired);
-        while self.lapsed.len() > LAPSED_KEPT {
-            self.lapsed.pop_front();
-        }
         if self.reservations.len() < before {
             // Same rev, no turns: readers drop the in-flight count it carried.
             self.announce_revision(self.current_author(), None);
@@ -2164,7 +2179,19 @@ pub(super) fn messages_of(stored: &StoredEvent) -> Vec<String> {
         Ok(SessionEvent::UserMessage {
             client_message_id, ..
         }) => client_message_id.into_iter().collect(),
-        Ok(SessionEvent::Rewound { removed }) => removed,
+        Ok(SessionEvent::Rewound { removed, .. }) => removed,
+        _ => Vec::new(),
+    }
+}
+
+fn declined_in(stored: &StoredEvent) -> Vec<String> {
+    match decode_raw_event(&stored.payload) {
+        Ok(SessionEvent::CommandLifecycle {
+            command_uuid,
+            state,
+            ..
+        }) if state == "cancelled" => vec![command_uuid],
+        Ok(SessionEvent::Rewound { declined, .. }) => declined,
         _ => Vec::new(),
     }
 }

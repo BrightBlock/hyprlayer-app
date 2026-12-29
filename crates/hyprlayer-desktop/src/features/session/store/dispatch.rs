@@ -39,7 +39,7 @@ pub(super) fn receive(entry: &mut SessionEntry, frame: SessionFrame, ctx: &Ctx) 
     );
     match routed {
         Route::Reset => {
-            if let SessionEvent::Rewound { removed } = &item.event {
+            if let SessionEvent::Rewound { removed, .. } = &item.event {
                 drop_removed(entry, removed);
             }
             let reset_rev = entry.sync.as_ref().map_or(0, |s| s.reset_rev);

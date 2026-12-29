@@ -155,7 +155,7 @@ pub fn pull_failed(entry: &mut SessionEntry, error: WireError, ctx: &Ctx) -> Vec
 
 fn pull_finished(entry: &mut SessionEntry, fetched: Option<(Revs, u32)>, ctx: &Ctx) -> Vec<Effect> {
     let mut effects = settle_folded(entry, false, ctx);
-    if entry.link == Link::Attached && ctx.send_now {
+    if entry.link == Link::Attached && ctx.asks_again {
         effects.extend(settle_unconfirmed(entry, ctx));
     }
     let (device, first_seq) = match &entry.pull {

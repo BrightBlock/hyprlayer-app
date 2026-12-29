@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use tokio::sync::{Mutex, Notify, broadcast, mpsc, watch};
 
 use crate::agent::{
-    AgentDriver, AskReply, AskTaken, KillFlag, Message, UsageSoFar, declined_message,
+    AgentDriver, AskReply, AskTaken, KillFlag, Message, UsageSoFar, declined_message, echoed_id,
 };
 use crate::claude::{ExitOutcome, SessionEvent};
 use crate::error::Result as CoreResult;
@@ -1886,6 +1886,12 @@ impl AgentDriver for OpenCodeDriver {
     ) -> CoreResult<()> {
         drop(self.send(text, stage, prompt_name, client_message_id, false));
         Ok(())
+    }
+
+    fn waiting(&self) -> Vec<String> {
+        (lock(&self.core).turn.undelivered.iter())
+            .filter_map(|sent| sent.echo.as_ref().and_then(echoed_id))
+            .collect()
     }
 
     fn stay_stopped(&self) -> CoreResult<()> {

@@ -194,7 +194,7 @@ pub(super) enum Msg {
     },
     /// The toast title a failed answer shows.
     Answered(Undo, &'static str, Result<(), WireError>),
-    Cancelled(String, bool),
+    Cancelled(String, Option<bool>),
     Withdrawn(Vec<String>),
     StopDue(f64),
     Reload(Result<bool, WireError>),

@@ -132,6 +132,7 @@ pub(crate) struct SessionRowMutation {
     pub exit_summary: FieldOp<String>,
     pub clear_orphans: bool,
     pub ends_reply: bool,
+    pub reads: Option<String>,
 }
 
 /// Kinds whose commit advances `sessions.rev`. Migration 11 backfilled all but `exited`, which a
@@ -1388,7 +1389,9 @@ impl Db {
                 "SELECT EXISTS(SELECT 1 FROM session_events
                                 WHERE session_id = ?1 AND kind = 'commandLifecycle'
                                   AND json_extract(payload, '$.state') = 'cancelled'
-                                  AND json_extract(payload, '$.commandUuid') = ?2)",
+                                  AND json_extract(payload, '$.commandUuid') = ?2)
+                     OR EXISTS(SELECT 1 FROM session_events, json_each(payload, '$.declined')
+                                WHERE session_id = ?1 AND kind = 'rewound' AND value = ?2)",
                 params![session_id, client_message_id],
                 |row| row.get(0),
             )
@@ -1454,7 +1457,13 @@ impl Db {
         Ok(decode_session_log(id, rows))
     }
 
-    pub fn record_session_stops(&self, id: &str, stops: &[SessionStop]) -> Result<()> {
+    pub fn record_session_stops(
+        &self,
+        id: &str,
+        stops: &[SessionStop],
+        cut: &[String],
+        killed: bool,
+    ) -> Result<()> {
         self.with(|conn| {
             let tx = conn.unchecked_transaction()?;
             for stop in stops {
@@ -1463,6 +1472,15 @@ impl Db {
                      VALUES (?1, ?2, ?3)",
                     params![id, stop.seq, stop.client_message_id],
                 )?;
+            }
+            for nonce in cut {
+                tx.execute(
+                    "DELETE FROM held_messages WHERE session_id = ?1 AND nonce = ?2",
+                    params![id, nonce],
+                )?;
+            }
+            if killed {
+                drop_persons_held(&tx, id)?;
             }
             tx.commit()
         })
@@ -1801,14 +1819,18 @@ impl Db {
     /// A message no sender waits on is released wherever it is held: a Lead switch can move it
     /// while the harness that was given it is still reading.
     pub fn release_held(&self, session_id: &str, nonce: &str) -> Result<()> {
-        self.with(|conn| {
-            conn.execute(
-                "DELETE FROM held_messages
-                  WHERE nonce = ?2 AND (session_id = ?1 OR sender IS NULL)",
-                params![session_id, nonce],
-            )?;
-            Ok(())
-        })
+        self.with(|conn| release_held(conn, session_id, nonce))
+    }
+
+    pub fn knows_message(&self, session_id: &str, id: &str) -> Result<bool> {
+        let held = self.with(|conn| {
+            conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM held_messages WHERE session_id = ?1 AND nonce = ?2)",
+                params![session_id, id],
+                |row| row.get(0),
+            )
+        })?;
+        Ok(held || self.shows_message(session_id, id)? || self.declines_message(session_id, id)?)
     }
 
     pub fn settle_held(&self, held: &HeldMessage) -> Result<()> {
@@ -1894,13 +1916,7 @@ impl Db {
     }
 
     pub fn drop_persons_held(&self, session_id: &str) -> Result<()> {
-        self.with(|conn| {
-            conn.execute(
-                "DELETE FROM held_messages WHERE session_id = ?1 AND from_person = 1",
-                params![session_id],
-            )?;
-            Ok(())
-        })
+        self.with(|conn| drop_persons_held(conn, session_id))
     }
 
     pub fn held_messages(&self, session_id: &str) -> Result<Vec<HeldMessage>> {
@@ -2001,6 +2017,9 @@ pub(super) fn apply_event(
         }
     };
     apply_row_mutation(tx, session_id, &mutation)?;
+    if let Some(nonce) = &mutation.reads {
+        release_held(tx, session_id, nonce)?;
+    }
     Ok(outcome)
 }
 
@@ -2017,6 +2036,23 @@ pub struct HeldMessage {
     pub project_path: Option<String>,
     pub resent: bool,
     pub from_person: bool,
+}
+
+fn release_held(conn: &Connection, session_id: &str, nonce: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        "DELETE FROM held_messages
+          WHERE nonce = ?2 AND (session_id = ?1 OR sender IS NULL)",
+        params![session_id, nonce],
+    )
+    .map(drop)
+}
+
+fn drop_persons_held(conn: &Connection, session_id: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        "DELETE FROM held_messages WHERE session_id = ?1 AND from_person = 1",
+        params![session_id],
+    )
+    .map(drop)
 }
 
 fn held_rows(conn: &rusqlite::Connection, session_id: &str) -> rusqlite::Result<Vec<HeldMessage>> {

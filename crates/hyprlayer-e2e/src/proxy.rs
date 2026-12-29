@@ -28,6 +28,7 @@ pub struct Proxy {
     unnamed: Arc<Mutex<Option<String>>>,
     rewrite: Arc<Mutex<Option<(String, String)>>>,
     hello_os: Arc<Mutex<HelloOs>>,
+    said: Arc<Mutex<Vec<u8>>>,
 }
 
 impl Proxy {
@@ -48,6 +49,8 @@ impl Proxy {
         let rewrites = rewrite.clone();
         let hello_os = Arc::new(Mutex::new(HelloOs::PassThrough));
         let os_rewrites = hello_os.clone();
+        let said = Arc::new(Mutex::new(Vec::new()));
+        let says = said.clone();
         rt.spawn(async move {
             while let Ok(down) = listener.accept().await {
                 // Dropping `down`, cut or with the server down, is the refused connect the client sees.
@@ -65,7 +68,14 @@ impl Proxy {
                         key,
                         replace,
                     };
-                    tokio::spawn(pipe(down, up, pipes.clone(), cuts.clone(), edits));
+                    tokio::spawn(pipe(
+                        down,
+                        up,
+                        pipes.clone(),
+                        cuts.clone(),
+                        edits,
+                        says.clone(),
+                    ));
                 }
             }
         });
@@ -76,7 +86,14 @@ impl Proxy {
             unnamed,
             rewrite,
             hello_os,
+            said,
         }
+    }
+
+    pub fn said(&self, text: &str) -> usize {
+        String::from_utf8_lossy(&self.said.lock().expect("what the client said"))
+            .matches(text)
+            .count()
     }
 
     pub fn hide_features(&self, features: &[&str]) {
@@ -196,6 +213,7 @@ async fn pipe(
     stalled: Arc<AtomicBool>,
     mut cut: watch::Receiver<bool>,
     edits: Edits,
+    said: Arc<Mutex<Vec<u8>>>,
 ) {
     let Edits {
         hide: hidden,
@@ -210,7 +228,13 @@ async fn pipe(
     let (mut down_rd, mut down_wr) = tokio::io::split(down);
     let (mut up_rd, mut up_wr) = tokio::io::split(up);
     let to_server = async {
-        let _ = tokio::io::copy(&mut down_rd, &mut up_wr).await;
+        let mut buf = vec![0u8; 16 * 1024];
+        while let Ok(n @ 1..) = down_rd.read(&mut buf).await {
+            (said.lock().expect("what the client said")).extend_from_slice(&buf[..n]);
+            if up_wr.write_all(&buf[..n]).await.is_err() {
+                break;
+            }
+        }
     };
     let to_client = async {
         if !hidden.is_empty() || !matches!(hello_os, HelloOs::PassThrough) {

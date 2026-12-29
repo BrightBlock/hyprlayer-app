@@ -32,7 +32,7 @@ use crate::opencode::runtime::OpenCodeDriver;
 use crate::opencode::support::opencode_model_is_supported;
 use crate::pipeline::{self, Stage};
 use crate::process::binaries::{BinaryKind, parse_semver};
-use crate::process::orphan;
+use crate::process::{Identity, orphan};
 use crate::review::sidecar;
 use crate::runtime::HyprlayerRuntime;
 use crate::runtime::agent_control::lead_post::ClearedLetter;
@@ -460,7 +460,7 @@ impl SessionService<'_> {
                 }
                 false => {
                     self.runtime.session_actors.took_in(session_id, id).await
-                        || super::held::is_settled(self.runtime, session_id, id).await
+                        || super::held::is_known(self.runtime, session_id, id).await
                 }
             };
             if taken {
@@ -1391,12 +1391,13 @@ impl SessionService<'_> {
     }
 
     async fn end_harness(&self, session_id: &str, driver: &Arc<dyn AgentDriver>) -> bool {
+        let process = driver.pid().and_then(Identity::of);
         driver.kill_detached();
         if self.await_exit(session_id, driver).await {
             return true;
         }
-        if let Some(pid) = driver.pid() {
-            orphan::kill_group_now(pid);
+        if let Some(process) = process {
+            orphan::kill_group_of_child(process);
         }
         self.await_exit(session_id, driver).await
     }
@@ -3341,11 +3342,35 @@ impl SessionService<'_> {
             .await
             .map(|driver| (driver, user_turn as usize));
 
-        let outcome = self
+        // WHY: claude refuses to rewind with a message queued, and one left there would run after it.
+        let waiting = live.as_ref().map_or_else(Vec::new, |(d, _)| d.waiting());
+        let mut taken_back = Vec::new();
+        if let Some((driver, _)) = &live {
+            for id in waiting.iter().rev() {
+                if matches!(driver.cancel_queued_message(id).await, Ok(true)) {
+                    taken_back.insert(0, id.clone());
+                }
+            }
+        }
+        let in_place = !waiting.is_empty();
+        let rewound = self
             .runtime
             .session_actors
-            .rewind(&session_id, cutoff, live)
-            .await?;
+            .rewind(&session_id, cutoff, live, in_place)
+            .await;
+        for id in &taken_back {
+            self.runtime.session_actors.decline(&session_id, id).await;
+        }
+        super::held::send_dropped(self.runtime, &session_id, taken_back).await;
+        let outcome = rewound.map_err(|e| {
+            if !in_place {
+                return e;
+            }
+            tracing::info!("session {session_id}: not rewound, with messages waiting: {e}");
+            CoreError::RewindRefused {
+                binary: session.harness.as_str().into(),
+            }
+        })?;
         tracing::debug!(
             session_id = %session_id,
             epoch = outcome.epoch,
@@ -3591,15 +3616,18 @@ fn spawn_relay(
                         .set_permission_mode(&session_id, mode)
                         .await;
                 }
-                if let Some(id) = read_id(&event, tells_reads, &mut shown) {
-                    if let Err(e) = rt.agent_control().note_letter_read(&session_id, &id).await {
-                        tracing::warn!("message {id} was read, and its row does not say so: {e}");
-                    }
-                    super::held::release(rt, &session_id, &id).await;
-                    if !matches!(event, SessionEvent::UserMessage { .. }) {
-                        continue;
-                    }
+            }
+            let read = read_id(&event, tells_reads, &mut shown);
+            if let Some(id) = read {
+                if matches!(event, SessionEvent::UserMessage { .. })
+                    && ingress.send(event).await.is_err()
+                {
+                    break;
                 }
+                if let Some(rt) = &rt {
+                    super::held::read(rt, &session_id, &id).await;
+                }
+                continue;
             }
             // A detach is a relaunch or a server stop, which resends what it held; after any other
             // exit only messages no one would hear about wait for the next relaunch.

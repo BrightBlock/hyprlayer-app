@@ -8,6 +8,7 @@
 
 use std::path::Path;
 
+use super::Identity;
 use crate::agent::Harness;
 
 struct Record {
@@ -210,16 +211,32 @@ pub fn kill_group(pid: u32) {
 #[cfg(not(unix))]
 pub fn kill_group(_pid: u32) {}
 
+pub(crate) fn kill_group_of(process: Identity) {
+    if process.runs() {
+        kill_group_now(process.pid());
+    }
+}
+
+// WHY: a child that has exited and waits to be reaped keeps its pid, and what it started may still
+// hold its output open.
+pub(crate) fn kill_group_of_child(child: Identity) {
+    #[cfg(unix)]
+    if super::exited_unreaped(child.pid()) {
+        return kill_group_now(child.pid());
+    }
+    kill_group_of(child);
+}
+
 /// For a child that may ignore `SIGTERM` while it holds state the next run needs.
 #[cfg(unix)]
-pub fn kill_group_now(pid: u32) {
+fn kill_group_now(pid: u32) {
     unsafe {
         libc::kill(-(pid as i32), libc::SIGKILL);
     }
 }
 
 #[cfg(not(unix))]
-pub fn kill_group_now(_pid: u32) {}
+fn kill_group_now(_pid: u32) {}
 
 #[cfg(unix)]
 pub fn alive(pid: u32) -> bool {

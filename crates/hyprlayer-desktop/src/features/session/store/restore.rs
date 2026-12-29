@@ -292,7 +292,7 @@ pub fn attached(
     }
     entry.harness = Some(attach.harness);
     effects.extend(settle_folded(entry, true, ctx));
-    if ctx.send_now && !entry.stopped {
+    if ctx.asks_again && !entry.stopped {
         confirm(entry, |_| true);
     }
     effects.extend(settle_owed(entry));

@@ -24,7 +24,7 @@ use tokio::sync::{Mutex as AsyncMutex, broadcast, mpsc};
 
 use hyprlayer_models::{ClientRef, CutBy, RuntimeEvent, SessionGlance, SessionTurns};
 
-use crate::agent::AgentDriver;
+use crate::agent::{AgentDriver, declined};
 use crate::error::{CoreError, Result};
 use crate::runtime::attribution::DocAttribution;
 use crate::store::{Db, LogCursor, SessionLogEntry};
@@ -219,13 +219,21 @@ impl SessionActors {
         session_id: &str,
         cutoff: i64,
         live: Option<(Arc<dyn AgentDriver>, usize)>,
+        in_place: bool,
     ) -> Result<forwarder::RewindOutcome> {
         let mut handles = self.handles.lock().await;
         if !handles.contains_key(session_id) {
             handles.insert(session_id.to_string(), self.spawn_actor(session_id));
         }
         let handle = handles.get(session_id).expect("just inserted above");
-        handle.rewind(cutoff, live).await
+        handle.rewind(cutoff, live, in_place).await
+    }
+
+    pub(crate) async fn decline(&self, session_id: &str, client_message_id: &str) {
+        let handles = self.handles.lock().await;
+        if let Some(handle) = handles.get(session_id) {
+            let _ = handle.ingress.send(declined(client_message_id)).await;
+        }
     }
 
     pub(crate) async fn restore_after_failed_relaunch(

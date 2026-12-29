@@ -250,6 +250,10 @@ impl Translator {
         Some(self.steering.remove(at).echo)
     }
 
+    pub fn waiting(&self) -> Vec<String> {
+        self.steering.iter().map(|s| s.client.clone()).collect()
+    }
+
     pub fn withdraw(&mut self, client_id: &str) -> bool {
         let held = self
             .steering

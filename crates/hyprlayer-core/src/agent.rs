@@ -74,6 +74,15 @@ pub(crate) fn rewind_unsupported() -> CoreError {
     }
 }
 
+pub(crate) fn echoed_id(echo: &SessionEvent) -> Option<String> {
+    match echo {
+        SessionEvent::UserMessage {
+            client_message_id, ..
+        } => client_message_id.clone(),
+        _ => None,
+    }
+}
+
 /// Hands a message the harness never took in back to its sender, who resends it after the turn.
 pub(crate) fn declined_message(echo: &SessionEvent) -> Option<SessionEvent> {
     let SessionEvent::UserMessage {
@@ -83,11 +92,15 @@ pub(crate) fn declined_message(echo: &SessionEvent) -> Option<SessionEvent> {
     else {
         return None;
     };
-    Some(SessionEvent::CommandLifecycle {
-        command_uuid: id.clone(),
+    Some(declined(id))
+}
+
+pub(crate) fn declined(client_message_id: &str) -> SessionEvent {
+    SessionEvent::CommandLifecycle {
+        command_uuid: client_message_id.to_string(),
         state: "cancelled".into(),
         cause: None,
-    })
+    }
 }
 
 pub(crate) fn read_message(client_message_id: String) -> SessionEvent {
@@ -206,6 +219,14 @@ pub trait AgentDriver: Send + Sync {
     }
 
     fn decline_unread(&self) -> Vec<SessionEvent> {
+        Vec::new()
+    }
+
+    fn waiting(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn unread_on_show(&self) -> Vec<String> {
         Vec::new()
     }
 
@@ -328,6 +349,12 @@ impl AgentDriver for ClaudeDriver {
     fn tells_reads(&self) -> bool {
         true
     }
+    fn waiting(&self) -> Vec<String> {
+        self.waiting()
+    }
+    fn unread_on_show(&self) -> Vec<String> {
+        self.unread_on_show()
+    }
     fn has_silent_turn(&self, after_init: bool) -> bool {
         after_init
     }
@@ -380,6 +407,9 @@ impl AgentDriver for ClaudeDriver {
 }
 
 impl AgentDriver for CodexDriver {
+    fn waiting(&self) -> Vec<String> {
+        self.waiting()
+    }
     fn subscribe(&self) -> broadcast::Receiver<SessionEvent> {
         self.subscribe()
     }
@@ -466,6 +496,9 @@ impl AgentDriver for CodexDriver {
 }
 
 impl AgentDriver for AgyDriver {
+    fn waiting(&self) -> Vec<String> {
+        self.waiting()
+    }
     fn subscribe(&self) -> broadcast::Receiver<SessionEvent> {
         self.subscribe()
     }

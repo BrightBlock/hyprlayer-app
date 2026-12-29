@@ -508,6 +508,10 @@ impl CodexDriver {
         stop.map_or(Ok(()), |stop| self.write(stop))
     }
 
+    pub fn waiting(&self) -> Vec<String> {
+        self.link.state().waiting()
+    }
+
     pub fn cancel_queued_message(&self, client_message_id: &str) -> bool {
         self.link.state().withdraw(client_message_id)
     }
@@ -692,7 +696,14 @@ impl CodexDriver {
             }
             result => result?,
         };
-        self.link.state().rewound_to(ordinal);
+        let declined = {
+            let mut state = self.link.state();
+            state.rewound_to(ordinal);
+            state.decline_steers()
+        };
+        for event in declined {
+            let _ = self.link.events.send(event);
+        }
         Ok(())
     }
 

@@ -153,11 +153,10 @@ impl SessionModel {
                     cx,
                     move |client| async move { client.cancel_queued_message(id, cmid).await },
                     move |result| {
-                        let withdrawn = result.unwrap_or_else(|e| {
-                            log::warn!("withdrawing a queued message failed: {}", e.message);
-                            false
+                        let withdrawn = result.inspect_err(|e| {
+                            log::warn!("withdrawing a queued message failed: {}", e.message)
                         });
-                        Msg::Cancelled(client_message_id, withdrawn)
+                        Msg::Cancelled(client_message_id, withdrawn.ok())
                     },
                 );
             }

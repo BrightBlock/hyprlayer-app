@@ -7,6 +7,9 @@ interface Vars {
   inbox: number[];
   log: number[];
   rows: number[];
+  unstored: number[];
+  releasing: number[];
+  remembers: boolean;
   given: number[];
 }
 
@@ -26,7 +29,7 @@ const list = (about: string, messages: number[]) =>
 export const state = (v: Vars) => {
   const mine = v.chip.map((chip, at) => `${at + 1} ${chips[chip] ?? chip}`).join(", ");
   const server = v.up ? `server up, claude ${v.harness === "up" ? "runs" : "is not running"}` : "server down";
-  return `app ${v.desk === "on" ? "connected" : "away"}: ${mine}; ${server}${list("kept", [...v.rows])}${list("claude has yet to read", v.inbox)}${list("a leftover has yet to read", v.leftover)}${list("shown", v.log)}${list("read", v.given)}`;
+  return `app ${v.desk === "on" ? "connected" : "away"}: ${mine}; ${server}${list("kept", [...v.rows])}${list("claude has yet to read", v.inbox)}${list("a leftover has yet to read", v.leftover)}${list("shown", v.log)}${list("read", v.given)}${list("read, and not yet in the chat", v.unstored)}${list("stopped, and still kept", [...v.releasing])}${v.remembers ? ", claude still knows what a rewind cut" : ""}`;
 };
 
 export const group = (v: Vars) => (!v.up ? "down" : v.desk === "on" ? "connected" : "away");
@@ -39,6 +42,9 @@ const labels: Record<string, string> = {
   Wake: "the server starts claude again",
   Serve: "the server takes a send",
   ClaudeReads: "claude reads a message",
+  LosesTrack: "the server forgets that it sent a message on",
+  Stores: "the chat shows what claude read",
+  Releases: "the server forgets a stopped message",
   TurnEnds: "the turn ends",
   DeskReads: "the app reads what the server said",
   LinkDrops: "the link drops, or you close the app",

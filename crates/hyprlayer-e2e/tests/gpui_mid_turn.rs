@@ -357,7 +357,6 @@ fn gpui_mid_turn() {
         io.handle()
             .block_on(client.rewind_session_stream(id.clone(), turn, None))
             .map(|(_, _, _, events)| events)
-            .expect("rewind_session")
     };
     let given = |said: &str| {
         let asked = requests(&sandbox, &id, &["turn/start", "turn/steer"]);
@@ -392,17 +391,48 @@ fn gpui_mid_turn() {
         json!({ "chat": brief(&d), "given": given("fifth note") }),
     );
 
+    j.step("a server that may not know a repeated message is not asked about one again");
+    let asks = |shell: &mut Shell, features: &[&str]| {
+        let before = shell.link().said("fifth note");
+        shell.link().hide_features(features);
+        shell.link().cut(true);
+        let away = shell.wait(SETTLE, |d| d["session"]["link"] == "detached").0;
+        shell.link().cut(false);
+        let back = shell.wait(SETTLE, |d| d["session"]["link"] == "attached").0;
+        shell.wait(QUIET, |_| false);
+        (away && back).then(|| shell.link().said("fifth note") - before)
+    };
+    let older = asks(&mut shell, &["send_repeats"]);
+    let newer = asks(&mut shell, &[]);
+    let d = shell.dump();
+    j.guard(
+        "only one that says it knows repeats is, and the message waits either way",
+        older == Some(0) && newer == Some(1) && queued(&d) == ["fifth note"],
+        json!({ "older": older, "newer": newer, "chat": brief(&d) }),
+    );
+
     j.step("another device rewinds while this one is closed");
     shell.type_text("sixth note");
     shell.key("enter");
     let (waiting, _) = shell.wait(SETTLE, |d| queued(d) == ["fifth note", "sixth note"]);
     let reached = shell.wait(SETTLE, |_| given("sixth note") == 1).0;
     let proxy = shell.quit();
-    let events = rewind_to("E2E_SLOW run it");
+    let before = sent();
+    let refused = rewind_to("E2E_SLOW run it").err().map(|e| e.code);
+    let uncut = sent() == before;
     let mut shell = Shell::open_again(&io, &sandbox, proxy);
     shell.wait(SETTLE, |d| painted(d, &row));
     shell.click(&row);
     shell.open_session(&ws, &id, SETTLE);
+    let (in_place, d) = shell.wait(SETTLE, |d| queued(d) == ["fifth note", "sixth note"]);
+    j.guard(
+        "codex can't take the running turn back, so nothing is cut and what waited stays in place",
+        refused.as_deref() == Some("rewind_refused") && uncut && in_place,
+        json!({ "refused": refused, "uncut": uncut, "chat": brief(&d) }),
+    );
+    io.handle()
+        .block_on(client.interrupt_session(id.clone()))
+        .expect("interrupt_session");
     let (settled, _) = shell.wait(SETTLE, |d| {
         painted(d, "composer:input") && idle(d) && queued(d).is_empty()
     });
@@ -425,7 +455,6 @@ fn gpui_mid_turn() {
             && notes == ["fifth note", "sixth note", "seventh note"],
         json!({ "sent": notes, "chat": brief(&d) }),
     );
-    drop(events);
 
     j.step("another device rewinds past a message this one never saw taken in");
     shell.type_text("E2E_LONG rewound");
@@ -436,7 +465,7 @@ fn gpui_mid_turn() {
     shell.key("enter");
     let (taken, _) = shell.wait(SETTLE, |_| sent().iter().any(|t| t == "eighth note"));
     let proxy = shell.quit();
-    let events = rewind_to("E2E_LONG rewound");
+    let events = rewind_to("E2E_LONG rewound").expect("rewind_session");
     (proxy.as_ref().expect("the proxy"))
         .stalled
         .store(false, Ordering::Relaxed);
@@ -453,6 +482,85 @@ fn gpui_mid_turn() {
         json!({ "chat": brief(&d), "given": given("eighth note") }),
     );
     drop(events);
+
+    j.step("a message taken back as the link drops stays taken back");
+    shell.click("composer:input");
+    shell.type_text("E2E_WRITES once more");
+    shell.key("enter");
+    let (writing, _) = shell.wait(SETTLE, |d| {
+        d["session"]["streaming"] == true && last_kind(d) == Some("assistant")
+    });
+    shell.type_text("ninth note");
+    shell.key("enter");
+    let (waiting, _) = shell.wait(SETTLE, |d| queued(d) == ["ninth note"]);
+    shell.wait(QUIET, |_| false);
+    shell.link().cut(true);
+    let taken_back = shell.click("queued:0:cancel");
+    let (away, _) = shell.wait(SETTLE, |d| d["session"]["link"] == "detached");
+    shell.link().cut(false);
+    let (gone, d) = shell.wait(SETTLE, |d| {
+        d["session"]["link"] == "attached" && queued(d).is_empty()
+    });
+    io.handle()
+        .block_on(client.interrupt_session(id.clone()))
+        .expect("interrupt_session");
+    let (settled, _) = shell.wait(SETTLE, idle);
+    shell.wait(QUIET, |_| false);
+    j.guard(
+        "its chip goes and codex is never given it",
+        writing
+            && waiting
+            && taken_back
+            && away
+            && gone
+            && settled
+            && given("ninth note") == 0
+            && !sent().iter().any(|t| t == "ninth note"),
+        json!({ "chat": brief(&d), "given": given("ninth note") }),
+    );
+
+    j.step("this desktop rewinds while its own message waits");
+    shell.click("composer:input");
+    shell.type_text("E2E_SLOW run it");
+    shell.key("enter");
+    let (working, _) = shell.wait(SETTLE, |d| last_kind(d) == Some("tool"));
+    shell.type_text("tenth note");
+    shell.key("enter");
+    let (waiting, _) = shell.wait(SETTLE, |d| queued(d) == ["tenth note"]);
+    let reached = shell.wait(SETTLE, |_| given("tenth note") == 1).0;
+    let turns = sent().len();
+    let rewind_last = |shell: &mut Shell| {
+        let d = shell.dump();
+        let row = (d["session"]["rows"].as_array().into_iter().flatten().rev())
+            .find(|r| r["kind"] == "user" && r["text"] == "E2E_SLOW run it")
+            .map(|r| format!("row:{}", text(r, "/id")))
+            .expect("the last message's row");
+        shell.hover(&row) && shell.click(&format!("{row}:rewind"))
+    };
+    let asked = rewind_last(&mut shell);
+    let (told, d) = shell.wait(SETTLE, |d| d["shell"]["toast"]["message"] == "Not rewound");
+    let toast = d["shell"]["toast"]["body"].clone();
+    let (stays, d) = shell.wait(SETTLE, |d| {
+        d["session"]["link"] == "attached" && queued(d) == ["tenth note"]
+    });
+    j.guard(
+        "refused, it says why and the message stays in its place",
+        working && waiting && reached && asked && told && stays && sent().len() == turns,
+        json!({ "chat": brief(&d), "toast": toast }),
+    );
+    codex_lead_stub::write_control(&sandbox, "rewind", "the turn goes on");
+    let asked = rewind_last(&mut shell);
+    let (returned, _) = shell.wait(SETTLE, |d| {
+        idle(d) && queued(d).is_empty() && text(d, "/session/composer/text").contains("tenth note")
+    });
+    shell.wait(QUIET, |_| false);
+    let d = shell.dump();
+    j.guard(
+        "done, the message is back in the composer and is not sent on its own",
+        asked && returned && sent().len() == turns - 1 && given("tenth note") == 1,
+        json!({ "chat": brief(&d), "given": given("tenth note") }),
+    );
+    codex_lead_stub::clear_control(&sandbox, "rewind");
 
     shell.quit();
     j.finish();

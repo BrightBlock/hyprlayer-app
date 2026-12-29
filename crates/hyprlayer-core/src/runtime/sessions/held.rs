@@ -67,6 +67,21 @@ pub(super) async fn release(rt: &HyprlayerRuntime, session_id: &str, nonce: &str
     }
 }
 
+// WHY: the echo that shows the message may still be on its way to the log, and a crash that found
+// neither the echo nor the row would lose the message.
+pub(super) async fn read(rt: &HyprlayerRuntime, session_id: &str, id: &str) {
+    if let Err(e) = rt.session_actors.settle_arrivals(session_id).await {
+        tracing::warn!("session {session_id}: message {id} was read, and stays held: {e}");
+        return;
+    }
+    if let Err(e) = rt.agent_control().note_letter_read(session_id, id).await {
+        tracing::warn!("message {id} was read, and its row does not say so: {e}");
+    }
+    if is_shown(rt, session_id, id).await {
+        release(rt, session_id, id).await;
+    }
+}
+
 /// Holds `text` for the session's next relaunch, or sends it now if one has come meanwhile.
 pub(crate) async fn keep_for_relaunch(
     rt: &HyprlayerRuntime,
@@ -383,9 +398,9 @@ pub(super) async fn is_shown(rt: &HyprlayerRuntime, session_id: &str, nonce: &st
 }
 
 // WHY: a desktop sends what it hears declined again under a new id, so the old one is spent.
-pub(super) async fn is_settled(rt: &HyprlayerRuntime, session_id: &str, nonce: &str) -> bool {
+pub(super) async fn is_known(rt: &HyprlayerRuntime, session_id: &str, nonce: &str) -> bool {
     let (db, sid, nonce) = (rt.db.clone(), session_id.to_string(), nonce.to_string());
-    blocking(move || Ok(db.shows_message(&sid, &nonce)? || db.declines_message(&sid, &nonce)?))
+    blocking(move || db.knows_message(&sid, &nonce))
         .await
         .unwrap_or_else(|e| {
             tracing::warn!("session {session_id}: its log was not checked for a message: {e}");

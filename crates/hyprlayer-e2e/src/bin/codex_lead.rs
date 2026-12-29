@@ -184,6 +184,13 @@ fn app_server(args: &[String]) {
             held = rewound(id, &then, held, &mut turns);
             continue;
         }
+        if method == "thread/rollback" && held.is_some() {
+            emit(&json!({ "id": id, "error": {
+                "code": -32600,
+                "message": "Cannot rollback while a turn is in progress.",
+            } }));
+            continue;
+        }
         let result = match method {
             "account/read" => account(),
             "hooks/list" => json!({ "data": [{ "hooks": guard.iter().map(|command| json!({

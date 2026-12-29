@@ -233,7 +233,7 @@ impl SessionModel {
             _ => None,
         };
         let before = self.entry.as_ref().map(StreamGuard::of);
-        let send_now = self.sends_now(cx);
+        let (send_now, asks_again) = (self.sends_now(cx), self.asks_again(cx));
         let effects = {
             let Some(entry) = self.entry.as_mut() else {
                 return FrameApplied::Ignored;
@@ -243,6 +243,7 @@ impl SessionModel {
                 self_id: Some(&self.self_id),
                 mint: &mint,
                 send_now,
+                asks_again,
             };
             store::dispatch(entry, frame, &ctx)
         };
@@ -293,6 +294,15 @@ impl SessionModel {
             }
             // Not attempt 1: a failed restart or rewind leaves the session idle rather than resuming it.
             Msg::Restarted(_, Err(error)) | Msg::Rewound(_, Err(error)) => {
+                // WHY: the session runs on, so the reattach that follows clears the composer's error.
+                if error.code == "rewind_refused" {
+                    let said = std::iter::once(&error.message).chain(&error.remedy);
+                    cx.emit(SessionNotice::Toast {
+                        title: "Not rewound",
+                        body: said.cloned().collect::<Vec<_>>().join(" "),
+                        tone: Tone::Warn,
+                    });
+                }
                 self.step(cx, |e, ctx| store::attach_failed(e, error, 0, ctx))
             }
             Msg::Rewound(user_turn, Ok((live_rewound, stream_id, mut events, client))) => {
@@ -372,7 +382,8 @@ impl SessionModel {
                     Vec::new()
                 });
             }
-            Msg::Cancelled(id, withdrawn) => {
+            Msg::Cancelled(_, None) => {}
+            Msg::Cancelled(id, Some(withdrawn)) => {
                 self.step(cx, |e, ctx| store::cancelled(e, &id, withdrawn, ctx))
             }
             Msg::Withdrawn(taken) => self.step(cx, |e, ctx| store::withdrawn(e, &taken, ctx)),
@@ -451,6 +462,7 @@ impl SessionModel {
             self_id: Some(&self.self_id),
             mint: &mint,
             send_now: self.sends_now(cx),
+            asks_again: self.asks_again(cx),
         };
         let (entry, effects) = store::restore(meta, &opened.read, opened.live, &ctx);
         self.entry = Some(entry);

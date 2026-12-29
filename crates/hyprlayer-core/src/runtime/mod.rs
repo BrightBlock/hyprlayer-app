@@ -1121,9 +1121,10 @@ pub(crate) struct Reaped {
 }
 
 pub(crate) async fn reap_orphans(db: &Db, orphans: &[(i64, String, f64)]) -> Reaped {
-    use crate::process::orphan;
+    use crate::process::{Identity, orphan};
 
-    let mut reaped = HashSet::new();
+    let mut told = Vec::new();
+    let mut unread = HashSet::new();
     for (pid, session, spawned_at) in orphans {
         let row = match db.get_session(session) {
             Ok(Some(row)) => row,
@@ -1133,11 +1134,11 @@ pub(crate) async fn reap_orphans(db: &Db, orphans: &[(i64, String, f64)]) -> Rea
                 continue;
             }
         };
-        let Some(line) = u32::try_from(*pid)
-            .ok()
-            .filter(|p| *p > 1)
-            .and_then(orphan::cmdline)
-        else {
+        let Some(at) = u32::try_from(*pid).ok().filter(|p| *p > 1) else {
+            continue;
+        };
+        let process = Identity::of(at);
+        let Some(line) = orphan::cmdline(at) else {
             continue;
         };
         // A fork resumes under its own harness session id.
@@ -1148,29 +1149,52 @@ pub(crate) async fn reap_orphans(db: &Db, orphans: &[(i64, String, f64)]) -> Rea
         let reused = matches!(
             row.harness,
             crate::agent::Harness::Codex | crate::agent::Harness::Antigravity
-        ) && !orphan::started_by(orphan::started_at_ms(*pid as u32), *spawned_at);
+        ) && !orphan::started_by(orphan::started_at_ms(at), *spawned_at);
         if !ours || reused {
             continue;
         }
         tracing::warn!("reaping orphan pid {pid} (session {session})");
-        orphan::kill_group(*pid as u32);
-        reaped.insert(*pid);
+        orphan::kill_group(at);
+        match process {
+            Some(process) => told.push(Told { process, line }),
+            None => drop(unread.insert(*pid)),
+        }
     }
-    let stubborn = outlasting(reaped.clone()).await;
-    for pid in &stubborn {
+    let reaped = pids_of(&told).chain(unread.iter().copied()).collect();
+    let stubborn = outlasting(told).await;
+    for told in stubborn.iter().filter(|told| told.is_ours()) {
+        let pid = told.process.pid();
         tracing::warn!("orphan pid {pid} was still running after {ORPHAN_EXIT_WAIT:?}; killing it");
-        orphan::kill_group_now(*pid as u32);
+        orphan::kill_group_of(told.process);
     }
-    let running = outlasting(stubborn).await;
+    let left = outlasting(stubborn).await;
+    unread.retain(|pid| orphan::cmdline(*pid as u32).is_some());
+    let running = pids_of(&left).chain(unread).collect();
     Reaped { reaped, running }
 }
 
-async fn outlasting(mut pids: HashSet<i64>) -> HashSet<i64> {
+struct Told {
+    process: crate::process::Identity,
+    line: String,
+}
+
+impl Told {
+    fn is_ours(&self) -> bool {
+        self.process.runs()
+            && crate::process::orphan::cmdline(self.process.pid()).as_ref() == Some(&self.line)
+    }
+}
+
+fn pids_of(told: &[Told]) -> impl Iterator<Item = i64> {
+    told.iter().map(|told| i64::from(told.process.pid()))
+}
+
+async fn outlasting(mut told: Vec<Told>) -> Vec<Told> {
     let deadline = tokio::time::Instant::now() + ORPHAN_EXIT_WAIT;
     loop {
-        pids.retain(|pid| crate::process::orphan::cmdline(*pid as u32).is_some());
-        if pids.is_empty() || tokio::time::Instant::now() >= deadline {
-            return pids;
+        told.retain(|told| !told.process.is_gone());
+        if told.is_empty() || tokio::time::Instant::now() >= deadline {
+            return told;
         }
         tokio::time::sleep(ORPHAN_POLL).await;
     }

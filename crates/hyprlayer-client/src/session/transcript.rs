@@ -1176,8 +1176,9 @@ fn reduce_inner(view: &mut SessionView, event: &SessionEvent, seq: Option<i64>) 
             true
         }
 
-        SessionEvent::Rewound { removed } => {
+        SessionEvent::Rewound { removed, declined } => {
             view.removed.extend(removed.iter().cloned());
+            view.declined.extend(declined.iter().cloned());
             append(view, ItemKind::Rewound, false, seq);
             true
         }

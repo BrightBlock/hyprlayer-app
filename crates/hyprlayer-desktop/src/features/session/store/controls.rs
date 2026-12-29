@@ -4,12 +4,12 @@ use hyprlayer_client::session::transcript::{
     ItemKind, PermissionDecision, SessionView, TranscriptItem, cancel_pending_prompts, is_terminal,
     parked_state, reduce_event, resolve_permission, resolve_question,
 };
-use hyprlayer_core::models::{ExitOutcome, QuestionAnswers};
+use hyprlayer_core::models::{ExitOutcome, QuestionAnswers, SessionStreamItem};
 use hyprlayer_core::{Harness, PermissionMode, SessionEvent, SessionState};
 use hyprlayer_server::streams::SessionFrame;
 
 use super::super::rows::{GOAL_PROMPT, is_auth_exit};
-use super::delivery::{hand_back, resolve};
+use super::delivery::{drop_removed, hand_back, resolve};
 use super::dispatch::dispatch;
 use super::restore::{Attached, attached, resume};
 use super::{
@@ -513,7 +513,15 @@ pub fn rewound(
     entry.view.pending_permission = None;
     entry.view.pending_question = None;
     entry.view.queued_questions.clear();
-    entry.queued.clear();
+    for frame in &replayed {
+        if let SessionFrame::Bare(event) | SessionFrame::Item(SessionStreamItem { event, .. }) =
+            frame
+            && let SessionEvent::Rewound { removed, .. } = event
+        {
+            drop_removed(entry, removed);
+        }
+    }
+    let waiting: Vec<QueuedMessage> = entry.queued.drain(..).map(|m| m.unsent()).collect();
     // An unechoed send whose row the cut took would be handed back and sent again.
     let kept: HashSet<String> = (entry.view.items.iter())
         .filter_map(|it| match &it.kind {
@@ -534,6 +542,9 @@ pub fn rewound(
         .into_iter()
         .flat_map(|frame| dispatch(entry, frame, ctx))
         .collect();
+    if !waiting.is_empty() {
+        effects.push(Effect::Returned(waiting));
+    }
     effects.extend(settle_owed(entry));
     // As in `attached`: a relaunch for a pick made meanwhile keeps the sends waiting.
     if entry.link != Link::Resuming {

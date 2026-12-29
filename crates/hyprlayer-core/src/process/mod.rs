@@ -9,6 +9,7 @@ pub mod job;
 pub mod login_shell;
 pub mod orphan;
 mod sessions;
+pub(crate) use sessions::Identity;
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
@@ -859,7 +860,7 @@ impl GroupGuard {
 
 // WHY: left unreaped, the leader keeps its group id from reuse while the group's stragglers are killed.
 #[cfg(unix)]
-fn exited_unreaped(pid: u32) -> bool {
+pub(crate) fn exited_unreaped(pid: u32) -> bool {
     // SAFETY: an all-zero siginfo_t is a valid out-parameter, and WNOWAIT leaves the child to `wait`.
     let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
     let found = unsafe {
