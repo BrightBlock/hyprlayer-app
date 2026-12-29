@@ -370,6 +370,9 @@ pub struct BoardView {
     geometry: merge::ReviewGeometry,
     board_scroll: ScrollHandle,
     review_scroll: ScrollHandle,
+    practice_board_scroll: ScrollHandle,
+    practice_review_scroll: ScrollHandle,
+    pub(crate) focus: gpui::FocusHandle,
     pending_move: Option<Vec<MergeLine>>,
     suppress_click: bool,
     detail_popover: Option<merge::DetailPopover>,
@@ -438,6 +441,9 @@ impl BoardView {
             geometry: merge::ReviewGeometry::default(),
             board_scroll: ScrollHandle::new(),
             review_scroll: ScrollHandle::new(),
+            practice_board_scroll: ScrollHandle::new(),
+            practice_review_scroll: ScrollHandle::new(),
+            focus: cx.focus_handle(),
             pending_move: None,
             suppress_click: false,
             detail_popover: None,
@@ -465,8 +471,8 @@ impl BoardView {
         self.detail_popover = None;
         self.context_menu = None;
         self.pending_move = None;
-        self.review_scroll = ScrollHandle::new();
-        self.board_scroll = ScrollHandle::new();
+        self.practice_review_scroll = ScrollHandle::new();
+        self.practice_board_scroll = ScrollHandle::new();
         self.practice = practice.map(|p| {
             let sub = cx.observe(&p, |_, _, cx| cx.notify());
             (p, sub)
@@ -475,6 +481,44 @@ impl BoardView {
             self.sync_signal.update(cx, |_, cx| cx.notify());
         }
         cx.notify();
+    }
+
+    fn active_project(&self) -> Option<String> {
+        if self.is_practice() {
+            Some(crate::features::tour::practice::PRACTICE_PROJECT.to_string())
+        } else {
+            self.props.project.clone()
+        }
+    }
+
+    fn active_board_scroll(&self) -> &ScrollHandle {
+        if self.is_practice() {
+            &self.practice_board_scroll
+        } else {
+            &self.board_scroll
+        }
+    }
+
+    fn active_review_scroll(&self) -> &ScrollHandle {
+        if self.is_practice() {
+            &self.practice_review_scroll
+        } else {
+            &self.review_scroll
+        }
+    }
+
+    pub fn scroll_offsets(&self) -> (f32, f32) {
+        (
+            f32::from(self.active_board_scroll().offset().x),
+            f32::from(self.active_review_scroll().offset().y),
+        )
+    }
+
+    pub fn set_scroll_offsets(&self, x: f32, y: f32) {
+        self.active_board_scroll()
+            .set_offset(gpui::point(gpui::px(x), gpui::px(0.0)));
+        self.active_review_scroll()
+            .set_offset(gpui::point(gpui::px(0.0), gpui::px(y)));
     }
 
     pub(super) fn is_practice(&self) -> bool {
@@ -514,7 +558,8 @@ impl BoardView {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        let max_x = f32::from(self.board_scroll.max_offset().x);
+        let scroll = self.active_board_scroll().clone();
+        let max_x = f32::from(scroll.max_offset().x);
         if max_x <= 0.0 {
             return;
         }
@@ -524,11 +569,10 @@ impl BoardView {
             let zoom = f32::from(window.rem_size()) / hyprlayer_ui::scale::BASE_REM;
             let col_idx = Column::ALL.iter().position(|&c| c == column).unwrap_or(0) as f32;
             let col_right = (24.0 + (col_idx + 1.0) * 214.0 + col_idx * 20.0 + 24.0) * zoom;
-            let board_w = f32::from(self.board_scroll.bounds().size.width);
+            let board_w = f32::from(scroll.bounds().size.width);
             (col_right - board_w).clamp(0.0, max_x)
         };
-        self.board_scroll
-            .set_offset(gpui::point(gpui::px(-target_x), gpui::px(0.0)));
+        scroll.set_offset(gpui::point(gpui::px(-target_x), gpui::px(0.0)));
         cx.notify();
     }
 
@@ -659,6 +703,9 @@ impl BoardView {
     }
 
     pub(crate) fn sync(&mut self, props: BoardProps, cx: &mut Context<Self>) {
+        if self.is_practice() {
+            return;
+        }
         let activating = !self.active;
         self.active = true;
         if self.props != props || activating {
@@ -999,17 +1046,18 @@ impl BoardView {
     }
 
     fn sync_drag_scroll(&mut self) {
+        let scroll = self.active_review_scroll().clone();
         let merge::BoardDrag::Active(drag) = &mut self.drag else {
             return;
         };
-        drag.last_scroll_y = self
-            .review_scroll
+        drag.last_scroll_y = scroll
             .offset()
             .y
-            .clamp(-self.review_scroll.max_offset().y, gpui::px(0.0));
+            .clamp(-scroll.max_offset().y, gpui::px(0.0));
     }
 
     fn on_drag_scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
+        let scroll = self.active_review_scroll().clone();
         let merge::BoardDrag::Active(drag) = &mut self.drag else {
             return;
         };
@@ -1021,11 +1069,10 @@ impl BoardView {
         {
             return;
         }
-        let scroll_y = self
-            .review_scroll
+        let scroll_y = scroll
             .offset()
             .y
-            .clamp(-self.review_scroll.max_offset().y, gpui::px(0.0));
+            .clamp(-scroll.max_offset().y, gpui::px(0.0));
         if scroll_y != drag.last_scroll_y {
             let dy = scroll_y - drag.last_scroll_y;
             self.geometry.shift_cards(dy);
@@ -1057,7 +1104,7 @@ impl BoardView {
                 }
                 let ws_id = cand.workstream_id.clone();
                 let origin = cand.origin;
-                let Some(project) = self.props.project.clone() else {
+                let Some(project) = self.active_project() else {
                     self.drag = merge::BoardDrag::Idle;
                     return;
                 };
@@ -1091,11 +1138,11 @@ impl BoardView {
                     original_index,
                     window,
                 );
-                let last_scroll_y = self
-                    .review_scroll
+                let review_scroll = self.active_review_scroll();
+                let last_scroll_y = review_scroll
                     .offset()
                     .y
-                    .clamp(-self.review_scroll.max_offset().y, gpui::px(0.0));
+                    .clamp(-review_scroll.max_offset().y, gpui::px(0.0));
                 let merge::BoardDrag::Pending(cand) =
                     std::mem::replace(&mut self.drag, merge::BoardDrag::Idle)
                 else {
@@ -1172,7 +1219,7 @@ impl BoardView {
             cx.notify();
             return;
         };
-        let Some(project) = self.props.project.clone() else {
+        let Some(project) = self.active_project() else {
             cx.notify();
             return;
         };
@@ -1502,7 +1549,7 @@ impl BoardView {
             .pt(zpx(12.0))
             .pb(zpx(20.0))
             .overflow_x_scroll()
-            .track_scroll(&self.board_scroll)
+            .track_scroll(self.active_board_scroll())
             .children(Column::ALL.into_iter().map(|column| {
                 let cards = columns.get(&column).map_or(&[][..], Vec::as_slice);
                 let extra = match column {
@@ -1694,16 +1741,16 @@ impl BoardView {
                     .gap(zpx(10.0))
                     .when(has_line, |el| el.pl(zpx(merge::LINE_GUTTER)))
                     .when(column == Column::Review && frame.merge_enabled, |el| {
-                        el.track_scroll(&self.review_scroll)
+                        el.track_scroll(self.active_review_scroll())
                     })
                     .overflow_y_scroll()
                     .when(column == Column::Waiting, |list| {
                         list.children(lead.as_ref().map(|w| self.render_lead_card(w, cx)))
                     })
                     .map(|list| {
-                        let queue_wrap =
-                            matches!(column, Column::Review | Column::Waiting | Column::Merged)
-                                && !rendered_cards.is_empty();
+                        let queue_wrap = self.is_practice()
+                            && matches!(column, Column::Review | Column::Waiting | Column::Merged)
+                            && !rendered_cards.is_empty();
                         if queue_wrap {
                             let id = format!("queue-cards:{}", column.key());
                             list.pl_0().child(anchor(
@@ -1884,7 +1931,7 @@ impl BoardView {
                 "dragging": self.drag.dragged_id(),
                 "hoveredSlot": self.drag.hovered_visual_index(),
                 "refusedDrop": self.drag.is_refused(),
-                "reviewScrollY": f32::from(self.review_scroll.offset().y),
+                "reviewScrollY": f32::from(self.active_review_scroll().offset().y),
                 "stopDetail": stopped_detail,
                 "stopApproval": stopped_approval,
                 "detailPopover": self.detail_popover.as_ref().and_then(|p| {
@@ -1912,7 +1959,7 @@ impl BoardView {
 impl Render for BoardView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
-        let Some(project) = self.props.project.clone() else {
+        let Some(project) = self.active_project() else {
             return div().into_any_element();
         };
         let frame = {
@@ -2115,6 +2162,7 @@ impl Render for BoardView {
         div()
             .relative()
             .size_full()
+            .track_focus(&self.focus)
             .flex()
             .flex_col()
             .overflow_hidden()
@@ -2347,11 +2395,8 @@ impl Navigation {
         practice: Entity<crate::features::tour::practice::PracticeBoard>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let mut board_props = self.board_props(crate::features::tour::practice::PRACTICE_PROJECT);
-        board_props.view = BoardMode::Board;
         self.board.update(cx, |b, cx| {
             b.set_practice(Some(practice), cx);
-            b.sync(board_props, cx);
         });
         let board = self.board.clone();
         tracked(

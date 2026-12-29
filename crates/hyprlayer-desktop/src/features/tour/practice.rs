@@ -209,6 +209,33 @@ impl PracticeBoard {
         self.line = initial_line();
     }
 
+    pub fn restore_step(&mut self, step_id: &'static str, cx: &mut Context<Self>) {
+        self.step_id = None;
+        self.sync_step(step_id, cx);
+    }
+
+    pub fn can_complete(&self, step_id: &'static str) -> bool {
+        match step_id {
+            "mq.ok" => {
+                self.merged
+                    || self
+                        .line
+                        .groups
+                        .iter()
+                        .any(|g| g.needs_ok.is_some() && !g.workstream_ids.is_empty())
+            }
+            "mq.check" => {
+                self.check_failed
+                    || self
+                        .line
+                        .in_line
+                        .iter()
+                        .any(|e| e.workstream_id == FASTER_SEARCH_ID)
+            }
+            _ => true,
+        }
+    }
+
     pub fn sync_step(&mut self, step_id: &'static str, cx: &mut Context<Self>) {
         if self.step_id == Some(step_id) {
             return;

@@ -1500,6 +1500,9 @@ impl Navigation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.in_practice(cx) {
+            return;
+        }
         if self
             .add_dialog
             .as_ref()

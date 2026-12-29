@@ -639,7 +639,9 @@ impl Navigation {
             cx.observe(&nav_entity, |this, _, cx| {
                 this.sync_lead_aside(cx);
                 this.sync_sessions_follow(cx);
-                if let Route::Project { path, item: None } = &this.route {
+                if !this.in_practice(cx)
+                    && let Route::Project { path, item: None } = &this.route
+                {
                     let props = this.board_props(path);
                     this.board.update(cx, |b, cx| b.sync(props, cx));
                 }
@@ -676,7 +678,11 @@ impl Navigation {
             cx.observe(&archived, |_, _, cx| cx.notify()),
             cx.observe(&leads, |_, _, cx| cx.notify()),
             cx.observe(&hosts, |this, hosts, cx| {
-                this.status_open &= hosts.read(cx).confirm.is_none();
+                let confirm = hosts.read(cx).confirm.clone();
+                if matches!(confirm, Some(crate::features::hosts::Confirm::Switch(_))) {
+                    this.pause_practice(cx);
+                }
+                this.status_open &= confirm.is_none();
                 cx.notify();
             }),
             cx.observe(&updates, |this, updates, cx| {
@@ -1247,7 +1253,30 @@ impl Navigation {
         session_extras::sessions::follow(ws.as_deref(), cx);
     }
 
+    pub(crate) fn in_practice(&self, cx: &App) -> bool {
+        self.tour
+            .as_ref()
+            .and_then(WeakEntity::upgrade)
+            .is_some_and(|t| t.read(cx).practice_board().is_some())
+    }
+
+    pub(crate) fn pause_practice(&mut self, cx: &mut Context<Self>) {
+        if let Some(tour) = self.tour.as_ref().and_then(WeakEntity::upgrade)
+            && tour.read(cx).practice_board().is_some()
+        {
+            tour.update(cx, |t, cx| t.pause(cx));
+        }
+    }
+
+    pub(crate) fn close_for_practice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_overlay(None);
+        self.set_drawer(None);
+        self.close_popovers(window, cx);
+        cx.notify();
+    }
+
     pub fn go(&mut self, route: Route, cx: &mut Context<Self>) {
+        self.pause_practice(cx);
         if route == self.route || self.hold_leave(Leave::Go(route.clone()), cx) {
             return;
         }
@@ -1256,6 +1285,7 @@ impl Navigation {
 
     /// `go` past the Library's unsaved-changes prompt.
     pub(crate) fn go_now(&mut self, route: Route, cx: &mut Context<Self>) {
+        self.pause_practice(cx);
         if route == self.route {
             return;
         }
@@ -1310,7 +1340,7 @@ impl Navigation {
         }
     }
 
-    pub(crate) fn sidebar_props(&self) -> SidebarProps {
+    pub(crate) fn sidebar_props(&self, cx: &App) -> SidebarProps {
         SidebarProps {
             route: self.route.clone(),
             sidebar_width: self
@@ -1320,6 +1350,7 @@ impl Navigation {
             drawer_open: self.drawer == Some(Drawer::Project),
             sidebar_collapsed: self.state.sidebar_collapsed,
             setup_required: self.setup_required,
+            practice: self.in_practice(cx),
             pins: self.state.pins.clone(),
             collapsed_parents: self.state.collapsed_parents.clone(),
             archiving: self.archiving.clone(),
@@ -1330,11 +1361,11 @@ impl Navigation {
     }
 
     fn render_sidebar_slot(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let props = self.sidebar_props();
+        let props = self.sidebar_props(cx);
         let total_w = RAIL_W + props.sidebar_width.unwrap_or(0.0);
         let handle = props
             .sidebar_width
-            .filter(|_| !self.narrow())
+            .filter(|_| !self.narrow() && !props.practice)
             .map(|w| self.sidebar_handle(w, cx));
         self.sidebar.update(cx, |s, cx| s.sync(props, cx));
         let sidebar = self.sidebar.clone();
@@ -1937,7 +1968,10 @@ impl Navigation {
         self.active_view().and_then(|v| SessionTab::of(&v))
     }
 
-    fn scopes(&self) -> String {
+    fn scopes(&self, cx: &App) -> String {
+        if self.in_practice(cx) {
+            return "Practice".to_string();
+        }
         let mut scopes = vec![When::Always.context()];
         if let Route::Project { item, .. } = &self.route {
             scopes.push(When::Project.context());
@@ -1966,6 +2000,9 @@ impl Navigation {
     }
 
     pub fn open_archive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.in_practice(cx) {
+            return;
+        }
         let nav = cx.entity().downgrade();
         let panel = cx.new(|cx| ArchivePanel::new(nav, window, cx));
         self.archive_work.clear_purged();
@@ -2473,16 +2510,19 @@ impl Render for Navigation {
                 }
             });
         }
+        let practice = self.in_practice(cx);
         let t = tokens(cx);
         let page = self.render_page(window, cx).into_any_element();
-        let overlay = match &self.overlay {
-            Some(Overlay::Search(p)) => Some(p.clone().into_any_element()),
-            Some(Overlay::Prompts(p, _)) => Some(p.clone().into_any_element()),
-            Some(Overlay::Archive(_)) | None => None,
-        };
+        let overlay = (!practice)
+            .then(|| match &self.overlay {
+                Some(Overlay::Search(p)) => Some(p.clone().into_any_element()),
+                Some(Overlay::Prompts(p, _)) => Some(p.clone().into_any_element()),
+                Some(Overlay::Archive(_)) | None => None,
+            })
+            .flatten();
         div()
             .id("shell")
-            .key_context(self.scopes().as_str())
+            .key_context(self.scopes(cx).as_str())
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(|this, e: &KeyDownEvent, _, _| {
                 this.key_held = e.is_held;
@@ -2493,81 +2533,84 @@ impl Render for Navigation {
             .flex()
             .flex_col()
             .bg(t.surface)
-            .on_action(cx.listener(Self::on_search))
-            .on_action(cx.listener(Self::on_prompts))
-            .on_action(cx.listener(|this, _: &NavDashboard, _, cx| this.go(Route::Home, cx)))
-            .on_action(cx.listener(|this, _: &NavLibrary, _, cx| {
-                let to = if this.route == Route::Library {
-                    Route::Home
-                } else {
-                    Route::Library
-                };
-                this.go(to, cx)
-            }))
-            .on_action(cx.listener(|this, _: &NavSettings, window, cx| {
-                this.quick_settings.update(cx, |q, cx| q.toggle(window, cx))
-            }))
-            .on_action(cx.listener(|this, _: &OpenSettingsPage, _, cx| {
-                this.open_settings(Section::General, None, cx)
-            }))
-            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
-                this.quick_settings.update(cx, |q, cx| q.open(window, cx))
-            }))
-            .on_action(cx.listener(|this, _: &NavBack, _, cx| this.go_back(cx)))
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom(Some(true), cx)))
             .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom(Some(false), cx)))
             .on_action(cx.listener(|this, _: &ZoomReset, _, cx| this.zoom(None, cx)))
-            .on_action(cx.listener(Self::on_toggle_sidebar))
-            .on_action(cx.listener(Self::on_toggle_lead_panel))
-            .on_action(cx.listener(Self::on_lead_open))
-            .on_action(cx.listener(|this, _: &ProjectOpen, window, cx| {
-                this.add_project(AddMode::Disk, None, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &WsNew, window, cx| this.new_workstream(window, cx)))
             .on_action(cx.listener(Self::on_dismiss))
-            // WHY: the popover holds focus, so a drawer opened over it must capture Escape first.
-            .capture_action(cx.listener(|this, _: &Dismiss, _, cx| {
-                this.follow_popovers(cx);
-                if this.popover && this.newest_layer() == Some(Layer::Drawer) {
-                    this.set_drawer(None);
-                    cx.stop_propagation();
-                    cx.notify();
-                }
-            }))
-            // `useKeybindings` takes bare Escape before the focused field does, so a drawer
-            // closes while a composer holds focus; the turn's own Escape only runs after. A
-            // newer layer keeps it, so the field's Escape runs and `Dismiss` reaches that layer.
-            .capture_action(
-                cx.listener(|this, _: &gpui_component::input::Escape, _, cx| {
-                    if crate::features::review::shown(this) && keys::repeating(cx) {
-                        return cx.stop_propagation();
-                    }
-                    this.follow_popovers(cx);
-                    if this.newest_layer() == Some(Layer::Drawer) {
-                        this.set_drawer(None);
-                        cx.stop_propagation();
-                        cx.notify();
-                    }
-                }),
-            )
-            .on_action(cx.listener(|this, _: &WsCommit, window, cx| {
-                crate::features::changes::commit(this, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &WsShip, window, cx| {
-                crate::features::changes::ship(this, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &ToggleChangesSidebar, window, cx| {
-                crate::features::changes::toggle(this, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &ToggleMarkdownPreview, _, cx| {
-                crate::features::files::toggle_preview(this, cx)
-            }))
-            .when(self.route == Route::Library, |el| {
+            .when(!practice, |el| {
+                el.on_action(cx.listener(Self::on_search))
+                    .on_action(cx.listener(Self::on_prompts))
+                    .on_action(
+                        cx.listener(|this, _: &NavDashboard, _, cx| this.go(Route::Home, cx)),
+                    )
+                    .on_action(cx.listener(|this, _: &NavLibrary, _, cx| {
+                        let to = if this.route == Route::Library {
+                            Route::Home
+                        } else {
+                            Route::Library
+                        };
+                        this.go(to, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &NavSettings, window, cx| {
+                        this.quick_settings.update(cx, |q, cx| q.toggle(window, cx))
+                    }))
+                    .on_action(cx.listener(|this, _: &OpenSettingsPage, _, cx| {
+                        this.open_settings(Section::General, None, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
+                        this.quick_settings.update(cx, |q, cx| q.open(window, cx))
+                    }))
+                    .on_action(cx.listener(|this, _: &NavBack, _, cx| this.go_back(cx)))
+                    .on_action(cx.listener(Self::on_toggle_sidebar))
+                    .on_action(cx.listener(Self::on_toggle_lead_panel))
+                    .on_action(cx.listener(Self::on_lead_open))
+                    .on_action(cx.listener(|this, _: &ProjectOpen, window, cx| {
+                        this.add_project(AddMode::Disk, None, window, cx)
+                    }))
+                    .on_action(
+                        cx.listener(|this, _: &WsNew, window, cx| this.new_workstream(window, cx)),
+                    )
+                    // WHY: the popover holds focus, so a drawer opened over it must capture Escape first.
+                    .capture_action(cx.listener(|this, _: &Dismiss, _, cx| {
+                        this.follow_popovers(cx);
+                        if this.popover && this.newest_layer() == Some(Layer::Drawer) {
+                            this.set_drawer(None);
+                            cx.stop_propagation();
+                            cx.notify();
+                        }
+                    }))
+                    .capture_action(cx.listener(
+                        |this, _: &gpui_component::input::Escape, _, cx| {
+                            if crate::features::review::shown(this) && keys::repeating(cx) {
+                                return cx.stop_propagation();
+                            }
+                            this.follow_popovers(cx);
+                            if this.newest_layer() == Some(Layer::Drawer) {
+                                this.set_drawer(None);
+                                cx.stop_propagation();
+                                cx.notify();
+                            }
+                        },
+                    ))
+                    .on_action(cx.listener(|this, _: &WsCommit, window, cx| {
+                        crate::features::changes::commit(this, window, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &WsShip, window, cx| {
+                        crate::features::changes::ship(this, window, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &ToggleChangesSidebar, window, cx| {
+                        crate::features::changes::toggle(this, window, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &ToggleMarkdownPreview, _, cx| {
+                        crate::features::files::toggle_preview(this, cx)
+                    }))
+            })
+            .when(!practice && self.route == Route::Library, |el| {
                 el.on_action(
                     cx.listener(|this, _: &DocNew, window, cx| this.on_doc_new(window, cx)),
                 )
             })
-            .when(self.route.project_path().is_some(), |el| {
+            .when(!practice && self.route.project_path().is_some(), |el| {
                 el.on_action(
                     cx.listener(|this, _: &NavProjectDocs, _, cx| this.open_project_docs(cx)),
                 )
@@ -2711,7 +2754,11 @@ impl Render for Navigation {
                     .children(self.render_drawers(window, cx)),
             )
             // Above every layer, as `<Toast />` is last in Root.tsx.
-            .children(self.render_review_card(window, cx))
+            .children(
+                (!practice)
+                    .then(|| self.render_review_card(window, cx))
+                    .flatten(),
+            )
             .children(
                 self.render_toast(cx)
                     .map(|toast| deferred(toast).with_priority(TOAST_LAYER)),

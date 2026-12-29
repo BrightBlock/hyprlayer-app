@@ -351,6 +351,7 @@ impl Tour {
             });
         let status = if done {
             div()
+                .flex_none()
                 .flex()
                 .items_center()
                 .gap(zpx(8.0))
@@ -366,6 +367,7 @@ impl Tour {
                 )
         } else {
             div()
+                .flex_none()
                 .flex()
                 .items_center()
                 .gap(zpx(8.0))
@@ -394,22 +396,30 @@ impl Tour {
                         .id("tour-try-skip")
                         .relative()
                         .flex_none()
+                        .rounded(zpx(2.0))
+                        .track_focus(&self.skip_step_focus)
                         .whitespace_nowrap()
                         .typed(Type::Meta)
                         .text_color(t.ink_dim)
                         .underline()
                         .cursor_pointer()
                         .hover(move |s| s.text_color(t.ink))
+                        .focus_visible(move |s| s.text_color(t.ink).bg(t.edge.opacity(0.5)))
+                        .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
+                            if matches!(e.keystroke.key.as_str(), "enter" | "space") {
+                                cx.stop_propagation();
+                                this.update_store(cx, |s| s.next());
+                            }
+                        }))
                         .on_click(cx.listener(|this, _, _, cx| this.update_store(cx, |s| s.next())))
                         .child("Skip this step"),
                 ))
         };
-        div()
-            .mt(zpx(12.0))
-            .rounded(zpx(5.0))
-            .border_1()
-            .border_color(t.edge)
-            .bg(t.surface)
+        let top = div()
+            .id("tour-try-body")
+            .flex_shrink_1()
+            .min_h_0()
+            .overflow_y_scroll()
             .flex()
             .flex_col()
             .child(
@@ -435,7 +445,18 @@ impl Tour {
                     .text_color(t.ink)
                     .child(p)
             }))
-            .children(use_prompt)
+            .children(use_prompt);
+        div()
+            .mt(zpx(12.0))
+            .flex_shrink_1()
+            .min_h_0()
+            .rounded(zpx(5.0))
+            .border_1()
+            .border_color(t.edge)
+            .bg(t.surface)
+            .flex()
+            .flex_col()
+            .child(top)
             .child(status)
     }
 
@@ -602,7 +623,7 @@ impl Tour {
         let total = tour.steps.len();
         let compact = width < 240.0;
         let seg_w = if compact {
-            12.0
+            if total > 6 { 8.0 } else { 11.0 }
         } else if total > 6 {
             11.0
         } else {
@@ -619,7 +640,13 @@ impl Tour {
                     std::cmp::Ordering::Greater => t.edge,
                 })
         });
+        let header_title = if compact {
+            tour.path.label().to_uppercase()
+        } else {
+            label(tour.path, tour.index, total)
+        };
         let header = div()
+            .flex_none()
             .flex()
             .flex_col()
             .gap(zpx(6.0))
@@ -638,7 +665,7 @@ impl Tour {
                             .truncate()
                             .typed(Type::Label)
                             .text_color(t.ink_dim)
-                            .child(label(tour.path, tour.index, total)),
+                            .child(header_title),
                     )
                     .when(!compact, |el| {
                         el.child(div().flex().gap(zpx(3.0)).children(segments.clone()))
@@ -651,7 +678,22 @@ impl Tour {
                     )),
             )
             .when(compact, |el| {
-                el.child(div().flex().gap(zpx(3.0)).children(segments))
+                el.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(zpx(8.0))
+                        .pr(zpx(8.0))
+                        .child(
+                            div()
+                                .flex_none()
+                                .whitespace_nowrap()
+                                .typed(Type::Label)
+                                .text_color(t.ink_dim)
+                                .child(format!("{} OF {total}", tour.index + 1)),
+                        )
+                        .child(div().flex().gap(zpx(2.0)).children(segments)),
+                )
             });
         let body = div()
             .mt(zpx(6.0))
@@ -685,7 +727,7 @@ impl Tour {
         });
         let content = div()
             .id("tour-coach-body")
-            .flex_1()
+            .flex_shrink(10.0)
             .min_h_0()
             .overflow_y_scroll()
             .when(intro, |el| el.px(zpx(20.0)).pt(zpx(12.0)))
@@ -710,57 +752,88 @@ impl Tour {
                     .text_color(t.ink_2)
                     .child(n)
             }))
-            .children(fix_row)
-            .children(
-                step.try_it
-                    .as_ref()
-                    .map(|ti| self.render_try_it(ti, done, project.clone(), t, cx)),
-            );
+            .children(fix_row);
+        let try_it = step.try_it.as_ref().map(|ti| {
+            self.render_try_it(ti, done, project.clone(), t, cx)
+                .mx(zpx(if intro { 20.0 } else { 16.0 }))
+        });
         let path = tour.path;
-        let footer = div()
-            .flex()
-            .when(compact, |el| el.flex_wrap().justify_between())
-            .items_center()
-            .gap(zpx(6.0))
-            .pt(zpx(14.0))
-            .pr(zpx(12.0))
-            .pb(zpx(12.0))
-            .pl(zpx(8.0))
-            .child(tracked(
-                "tour-skip-tour",
-                text_button("tour-skip-tour", 28.0, t)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.update_store(cx, |s| s.end(Some(path)))
-                    }))
-                    .child("Skip tour"),
-            ))
-            .when(!compact, |el| el.child(div().flex_1()))
-            .when(tour.index > 0, |el| {
-                el.child(tracked(
-                    "tour-back",
-                    text_button("tour-back", 28.0, t)
-                        .on_click(cx.listener(|this, _, _, cx| this.update_store(cx, |s| s.prev())))
-                        .child("Back"),
-                ))
-            })
-            .when(!can_advance && step.try_it.is_none(), |el| {
-                el.child(tracked(
-                    "tour-skip-step",
-                    sm_button("tour-skip-step", false, true, Ground::Panel, t)
-                        .on_click(cx.listener(|this, _, _, cx| this.update_store(cx, |s| s.next())))
-                        .child("Skip this step"),
-                ))
-            })
-            .child(tracked(
-                "tour-next",
-                sm_button("tour-next", true, can_advance, Ground::Panel, t)
-                    .when(can_advance, |el| {
-                        el.on_click(
-                            cx.listener(|this, _, _, cx| this.update_store(cx, |s| s.next())),
-                        )
-                    })
-                    .child(next_label),
-            ));
+        let skip_tour = tracked(
+            "tour-skip-tour",
+            text_button("tour-skip-tour", 28.0, t)
+                .when(compact, |el| el.ml(zpx(-8.0)))
+                .on_click(
+                    cx.listener(move |this, _, _, cx| this.update_store(cx, |s| s.end(Some(path)))),
+                )
+                .child("Skip tour"),
+        );
+        let back = (tour.index > 0).then(|| {
+            tracked(
+                "tour-back",
+                text_button("tour-back", 28.0, t)
+                    .when(compact, |el| el.mr(zpx(-8.0)))
+                    .on_click(cx.listener(|this, _, _, cx| this.update_store(cx, |s| s.prev())))
+                    .child("Back"),
+            )
+        });
+        let skip_step = (!can_advance && step.try_it.is_none()).then(|| {
+            tracked(
+                "tour-skip-step",
+                sm_button("tour-skip-step", false, true, Ground::Panel, t)
+                    .on_click(cx.listener(|this, _, _, cx| this.update_store(cx, |s| s.next())))
+                    .child("Skip this step"),
+            )
+        });
+        let next = tracked(
+            "tour-next",
+            sm_button("tour-next", true, can_advance, Ground::Panel, t)
+                .when(can_advance, |el| {
+                    el.on_click(cx.listener(|this, _, _, cx| this.update_store(cx, |s| s.next())))
+                })
+                .child(next_label),
+        );
+        let footer = if compact {
+            div()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .gap(zpx(6.0))
+                .pt(zpx(14.0))
+                .px(zpx(16.0))
+                .pb(zpx(12.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(zpx(6.0))
+                        .child(skip_tour)
+                        .children(back),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(zpx(6.0))
+                        .children(skip_step)
+                        .child(next),
+                )
+        } else {
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(zpx(6.0))
+                .pt(zpx(14.0))
+                .pr(zpx(12.0))
+                .pb(zpx(12.0))
+                .pl(zpx(8.0))
+                .child(skip_tour)
+                .child(div().flex_1())
+                .children(back)
+                .children(skip_step)
+                .child(next)
+        };
         let coach = tracked(
             "tour-coach",
             card_frame(t, cx)
@@ -777,6 +850,7 @@ impl Tour {
                 .children(hole.zip(placement).map(|(_, p)| caret(p.side, p.caret, t)))
                 .child(header)
                 .child(content)
+                .children(try_it)
                 .child(footer),
         );
         let highlight = hole.map(|hole| {

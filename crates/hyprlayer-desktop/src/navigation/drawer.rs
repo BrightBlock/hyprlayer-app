@@ -313,6 +313,9 @@ impl Navigation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        if self.in_practice(cx) {
+            return Vec::new();
+        }
         let Some(open) = self.drawer else {
             return Vec::new();
         };
@@ -322,7 +325,7 @@ impl Navigation {
             // The rail's projects panel, which is no project page's: it shows wherever the route
             // keeps it, and `toggleSidebar` on Library or Settings opens no projects drawer.
             Drawer::Project if self.route.shows_drawer(open) => {
-                let props = self.sidebar_props();
+                let props = self.sidebar_props(cx);
                 self.sidebar.update(cx, |s, cx| s.sync(props, cx));
                 Some(
                     div()

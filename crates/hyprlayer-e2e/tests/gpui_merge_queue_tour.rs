@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
@@ -5,17 +6,26 @@ use gpui::{
     AppContext as _, Bounds, Focusable as _, Modifiers, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, point, px,
 };
-use hyprlayer_core::models::AgentControlLevel;
+use hyprlayer_client::hosts::HostsFile;
+use hyprlayer_core::models::{
+    AgentControlLevel, MergeApproval, MergeEntry, MergeEntryState, MergeGroup, MergeLine,
+    MergeLineState, MergePlace, MergePlaces,
+};
+use hyprlayer_core::pr::MergeMethod;
 use hyprlayer_core::repo_settings::ScriptSettings;
+use hyprlayer_core::{Harness, Stage};
+use hyprlayer_desktop::features::session::tab::SessionTab;
 use hyprlayer_desktop::features::tour::place::{MARGIN, RING_MARGIN};
-use hyprlayer_desktop::features::tour::practice::{EXPORT_CSV_ID, FASTER_SEARCH_ID};
+use hyprlayer_desktop::features::tour::practice::{DARK_MODE_ID, EXPORT_CSV_ID, FASTER_SEARCH_ID};
 use hyprlayer_desktop::io::Io;
+use hyprlayer_desktop::state::merge_line::TestMergeState;
 use hyprlayer_e2e::agent_stub::{McpDriver, env_var, set_level, tool_text, wait_agent_env};
 use hyprlayer_e2e::desktop::{Shell, page, painted, release_split};
 use hyprlayer_e2e::fake_gh::{self, FakePr, open_pr};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub;
 use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, json, text};
+use hyprlayer_server::streams::StreamStartOpts;
 use hyprlayer_ui::scale::BASE_REM;
 use hyprlayer_ui::track::Tracker;
 
@@ -35,21 +45,104 @@ fn parsed_tool(result: &Value) -> Value {
     serde_json::from_str(&tool_text(result)).unwrap_or(Value::Null)
 }
 
-const MUTATING_RPCS: &[&str] = &[
-    "join_merge_line",
-    "move_merge_entry",
-    "take_out_merge_entry",
-    "approve_merge_group",
-    "resume_merge_line",
-    "set_scripts",
-    "set_merge_method",
-    "create_workstream",
-    "archive_workstream",
-    "attach_pr",
-    "detach_pr",
+const ALLOWED_PRACTICE_RPCS: &[&str] = &[
+    "get_account",
+    "get_bootstrap",
+    "get_host_stats",
+    "get_merge_method",
+    "get_project",
+    "get_project_icon_image",
+    "get_project_thoughts_status",
+    "get_repo_avatar",
+    "get_scripts",
+    "get_settings",
+    "get_setup_status",
+    "get_thoughts_git_status",
+    "get_workstream_git_status",
+    "list_active_sessions",
+    "list_agent_files",
+    "list_archived_workstreams",
+    "list_custom_prompts",
+    "list_lead_reviews",
+    "list_leads",
+    "list_merge_lines",
+    "list_providers",
+    "list_pty_agents",
+    "list_skill_files",
+    "list_thoughts_projects",
+    "list_workstreams",
+    "ping",
+    "query_docs",
+    "subscribe_events",
+    "watch_sessions",
+    "worktree_git_status",
 ];
 
-const PRACTICE_READ_RPCS: &[&str] = &["preview_merge_join", "get_pr_status"];
+const ALLOWED_PAUSED_READ_RPCS: &[&str] = &[
+    "account_status",
+    "default_shell_name",
+    "get_lead_queue",
+    "get_pr_status",
+    "get_session_transcript",
+    "get_setup_status",
+    "get_thoughts_git_status",
+    "get_workstream_diff",
+    "get_workstream_git_log",
+    "list_agent_files",
+    "list_all_workstreams",
+    "list_lead_queue",
+    "list_lead_threads",
+    "list_running_scripts",
+    "list_skill_files",
+    "list_workstream_sessions",
+    "preview_merge_join",
+    "query_docs",
+    "workstream_pr_status",
+    "worktree_root",
+];
+
+const BLOCKED_PRACTICE_CHORDS: &[&str] = &[
+    "ws.commit",
+    "ws.ship",
+    "tab.close",
+    "tab.archive",
+    "tab.new",
+    "tab.reopen",
+    "tab.toggleSplit",
+    "pane.splitDown",
+    "view.toggleChangesSidebar",
+    "search.open",
+    "prompts.palette",
+    "nav.settings",
+    "view.toggleProjectSidebar",
+    "view.toggleLeadPanel",
+    "lead.open",
+    "ws.new",
+    "project.open",
+    "ws.review",
+    "scripts.run",
+    "session.stop",
+    "session.clear",
+    "session.togglePlan",
+    "terminal.open",
+    "terminal.toggleFullscreen",
+    "view.toggleArchivedAgents",
+    "view.toggleMarkdownPreview",
+    "nav.back",
+    "nav.dashboard",
+    "nav.library",
+    "nav.projectDocs",
+    "doc.new",
+];
+
+fn disallowed_practice_rpc(cmd: &str) -> bool {
+    cmd.ends_with(":practice") || !ALLOWED_PRACTICE_RPCS.contains(&cmd)
+}
+
+fn disallowed_paused_rpc(cmd: &str) -> bool {
+    cmd.ends_with(":practice")
+        || (!ALLOWED_PRACTICE_RPCS.contains(&cmd) && !ALLOWED_PAUSED_READ_RPCS.contains(&cmd))
+}
 
 fn tour(d: &Value) -> &Value {
     &d["tour"]
@@ -131,10 +224,6 @@ fn drag_card_drop(shell: &mut Shell, to_pos: Point<Pixels>) {
         })],
     );
     flush_frame(shell);
-}
-
-fn focus_shell(shell: &mut Shell) {
-    shell.nav(|n, window, cx| n.focus_handle(cx).focus(window, cx));
 }
 
 fn set_zoom_steps(shell: &mut Shell, steps: u8) -> u8 {
@@ -333,6 +422,291 @@ fn gpui_merge_queue_tour() {
         d["shell"]["board"]["mergeLine"]["enabled"] == json!(true)
     });
 
+    j.step("Narrow workstream with running session and mergeable PR: practice locks down shortcuts, buttons, drawers, focus, sidebar navigation, server switch, and live queue events");
+    let (ws_session_obj, _, ws_stream, _ws_events) = io
+        .handle()
+        .block_on(client.start_stage_session_stream(
+            real_ws_id.clone(),
+            Stage::Implement,
+            String::new(),
+            Vec::new(),
+            StreamStartOpts {
+                harness: Some(Harness::Claude),
+                ..StreamStartOpts::default()
+            },
+        ))
+        .expect("start running session on workstream");
+    let ws_session = ws_session_obj.id;
+    j.alias(&ws_session, "$WS_SESSION");
+    goal_stub::control_for(&sandbox, &ws_session, "hold", "");
+    io.handle()
+        .block_on(j.call(
+            &client,
+            Request::LaunchAndConverse {
+                session_id: ws_session.clone(),
+            },
+        ))
+        .expect("launch_and_converse");
+    let _ = io.handle().block_on(client.cancel_stream(ws_stream));
+    let _ = io.handle().block_on(client.send_user_message(
+        ws_session.clone(),
+        "E2E_HOLD".into(),
+        Vec::new(),
+        None,
+        None,
+        None,
+    ));
+    shell.click(&format!("workstreams:{real_ws_id}"));
+    shell.wait(SETTLE, |d| page(d) == "workstream");
+    shell.nav({
+        let ws = real_ws_id.clone();
+        let sess = ws_session.clone();
+        move |n, _, cx| n.select_agent_tab(&ws, &sess, "Agent", cx)
+    });
+    let (on_ws, _) = shell.wait(SETTLE, |d| {
+        page(d) == "workstream"
+            && d["session"]["id"] == json!(ws_session)
+            && d["lists"]["sessions"]
+                .as_array()
+                .is_some_and(|rows| rows.iter().any(|r| r["key"] == json!(ws_session)))
+    });
+    shell.nav(|n, window, cx| {
+        if let Some(view) = n.active_view()
+            && let Some(tab) = SessionTab::of(&view)
+            && let Some(c) = tab.read(cx).composer(cx)
+        {
+            c.update(cx, |c, cx| c.focus(window, cx));
+        }
+    });
+    shell.next_frames(2);
+    let composer_handle = shell
+        .cx
+        .update_window(shell.window.into(), |_, window, cx| window.focused(cx))
+        .ok()
+        .flatten();
+    shell.resize(1180.0, 620.0);
+    shell.next_frames(2);
+    let (narrow_ws_ready, _) = shell.wait(PAINT, |d| painted(d, "titlebar-changes"));
+    let gh_before_narrow = gh_calls(&gh_state);
+    let _ = shell.link().take_commands();
+
+    shell.click("quick-settings");
+    shell.wait(PAINT, |d| painted(d, "quick-settings:link:tour"));
+    shell.click("quick-settings:link:tour");
+    shell.wait(PAINT, |d| painted(d, "quick-settings:tour:merge-queue"));
+    shell.click("quick-settings:tour:merge-queue");
+    let (narrow_step1, _) = shell.wait(SETTLE, |d| {
+        at(d, "mq.intro") && painted(d, "tour-coach") && painted(d, "practice-leave")
+    });
+    shell.click("tour-next");
+    let _ = set_zoom_steps(&mut shell, 2);
+    let (narrow_step2, d_narrow2) = shell.wait(SETTLE, |d| {
+        at(d, "mq.add") && painted(d, "tour-highlight") && painted(d, "practice-leave")
+    });
+    let _ = shell.link().take_commands();
+
+    let titlebar_locked = !painted(&d_narrow2, "titlebar-changes")
+        && !painted(&d_narrow2, "titlebar-panel")
+        && !painted(&d_narrow2, "open-in")
+        && !painted(&d_narrow2, "quick-settings")
+        && !painted(&d_narrow2, "account-button")
+        && !painted(&d_narrow2, "lead-reviews")
+        && !painted(&d_narrow2, "drawer:diff")
+        && !painted(&d_narrow2, "drawer:project")
+        && !painted(&d_narrow2, "status-branch")
+        && !painted(&d_narrow2, "scripts-button");
+
+    let mut shortcut_leaks = Vec::new();
+    for chord_id in BLOCKED_PRACTICE_CHORDS {
+        let _ = shell.chord(chord_id);
+        shell.next_frames(2);
+        let d_now = shell.dump();
+        let leaked = !at(&d_now, "mq.add")
+            || tour(&d_now)["practice"] != json!(true)
+            || !d_now["shell"]["overlay"].is_null()
+            || !d_now["shell"]["drawer"].is_null()
+            || !d_now["shell"]["createWorkstream"].is_null()
+            || !d_now["shell"]["addProject"].is_null()
+            || d_now["shell"]["quickSettings"]["open"] == json!(true)
+            || !d_now["shell"]["review"].is_null();
+        if leaked {
+            shortcut_leaks.push((*chord_id).to_string());
+        }
+    }
+    let narrow_step_2_pre = shell.dump();
+    if painted(&narrow_step_2_pre, &format!("projects-new:{project}")) {
+        shell.click(&format!("projects-new:{project}"));
+    }
+    if painted(&narrow_step_2_pre, "projects-menu") {
+        shell.click("projects-menu");
+    }
+    shell.click("projects-add");
+    shell.right_click(&format!("workstreams:{real_ws_id}"));
+    shell.next_frames(2);
+    let d_after_sidebar_clicks = shell.dump();
+    let no_ws_menu = !painted(&d_after_sidebar_clicks, "menu:archive")
+        && !painted(&d_after_sidebar_clicks, "menu:rename")
+        && !painted(&d_after_sidebar_clicks, &format!("projects-new:{project}"))
+        && !painted(&d_after_sidebar_clicks, "projects-menu")
+        && d_after_sidebar_clicks["shell"]["createWorkstream"].is_null()
+        && d_after_sidebar_clicks["shell"]["addProject"].is_null();
+
+    let zoom_before_key = shell.dump()["zoom"]["level"].as_u64();
+    let _ = shell.chord("view.zoomOut");
+    shell.next_frames(2);
+    let zoom_after_out = shell.dump()["zoom"]["level"].as_u64();
+    let _ = shell.chord("view.zoomIn");
+    shell.next_frames(2);
+    let zoom_allowed = zoom_before_key.is_some() && zoom_after_out != zoom_before_key;
+
+    let narrow_practice_rpcs = shell.link().take_commands();
+    let bad_narrow_rpcs: Vec<String> = narrow_practice_rpcs
+        .iter()
+        .filter(|c| disallowed_practice_rpc(c))
+        .cloned()
+        .collect();
+
+    shell.key("escape");
+    let (esc_from_chat_paused, d_after_esc) = shell.wait(SETTLE, |d| {
+        tour(d)["mergeQueue"]["status"] == json!("paused")
+            && tour(d)["practice"] == json!(false)
+            && page(d) == "workstream"
+    });
+    let focus_restored = composer_handle.is_some()
+        && shell
+            .cx
+            .update_window(shell.window.into(), |_, window, cx| window.focused(cx))
+            .ok()
+            .flatten()
+            == composer_handle;
+    let session_still_running = d_after_esc["session"]["id"] == json!(ws_session)
+        && d_after_esc["lists"]["sessions"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|r| r["key"] == json!(ws_session)));
+
+    let _ = set_zoom_steps(&mut shell, 0);
+    shell.next_frames(2);
+    shell.click("tour-resume");
+    shell.wait(PAINT, |d| painted(d, "tour-resume-resume"));
+    shell.click("tour-resume-resume");
+    shell.wait(SETTLE, |d| {
+        at(d, "mq.add") && tour(d)["practice"] == json!(true)
+    });
+    shell.click(&format!("projects-lead:{project}"));
+    let (sidebar_left_practice, _) = shell.wait(SETTLE, |d| {
+        tour(d)["mergeQueue"]["status"] == json!("paused")
+            && tour(d)["practice"] == json!(false)
+            && page(d) == "board"
+    });
+
+    shell.next_frames(2);
+    shell.nav(|n, _, cx| {
+        n.board.read(cx).set_scroll_offsets(-120.0, 0.0);
+    });
+    shell.next_frames(2);
+    let real_scroll_before = shell.nav(|n, _, cx| n.board.read(cx).scroll_offsets());
+
+    shell.click("tour-resume");
+    shell.wait(PAINT, |d| painted(d, "tour-resume-resume"));
+    shell.click("tour-resume-resume");
+    shell.wait(SETTLE, |d| {
+        at(d, "mq.add") && tour(d)["practice"] == json!(true)
+    });
+    shell.nav(|n, _, cx| {
+        n.hosts.update(cx, |h, cx| {
+            let mut file = HostsFile::default();
+            file.active = Some("other-host".to_string());
+            h.request_switch(file, cx);
+        });
+    });
+    let (switch_left_practice, _) = shell.wait(SETTLE, |d| {
+        tour(d)["mergeQueue"]["status"] == json!("paused")
+            && tour(d)["practice"] == json!(false)
+            && d["hosts"]["model"]["confirm"]["kind"] == json!("switch")
+    });
+    shell.nav(|n, _, cx| {
+        n.hosts.update(cx, |h, cx| {
+            h.confirm = None;
+            cx.notify();
+        });
+    });
+    shell.next_frames(2);
+
+    let gh_after_narrow = gh_calls(&gh_state);
+    shell.click("tour-resume");
+    shell.wait(PAINT, |d| painted(d, "tour-resume-resume"));
+    shell.click("tour-resume-resume");
+    shell.wait(SETTLE, |d| {
+        at(d, "mq.add") && tour(d)["practice"] == json!(true)
+    });
+    let practice_before_event = shell.dump()["shell"]["board"]["mergeLine"]["inLine"].clone();
+    let _ =
+        io.handle()
+            .block_on(client.join_merge_line(real_ws_id.clone(), MergePlace::Back, None));
+    shell.next_frames(4);
+    let practice_after_event = shell.dump()["shell"]["board"]["mergeLine"]["inLine"].clone();
+    let practice_unaffected_by_event =
+        practice_before_event == practice_after_event && at(&shell.dump(), "mq.add");
+    let _ = io
+        .handle()
+        .block_on(client.take_out_merge_entry(real_ws_id.clone()));
+    shell.click("practice-leave");
+    shell.wait(SETTLE, |d| tour(d)["practice"] == json!(false));
+    shell.next_frames(2);
+    let real_scroll_after = shell.nav(|n, _, cx| n.board.read(cx).scroll_offsets());
+    let scroll_restored =
+        real_scroll_before.0 < -10.0 && (real_scroll_after.0 - real_scroll_before.0).abs() <= 2.0;
+    shell.click("tour-resume");
+    shell.wait(PAINT, |d| painted(d, "tour-resume-end"));
+    shell.click("tour-resume-end");
+    shell.wait(SETTLE, |d| tour(d)["paused"].is_null());
+
+    let _ = io
+        .handle()
+        .block_on(client.kill_session(ws_session.clone()));
+    shell.resize(1440.0, 900.0);
+    let _ = set_zoom_steps(&mut shell, 0);
+    shell.click(&format!("projects-lead:{project}"));
+    shell.wait(SETTLE, |d| {
+        page(d) == "board" && painted(d, &format!("card:{real_ws_id}"))
+    });
+    j.guard(
+        "narrow workstream with running session locks down all shortcuts/chrome during practice, Escape works without manual focus and restores focus, sidebar/server switch pauses cleanly, real board scroll is restored, and real queue events do not disturb practice",
+        on_ws
+            && narrow_ws_ready
+            && narrow_step1
+            && narrow_step2
+            && titlebar_locked
+            && shortcut_leaks.is_empty()
+            && no_ws_menu
+            && zoom_allowed
+            && bad_narrow_rpcs.is_empty()
+            && esc_from_chat_paused
+            && focus_restored
+            && session_still_running
+            && sidebar_left_practice
+            && switch_left_practice
+            && scroll_restored
+            && practice_unaffected_by_event
+            && gh_after_narrow == gh_before_narrow,
+        json!({
+            "titlebarLocked": titlebar_locked,
+            "shortcutLeaks": shortcut_leaks,
+            "noWsMenu": no_ws_menu,
+            "zoomAllowed": zoom_allowed,
+            "badNarrowRpcs": bad_narrow_rpcs,
+            "escFromChatPaused": esc_from_chat_paused,
+            "focusRestored": focus_restored,
+            "sessionStillRunning": session_still_running,
+            "sidebarLeftPractice": sidebar_left_practice,
+            "switchLeftPractice": switch_left_practice,
+            "scrollRestored": scroll_restored,
+            "scrollBefore": real_scroll_before,
+            "scrollAfter": real_scroll_after,
+            "practiceUnaffectedByEvent": practice_unaffected_by_event,
+        }),
+    );
+
     let gh_before = gh_calls(&gh_state);
     let _ = shell.link().take_commands();
     let mut practice_rpcs: Vec<String> = Vec::new();
@@ -410,7 +784,6 @@ fn gpui_merge_queue_tour() {
         d["shell"]["board"]["mergeLine"]["dragging"] == json!(EXPORT_CSV_ID)
             && painted(d, "merge-drag-lifted")
     });
-    focus_shell(&mut shell);
     shell.key("escape");
     let (drag_cancelled, d_cancel) = shell.wait(PAINT, |d| {
         d["shell"]["board"]["mergeLine"]["dragging"].is_null()
@@ -453,7 +826,6 @@ fn gpui_merge_queue_tour() {
     let (menu_closed, d_after_menu) = shell.wait(PAINT, |d| !painted(d, "menu:merge-next"));
     let still_step3 = at(&d_after_menu, "mq.order");
     collect_practice_rpcs(&shell);
-    focus_shell(&mut shell);
     shell.key("escape");
     let (paused, d_paused) = shell.wait(SETTLE, |d| {
         tour(d)["mergeQueue"]["status"] == json!("paused")
@@ -488,11 +860,12 @@ fn gpui_merge_queue_tour() {
             && painted(d, "tour-resume")
             && painted(d, &tile)
     });
+    let _ = shell.link().take_commands();
     shell.click(&tile);
     let (reopened_board, _) = shell.wait(SETTLE, |d| {
         page(d) == "board" && painted(d, &format!("card:{real_ws_id}"))
     });
-    collect_paused_rpcs(&shell);
+    let _ = shell.link().take_commands();
     shell.click("quick-settings");
     shell.wait(PAINT, |d| painted(d, "quick-settings:link:tour"));
     shell.click("quick-settings:link:tour");
@@ -560,7 +933,6 @@ fn gpui_merge_queue_tour() {
         .as_str()
         .unwrap_or_default()
         .contains("retries_twice_then_gives_up");
-    focus_shell(&mut shell);
     shell.key("escape");
     let (detail_closed, d_after_detail) = shell.wait(PAINT, |d| !painted(d, "merge-detail"));
     let (geom4_ok, geom4_err) = check_geometry(&mut shell, "mq.check", true);
@@ -576,7 +948,7 @@ fn gpui_merge_queue_tour() {
         json!({ "geom4": geom4_err, "detailOpen": detail_open, "detailText": detail_text }),
     );
 
-    j.step("Step 5: Merge both moves both cards to Merged and shifts the ring");
+    j.step("Step 5: taking both cards out lets Take me there restore them, then Merge both moves both cards to Merged and shifts the ring");
     shell.click("tour-next");
     let (step5_wait, _) = shell.wait(SETTLE, |d| {
         at(d, "mq.ok")
@@ -585,6 +957,24 @@ fn gpui_merge_queue_tour() {
             && painted(d, "tour-highlight")
     });
     let (geom5a_ok, geom5a_err) = check_geometry(&mut shell, "mq.ok:waiting", true);
+    shell.right_click(&format!("card:{EXPORT_CSV_ID}"));
+    shell.wait(PAINT, |d| painted(d, "menu:merge-take-out"));
+    shell.click("menu:merge-take-out");
+    shell.wait(PAINT, |d| {
+        !painted(d, &format!("card-merge-ok:{EXPORT_CSV_ID}"))
+    });
+    shell.right_click(&format!("card:{DARK_MODE_ID}"));
+    shell.wait(PAINT, |d| painted(d, "menu:merge-take-out"));
+    shell.click("menu:merge-take-out");
+    let (step5_missing, _) = shell.wait(SETTLE, |d| {
+        painted(d, "tour-fix") && tour(d)["view"]["fix"] == json!("Take me there")
+    });
+    shell.click("tour-fix");
+    let (step5_restored, _) = shell.wait(SETTLE, |d| {
+        painted(d, &format!("card-merge-ok:{EXPORT_CSV_ID}"))
+            && painted(d, "tour-highlight")
+            && tour(d)["active"]["target"] == json!("queue-cards:waiting")
+    });
     shell.click(&format!("card-merge-ok:{EXPORT_CSV_ID}"));
     let (step5_done, _) = shell.wait(SETTLE, |d| {
         tour(d)["active"]["tryIt"] == json!("done")
@@ -594,12 +984,12 @@ fn gpui_merge_queue_tour() {
     let (geom5b_ok, geom5b_err) = check_geometry(&mut shell, "mq.ok:merged", true);
     collect_practice_rpcs(&shell);
     j.guard(
-        "clicking Merge both merges both cards locally and moves the highlight to Merged",
-        step5_wait && geom5a_ok && step5_done && geom5b_ok,
-        json!({ "geom5a": geom5a_err, "geom5b": geom5b_err }),
+        "taking both cards out shows Take me there and restores them, and clicking Merge both merges both cards locally and moves the highlight to Merged",
+        step5_wait && geom5a_ok && step5_missing && step5_restored && step5_done && geom5b_ok,
+        json!({ "geom5a": geom5a_err, "step5Missing": step5_missing, "step5Restored": step5_restored, "geom5b": geom5b_err }),
     );
 
-    j.step("Step 6: real Check setting shows read-only under the tour, Finish ends cleanly");
+    j.step("Step 6: real Check setting shows read-only under the tour (Tab and right-click cannot focus or edit), Finish ends cleanly");
     shell.click("tour-next");
     let (step6, d_step6) = shell.wait(SETTLE, |d| {
         at(d, "mq.settings")
@@ -609,11 +999,34 @@ fn gpui_merge_queue_tour() {
             && d["shell"]["projectSettings"]["scripts"]["saved"]["check"] == json!("cargo test")
     });
     let (geom6_ok, geom6_err) = check_geometry(&mut shell, "mq.settings", true);
+    let dialog_focus = shell
+        .cx
+        .update_window(shell.window.into(), |_, window, cx| window.focused(cx))
+        .ok()
+        .flatten();
+    shell.key("tab");
+    shell.key("tab");
+    let focus_after_tab = shell
+        .cx
+        .update_window(shell.window.into(), |_, window, cx| window.focused(cx))
+        .ok()
+        .flatten();
+    shell.type_text("echo tab_hack");
+    shell.right_click("psettings-script:check");
+    let focus_after_rclick = shell
+        .cx
+        .update_window(shell.window.into(), |_, window, cx| window.focused(cx))
+        .ok()
+        .flatten();
+    shell.type_text("echo rclick_hack");
     shell.click("psettings-script:check");
-    shell.type_text("echo hacked");
+    shell.type_text("echo click_hack");
     shell.next_frames(3);
-    let still_cargo_test = shell.dump()["shell"]["projectSettings"]["scripts"]["draft"]["check"]
-        == json!("cargo test");
+    let d_step6_after = shell.dump();
+    let fields_unchanged = d_step6_after["shell"]["projectSettings"]["scripts"]["shown"]
+        == json!({ "setup": "", "run": "", "archive": "", "check": "cargo test" });
+    let fields_never_focused =
+        focus_after_tab == dialog_focus && focus_after_rclick == dialog_focus;
     shell.click("tour-next");
     let (finished, d_fin) = shell.wait(SETTLE, |d| {
         tour(d)["mergeQueue"]["status"] == json!("done")
@@ -622,17 +1035,24 @@ fn gpui_merge_queue_tour() {
     });
     collect_paused_rpcs(&shell);
     j.guard(
-        "Step 6 shows real Check read-only with both rings inside the window, and Finish restores the real board",
+        "Step 6 shows real Check disabled for focus/mouse/keyboard with both rings inside the window, and Finish restores the real board",
         step6
             && tour(&d_step6)["practice"] == json!(false)
             && geom6_ok
-            && still_cargo_test
+            && fields_unchanged
+            && fields_never_focused
             && finished
             && tour(&d_fin)["active"].is_null(),
-        json!({ "geom6": geom6_err, "stillCargoTest": still_cargo_test, "finished": finished }),
+        json!({
+            "geom6": geom6_err,
+            "fieldsUnchanged": fields_unchanged,
+            "fieldsNeverFocused": fields_never_focused,
+            "shown": d_step6_after["shell"]["projectSettings"]["scripts"]["shown"],
+            "finished": finished,
+        }),
     );
 
-    j.step("No changing RPC reached the server and fake GitHub log did not grow");
+    j.step("Only allowlisted read RPCs reached the server and fake GitHub log did not grow");
     let gh_after = gh_calls(&gh_state);
     let merges_after = fake_gh::merges(&gh_state);
     let scripts_after = io
@@ -645,21 +1065,17 @@ fn gpui_merge_queue_tour() {
         .expect("list_merge_lines after tour");
     let mut bad_rpcs: Vec<String> = practice_rpcs
         .iter()
-        .filter(|cmd| {
-            cmd.ends_with(":practice")
-                || MUTATING_RPCS.contains(&cmd.as_str())
-                || PRACTICE_READ_RPCS.contains(&cmd.as_str())
-        })
+        .filter(|cmd| disallowed_practice_rpc(cmd))
         .cloned()
         .collect();
     bad_rpcs.extend(
         paused_rpcs
             .iter()
-            .filter(|cmd| cmd.ends_with(":practice") || MUTATING_RPCS.contains(&cmd.as_str()))
+            .filter(|cmd| disallowed_paused_rpc(cmd))
             .cloned(),
     );
     j.guard(
-        "zero changing or practice RPCs hit the server, fake gh log is unchanged, real settings and queue are untouched",
+        "zero disallowed or practice RPCs hit the server, fake gh log is unchanged, real settings and queue are untouched",
         bad_rpcs.is_empty()
             && gh_after == gh_before
             && merges_after.is_empty()
@@ -700,6 +1116,26 @@ fn gpui_merge_queue_tour() {
     check_lead_step(&mut shell, "fr.open", true);
     shell.click("tour-try-skip");
     check_lead_step(&mut shell, "fr.prompt", true);
+    shell.resize(1180.0, 620.0);
+    shell.next_frames(3);
+    let (skip_in_view, skip_rect, coach_rect) = {
+        let coach = shell.bounds_of("tour-coach");
+        let skip = shell.bounds_of("tour-try-skip");
+        let ok = coach.zip(skip).is_some_and(|(c, s)| {
+            f32::from(s.top()) >= f32::from(c.top())
+                && f32::from(s.bottom()) <= f32::from(c.bottom()) - 1.0
+        });
+        (ok, skip, coach)
+    };
+    shell.resize(1440.0, 900.0);
+    shell.next_frames(2);
+    let skip_pin_failure = (!skip_in_view).then(|| {
+        json!({
+            "step": "fr.prompt:skip-pinned",
+            "skip": skip_rect.map(|b| [f32::from(b.top()), f32::from(b.bottom())]),
+            "coach": coach_rect.map(|b| [f32::from(b.top()), f32::from(b.bottom())]),
+        })
+    });
     shell.click("tour-use-prompt");
     shell.key("enter");
     shell.wait(LEAD_START, |d| {
@@ -766,10 +1202,104 @@ fn gpui_merge_queue_tour() {
     shell.wait(SETTLE, |d| tour(d)["active"]["tryIt"] == json!("done"));
     shell.click("tour-next");
     shell.wait(SETTLE, |d| tour(d)["firstRun"]["status"] == json!("done"));
+    if let Some(err) = skip_pin_failure {
+        lead_failures.push(err);
+    }
     j.guard(
-        "all 9 Lead Engineer steps stay inside the window without overlap at both sizes and zoom levels",
+        "all 9 Lead Engineer steps stay inside the window without overlap at both sizes and zoom levels, and step 4 pins Skip this step at 1180x620",
         lead_failures.is_empty(),
         json!({ "failures": lead_failures }),
+    );
+
+    j.step(
+        "Real board without the tour aligns Lead question card with NeedsOk queue card in Waiting",
+    );
+    if painted(&shell.dump(), "lead-dock-minimize") {
+        shell.click("lead-dock-minimize");
+    }
+    goal_stub::control(&sandbox, "ask-question", "");
+    shell.click(&format!("projects-lead:{project}"));
+    shell.wait(SETTLE, |d| {
+        painted(d, "lead-dock") || painted(d, "lead-dock-panel")
+    });
+    shell.nav(|n, window, cx| {
+        if let Some(a) = n.lead_ask(cx) {
+            a.read(cx).input.read(cx).focus_handle(cx).focus(window, cx);
+        }
+    });
+    shell.type_text("E2E_ASK");
+    shell.key("enter");
+    shell.wait(SETTLE, |d| d["shell"]["lead"]["dock"] == json!("open"));
+    shell.click("lead-dock-minimize");
+    let (lead_card_shown, _) = shell.wait(SETTLE, |d| {
+        d["shell"]["lead"]["dock"] == json!("closed") && painted(d, "lead-card")
+    });
+    goal_stub::clear(&sandbox, "ask-question");
+    let needs_ok_line = MergeLine {
+        project_path: project.clone(),
+        target: "main".to_string(),
+        state: MergeLineState::Running,
+        groups: vec![MergeGroup {
+            id: "g-align".to_string(),
+            workstream_ids: vec![real_ws_id.clone()],
+            needs_ok: Some(MergeApproval("tok-align".to_string())),
+        }],
+        in_line: vec![MergeEntry {
+            workstream_id: real_ws_id.clone(),
+            title: "Cart totals rounding".to_string(),
+            pr_number: 412,
+            pr_url: String::new(),
+            method: MergeMethod::Squash,
+            state: MergeEntryState::NeedsOk {
+                since: 1_700_000_000_000.0,
+            },
+            group_id: Some("g-align".to_string()),
+            stacked_on: None,
+            places: MergePlaces::default(),
+            agent_fixing_since: None,
+            github_checks_pending: false,
+        }],
+        out: Vec::new(),
+    };
+    shell.nav({
+        let project = project.clone();
+        move |n, _, cx| {
+            let mut lines = HashMap::new();
+            lines.insert(project, vec![needs_ok_line]);
+            n.services.merge_lines.update(cx, |ml, cx| {
+                ml.set_test_state(
+                    Some(TestMergeState {
+                        enabled: true,
+                        lines,
+                        methods: HashMap::new(),
+                        previews: HashMap::new(),
+                        refuse_next: None,
+                        actions: Vec::new(),
+                    }),
+                    cx,
+                );
+            });
+        }
+    });
+    let (both_waiting, _) = shell.wait(SETTLE, |d| {
+        painted(d, "lead-card") && painted(d, &format!("card-merge-ok:{real_ws_id}"))
+    });
+    let lead_x = shell.bounds_of("lead-card").map(|b| f32::from(b.left()));
+    let queue_x = shell
+        .bounds_of(&format!("card:{real_ws_id}"))
+        .map(|b| f32::from(b.left()));
+    let aligned = lead_x
+        .zip(queue_x)
+        .is_some_and(|(lx, qx)| (lx - qx).abs() <= 0.5);
+    shell.nav(|n, _, cx| {
+        n.services
+            .merge_lines
+            .update(cx, |ml, cx| ml.set_test_state(None, cx));
+    });
+    j.guard(
+        "Lead card aligns pixel-for-pixel with NeedsOk queue card in Waiting without the tour",
+        lead_card_shown && both_waiting && aligned,
+        json!({ "leadX": lead_x, "queueX": queue_x }),
     );
 
     shell.quit();

@@ -177,6 +177,10 @@ pub struct Tour {
     suspended: bool,
     resume_open: bool,
     card_focus: FocusHandle,
+    skip_step_focus: FocusHandle,
+    restore_focus: Option<FocusHandle>,
+    was_practice: bool,
+    focused_step: Option<(TourPath, &'static str)>,
     shown: Option<view::Shown>,
     nav_observe: Option<Subscription>,
     lead_observe: Option<Subscription>,
@@ -231,6 +235,10 @@ impl Tour {
             suspended: false,
             resume_open: false,
             card_focus: cx.focus_handle(),
+            skip_step_focus: cx.focus_handle().tab_index(0).tab_stop(true),
+            restore_focus: None,
+            was_practice: false,
+            focused_step: None,
             shown: None,
             nav_observe: None,
             lead_observe: None,
@@ -536,10 +544,29 @@ impl Tour {
     }
 
     fn retry(&mut self, cx: &mut Context<Self>) {
+        if let Some(active) = self.store.active()
+            && active.step.reveal == Reveal::PracticeBoard
+        {
+            let step_id = active.step.id;
+            self.practice
+                .update(cx, |p, cx| p.restore_step(step_id, cx));
+        }
         if let Some(run) = self.run.as_mut() {
             run.attempt += 1;
         }
         cx.notify();
+    }
+
+    fn restore_saved_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(prev) = self.restore_focus.take() else {
+            return;
+        };
+        let nav = self.nav.clone();
+        window.defer(cx, move |window, cx| {
+            if !nav.read(cx).refocus && !window.has_active_dialog(cx) {
+                prev.focus(window, cx);
+            }
+        });
     }
 
     fn close_settings_if_needed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -555,12 +582,15 @@ impl Tour {
         self.closing_settings = true;
         let this = cx.entity().downgrade();
         let nav = self.nav.clone();
+        let prev = self.restore_focus.take();
         window.defer(cx, move |window, cx| {
             if window.has_active_dialog(cx) {
                 window.close_dialog(cx);
             }
-            let shell = nav.read(cx).focus_handle(cx);
-            shell.focus(window, cx);
+            if !nav.read(cx).refocus {
+                let target = prev.unwrap_or_else(|| nav.read(cx).focus_handle(cx));
+                target.focus(window, cx);
+            }
             let _ = this.update(cx, |this, _| {
                 this.closing_settings = false;
             });
@@ -617,15 +647,54 @@ impl Tour {
     fn frame(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Frame> {
         self.close_settings_if_needed(window, cx);
         let tour = self.store.active().filter(|_| !self.suspended);
+        let in_practice = tour
+            .as_ref()
+            .is_some_and(|t| t.step.reveal == Reveal::PracticeBoard);
+        if self.was_practice && !in_practice {
+            self.was_practice = false;
+            self.focused_step = None;
+            if tour.is_none() {
+                self.restore_saved_focus(window, cx);
+            }
+        }
         let Some(tour) = tour else {
             self.run = None;
+            if self.settings_dialog.is_none() {
+                self.restore_saved_focus(window, cx);
+            }
             return None;
         };
-        if tour.step.reveal == Reveal::PracticeBoard {
+        let key = (tour.path, tour.step.id);
+        if in_practice {
+            let entering = !self.was_practice;
+            if entering {
+                self.was_practice = true;
+                if self.restore_focus.is_none() {
+                    let board_focus = self.nav.read(cx).board.read(cx).focus.clone();
+                    self.restore_focus = window.focused(cx).filter(|f| {
+                        *f != board_focus && *f != self.card_focus && *f != self.skip_step_focus
+                    });
+                }
+                let nav = self.nav.clone();
+                window.defer(cx, move |window, cx| {
+                    nav.update(cx, |n, cx| n.close_for_practice(window, cx));
+                });
+            }
+            if entering || self.focused_step != Some(key) {
+                self.focused_step = Some(key);
+                let nav = self.nav.clone();
+                window.defer(cx, move |window, cx| {
+                    let n = nav.read(cx);
+                    if n.in_practice(cx) && !n.status_open && !n.board.read(cx).context_menu_open()
+                    {
+                        let focus = n.board.read(cx).focus.clone();
+                        focus.focus(window, cx);
+                    }
+                });
+            }
             let step_id = tour.step.id;
             self.practice.update(cx, |p, cx| p.sync_step(step_id, cx));
         }
-        let key = (tour.path, tour.step.id);
         if self.run.as_ref().is_none_or(|r| r.key != key) {
             self.run = Some(Run::new(key));
         }
@@ -709,11 +778,17 @@ impl Tour {
                     .map(|(_, target)| target.clone())
             })
             .flatten();
-        let target = frozen.unwrap_or_else(|| {
-            tour.step
-                .anchor
-                .and_then(|a| tracker_id(a, project.as_deref(), practice_merged, nav, cx))
-        });
+        let practice_can_complete = tour.step.reveal != Reveal::PracticeBoard
+            || self.practice.read(cx).can_complete(tour.step.id);
+        let target = if !practice_can_complete {
+            None
+        } else {
+            frozen.unwrap_or_else(|| {
+                tour.step
+                    .anchor
+                    .and_then(|a| tracker_id(a, project.as_deref(), practice_merged, nav, cx))
+            })
+        };
         let also_target = tour
             .step
             .also

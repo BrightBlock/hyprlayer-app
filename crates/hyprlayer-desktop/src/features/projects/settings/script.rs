@@ -3,11 +3,9 @@
 
 use std::sync::LazyLock;
 
-use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, AppContext as _, Context, Div, Entity, FontStyle, HighlightStyle, Hsla,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Styled as _, Window,
-    div,
+    App, AppContext as _, Context, Div, Entity, FontStyle, HighlightStyle, Hsla, IntoElement,
+    ParentElement as _, Styled as _, StyledText, Window, div,
 };
 use gpui_component::input::TextDecoration;
 use hyprlayer_ui::input::{Textarea, TextareaState};
@@ -28,6 +26,7 @@ static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
 pub fn state<T: 'static>(
     value: &str,
     placeholder: &str,
+    read_only: bool,
     t: &Tokens,
     window: &mut Window,
     cx: &mut Context<T>,
@@ -40,6 +39,9 @@ pub fn state<T: 'static>(
             .soft_wrap(false)
             .placeholder(placeholder)
             .default_value(value);
+        if read_only {
+            state.set_disabled(true, cx);
+        }
         highlight(&mut state, &t, cx);
         state
     })
@@ -107,6 +109,39 @@ fn rows(state: &Entity<TextareaState>, cx: &App) -> usize {
     MIN_ROWS.max(state.read(cx).value().split('\n').count())
 }
 
+fn read_only_body(
+    state: &Entity<TextareaState>,
+    rows: usize,
+    t: Tokens,
+    cx: &App,
+) -> gpui::AnyElement {
+    let value = state.read(cx).value().to_string();
+    let content = if value.is_empty() {
+        let placeholder = state.read(cx).presentation().placeholder().clone();
+        div()
+            .text_color(t.ink_dim.opacity(0.35))
+            .child(placeholder)
+            .into_any_element()
+    } else {
+        let highlights = decorations(&value, &t)
+            .into_iter()
+            .map(|d| (d.range, d.style));
+        StyledText::new(value)
+            .with_highlights(highlights)
+            .into_any_element()
+    };
+    div()
+        .h(zpx(rows as f32 * LINE_PX + PAD_Y * 2.0))
+        .px(zpx(8.0))
+        .py(zpx(PAD_Y))
+        .typed(Type::Meta)
+        .line_height(zpx(LINE_PX))
+        .text_color(t.ink)
+        .whitespace_nowrap()
+        .child(content)
+        .into_any_element()
+}
+
 /// The gutter and the field, framed as one `rounded-lg` box on the surface.
 pub fn editor(id: String, state: &Entity<TextareaState>, read_only: bool, cx: &App) -> Div {
     let t = tokens(cx);
@@ -131,15 +166,20 @@ pub fn editor(id: String, state: &Entity<TextareaState>, read_only: bool, cx: &A
         .flex_col()
         .items_end()
         .children((1..=numbered).map(|n| div().h(zpx(LINE_PX)).child(n.to_string())));
-    let field = Textarea::new(state)
-        .appearance(false)
-        .placeholder_alpha(0.35)
-        .bordered(false)
-        .px(zpx(2.0))
-        .typed(Type::Meta)
-        .line_height(zpx(LINE_PX))
-        .text_color(t.ink)
-        .h(zpx(rows as f32 * LINE_PX + PAD_Y * 2.0));
+    let body = if read_only {
+        read_only_body(state, rows, t, cx)
+    } else {
+        Textarea::new(state)
+            .appearance(false)
+            .placeholder_alpha(0.35)
+            .bordered(false)
+            .px(zpx(2.0))
+            .typed(Type::Meta)
+            .line_height(zpx(LINE_PX))
+            .text_color(t.ink)
+            .h(zpx(rows as f32 * LINE_PX + PAD_Y * 2.0))
+            .into_any_element()
+    };
     tracked(
         id,
         div()
@@ -153,20 +193,6 @@ pub fn editor(id: String, state: &Entity<TextareaState>, read_only: bool, cx: &A
             .typed(Type::Meta)
             .line_height(zpx(LINE_PX))
             .child(gutter)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .child(field.into_any_element()),
-            )
-            .when(read_only, |el| {
-                el.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
-                )
-            }),
+            .child(div().flex_1().min_w_0().overflow_hidden().child(body)),
     )
 }

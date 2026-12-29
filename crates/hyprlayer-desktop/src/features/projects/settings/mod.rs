@@ -926,6 +926,7 @@ impl ProjectSettings {
                 let state = script::state(
                     script(&saved, kind),
                     view::placeholder(kind),
+                    read_only,
                     &t,
                     window,
                     cx,
@@ -1196,6 +1197,17 @@ impl ProjectSettings {
                 "error": error(self.scripts.saved.error()),
                 "saved": self.scripts.saved.ready(),
                 "draft": self.scripts.draft,
+                "shown": self
+                    .scripts
+                    .editors
+                    .iter()
+                    .map(|(slot, state)| {
+                        (
+                            slot.as_str().to_string(),
+                            Value::String(state.read(cx).value().to_string()),
+                        )
+                    })
+                    .collect::<serde_json::Map<String, Value>>(),
                 "status": self.scripts.status(),
                 "pending": self.scripts.pending.is_some(),
                 "saveError": error(self.scripts.save.error()),
@@ -1227,6 +1239,9 @@ impl ProjectSettings {
 impl Navigation {
     /// `ProjectSettingsDialog` for `path`, one at a time.
     pub fn project_settings(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.in_practice(cx) {
+            return;
+        }
         if self
             .project_settings_dialog
             .as_ref()

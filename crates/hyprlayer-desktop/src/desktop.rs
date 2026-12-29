@@ -723,10 +723,19 @@ impl Render for Desktop {
             Setup::Shown(wizard, _) => wizard.clone().into_any_element(),
             Setup::Hidden => self.navigation.clone().into_any_element(),
         };
+        let practice = shell && self.navigation.read(cx).in_practice(cx);
         root(t)
             .when(shell, |el| {
                 el.capture_action(cx.listener(|this, _: &Dismiss, _, cx| {
                     if this.tour.read(cx).active_step() {
+                        if this.navigation.read(cx).status_open {
+                            this.navigation.update(cx, |n, cx| {
+                                n.status_open = false;
+                                cx.notify();
+                            });
+                            cx.stop_propagation();
+                            return;
+                        }
                         let board = this.navigation.read(cx).board.clone();
                         if board.read(cx).is_dragging() {
                             board.update(cx, |b, cx| b.cancel_drag(cx));
@@ -745,15 +754,19 @@ impl Render for Desktop {
                         cx.stop_propagation();
                     }
                 }))
-                .on_action(cx.listener(|this, _: &HelpTour, _, cx| {
-                    this.tour.update(cx, |t, cx| t.take_the_tour(cx))
-                }))
-                .on_action(cx.listener(|this, _: &HelpWhatsNew, _, cx| {
-                    this.tour.update(cx, |t, cx| t.show_whats_new(cx))
-                }))
-                .on_action(cx.listener(|this, _: &HelpResumeTour, _, cx| {
-                    this.tour.update(cx, |t, cx| t.resume(cx))
-                }))
+                .when(!practice, |el| {
+                    el.on_action(cx.listener(|this, _: &HelpTour, _, cx| {
+                        this.tour.update(cx, |t, cx| t.take_the_tour(cx))
+                    }))
+                    .on_action(cx.listener(|this, _: &HelpWhatsNew, _, cx| {
+                        this.tour.update(cx, |t, cx| t.show_whats_new(cx))
+                    }))
+                    .on_action(cx.listener(
+                        |this, _: &HelpResumeTour, _, cx| {
+                            this.tour.update(cx, |t, cx| t.resume(cx))
+                        },
+                    ))
+                })
             })
             .child(body)
             .child(self.hosts_layer.clone())

@@ -454,6 +454,9 @@ impl Navigation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.in_practice(cx) {
+            return;
+        }
         if self
             .remove_dialog
             .as_ref()

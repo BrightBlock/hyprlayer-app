@@ -198,9 +198,11 @@ impl Navigation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let practice = self.in_practice(cx);
         let t = tokens(cx);
-        let floor = (self.route.item().is_some() && crate::features::changes::shows(self))
-            .then(|| self.docked_aside_width());
+        let floor =
+            (!practice && self.route.item().is_some() && crate::features::changes::shows(self))
+                .then(|| self.docked_aside_width());
         let (label, tone) = self.server_label(cx);
         let (updating, outdated) = {
             let h = self.hosts.read(cx);
@@ -219,8 +221,10 @@ impl Navigation {
                 .text_color(t.ink_dim)
                 .hover(move |s| s.bg(t.panel_2).text_color(t.ink))
         };
-        let workstream = self.scripts_workstream(cx);
-        let sessions = crate::features::session_extras::sessions::button(workstream.as_deref(), cx);
+        let workstream = (!practice).then(|| self.scripts_workstream(cx)).flatten();
+        let sessions = (!practice)
+            .then(|| crate::features::session_extras::sessions::button(workstream.as_deref(), cx))
+            .flatten();
         let server_label = self.bar_shows(Drops::ServerLabel);
         let server = tracked(
             "status",
@@ -264,7 +268,7 @@ impl Navigation {
             ),
         );
         // A pending update runs to the bar's right edge.
-        let update = outdated.then(|| {
+        let update = (outdated && !practice).then(|| {
             tracked(
                 "status-update",
                 div()
@@ -291,14 +295,14 @@ impl Navigation {
         });
         // Rendered flat into the status bar so only `status:model` shrinks while `effort` stays
         // `flex_none` and cannot spill onto `scripts-button`.
-        let controls = {
+        let controls = (!practice).then(|| {
             let props = self.session_controls_props(cx);
             let entity = self.session_controls.clone();
             entity.update(cx, |c, cx| {
                 c.sync_props(props);
                 c.render_items(self, cx)
             })
-        };
+        });
         let popover = self
             .status_open
             .then(|| self.render_server_popover(window, cx));
@@ -318,7 +322,11 @@ impl Navigation {
                 .typed(Type::Meta)
                 .tabular()
                 .text_color(t.ink_dim)
-                .children(self.render_repo(cx))
+                .children(if practice {
+                    Vec::new()
+                } else {
+                    self.render_repo(cx)
+                })
                 .children(
                     self.tour
                         .as_ref()
@@ -326,10 +334,12 @@ impl Navigation {
                         .and_then(|t| crate::features::tour::Tour::resume_button(&t, cx)),
                 )
                 .child(div().flex_1())
-                .children(controls.into_iter().flatten())
+                .children(controls.into_iter().flatten().flatten())
                 // The Scripts toggle trails the session controls by 4px.
                 .children(
-                    self.scripts_button(cx)
+                    (!practice)
+                        .then(|| self.scripts_button(cx))
+                        .flatten()
                         .map(|b| div().flex_none().ml(zpx(-8.0)).child(b)),
                 )
                 .child(tracked(

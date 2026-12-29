@@ -1057,6 +1057,9 @@ impl ProjectSettings {
 
 impl ProjectSettings {
     fn owns(&self, focus: &FocusHandle, cx: &App) -> bool {
+        if self.read_only {
+            return false;
+        }
         let fields = self
             .files
             .iter()
