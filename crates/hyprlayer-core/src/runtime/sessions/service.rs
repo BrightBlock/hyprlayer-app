@@ -3274,8 +3274,7 @@ impl SessionService<'_> {
                 .await
                 .unwrap_or(Start::Whole { agrees: false });
         let crashes = self.runtime.session_registry.start_crashes(&session.id);
-        // WHY: claude exits at once when it cannot find the row to resume at, and a chat that keeps
-        // all its turns is better than one that never starts again.
+        // WHY: claude exits at once when it cannot find the row to resume at, so the last try names none.
         let gives_up = matches!(start, Start::At(_))
             && (crashes.await).is_some_and(|crashes| crashes.count + 1 >= START_CRASH_LIMIT);
         if !gives_up {
@@ -3479,8 +3478,7 @@ impl SessionService<'_> {
         let driver = match launched {
             Ok(driver) => driver,
             Err(e) => {
-                // WHY: a harness that lost some of the turns no longer matches the chat as it was, so
-                // the cut stays and the next launch carries it out.
+                // WHY: a harness that lost some turns no longer matches the chat put back.
                 if outcome.live != Some(LiveRewind::Partly) {
                     let _ = self
                         .runtime

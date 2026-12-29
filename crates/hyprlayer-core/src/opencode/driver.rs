@@ -1149,7 +1149,7 @@ impl OpenCodeDriver {
         };
         // WHY: a launch that fails puts the removed rows back, which a session reverted by now has lost.
         let newest = match newest {
-            Err(e) if owed_cut.is_some() && rewound => {
+            Err(e) if owed_cut.is_some() => {
                 tracing::warn!("opencode session {session_id}: newest message not read: {e}");
                 Vec::new()
             }
@@ -1928,11 +1928,10 @@ async fn revert(server: &OpenCodeServer, session: &str, cut: &OwedCut) -> Result
         Ok(()) => answered(server.request(reqwest::Method::POST, &format!("{route}/commit"))).await,
         refused => refused,
     };
-    let Err(e) = reverted else {
-        return Ok(true);
-    };
-    tracing::warn!("opencode session {session} did not confirm a revert: {e}");
-    let _ = answered(server.request(reqwest::Method::DELETE, &route)).await;
+    if let Err(e) = reverted {
+        tracing::warn!("opencode session {session} did not confirm a revert: {e}");
+        let _ = answered(server.request(reqwest::Method::DELETE, &route)).await;
+    }
     Ok(sent_ids(server, session).await?.len() == cut.kept)
 }
 

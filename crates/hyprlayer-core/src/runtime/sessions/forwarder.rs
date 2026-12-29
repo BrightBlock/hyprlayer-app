@@ -1025,8 +1025,7 @@ impl ActorState {
     ) -> Result<RewindOutcome> {
         let mut reached = None;
         if let Some((driver, ordinal)) = &live {
-            // WHY: a harness can lose the turns before the log does, and a crash between the two is
-            // finished at the next start.
+            // WHY: a crash between the harness's cut and the log's is finished at the next start.
             let (db, sid, unread) = (self.db.clone(), self.session_id.clone(), waiting.clone());
             blocking(move || db.ask_rewind(&sid, cutoff, &unread)).await?;
             match driver.rewind_to_ordinal(*ordinal).await {

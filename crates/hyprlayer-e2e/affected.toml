@@ -302,6 +302,8 @@
 "crates/hyprlayer-server/src/relay.rs" = ["restart_window", "agent_control_read", "attachment_wire", "remote_host", "remote_login_shell", "remote_slow_start", "server_memory", "ssh_sign_in"]
 "crates/hyprlayer-core/src/store/mod.rs" = ["crash_respawn", "stale_session_rows", "restart_window", "failed_start", "gpui_context_breakdown"]
 "crates/hyprlayer-e2e/tests/crash_respawn.rs" = ["crash_respawn"]
+"crates/hyprlayer-e2e/tests/rewind_reaches_agent.rs" = ["rewind_reaches_agent"]
+"crates/hyprlayer-e2e/golden/rewind_reaches_agent.json" = ["rewind_reaches_agent"]
 "crates/hyprlayer-e2e/golden/crash_respawn.json" = ["crash_respawn"]
 "crates/hyprlayer-core/src/skill_sources/*" = ["skill_sources", "gpui_skills"]
 "crates/hyprlayer-core/src/runtime/skills.rs" = ["skill_sources", "gpui_skills"]

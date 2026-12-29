@@ -334,8 +334,7 @@ impl AgyDriver {
         })
     }
 
-    // WHY: agy drops nothing from a conversation, but forks it after the turn that holds a reply. It
-    // forks the whole of it when it doesn't read the message id, so the fork is loaded and counted.
+    // WHY: agy forks the whole conversation when it doesn't know the message id, so the fork is counted.
     async fn fork_after(&self, config: &SpawnConfig, cut: &OwedCut) -> Option<Value> {
         let after = {
             let state = lock(&self.state);

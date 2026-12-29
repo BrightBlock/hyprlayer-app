@@ -390,8 +390,7 @@ pub enum SessionEvent {
         declined: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         taken_back: Vec<String>,
-        // WHY: what a harness not cut in place can still hold, so its next launch can cut it. A cut it
-        // made and never told of leaves it at any of these.
+        // WHY: a cut a harness made and never told of leaves it at any of these.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         owed: Vec<PriorTurns>,
     },

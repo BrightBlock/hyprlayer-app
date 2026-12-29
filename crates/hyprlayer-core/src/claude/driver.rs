@@ -1111,8 +1111,7 @@ impl ClaudeDriver {
             detail,
         };
         let branch = self.branch().await;
-        // WHY: claude takes back only its newest turn, and none from before its last summary, so a
-        // target it would refuse is told before the turns after it are gone.
+        // WHY: claude refuses a target before its last summary only once the turns after it are gone.
         let removed = ordinal
             .checked_sub(1)
             .filter(|kept| *kept > 0)

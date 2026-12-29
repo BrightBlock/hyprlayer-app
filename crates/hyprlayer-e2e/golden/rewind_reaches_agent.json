@@ -241,6 +241,30 @@
       "guards": [
         {
           "evidence": {
+            "first": {
+              "agentRewound": true,
+              "inPlace": true,
+              "refused": null
+            },
+            "remembers": [
+              "ALPHA"
+            ],
+            "second": {
+              "agentRewound": true,
+              "inPlace": false,
+              "refused": null
+            }
+          },
+          "guard": "it forgets what both removed",
+          "ok": true
+        }
+      ],
+      "step": "claude is rewound twice with nothing said between"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "answered": {
               "agentRewound": true,
               "inPlace": false,

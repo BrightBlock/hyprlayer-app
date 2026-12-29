@@ -31,8 +31,7 @@ pub(crate) fn user_rows(jsonl: &str) -> Vec<UserRow> {
         .collect()
 }
 
-// WHY: claude only ever appends, so rows a rewind left behind stay in the file, off the branch its
-// last row hangs from.
+// WHY: claude only appends, so what a rewind left behind stays in the file, on another branch.
 pub(crate) fn branch(jsonl: &str) -> Vec<UserRow> {
     let rows: Vec<Value> = jsonl
         .lines()
@@ -73,8 +72,7 @@ pub(crate) fn start(branch: &[UserRow], rewinds: &Rewinds) -> Start {
             agrees: (1..=rewinds.kept.messages).contains(&branch.len()),
         };
     };
-    // WHY: claude resumes at no row before its last summary, and a kept row after the removed ones
-    // would go with them.
+    // WHY: claude cannot resume before its last summary, and a kept row after the cut would go too.
     if branch[first].summarized || !branch[first..].iter().all(gone) {
         return Start::Whole { agrees: false };
     }

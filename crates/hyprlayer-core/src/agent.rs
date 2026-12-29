@@ -70,7 +70,7 @@ impl KillFlag {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LiveRewind {
     Done,
-    // WHY: a harness that lost some of the turns, or never answered, is settled only by a relaunch.
+    // WHY: only a relaunch settles what a harness that lost some turns, or never answered, holds.
     Partly,
 }
 

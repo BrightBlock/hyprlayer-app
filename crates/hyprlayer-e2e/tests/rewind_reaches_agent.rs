@@ -78,6 +78,18 @@ async fn rewind_reaches_agent() {
         );
     }
 
+    j.step("claude is rewound twice with nothing said between");
+    let words = ["ALPHA", "BRAVO", "CHARLIE"];
+    let id = said(&mut j, &client, &ws, Harness::Claude, &words).await;
+    let first = rewind(&client, &id, 3).await;
+    let second = rewind(&client, &id, 2).await;
+    let remembers = ask(&client, &id, "DELTA").await;
+    j.guard(
+        "it forgets what both removed",
+        first.agent && second.agent && remembers == ["ALPHA"],
+        json!({ "first": first.json(), "second": second.json(), "remembers": remembers }),
+    );
+
     j.step("claude refuses halfway through a rewind of several turns, with a message waiting");
     let id = said(&mut j, &client, &ws, Harness::Claude, &["ALPHA", "BRAVO"]).await;
     let events = resume(&client, &id).await;
@@ -107,7 +119,6 @@ async fn rewind_reaches_agent() {
     );
 
     j.step("the server dies after claude rewound in place, before the next message");
-    let words = ["ALPHA", "BRAVO", "CHARLIE"];
     let in_place = said(&mut j, &client, &ws, Harness::Claude, &words).await;
     let live = rewind(&client, &in_place, 2).await.live;
     let owed = said(&mut j, &client, &ws, Harness::Codex, &words).await;
