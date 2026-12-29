@@ -43,6 +43,7 @@ async fn agent_child_notices() {
     set_engine(&mut j, &c, "claude-code", &pty_claude, &[]).await;
     update_settings(&mut j, &c, |s| {
         s.multiplexer.enabled = true;
+        s.multiplexer.actions_in_cli = false;
         s.agent_control.max_live_children = 10;
         s.agent_control.max_agent_hops = HOPS;
     })
@@ -245,7 +246,7 @@ async fn agent_child_notices() {
         &parsed(
             &mcp.call(
                 "spawn_agent",
-                json!({ "prompt": "E2E_PTY", "title": "Pty" }),
+                json!({ "prompt": "E2E_PTY", "title": "Pty", "terminal_engine": "claude-code" }),
             )
             .await,
         ),

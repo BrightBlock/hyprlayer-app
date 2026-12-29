@@ -116,7 +116,7 @@
         {
           "evidence": {
             "cards": [
-              "The order history page needs a list endpoint.\nPlease add GET /v1/orders.",
+              "Asks for GET /v1/orders with paging.\nThe order history page needs a list endpoint.\nPlease add GET /v1/orders.",
               "Merge the order totals\nMerge the totals into one column.",
               "The user approved \"Merge the order totals\", which you sent back."
             ]

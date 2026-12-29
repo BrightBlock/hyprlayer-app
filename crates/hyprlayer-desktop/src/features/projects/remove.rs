@@ -5,10 +5,10 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, AppContext as _, Context, Div, ElementId, FocusHandle, FontWeight, HighlightStyle,
-    InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, ParentElement as _, Render,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, StyledText, WeakEntity,
-    Window, actions, div,
+    App, AppContext as _, Context, Div, ElementId, EntityId, FocusHandle, FontWeight,
+    HighlightStyle, InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent,
+    ParentElement as _, Render, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, StyledText, WeakEntity, Window, actions, div,
 };
 use gpui_component::WindowExt as _;
 use hyprlayer_core::runtime::projects::ProjectView;
@@ -133,9 +133,14 @@ impl RemoveProject {
         }
     }
 
+    fn dismiss(&self, window: &mut Window, cx: &mut Context<Self>) {
+        clear_remove_dialog(&self.nav, cx.entity_id(), cx);
+        window.close_dialog(cx);
+    }
+
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.pending {
-            window.close_dialog(cx);
+            self.dismiss(window, cx);
         }
     }
 
@@ -160,6 +165,12 @@ impl RemoveProject {
                     n.archived.update(cx, |q, cx| q.invalidate(cx));
                     match result {
                         Ok(()) => {
+                            if n.remove_dialog
+                                .as_ref()
+                                .is_some_and(|w| w.entity_id() == this.entity_id())
+                            {
+                                n.remove_dialog = None;
+                            }
                             window.close_dialog(cx);
                             if n.route.project_path() == Some(path.as_str()) {
                                 n.go(Route::Home, cx);
@@ -443,12 +454,20 @@ impl Navigation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self
+            .remove_dialog
+            .as_ref()
+            .and_then(WeakEntity::upgrade)
+            .is_some()
+        {
+            return;
+        }
         let Some(project) = self.project(path, cx) else {
             return;
         };
         let nav = cx.weak_entity();
         let dialog = cx.new(|cx| RemoveProject {
-            nav,
+            nav: nav.clone(),
             project,
             delete_files: false,
             pending: false,
@@ -461,6 +480,7 @@ impl Navigation {
                 confirm: cx.focus_handle(),
             },
         });
+        let dialog_id = dialog.entity_id();
         self.remove_dialog = Some(dialog.downgrade());
         let first = Rc::new(Cell::new(true));
         hyprlayer_ui::dialog::open(window, cx, move |d, window, cx| {
@@ -470,6 +490,7 @@ impl Navigation {
                 first.focus(window, cx);
             }
             let pending = dialog.read(cx).pending;
+            let close_nav = nav.clone();
             sized(d, Size::Md, window)
                 .centered()
                 .close_button(false)
@@ -477,6 +498,7 @@ impl Navigation {
                 .rounded(zpx(5.0))
                 .keyboard(!pending)
                 .overlay_closable(!pending)
+                .on_close(move |_, _, cx| clear_remove_dialog(&close_nav, dialog_id, cx))
                 .pt(zpx(12.0))
                 .title(tracked(
                     "remove-project-title",
@@ -485,4 +507,15 @@ impl Navigation {
                 .child(dialog.clone())
         });
     }
+}
+
+fn clear_remove_dialog(nav: &WeakEntity<Navigation>, id: EntityId, cx: &mut App) {
+    let _ = nav.update(cx, |n, _| {
+        if n.remove_dialog
+            .as_ref()
+            .is_some_and(|w| w.entity_id() == id)
+        {
+            n.remove_dialog = None;
+        }
+    });
 }

@@ -56,6 +56,7 @@ fail the rule that step is there for.
 | `any_seat` | the last check doesn't ask whether that Lead sits, on the engine the user chose | `OnlyWhatMayGo` |
 | `held_only` | nothing but `held_messages` sends a message again | `NeverLost` |
 | `waits_forever` | the postman waits for a harness that gave the message back | `NeverLost` |
+| `busy_gives_up` | a wait window expiring while a busy Lead still holds the message counts as a failed try and stops the round | `NeverLost` |
 | `no_claim` | a harness can be handed the same id twice | `ReadOnce` |
 | `read_again` | a Lead that read a message while another was starting is given it again when that start fails | `ReadOnce` |
 | `any_order` | the postman takes any cleared message | `InOrder` |
@@ -86,6 +87,7 @@ Paths are `crates/hyprlayer-core/src/` unless they name another crate.
 | `Settle` | `post_next`, once the row is no longer `sending` |
 | `Drop` | a harness's `cancelled` for a message, then `held::send_dropped`, when the check or the harness refuses it. One that is taken again changes nothing |
 | `Retry` | `post_next`, once `was_handed` says the harness no longer has the message, or `read_by` names that Lead |
+| `WaitTimeout` | `post_next`, once its 60 s wait window passes while a busy Lead still holds `was_handed`: returns `Posted::Waiting` so `round` resets `tries` and keeps waiting without sending twice |
 | `moved`, `ChooseEngine` | `set_lead_harness`. `clear_letter` compares the engine as well as the session |
 | `taking`, `TakeSeat`, `SeatDone`, `SeatBack` | `deliver_lead`: `prepare_start_with` seats the new row, the launch, then the old harness is stopped, or `retire` gives the seat back. The two that move the seat hold `lead_clearance` for writing |
 | `seen`, `CountRead` | `lead_messages.read_by`, written by `note_letter_read`; `post_next` counts it once that Lead sits again |

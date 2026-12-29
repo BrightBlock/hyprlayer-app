@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use hyprlayer_core::runtime::library::CreateDocumentRequest;
 use hyprlayer_core::runtime::projects::ThoughtsSource;
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
+use hyprlayer_e2e::symlinks::folder_link;
 use hyprlayer_e2e::{Journey, Request, Sandbox, Server, json, native, text};
 use hyprlayer_proto::WireError;
 
@@ -177,6 +178,17 @@ async fn notes_folder_missing() {
         let refused = j.call(&client, source).await.err();
         watched.guard_untouched(&mut j, how, picked, refused);
     }
+    let refused = j
+        .call(
+            &client,
+            Request::CreateThoughtsProfile {
+                name: "code-repo".into(),
+                thoughts_repo: Some(plain.display().to_string()),
+            },
+        )
+        .await
+        .err();
+    watched.guard_untouched(&mut j, "picked for a new profile", &plain, refused);
 
     j.step("the project's profile already names a code repo");
     let config = sandbox.read(&sandbox.cli_config()).expect("the CLI config");
@@ -210,11 +222,85 @@ async fn notes_folder_missing() {
         .await
         .err();
     watched.guard_untouched(&mut j, "linked by a repair", &plain, refused);
+    let extra = sandbox.fixture_repo("extra", &[("README.md", "# extra\n")]);
+    let watched = Watched::new(&sandbox, Some(&links));
+    let refused = j
+        .call(
+            &client,
+            Request::ImportProject {
+                path: extra.display().to_string(),
+                branch: None,
+                directory_name: None,
+                thoughts_dir: None,
+                profile: Some("work".into()),
+                bootstrap_user: None,
+            },
+        )
+        .await
+        .err();
+    let clean = refused
+        .as_ref()
+        .is_some_and(|e| e.code == "not_a_thoughts_repo" && !e.message.contains("--force"));
+    watched.guard_untouched(&mut j, "used to import a project", &plain, refused);
+    j.guard(
+        "importing against a code-repo profile uses the notes error, not CLI --force text",
+        clean,
+        json!({ "clean": clean }),
+    );
     j.guard(
         "the workstream is made without its links",
         text(&created, "/git/thoughts") == "broken",
         json!({ "links": created["git"]["thoughts"] }),
     );
+
+    let mapped_repo = sandbox.fixture_repo("mapped-good", &[("README.md", "# mapped\n")]);
+    let mut broken_default: serde_json::Value =
+        serde_json::from_str(&config).expect("parse the CLI config");
+    broken_default["thoughts"]["backend"] = json!({
+        "kind": "git",
+        "thoughtsRepo": plain,
+        "reposDir": "repos",
+        "globalDir": "global",
+    });
+    broken_default["thoughts"]["profiles"]["good"]["backend"] = json!({
+        "kind": "git",
+        "thoughtsRepo": notes,
+        "reposDir": "repos",
+        "globalDir": "global",
+    });
+    broken_default["thoughts"]["repoMappings"][mapped_repo.display().to_string()] = json!({
+        "repo": "mapped-good",
+        "profile": "good",
+    });
+    std::fs::write(sandbox.cli_config(), broken_default.to_string())
+        .expect("write broken default with mapped good profile");
+    let imported = j
+        .call(
+            &client,
+            Request::ImportProject {
+                path: mapped_repo.display().to_string(),
+                branch: None,
+                directory_name: None,
+                thoughts_dir: None,
+                profile: None,
+                bootstrap_user: None,
+            },
+        )
+        .await;
+    j.guard(
+        "importing a repo already mapped to a good profile succeeds even when the default notes folder is a code repo",
+        imported.is_ok(),
+        json!({ "imported": imported.is_ok(), "error": imported.err().map(|e| e.message) }),
+    );
+    let _ = j
+        .call(
+            &client,
+            Request::RemoveProject {
+                path: mapped_repo.display().to_string(),
+                delete_files: false,
+            },
+        )
+        .await;
     std::fs::write(sandbox.cli_config(), config).expect("put the CLI config back");
 
     j.step("setup is pointed at repos the CLI takes");
@@ -247,6 +333,331 @@ async fn notes_folder_missing() {
             json!({ "linked": linked, "refused": taken.err().map(|e| e.message) }),
         );
     }
+
+    j.step("importing or cloning repos with existing thoughts layouts matches main across notes states");
+    let saved_cfg = sandbox.read(&sandbox.cli_config()).expect("CLI config");
+    let outside = sandbox.home.join("outside-target");
+    std::fs::create_dir_all(&outside).expect("create outside dir");
+    std::fs::write(outside.join("keep.txt"), "keep\n").expect("write keep.txt");
+
+    let missing_notes = sandbox.fixture_repo(
+        "missing-notes",
+        &[
+            ("repos/other/shared/a.md", "# a\n"),
+            ("global/.gitkeep", ""),
+        ],
+    );
+    std::fs::remove_dir_all(missing_notes.join("repos")).expect("remove synced repos dir");
+
+    let set_notes_backend = |target: &Path| {
+        let mut parsed: serde_json::Value =
+            serde_json::from_str(&saved_cfg).expect("parse CLI config");
+        parsed["thoughts"]["backend"] = json!({
+            "kind": "git",
+            "thoughtsRepo": target,
+            "reposDir": "repos",
+            "globalDir": "global",
+        });
+        std::fs::write(sandbox.cli_config(), parsed.to_string()).expect("write CLI config");
+    };
+
+    let mut matrix = serde_json::Map::new();
+    let mut all_matched = true;
+    for (state_name, notes_target, expect_none_ok) in [
+        ("healthy", &notes, true),
+        ("missing", &missing_notes, false),
+        ("code", &plain, false),
+    ] {
+        set_notes_backend(notes_target);
+        for layout in [
+            "none",
+            "plain_file",
+            "untracked_link_out",
+            "link_into_notes",
+            "tracked_link",
+            "tracked_dir",
+            "old_user",
+            "leftover_new_shared",
+            "only_leftover_new_user",
+            "desktop_ini",
+            "extra_link",
+        ] {
+            let repo_name = format!("m-{state_name}-{layout}");
+            let src = match layout {
+                "plain_file" => sandbox.fixture_repo(
+                    &repo_name,
+                    &[("README.md", "# r\n"), ("thoughts", "plain\n")],
+                ),
+                "tracked_dir" => sandbox.fixture_repo(
+                    &repo_name,
+                    &[("README.md", "# r\n"), ("thoughts/note.md", "# note\n")],
+                ),
+                _ => sandbox.fixture_repo(&repo_name, &[("README.md", "# r\n")]),
+            };
+            if layout == "untracked_link_out" {
+                folder_link(&outside, src.join("thoughts")).expect("link outside");
+            } else if layout == "link_into_notes" {
+                folder_link(notes_target, src.join("thoughts")).expect("link into notes");
+            } else if layout == "old_user" {
+                let project_notes = notes_target.join("repos").join(&repo_name);
+                if state_name == "healthy" {
+                    std::fs::create_dir_all(project_notes.join("olduser"))
+                        .expect("create olduser notes");
+                    std::fs::create_dir_all(project_notes.join("shared"))
+                        .expect("create shared notes");
+                }
+                let t = src.join("thoughts");
+                std::fs::create_dir(&t).expect("create thoughts dir");
+                folder_link(project_notes.join("olduser"), t.join("olduser"))
+                    .expect("link olduser");
+                folder_link(project_notes.join("shared"), t.join("shared")).expect("link shared");
+                folder_link(notes_target.join("global"), t.join("global")).expect("link global");
+            } else if layout == "leftover_new_shared" {
+                let project_notes = notes_target.join("repos").join(&repo_name);
+                if state_name == "healthy" {
+                    std::fs::create_dir_all(project_notes.join("e2e")).expect("create e2e notes");
+                    std::fs::create_dir_all(project_notes.join("shared"))
+                        .expect("create shared notes");
+                }
+                let t = src.join("thoughts");
+                std::fs::create_dir(&t).expect("create thoughts dir");
+                folder_link(project_notes.join("e2e"), t.join("e2e")).expect("link e2e");
+                folder_link(notes_target.join("global"), t.join("global")).expect("link global");
+                folder_link(
+                    project_notes.join("shared"),
+                    t.join(".hyprlayer-new-shared"),
+                )
+                .expect("link leftover");
+            } else if layout == "only_leftover_new_user" {
+                let project_notes = notes_target.join("repos").join(&repo_name);
+                if state_name == "healthy" {
+                    std::fs::create_dir_all(project_notes.join("e2e")).expect("create e2e notes");
+                }
+                let t = src.join("thoughts");
+                std::fs::create_dir(&t).expect("create thoughts dir");
+                folder_link(project_notes.join("e2e"), t.join(".hyprlayer-new-e2e"))
+                    .expect("link user leftover");
+            } else if layout == "desktop_ini" || layout == "extra_link" {
+                let project_notes = notes_target.join("repos").join(&repo_name);
+                if state_name == "healthy" {
+                    std::fs::create_dir_all(project_notes.join("e2e")).expect("create e2e notes");
+                    std::fs::create_dir_all(project_notes.join("shared"))
+                        .expect("create shared notes");
+                }
+                let t = src.join("thoughts");
+                std::fs::create_dir(&t).expect("create thoughts dir");
+                folder_link(project_notes.join("e2e"), t.join("e2e")).expect("link e2e");
+                folder_link(project_notes.join("shared"), t.join("shared")).expect("link shared");
+                folder_link(notes_target.join("global"), t.join("global")).expect("link global");
+                if layout == "desktop_ini" {
+                    std::fs::write(t.join("Desktop.ini"), "[.ShellClassInfo]\n")
+                        .expect("write Desktop.ini");
+                } else {
+                    folder_link(&outside, t.join("custom")).expect("link extra");
+                }
+            } else if layout == "tracked_link" {
+                let target_str = outside.display().to_string();
+                let oid = std::process::Command::new("git")
+                    .args([
+                        "-C",
+                        &src.display().to_string(),
+                        "hash-object",
+                        "-w",
+                        "--stdin",
+                    ])
+                    .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::piped())
+                    .spawn()
+                    .and_then(|mut child| {
+                        use std::io::Write;
+                        child
+                            .stdin
+                            .take()
+                            .expect("stdin")
+                            .write_all(target_str.as_bytes())?;
+                        child.wait_with_output()
+                    })
+                    .expect("hash-object");
+                let oid = String::from_utf8_lossy(&oid.stdout).trim().to_string();
+                sandbox.git(
+                    &src,
+                    &[
+                        "update-index",
+                        "--add",
+                        "--cacheinfo",
+                        &format!("120000,{oid},thoughts"),
+                    ],
+                );
+                sandbox.git(&src, &["commit", "-qm", "track thoughts link"]);
+                folder_link(&outside, src.join("thoughts")).expect("create tracked link in wt");
+            }
+
+            let is_ours_layout = matches!(
+                layout,
+                "old_user"
+                    | "leftover_new_shared"
+                    | "only_leftover_new_user"
+                    | "desktop_ini"
+                    | "extra_link"
+            );
+            let want_ok = if layout == "none" || is_ours_layout {
+                expect_none_ok
+            } else {
+                true
+            };
+            let imp = j
+                .call(
+                    &client,
+                    Request::ImportProject {
+                        path: src.display().to_string(),
+                        branch: None,
+                        directory_name: None,
+                        thoughts_dir: None,
+                        profile: None,
+                        bootstrap_user: None,
+                    },
+                )
+                .await;
+            let imp_ok = imp.is_ok();
+            let imp_match = imp_ok == want_ok;
+            let mut ws_ok = true;
+            if imp_ok && state_name == "healthy" && is_ours_layout {
+                let created = j
+                    .call(
+                        &client,
+                        Request::CreateWorkstream {
+                            project_path: src.display().to_string(),
+                            title: format!("WS {layout}"),
+                            base: None,
+                            mode: hyprlayer_core::WorktreeMode::Isolated,
+                            branch: None,
+                            branch_prefix: None,
+                        },
+                    )
+                    .await;
+                let cleaned = match layout {
+                    "old_user" => {
+                        std::fs::symlink_metadata(src.join("thoughts").join("olduser")).is_err()
+                    }
+                    "leftover_new_shared" => std::fs::symlink_metadata(
+                        src.join("thoughts").join(".hyprlayer-new-shared"),
+                    )
+                    .is_err(),
+                    "only_leftover_new_user" => {
+                        std::fs::symlink_metadata(src.join("thoughts").join(".hyprlayer-new-e2e"))
+                            .is_err()
+                    }
+                    "desktop_ini" => src.join("thoughts").join("Desktop.ini").is_file(),
+                    "extra_link" => {
+                        std::fs::symlink_metadata(src.join("thoughts").join("custom")).is_ok()
+                    }
+                    _ => true,
+                };
+                ws_ok = created
+                    .as_ref()
+                    .is_ok_and(|view| text(view, "/git/thoughts") == "ok")
+                    && cleaned;
+                if let Ok(view) = created {
+                    let ws_id = text(&view, "/item/id");
+                    let _ = j
+                        .call(
+                            &client,
+                            Request::ArchiveWorkstream {
+                                id: ws_id,
+                                skip_scripts: true,
+                            },
+                        )
+                        .await;
+                }
+            }
+            if imp_ok {
+                let _ = j
+                    .call(
+                        &client,
+                        Request::RemoveProject {
+                            path: src.display().to_string(),
+                            delete_files: false,
+                        },
+                    )
+                    .await;
+            }
+
+            let clone_match =
+                if matches!(layout, "untracked_link_out" | "link_into_notes") || is_ours_layout {
+                    true
+                } else {
+                    let dest_parent = sandbox.home.join(format!("clones-{state_name}"));
+                    std::fs::create_dir_all(&dest_parent).expect("clone parent");
+                    let clone_name = format!("cl-{state_name}-{layout}");
+                    let cloned_dir = dest_parent.join(&clone_name);
+                    let cl = j
+                        .call(
+                            &client,
+                            Request::CloneProject {
+                                url: src.display().to_string(),
+                                location: Some(dest_parent.display().to_string()),
+                                name: Some(clone_name),
+                                thoughts_dir: None,
+                                profile: None,
+                                bootstrap_user: None,
+                            },
+                        )
+                        .await;
+                    let cl_ok = cl.is_ok();
+                    let dir_exists = cloned_dir.is_dir();
+                    if cl_ok {
+                        let _ = j
+                            .call(
+                                &client,
+                                Request::RemoveProject {
+                                    path: cloned_dir.display().to_string(),
+                                    delete_files: false,
+                                },
+                            )
+                            .await;
+                    }
+                    cl_ok == want_ok && dir_exists == want_ok
+                };
+
+            let outside_clean = names_in(&outside) == ["keep.txt"];
+            let row_ok = imp_match && ws_ok && clone_match && outside_clean;
+            all_matched &= row_ok;
+            let mut row = json!({
+                "importOk": imp_ok,
+                "cloneMatched": clone_match,
+                "outsideClean": outside_clean,
+            });
+            if state_name == "healthy" && is_ours_layout {
+                row["workstreamOk"] = json!(ws_ok);
+            }
+            matrix.insert(format!("{state_name}:{layout}"), row);
+        }
+    }
+    std::fs::write(sandbox.cli_config(), saved_cfg).expect("restore CLI config");
+    j.guard(
+        "every thoughts layout matches main on import and clone without writing behind links or rolling back blocked clones",
+        all_matched,
+        serde_json::Value::Object(matrix),
+    );
+
+    j.step("relinking a mapped project replaces an old user's link instead of leaving it behind");
+    let old_user_notes = demo.join("olduser");
+    std::fs::create_dir_all(&old_user_notes).expect("create olduser dir in demo notes");
+    let e2e_link = links.join("e2e");
+    std::fs::remove_dir(&e2e_link)
+        .or_else(|_| std::fs::remove_file(&e2e_link))
+        .expect("remove e2e link");
+    folder_link(&old_user_notes, links.join("olduser")).expect("plant olduser link");
+    j.call(&client, disk(&notes))
+        .await
+        .expect("relink with init_thoughts_repo");
+    let old_gone = std::fs::symlink_metadata(links.join("olduser")).is_err();
+    let e2e_back = links.join("e2e").exists();
+    j.guard(
+        "relinking removes the old user's link and restores the current user's link",
+        old_gone && e2e_back,
+        json!({ "oldGone": old_gone, "e2eBack": e2e_back }),
+    );
     j.finish();
 }
 

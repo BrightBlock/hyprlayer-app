@@ -116,6 +116,44 @@ pub fn inspect_thoughts(
     })
 }
 
+pub fn has_foreign_thoughts_entries(worktree: &Path) -> bool {
+    let thoughts_dir = worktree.join(super::THOUGHTS_DIR);
+    let Ok(entries) = std::fs::read_dir(&thoughts_dir) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let Ok(kind) = entry.file_type() else {
+            return true;
+        };
+        let name = entry.file_name();
+        if kind.is_file() && is_system_file(&name) {
+            return false;
+        }
+        let path = entry.path();
+        if kind.is_symlink() || is_junction(&path) {
+            return false;
+        }
+        !(kind.is_dir()
+            && (name == "searchable"
+                || is_half_made_link(&path)
+                || (name == ".git" && notes_guard::is_guard(&thoughts_dir))))
+    })
+}
+
+fn is_system_file(name: &std::ffi::OsStr) -> bool {
+    name.eq_ignore_ascii_case(".DS_Store")
+        || name.eq_ignore_ascii_case("Thumbs.db")
+        || name.eq_ignore_ascii_case("desktop.ini")
+}
+
+fn is_half_made_link(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.starts_with(NEW_LINK))
+        && std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
+        && std::fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_none())
+}
+
 fn ensure_real_thoughts_dir(thoughts_dir: &Path) -> Result<std::fs::File> {
     match std::fs::create_dir(thoughts_dir) {
         Ok(()) => {}

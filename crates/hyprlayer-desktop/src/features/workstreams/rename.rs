@@ -8,9 +8,9 @@ use std::time::Duration;
 use gpui::Focusable as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, StyledText,
-    Subscription, Task, TextRun, WeakEntity, Window, div,
+    App, AppContext as _, Context, Entity, EntityId, FocusHandle, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _,
+    StyledText, Subscription, Task, TextRun, WeakEntity, Window, div,
 };
 use gpui_component::WindowExt as _;
 use gpui_component::input::{InputEvent, InputState};
@@ -190,9 +190,14 @@ impl RenameWorkstream {
         );
     }
 
+    fn dismiss(&self, window: &mut Window, cx: &mut Context<Self>) {
+        clear_rename_form(&self.nav, cx.entity_id(), cx);
+        window.close_dialog(cx);
+    }
+
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.busy {
-            window.close_dialog(cx);
+            self.dismiss(window, cx);
         }
     }
 
@@ -227,7 +232,7 @@ impl RenameWorkstream {
                     n.workstreams.update(cx, |q, cx| q.invalidate(cx))
                 });
                 match result {
-                    Ok(()) => window.close_dialog(cx),
+                    Ok(()) => this.dismiss(window, cx),
                     Err(e) => this.error = Some(e),
                 }
                 cx.notify();
@@ -379,7 +384,8 @@ impl Navigation {
         }
         let weak = cx.weak_entity();
         let (id, saved) = (id.to_string(), saved.to_string());
-        let form = cx.new(|cx| RenameWorkstream::new(self, weak, id, saved, window, cx));
+        let form = cx.new(|cx| RenameWorkstream::new(self, weak.clone(), id, saved, window, cx));
+        let form_id = form.entity_id();
         self.rename_form = Some(form.downgrade());
         let first = Rc::new(Cell::new(true));
         hyprlayer_ui::dialog::open(window, cx, move |dialog, window, cx| {
@@ -388,6 +394,7 @@ impl Navigation {
                 input.read(cx).focus_handle(cx).focus(window, cx);
             }
             let busy = form.read(cx).busy;
+            let close_nav = weak.clone();
             // `Dialog`'s header is `py-3` over a `p-4` body.
             sized(dialog, Size::Md, window)
                 .centered()
@@ -396,6 +403,7 @@ impl Navigation {
                 .rounded(zpx(5.0))
                 .keyboard(!busy)
                 .overlay_closable(!busy)
+                .on_close(move |_, _, cx| clear_rename_form(&close_nav, form_id, cx))
                 .pt(zpx(12.0))
                 .title(tracked(
                     "rename-heading",
@@ -404,4 +412,12 @@ impl Navigation {
                 .child(form.clone())
         });
     }
+}
+
+fn clear_rename_form(nav: &WeakEntity<Navigation>, id: EntityId, cx: &mut App) {
+    let _ = nav.update(cx, |n, _| {
+        if n.rename_form.as_ref().is_some_and(|w| w.entity_id() == id) {
+            n.rename_form = None;
+        }
+    });
 }
