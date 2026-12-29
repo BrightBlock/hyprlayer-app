@@ -433,19 +433,20 @@ impl ChangesPanel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = tokens(cx);
+        let can = rules.can && self.services.connection.read(cx).client().is_some();
         let button = pr_pill("changes-pr-merge")
             .border_color(t.ship.opacity(0.5))
             .bg(t.ship.opacity(0.15))
             .text_color(t.ship)
             .tooltip(tip(rules.reason.clone()))
-            .when(rules.can, |b| {
+            .when(can, |b| {
                 b.cursor_pointer()
                     .hover(move |s| s.bg(t.ship.opacity(0.25)))
             })
-            .when(!rules.can, |b| b.opacity(0.5))
+            .when(!can, |b| b.opacity(0.5))
             .children(pending.then(|| spinner(IconSize::Xs, &t)))
             .child(rules.label());
-        if !rules.can {
+        if !can {
             return tracked("changes-pr-merge", button).into_any_element();
         }
         let weak = cx.weak_entity();
@@ -494,46 +495,52 @@ impl ChangesPanel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = tokens(cx);
+        let connected = self.services.connection.read(cx).client().is_some();
         let label = crate::state::merge_line::entry_place_pill(line, entry);
+        let can_next = connected && crate::state::merge_line::can_move_next(line, entry);
+        let can_take_out = connected
+            && !matches!(
+                entry.state,
+                MergeEntryState::Merging { .. } | MergeEntryState::Merged { .. }
+            );
+        let approve: Option<(String, String, MergeApproval, String)> = (connected
+            && crate::state::merge_line::entry_needs_ok(entry))
+        .then(|| {
+            entry
+                .group_id
+                .as_deref()
+                .and_then(|gid| line.groups.iter().find(|g| g.id == gid))
+                .and_then(|g| {
+                    g.needs_ok.clone().map(|approval| {
+                        (
+                            line.project_path.clone(),
+                            line.target.clone(),
+                            approval,
+                            crate::state::merge_line::approve_label(g.workstream_ids.len()),
+                        )
+                    })
+                })
+        })
+        .flatten();
+        let interactive = can_next || can_take_out || approve.is_some();
         let button = pr_pill("changes-pr-merge")
             .border_color(t.edge)
             .bg(t.panel)
             .text_color(t.ink)
-            .cursor_pointer()
-            .hover(move |s| s.bg(t.edge.opacity(0.5)))
+            .when(interactive, |b| {
+                b.cursor_pointer().hover(move |s| s.bg(t.edge.opacity(0.5)))
+            })
             .children(pending.then(|| spinner(IconSize::Xs, &t)))
             .child(label)
-            .child(
-                div()
-                    .flex_none()
-                    .text_color(t.ink_dim)
-                    .child(icon(Key::ChevronDown, IconSize::Xs)),
-            );
-        let can_next = crate::state::merge_line::can_move_next(line, entry);
-        let can_take_out = !matches!(
-            entry.state,
-            MergeEntryState::Merging { .. } | MergeEntryState::Merged { .. }
-        );
-        let approve: Option<(String, String, MergeApproval, String)> =
-            crate::state::merge_line::entry_needs_ok(entry)
-                .then(|| {
-                    entry
-                        .group_id
-                        .as_deref()
-                        .and_then(|gid| line.groups.iter().find(|g| g.id == gid))
-                        .and_then(|g| {
-                            g.needs_ok.clone().map(|approval| {
-                                (
-                                    line.project_path.clone(),
-                                    line.target.clone(),
-                                    approval,
-                                    crate::state::merge_line::approve_label(g.workstream_ids.len()),
-                                )
-                            })
-                        })
-                })
-                .flatten();
-        if !can_next && !can_take_out && approve.is_none() {
+            .when(interactive, |b| {
+                b.child(
+                    div()
+                        .flex_none()
+                        .text_color(t.ink_dim)
+                        .child(icon(Key::ChevronDown, IconSize::Xs)),
+                )
+            });
+        if !interactive {
             return tracked("changes-pr-merge", button).into_any_element();
         }
         let weak = cx.weak_entity();

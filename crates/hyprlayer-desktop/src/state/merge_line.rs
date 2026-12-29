@@ -704,6 +704,7 @@ pub struct MergeLines {
     connection: Entity<Connection>,
     io: Io,
     bootstrap: Entity<Query<(), BootstrapResult>>,
+    supported: bool,
     queries: HashMap<String, LineQuerySlot>,
     #[cfg(feature = "test-support")]
     test_state: Option<TestMergeState>,
@@ -842,10 +843,12 @@ impl MergeLines {
                 cx.notify();
             }),
         ];
+        let supported = connection.read(cx).merge_line_supported();
         let mut this = Self {
             connection,
             io,
             bootstrap,
+            supported,
             queries: HashMap::new(),
             #[cfg(feature = "test-support")]
             test_state: None,
@@ -855,31 +858,37 @@ impl MergeLines {
         this
     }
 
-    pub fn enabled(&self, cx: &App) -> bool {
+    pub fn enabled(&self, _cx: &App) -> bool {
         #[cfg(feature = "test-support")]
         if let Some(test) = &self.test_state {
             return test.enabled;
         }
-        self.connection.read(cx).merge_line_supported()
+        self.supported
+    }
+
+    pub fn connected(&self, cx: &App) -> bool {
+        self.connection.read(cx).client().is_some()
     }
 
     fn sync_projects(&mut self, cx: &mut Context<Self>) {
-        if !self.connection.read(cx).merge_line_supported() {
-            self.queries.clear();
+        if let Some(client) = self.connection.read(cx).client() {
+            self.supported = client.server_features().merge_line;
+            if !self.supported {
+                self.queries.clear();
+                return;
+            }
+        } else if !self.supported {
             return;
         }
-        let wanted: Vec<String> = self
-            .bootstrap
-            .read(cx)
-            .last()
-            .map(|b| {
-                b.projects
-                    .iter()
-                    .filter(|p| p.source != ProjectSource::Folder)
-                    .map(|p| p.path.clone())
-                    .collect()
-            })
-            .unwrap_or_default();
+        let Some(bootstrap) = self.bootstrap.read(cx).last() else {
+            return;
+        };
+        let wanted: Vec<String> = bootstrap
+            .projects
+            .iter()
+            .filter(|p| p.source != ProjectSource::Folder)
+            .map(|p| p.path.clone())
+            .collect();
         self.queries.retain(|path, _| wanted.contains(path));
         for path in wanted {
             if self.queries.contains_key(&path) {
@@ -905,7 +914,7 @@ impl MergeLines {
             }
             return test.lines.get(project).map_or(&[][..], Vec::as_slice);
         }
-        if !self.connection.read(cx).merge_line_supported() {
+        if !self.supported {
             return &[];
         }
         self.queries

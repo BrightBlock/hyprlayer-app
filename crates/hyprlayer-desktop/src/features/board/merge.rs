@@ -147,6 +147,7 @@ pub(super) fn render_line_gutter(segment: LineSegment, t: &Tokens) -> Div {
 pub(super) fn render_merge_foot(
     foot: &MergeCardFoot,
     workstream_id: &str,
+    connected: bool,
     board: WeakEntity<BoardView>,
     t: &Tokens,
 ) -> AnyElement {
@@ -233,7 +234,7 @@ pub(super) fn render_merge_foot(
             target,
             approval,
             label,
-        } => {
+        } if connected => {
             let (project_path, target, approval) =
                 (project_path.clone(), target.clone(), approval.clone());
             let key = format!("card-merge-ok:{workstream_id}");
@@ -280,7 +281,7 @@ pub(super) fn render_merge_foot(
             project_path,
             target,
             approval,
-        } => {
+        } if connected => {
             let (project_path, target, approval) =
                 (project_path.clone(), target.clone(), approval.clone());
             let key = format!("card-merge-resume:{workstream_id}");
@@ -329,7 +330,9 @@ pub(super) fn render_merge_foot(
                 .into_any_element(),
             )
         }
-        MergeCardRight::None => None,
+        MergeCardRight::Approve { .. } | MergeCardRight::Resume { .. } | MergeCardRight::None => {
+            None
+        }
     };
     let foot_row = div()
         .mt(zpx(8.0))
@@ -1114,11 +1117,13 @@ pub(super) fn resolve_failure_detail(
             state_label: check_failed_state_label(*since, now_ms),
             hint: None,
             body: FailureBody::Output(detail.clone()),
-            resume: Some((
-                line.project_path.clone(),
-                line.target.clone(),
-                approval.clone(),
-            )),
+            resume: frame.connected.then(|| {
+                (
+                    line.project_path.clone(),
+                    line.target.clone(),
+                    approval.clone(),
+                )
+            }),
         });
     }
     match &entry.state {

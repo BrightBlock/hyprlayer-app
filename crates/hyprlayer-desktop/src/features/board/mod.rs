@@ -152,6 +152,7 @@ pub(super) struct BoardFrame {
     pub(super) folder: bool,
     pub(super) driving: HashSet<String>,
     pub(super) merge_enabled: bool,
+    pub(super) connected: bool,
     pub(super) merge_lines: Vec<MergeLine>,
 }
 
@@ -681,6 +682,7 @@ impl BoardView {
             .unwrap_or_default();
         let folder = self.folder_project(project, cx);
         let merge_enabled = !folder && self.services.merge_lines.read(cx).enabled(cx);
+        let connected = self.services.merge_lines.read(cx).connected(cx);
         let merge_lines = if !merge_enabled {
             Vec::new()
         } else if let Some(pending) = &self.pending_move {
@@ -700,6 +702,7 @@ impl BoardView {
             folder,
             driving,
             merge_enabled,
+            connected,
             merge_lines,
         }
     }
@@ -978,7 +981,8 @@ impl BoardView {
     ) -> bool {
         let order_changed = *self.geometry.review_order.borrow() != review_order;
         *self.geometry.review_order.borrow_mut() = review_order.to_vec();
-        let board_active = frame.merge_enabled && self.props.view == BoardMode::Board;
+        let board_active =
+            frame.merge_enabled && frame.connected && self.props.view == BoardMode::Board;
         match &self.drag {
             merge::BoardDrag::Idle => return false,
             merge::BoardDrag::Pending(cand) => {
@@ -1061,7 +1065,7 @@ impl BoardView {
                     return;
                 };
                 let frame = self.current_board_frame(&project, cx);
-                if !frame.merge_enabled || self.props.view != BoardMode::Board {
+                if !frame.merge_enabled || !frame.connected || self.props.view != BoardMode::Board {
                     self.drag = merge::BoardDrag::Idle;
                     return;
                 }
@@ -1158,7 +1162,7 @@ impl BoardView {
             return;
         };
         let frame = self.current_board_frame(&project, cx);
-        if !frame.merge_enabled || self.props.view != BoardMode::Board {
+        if !frame.merge_enabled || !frame.connected || self.props.view != BoardMode::Board {
             cx.notify();
             return;
         }
@@ -1812,6 +1816,7 @@ impl BoardView {
             "tableDetail": self.table_detail_dump(project, &frame, cx),
             "mergeLine": {
                 "enabled": frame.merge_enabled,
+                "connected": frame.connected,
                 "pending": self.pending_move.is_some(),
                 "dragging": self.drag.dragged_id(),
                 "hoveredSlot": self.drag.hovered_visual_index(),
@@ -2304,6 +2309,7 @@ fn build_card_menu(
         let b = board_entity.read(cx);
         let ml = b.services.merge_lines.read(cx);
         ml.enabled(cx)
+            && ml.connected(cx)
             && merge_pr.is_some()
             && find_entry(ml.lines_for(project_path, cx), id).is_none_or(|m| !m.in_line)
     };
@@ -2313,7 +2319,7 @@ fn build_card_menu(
     let (ctx, pending_preview) = {
         let b = board_entity.read(cx);
         let ml = b.services.merge_lines.read(cx);
-        if !ml.enabled(cx) {
+        if !ml.enabled(cx) || !ml.connected(cx) {
             (None, None)
         } else {
             let lines = ml.lines_for(project_path, cx);
