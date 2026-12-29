@@ -45,11 +45,11 @@ fast-lane/
 | `research` | A research document for this workstream | Attaching it to the plan |
 | `plan` | A plan document for this workstream | Approve & build, progress by phase |
 | `changes` | Changes on the branch | Review notes; the plan becomes active |
-| `verdict` | A `## Validation Report` in the reply, ending `verdict: promote` or `verdict: block` | The findings card; a yes marks the plan implemented |
+| `verdict` | A `## Validation Report` in the reply, ending `verdict: promote` or `verdict: block` | The findings card. Once every verdict stage says yes, Hyprlayer marks the plan implemented |
 | `commits` | Commits on the branch and nothing left uncommitted | |
 | `pr` | An open pull request | The board and the merge queue |
 
-A `promote` with open findings counts as a no. These six are also how a stage gets its *kind* in the main RFC: `plan` is a Plan, `verdict` is a Validate, and so on. A stage named after one of today's eight keeps that kind.
+A `promote` with open findings counts as a no. These six are also how a stage gets its *kind* in the main RFC: `plan` is a Plan, `verdict` is a Validate, and so on. A stage named after one of today's eight keeps that kind. One with neither, such as pstack's `investigate`, is a General.
 
 **Permissions.** `may = "everything"` means full access and no permission questions. Otherwise, each key is `yes`, `ask` or `no`, and **a key left out means `ask`**. Reading code, git history and web pages is always allowed.
 
@@ -70,7 +70,7 @@ If you pick a mode for one session, it decides between `yes` and `ask`. A `no` s
 - **Going back:** `back_to` names the stage that gets the findings. When the code changes, a verdict with `lapses = true` is no longer valid, so the check lights up again.
 - **Add a stage:** give it a name and `after = "validate"`. The next stage now waits for it. Two added after the same stage run in layer order, the most specific first.
 - **Stages for any time** go in `anytime`. They never light up by themselves. Revise is one.
-- **Work outside the flow** is a plain chat. It has no stage, blocks nothing, and is always there.
+- **Work outside the flow** is a plain chat. It is today's General: it blocks nothing, is always there, and no file can remove it.
 
 The order is guidance, not a lock. A person can always start any stage. Hard gates come in the main RFC's Phase 4.
 
@@ -81,7 +81,7 @@ From strongest to weakest:
 | | Layer | Where it lives | Phase |
 |---|---|---|---|
 | 1 | **You, in this project** | Hyprlayer's settings, on the machine that runs the project | 2 |
-| 2 | **The repo** | `.hyprlayer/workflow.toml`, read from the main checkout | 3 |
+| 2 | **The repo** | `.hyprlayer/workflow.toml`, read from the project's base branch, never from a worktree | 3 |
 | 3 | **You, in every project** | Hyprlayer's settings | 2 |
 | 4 | **The plugin in use** | Hyprlayer's own copy, at a pinned version | 3 |
 | 5 | **Hyprlayer's own workflow** | Built in | 1 |
@@ -90,7 +90,8 @@ From strongest to weakest:
 - A plugin update reaches every card you didn't touch.
 - `flow` and `anytime` work the same way: the strongest layer that writes one wins it whole. `after` and `off` change one stage without copying the list. Our stages that a plugin's `flow` doesn't name are not shown.
 - The app shows, for each card, which layer it came from.
-- Unknown keys and names are errors, shown when you accept. An update that breaks one of your changes says so before you take it.
+- **Plugins have different stages.** A change to a stage that the flow in use doesn't have, or `after` one, is set aside there. The app shows it as "not used in this project". Your general change to Validate does nothing in a pstack project, which has Challenge instead.
+- An unknown key is an error, shown when you accept. An update that breaks one of your changes says so before you take it.
 
 **Nothing from others counts until you accept it.** You accept an exact version of a plugin or repo file, in the desktop. When the repo's file changes, the version you accepted stays in use until you accept the new one. No agent tool can accept, edit a layer or choose a plugin.
 
@@ -112,7 +113,7 @@ use = "fast-lane"
 
 - **Which plugin:** any of layers 1 to 3 may say `use`, and the strongest wins. With none, it is Hyprlayer's own.
 - **How you see it:** the project's header names the plugin, its version and why: "pstack 0.15.46, chosen by you for this project", "your default", or "suggested by the repo, accepted by you".
-- **One plugin owns the flow in a project.** Any number of others can supply skills and single stages, by name. We do not offer a flow per workstream: Skip, `anytime` and a plain chat cover small jobs. Each workstream records its flow, so this can be added later.
+- **One plugin owns the flow in a project.** Any number of others can supply skills, by name. To borrow a whole stage from another plugin, copy its few lines into the repo's file or yours; there is no link back to it. We do not offer a flow per workstream: Skip, `anytime` and a plain chat cover small jobs. Each workstream records its flow, so this can be added later.
 - **Accepting counts for one project.** Wide open in a scratch project says nothing about a work repo. Making a plugin your default asks once, and says "in every project".
 - **A repo's suggestion** is a `use` line in its file, with the source and exact commit in the project's lock file. A teammate sees "This repo suggests pstack. See what it may do." Until they accept, the project runs on their own choice.
 - **Work in flight** keeps the plugin and repo versions it started with, and says so, with a Move button. Your own changes apply the next time a stage starts, because you made them.
@@ -395,7 +396,15 @@ The stages are opened one by one on purpose: a stage we add later does not becom
 6. **pstack's model panel stays in its own settings.** `agent` and `model` cover the main chat, not the agents it starts.
 7. **pstack needs a second plugin** for clean-up and UI checks. `requires` can name it, but it is written for another editor.
 8. **A repo's text can't be checked for contradictions** with a plugin's. The app can only show both.
-9. **Gates, roles and triggers have no keys yet.** A gate would sit on a stage's Leaves card, a role on Who. Triggers fit nowhere here and need a section of their own.
+9. **A borrowed stage doesn't get updates.** Only one plugin's stages are in the layers.
+10. **Examples 3 and 4 need `flow`, `after` and new stage names in Phase 3.** The main RFC has them in Phase 5.
+11. **Gates, roles and triggers have no keys yet.** Only where they attach is settled:
+
+| Part | Attaches to | Note |
+|---|---|---|
+| Gate | The start or end of a named stage, or the merge | In a list of its own, not on a card. Your personal layers can't replace it, because gates are shared |
+| Role | A stage's Who card | A role's name in place of `agent` and `model` |
+| Trigger | An event, and a stage to start | In a list of its own |
 
 ## 10. Structures we compared
 
@@ -416,6 +425,7 @@ A fourth option, a skill in prose that runs the whole flow, is what people do to
 - App behaviour tied to a fixed stage moves to the **result**: review notes, the findings card, plan status, Codex's two turns, icon and colour.
 - A session stores its stage's name beside its kind (ADR-0004 needs that note).
 - A workstream's place comes from its results, not from a stored stage that only moves forward. Otherwise it could not go back to Implement.
+- Hyprlayer writes the plan's `implemented` status. Today only our `validate_plan` skill does, so any other skill on Validate would leave the plan open.
 - Prompts edited in Workshop move into layers 1 and 3, so each prompt has one home.
 
 ## 12. Choices for the owner
