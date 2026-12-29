@@ -463,13 +463,16 @@
               "message": "Couldn't read skills from skills.sh.",
               "remedy": null
             },
+            "keptAcrossDisconnect": true,
             "lateDropped": true,
+            "mouseEnterNoop": true,
+            "officialExhaustedText": "No official skills match “nonexistent-xyz”",
             "officialFirst": [
               "vercel-labs/skills/official-pick"
             ],
-            "officialMore": [
-              "vercel-labs/skills/official-pick",
-              "anthropics/skills/official-next"
+            "officialPartialText": "No match in the first 9 skills",
+            "officialStripe": [
+              "stripe/skills/stripe-billing"
             ],
             "ownerDeploy": [
               "vercel-labs/agent-skills/deploy-to-vercel"

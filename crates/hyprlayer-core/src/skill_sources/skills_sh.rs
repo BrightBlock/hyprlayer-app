@@ -227,7 +227,7 @@ fn skip_comment(bytes: &[u8], start: usize) -> usize {
 
 fn skip_raw_element(bytes: &[u8], start: usize, tag: &[u8]) -> usize {
     let mut i = start + 1 + tag.len();
-    while i < bytes.len() && rows.len() < TOPIC_MAX_ROWS {
+    while i < bytes.len() {
         let Some(rel) = bytes[i..].iter().position(|&b| b == b'<') else {
             return bytes.len();
         };

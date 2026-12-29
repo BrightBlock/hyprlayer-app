@@ -620,6 +620,7 @@
         },
         {
           "evidence": {
+            "cappedLen": 500,
             "emptyTopic": {
               "code": "skill_source_unreadable",
               "message": "Couldn't read skills from skills.sh.",
