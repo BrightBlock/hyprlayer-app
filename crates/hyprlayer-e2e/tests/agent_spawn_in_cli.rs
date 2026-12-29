@@ -467,7 +467,35 @@ async fn agent_spawn_in_cli() {
     );
     let _ = c.terminal_close(named_id).await;
     update_settings(&mut j, &c, |s| {
-        s.multiplexer.default_engine_id = "claude-code".into()
+        for engine in &mut s.multiplexer.engines {
+            if engine.id == "claude-code" {
+                engine.enabled = false;
+            }
+        }
+    })
+    .await;
+    let disabled_cli = parsed(
+        &mcp.call(
+            "spawn_agent",
+            json!({ "prompt": "E2E_DISABLED_ENGINE", "harness": "claude", "model": "sonnet" }),
+        )
+        .await,
+    );
+    let disabled_model = session_model(&sandbox, &disabled_cli).await;
+    j.guard(
+        "when that provider's terminal engine is disabled, naming harness opens a composer session in that provider",
+        disabled_cli["sessionId"].is_string()
+            && disabled_cli.get("terminalId").is_none()
+            && disabled_model.as_deref() == Some("sonnet"),
+        json!({ "hasSessionId": disabled_cli["sessionId"].is_string(), "hasTerminalId": disabled_cli.get("terminalId").is_some(), "model": disabled_model }),
+    );
+    update_settings(&mut j, &c, |s| {
+        for engine in &mut s.multiplexer.engines {
+            if engine.id == "claude-code" {
+                engine.enabled = true;
+            }
+        }
+        s.multiplexer.default_engine_id = "claude-code".into();
     })
     .await;
 

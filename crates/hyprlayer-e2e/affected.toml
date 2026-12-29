@@ -245,6 +245,7 @@
 "crates/hyprlayer-core/src/store/merge_lines.rs" = ["merge_line"]
 "crates/hyprlayer-models/src/merge_line.rs" = ["merge_line"]
 "crates/hyprlayer-core/src/lead_engineer.md" = ["leads_across_projects", "lead_codex", "lead_stage_spawn", "lead_old_claude"]
+"crates/hyprlayer-server/assets/agent-control/SKILL.md" = ["pty_hook_signals", "agent_control_read", "agent_spawn_in_cli", "agent_breadth", "lead_codex", "gpui_session"]
 "crates/hyprlayer-e2e/src/leads.rs" = ["leads_across_projects", "gpui_lead_reviews"]
 "crates/hyprlayer-core/src/runtime/agent_control/leads.rs" = ["lead_codex", "lead_old_claude", "lead_stage_spawn", "agent_child_notices", "agent_spawn_and_message", "gpui_board_lead", "gpui_lead_ask", "lead_codex_sign_in", "gpui_lead_codex_sign_in", "leads_across_projects"]
 "crates/hyprlayer-core/src/runtime/sessions/lead_codex_home.rs" = ["lead_codex", "lead_codex_sign_in", "gpui_lead_codex_sign_in"]

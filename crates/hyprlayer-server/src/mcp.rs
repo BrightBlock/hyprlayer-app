@@ -143,7 +143,7 @@ fn plan_args() -> Value {
     json!({ "type": "object", "required": ["plan"], "properties": {
         "plan": { "type": "string", "description": "The plan document's path, as list_docs returns it." },
         "workstream_id": { "type": "string", "description": "Defaults to this agent's workstream." },
-        "harness": { "type": "string", "enum": ["claude", "codex", "antigravity", "opencode"], "description": "Only when the user names one: forces a composer session in that harness. Unset, the agent gets the user's default engine." },
+        "harness": { "type": "string", "enum": ["claude", "codex", "antigravity", "opencode"], "description": "Provider to run. Opens as a PTY agent or a composer session per the user's app-actions setting (falling back to a composer session if that engine is turned off). Unset, uses the user's default engine." },
         "model": { "type": "string" },
         "effort": { "type": "string" },
         "title": { "type": "string" },
@@ -357,7 +357,7 @@ const TOOLS: [Tool; 51] = [
                 "bypass": { "type": "boolean", "description": "PTY agents only; needs this agent to be in bypass mode." },
                 "workstream_id": { "type": "string", "description": "Defaults to this agent's workstream. A Lead names one it created; its own is refused." },
                 "stage": { "type": "string", "enum": ["general", "research", "plan", "implement", "validate", "commit", "ship", "revise"] },
-                "harness": { "type": "string", "enum": ["claude", "codex", "antigravity", "opencode"], "description": "Provider to run. Opens as a PTY agent or a composer session per the user's app-actions setting. Unset, uses the user's default engine." },
+                "harness": { "type": "string", "enum": ["claude", "codex", "antigravity", "opencode"], "description": "Provider to run. Opens as a PTY agent or a composer session per the user's app-actions setting (falling back to a composer session if that engine is turned off). Unset, uses the user's default engine." },
                 "model": { "type": "string" },
                 "effort": { "type": "string" },
                 "permission_mode": { "type": "string", "enum": ["plan", "dontAsk", "default", "acceptEdits", "auto", "bypassPermissions"], "description": "Defaults to this agent's own. Ranked as listed; a child runs no higher than this agent." },

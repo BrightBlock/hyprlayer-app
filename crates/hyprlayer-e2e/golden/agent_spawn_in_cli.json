@@ -310,6 +310,15 @@
           },
           "guard": "with actions in a CLI, naming harness opens that provider's PTY engine with its model",
           "ok": true
+        },
+        {
+          "evidence": {
+            "hasSessionId": true,
+            "hasTerminalId": false,
+            "model": "sonnet"
+          },
+          "guard": "when that provider's terminal engine is disabled, naming harness opens a composer session in that provider",
+          "ok": true
         }
       ],
       "step": "a named harness follows the app-actions setting"

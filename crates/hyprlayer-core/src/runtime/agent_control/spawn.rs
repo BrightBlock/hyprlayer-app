@@ -707,18 +707,21 @@ impl AgentControlService<'_> {
         identity: &AgentIdentity,
         request: &SpawnSessionRequest,
     ) -> Option<String> {
-        let default_engine = self
-            .runtime
-            .settings
-            .get()
-            .await
-            .multiplexer
-            .action_engine()?;
+        let multiplexer = self.runtime.settings.get().await.multiplexer;
+        let default_engine = multiplexer.action_engine()?;
         let engine_id = match request.harness {
-            Some(Harness::Claude) => "claude-code".to_string(),
-            Some(Harness::Codex) => "codex".to_string(),
-            Some(Harness::Antigravity) => ANTIGRAVITY_ENGINE.to_string(),
-            Some(Harness::Opencode) => "opencode".to_string(),
+            Some(harness) => {
+                let id = match harness {
+                    Harness::Claude => "claude-code",
+                    Harness::Codex => "codex",
+                    Harness::Antigravity => ANTIGRAVITY_ENGINE,
+                    Harness::Opencode => "opencode",
+                };
+                if !multiplexer.engine_enabled(id) {
+                    return None;
+                }
+                id.to_string()
+            }
             None => default_engine,
         };
         if request.stage.is_some_and(|s| !carries_stage(&engine_id, s)) {

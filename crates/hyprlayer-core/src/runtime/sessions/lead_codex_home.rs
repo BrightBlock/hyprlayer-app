@@ -178,10 +178,10 @@ impl SignInGateState {
         self.stopping = still_running;
     }
 
-    fn settle(&mut self) -> ActiveSignIn {
+    fn settle_exited(&mut self) {
         self.settle_stopping();
         let Some(attempt) = self.attempt.as_ref() else {
-            return ActiveSignIn::None;
+            return;
         };
         let saved_new_auth =
             auth_stamp(&attempt.home).is_some_and(|after| Some(after) != attempt.auth_before);
@@ -191,8 +191,26 @@ impl SignInGateState {
             if code == Some(0) || saved_new_auth {
                 self.clear_home(&home);
             }
-            return ActiveSignIn::None;
+            return;
         }
+        if attempt.lease.strong_count() == 0 {
+            let attempt = self.attempt.take().expect("checked above");
+            if saved_new_auth {
+                self.clear_home(&attempt.home);
+            }
+            self.stopping.push(StoppingAttempt {
+                home: attempt.home,
+                auth_before: attempt.auth_before,
+                session: attempt.session,
+            });
+        }
+    }
+
+    fn settle(&mut self) -> ActiveSignIn {
+        self.settle_exited();
+        let Some(attempt) = self.attempt.as_ref() else {
+            return ActiveSignIn::None;
+        };
         if let Some(lease) = attempt.lease.upgrade() {
             return ActiveSignIn::Running {
                 terminal_id: attempt.terminal_id.clone(),
@@ -201,6 +219,8 @@ impl SignInGateState {
             };
         }
         let attempt = self.attempt.take().expect("checked above");
+        let saved_new_auth =
+            auth_stamp(&attempt.home).is_some_and(|after| Some(after) != attempt.auth_before);
         let session = attempt.session.clone();
         if saved_new_auth {
             self.clear_home(&attempt.home);
@@ -296,7 +316,7 @@ impl LeadCodexSignInGate {
 
     pub(crate) fn note_settled_press(&self, home: &Path) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let _ = state.settle();
+        state.settle_exited();
         let key = home_key(home);
         if state
             .homes
@@ -320,7 +340,7 @@ impl LeadCodexSignInGate {
 
     pub(super) fn mark_rejected(&self, auth: &CodexLeadAuth) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let _ = state.settle();
+        state.settle_exited();
         let key = home_key(&auth.home);
         let in_mem_press = state
             .homes
@@ -370,7 +390,7 @@ impl LeadCodexSignInGate {
 
     pub(crate) fn mark_working(&self, home: &Path) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let _ = state.settle();
+        state.settle_exited();
         state.clear_home(home);
     }
 
@@ -383,7 +403,7 @@ impl LeadCodexSignInGate {
         margin: Duration,
     ) -> bool {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let _ = state.settle();
+        state.settle_exited();
         let key = home_key(home);
         match state.homes.get(&key).and_then(|entry| entry.rejection) {
             Some(HomeRejection::AfterSettledPress { auth_stamp }) => {
