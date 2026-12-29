@@ -729,7 +729,7 @@ mkdir -p "$dir"
 launched "$@"
 [ -n "$sid" ] || sid="codex-hooked-thread"
 hook() {
-  cmd=$(sed -n "s/^hooks\.$1=.*command='\([^']*\)'.*/\1/p" "$dir/argv")
+  cmd=$(sed -n "s/^hooks\.$1=.*command='''\(.*\)'''}]}]$/\1/p" "$dir/argv")
   [ -n "$cmd" ] || return 0
   # codex runs a hook through PowerShell on Windows.
   case $(uname -s) in
