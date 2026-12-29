@@ -3,7 +3,6 @@
 - **Status:** Draft
 - **Date:** 2026-12-17, revised 2026-12-29 after two outside reviews
 - **Structure:** [`0001-structure.md`](0001-structure.md) covers the folder, the flow file, how changes layer, and what the app shows. [`0001-structure-examples.md`](0001-structure-examples.md) has five complete plugins
-- **Styled page:** https://claude.ai/artifact/K5B2cz2hQxxpUbCdyK4Cd6 (private until its owner shares it; this file is the version of record)
 
 This draft sets out what workflow plugins are, who decides what, and the order to build them in. It holds no implementation plan.
 
@@ -79,7 +78,7 @@ Take one rule: *code merges only after an agent that did not write it has checke
 
 A plugin is a versioned folder of skills plus one file that describes the flow. Hyprlayer reads the file and never executes it. A plugin starts from nothing unless it extends one other plugin. A company can extend pstack, add its own review and keep getting pstack's updates. A repo and a user can change single things on top. The formats and the rules for layers are in [the structure](0001-structure.md).
 
-**Our own plugin** is built in, always installed, the default and the fallback. The skills it names stay with the `hyprlayer` command-line tool, because people use them without the app. The plugin states the oldest skill release it works with. A Commit or Ship prompt the user has edited is kept, as their own change in every project. A few behaviours stay in Hyprlayer's code for our own skills only, and the last list under Phases names them.
+**Our own plugin** is built in, always installed, the default and the fallback. The skills it names stay with the `hyprlayer` command-line tool, because people use them without the app. The plugin states the oldest skill release it works with. A Commit or Ship prompt the user has edited carries over as that stage's `prompt`, in every project. It replaces the skill, as it does today. A few behaviours stay in Hyprlayer's code for our own skills only, and the last list under Phases names them.
 
 **Naming skills.** The Lead uses a skill only when the user or the project's rules name it. Accepting a plugin counts as naming the skills on its stages. Other skills in the same package still need naming.
 
@@ -257,7 +256,7 @@ Commands from a gate run as the user today. Before a plugin can bring its own, H
 
 **Phase 1 in two steps.** First our workflow moves into the file and nothing changes for the user. The proof is that each stage, on each engine, starts with the same settings, first message and follow-up turn as before. We record those before the move, because today's end-to-end results may not cover every pairing. Then come the editor and these fixes, which do change behaviour:
 
-- Validate on Codex can build and run tests. Today it is read-only in every mode, full access included. A build writes files, so Codex gets a writable worktree there, and "documents only" shows as not held.
+- Validate on Codex can build and run tests, asking as the user's mode says. Today it is read-only in every mode, full access included. A build writes files, so Codex gets a writable worktree there, and `edit = "docs"` shows as not held. How Claude asks about commands does not change.
 - Our Validate refuses source edits, pushes and pull requests. Today Claude asks.
 - The mode a user picks for Validate or Commit on Codex and Antigravity decides when the agent asks. Today those stages override it. A "no" still stays, with its label.
 - Goals use the reported result instead of a small model's reading of the report.
@@ -277,13 +276,13 @@ Commands from a gate run as the user today. Before a plugin can bring its own, H
 
 **pstack** 0.15.46 has 58 skills: an entry skill with 22 playbooks, 24 principles and the rest. It ships no flow file. [Example 3](0001-structure-examples.md#3-pstack) shows one. Its review skill works on our Validate in Phase 1, and its own flow in Phase 2. Assigned reviewers and its model choices need Phase 4, and its hourly audit needs Phase 5.
 
-**This repo** uses pstack's skills with rules of its own. In Phase 3 its file uses `also` to add instructions such as "never force-push" without replacing pstack's. In Phase 4 its lint, its TLA+ checks and its merge rule become gates.
+**This repo** uses pstack's skills with rules of its own. In Phase 3 its file uses `also` to add instructions such as "never force-push" without replacing pstack's. In Phase 4 its lint, its model checks and its merge rule become gates.
 
 ## Relation to existing decisions
 
 | ADR | What changes |
 |---|---|
-| 0004 Vocabulary | The eight kinds stay fixed, and a session also stores its stage's name. One of our own stage names keeps its kind. Any other stage gets its kind from what it `makes` |
+| 0004 Vocabulary | The eight kinds stay fixed, and a session also stores its stage's name. One of our own stage names keeps its kind. Any other stage gets its kind from what it `makes`, and `document` gives Research |
 | 0007 Harness capability layer | The largest change. `launch_policy` still does all translation, but reads the permissions from the flow in use, and returns how well the engine holds each. The Lead's exception is added |
 | 0009 Server | Plugins and run records live in the server. New events go only to desktops that understand them |
 | 0010 Skill installs | Plugins reuse preview, lock and restore, and add the yes and any git source |
