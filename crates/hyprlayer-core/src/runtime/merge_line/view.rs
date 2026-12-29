@@ -19,33 +19,45 @@ fn party(party: &Party, workstreams: &[Workstream]) -> MergeParty {
     }
 }
 
+fn failure_state(status: &Status, workstreams: &[Workstream]) -> Option<MergeEntryState> {
+    match status {
+        Status::Failed { check, tail, since } => Some(MergeEntryState::Failed {
+            check: check.clone(),
+            output_tail: tail.clone(),
+            since: *since,
+        }),
+        Status::Conflict { with, files, since } => Some(MergeEntryState::Conflict {
+            with: with.as_ref().map(|p| party(p, workstreams)),
+            files: files.clone(),
+            since: *since,
+        }),
+        Status::Blocked {
+            block,
+            detail,
+            since,
+        } => Some(MergeEntryState::Blocked {
+            block: *block,
+            detail: detail.clone(),
+            since: *since,
+        }),
+        _ => None,
+    }
+}
+
 fn state(line: &Line, entry: &Entry, workstreams: &[Workstream]) -> MergeEntryState {
+    if let Some(failure) = failure_state(&entry.status, workstreams) {
+        return failure;
+    }
     match &entry.status {
         Status::Waiting => waiting(line, entry),
         Status::Held { base, since } => MergeEntryState::WaitsForBase {
             base: party(base, workstreams),
             since: *since,
         },
-        Status::Failed { check, tail, since } => MergeEntryState::Failed {
-            check: check.clone(),
-            output_tail: tail.clone(),
-            since: *since,
-        },
-        Status::Conflict { with, files, since } => MergeEntryState::Conflict {
-            with: with.as_ref().map(|p| party(p, workstreams)),
-            files: files.clone(),
-            since: *since,
-        },
-        Status::Blocked {
-            block,
-            detail,
-            since,
-        } => MergeEntryState::Blocked {
-            block: *block,
-            detail: detail.clone(),
-            since: *since,
-        },
         Status::Merged { at } => MergeEntryState::Merged { at: *at },
+        Status::Failed { .. } | Status::Conflict { .. } | Status::Blocked { .. } => {
+            unreachable!("handled by failure_state")
+        }
     }
 }
 
@@ -83,6 +95,14 @@ fn entry(line: &Line, entry: &Entry, workstreams: &[Workstream]) -> MergeEntry {
     let entry_state = state(line, entry, workstreams);
     let github_checks_pending =
         matches!(entry_state, MergeEntryState::Waiting { .. }) && entry.checks_pending;
+    let last_failure = matches!(entry_state, MergeEntryState::Waiting { .. })
+        .then(|| {
+            entry
+                .prior
+                .as_ref()
+                .and_then(|prior| failure_state(&prior.status, workstreams))
+        })
+        .flatten();
     MergeEntry {
         workstream_id: entry.workstream_id.clone(),
         title: title(workstreams, Some(&entry.workstream_id), &entry.title),
@@ -103,6 +123,7 @@ fn entry(line: &Line, entry: &Entry, workstreams: &[Workstream]) -> MergeEntry {
         },
         agent_fixing_since: entry.note.agent_since,
         github_checks_pending,
+        last_failure,
     }
 }
 

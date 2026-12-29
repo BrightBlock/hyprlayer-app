@@ -471,6 +471,49 @@
         }
       ],
       "step": "round 2 review: switched branch with or without its own PR stays active and unarchived when queued PR merges unfocused with Archive on merge on"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "drag14Joined": true,
+            "drag14Preview": true,
+            "dropOnFailedJoined": true,
+            "dropOnFailedPreview": true,
+            "failedSelfUpOk": true,
+            "inLineDragBelowNone": true,
+            "lockedStillRefused": true,
+            "otherTargetFailedIgnored": true,
+            "secondOrdNotJoined": true,
+            "twoFailed14Joined": true,
+            "twoFailed14Preview": true
+          },
+          "guard": "14px upward drag and direct drop over failed cards join at queue end without changing other drags",
+          "ok": true
+        }
+      ],
+      "step": "failed-card drop: 14px drag and direct drop join past failed cards without changing queue or multi-target drags"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "blkKeepsText": true,
+            "confKeepsText": true,
+            "confPopoverRejoined": true,
+            "confRejoinedInLine": true,
+            "confWentOut": true,
+            "failAndBlkOut": true,
+            "failBlkRejoined": true,
+            "failKeepsText": true,
+            "newHeadCleared": true,
+            "retriedCleared": true
+          },
+          "guard": "rejoined conflict, check-failed, and blocked cards keep failure text and popover until retried or PR gets a new head",
+          "ok": true
+        }
+      ],
+      "step": "live engine: rejoined conflict, failed, and blocked cards keep their status until retried or PR gets a new head"
     }
   ]
 }

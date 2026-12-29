@@ -1119,7 +1119,7 @@ impl BoardView {
         workstream_id: &str,
         started_in_line: bool,
         cx: &App,
-    ) -> Option<(Option<usize>, Vec<DragSlot>, usize)> {
+    ) -> Option<(Option<usize>, Vec<DragSlot>, usize, usize)> {
         let original_index = review_order.iter().position(|id| id == workstream_id)?;
         let matched = find_entry(lines, workstream_id);
         let now_in_line = matched.is_some_and(|m| m.in_line);
@@ -1144,7 +1144,18 @@ impl BoardView {
                     .is_some_and(|m| m.line.target == target && entry_takes_bar(m.entry, m.in_line))
             })
             .map_or(0, |last| last + 1);
-        Some((Some(original_index), slots, queue_end))
+        let failed_end = queue_end
+            + remaining[queue_end..]
+                .iter()
+                .take_while(|id| {
+                    find_entry(lines, id).is_some_and(|m| {
+                        m.line.target == target
+                            && !m.in_line
+                            && !matches!(m.entry.state, MergeEntryState::Merged { .. })
+                    })
+                })
+                .count();
+        Some((Some(original_index), slots, queue_end, failed_end))
     }
 
     fn reconcile_drag(
@@ -1177,7 +1188,7 @@ impl BoardView {
             merge::BoardDrag::Active(d) => (d.workstream_id.clone(), d.started_in_line),
             _ => return false,
         };
-        let Some((original_index, slots, queue_end)) = self.compute_drag_slots(
+        let Some((original_index, slots, queue_end, failed_end)) = self.compute_drag_slots(
             &frame.merge_lines,
             review_order,
             &ws_id,
@@ -1193,6 +1204,7 @@ impl BoardView {
         if let merge::BoardDrag::Active(drag) = &mut self.drag {
             drag.slots = slots;
             drag.queue_end = queue_end;
+            drag.failed_end = failed_end;
             drag.original_index = original_index;
             drag.foot = foot;
             drag.has_bar = has_bar;
@@ -1202,6 +1214,7 @@ impl BoardView {
                 &drag.workstream_id,
                 &drag.slots,
                 drag.queue_end,
+                drag.failed_end,
                 drag.started_in_line,
                 drag.original_index,
                 window,
@@ -1251,7 +1264,7 @@ impl BoardView {
                 *self.geometry.review_order.borrow_mut() = review_order.clone();
                 let started_in_line =
                     find_entry(&frame.merge_lines, &ws_id).is_some_and(|m| m.in_line);
-                let Some((original_index, slots, queue_end)) = self.compute_drag_slots(
+                let Some((original_index, slots, queue_end, failed_end)) = self.compute_drag_slots(
                     &frame.merge_lines,
                     &review_order,
                     &ws_id,
@@ -1267,6 +1280,7 @@ impl BoardView {
                     &ws_id,
                     &slots,
                     queue_end,
+                    failed_end,
                     started_in_line,
                     original_index,
                     window,
@@ -1290,6 +1304,7 @@ impl BoardView {
                     card_size: cand.card_size,
                     slots,
                     queue_end,
+                    failed_end,
                     hover,
                     drawn_slot: None,
                     drawn_hover: false,
@@ -1339,7 +1354,7 @@ impl BoardView {
         }
         let review_order = Self::review_ids_from(&frame.columns());
         *self.geometry.review_order.borrow_mut() = review_order.clone();
-        let Some((original_index, slots, queue_end)) = self.compute_drag_slots(
+        let Some((original_index, slots, queue_end, failed_end)) = self.compute_drag_slots(
             &frame.merge_lines,
             &review_order,
             &drag.workstream_id,
@@ -1363,6 +1378,7 @@ impl BoardView {
                 &drag.workstream_id,
                 &slots,
                 queue_end,
+                failed_end,
                 drag.started_in_line,
                 original_index,
                 window,
