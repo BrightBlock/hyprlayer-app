@@ -451,6 +451,7 @@ impl BoardView {
             .then(|| self.join_preview_for(&id, cx))
             .flatten();
         let draggable = frame.merge_enabled
+            && frame.connected
             && column == Column::Review
             && !archiving
             && can_drag_card(&frame.merge_lines, &id, preview.as_ref());
@@ -515,7 +516,14 @@ impl BoardView {
                             .bg(t.accent),
                     )
             }))
-            .child(self.card_foot(&state, progress, session_info, cx.weak_entity(), cx));
+            .child(self.card_foot(
+                &state,
+                progress,
+                session_info,
+                frame.connected,
+                cx.weak_entity(),
+                cx,
+            ));
         let card = tracked(
             key.clone(),
             div()
@@ -557,6 +565,7 @@ impl BoardView {
         } else {
             let id = w.item.id.clone();
             let wants_preview = frame.merge_enabled
+                && frame.connected
                 && pr_number(w).is_some()
                 && merge_entry.is_none_or(|m| !m.in_line);
             // Read on the click that opens the menu, so painting the board reads no session.
@@ -689,6 +698,7 @@ impl BoardView {
         state: &CardState<'_>,
         progress: Option<(usize, usize)>,
         session_info: Option<(Harness, Option<String>)>,
+        connected: bool,
         board: gpui::WeakEntity<Self>,
         cx: &App,
     ) -> AnyElement {
@@ -703,7 +713,7 @@ impl BoardView {
         let id = &w.item.id;
         if let Some(matched) = state.merge_entry {
             let foot = merge_foot(matched, now_ms());
-            return merge::render_merge_foot(&foot, id, board, &t);
+            return merge::render_merge_foot(&foot, id, connected, board, &t);
         }
         let mono = || div().font_family(fonts::MONO).typed(Type::Meta);
         let left: Vec<AnyElement> = if waiting {

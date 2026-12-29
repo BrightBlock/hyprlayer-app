@@ -6,10 +6,17 @@ use super::{
     Ask, Check, Entry, Group, Line, Note, Owe, Phase, Shown, Status, Stop, WentOut, refused,
 };
 use crate::error::{CoreError, Result};
-use crate::pr::{MergeCommit, PrState};
+use crate::pr::{ChecksState, MergeCommit, MergeState, PrState, PrStatus, ReviewDecision};
 
 const REFUSED_RETRY_MS: f64 = 60.0 * 60.0 * 1000.0;
 const KEEP_MERGED_MS: f64 = 24.0 * 60.0 * 60.0 * 1000.0;
+
+pub fn status_fingerprint(s: &PrStatus) -> String {
+    format!(
+        "{:?} {:?} {:?} {} {}",
+        s.merge_state, s.review_decision, s.checks.state, s.is_draft, s.base_ref_name
+    )
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Ready {
@@ -656,5 +663,102 @@ impl Line {
                 e.note.agent_since = None;
             }
         }
+    }
+
+    pub fn should_wake_for(&self, workstream_id: &str, pr: &PrStatus) -> bool {
+        if let Some(e) = self.entry(workstream_id) {
+            return match &e.status {
+                Status::Waiting if self.in_group(workstream_id) => {
+                    pr.state != PrState::Open
+                        || pr.is_draft
+                        || pr.base_ref_name != e.base_ref
+                        || self.group.as_ref().is_some_and(|g| {
+                            g.steps.iter().any(|s| {
+                                s.workstream_id == workstream_id && s.head != pr.head_ref_oid
+                            })
+                        })
+                }
+                Status::Waiting => {
+                    let checks_done = e.checks_pending && pr.checks.state != ChecksState::Pending;
+                    let looks_ready = !pr.is_draft
+                        && pr.checks.state != ChecksState::Pending
+                        && !matches!(
+                            pr.review_decision,
+                            Some(ReviewDecision::ReviewRequired | ReviewDecision::ChangesRequested)
+                        )
+                        && !matches!(
+                            pr.merge_state,
+                            MergeState::Behind | MergeState::Dirty | MergeState::Unknown
+                        );
+                    pr.state != PrState::Open
+                        || pr.is_draft
+                        || pr.base_ref_name != e.base_ref
+                        || e.trusted.as_deref().is_some_and(|h| h != pr.head_ref_oid)
+                        || checks_done
+                        || looks_ready
+                }
+                Status::Conflict { .. } => {
+                    pr.state != PrState::Open
+                        || e.went_out
+                            .as_ref()
+                            .is_some_and(|o| o.head != pr.head_ref_oid)
+                }
+                _ => false,
+            };
+        }
+        if let Some(e) = self.out.iter().find(|e| e.workstream_id == workstream_id) {
+            return match &e.status {
+                Status::Merged { .. } => false,
+                Status::Failed { .. } | Status::Conflict { .. } => {
+                    pr.state != PrState::Open
+                        || e.went_out
+                            .as_ref()
+                            .is_some_and(|o| o.head != pr.head_ref_oid)
+                }
+                Status::Blocked {
+                    block: MergeBlock::Draft,
+                    ..
+                } => !pr.is_draft || pr.state != PrState::Open,
+                Status::Blocked {
+                    block: MergeBlock::NeedsReview,
+                    ..
+                } => {
+                    !matches!(
+                        pr.review_decision,
+                        Some(ReviewDecision::ReviewRequired | ReviewDecision::ChangesRequested)
+                    ) || pr.state != PrState::Open
+                }
+                Status::Blocked {
+                    block: MergeBlock::ChecksFailing,
+                    ..
+                } => pr.checks.state != ChecksState::Failing || pr.state != PrState::Open,
+                Status::Blocked {
+                    block: MergeBlock::Behind,
+                    ..
+                } => pr.merge_state != MergeState::Behind || pr.state != PrState::Open,
+                Status::Blocked {
+                    block: MergeBlock::WrongBase,
+                    ..
+                } => pr.base_ref_name == self.target || pr.state != PrState::Open,
+                Status::Blocked {
+                    block: MergeBlock::Refused,
+                    ..
+                } => {
+                    pr.state != PrState::Open
+                        || e.went_out.as_ref().is_some_and(|o| {
+                            o.head != pr.head_ref_oid || o.facts != status_fingerprint(pr)
+                        })
+                }
+                Status::Held { .. } => pr.base_ref_name == self.target || pr.state != PrState::Open,
+                Status::Waiting => true,
+            };
+        }
+        self.out.iter().any(|e| {
+            matches!(
+                &e.status,
+                Status::Held { base, .. }
+                    if base.workstream_id.as_deref() == Some(workstream_id)
+            )
+        }) && pr.state != PrState::Open
     }
 }

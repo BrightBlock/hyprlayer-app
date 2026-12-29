@@ -556,6 +556,10 @@ impl ChangesPanel {
     ) {
         match notice {
             Notice::Connected => self.watch(cx),
+            Notice::Lost => {
+                self.merge_menu = false;
+                cx.notify();
+            }
             Notice::Runtime(event) => self.on_event(event, cx),
             _ => {}
         }

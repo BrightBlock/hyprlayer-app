@@ -39,6 +39,8 @@ pub fn merge(pr: &PrStatus, automerge: bool, pending: bool, merge_line: bool) ->
     let wait_for_ready = automerge
         && checks != ChecksState::Failing
         && (checks == ChecksState::Pending || review_required);
+    let queue_waits_checks =
+        merge_line && checks == ChecksState::Pending && !review_required && !changes_requested;
     let queues = !merge_line && wait_for_ready;
     let mergeable = !pr.is_draft
         && !matches!(
@@ -46,7 +48,10 @@ pub fn merge(pr: &PrStatus, automerge: bool, pending: bool, merge_line: bool) ->
             MergeState::Dirty | MergeState::Unknown | MergeState::Draft
         )
         && (merge_line || pr.merge_state != MergeState::Behind);
-    let can = pr.state == PrState::Open && mergeable && (direct_ok || wait_for_ready) && !pending;
+    let can = pr.state == PrState::Open
+        && mergeable
+        && (direct_ok || wait_for_ready || queue_waits_checks)
+        && !pending;
     let base = match pr.base_ref_name.as_str() {
         "" => "the base branch",
         b => b,
@@ -65,7 +70,7 @@ pub fn merge(pr: &PrStatus, automerge: bool, pending: bool, merge_line: bool) ->
             "GitHub is still computing whether this can merge".into()
         }
         _ if queues => "Queue auto-merge. GitHub merges once requirements are met".into(),
-        _ if merge_line && wait_for_ready => {
+        _ if merge_line && (wait_for_ready || queue_waits_checks) => {
             "Put in the merge queue. Merges once requirements are met".into()
         }
         _ if merge_line && can => "Put this pull request in the merge queue".into(),

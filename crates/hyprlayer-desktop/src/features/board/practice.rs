@@ -26,6 +26,7 @@ pub(super) fn practice_frame(practice: &PracticeBoard) -> BoardFrame {
         folder: false,
         driving: HashSet::new(),
         merge_enabled: true,
+        connected: true,
         merge_lines: practice.lines().to_vec(),
     }
 }

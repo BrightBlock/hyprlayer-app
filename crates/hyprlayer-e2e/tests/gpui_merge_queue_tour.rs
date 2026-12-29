@@ -614,8 +614,10 @@ fn gpui_merge_queue_tour() {
     });
     shell.nav(|n, _, cx| {
         n.hosts.update(cx, |h, cx| {
-            let mut file = HostsFile::default();
-            file.active = Some("other-host".to_string());
+            let file = HostsFile {
+                active: Some("other-host".to_string()),
+                ..Default::default()
+            };
             h.request_switch(file, cx);
         });
     });

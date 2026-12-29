@@ -437,14 +437,22 @@ impl Tour {
     }
 
     fn update_store(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut TourStore)) {
+        let was_active = self.active_step();
         let was_practice = self.practice_board().is_some();
         let was_step = self.store.active().map(|t| t.step.id);
         f(&mut self.store);
         self.resume_open = false;
+        let is_active = self.active_step();
         let is_practice = self.practice_board().is_some();
         let is_step = self.store.active().map(|t| t.step.id);
         if !is_practice {
             self.practice.update(cx, |p, _| p.reset());
+        }
+        if !was_active && is_active {
+            let nav = self.nav.clone();
+            cx.defer(move |cx| {
+                nav.update(cx, |n, cx| n.note_tour_opened(cx));
+            });
         }
         if was_practice || is_practice || was_step != is_step {
             let nav = self.nav.clone();
