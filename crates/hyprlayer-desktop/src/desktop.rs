@@ -710,16 +710,37 @@ impl Render for Desktop {
         let shell = !blocked && matches!(self.setup, Setup::Hidden);
         let tour_active = shell && self.tour.read(cx).active_step();
         Anchors::begin(cx, tour_active);
-        let tour = shell.then(|| self.tour.clone());
+        let tour = shell.then(|| {
+            let over_dialog = self.tour.read(cx).over_dialog();
+            let el = self.tour.clone();
+            if over_dialog {
+                gpui::deferred(el).with_priority(100).into_any_element()
+            } else {
+                el.into_any_element()
+            }
+        });
         let body = match &self.setup {
             Setup::Shown(wizard, _) => wizard.clone().into_any_element(),
             Setup::Hidden => self.navigation.clone().into_any_element(),
         };
         root(t)
-            // Esc pauses a running step before the shell's Dismiss sees it.
             .when(shell, |el| {
                 el.capture_action(cx.listener(|this, _: &Dismiss, _, cx| {
                     if this.tour.read(cx).active_step() {
+                        let board = this.navigation.read(cx).board.clone();
+                        if board.read(cx).is_dragging() {
+                            board.update(cx, |b, cx| b.cancel_drag(cx));
+                            cx.stop_propagation();
+                            return;
+                        }
+                        if board.read(cx).has_detail_popover() {
+                            board.update(cx, |b, cx| b.close_detail_popover(cx));
+                            cx.stop_propagation();
+                            return;
+                        }
+                        if board.read(cx).context_menu_open() {
+                            return;
+                        }
                         this.tour.update(cx, |t, cx| t.pause(cx));
                         cx.stop_propagation();
                     }

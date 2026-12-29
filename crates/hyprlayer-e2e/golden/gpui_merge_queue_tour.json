@@ -1,0 +1,119 @@
+{
+  "scenario": "gpui_merge_queue_tour",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "geom1": [],
+            "tourMeta": "2 tours"
+          },
+          "guard": "picker A opens with two tours, step 1 shows the practice board with chrome hidden and cards unclickable",
+          "ok": true
+        }
+      ],
+      "step": "Quick settings Take the tour opens picker A and starts Merge queue on the practice board"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "added": true,
+            "dragCancelled": true,
+            "dragging": true,
+            "geom2": [],
+            "stillInTour": true
+          },
+          "guard": "first Escape cancels the drag without leaving the tour, and dropping adds Export to CSV",
+          "ok": true
+        }
+      ],
+      "step": "Step 2: Escape during drag cancels the drag first, then dragging Export to CSV adds it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "geom3": [],
+            "menuClean": true,
+            "ordered": true,
+            "paused": true,
+            "reopenedReal": true
+          },
+          "guard": "context menu is clean, pausing and reopening restore the real board and resume at step 3, and moving to #1 completes it",
+          "ok": true
+        }
+      ],
+      "step": "Step 3: menu omits PR/plan items, leaving halfway and relaunching keep step 3, dragging to #1 completes it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "detailOpen": true,
+            "detailText": true,
+            "geom4": []
+          },
+          "guard": "Faster search fails on timer, Check failed opens sample output, Escape closes only the popover",
+          "ok": true
+        }
+      ],
+      "step": "Step 4: batch checks, Faster search fails and opens its sample output popover"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "geom5a": [],
+            "geom5b": []
+          },
+          "guard": "clicking Merge both merges both cards locally and moves the highlight to Merged",
+          "ok": true
+        }
+      ],
+      "step": "Step 5: Merge both moves both cards to Merged and shifts the ring"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "finished": true,
+            "geom6": [],
+            "stillCargoTest": true
+          },
+          "guard": "Step 6 shows real Check read-only with both rings inside the window, and Finish restores the real board",
+          "ok": true
+        }
+      ],
+      "step": "Step 6: real Check setting shows read-only under the tour, Finish ends cleanly"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "badRpcs": [],
+            "checkAfter": "cargo test",
+            "ghGrowth": 0,
+            "ghUnchanged": true,
+            "linesAfter": 0
+          },
+          "guard": "zero changing or practice RPCs hit the server, fake gh log is unchanged, real settings and queue are untouched",
+          "ok": true
+        }
+      ],
+      "step": "No changing RPC reached the server and fake GitHub log did not grow"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "failures": []
+          },
+          "guard": "all 9 Lead Engineer steps stay inside the window without overlap at both sizes and zoom levels",
+          "ok": true
+        }
+      ],
+      "step": "Lead Engineer tour steps all keep their ring and card inside the window at 1180x620 and zoom +3"
+    }
+  ]
+}

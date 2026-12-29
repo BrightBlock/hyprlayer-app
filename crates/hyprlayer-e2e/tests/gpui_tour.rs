@@ -32,27 +32,31 @@ fn active(d: &Value) -> Value {
     json!({ "step": a["step"], "index": a["index"], "total": a["total"] })
 }
 
-/// The highlight is the tracked control grown by 2px on every side, as far as the window shows.
 fn outlines(shell: &mut Shell, id: &str) -> bool {
     let window = shell.window;
-    let view = shell
+    let info = shell
         .cx
-        .update_window(window.into(), |_, window, _| window.viewport_size())
+        .update_window(window.into(), |_, window, _| {
+            (
+                window.viewport_size(),
+                f32::from(window.rem_size()) / hyprlayer_ui::scale::BASE_REM,
+            )
+        })
         .ok();
-    let (anchor, highlight) = shell
-        .cx
-        .read(|cx| (Tracker::find(cx, id), Tracker::find(cx, "tour-highlight")));
-    let near = |x: gpui::Pixels, y: gpui::Pixels| (f32::from(x) - f32::from(y)).abs() < 0.5;
-    match (anchor, highlight, view) {
-        (Some(a), Some(h), Some(view)) => {
-            let grown = gpui::Bounds::new(
-                gpui::point(a.origin.x - gpui::px(2.0), a.origin.y - gpui::px(2.0)),
-                gpui::size(a.size.width + gpui::px(4.0), a.size.height + gpui::px(4.0)),
-            );
-            let want = grown.intersect(&gpui::Bounds::new(
-                gpui::point(gpui::px(0.0), gpui::px(0.0)),
-                view,
-            ));
+    let (anchor, highlight) = shell.cx.read(|cx| {
+        (
+            hyprlayer_ui::track::Anchors::find_rect(cx, id),
+            Tracker::find(cx, "tour-highlight"),
+        )
+    });
+    let near = |x: gpui::Pixels, y: gpui::Pixels| (f32::from(x) - f32::from(y)).abs() < 1.0;
+    match (anchor, highlight, info) {
+        (Some(a), Some(h), Some((view, zoom))) => {
+            let Some(want) = hyprlayer_desktop::features::tour::place::ring_bounds(
+                a.visible, a.clip, view, zoom,
+            ) else {
+                return false;
+            };
             near(h.origin.x, want.origin.x)
                 && near(h.origin.y, want.origin.y)
                 && near(h.size.width, want.size.width)

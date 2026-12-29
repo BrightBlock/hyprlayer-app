@@ -28,6 +28,7 @@ pub struct Proxy {
     unnamed: Arc<Mutex<Option<String>>>,
     rewrite: Arc<Mutex<Option<(String, String)>>>,
     hello_os: Arc<Mutex<HelloOs>>,
+    commands: Arc<Mutex<Vec<String>>>,
 }
 
 impl Proxy {
@@ -48,6 +49,8 @@ impl Proxy {
         let rewrites = rewrite.clone();
         let hello_os = Arc::new(Mutex::new(HelloOs::PassThrough));
         let os_rewrites = hello_os.clone();
+        let commands = Arc::new(Mutex::new(Vec::new()));
+        let recorded = commands.clone();
         rt.spawn(async move {
             while let Ok(down) = listener.accept().await {
                 // Dropping `down`, cut or with the server down, is the refused connect the client sees.
@@ -65,7 +68,14 @@ impl Proxy {
                         key,
                         replace,
                     };
-                    tokio::spawn(pipe(down, up, pipes.clone(), cuts.clone(), edits));
+                    tokio::spawn(pipe(
+                        down,
+                        up,
+                        pipes.clone(),
+                        cuts.clone(),
+                        edits,
+                        recorded.clone(),
+                    ));
                 }
             }
         });
@@ -76,6 +86,7 @@ impl Proxy {
             unnamed,
             rewrite,
             hello_os,
+            commands,
         }
     }
 
@@ -111,6 +122,10 @@ impl Proxy {
     /// Closes every connection it carries and refuses new ones, until called with `false`.
     pub fn cut(&self, cut: bool) {
         self.cut.send_replace(cut);
+    }
+
+    pub fn take_commands(&self) -> Vec<String> {
+        std::mem::take(&mut *self.commands.lock().expect("recorded commands"))
     }
 }
 
@@ -196,6 +211,7 @@ async fn pipe(
     stalled: Arc<AtomicBool>,
     mut cut: watch::Receiver<bool>,
     edits: Edits,
+    commands: Arc<Mutex<Vec<String>>>,
 ) {
     let Edits {
         hide: hidden,
@@ -210,7 +226,27 @@ async fn pipe(
     let (mut down_rd, mut down_wr) = tokio::io::split(down);
     let (mut up_rd, mut up_wr) = tokio::io::split(up);
     let to_server = async {
-        let _ = tokio::io::copy(&mut down_rd, &mut up_wr).await;
+        let mut buf = vec![0u8; 16 * 1024];
+        let mut line = Vec::new();
+        loop {
+            let n = match down_rd.read(&mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => n,
+            };
+            for &byte in &buf[..n] {
+                if byte == b'\n' {
+                    if let Some(cmd) = extract_command(&line) {
+                        commands.lock().expect("recorded commands").push(cmd);
+                    }
+                    line.clear();
+                } else {
+                    line.push(byte);
+                }
+            }
+            if up_wr.write_all(&buf[..n]).await.is_err() {
+                break;
+            }
+        }
     };
     let to_client = async {
         if !hidden.is_empty() || !matches!(hello_os, HelloOs::PassThrough) {
@@ -297,4 +333,24 @@ async fn unstalled(stalled: &AtomicBool) {
     while stalled.load(Relaxed) {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+}
+
+fn extract_command(frame: &[u8]) -> Option<String> {
+    let json = frame.strip_prefix(b"C")?;
+    let val: serde_json::Value = serde_json::from_slice(json).ok()?;
+    let body = val
+        .get("request")
+        .or_else(|| val.get("stream_request"))?
+        .get("body")?;
+    let name = body
+        .as_object()
+        .and_then(|map| map.keys().next())
+        .map(String::as_str)?;
+    let has_practice = std::str::from_utf8(json)
+        .is_ok_and(|s| s.contains("practice://") || s.contains("practice-"));
+    Some(if has_practice {
+        format!("{name}:practice")
+    } else {
+        name.to_string()
+    })
 }

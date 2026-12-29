@@ -1,7 +1,5 @@
-//! The guided tour (`features/tour`): first run, what's new, the card that offers it, and the
-//! status bar's Resume. One entity, owned by the desktop and drawn over the shell.
-
-mod place;
+pub mod place;
+pub mod practice;
 pub mod release_notes;
 mod selection;
 pub mod steps;
@@ -12,70 +10,76 @@ mod view;
 use std::path::Path;
 use std::time::Duration;
 
-use gpui::{App, Bounds, Context, Entity, FocusHandle, Pixels, Size, Subscription, Task, Window};
+use gpui::{
+    App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, Pixels, Size, Subscription,
+    Task, WeakEntity, Window,
+};
+use gpui_component::WindowExt as _;
 use hyprlayer_core::process::binaries::{BinaryKind, BinaryState, BinaryStatus};
 use hyprlayer_core::runtime::projects::{BootstrapResult, ConfigSummary};
 use hyprlayer_models::Session;
+use hyprlayer_ui::track::AnchorRect;
 use serde_json::{Value, json};
 
 use crate::connection::{Connection, Status as Link};
+use crate::features::board::Column;
+use crate::features::projects::settings::ProjectSettings;
 use crate::io::Io;
 use crate::navigation::{Drawer, NavEvent, Navigation, Route};
 use crate::query::Query;
+use practice::PracticeBoard;
 use release_notes::{Release, ReleaseNotesStore};
-use selection::{card_content, owes_first_run, path_steps, starts_owed_first_run};
+use selection::{owes_first_run, path_steps, starts_owed_first_run};
 use steps::{Anchor, Need, Reveal, Signal, Step, TourPath};
 use store::{ActiveTour, Status, TourStore};
 
 pub use crate::config::APP_VERSION;
 
-/// Runs `f` on the shell's tour, as quick settings' Help links do.
+pub struct TourRowSummary {
+    pub path: TourPath,
+    pub title: &'static str,
+    pub total: usize,
+    pub done: bool,
+    pub paused_at: Option<usize>,
+}
+
 pub fn with(nav: &Navigation, cx: &mut App, f: impl FnOnce(&mut Tour, &mut Context<Tour>)) {
     if let Some(tour) = nav.tour.as_ref().and_then(|t| t.upgrade()) {
         tour.update(cx, f);
     }
 }
 
-/// Help › Take the tour's meta: first run's length in this client.
-pub fn first_run_length() -> usize {
-    path_steps(TourPath::FirstRun).len()
+pub fn tour_count() -> usize {
+    TourPath::ALL.len()
 }
 
-/// How long a step waits for its anchor after a reveal before it shows unanchored.
 const ANCHOR_WAIT: Duration = Duration::from_millis(1500);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Search {
     Searching,
-    Found(Bounds<Pixels>),
+    Found(AnchorRect),
     Missing,
 }
 
-/// The active step's moment-to-moment state, rebuilt when the step changes.
 struct Run {
     key: (TourPath, &'static str),
-    /// Bumped by "Try again" and "Take me there": the reveal and the search run again.
     attempt: u32,
     revealed: Option<u32>,
-    /// What the anchor search is for: the attempt and the tracked id.
     searching_for: Option<(u32, Option<String>)>,
     anchor: Search,
     seen_once: bool,
-    also: Option<Bounds<Pixels>>,
+    also: Option<AnchorRect>,
     panel: Option<Size<Pixels>>,
-    /// The tour's layer: the window less the frame's shadow on Linux.
     layer: Option<Size<Pixels>>,
+    last_scroll_view: Option<(Size<Pixels>, Pixels, Option<String>)>,
     started_on_board: Option<bool>,
     clicked: bool,
     sent: bool,
     saw_collapsed: bool,
-    /// The Lead asked a question during the step.
     asked: bool,
-    /// The workstreams there when the step started, which no spawn made.
     baseline: Option<Vec<String>>,
-    /// The task agent the last reveal opened; a new one reveals again.
     revealed_agent: Option<String>,
-    /// Once done, a step stays done.
     done: bool,
     _wait: Option<Task<()>>,
 }
@@ -92,6 +96,7 @@ impl Run {
             also: None,
             panel: None,
             layer: None,
+            last_scroll_view: None,
             started_on_board: None,
             clicked: false,
             sent: false,
@@ -132,7 +137,6 @@ pub fn first_unmet(needs: &[Need], met: impl Fn(Need) -> bool) -> Option<Unmet> 
     Some(Unmet { need, notice })
 }
 
-/// An unknown list counts as installed, so the tour never blocks on a read still in flight.
 pub fn has_engine(binaries: Option<&[BinaryStatus]>) -> bool {
     binaries.is_none_or(|list| {
         list.iter().any(|b| {
@@ -147,7 +151,6 @@ pub fn has_engine(binaries: Option<&[BinaryStatus]>) -> bool {
     })
 }
 
-/// What the active step shows this frame, worked out from the shell's state.
 struct Frame {
     tour: ActiveTour,
     project: Option<String>,
@@ -155,7 +158,6 @@ struct Frame {
     target: Option<String>,
     also_target: Option<String>,
     done: bool,
-    /// The task's agent finished and its workstream is archived, so its tab is gone.
     finished: bool,
 }
 
@@ -165,12 +167,13 @@ pub struct Tour {
     notes: ReleaseNotesStore,
     nav: Entity<Navigation>,
     lead_dock: Entity<crate::features::lead::dock::LeadDockView>,
+    practice: Entity<PracticeBoard>,
+    settings_dialog: Option<WeakEntity<ProjectSettings>>,
+    closing_settings: bool,
     connection: Entity<Connection>,
     bootstrap: Entity<Query<(), BootstrapResult>>,
     run: Option<Run>,
-    /// `useTourLaunch` decides once per launch.
     decided: bool,
-    /// While setup shows, the tour neither launches nor draws.
     suspended: bool,
     resume_open: bool,
     card_focus: FocusHandle,
@@ -190,6 +193,7 @@ impl Tour {
         bootstrap: Entity<Query<(), BootstrapResult>>,
         cx: &mut Context<Self>,
     ) -> Self {
+        let practice = cx.new(|_| PracticeBoard::new());
         let subscriptions = vec![
             cx.observe(&connection, |this, _, cx| {
                 if this.active_step() {
@@ -203,15 +207,23 @@ impl Tour {
                     cx.notify();
                 }
             }),
+            cx.observe(&practice, |this, _, cx| {
+                if this.active_step() {
+                    cx.notify();
+                }
+            }),
             cx.subscribe(&nav, |this, _, event: &NavEvent, cx| this.on_nav(event, cx)),
         ];
         let lead_dock = nav.read(cx).lead_dock.clone();
         let mut this = Self {
-            store: TourStore::load(config_dir, &release.version, io),
+            store: TourStore::load(config_dir, io),
             release,
             notes: ReleaseNotesStore::load(config_dir, io),
             nav,
             lead_dock,
+            practice,
+            settings_dialog: None,
+            closing_settings: false,
             connection,
             bootstrap,
             run: None,
@@ -253,8 +265,6 @@ impl Tour {
         }
     }
 
-    /// After the first live read with the CLI configured: the release notes card decides, and a new
-    /// install's first run waits for a project.
     fn launch(&mut self, cx: &mut Context<Self>) {
         if self.decided || self.suspended {
             return;
@@ -300,33 +310,68 @@ impl Tour {
         !self.suspended && self.store.active().is_some()
     }
 
-    /// Help › Take the tour: first run, always from step 1.
-    pub fn take_the_tour(&mut self, cx: &mut Context<Self>) {
-        self.update_store(cx, |s| {
-            s.start(TourPath::FirstRun, &path_steps(TourPath::FirstRun), None)
-        });
+    pub fn practice_board(&self) -> Option<Entity<PracticeBoard>> {
+        let active = self.store.active().filter(|_| !self.suspended)?;
+        (active.step.reveal == Reveal::PracticeBoard).then(|| self.practice.clone())
     }
 
-    /// Help › What's new: this build's release notes, else the walkthrough card, which replays
-    /// the newest version's steps once nothing is new.
-    pub fn show_whats_new(&mut self, cx: &mut Context<Self>) {
-        match self.release.notes.clone() {
-            Some(entry) => {
-                self.notes.reopen(entry);
-                // The notes card waits behind a running tour or the walkthrough card.
-                self.update_store(cx, |s| {
-                    s.pause();
-                    s.card_open = false;
-                });
-            }
-            None => self.update_store(cx, |s| s.open_card()),
+    pub fn over_dialog(&self) -> bool {
+        self.store
+            .active()
+            .filter(|_| !self.suspended)
+            .is_some_and(|t| t.step.reveal == Reveal::ProjectSettingsCheck)
+    }
+
+    pub fn summaries(&self) -> Vec<TourRowSummary> {
+        TourPath::ALL
+            .into_iter()
+            .map(|path| {
+                let p = self.store.progress(path);
+                let paused = self.store.paused_for(path);
+                let total = paused
+                    .as_ref()
+                    .map_or_else(|| path_steps(path).len(), |t| t.steps.len());
+                TourRowSummary {
+                    path,
+                    title: path.title(),
+                    total,
+                    done: p.status == Status::Done,
+                    paused_at: paused.map(|t| t.index + 1),
+                }
+            })
+            .collect()
+    }
+
+    pub fn open_tour(&mut self, path: TourPath, cx: &mut Context<Self>) {
+        self.notes.dismiss();
+        if self.store.paused_for(path).is_some() {
+            self.update_store(cx, |s| s.resume_path(path));
+        } else {
+            self.start_tour(path, cx);
         }
     }
 
-    /// The notes card's Feature tours: the walkthrough card in its place.
-    fn show_feature_tours(&mut self, cx: &mut Context<Self>) {
+    fn start_tour(&mut self, path: TourPath, cx: &mut Context<Self>) {
+        if path == TourPath::MergeQueue {
+            self.practice.update(cx, |p, _| p.reset());
+        }
+        self.update_store(cx, |s| s.start(path, &path_steps(path), None));
+    }
+
+    pub fn take_the_tour(&mut self, cx: &mut Context<Self>) {
+        self.start_tour(TourPath::FirstRun, cx);
+    }
+
+    pub fn take_merge_queue_tour(&mut self, cx: &mut Context<Self>) {
         self.notes.dismiss();
-        self.update_store(cx, |s| s.open_card());
+        self.start_tour(TourPath::MergeQueue, cx);
+    }
+
+    pub fn show_whats_new(&mut self, cx: &mut Context<Self>) {
+        if let Some(entry) = self.release.notes.clone() {
+            self.notes.reopen(entry);
+            self.update_store(cx, |s| s.pause());
+        }
     }
 
     fn dismiss_release_notes(&mut self, cx: &mut Context<Self>) {
@@ -339,7 +384,6 @@ impl Tour {
         cx.notify();
     }
 
-    /// This build's changelog entry, which Settings › About lists.
     pub fn release_notes(&self) -> Option<&hyprlayer_models::ReleaseNotes> {
         self.release.notes.as_ref()
     }
@@ -361,9 +405,8 @@ impl Tour {
         cx.notify();
     }
 
-    /// The card waits while the tour or its card is up.
     fn release_notes_shown(&self) -> Option<&hyprlayer_models::ReleaseNotes> {
-        let busy = self.suspended || self.store.card_open || self.store.active().is_some();
+        let busy = self.suspended || self.store.active().is_some();
         self.notes.open.as_ref().filter(|_| !busy)
     }
 
@@ -375,26 +418,43 @@ impl Tour {
         self.update_store(cx, |s| s.pause());
     }
 
+    fn on_settings_dialog_closed(&mut self, cx: &mut Context<Self>) {
+        self.settings_dialog = None;
+        if self.closing_settings {
+            return;
+        }
+        if self.over_dialog() {
+            self.pause(cx);
+        }
+    }
+
     fn update_store(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut TourStore)) {
+        let was_practice = self.practice_board().is_some();
+        let was_step = self.store.active().map(|t| t.step.id);
         f(&mut self.store);
         self.resume_open = false;
+        let is_practice = self.practice_board().is_some();
+        let is_step = self.store.active().map(|t| t.step.id);
+        if !is_practice {
+            self.practice.update(cx, |p, _| p.reset());
+        }
+        if was_practice || is_practice || was_step != is_step {
+            let nav = self.nav.clone();
+            cx.defer(move |cx| {
+                let board = nav.read(cx).board.clone();
+                board.update(cx, |b, cx| {
+                    b.cancel_drag(cx);
+                    b.close_detail_popover(cx);
+                });
+                nav.update(cx, |_, cx| cx.notify());
+            });
+        }
         self.sync_nav_observe(cx);
         cx.notify();
     }
 
-    /// Help › What's new's meta: the version it opens on.
     pub fn whats_new_version(&self) -> Option<String> {
-        match &self.release.notes {
-            Some(entry) => Some(entry.version.clone()),
-            None => self.card().steps.first().map(|s| s.since.to_string()),
-        }
-    }
-
-    fn card(&self) -> selection::CardContent {
-        card_content(
-            self.store.state.last_seen_version.as_deref(),
-            &self.store.state.seen,
-        )
+        self.release.notes.as_ref().map(|e| e.version.clone())
     }
 
     fn on_nav(&mut self, event: &NavEvent, cx: &mut Context<Self>) {
@@ -407,7 +467,6 @@ impl Tour {
             NavEvent::LeadMessaged(path) if Some(path) == project.as_ref() => run.sent = true,
             _ => return,
         }
-        // The send step's coach mark sits on the dock, so its send leaves the chat shut.
         let sending = self.store.active().is_some_and(|t| {
             t.step.try_it.as_ref().map(|t| t.signal) == Some(Signal::LeadMessageSent)
         });
@@ -430,12 +489,11 @@ impl Tour {
         cx.notify();
     }
 
-    /// The anchor's bounds as the shell painted them this frame; a change redraws the step.
     fn observe_anchor(
         &mut self,
         key: (TourPath, &'static str),
-        anchor: Option<Bounds<Pixels>>,
-        also: Option<Bounds<Pixels>>,
+        anchor: Option<AnchorRect>,
+        also: Option<AnchorRect>,
         layer: Size<Pixels>,
         cx: &mut Context<Self>,
     ) {
@@ -462,7 +520,6 @@ impl Tour {
         }
     }
 
-    /// The coach mark's measured size, which placing it needs.
     fn observe_panel(
         &mut self,
         key: (TourPath, &'static str),
@@ -485,19 +542,96 @@ impl Tour {
         cx.notify();
     }
 
-    /// Works out the active step against the shell, and starts its reveal and anchor search.
+    fn close_settings_if_needed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.over_dialog() {
+            return;
+        }
+        let Some(dialog) = self.settings_dialog.take() else {
+            return;
+        };
+        if dialog.upgrade().is_none() {
+            return;
+        }
+        self.closing_settings = true;
+        let this = cx.entity().downgrade();
+        let nav = self.nav.clone();
+        window.defer(cx, move |window, cx| {
+            if window.has_active_dialog(cx) {
+                window.close_dialog(cx);
+            }
+            let shell = nav.read(cx).focus_handle(cx);
+            shell.focus(window, cx);
+            let _ = this.update(cx, |this, _| {
+                this.closing_settings = false;
+            });
+        });
+    }
+
+    fn scroll_target_into_view(
+        &self,
+        anchor: Option<Anchor>,
+        target: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match anchor {
+            Some(Anchor::PracticeReview) => {
+                let board = self.nav.read(cx).board.clone();
+                window.defer(cx, move |window, cx| {
+                    board.update(cx, |b, cx| b.scroll_to_column(Column::Review, window, cx));
+                });
+            }
+            Some(Anchor::PracticeOk) => {
+                let board = self.nav.read(cx).board.clone();
+                let column = if target == Some("queue-cards:merged") {
+                    Column::Merged
+                } else {
+                    Column::Waiting
+                };
+                window.defer(cx, move |window, cx| {
+                    board.update(cx, |b, cx| b.scroll_to_column(column, window, cx));
+                });
+            }
+            Some(Anchor::LeadPanelHost) => {
+                let dock = self.lead_dock.clone();
+                window.defer(cx, move |_, cx| {
+                    dock.update(cx, |d, cx| {
+                        d.scroll_panel_to("lead-panel-host");
+                        cx.notify();
+                    });
+                });
+            }
+            Some(Anchor::LeadPanelRunning) => {
+                let dock = self.lead_dock.clone();
+                window.defer(cx, move |_, cx| {
+                    dock.update(cx, |d, cx| {
+                        d.scroll_panel_to("lead-panel-running");
+                        cx.notify();
+                    });
+                });
+            }
+            _ => {}
+        }
+    }
+
     fn frame(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Frame> {
+        self.close_settings_if_needed(window, cx);
         let tour = self.store.active().filter(|_| !self.suspended);
         let Some(tour) = tour else {
             self.run = None;
             return None;
         };
+        if tour.step.reveal == Reveal::PracticeBoard {
+            let step_id = tour.step.id;
+            self.practice.update(cx, |p, cx| p.sync_step(step_id, cx));
+        }
         let key = (tour.path, tour.step.id);
         if self.run.as_ref().is_none_or(|r| r.key != key) {
             self.run = Some(Run::new(key));
         }
         let nav = self.nav.read(cx);
         let project = tour_project(nav, &self.store, cx);
+        let git_project = tour_git_project(nav, &self.store, cx);
         let on_board = project.is_some()
             && nav.route.project_path() == project.as_deref()
             && nav.route.item().is_none();
@@ -520,7 +654,6 @@ impl Tour {
             .collect();
         let state = &self.store.state;
         let tour_ws = state.tour_workstream_id.clone();
-        // `useTaskWorkstream`: adopted whichever step shows, as a fast Lead can archive it unseen.
         let adopt = state
             .task_sent_at
             .filter(|_| tour.path == TourPath::FirstRun && tour_ws.is_none())
@@ -562,20 +695,30 @@ impl Tour {
             Need::LeadStarted => lead_started,
             Need::Task => task_sent,
         });
-        let frozen = (self.run.as_ref())
-            .filter(|r| r.done || r.clicked)
-            .and_then(|r| r.searching_for.as_ref())
-            .map(|(_, target)| target.clone());
+        let practice_merged = self.practice.read(cx).is_merged();
+        let practice_added = self.practice.read(cx).is_export_added();
+        let practice_ordered = self.practice.read(cx).is_export_first();
+        let practice_checked = self.practice.read(cx).is_check_failed();
+        let allow_freeze = tour.step.anchor != Some(Anchor::PracticeOk);
+        let frozen = allow_freeze
+            .then(|| {
+                self.run
+                    .as_ref()
+                    .filter(|r| r.done || r.clicked)
+                    .and_then(|r| r.searching_for.as_ref())
+                    .map(|(_, target)| target.clone())
+            })
+            .flatten();
         let target = frozen.unwrap_or_else(|| {
             tour.step
                 .anchor
-                .and_then(|a| tracker_id(a, project.as_deref(), nav, cx))
+                .and_then(|a| tracker_id(a, project.as_deref(), practice_merged, nav, cx))
         });
         let also_target = tour
             .step
             .also
             .as_ref()
-            .and_then(|a| tracker_id(a.anchor, project.as_deref(), nav, cx));
+            .and_then(|a| tracker_id(a.anchor, project.as_deref(), practice_merged, nav, cx));
         let blocked = unmet.is_some() || finished;
         let run = self.run.as_mut().expect("set above");
         let started_on_board = *run.started_on_board.get_or_insert(on_board);
@@ -608,6 +751,10 @@ impl Tour {
                 tour_ws.as_deref(),
                 listed.then_some(&workstreams[..]),
             ),
+            Some(Signal::PracticeAdded) => practice_added,
+            Some(Signal::PracticeOrdered) => practice_ordered,
+            Some(Signal::PracticeChecked) => practice_checked,
+            Some(Signal::PracticeMerged) => practice_merged,
             Some(Signal::ProjectAdded | Signal::LeadPanelAdjusted) | None => false,
         };
         let done = run.done;
@@ -615,53 +762,101 @@ impl Tour {
         let reveal = !blocked && (run.revealed != Some(run.attempt) || run.revealed_agent != agent);
         run.revealed = (!blocked).then_some(run.attempt);
         run.revealed_agent = agent;
-        if let (true, Some(path)) = (reveal, project.clone()) {
-            let nav = self.nav.clone();
-            let workstream = tour_ws.clone();
-            match tour.step.reveal {
-                Reveal::ProjectBoard | Reveal::LeadExpanded => {
-                    let expanded = tour.step.reveal == Reveal::LeadExpanded;
-                    window.defer(cx, move |_, cx| {
-                        nav.update(cx, |n, cx| n.reveal_lead(&path, expanded, cx))
-                    });
-                }
-                Reveal::TourAgentTab => window.defer(cx, move |_, cx| {
-                    nav.update(cx, |n, cx| {
-                        reveal_agent(n, &path, task_agent, workstream, cx)
-                    })
-                }),
-                Reveal::None => {}
-            }
-        }
-        if let Some(id) = spawned
-            .or(adopt)
-            .filter(|id| self.store.state.tour_workstream_id.as_ref() != Some(id))
-        {
-            self.store.set_tour_workstream(id);
+        let scroll_view = (window.viewport_size(), window.rem_size(), target.clone());
+        let needs_scroll = !blocked && run.last_scroll_view.as_ref() != Some(&scroll_view);
+        if needs_scroll {
+            run.last_scroll_view = Some(scroll_view);
         }
         let wanted =
             (!blocked && tour.step.anchor.is_some()).then(|| (run.attempt, target.clone()));
+        let mut start_search_timer = false;
         if run.searching_for != wanted {
             run.searching_for = wanted.clone();
             run.seen_once = false;
             run.anchor = wanted
                 .as_ref()
                 .map_or(Search::Missing, |_| Search::Searching);
-            run._wait = wanted.map(|_| {
-                cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(ANCHOR_WAIT).await;
-                    let _ = this.update(cx, |this, cx| {
-                        let searching = this
-                            .run
-                            .as_mut()
-                            .filter(|r| r.key == key && r.anchor == Search::Searching);
-                        if let Some(run) = searching {
-                            run.anchor = Search::Missing;
-                            cx.notify();
-                        }
-                    });
-                })
-            });
+            start_search_timer = wanted.is_some();
+        }
+        if start_search_timer {
+            let run = self.run.as_mut().expect("set above");
+            run._wait = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(ANCHOR_WAIT).await;
+                let _ = this.update(cx, |this, cx| {
+                    let searching = this
+                        .run
+                        .as_mut()
+                        .filter(|r| r.key == key && r.anchor == Search::Searching);
+                    if let Some(run) = searching {
+                        run.anchor = Search::Missing;
+                        cx.notify();
+                    }
+                });
+            }));
+        }
+        if reveal {
+            match tour.step.reveal {
+                Reveal::ProjectBoard | Reveal::LeadExpanded => {
+                    if let Some(path) = project.clone() {
+                        let nav = self.nav.clone();
+                        let expanded = tour.step.reveal == Reveal::LeadExpanded;
+                        window.defer(cx, move |_, cx| {
+                            nav.update(cx, |n, cx| n.reveal_lead(&path, expanded, cx))
+                        });
+                    }
+                }
+                Reveal::TourAgentTab => {
+                    if let Some(path) = project.clone() {
+                        let nav = self.nav.clone();
+                        let workstream = tour_ws.clone();
+                        window.defer(cx, move |_, cx| {
+                            nav.update(cx, |n, cx| {
+                                reveal_agent(n, &path, task_agent, workstream, cx)
+                            })
+                        });
+                    }
+                }
+                Reveal::ProjectSettingsCheck => {
+                    let existing = self
+                        .settings_dialog
+                        .as_ref()
+                        .and_then(WeakEntity::upgrade)
+                        .is_some();
+                    if !existing {
+                        let nav = self.nav.clone();
+                        let this = cx.entity().downgrade();
+                        let on_close_this = this.clone();
+                        window.defer(cx, move |window, cx| {
+                            let dialog = nav.update(cx, |n, cx| {
+                                n.open_tour_project_settings(
+                                    git_project.as_deref(),
+                                    move |cx| {
+                                        let _ = on_close_this.update(cx, |t, cx| {
+                                            t.on_settings_dialog_closed(cx);
+                                        });
+                                    },
+                                    window,
+                                    cx,
+                                )
+                            });
+                            let _ = this.update(cx, |t, cx| {
+                                t.settings_dialog = Some(dialog.downgrade());
+                                cx.notify();
+                            });
+                        });
+                    }
+                }
+                Reveal::PracticeBoard | Reveal::None => {}
+            }
+        }
+        if needs_scroll {
+            self.scroll_target_into_view(tour.step.anchor, target.as_deref(), window, cx);
+        }
+        if let Some(id) = spawned
+            .or(adopt)
+            .filter(|id| self.store.state.tour_workstream_id.as_ref() != Some(id))
+        {
+            self.store.set_tour_workstream(id);
         }
         Some(Frame {
             tour,
@@ -678,6 +873,7 @@ impl Tour {
         let progress = |p: &store::Progress| json!({ "status": status_name(p.status), "stepIds": p.step_ids, "index": p.index });
         let summary = |t: &ActiveTour| json!({ "path": t.path, "step": t.step.id, "index": t.index, "total": t.steps.len() });
         let s = &self.store.state;
+        let practice_merged = self.practice.read(cx).is_merged();
         let active = self.store.active().filter(|_| !self.suspended).map(|t| {
             let run = self.run.as_ref().filter(|r| r.key == (t.path, t.step.id));
             let nav = self.nav.read(cx);
@@ -685,7 +881,7 @@ impl Tour {
             let target = t
                 .step
                 .anchor
-                .and_then(|a| tracker_id(a, project.as_deref(), nav, cx));
+                .and_then(|a| tracker_id(a, project.as_deref(), practice_merged, nav, cx));
             let anchor = run.map(|r| match r.anchor {
                 Search::Searching => "searching",
                 Search::Found(_) => "found",
@@ -711,33 +907,15 @@ impl Tour {
                 "attempt": run.map(|r| r.attempt),
             })
         });
-        let card = self.store.card_open.then(|| {
-            let c = self.card();
-            let first = c.steps.first().map(|s| s.since).unwrap_or_default();
-            json!({
-                "since": c.since,
-                "replay": c.replay,
-                "label": view::card_label(&c),
-                "title": steps::card_intro(first).map_or("New in this version", |i| i.title),
-                "rows": c.steps.iter().map(|s| json!({
-                    "id": s.id,
-                    "title": steps::card_title(s.id).unwrap_or(s.title),
-                    "line": steps::card_line(s.id),
-                    "icon": format!("{:?}", view::row_icon(s.id)),
-                })).collect::<Vec<_>>(),
-                "also": steps::also_new(first),
-            })
-        });
         json!({
             "firstRun": progress(&s.first_run),
-            "whatsNew": progress(&s.whats_new),
+            "mergeQueue": progress(&s.merge_queue),
             "lastSeenVersion": s.last_seen_version,
             "seen": s.seen,
             "projectPath": s.project_path,
             "tourWorkstreamId": s.tour_workstream_id,
             "taskSent": s.task_sent_at.is_some(),
-            "cardOpen": self.store.card_open,
-            "card": card,
+            "practice": self.practice_board().is_some(),
             "active": active,
             "view": view::dump(self),
             "paused": self.store.paused().map(|t| summary(&t)),
@@ -774,7 +952,6 @@ fn status_name(status: Status) -> &'static str {
     }
 }
 
-/// The project on screen, else the one the tour remembers, else the first.
 fn tour_project(nav: &Navigation, store: &TourStore, cx: &App) -> Option<String> {
     let projects = nav.projects(cx)?;
     let known = |p: Option<&str>| {
@@ -786,8 +963,29 @@ fn tour_project(nav: &Navigation, store: &TourStore, cx: &App) -> Option<String>
         .or_else(|| projects.first().map(|p| p.path.clone()))
 }
 
-/// The tracked element a step's anchor names, if this client draws it now.
-fn tracker_id(anchor: Anchor, project: Option<&str>, nav: &Navigation, cx: &App) -> Option<String> {
+fn tour_git_project(nav: &Navigation, store: &TourStore, cx: &App) -> Option<String> {
+    let projects = nav.projects(cx)?;
+    let git = |p: Option<&str>| {
+        p.filter(|p| projects.iter().any(|x| x.path == *p && x.source.is_git()))
+            .map(str::to_string)
+    };
+    git(nav.route.project_path())
+        .or_else(|| git(store.state.project_path.as_deref()))
+        .or_else(|| {
+            projects
+                .iter()
+                .find(|p| p.source.is_git())
+                .map(|p| p.path.clone())
+        })
+}
+
+fn tracker_id(
+    anchor: Anchor,
+    project: Option<&str>,
+    practice_merged: bool,
+    nav: &Navigation,
+    cx: &App,
+) -> Option<String> {
     match anchor {
         Anchor::ProjectsAdd => Some("projects-add".into()),
         Anchor::SidebarProject => project.map(|p| {
@@ -810,10 +1008,17 @@ fn tracker_id(anchor: Anchor, project: Option<&str>, nav: &Navigation, cx: &App)
         }
         Anchor::LeadDockHeader => Some(format!("{}-header", dock_prefix(nav, cx))),
         Anchor::LeadDockExpand => Some("lead-dock-expand".into()),
-        Anchor::LeadDockRemote => Some(format!("{}-remote", dock_prefix(nav, cx))),
         Anchor::LeadPanelRunning => Some("lead-panel-running".into()),
         Anchor::LeadPanelHost => Some("lead-panel-host".into()),
         Anchor::LeadPanelEdge => Some("lead-panel-edge".into()),
+        Anchor::PracticeReview => Some("queue-cards:review".into()),
+        Anchor::PracticeOk => Some(if practice_merged {
+            "queue-cards:merged".into()
+        } else {
+            "queue-cards:waiting".into()
+        }),
+        Anchor::ProjectSettingsCheck => Some("psettings-check-section".into()),
+        Anchor::ProjectSettingsMerge => Some("psettings-nav:merge".into()),
     }
 }
 
@@ -825,7 +1030,6 @@ fn dock_prefix(nav: &Navigation, cx: &App) -> &'static str {
     }
 }
 
-/// `ProjectPage`'s `agent.tab`: a PTY agent's tab or a session's.
 fn agent_tab(tab: &crate::tabs::tree::Tab) -> bool {
     let key = tab.spec.key.as_deref();
     match tab.spec.kind.as_str() {
@@ -835,7 +1039,6 @@ fn agent_tab(tab: &crate::tabs::tree::Tab) -> bool {
     }
 }
 
-/// `reveal("tourAgentTab")`: the task agent's tab, else an agent tab in the task's workstream.
 fn reveal_agent(
     nav: &mut Navigation,
     project: &str,
@@ -877,7 +1080,6 @@ fn reveal_agent(
     }
 }
 
-/// The step's body text with each `{chord:<id>}` replaced, and the replaced ranges.
 fn chords(text: &str) -> (String, Vec<std::ops::Range<usize>>) {
     let parts = chord_parts(text, cfg!(target_os = "macos"));
     let out = parts.iter().map(|(part, _)| part.as_str()).collect();
@@ -894,7 +1096,6 @@ fn chords(text: &str) -> (String, Vec<std::ops::Range<usize>>) {
     (out, ranges)
 }
 
-/// `text` as literal runs and replaced chords, in order; a marker with no `}` stays literal.
 fn chord_parts(text: &str, mac: bool) -> Vec<(String, bool)> {
     let marker = text
         .split_once("{chord:")

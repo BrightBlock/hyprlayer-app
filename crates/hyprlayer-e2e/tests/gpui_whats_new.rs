@@ -5,14 +5,12 @@
 
 use std::time::Duration;
 
-use gpui::AppContext as _;
 use hyprlayer_client::client_identity::LEGACY_CLIENT_ID;
 use hyprlayer_desktop::features::tour::release_notes::{self, Release};
 use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::desktop::{RELEASE_NOTES_FILE, Shell, page, painted, release, release_split};
 use hyprlayer_e2e::flows::onboard_and_import;
 use hyprlayer_e2e::{Journey, Sandbox, Server, Value, json};
-use hyprlayer_ui::track::Tracker;
 
 const SETTLE: Duration = Duration::from_secs(30);
 
@@ -67,42 +65,8 @@ fn open_settings(shell: &mut Shell) -> bool {
     clicked && listed && shell.click("settings-nav:about")
 }
 
-/// The highlight is the tracked control grown by 2px on every side, as far as the window shows.
-fn outlines(shell: &mut Shell, id: &str) -> bool {
-    let window = shell.window;
-    let view = shell
-        .cx
-        .update_window(window.into(), |_, window, _| window.viewport_size())
-        .ok();
-    let (anchor, highlight) = shell
-        .cx
-        .read(|cx| (Tracker::find(cx, id), Tracker::find(cx, "tour-highlight")));
-    let near = |x: gpui::Pixels, y: gpui::Pixels| (f32::from(x) - f32::from(y)).abs() < 0.5;
-    match (anchor, highlight, view) {
-        (Some(a), Some(h), Some(view)) => {
-            let grown = gpui::Bounds::new(
-                gpui::point(a.origin.x - gpui::px(2.0), a.origin.y - gpui::px(2.0)),
-                gpui::size(a.size.width + gpui::px(4.0), a.size.height + gpui::px(4.0)),
-            );
-            let want = grown.intersect(&gpui::Bounds::new(
-                gpui::point(gpui::px(0.0), gpui::px(0.0)),
-                view,
-            ));
-            near(h.origin.x, want.origin.x)
-                && near(h.origin.y, want.origin.y)
-                && near(h.size.width, want.size.width)
-                && near(h.size.height, want.size.height)
-        }
-        _ => false,
-    }
-}
-
 fn connected(d: &Value) -> bool {
     d["connection"]["state"] == json!("connected")
-}
-
-fn on_disk(shell: &Shell, done: impl Fn(&Value) -> bool) -> Value {
-    on_disk_at(&shell.tour_file(), done)
 }
 
 /// The store on disk once its writer has caught up with `done`.
@@ -157,7 +121,6 @@ fn gpui_whats_new() {
         decided
             && !painted(&d, "release-notes")
             && !painted(&d, "whats-new")
-            && tour(&d)["cardOpen"] == json!(false)
             && notes(&d)["seenVersion"] == json!(RC1)
             && disk["seenVersion"] == json!(RC1),
         json!({ "seenVersion": notes(&d)["seenVersion"], "onDisk": disk["seenVersion"] }),
@@ -203,9 +166,9 @@ fn gpui_whats_new() {
         json!({}),
     );
     j.guard(
-        "the tour's own card stays closed",
-        tour(&d)["cardOpen"] == json!(false) && !painted(&d, "whats-new"),
-        json!({ "cardOpen": tour(&d)["cardOpen"] }),
+        "the release notes card offers Take the Merge queue tour and no Feature tours card",
+        painted(&d, "release-notes-tours") && !painted(&d, "whats-new"),
+        json!({ "tourButton": painted(&d, "release-notes-tours") }),
     );
 
     j.step("its ✕ settles this version, and a relaunch shows no card");
@@ -318,7 +281,7 @@ fn gpui_whats_new() {
     );
     shell.chord("nav.back");
 
-    j.step("Help › What's new opens this build's notes, and Feature tours the tour's card");
+    j.step("Help › What's new opens this build's notes, and Take the Merge queue tour starts it");
     let picked = help(&mut shell, "What's New", "help.whatsNew");
     let (shown, d) = shell.wait(SETTLE, |d| painted(d, "release-notes"));
     j.guard(
@@ -327,90 +290,27 @@ fn gpui_whats_new() {
         json!({ "label": notes(&d)["shown"]["label"] }),
     );
     shell.click("release-notes-tours");
-    let (opened, d) = shell.wait(SETTLE, |d| painted(d, "whats-new"));
-    let rows = ["wn.remote", "wn.resume", "wn.server"].map(|id| format!("whats-new-show:{id}"));
-    j.guard(
-        "it lists the three help steps, with the walkthrough on top",
-        opened
-            && !painted(&d, "release-notes")
-            && tour(&d)["card"]["since"] == json!("0.8.24")
-            && tour(&d)["card"]["replay"] == json!(false)
-            && rows.iter().all(|r| painted(&d, r))
-            && painted(&d, "whats-new-walkthrough"),
-        json!({ "card": tour(&d)["card"] }),
-    );
-    let icons: Vec<Value> = tour(&d)["card"]["rows"]
-        .as_array()
-        .map(|rows| rows.iter().map(|r| r["icon"].clone()).collect())
-        .unwrap_or_default();
-    j.guard(
-        "each row takes `WhatsNewCard`'s icon, a phone for Remote Control",
-        icons == [json!("LeadRemote"), json!("History"), json!("Server")],
-        json!({ "icons": icons }),
-    );
-    shell.click("whats-new-later");
-    let (closed, d) = shell.wait(SETTLE, |d| tour(d)["cardOpen"] == json!(false));
-    let disk = on_disk(&shell, |v| v["lastSeenVersion"] == json!(RC1));
-    j.guard(
-        "Later closes it and records this version as seen, in memory and on disk",
-        closed
-            && !painted(&d, "whats-new")
-            && tour(&d)["lastSeenVersion"] == json!(RC1)
-            && disk["lastSeenVersion"] == json!(RC1),
-        json!({ "lastSeenVersion": tour(&d)["lastSeenVersion"], "onDisk": disk["lastSeenVersion"] }),
-    );
-
-    j.step("Feature tours replays the newest version once nothing is new");
-    let picked = help(&mut shell, "What's New", "help.whatsNew");
-    let (shown, _) = shell.wait(SETTLE, |d| painted(d, "release-notes"));
-    shell.click("release-notes-tours");
-    let (replayed, d) = shell.wait(SETTLE, |d| painted(d, "whats-new"));
-    j.guard(
-        "the card shows the newest version's steps as a replay",
-        picked
-            && shown
-            && replayed
-            && tour(&d)["card"]["replay"] == json!(true)
-            && tour(&d)["card"]["label"] == json!("FEATURE TOURS"),
-        json!({ "card": tour(&d)["card"] }),
-    );
-
-    j.step("Show me starts what's new at that step, pointing at its control");
-    shell.click("whats-new-show:wn.server");
-    let (anchored, d) = shell.wait(SETTLE, |d| {
-        tour(d)["active"]["search"] == json!("found") && painted(d, "tour-highlight")
+    let (started, d) = shell.wait(SETTLE, |d| {
+        tour(d)["active"]["path"] == json!("mergeQueue")
+            && tour(d)["active"]["step"] == json!("mq.intro")
+            && painted(d, "tour-coach")
     });
-    let around = outlines(&mut shell, "status");
     j.guard(
-        "the step is the server button's, anchored at the status bar's Server",
-        anchored
-            && tour(&d)["active"]["path"] == json!("whatsNew")
-            && tour(&d)["active"]["step"] == json!("wn.server")
-            && tour(&d)["active"]["index"] == json!(2)
-            && tour(&d)["active"]["total"] == json!(3)
-            && tour(&d)["active"]["target"] == json!("status"),
-        json!({ "active": { "step": tour(&d)["active"]["step"], "index": tour(&d)["active"]["index"], "total": tour(&d)["active"]["total"], "target": tour(&d)["active"]["target"] } }),
+        "Take the Merge queue tour closes the notes card and opens the practice board at step 1",
+        started
+            && !painted(&d, "release-notes")
+            && tour(&d)["practice"] == json!(true)
+            && tour(&d)["active"]["total"] == json!(6),
+        json!({ "active": tour(&d)["active"], "practice": tour(&d)["practice"] }),
     );
+    shell.click("tour-skip-tour");
+    let (ended, d) = shell.wait(SETTLE, |d| {
+        tour(d)["mergeQueue"]["status"] == json!("skipped")
+    });
     j.guard(
-        "the highlight outlines the button 2px out, and the card has closed",
-        around && !painted(&d, "whats-new"),
-        json!({}),
-    );
-    j.guard(
-        "the coach mark sits above it",
-        tour(&d)["view"]["side"] == json!("top") && painted(&d, "tour-coach"),
-        json!({ "side": tour(&d)["view"]["side"] }),
-    );
-    shell.click("tour-next");
-    let (done, d) = shell.wait(SETTLE, |d| tour(d)["whatsNew"]["status"] == json!("done"));
-    j.guard(
-        "Done on the last step finishes what's new and marks its features seen",
-        done && tour(&d)["seen"].as_array().is_some_and(|s| {
-            ["server.button", "agents.resume", "lead.remoteControl"]
-                .iter()
-                .all(|f| s.contains(&json!(f)))
-        }),
-        json!({ "whatsNew": tour(&d)["whatsNew"]["status"], "seen": tour(&d)["seen"] }),
+        "Skip tour ends the Merge queue tour and leaves practice mode",
+        ended && tour(&d)["active"].is_null() && tour(&d)["practice"] == json!(false),
+        json!({ "mergeQueue": tour(&d)["mergeQueue"]["status"] }),
     );
 
     j.step("each release candidate shows its own notes, then the release shows its");

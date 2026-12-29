@@ -3,9 +3,11 @@
 
 use std::sync::LazyLock;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, AppContext as _, Context, Div, Entity, FontStyle, HighlightStyle, Hsla, IntoElement,
-    ParentElement as _, Styled as _, Window, div,
+    App, AppContext as _, Context, Div, Entity, FontStyle, HighlightStyle, Hsla,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Styled as _, Window,
+    div,
 };
 use gpui_component::input::TextDecoration;
 use hyprlayer_ui::input::{Textarea, TextareaState};
@@ -106,7 +108,7 @@ fn rows(state: &Entity<TextareaState>, cx: &App) -> usize {
 }
 
 /// The gutter and the field, framed as one `rounded-lg` box on the surface.
-pub fn editor(id: String, state: &Entity<TextareaState>, cx: &App) -> Div {
+pub fn editor(id: String, state: &Entity<TextareaState>, read_only: bool, cx: &App) -> Div {
     let t = tokens(cx);
     let rows = rows(state, cx);
     // An empty script numbers no lines, so its placeholder never reads as saved content.
@@ -157,6 +159,14 @@ pub fn editor(id: String, state: &Entity<TextareaState>, cx: &App) -> Div {
                     .min_w_0()
                     .overflow_hidden()
                     .child(field.into_any_element()),
-            ),
+            )
+            .when(read_only, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+                )
+            }),
     )
 }

@@ -4,8 +4,8 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, Bounds, Context, Div, ElementId, Entity, Focusable as _, FontWeight,
     HighlightStyle, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels,
-    Render, SharedString, Size, Stateful, StatefulInteractiveElement as _, Styled as _, StyledText,
-    Window, canvas, div, relative, svg,
+    Render, Size, Stateful, StatefulInteractiveElement as _, Styled as _, StyledText, Window,
+    canvas, div, relative, svg,
 };
 use hyprlayer_ui::art;
 use hyprlayer_ui::elevation;
@@ -13,11 +13,11 @@ use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
 use hyprlayer_ui::scale::{BASE_REM, zpx};
 use hyprlayer_ui::theme::{Ground, Tokens, scrim, tokens};
-use hyprlayer_ui::track::{Anchors, tracked};
+use hyprlayer_ui::track::{AnchorRect, Anchors, tracked};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{Value, json};
 
-use super::place::{MARGIN, Placement, grow, is_visible, place_coach};
+use super::place::{MARGIN, Placement, is_visible, place_coach, ring_bounds};
 use super::release_notes::SHOWN_NOTES;
 use super::steps::{self, Need, Side, Step, TourPath, TryIt};
 use super::{Frame, Search, Tour, Unmet, step_body};
@@ -69,33 +69,16 @@ impl Fix {
     }
 }
 
-/// What the coach mark drew last frame, for the dump.
 pub(super) struct Shown {
     notice: Option<String>,
     fix: Option<Fix>,
     anchored: Option<Bounds<Pixels>>,
+    ring: Option<Bounds<Pixels>>,
     also: Option<Bounds<Pixels>>,
+    also_ring: Option<Bounds<Pixels>>,
     placement: Option<Placement>,
     intro: bool,
     can_advance: bool,
-}
-
-pub(super) fn row_icon(id: &str) -> Key {
-    match id {
-        "wn.remote" => Key::LeadRemote,
-        "wn.resume" => Key::History,
-        "wn.server" => Key::Server,
-        _ => Key::Info,
-    }
-}
-
-/// A replay is the feature tours, opened on purpose, so it names no release: the release's own
-/// notes carry that. The version keeps its own case: an uppercased `-rc.3` reads as a different tag.
-pub(super) fn card_label(c: &super::selection::CardContent) -> String {
-    match c.replay {
-        true => "FEATURE TOURS".to_string(),
-        false => format!("NEW SINCE {}", c.since),
-    }
 }
 
 pub(super) fn release_label(e: &hyprlayer_models::ReleaseNotes) -> String {
@@ -478,12 +461,19 @@ impl Tour {
         let key = run.key;
         let intro = step.anchor.is_none();
         let (search, also_rect, panel) = (run.anchor, run.also, run.panel);
-        let anchored = match search {
-            Search::Found(b) => Some(b),
+        let viewport = run.layer.unwrap_or_else(|| window.viewport_size());
+        let zoom = f32::from(window.rem_size()) / BASE_REM;
+        let found_rect = match search {
+            Search::Found(r) => Some(r),
             _ => None,
         };
+        let hole = found_rect.and_then(|r| ring_bounds(r.visible, r.clip, viewport, zoom));
+        let anchored = found_rect.filter(|_| hole.is_some()).map(|r| r.visible);
         let blocked = unmet.is_some() || finished;
-        let missing = !blocked && !intro && search == Search::Missing && !step.anchor_optional;
+        let missing = !blocked
+            && !intro
+            && (search == Search::Missing || (found_rect.is_some() && hole.is_none()))
+            && !step.anchor_optional;
         let notice = match &unmet {
             _ if finished => Some(
                 "The agent has already finished, and the Lead archived its workstream, so its tab is closed."
@@ -509,24 +499,30 @@ impl Tour {
             .map(|u| Fix::for_need(u.need))
             .or(missing.then_some(Fix::TakeMeThere));
         let can_advance = step.try_it.is_none() || done;
-        // The layer, not the window: on Linux the window's bounds take in the frame's shadow.
-        let viewport = run.layer.unwrap_or_else(|| window.viewport_size());
-        let width = if intro { INTRO_WIDTH } else { WIDTH };
-        // Placed in CSS px, as the coach and its caret are drawn.
-        let zoom = f32::from(window.rem_size()) / BASE_REM;
-        let placement = anchored.zip(panel).map(|(rect, panel)| {
+        let base_width = if intro { INTRO_WIDTH } else { WIDTH };
+        let placement = hole.zip(panel).map(|(ring, panel)| {
             place_coach(
-                css_bounds(rect, zoom),
+                css_bounds(ring, zoom),
                 css_size(panel, zoom),
+                base_width,
                 step.side,
                 css_size(viewport, zoom),
             )
         });
+        let also_ring = hole
+            .and(also_rect)
+            .filter(|_| step.also.is_some())
+            .and_then(|r| ring_bounds(r.visible, r.clip, viewport, zoom));
         self.shown = Some(Shown {
             notice: notice.clone(),
             fix,
             anchored,
-            also: anchored.and(also_rect).filter(|_| step.also.is_some()),
+            ring: hole,
+            also: anchored
+                .and(also_rect)
+                .filter(|_| step.also.is_some())
+                .map(|r| r.visible),
+            also_ring,
             placement,
             intro,
             can_advance,
@@ -537,9 +533,15 @@ impl Tour {
                 move |bounds, _, cx| {
                     let find = |id: &Option<String>| {
                         id.as_deref()
-                            .and_then(|id| Anchors::find(cx, id))
-                            .map(|b| Bounds::new(b.origin - bounds.origin, b.size))
-                            .filter(|b| is_visible(*b, bounds.size))
+                            .and_then(|id| Anchors::find_rect(cx, id))
+                            .map(|r| AnchorRect {
+                                visible: Bounds::new(
+                                    r.visible.origin - bounds.origin,
+                                    r.visible.size,
+                                ),
+                                clip: Bounds::new(r.clip.origin - bounds.origin, r.clip.size),
+                            })
+                            .filter(|r| is_visible(r.visible, bounds.size))
                     };
                     let (anchor, also) = (find(&target), find(&also_target));
                     let layer = bounds.size;
@@ -559,27 +561,26 @@ impl Tour {
 
         let view = css_size(viewport, zoom);
         let (view_w, view_h) = (f32::from(view.width), f32::from(view.height));
-        // A zoomed or short window can be shorter than the coach: its body scrolls instead.
-        let max_height =
-            match (anchored, placement) {
-                (Some(anchor), Some(p)) => (view_h - 2.0 * MARGIN).min(
-                    super::place::max_height_for(css_bounds(anchor, zoom), p.side, view),
-                ),
-                _ => view_h - 2.0 * MARGIN,
-            }
-            .max(0.0);
-        let (left, top) = match (anchored, placement) {
-            (Some(_), Some(p)) => (p.left, p.top),
-            (Some(_), None) => (-10000.0, 0.0),
+        let (width, max_height, left, top) = match (hole, placement) {
+            (Some(_), Some(p)) => (p.width, p.max_height, p.left, p.top),
+            (Some(_), None) => (
+                base_width.min((view_w - 2.0 * MARGIN).max(0.0)),
+                (view_h - 2.0 * MARGIN).max(0.0),
+                -10000.0,
+                0.0,
+            ),
             (None, _) => {
-                let height = panel.map_or(0.0, |p| f32::from(css_size(p, zoom).height));
-                (
-                    ((view_w - width) / 2.0).max(MARGIN),
-                    (view_h * if intro { 0.14 } else { 0.3 })
-                        .round()
-                        .min(view_h - height - MARGIN)
-                        .max(MARGIN),
-                )
+                let width = base_width.min((view_w - 2.0 * MARGIN).max(0.0));
+                let max_height = (view_h - 2.0 * MARGIN).max(0.0);
+                let height = panel
+                    .map_or(0.0, |p| f32::from(css_size(p, zoom).height))
+                    .min(max_height);
+                let left = ((view_w - width) / 2.0).max(MARGIN);
+                let top = (view_h * if intro { 0.14 } else { 0.3 })
+                    .round()
+                    .min((view_h - height - MARGIN).max(MARGIN))
+                    .max(MARGIN);
+                (width, max_height, left, top)
             }
         };
         let panel_probe = {
@@ -597,16 +598,20 @@ impl Tour {
             .inset_0()
         };
         let last = tour.index + 1 == tour.steps.len();
-        let next_label = match (last, tour.path) {
-            (true, TourPath::FirstRun) => "Finish",
-            (true, TourPath::WhatsNew) => "Done",
-            (false, _) => "Next",
-        };
+        let next_label = if last { "Finish" } else { "Next" };
         let total = tour.steps.len();
+        let compact = width < 240.0;
+        let seg_w = if compact {
+            12.0
+        } else if total > 6 {
+            11.0
+        } else {
+            18.0
+        };
         let segments = (0..total).map(|i| {
             div()
                 .h(zpx(3.0))
-                .w(zpx(if total > 6 { 11.0 } else { 18.0 }))
+                .w(zpx(seg_w))
                 .rounded(zpx(1.0))
                 .bg(match i.cmp(&tour.index) {
                     std::cmp::Ordering::Less => t.ok,
@@ -616,25 +621,38 @@ impl Tour {
         });
         let header = div()
             .flex()
-            .items_center()
-            .gap(zpx(10.0))
+            .flex_col()
+            .gap(zpx(6.0))
             .pt(zpx(12.0))
             .pr(zpx(8.0))
             .pl(zpx(16.0))
             .child(
                 div()
-                    .typed(Type::Label)
-                    .text_color(t.ink_dim)
-                    .whitespace_nowrap()
-                    .child(label(tour.path, tour.index, total)),
+                    .flex()
+                    .items_center()
+                    .gap(zpx(10.0))
+                    .min_w_0()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .typed(Type::Label)
+                            .text_color(t.ink_dim)
+                            .child(label(tour.path, tour.index, total)),
+                    )
+                    .when(!compact, |el| {
+                        el.child(div().flex().gap(zpx(3.0)).children(segments.clone()))
+                    })
+                    .child(div().flex_1())
+                    .child(tracked(
+                        "tour-pause",
+                        close_button("tour-pause", t)
+                            .on_click(cx.listener(|this, _, _, cx| this.pause(cx))),
+                    )),
             )
-            .child(div().flex().gap(zpx(3.0)).children(segments))
-            .child(div().flex_1())
-            .child(tracked(
-                "tour-pause",
-                close_button("tour-pause", t)
-                    .on_click(cx.listener(|this, _, _, cx| this.pause(cx))),
-            ));
+            .when(compact, |el| {
+                el.child(div().flex().gap(zpx(3.0)).children(segments))
+            });
         let body = div()
             .mt(zpx(6.0))
             .flex()
@@ -701,6 +719,7 @@ impl Tour {
         let path = tour.path;
         let footer = div()
             .flex()
+            .when(compact, |el| el.flex_wrap().justify_between())
             .items_center()
             .gap(zpx(6.0))
             .pt(zpx(14.0))
@@ -715,7 +734,7 @@ impl Tour {
                     }))
                     .child("Skip tour"),
             ))
-            .child(div().flex_1())
+            .when(!compact, |el| el.child(div().flex_1()))
             .when(tour.index > 0, |el| {
                 el.child(tracked(
                     "tour-back",
@@ -755,17 +774,12 @@ impl Tour {
                 .flex()
                 .flex_col()
                 .child(panel_probe)
-                .children(
-                    anchored
-                        .zip(placement)
-                        .map(|(_, p)| caret(p.side, p.caret, t)),
-                )
+                .children(hole.zip(placement).map(|(_, p)| caret(p.side, p.caret, t)))
                 .child(header)
                 .child(content)
                 .child(footer),
         );
-        let highlight = anchored.map(|rect| {
-            let hole = grow(rect, 2.0);
+        let highlight = hole.map(|hole| {
             let (w, h) = (viewport.width, viewport.height);
             let (x0, y0) = (hole.origin.x, hole.origin.y);
             let (x1, y1) = (x0 + hole.size.width, y0 + hole.size.height);
@@ -788,7 +802,6 @@ impl Tour {
                 .child(shade(x1, y0, w - x1, y1 - y0))
                 .child(tracked(
                     "tour-highlight",
-                    // Tracked outside its border, so its bounds are the outline's.
                     div()
                         .absolute()
                         .left(x0)
@@ -805,51 +818,50 @@ impl Tour {
                         ),
                 ))
         });
-        // Tracker rects are window pixels; the chip's CSS-px offsets follow the zoom.
         let rem = window.rem_size();
         let css = |v: f32| zpx(v).to_pixels(rem);
-        let also = anchored
-            .and(also_rect)
-            .zip(step.also.as_ref())
-            .map(|(rect, also)| {
-                let above = rect.origin.y > css(32.0);
-                let outline = grow(rect, 2.0);
-                let right = (viewport.width - (rect.origin.x + rect.size.width)).max(css(8.0));
-                div()
-                    .absolute()
-                    .inset_0()
-                    .child(
-                        div()
-                            .absolute()
-                            .left(outline.origin.x)
-                            .top(outline.origin.y)
-                            .w(outline.size.width)
-                            .h(outline.size.height)
-                            .rounded(zpx(5.0))
-                            .border_1()
-                            .border_dashed()
-                            .border_color(t.ink_dim),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .right(right)
-                            .when(above, |el| el.top(rect.origin.y - css(28.0)))
-                            .when(!above, |el| {
-                                el.top(rect.origin.y + rect.size.height + css(6.0))
-                            })
-                            .px(zpx(6.0))
-                            .py(zpx(2.0))
-                            .rounded(zpx(3.0))
-                            .border_1()
-                            .border_color(t.edge)
-                            .bg(t.panel)
-                            .typed(Type::Meta)
-                            .whitespace_nowrap()
-                            .text_color(t.ink_2)
-                            .child(also.label),
-                    )
-            });
+        let also = also_ring.zip(step.also.as_ref()).map(|(outline, also)| {
+            let above = outline.origin.y > css(32.0);
+            let right = (viewport.width - (outline.origin.x + outline.size.width)).max(css(8.0));
+            div()
+                .absolute()
+                .inset_0()
+                .child(tracked(
+                    "tour-also-highlight",
+                    div()
+                        .absolute()
+                        .left(outline.origin.x)
+                        .top(outline.origin.y)
+                        .w(outline.size.width)
+                        .h(outline.size.height)
+                        .rounded(zpx(5.0))
+                        .border_1()
+                        .border_dashed()
+                        .border_color(t.ink_dim),
+                ))
+                .children((!also.label.is_empty()).then(|| {
+                    let chip_top = if above {
+                        (outline.origin.y - css(28.0)).max(css(MARGIN))
+                    } else {
+                        (outline.origin.y + outline.size.height + css(6.0))
+                            .min((viewport.height - css(28.0) - css(MARGIN)).max(css(MARGIN)))
+                    };
+                    div()
+                        .absolute()
+                        .right(right)
+                        .top(chip_top)
+                        .px(zpx(6.0))
+                        .py(zpx(2.0))
+                        .rounded(zpx(3.0))
+                        .border_1()
+                        .border_color(t.edge)
+                        .bg(t.panel)
+                        .typed(Type::Meta)
+                        .whitespace_nowrap()
+                        .text_color(t.ink_2)
+                        .child(also.label)
+                }))
+        });
         Some(
             div()
                 .absolute()
@@ -862,253 +874,6 @@ impl Tour {
                 .children(also)
                 .child(coach)
                 .into_any_element(),
-        )
-    }
-
-    fn render_card(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let content = self.card();
-        if !self.store.card_open || content.steps.is_empty() {
-            return None;
-        }
-        let t = tokens(cx);
-        let shown: Vec<&'static Step> = content.steps.clone();
-        let since0 = shown[0].since;
-        let intro = steps::card_intro(since0);
-        let also = steps::also_new(since0);
-        let header = div()
-            .flex()
-            .items_center()
-            .gap(zpx(8.0))
-            .pt(zpx(12.0))
-            .pr(zpx(8.0))
-            .pl(zpx(16.0))
-            .child(
-                div()
-                    .typed(Type::Label)
-                    .text_color(t.ink_dim)
-                    .child(card_label(&content)),
-            )
-            .child(div().flex_1())
-            .child(tracked("whats-new-dismiss", {
-                let shown = shown.clone();
-                close_button("whats-new-dismiss", t).on_click(cx.listener(move |this, _, _, cx| {
-                    this.update_store(cx, |s| s.dismiss_card(&shown))
-                }))
-            }));
-        let lead_in = match &intro {
-            Some(intro) => {
-                let shown = shown.clone();
-                div()
-                    .px(zpx(16.0))
-                    .pt(zpx(8.0))
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(zpx(10.0))
-                            .child(
-                                div()
-                                    .size(zpx(28.0))
-                                    .flex_none()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded_full()
-                                    .border_1()
-                                    .border_color(t.ink)
-                                    .text_color(t.ink)
-                                    .child(icon(Key::Lead, IconSize::Sm)),
-                            )
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .typed(Type::H3)
-                                    .text_color(t.ink)
-                                    .child(intro.title),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .mt(zpx(10.0))
-                            .typed(Type::Body)
-                            .text_color(t.ink_2)
-                            .child(intro.body),
-                    )
-                    .child(
-                        div().mt(zpx(14.0)).child(tracked(
-                            "whats-new-walkthrough",
-                            sm_button("whats-new-walkthrough", true, true, Ground::Panel, t)
-                                .h(zpx(32.0))
-                                .px(zpx(12.0))
-                                .gap(zpx(8.0))
-                                .justify_center()
-                                .typed(Type::Body)
-                                .font_weight(FontWeight::MEDIUM)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.store.dismiss_card(&shown);
-                                    this.take_the_tour(cx);
-                                }))
-                                .child(icon(Key::Run, IconSize::Xs))
-                                .child("Take the 3-minute walkthrough"),
-                        )),
-                    )
-                    .child(
-                        div()
-                            .mt(zpx(6.0))
-                            .text_center()
-                            .typed(Type::UiSm)
-                            .text_color(t.ink_dim)
-                            .child(intro.note),
-                    )
-                    .child(
-                        div()
-                            .mt(zpx(14.0))
-                            .typed(Type::Label)
-                            .text_color(t.ink_dim)
-                            .child("ALSO NEW"),
-                    )
-            }
-            None => div()
-                .px(zpx(16.0))
-                .pt(zpx(6.0))
-                .pb(zpx(4.0))
-                .typed(Type::Title)
-                .text_color(t.ink)
-                .child("New in this version"),
-        };
-        let rows = shown.iter().map(|step| {
-            let id = step.id;
-            let key = format!("whats-new-show:{id}");
-            let all = shown.clone();
-            let glyph = row_icon(id);
-            div()
-                .flex()
-                .items_start()
-                .gap(zpx(10.0))
-                .border_t_1()
-                .border_color(t.edge_2)
-                .py(zpx(10.0))
-                .child(
-                    div()
-                        .mt(zpx(1.0))
-                        .text_color(t.ink_dim)
-                        .child(icon(glyph, IconSize::Sm)),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .typed(Type::Ui)
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(t.ink)
-                                .child(steps::card_title(id).unwrap_or(step.title)),
-                        )
-                        .child(
-                            div()
-                                .mt(zpx(2.0))
-                                .typed(Type::UiSm)
-                                .text_color(t.ink_dim)
-                                .child(steps::card_line(id).unwrap_or_default()),
-                        ),
-                )
-                .child(tracked(
-                    key.clone(),
-                    div()
-                        .id(SharedString::from(key))
-                        .relative()
-                        .h(zpx(24.0))
-                        .px(zpx(8.0))
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .rounded(zpx(3.0))
-                        .typed(Type::Ui)
-                        .text_color(t.ink_2)
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(t.edge.opacity(0.5)).text_color(t.ink))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.update_store(cx, |s| s.start(TourPath::WhatsNew, &all, Some(id)))
-                        }))
-                        .child("Show me"),
-                ))
-        });
-        let n = shown.len();
-        let footer = div()
-            .flex()
-            .items_center()
-            .gap(zpx(6.0))
-            .pt(zpx(12.0))
-            .pr(zpx(12.0))
-            .pb(zpx(12.0))
-            .pl(zpx(8.0))
-            .child(tracked("whats-new-later", {
-                let shown = shown.clone();
-                text_button("whats-new-later", 28.0, t)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.update_store(cx, |s| s.dismiss_card(&shown))
-                    }))
-                    .child("Later")
-            }))
-            .child(div().flex_1())
-            .when(intro.is_none(), |el| {
-                let all = shown.clone();
-                el.child(tracked(
-                    "whats-new-tour",
-                    sm_button("whats-new-tour", true, true, Ground::Panel, t)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.update_store(cx, |s| s.start(TourPath::WhatsNew, &all, None))
-                        }))
-                        .child(icon(Key::Run, IconSize::Xs))
-                        .child(format!("Take the {n}-step tour")),
-                ))
-            });
-        let dismiss = shown.clone();
-        Some(
-            tracked(
-                "whats-new",
-                card_frame(t, cx)
-                    .id("whats-new")
-                    .track_focus(&self.card_focus)
-                    .occlude()
-                    .max_h_full()
-                    .flex()
-                    .flex_col()
-                    .on_key_down(cx.listener(move |this, e: &KeyDownEvent, _, cx| {
-                        if e.keystroke.key == "escape" {
-                            cx.stop_propagation();
-                            this.update_store(cx, |s| s.dismiss_card(&dismiss));
-                        }
-                    }))
-                    .child(header)
-                    .child(
-                        card_body("whats-new-body")
-                            .child(lead_in)
-                            .child(
-                                div()
-                                    .pr(zpx(12.0))
-                                    .pl(zpx(16.0))
-                                    .flex()
-                                    .flex_col()
-                                    .children(rows),
-                            )
-                            .children(also.map(|a| {
-                                div()
-                                    .border_t_1()
-                                    .border_color(t.edge_2)
-                                    .px(zpx(16.0))
-                                    .pt(zpx(8.0))
-                                    .typed(Type::UiSm)
-                                    .text_color(t.ink_dim)
-                                    .child(format!("Also: {a}"))
-                            })),
-                    )
-                    .child(footer),
-            )
-            .map(card_slot),
         )
     }
 
@@ -1192,10 +957,10 @@ impl Tour {
         });
         let tours = tracked(
             "release-notes-tours",
-            sm_button("release-notes-tours", false, true, Ground::Panel, t)
-                .on_click(cx.listener(|this, _, _, cx| this.show_feature_tours(cx)))
+            sm_button("release-notes-tours", true, true, Ground::Panel, t)
+                .on_click(cx.listener(|this, _, _, cx| this.take_merge_queue_tour(cx)))
                 .child(icon(Key::Run, IconSize::Xs))
-                .child("Feature tours"),
+                .child("Take the Merge queue tour"),
         );
         let footer = div()
             .flex()
@@ -1389,9 +1154,7 @@ impl Render for Tour {
             self.shown = None;
             return root;
         }
-        let card = self
-            .render_card(cx)
-            .or_else(|| self.render_release_card(cx));
+        let card = self.render_release_card(cx);
         // A closed card can't keep focus, or the shell's chords stop reaching it.
         if card.is_none() && self.card_focus.is_focused(window) {
             let shell = self.nav.read(cx).focus_handle(cx);
@@ -1422,7 +1185,9 @@ pub(super) fn dump(tour: &Tour) -> Value {
             "notice": s.notice,
             "fix": s.fix.map(Fix::label),
             "anchored": s.anchored.map(rect),
+            "ring": s.ring.map(rect),
             "also": s.also.map(rect),
+            "alsoRing": s.also_ring.map(rect),
             "side": s.placement.map(|p| p.side.name()),
             "placed": s.placement.map(|p| [p.left, p.top]),
             "intro": s.intro,

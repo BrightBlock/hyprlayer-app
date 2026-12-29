@@ -118,6 +118,7 @@ pub struct QuickSettings {
     workshop: Option<Workshop>,
     /// `useSettingsPopover`'s flag; shown only while connected.
     open: bool,
+    tours_open: bool,
     saved: bool,
     gear: FocusHandle,
     focus: FocusHandle,
@@ -157,6 +158,7 @@ impl QuickSettings {
             io,
             workshop: None,
             open: false,
+            tours_open: false,
             saved: false,
             gear: cx.focus_handle().tab_index(0).tab_stop(true),
             focus: cx.focus_handle(),
@@ -193,6 +195,7 @@ impl QuickSettings {
             return;
         }
         self.open = false;
+        self.tours_open = false;
         self.menus.update(cx, |m, _| m.open = None);
         if let Some(nav) = self.nav.upgrade() {
             nav.update(cx, |n, cx| {
@@ -230,6 +233,7 @@ impl QuickSettings {
             return;
         }
         self.open = true;
+        self.tours_open = false;
         self.saved = false;
         self.restore = window.focused(cx).filter(|f| f != &self.gear);
         match &self.workshop {
@@ -245,6 +249,7 @@ impl QuickSettings {
 
     pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open = false;
+        self.tours_open = false;
         self.menus.update(cx, |m, cx| {
             m.open = None;
             cx.notify();
@@ -345,10 +350,7 @@ impl QuickSettings {
                 let bytes = archived.iter().filter_map(|a| a.info.size_bytes).sum();
                 Some(links::archived_meta(archived.len(), bytes))
             }
-            Destination::Tour => Some(format!(
-                "{} steps",
-                crate::features::tour::first_run_length()
-            )),
+            Destination::Tour => Some(format!("{} tours", crate::features::tour::tour_count())),
             Destination::WhatsNew => {
                 let nav = self.nav.upgrade()?;
                 let tour = nav.read(cx).tour.as_ref()?.upgrade()?;
@@ -375,6 +377,7 @@ impl QuickSettings {
             .collect();
         json!({
             "open": self.shown(cx),
+            "toursOpen": self.tours_open && self.shown(cx),
             "expanded": self.expanded(cx),
             "chord": self.chord(cx),
             "appearance": appearance(self.theme(cx)),
@@ -638,6 +641,15 @@ impl QuickSettings {
                 )
             });
         let el = match go {
+            Some(_) if link.to == Destination::Tour => el
+                .cursor_pointer()
+                .tab_index(0)
+                .hover(move |s| s.bg(hover))
+                .focus_visible(move |s| s.bg(hover))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.tours_open = true;
+                    cx.notify();
+                })),
             Some(go) => el
                 .cursor_pointer()
                 .tab_index(0)
@@ -658,7 +670,115 @@ impl QuickSettings {
         tracked(id, el).into_any_element()
     }
 
+    fn tour_picker_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let t = tokens(cx);
+        let summaries = self
+            .nav
+            .upgrade()
+            .and_then(|nav| nav.read(cx).tour.as_ref()?.upgrade())
+            .map(|tour| tour.read(cx).summaries())
+            .unwrap_or_default();
+        summaries
+            .into_iter()
+            .map(|row| {
+                let (id, glyph) = match row.path {
+                    crate::features::tour::steps::TourPath::FirstRun => {
+                        ("quick-settings:tour:lead-engineer", Key::Lead)
+                    }
+                    crate::features::tour::steps::TourPath::MergeQueue => {
+                        ("quick-settings:tour:merge-queue", Key::PullRequest)
+                    }
+                };
+                let paused = row.paused_at.is_some();
+                let hover = t.edge.opacity(0.5);
+                let path = row.path;
+                let base = div()
+                    .id(id)
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .gap(zpx(10.0))
+                    .h(zpx(36.0))
+                    .pl(zpx(12.0))
+                    .pr(zpx(if paused { 6.0 } else { 12.0 }))
+                    .rounded(zpx(3.0))
+                    .typed(Type::Ui)
+                    .text_color(t.ink_2)
+                    .when(paused, |el| el.bg(t.panel_2))
+                    .cursor_pointer()
+                    .tab_index(0)
+                    .hover(move |s| s.bg(hover))
+                    .focus_visible(move |s| s.bg(hover))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.close(window, cx);
+                        let nav = this.nav.clone();
+                        window.defer(cx, move |_, cx| {
+                            if let Some(tour) = nav
+                                .upgrade()
+                                .and_then(|n| n.read(cx).tour.as_ref()?.upgrade())
+                            {
+                                tour.update(cx, |t, cx| t.open_tour(path, cx));
+                            }
+                        });
+                    }))
+                    .child(div().text_color(t.ink_dim).child(icon(glyph, Size::Sm)))
+                    .child(div().flex_1().text_color(t.ink).child(row.title));
+                let row_el = match row.paused_at {
+                    Some(at) => base
+                        .child(
+                            div()
+                                .typed(Type::Meta)
+                                .text_color(t.ink_dim)
+                                .child(format!("{at} of {}", row.total)),
+                        )
+                        .child(
+                            div()
+                                .h(zpx(24.0))
+                                .px(zpx(8.0))
+                                .flex()
+                                .items_center()
+                                .rounded(zpx(3.0))
+                                .bg(t.accent)
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(t.accent_ink)
+                                .child("Resume"),
+                        ),
+                    None => base
+                        .child(
+                            div()
+                                .typed(Type::Meta)
+                                .text_color(t.ink_dim)
+                                .child(format!("{} steps", row.total)),
+                        )
+                        .when(row.done, |el| {
+                            el.child(div().text_color(t.ok).child(icon(Key::Check, Size::Sm)))
+                        }),
+                };
+                tracked(id, row_el).into_any_element()
+            })
+            .collect()
+    }
+
     fn render_panel(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        if self.tours_open {
+            let rows = self.tour_picker_rows(cx);
+            return tracked(
+                PANEL,
+                bar_panel(cx)
+                    .id(PANEL)
+                    .relative()
+                    .block_mouse_except_scroll()
+                    .child(
+                        div()
+                            .px(zpx(12.0))
+                            .pt(zpx(6.0))
+                            .pb(zpx(4.0))
+                            .child(label("TOURS", cx)),
+                    )
+                    .children(rows),
+            )
+            .focus_trap("quick-settings:trap", &self.focus);
+        }
         let toggles = self.toggles(cx);
         let server_rows = self.server_rows(cx);
         let places: Vec<AnyElement> = PLACES.iter().map(|l| self.link(l, false, cx)).collect();

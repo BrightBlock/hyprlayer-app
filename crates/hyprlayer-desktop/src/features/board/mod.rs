@@ -29,7 +29,7 @@ use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::segmented::{bordered, segment};
 use hyprlayer_ui::theme::{Ground, Tokens, tokens};
-use hyprlayer_ui::track::{Anchors, menu_item, sized_menu, tip, tracked, tracked_with};
+use hyprlayer_ui::track::{Anchors, anchor, menu_item, sized_menu, tip, tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{Value, json};
 
@@ -58,6 +58,7 @@ mod blank;
 mod card;
 mod merge;
 mod picker;
+mod practice;
 mod row;
 mod table;
 
@@ -367,12 +368,17 @@ pub struct BoardView {
     table_selected: Option<String>,
     drag: merge::BoardDrag,
     geometry: merge::ReviewGeometry,
+    board_scroll: ScrollHandle,
     review_scroll: ScrollHandle,
     pending_move: Option<Vec<MergeLine>>,
     suppress_click: bool,
     detail_popover: Option<merge::DetailPopover>,
     pub(super) detail_anchors: merge::DetailAnchors,
     context_menu: Option<WeakEntity<PopupMenu>>,
+    practice: Option<(
+        Entity<crate::features::tour::practice::PracticeBoard>,
+        Subscription,
+    )>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -430,18 +436,104 @@ impl BoardView {
             table_selected: None,
             drag: merge::BoardDrag::Idle,
             geometry: merge::ReviewGeometry::default(),
+            board_scroll: ScrollHandle::new(),
             review_scroll: ScrollHandle::new(),
             pending_move: None,
             suppress_click: false,
             detail_popover: None,
             detail_anchors: Rc::default(),
             context_menu: None,
+            practice: None,
             _subscriptions: subscriptions,
         }
     }
 
+    pub(crate) fn set_practice(
+        &mut self,
+        practice: Option<Entity<crate::features::tour::practice::PracticeBoard>>,
+        cx: &mut Context<Self>,
+    ) {
+        let same = match (&self.practice, &practice) {
+            (Some((cur, _)), Some(next)) => cur.entity_id() == next.entity_id(),
+            (None, None) => true,
+            _ => false,
+        };
+        if same {
+            return;
+        }
+        self.drag = merge::BoardDrag::Idle;
+        self.detail_popover = None;
+        self.context_menu = None;
+        self.pending_move = None;
+        self.review_scroll = ScrollHandle::new();
+        self.board_scroll = ScrollHandle::new();
+        self.practice = practice.map(|p| {
+            let sub = cx.observe(&p, |_, _, cx| cx.notify());
+            (p, sub)
+        });
+        if self.practice.is_none() {
+            self.sync_signal.update(cx, |_, cx| cx.notify());
+        }
+        cx.notify();
+    }
+
+    pub(super) fn is_practice(&self) -> bool {
+        self.practice.is_some()
+    }
+
+    pub(super) fn practice_preview(
+        &self,
+        id: &str,
+        cx: &App,
+    ) -> Option<hyprlayer_models::MergeJoinPreview> {
+        self.practice.as_ref()?.0.read(cx).preview(id)
+    }
+
+    pub(super) fn practice_pr_status(
+        &self,
+        id: &str,
+        cx: &App,
+    ) -> Option<hyprlayer_core::pr::PrStatus> {
+        self.practice.as_ref()?.0.read(cx).pr_status(id)
+    }
+
+    fn lines_for(&self, project: &str, cx: &App) -> Vec<MergeLine> {
+        if let Some((p, _)) = &self.practice {
+            return p.read(cx).lines().to_vec();
+        }
+        self.services
+            .merge_lines
+            .read(cx)
+            .lines_for(project, cx)
+            .to_vec()
+    }
+
+    pub(crate) fn scroll_to_column(
+        &mut self,
+        column: Column,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let max_x = f32::from(self.board_scroll.max_offset().x);
+        if max_x <= 0.0 {
+            return;
+        }
+        let target_x = if column == Column::Merged {
+            max_x
+        } else {
+            let zoom = f32::from(window.rem_size()) / hyprlayer_ui::scale::BASE_REM;
+            let col_idx = Column::ALL.iter().position(|&c| c == column).unwrap_or(0) as f32;
+            let col_right = (24.0 + (col_idx + 1.0) * 214.0 + col_idx * 20.0 + 24.0) * zoom;
+            let board_w = f32::from(self.board_scroll.bounds().size.width);
+            (col_right - board_w).clamp(0.0, max_x)
+        };
+        self.board_scroll
+            .set_offset(gpui::point(gpui::px(-target_x), gpui::px(0.0)));
+        cx.notify();
+    }
+
     fn sync_subscriptions(&mut self, cx: &mut Context<Self>) {
-        if !self.active {
+        if !self.active || self.is_practice() {
             return;
         }
         let Some(project) = self.props.project.clone() else {
@@ -636,6 +728,9 @@ impl BoardView {
     }
 
     fn board_frame(&self, project: &str, nav: Option<&Navigation>, cx: &App) -> BoardFrame {
+        if let Some((p, _)) = &self.practice {
+            return practice::practice_frame(p.read(cx));
+        }
         let all = self.project_workstreams(project, cx);
         let lead = self.lead_for(project, cx);
         let main = lead.as_ref().and_then(|l| l.workstream_id.as_ref());
@@ -843,7 +938,9 @@ impl BoardView {
         let (board, nav) = (cx.weak_entity(), self.nav.clone());
         move |_, _, cx| {
             let suppressed = board
-                .update(cx, |b, _| std::mem::take(&mut b.suppress_click))
+                .update(cx, |b, _| {
+                    b.is_practice() || std::mem::take(&mut b.suppress_click)
+                })
                 .unwrap_or(false);
             if suppressed {
                 return;
@@ -964,12 +1061,7 @@ impl BoardView {
                     self.drag = merge::BoardDrag::Idle;
                     return;
                 };
-                let lines = self
-                    .services
-                    .merge_lines
-                    .read(cx)
-                    .lines_for(&project, cx)
-                    .to_vec();
+                let lines = self.lines_for(&project, cx);
                 let started_in_line = find_entry(&lines, &ws_id).is_some_and(|m| m.in_line);
                 let preview = self.join_preview_for(&ws_id, cx);
                 let order = self.geometry.review_order.borrow().clone();
@@ -1084,12 +1176,7 @@ impl BoardView {
             cx.notify();
             return;
         };
-        let lines = self
-            .services
-            .merge_lines
-            .read(cx)
-            .lines_for(&project, cx)
-            .to_vec();
+        let lines = self.lines_for(&project, cx);
         let matched = find_entry(&lines, &drag.workstream_id);
         let now_in_line = matched.is_some_and(|m| m.in_line);
         if now_in_line != drag.started_in_line
@@ -1129,6 +1216,12 @@ impl BoardView {
         place: MergePlace,
         cx: &mut Context<Self>,
     ) {
+        if let Some((p, _)) = &self.practice {
+            p.update(cx, |p, cx| p.join(&id, &place, cx));
+            self.pending_move = None;
+            cx.notify();
+            return;
+        }
         let (board, nav) = (cx.weak_entity(), self.nav.clone());
         self.services.merge_lines.update(cx, |ml, cx| {
             ml.join(
@@ -1154,6 +1247,12 @@ impl BoardView {
     }
 
     pub(super) fn queue_move(&mut self, id: String, place: MergePlace, cx: &mut Context<Self>) {
+        if let Some((p, _)) = &self.practice {
+            p.update(cx, |p, cx| p.move_entry(&id, &place, cx));
+            self.pending_move = None;
+            cx.notify();
+            return;
+        }
         let (board, nav) = (cx.weak_entity(), self.nav.clone());
         self.services.merge_lines.update(cx, |ml, cx| {
             ml.move_entry(
@@ -1174,6 +1273,11 @@ impl BoardView {
     }
 
     pub(super) fn queue_take_out(&mut self, id: String, cx: &mut Context<Self>) {
+        if let Some((p, _)) = &self.practice {
+            p.update(cx, |p, cx| p.take_out(&id, cx));
+            cx.notify();
+            return;
+        }
         let nav = self.nav.clone();
         self.services.merge_lines.update(cx, |ml, cx| {
             ml.take_out(
@@ -1195,6 +1299,11 @@ impl BoardView {
         approval: MergeApproval,
         cx: &mut Context<Self>,
     ) {
+        if let Some((p, _)) = &self.practice {
+            p.update(cx, |p, cx| p.approve(&approval, cx));
+            cx.notify();
+            return;
+        }
         let nav = self.nav.clone();
         self.services.merge_lines.update(cx, |ml, cx| {
             ml.approve(
@@ -1218,6 +1327,11 @@ impl BoardView {
         approval: Option<MergeApproval>,
         cx: &mut Context<Self>,
     ) {
+        if let Some((p, _)) = &self.practice {
+            p.update(cx, |p, cx| p.resume(cx));
+            cx.notify();
+            return;
+        }
         let nav = self.nav.clone();
         self.services.merge_lines.update(cx, |ml, cx| {
             ml.resume(
@@ -1355,13 +1469,18 @@ impl BoardView {
     ) -> AnyElement {
         let t = tokens(cx);
         let columns = frame.columns();
-        let merged = self
-            .archived
-            .read(cx)
-            .last()
-            .map(|a| merged_today(a, project))
-            .unwrap_or_default();
-        let lead = self.lead_wait(project, frame, cx);
+        let merged = if self.is_practice() {
+            Vec::new()
+        } else {
+            self.archived
+                .read(cx)
+                .last()
+                .map(|a| merged_today(a, project))
+                .unwrap_or_default()
+        };
+        let lead = (!self.is_practice())
+            .then(|| self.lead_wait(project, frame, cx))
+            .flatten();
         let ask = frame.ask.as_ref();
         if !self.drag.is_active() {
             let review_order: Vec<String> = columns
@@ -1383,6 +1502,7 @@ impl BoardView {
             .pt(zpx(12.0))
             .pb(zpx(20.0))
             .overflow_x_scroll()
+            .track_scroll(&self.board_scroll)
             .children(Column::ALL.into_iter().map(|column| {
                 let cards = columns.get(&column).map_or(&[][..], Vec::as_slice);
                 let extra = match column {
@@ -1580,7 +1700,32 @@ impl BoardView {
                     .when(column == Column::Waiting, |list| {
                         list.children(lead.as_ref().map(|w| self.render_lead_card(w, cx)))
                     })
-                    .children(rendered_cards)
+                    .map(|list| {
+                        let queue_wrap =
+                            matches!(column, Column::Review | Column::Waiting | Column::Merged)
+                                && !rendered_cards.is_empty();
+                        if queue_wrap {
+                            let id = format!("queue-cards:{}", column.key());
+                            list.pl_0().child(anchor(
+                                id.clone(),
+                                tracked(
+                                    id,
+                                    div()
+                                        .relative()
+                                        .flex_none()
+                                        .w_full()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(zpx(10.0))
+                                        .when(has_line, |el| el.pl(zpx(merge::LINE_GUTTER)))
+                                        .children(rendered_cards),
+                                ),
+                                cx,
+                            ))
+                        } else {
+                            list.children(rendered_cards)
+                        }
+                    })
                     .when(column == Column::Merged, |list| {
                         let nav = self.nav.clone();
                         list.children(merged.iter().take(MERGED_VISIBLE).map(|a| {
@@ -1835,7 +1980,12 @@ impl Render for BoardView {
             .project(&project, cx)
             .map(|p| p.mapped_name)
             .unwrap_or_default();
-        let view = self.props.view;
+        let practice = self.is_practice();
+        let view = if practice {
+            BoardMode::Board
+        } else {
+            self.props.view
+        };
         let option = |id: &'static str,
                       glyph: Key,
                       name: &'static str,
@@ -1942,6 +2092,11 @@ impl Render for BoardView {
                         }
                     }),
             ));
+        let header = if practice {
+            practice::practice_header(self.nav.clone(), t, cx)
+        } else {
+            header
+        };
         let body = match view {
             BoardMode::Board => self.render_columns(&project, &frame, cx),
             BoardMode::Triage => self.render_triage(&frame, cx),
@@ -2025,7 +2180,7 @@ impl Render for BoardView {
                     .flex()
                     .child(div().flex_1().min_w_0().flex().flex_col().child(body)),
             )
-            .children(frame.branches_line().map(|line| {
+            .children(frame.branches_line().filter(|_| !practice).map(|line| {
                 div()
                     .flex()
                     .flex_none()
@@ -2039,7 +2194,9 @@ impl Render for BoardView {
                     .child(icon(Key::Branch, Size::Xs))
                     .child(line)
             }))
-            .children(lifted)
+            .children(
+                lifted.map(|l| gpui::deferred(l).with_priority(hyprlayer_ui::popover::PAGE_LAYER)),
+            )
             .children(detail_overlay)
             .into_any_element()
     }
@@ -2103,7 +2260,10 @@ impl Navigation {
             return not_found(project, cx);
         }
         let board_props = self.board_props(project);
-        self.board.update(cx, |b, cx| b.sync(board_props, cx));
+        self.board.update(cx, |b, cx| {
+            b.set_practice(None, cx);
+            b.sync(board_props, cx);
+        });
         let dock_props = self.lead_dock_props();
         self.lead_dock.update(cx, |d, cx| d.sync(dock_props, cx));
         let board = self.board.clone();
@@ -2182,7 +2342,44 @@ impl Navigation {
         }
     }
 
+    pub(crate) fn render_practice_board(
+        &mut self,
+        practice: Entity<crate::features::tour::practice::PracticeBoard>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut board_props = self.board_props(crate::features::tour::practice::PRACTICE_PROJECT);
+        board_props.view = BoardMode::Board;
+        self.board.update(cx, |b, cx| {
+            b.set_practice(Some(practice), cx);
+            b.sync(board_props, cx);
+        });
+        let board = self.board.clone();
+        tracked(
+            "board-page",
+            div()
+                .relative()
+                .size_full()
+                .flex()
+                .flex_col()
+                .overflow_hidden()
+                .child(div().flex_1().min_h_0().w_full().child(board)),
+        )
+        .into_any_element()
+    }
+
     pub fn board_dump(&self, cx: &App) -> Value {
+        if self
+            .tour
+            .as_ref()
+            .and_then(WeakEntity::upgrade)
+            .is_some_and(|t| t.read(cx).practice_board().is_some())
+        {
+            return self.board.read(cx).dump(
+                crate::features::tour::practice::PRACTICE_PROJECT,
+                self,
+                cx,
+            );
+        }
         let Some(project) = self.route.project_path() else {
             return Value::Null;
         };
@@ -2206,6 +2403,24 @@ fn build_card_menu(
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) -> (PopupMenu, Option<card::JoinPreviewQuery>) {
+    let Some(board_entity) = board.upgrade() else {
+        return (menu, None);
+    };
+    if let Some((practice, _)) = board_entity.read(cx).practice.as_ref() {
+        let practice = practice.clone();
+        let menu = practice::build_practice_card_menu(
+            menu,
+            &practice,
+            board,
+            id,
+            title,
+            merge_pr,
+            project_path,
+            window,
+            cx,
+        );
+        return (menu, None);
+    }
     let Some(nav) = nav.upgrade() else {
         return (menu, None);
     };
@@ -2233,9 +2448,6 @@ fn build_card_menu(
             ))
         }
         None => menu,
-    };
-    let Some(board_entity) = board.upgrade() else {
-        return (menu, None);
     };
     let needs_preview = {
         let b = board_entity.read(cx);

@@ -151,6 +151,7 @@ pub struct LeadDockView {
     pub(super) lead_asks: HashMap<(String, String), Entity<super::LeadAsk>>,
     pub(super) threads: Entity<LeadThreads>,
     pub(super) props: LeadDockProps,
+    pub(super) panel_scroll: gpui::ScrollHandle,
     aside_project: Option<String>,
     sync_signal: Entity<()>,
     renders: u64,
@@ -349,6 +350,7 @@ impl LeadDockView {
             lead_queue: None,
             lead_asks: HashMap::new(),
             props: LeadDockProps::default(),
+            panel_scroll: gpui::ScrollHandle::new(),
             aside_project: None,
             sync_signal,
             renders: 0,
@@ -358,6 +360,14 @@ impl LeadDockView {
 
     fn poke_sync(&self, cx: &mut Context<Self>) {
         self.sync_signal.update(cx, |_, cx| cx.notify());
+    }
+
+    pub(crate) fn scroll_panel_to(&self, anchor: &str) {
+        match anchor {
+            "lead-panel-host" => self.panel_scroll.scroll_to_bottom(),
+            "lead-panel-running" => self.panel_scroll.set_offset(gpui::Point::default()),
+            _ => {}
+        }
     }
 
     fn ask_key(&self, project: &str, cx: &App) -> (String, String) {

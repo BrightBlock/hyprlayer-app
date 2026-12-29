@@ -2409,6 +2409,15 @@ impl Navigation {
 
 impl Navigation {
     fn render_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        if let Some(practice) = self
+            .tour
+            .as_ref()
+            .and_then(WeakEntity::upgrade)
+            .and_then(|t| t.read(cx).practice_board())
+        {
+            return self.render_practice_board(practice, cx);
+        }
+        self.board.update(cx, |b, cx| b.set_practice(None, cx));
         match self.route.clone() {
             Route::Home => self.dashboard.clone().into_any_element(),
             Route::Library => self.render_library(),

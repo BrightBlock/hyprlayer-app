@@ -4,7 +4,6 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use super::selection::seen_through;
 use super::steps::{self, Step, TourPath};
 use crate::io::Io;
 use crate::persist::{self, Writer};
@@ -52,7 +51,7 @@ pub struct Persisted {
     /// Features whose step was finished or skipped.
     pub seen: Vec<String>,
     pub first_run: Progress,
-    pub whats_new: Progress,
+    pub merge_queue: Progress,
     /// The project the tour last pointed at, so a later step finds it.
     pub project_path: Option<String>,
     /// The workstream the first-run task made.
@@ -74,11 +73,8 @@ pub struct ActiveTour {
 
 pub struct TourStore {
     pub state: Persisted,
-    /// Not persisted: each launch decides it again.
-    pub card_open: bool,
     /// A readable store was there before this launch.
     pub stored_at_launch: bool,
-    version: String,
     writer: Writer,
 }
 
@@ -92,14 +88,15 @@ fn steps_of(p: &Progress) -> Vec<&'static Step> {
 impl TourStore {
     /// Written back at once, as the webview's store persists on every launch: a relaunch
     /// mid-setup then counts as stored.
-    pub fn load(config_dir: &Path, version: &str, io: &Io) -> Self {
+    pub fn load(config_dir: &Path, io: &Io) -> Self {
         let path = config_dir.join(FILE);
-        let (state, stored_at_launch) = persist::load(&path);
+        let (mut state, stored_at_launch) = persist::load::<Persisted>(&path);
+        if state.merge_queue.status == Status::Active {
+            state.merge_queue.status = Status::Paused;
+        }
         let store = Self {
             state,
-            card_open: false,
             stored_at_launch,
-            version: version.to_string(),
             writer: Writer::new(path, io),
         };
         store.save();
@@ -113,14 +110,14 @@ impl TourStore {
     pub fn progress(&self, path: TourPath) -> &Progress {
         match path {
             TourPath::FirstRun => &self.state.first_run,
-            TourPath::WhatsNew => &self.state.whats_new,
+            TourPath::MergeQueue => &self.state.merge_queue,
         }
     }
 
     fn progress_mut(&mut self, path: TourPath) -> &mut Progress {
         match path {
             TourPath::FirstRun => &mut self.state.first_run,
-            TourPath::WhatsNew => &mut self.state.whats_new,
+            TourPath::MergeQueue => &mut self.state.merge_queue,
         }
     }
 
@@ -173,7 +170,6 @@ impl TourStore {
                     .chain(last),
             );
         }
-        self.card_open = false;
         self.save();
     }
 
@@ -206,9 +202,6 @@ impl TourStore {
         let steps = steps_of(self.progress(path));
         self.mark_seen(steps.iter().map(|s| s.feature));
         self.progress_mut(path).status = status;
-        if path == TourPath::WhatsNew {
-            self.state.last_seen_version = Some(seen_through(&self.version, &steps));
-        }
         self.save();
     }
 
@@ -260,12 +253,35 @@ impl TourStore {
         let Some(t) = self.paused() else {
             return;
         };
-        self.progress_mut(t.path).status = Status::Active;
-        let other = self.progress_mut(t.path.other());
+        self.resume_path(t.path);
+    }
+
+    pub fn resume_path(&mut self, path: TourPath) {
+        if self.progress(path).status != Status::Paused {
+            return;
+        }
+        let steps = steps_of(self.progress(path));
+        if steps.get(self.progress(path).index).is_none() {
+            return;
+        }
+        self.progress_mut(path).status = Status::Active;
+        let other = self.progress_mut(path.other());
         if other.status == Status::Active {
             other.status = Status::Paused;
         }
         self.save();
+    }
+
+    pub fn paused_for(&self, path: TourPath) -> Option<ActiveTour> {
+        let p = Some(self.progress(path)).filter(|p| p.status == Status::Paused)?;
+        let steps = steps_of(p);
+        let step = *steps.get(p.index)?;
+        Some(ActiveTour {
+            path,
+            index: p.index,
+            step,
+            steps,
+        })
     }
 
     /// Skip tour: the path ends and its features count as seen.
@@ -281,16 +297,5 @@ impl TourStore {
             self.state.first_run_owed = owed;
             self.save();
         }
-    }
-
-    pub fn open_card(&mut self) {
-        self.card_open = true;
-    }
-
-    /// Later and ✕ both settle this version: the card won't come back on its own.
-    pub fn dismiss_card(&mut self, shown: &[&Step]) {
-        self.card_open = false;
-        self.state.last_seen_version = Some(seen_through(&self.version, shown));
-        self.save();
     }
 }
