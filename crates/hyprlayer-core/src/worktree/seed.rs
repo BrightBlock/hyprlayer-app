@@ -484,7 +484,7 @@ mod confined {
 
         let tmp_name = format!(".hyprlayer-seed-{}", uuid::Uuid::new_v4());
         let c_tmp = to_cstring(OsStr::new(&tmp_name))?;
-        if !try_clone_into(src_file, &dir, &c_tmp)? {
+        if !try_clone_into(src_file, src_meta, &dir, &c_tmp)? {
             let mut tmp_file = open_exclusive(&dir, &c_tmp)?;
             let written = io::copy(src_file, &mut tmp_file)
                 .and_then(|_| copy_mtime(&tmp_file, src_meta))
@@ -518,16 +518,23 @@ mod confined {
     }
 
     #[cfg(target_os = "macos")]
-    fn try_clone_into(src_file: &File, dir: &OwnedFd, c_tmp: &CString) -> io::Result<bool> {
+    fn try_clone_into(
+        src_file: &File,
+        src_meta: &Metadata,
+        dir: &OwnedFd,
+        c_tmp: &CString,
+    ) -> io::Result<bool> {
+        use std::os::macos::fs::MetadataExt;
+        const LOCK_FLAGS: u32 =
+            libc::UF_IMMUTABLE | libc::UF_APPEND | libc::SF_IMMUTABLE | libc::SF_APPEND;
+        if src_meta.st_flags() & LOCK_FLAGS != 0 {
+            return Ok(false);
+        }
         // SAFETY: `src_file` and `dir` are open file descriptors and `c_tmp` is NUL-terminated.
         let rc =
             unsafe { libc::fclonefileat(src_file.as_raw_fd(), dir.as_raw_fd(), c_tmp.as_ptr(), 0) };
         if rc == 0 {
-            if clear_cloned_flags(dir, c_tmp).is_ok() {
-                return Ok(true);
-            }
-            unlink_quiet(dir, c_tmp);
-            return Ok(false);
+            return Ok(true);
         }
         let err = io::Error::last_os_error();
         match err.raw_os_error() {
@@ -544,26 +551,13 @@ mod confined {
         }
     }
 
-    #[cfg(target_os = "macos")]
-    fn clear_cloned_flags(dir: &OwnedFd, c_tmp: &CString) -> io::Result<()> {
-        let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
-        // SAFETY: `dir` is an open directory fd and `c_tmp` is NUL-terminated.
-        let fd = unsafe { libc::openat(dir.as_raw_fd(), c_tmp.as_ptr(), flags) };
-        if fd < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: `openat` returned a valid owned file descriptor.
-        let file = unsafe { OwnedFd::from_raw_fd(fd) };
-        // SAFETY: `file` is an open file descriptor.
-        let rc = unsafe { libc::fchflags(file.as_raw_fd(), 0) };
-        if rc < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(())
-    }
-
     #[cfg(not(target_os = "macos"))]
-    fn try_clone_into(_src_file: &File, _dir: &OwnedFd, _c_tmp: &CString) -> io::Result<bool> {
+    fn try_clone_into(
+        _src_file: &File,
+        _src_meta: &Metadata,
+        _dir: &OwnedFd,
+        _c_tmp: &CString,
+    ) -> io::Result<bool> {
         Ok(false)
     }
 
