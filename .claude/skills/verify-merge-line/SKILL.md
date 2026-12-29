@@ -13,8 +13,7 @@ steps, up to the bounds in the model's `checks()`.
 The model matches the code at commit `c8a25a8f0ab15417f437c640ce4e4f8c90ea86d5`. To see what changed since:
 
 ```sh
-git diff c8a25a8f0ab15417f437c640ce4e4f8c90ea86d5..HEAD -- crates/hyprlayer-core/src/merge_line crates/hyprlayer-core/src/runtime/merge_line \
-  crates/hyprlayer-core/src/store/merge_lines.rs
+cargo xtask verify diff merge-line c8a25a8f0ab15417f437c640ce4e4f8c90ea86d5
 ```
 
 ## The rules

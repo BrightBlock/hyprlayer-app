@@ -551,26 +551,7 @@ to match, run `check.sh`, and change that rule's lines in `expected.txt` to
 Run this from the repo root:
 
 ```sh
-git diff --stat 49f66af266b42c1e08985eb88a2994e3e8208c75 -- \
-  crates/hyprlayer-core/src/runtime/agent_control/pty_agents.rs \
-  crates/hyprlayer-core/src/runtime/agent_control/permission_holds.rs \
-  crates/hyprlayer-core/src/runtime/agent_control/prompts.rs \
-  crates/hyprlayer-core/src/runtime/agent_control/spawn.rs \
-  crates/hyprlayer-core/src/runtime/agent_control/resume.rs \
-  crates/hyprlayer-core/src/runtime/agent_control/claude_tasks.rs \
-  crates/hyprlayer-core/src/runtime/agent_control/rollout.rs \
-  crates/hyprlayer-core/src/runtime/agent_control/opencode_store.rs \
-  crates/hyprlayer-core/src/runtime/agent_control/inject.rs \
-  crates/hyprlayer-core/src/runtime/agent_control/mod.rs \
-  crates/hyprlayer-core/src/runtime/agent_control/codex_remote.rs \
-  crates/hyprlayer-core/src/runtime/terminals.rs \
-  crates/hyprlayer-core/src/store/pty_agents.rs \
-  crates/hyprlayer-server/src/hook.rs \
-  crates/hyprlayer-core/src/runtime/agent_control/opencode_plugin.js \
-  crates/hyprlayer-desktop/src/features/terminal/view/stream.rs \
-  crates/hyprlayer-desktop/src/features/terminal/view/agent.rs \
-  crates/hyprlayer-desktop/src/features/terminal/view/mod.rs \
-  crates/hyprlayer-desktop/src/features/session_extras/pty.rs
+cargo xtask verify diff pty-hook-fold 49f66af266b42c1e08985eb88a2994e3e8208c75
 ```
 
 Anything listed means: read the diff against the tables below. These do not
@@ -836,7 +817,7 @@ also takes the session claude's first statusLine names before its
      `-claude-fixed`.
 3. Run `check.sh`. Update `expected.txt` only for a rule whose verdict the
    change was meant to move, and say so in the PR.
-4. Move the sync commit (the hash in the `git diff` command above and below)
+4. Move the sync commit (the hash in the `verify diff` command above and below)
    forward only after you have read the covered code at the new commit and
    confirmed the models describe it.
 

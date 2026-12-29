@@ -35,6 +35,7 @@ mod smoke;
 mod sweep;
 mod ui;
 mod unit_tests;
+mod verify;
 mod version;
 mod volumes;
 mod windows;
@@ -87,11 +88,14 @@ cargo xtask [--dry-run] <command>
       the shared server, and the Windows test host's prune (`cargo xtask e2e help`).
   e2e smoke <claude|codex|opencode|prompts> [name…] [--exact] [--skip name] [--test-threads n] [--nocapture] [-q]
       The real-CLI driver and PTY prompt smokes, from macOS on the Linux test host: real model calls.
+  verify <affected|all|list|diff|check> [args…]
+      The klaw models this branch reaches (affected), every one (all), the choice without running it (list), an
+      area's code since a commit (diff), and the affected.toml and model review checks (`cargo xtask verify help`).
   setup-mac-signing [--help] ...
       One-time setup of headless signing on the releasing Mac.
   lint [--root <repo>]
       The checks no compiler makes: no private names, signing values or key files in tracked files
-      (from ~/.config/hyprlayer-dev/hosts.env), check-comments, then check-server-compat.
+      (from ~/.config/hyprlayer-dev/hosts.env), check-comments, the klaw model reviews, then check-server-compat.
   check-comments [--base <rev>] [--root <repo>]
       Fails on each comment line the branch adds to a Rust file since its merge-base with origin/main (or
       since <rev>) that no `// WHY:`, `// SAFETY:` or tool-directive marker justifies (AGENTS.md \"Comments\").
@@ -144,6 +148,10 @@ fn main() -> ExitCode {
                 e2e::select::say(format!("{err:#}"));
                 Ok(1)
             }),
+        Some("verify") => repo_root().and_then(|root| {
+            cmd::set_dry_run(dry);
+            verify::run(&root, &rest[1..])
+        }),
         Some("prune-target") => repo_root().and_then(|root| {
             cmd::set_dry_run(dry);
             prune::cli(&root, &rest[1..])

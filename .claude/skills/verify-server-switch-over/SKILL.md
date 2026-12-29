@@ -333,20 +333,7 @@ The names are the variants of `Action` and `DesktopStep`; `(c)` marks a step of 
 A change to any of these files since the sync commit may move the model:
 
 ```sh
-git diff --stat 49f66af266b42c1e08985eb88a2994e3e8208c75 -- \
-  crates/hyprlayer-desktop/src/features/hosts/mod.rs \
-  crates/hyprlayer-desktop/src/features/hosts/update.rs \
-  crates/hyprlayer-models/src/swap.rs \
-  crates/hyprlayer-client/src/swap_record.rs \
-  crates/hyprlayer-client/src/kept_server.rs \
-  crates/hyprlayer-client/src/autostart \
-  crates/hyprlayer-client/src/supervisor.rs \
-  crates/hyprlayer-client/src/provision.rs \
-  crates/hyprlayer-client/src/server_version.rs \
-  crates/hyprlayer-server/src/relay.rs \
-  crates/hyprlayer-server/src/admission.rs \
-  crates/hyprlayer-server/src/dispatch.rs \
-  crates/hyprlayer-server/src/lib.rs
+cargo xtask verify diff server-switch-over 49f66af266b42c1e08985eb88a2994e3e8208c75
 ```
 
 ## When a change is intended

@@ -401,22 +401,7 @@ their rules as `FAIL` on the current code. None was replayed in a running server
 Run this from the repo root:
 
 ```sh
-git diff --stat 49f66af266b42c1e08985eb88a2994e3e8208c75 -- \
-  crates/hyprlayer-core/src/runtime/agent_control/notices.rs \
-  crates/hyprlayer-core/src/runtime/agent_control/wake.rs \
-  crates/hyprlayer-core/src/runtime/agent_control/spawn.rs \
-  crates/hyprlayer-core/src/runtime/agent_control/prompts.rs \
-  crates/hyprlayer-core/src/runtime/agent_control/leads.rs \
-  crates/hyprlayer-server/src/dispatch.rs \
-  crates/hyprlayer-core/src/runtime/sessions/forwarder.rs \
-  crates/hyprlayer-core/src/runtime/sessions/mod.rs \
-  crates/hyprlayer-core/src/runtime/sessions/service.rs \
-  crates/hyprlayer-core/src/runtime/sessions/followup.rs \
-  crates/hyprlayer-core/src/runtime/sessions/goal_loop.rs \
-  crates/hyprlayer-core/src/runtime/mod.rs \
-  crates/hyprlayer-core/src/claude/driver.rs \
-  crates/hyprlayer-core/src/opencode/driver.rs \
-  crates/hyprlayer-models/src/session.rs
+cargo xtask verify diff child-notices 49f66af266b42c1e08985eb88a2994e3e8208c75
 ```
 
 Anything listed means: read the diff against the tables below. These changes
@@ -643,7 +628,7 @@ action, re-run, and say what you changed.
    `-settle` it is finding 9's double tell.
 3. Run `check.sh`. Update `expected.txt` only for a rule whose verdict the
    change was meant to move, and say so in the PR.
-4. Move the sync commit (the hash in the `git diff` command above and below)
+4. Move the sync commit (the hash in the `verify diff` command above and below)
    forward only after you have read the covered code at the new commit and
    confirmed the models describe it.
 
