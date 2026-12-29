@@ -616,6 +616,19 @@ impl SidebarBadge {
     }
 }
 
+pub fn entry_needs_user(matched: EntryMatch<'_>) -> Option<&'static str> {
+    if !matched.in_line {
+        return None;
+    }
+    if entry_needs_ok(matched.entry) {
+        return Some("Merge");
+    }
+    if matched.entry_idx == 0 && matches!(matched.line.state, MergeLineState::Stopped { .. }) {
+        return Some("Resume");
+    }
+    None
+}
+
 pub fn resolve_sidebar_status(
     activity: Option<Activity>,
     ask: Option<String>,
@@ -624,18 +637,8 @@ pub fn resolve_sidebar_status(
     if activity == Some(Activity::NeedsYou) {
         return Some((SidebarBadge::NeedsYou, ask));
     }
-    if let Some(m) = matched
-        && m.in_line
-        && matches!(m.entry.state, MergeEntryState::NeedsOk { .. })
-    {
-        return Some((SidebarBadge::NeedsYou, Some("Merge".to_string())));
-    }
-    if let Some(m) = matched
-        && m.in_line
-        && m.entry_idx == 0
-        && matches!(m.line.state, MergeLineState::Stopped { .. })
-    {
-        return Some((SidebarBadge::NeedsYou, Some("Resume".to_string())));
+    if let Some(label) = matched.and_then(entry_needs_user) {
+        return Some((SidebarBadge::NeedsYou, Some(label.to_string())));
     }
     if activity == Some(Activity::Error) {
         return Some((SidebarBadge::Failed, None));

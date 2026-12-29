@@ -47,9 +47,9 @@ use crate::navigation::Navigation;
 use crate::query::Query;
 use crate::services::{Services, agent_title};
 use crate::state::merge_line::{
-    DragSlot, EntryMatch, LineRole, LineSegment, entry_needs_ok, entry_role, entry_takes_bar,
-    entry_under_test, find_entry, gap_segment, legal_drop_slots, line_segments, merge_foot,
-    queue_number, review_sort_key, waiting_sort_key,
+    DragSlot, EntryMatch, LineRole, LineSegment, entry_needs_ok, entry_needs_user, entry_role,
+    entry_takes_bar, entry_under_test, find_entry, gap_segment, legal_drop_slots, line_segments,
+    merge_foot, queue_number, review_sort_key, waiting_sort_key,
 };
 use crate::state::{BoardView as BoardMode, TableRows};
 use crate::tabs::tree::SESSION;
@@ -287,6 +287,16 @@ impl Triage {
         Self::Idle,
     ];
 
+    fn key(self) -> &'static str {
+        match self {
+            Self::NeedsYou => "needs_you",
+            Self::Failed => "failed",
+            Self::Finished => "finished",
+            Self::Running => "running",
+            Self::Idle => "idle",
+        }
+    }
+
     fn label(self) -> &'static str {
         match self {
             Self::NeedsYou => "Needs you",
@@ -307,6 +317,17 @@ impl Triage {
             Some(A::Working | A::Background) => Self::Running,
             None => Self::Idle,
         }
+    }
+
+    fn for_workstream(frame: &BoardFrame, w: &WorkstreamView) -> Self {
+        if frame
+            .merge_entry_for(w)
+            .and_then(entry_needs_user)
+            .is_some()
+        {
+            return Self::NeedsYou;
+        }
+        Self::of(frame.live_of(&w.item.id).map(|live| live.activity))
     }
 }
 
@@ -1747,9 +1768,7 @@ impl BoardView {
                 let members: Vec<&WorkstreamView> = frame
                     .shown
                     .iter()
-                    .filter(|w| {
-                        Triage::of(frame.live_of(&w.item.id).map(|live| live.activity)) == group
-                    })
+                    .filter(|w| Triage::for_workstream(frame, w) == group)
                     .collect();
                 (!members.is_empty())
                     .then(|| {
@@ -1805,10 +1824,23 @@ impl BoardView {
             }
             _ => None,
         });
+        let triage: serde_json::Map<String, Value> = Triage::ALL
+            .into_iter()
+            .map(|group| {
+                let ids: Vec<String> = frame
+                    .shown
+                    .iter()
+                    .filter(|w| Triage::for_workstream(&frame, w) == group)
+                    .map(|w| w.item.id.clone())
+                    .collect();
+                (group.key().to_string(), json!(ids))
+            })
+            .collect();
         json!({
             "view": self.props.view,
             "branches": (!blank).then(|| frame.branches_line()).flatten(),
             "columns": columns,
+            "triage": triage,
             "leadCard": self.lead_wait(project, &frame, cx).map(|w| json!({ "line": w.line(), "answer": w.answer() })),
             "blank": blank.then(|| self.blank_dump(project, cx)),
             "picker": self.picker_dump(project),
