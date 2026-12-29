@@ -1348,6 +1348,41 @@ async fn antigravity_acp() {
         json!({ "afterGuard": after_guard, "afterPerson": after_person }),
     );
 
+    let prompts_before = agy_stub::prompts(&sandbox).len();
+    send(
+        &mut j,
+        &client,
+        &val_bypass_id,
+        "E2E_NAMELESS_THEN_PUSH",
+        "person-then-guard",
+    )
+    .await;
+    let nameless_asked = recv_until(&mut val_bypass_events, is_permission_ask).await;
+    j.call(
+        &client,
+        Request::RespondPermission {
+            session_id: val_bypass_id.clone(),
+            request_id: find_permission_ask(&nameless_asked)
+                .map(|(request_id, _, _)| request_id)
+                .unwrap_or_default(),
+            allow: false,
+            message: Some("read the plan first".into()),
+        },
+    )
+    .await
+    .expect("respond_permission deny");
+    let both_refused = recv_until(&mut val_bypass_events, is_turn_done).await;
+    let told_after_both: Vec<String> = agy_stub::prompts(&sandbox).split_off(prompts_before + 1);
+    j.guard(
+        "a guard refusal after a person's denial keeps the person's feedback",
+        count_permission_asks(&nameless_asked) == 1
+            && count_permission_asks(&both_refused) == 0
+            && both_refused.last().is_some_and(is_turn_done)
+            && told_after_both
+                == ["The user denied the previous tool call with this feedback: read the plan first"],
+        json!({ "told": told_after_both }),
+    );
+
     let told_before = denials_told(&sandbox);
     send(
         &mut j,

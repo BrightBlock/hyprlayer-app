@@ -432,6 +432,15 @@
         },
         {
           "evidence": {
+            "told": [
+              "The user denied the previous tool call with this feedback: read the plan first"
+            ]
+          },
+          "guard": "a guard refusal after a person's denial keeps the person's feedback",
+          "ok": true
+        },
+        {
+          "evidence": {
             "eventsAfter": 0,
             "told": 5
           },

@@ -1234,9 +1234,11 @@ impl Translator {
                     .push(permission_selected_reply(id, &allow_option_id));
             }
             AskAction::AutoDeny(reason) => {
-                if self.posture.answers_asks() && self.denials_told < MAX_DENIALS_TOLD {
+                if self.posture.answers_asks()
+                    && self.pending_deny_reasons.is_empty()
+                    && self.denials_told < MAX_DENIALS_TOLD
+                {
                     self.denials_told += 1;
-                    self.pending_deny_reasons.clear();
                     self.pending_deny_reasons
                         .push_back(format!("Hyprlayer denied the previous tool call: {reason}"));
                 }

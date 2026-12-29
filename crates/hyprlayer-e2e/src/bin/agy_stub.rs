@@ -227,6 +227,7 @@ enum PermKind {
     AskThenSteer,
     CancelWithAsk,
     HookAsk,
+    NamelessThenPush,
     McpRead,
 }
 
@@ -774,6 +775,11 @@ impl AcpState {
             let msg_id = self.alloc_msg_id();
             self.emit_message_chunk(&msg_id, &reply);
             self.finish_simple_turn(&id, text, reply, 180, 30);
+            return;
+        }
+        if text.contains("E2E_NAMELESS_THEN_PUSH") {
+            let raw_input = json!({ "arg": "anything" });
+            self.open_permission_turn(id, text, "", raw_input, PermKind::NamelessThenPush);
             return;
         }
         if let Some(call) = extract_hook_args(&text, "E2E_KEEPS_TRYING ") {
@@ -1471,6 +1477,16 @@ impl AcpState {
                         let msg_id = self.alloc_msg_id();
                         self.emit_message_chunk(&msg_id, &reply);
                         self.finish_simple_turn(&prompt_rpc_id, prompt_text, reply, 100, 10);
+                    }
+                    PermKind::NamelessThenPush => {
+                        let push = hook_tool_args("run_command", "git push");
+                        self.open_permission_turn(
+                            prompt_rpc_id,
+                            prompt_text,
+                            "run_command",
+                            push,
+                            PermKind::HookAsk,
+                        );
                     }
                     PermKind::HookAsk => {
                         let reply =
