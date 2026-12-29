@@ -160,7 +160,6 @@ impl Transcript {
             Some(Harness::Codex) => sends_now,
             _ => true,
         };
-        self.can_rewind = entry.harness != Some(Harness::Antigravity);
         let mounted = rows::mounted_ids(&built.rows);
         let queued_len = self.queued.len();
         let keep = |key: &str| {
