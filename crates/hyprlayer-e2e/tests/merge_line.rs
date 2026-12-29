@@ -1870,6 +1870,7 @@ async fn merge_line_blocked() {
     };
     let line = until(&c, &project, both).await;
     let held = entry(&line, "red")["state"].clone();
+    let places = ["above", "top"].map(|b| entry(&line, b)["state"]["place"].clone());
     j.guard(
         "it keeps its place and names the check, the one stacked on it waits, and the others pass them",
         held["block"] == json!("checks_failing")
@@ -1877,10 +1878,11 @@ async fn merge_line_blocked() {
             && titles(&line, "inLine") == queue
             && kind(&line, "above") == "waiting"
             && kind(&line, "top") == "waiting"
+            && places == [json!(1), json!(2)]
             && both(&line)
             && fake_gh::merges(&gh.state).len() == 1,
         json!({ "block": held["block"], "detail": held["detail"], "inLine": titles(&line, "inLine"),
-            "above": kind(&line, "above"), "group": line["groups"][0]["workstreamIds"] }),
+            "above": kind(&line, "above"), "places": places, "group": line["groups"][0]["workstreamIds"] }),
     );
 
     j.step("checks turn red after the group was tested, one of them only cancelled");

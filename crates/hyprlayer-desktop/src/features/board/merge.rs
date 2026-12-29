@@ -31,7 +31,7 @@ use crate::features::dashboard::model::compact_age;
 use crate::state::merge_line::{
     DragSlot, EntryMatch, LineRole, LineSegment, MergeCardFoot, MergeCardRight, MergeCardTone,
     can_move_next, current_after_id, entry_needs_ok, entry_under_test, find_entry,
-    has_waiting_entries,
+    has_waiting_entries, number_waiting,
 };
 
 pub(super) const LINE_GUTTER: f32 = 20.0;
@@ -397,12 +397,14 @@ pub(super) fn render_drag_gap(height: Pixels, segment: LineSegment, t: &Tokens) 
                 .bg(t.panel.opacity(0.35))
                 .child(render_line_gutter(segment, t)),
         ))
-        .child(render_left_number(
-            LineRole::Active,
-            segment.number,
-            format!("merge-drag-number:{}", segment.number),
-            t,
-        ))
+        .children((segment.number > 0).then(|| {
+            render_left_number(
+                LineRole::Active,
+                segment.number,
+                format!("merge-drag-number:{}", segment.number),
+                t,
+            )
+        }))
         .into_any_element()
 }
 
@@ -1061,11 +1063,7 @@ pub(super) fn optimistic_apply_move(
             .map_or(line.in_line.len(), |p| p + 1),
     };
     line.in_line.insert(insert_at, entry);
-    for (idx, e) in line.in_line.iter_mut().enumerate() {
-        if let MergeEntryState::Waiting { place: p } = &mut e.state {
-            *p = idx as u32 + 1;
-        }
-    }
+    number_waiting(line);
     next
 }
 
@@ -1162,7 +1160,9 @@ pub(super) fn resolve_failure_detail(
         });
     }
     let detail_state = match &entry.state {
-        MergeEntryState::Waiting { .. } => entry.last_failure.as_ref().unwrap_or(&entry.state),
+        MergeEntryState::Waiting { .. } if !entry.github_checks_pending => {
+            entry.last_failure.as_ref().unwrap_or(&entry.state)
+        }
         other => other,
     };
     match detail_state {

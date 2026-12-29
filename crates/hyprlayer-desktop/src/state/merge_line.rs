@@ -26,6 +26,7 @@ use serde_json::{Value, json};
 pub fn queue_number(line: &MergeLine, workstream_id: &str) -> Option<u32> {
     line.in_line
         .iter()
+        .filter(|e| entry_takes_bar(e, true))
         .position(|e| e.workstream_id == workstream_id)
         .map(|i| i as u32 + 1)
 }
@@ -385,6 +386,7 @@ pub fn merge_foot(matched: EntryMatch<'_>, now_ms: f64) -> MergeCardFoot {
             if let Some(foot) = entry
                 .last_failure
                 .as_ref()
+                .filter(|_| !entry.github_checks_pending)
                 .and_then(|failure| failure_foot(failure, entry, now_ms))
             {
                 return foot;
@@ -1364,12 +1366,17 @@ impl MergeLines {
     }
 }
 
-pub fn renumber_waiting(line: &mut MergeLine) {
-    for (idx, entry) in line.in_line.iter_mut().enumerate() {
+pub fn number_waiting(line: &mut MergeLine) {
+    let numbered = line.in_line.iter_mut().filter(|e| entry_takes_bar(e, true));
+    for (idx, entry) in numbered.enumerate() {
         if let MergeEntryState::Waiting { place: p } = &mut entry.state {
             *p = idx as u32 + 1;
         }
     }
+}
+
+pub fn renumber_waiting(line: &mut MergeLine) {
+    number_waiting(line);
     let waiting_ids: Vec<String> = line
         .in_line
         .iter()

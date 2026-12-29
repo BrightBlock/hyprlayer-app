@@ -73,6 +73,10 @@
               "top",
               "apart",
               "later"
+            ],
+            "places": [
+              1,
+              2
             ]
           },
           "guard": "it keeps its place and names the check, the one stacked on it waits, and the others pass them",
