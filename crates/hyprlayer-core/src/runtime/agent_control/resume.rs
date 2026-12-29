@@ -275,10 +275,13 @@ impl AgentControlService<'_> {
     async fn relaunch(&self, row: PtyAgentRow, cause: ResumeCause) -> Result<Resumed> {
         let user = matches!(cause, ResumeCause::User | ResumeCause::Reopen);
         let _slot = match &row.spawned_by {
-            Some(parent) => Some(
-                self.admit_child(parent, "the agent that spawned it")
-                    .await?,
-            ),
+            Some(parent) => {
+                let seat = self.hold_lead_of(parent).await?;
+                Some(
+                    self.admit_child(seat, parent, "the agent that spawned it")
+                        .await?,
+                )
+            }
             None => None,
         };
         let resume = self.resumable(&row).await?;

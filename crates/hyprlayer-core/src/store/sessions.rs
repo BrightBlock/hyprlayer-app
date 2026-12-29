@@ -817,9 +817,12 @@ impl Db {
     pub fn set_session_person_stopped(&self, id: &str, stopped: bool) -> Result<()> {
         self.with(|conn| {
             if !stopped {
+                // WHY: this mark also says a Lead was replaced, so a relaunch alone would seat it again.
                 return conn
                     .execute(
-                        "UPDATE sessions SET person_stopped_at = NULL WHERE id = ?1",
+                        "UPDATE sessions SET person_stopped_at = NULL
+                          WHERE id = ?1 AND NOT EXISTS(
+                                SELECT 1 FROM lead_handoffs WHERE from_session = ?1 AND reverted = 0)",
                         params![id],
                     )
                     .map(drop);

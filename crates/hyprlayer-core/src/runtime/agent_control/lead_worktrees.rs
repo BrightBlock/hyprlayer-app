@@ -129,6 +129,10 @@ impl AgentControlService<'_> {
         session_id: &str,
         project_path: &str,
     ) -> Result<LeadWriteScope> {
+        let caller = AgentCaller::Session {
+            session_id: session_id.to_string(),
+        };
+        let sits = self.lead_seat(&caller).await?.is_some_and(|s| s.sits());
         let paths = &self.runtime.paths;
         let scratch = lead_dirs::scratch(&paths.app_data_dir, session_id);
         let managed = paths.claude_managed_settings_files.clone();
@@ -140,7 +144,10 @@ impl AgentControlService<'_> {
             let checkout = dunce::canonicalize(&project)?;
             std::fs::create_dir_all(&scratch)?;
             let scratch = dunce::canonicalize(scratch)?;
-            let owned = db.lead_worktree_ids(&owner)?;
+            let owned = match sits {
+                true => db.lead_worktree_ids(&owner)?,
+                false => Vec::new(),
+            };
             let (mine, others): (Vec<_>, Vec<_>) = db
                 .list_workstreams(&project, true)?
                 .into_iter()

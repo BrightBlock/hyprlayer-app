@@ -25,10 +25,10 @@ FAIL current-archive_launchfail HoldingsFollowSeat
 PASS current-archive_launchfail SeatedLeadHolds
 PASS current-archive_launchfail ReportsKept
 PASS current-archive_launchfail_resume TypeOK
-FAIL current-archive_launchfail_resume NoUnaskedHandoff
-FAIL current-archive_launchfail_resume OneLiveLead
+PASS current-archive_launchfail_resume NoUnaskedHandoff
+PASS current-archive_launchfail_resume OneLiveLead
 FAIL current-archive_launchfail_resume HoldingsFollowSeat
-FAIL current-archive_launchfail_resume SeatedLeadHolds
+PASS current-archive_launchfail_resume SeatedLeadHolds
 PASS current-archive_launchfail_resume ReportsKept
 PASS current-calm TypeOK
 PASS current-calm NoUnaskedHandoff
@@ -104,6 +104,12 @@ FAIL no_retire-resume_launchfail OneLiveLead
 FAIL no_retire-resume_launchfail HoldingsFollowSeat
 FAIL no_retire-resume_launchfail SeatedLeadHolds
 PASS no_retire-resume_launchfail ReportsKept
+PASS relaunch_seats-archive_launchfail_resume TypeOK
+FAIL relaunch_seats-archive_launchfail_resume NoUnaskedHandoff
+FAIL relaunch_seats-archive_launchfail_resume OneLiveLead
+FAIL relaunch_seats-archive_launchfail_resume HoldingsFollowSeat
+FAIL relaunch_seats-archive_launchfail_resume SeatedLeadHolds
+PASS relaunch_seats-archive_launchfail_resume ReportsKept
 PASS seat_any-archive TypeOK
 FAIL seat_any-archive NoUnaskedHandoff
 PASS seat_any-archive OneLiveLead
