@@ -213,6 +213,112 @@ pub(crate) async fn mark_failed(host: &Host, version: &str, ssh: &Ssh) {
     }
 }
 
+fn record_shell_safe(record: &SwapRecord) -> bool {
+    shell_safe(&record.target)
+        && record.replaced.as_deref().is_none_or(shell_safe)
+        && record.path.is_none()
+}
+
+fn record_failed_fallback_script(
+    record: &SwapRecord,
+    expected: Option<&SwapRecord>,
+) -> Option<String> {
+    if !record_shell_safe(record) || !expected.is_none_or(record_shell_safe) {
+        return None;
+    }
+    let body = record.render();
+    let save_target = "if [ -f \"$r/autostart/target\" ]; then \
+         cp \"$r/autostart/target\" \"$r/autostart/target.fallback.prev\"; \
+         else rm -f \"$r/autostart/target.fallback.prev\"; fi; ";
+    let install = format!(
+        "{save_target}printf '%s' '{body}' > \"$r/swap.part.$$\" \
+         && mv \"$r/swap.part.$$\" \"$r/swap\" \
+         && {{ {}; echo '@recorded'; }}",
+        autostart::remote::POINT_AT_REPLACED
+    );
+    Some(match expected {
+        None => format!(
+            "r=\"$HOME/.hyprlayer/server\"; \
+             if [ ! -f \"$r/swap\" ]; then {install}; fi; exit 0"
+        ),
+        Some(prev) => format!(
+            "r=\"$HOME/.hyprlayer/server\"; \
+             printf '%s' '{}' > \"$r/swap.expected.$$\"; \
+             if [ -f \"$r/swap\" ] && cmp -s \"$r/swap\" \"$r/swap.expected.$$\"; then \
+             rm -f \"$r/swap.expected.$$\"; {install}; \
+             else rm -f \"$r/swap.expected.$$\"; fi; exit 0",
+            prev.render()
+        ),
+    })
+}
+
+fn revert_failed_fallback_script(
+    written: &SwapRecord,
+    previous: Option<&SwapRecord>,
+) -> Option<String> {
+    if !record_shell_safe(written) || !previous.is_none_or(record_shell_safe) {
+        return None;
+    }
+    let restore_swap = match previous {
+        None => "rm -f \"$r/swap\"".to_string(),
+        Some(prev) => format!(
+            "printf '%s' '{}' > \"$r/swap.part.$$\" && mv \"$r/swap.part.$$\" \"$r/swap\"",
+            prev.render()
+        ),
+    };
+    Some(format!(
+        "r=\"$HOME/.hyprlayer/server\"; \
+         printf '%s' '{}' > \"$r/swap.mine.$$\"; \
+         if [ -f \"$r/swap\" ] && cmp -s \"$r/swap\" \"$r/swap.mine.$$\"; then \
+         rm -f \"$r/swap.mine.$$\"; {restore_swap}; \
+         if [ -f \"$r/autostart/target.fallback.prev\" ]; then \
+         mv \"$r/autostart/target.fallback.prev\" \"$r/autostart/target\"; fi; \
+         else rm -f \"$r/swap.mine.$$\" \"$r/autostart/target.fallback.prev\"; fi; exit 0",
+        written.render()
+    ))
+}
+
+pub(crate) async fn record_failed_fallback(
+    host: &Host,
+    record: &SwapRecord,
+    expected: Option<&SwapRecord>,
+    ssh: &Ssh,
+) -> bool {
+    let Some(script) = record_failed_fallback_script(record, expected) else {
+        return false;
+    };
+    match supervisor::ssh_capture(host, &RemoteScript::sh(&script), ssh).await {
+        Ok(stdout) => stdout.lines().any(|line| line.trim() == "@recorded"),
+        Err(e) => {
+            log::warn!(
+                "could not record on {} that server {} failed to start: {}",
+                host.destination,
+                record.target,
+                e.message
+            );
+            false
+        }
+    }
+}
+
+pub(crate) async fn revert_failed_fallback(
+    host: &Host,
+    written: &SwapRecord,
+    previous: Option<&SwapRecord>,
+    ssh: &Ssh,
+) {
+    let Some(script) = revert_failed_fallback_script(written, previous) else {
+        return;
+    };
+    if let Err(e) = supervisor::ssh_capture(host, &RemoteScript::sh(&script), ssh).await {
+        log::warn!(
+            "could not restore the swap record on {} after fallback failed: {}",
+            host.destination,
+            e.message
+        );
+    }
+}
+
 /// A version a host's shell gets inside single quotes.
 pub(crate) fn shell_safe(version: &str) -> bool {
     !version.is_empty()

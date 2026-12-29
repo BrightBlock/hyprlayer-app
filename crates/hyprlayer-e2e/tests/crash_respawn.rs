@@ -4,7 +4,9 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use hyprlayer_client::autostart;
 use hyprlayer_client::kept_server;
+use hyprlayer_client::server_version::{MIN_SERVER_VERSION, SERVER_VERSION};
 use hyprlayer_client::supervisor::{self, Outcome};
 use hyprlayer_client::swap_record::SwapRecord;
 use hyprlayer_core::store::Db;
@@ -18,6 +20,7 @@ use tokio::process::{Child, Command};
 const ROUNDS: usize = 20;
 const TARGET_VERSION: &str = "99.0.0";
 const BAD_VERSION: &str = "99.0.1";
+const OLDER_VERSION: &str = MIN_SERVER_VERSION;
 const REPLACED_VERSION: &str = "0.1.0";
 const STARTUP: Duration = Duration::from_secs(60);
 const SHUTDOWN: Duration = Duration::from_secs(30);
@@ -454,7 +457,12 @@ async fn run(sandbox: Sandbox) {
         &sandbox.root.join("bad-server"),
         "#!/bin/sh\necho 'broken server build' >&2\nexit 1\n",
     );
-    write_swap(&sandbox.app_data, BAD_VERSION, TARGET_VERSION, bad_bin);
+    write_swap(
+        &sandbox.app_data,
+        BAD_VERSION,
+        TARGET_VERSION,
+        bad_bin.clone(),
+    );
     let outcome =
         supervisor::connect_or_spawn(&sandbox.app_config, &sandbox.app_data, &sandbox.logs).await;
     let marked_failed =
@@ -471,6 +479,84 @@ async fn run(sandbox: Sandbox) {
         "the bad version is marked failed and the kept server serves instead",
         marked_failed && rolled_back,
         json!({ "markedFailed": marked_failed, "rolledBack": rolled_back }),
+    );
+
+    j.step(
+        "starting with no swap record falls back to the kept older server and points autostart at it",
+    );
+    SwapRecord::remove(&sandbox.app_data);
+    kept_server::keep(&sandbox.app_data, OLDER_VERSION, server_binary(), &build)
+        .expect("keep the older server");
+    let launcher = autostart::launcher(&sandbox.app_data);
+    let autostart_dir = launcher.parent().expect("autostart dir").to_path_buf();
+    std::fs::create_dir_all(&autostart_dir).expect("create autostart dir");
+    std::fs::write(&launcher, "#!/bin/sh\n").expect("seed autostart launcher");
+    autostart::point(&sandbox.app_data, &bad_bin).expect("seed autostart target");
+    let first_connected =
+        match supervisor::connect_or_spawn(&sandbox.app_config, &sandbox.app_data, &sandbox.logs)
+            .await
+        {
+            Outcome::Connected { client, .. } => {
+                let ok = client.call(Request::ListAllWorkstreams {}).await.is_ok();
+                stop_client_server(&sandbox, client).await;
+                ok
+            }
+            Outcome::Blocked { .. } => false,
+        };
+    let recorded = SwapRecord::read(&sandbox.app_data).is_some_and(|r| {
+        r.target == SERVER_VERSION && r.replaced.as_deref() == Some(OLDER_VERSION) && r.failed
+    });
+    let autostart_pointed =
+        autostart::target(&sandbox.app_data) == kept_server::find(&sandbox.app_data, OLDER_VERSION);
+    let second_connected =
+        match supervisor::connect_or_spawn(&sandbox.app_config, &sandbox.app_data, &sandbox.logs)
+            .await
+        {
+            Outcome::Connected { client, .. } => {
+                let ok = client.call(Request::ListAllWorkstreams {}).await.is_ok();
+                stop_client_server(&sandbox, client).await;
+                ok
+            }
+            Outcome::Blocked { .. } => false,
+        };
+    j.guard(
+        "the kept older server serves, the failed build is recorded, autostart moves to it, and a second start reuses it",
+        first_connected && recorded && autostart_pointed && second_connected,
+        json!({
+            "connected": first_connected,
+            "recorded": recorded,
+            "autostartPointed": autostart_pointed,
+            "secondConnected": second_connected,
+        }),
+    );
+
+    j.step(
+        "when both the own build and the kept fallback fail with no record, no failed record is left and autostart points back",
+    );
+    SwapRecord::remove(&sandbox.app_data);
+    let bad_build = hyprlayer_server::executable_sha256(&bad_bin).expect("hash broken server");
+    kept_server::keep(&sandbox.app_data, OLDER_VERSION, &bad_bin, &bad_build)
+        .expect("keep the broken fallback");
+    let initial_target = sandbox.root.join("initial-server");
+    autostart::point(&sandbox.app_data, &initial_target).expect("seed initial autostart target");
+    let both_blocked = matches!(
+        supervisor::connect_or_spawn(&sandbox.app_config, &sandbox.app_data, &sandbox.logs).await,
+        Outcome::Blocked { .. }
+    );
+    let no_record = SwapRecord::read(&sandbox.app_data).is_none();
+    let autostart_restored =
+        autostart::target(&sandbox.app_data).as_deref() == Some(initial_target.as_path());
+    let may_update = supervisor::may_update_local(&sandbox.app_data, OLDER_VERSION);
+    let _ = std::fs::remove_dir_all(&autostart_dir);
+    j.guard(
+        "both failures leave no failed record and restore autostart so the profile is not pinned",
+        both_blocked && no_record && autostart_restored && may_update,
+        json!({
+            "blocked": both_blocked,
+            "noRecord": no_record,
+            "autostartRestored": autostart_restored,
+            "mayUpdate": may_update,
+        }),
     );
 
     j.step("any other database error fails immediately without waiting");
@@ -529,5 +615,225 @@ fn bounded_wait_on_mapped_shm() {
             elapsed >= Duration::from_secs(4) && elapsed < Duration::from_secs(8),
             "expected bounded retry wait around 5s, got {elapsed:?}"
         );
+    });
+}
+
+// windows: remote host targets are Linux x86_64 or macOS arm64 and require POSIX sh.
+#[cfg(unix)]
+#[test]
+fn remote_fallback_without_record() {
+    use hyprlayer_client::hosts::Host;
+    use hyprlayer_client::ssh::{PROMPT_TIMEOUT, Ssh, SshSetup};
+
+    let _ = server_binary();
+    let sandbox = Sandbox::new();
+    sandbox_process_env(&sandbox);
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("build the test runtime");
+    runtime.block_on(async move {
+        let remote_home = sandbox.root.join("rh");
+        let remote_config = sandbox.root.join("rc");
+        let remote_data = sandbox.root.join("rd");
+        let remote_logs = sandbox.root.join("rl");
+        for dir in [&remote_home, &remote_config, &remote_data, &remote_logs] {
+            std::fs::create_dir_all(dir).expect("create remote dir");
+        }
+        let slots = remote_home.join(".hyprlayer").join("server");
+        let autostart_dir = slots.join("autostart");
+        std::fs::create_dir_all(&autostart_dir).expect("create remote autostart dir");
+        std::fs::write(autostart_dir.join("start"), "#!/bin/sh\n").expect("seed remote launcher");
+
+        let broken_relay = format!(
+            "#!/bin/sh\necho '{}: broken build' >&2\nexit 1\n",
+            hyprlayer_server::RELAY_FAILED
+        );
+        let stage_broken = |version: &str| {
+            let dir = slots.join(version);
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("create version dir");
+            hyprlayer_core::process::write_executable(&dir.join("hyprlayer-server"), &broken_relay)
+                .expect("write broken remote server");
+        };
+        let stage_working = |version: &str| {
+            let dir = slots.join(version);
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("create version dir");
+            hyprlayer_core::process::copy_executable(
+                server_binary(),
+                &dir.join("hyprlayer-server"),
+            )
+            .expect("copy working remote server");
+        };
+        let fake_ssh = sandbox.root.join("remote-ssh");
+        hyprlayer_core::process::write_executable(
+            &fake_ssh,
+            format!(
+                "#!/bin/sh\n\
+                 for a in \"$@\"; do [ \"$a\" = \"-G\" ] && exit 1; done\n\
+                 for last; do :; done\n\
+                 unset {}\n\
+                 export HOME='{}'\n\
+                 export HYPRLAYER_APP_CONFIG_DIR='{}'\n\
+                 export HYPRLAYER_APP_DATA_DIR='{}'\n\
+                 export HYPRLAYER_LOG_DIR='{}'\n\
+                 exec /bin/sh -c \"$last\"\n",
+                hyprlayer_core::runtime::agent_control::AGENT_ENV.join(" "),
+                remote_home.display(),
+                remote_config.display(),
+                remote_data.display(),
+                remote_logs.display(),
+            ),
+        )
+        .expect("write fake ssh");
+        let ssh = Ssh::new(SshSetup {
+            program: fake_ssh,
+            askpass: None,
+            socket_dir: sandbox.given.clone(),
+            control_dir: None,
+            prompt_timeout: PROMPT_TIMEOUT,
+        })
+        .batch();
+        let host = Host {
+            destination: "e2e-remote".into(),
+            label: "Remote box".into(),
+        };
+        let shutdown_remote = |client: Arc<RpcClient>| {
+            let data = remote_data.clone();
+            async move {
+                client
+                    .request_shutdown()
+                    .await
+                    .expect("stop remote server");
+                drop(client);
+                let socket = hyprlayer_server::socket::socket_path(&data);
+                let started = Instant::now();
+                while started.elapsed() < SHUTDOWN {
+                    let socket_gone = hyprlayer_server::socket::connect(&socket).await.is_err();
+                    let lock_free = std::fs::OpenOptions::new()
+                        .write(true)
+                        .open(data.join(".runtime.lock"))
+                        .is_ok_and(|file| file.try_lock().is_ok());
+                    if socket_gone && lock_free {
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+                panic!("remote server did not release profile");
+            }
+        };
+
+        stage_broken(SERVER_VERSION);
+        stage_working(OLDER_VERSION);
+        stage_working(REPLACED_VERSION);
+        std::fs::write(autostart_dir.join("target"), SERVER_VERSION).expect("seed target");
+        let swap_path = slots.join("swap");
+        let _ = std::fs::remove_file(&swap_path);
+
+        let noisy_script = "#!/bin/sh\necho 'shell startup banner'\n";
+        hyprlayer_core::process::write_executable(
+            &slots.join(SERVER_VERSION).join("hyprlayer-server"),
+            noisy_script,
+        )
+        .expect("write noisy remote server");
+        match supervisor::connect_remote(&host, &sandbox.app_data, &ssh).await {
+            Outcome::Blocked { error, .. } => {
+                assert_eq!(error.code, "remote_command_failed");
+            }
+            Outcome::Connected { .. } => {
+                panic!("shell startup noise must not trigger fallback");
+            }
+        }
+        assert!(
+            !swap_path.exists(),
+            "protocol noise must not write a swap record"
+        );
+        assert_eq!(
+            std::fs::read_to_string(autostart_dir.join("target")).expect("read autostart target"),
+            SERVER_VERSION
+        );
+
+        stage_broken(SERVER_VERSION);
+        match supervisor::connect_remote(&host, &sandbox.app_data, &ssh).await {
+            Outcome::Connected { client, .. } => {
+                assert!(
+                    client.call(Request::ListAllWorkstreams {}).await.is_ok(),
+                    "remote fallback server answers"
+                );
+                shutdown_remote(client).await;
+            }
+            Outcome::Blocked { title, error } => {
+                panic!(
+                    "expected remote fallback to {OLDER_VERSION}, got {title}: {}: {}",
+                    error.code, error.message
+                );
+            }
+        }
+        let swap_text = std::fs::read_to_string(&swap_path).expect("remote swap record written");
+        let parsed = SwapRecord::parse(&swap_text).expect("valid swap record");
+        assert_eq!(parsed.target, SERVER_VERSION);
+        assert_eq!(parsed.replaced.as_deref(), Some(OLDER_VERSION));
+        assert!(parsed.failed);
+        assert_eq!(
+            std::fs::read_to_string(autostart_dir.join("target")).expect("read autostart target"),
+            OLDER_VERSION
+        );
+
+        let _ = std::fs::remove_dir_all(slots.join(OLDER_VERSION));
+        let _ = std::fs::remove_file(&swap_path);
+        std::fs::write(autostart_dir.join("target"), SERVER_VERSION).expect("reset target");
+        match supervisor::connect_remote(&host, &sandbox.app_data, &ssh).await {
+            Outcome::Blocked { error, .. } => {
+                assert_eq!(error.code, "remote_command_failed");
+            }
+            Outcome::Connected { .. } => {
+                panic!("remote must not fall back to {REPLACED_VERSION} below MIN_SERVER_VERSION");
+            }
+        }
+        assert!(
+            !swap_path.exists(),
+            "no swap record written when only a too-old version is installed"
+        );
+        assert_eq!(
+            std::fs::read_to_string(autostart_dir.join("target")).expect("read autostart target"),
+            SERVER_VERSION
+        );
+
+        stage_broken(OLDER_VERSION);
+        let _ = std::fs::remove_file(&swap_path);
+        std::fs::write(autostart_dir.join("target"), SERVER_VERSION).expect("reset target");
+        match supervisor::connect_remote(&host, &sandbox.app_data, &ssh).await {
+            Outcome::Blocked { .. } => {}
+            Outcome::Connected { .. } => {
+                panic!("expected blocked when both remote builds fail");
+            }
+        }
+        assert!(
+            !swap_path.exists(),
+            "synthesized remote swap record is removed when fallback fails too"
+        );
+        assert_eq!(
+            std::fs::read_to_string(autostart_dir.join("target")).expect("read autostart target"),
+            SERVER_VERSION
+        );
+
+        stage_working(SERVER_VERSION);
+        match supervisor::connect_remote(&host, &sandbox.app_data, &ssh).await {
+            Outcome::Connected { client, .. } => {
+                assert!(
+                    client.call(Request::ListAllWorkstreams {}).await.is_ok(),
+                    "own remote build starts once working again"
+                );
+                shutdown_remote(client).await;
+            }
+            Outcome::Blocked { title, error } => {
+                panic!(
+                    "own remote build should start after failed fallback reverted, got {title}: {}: {}",
+                    error.code, error.message
+                );
+            }
+        }
     });
 }

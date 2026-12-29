@@ -293,12 +293,26 @@ impl ServerSwitchOver {
         self.point_launcher(consts, who);
     }
 
+    fn fallback_without_record(&self, consts: &Consts, chosen: Release) -> Option<Release> {
+        if consts.remote {
+            (consts.first_release < chosen && consts.first_release != Release::TooOld)
+                .then_some(consts.first_release)
+        } else {
+            self.kept.filter(|kept| *kept < chosen)
+        }
+    }
+
     fn mark_failed(&mut self, consts: &Consts, who: Who, release: Release) {
         if let Some(record) = &mut self.record
             && record.target == release
         {
             record.failed = true;
             self.point_launcher(consts, who);
+        } else if release == who.ships()
+            && !self.record.is_some_and(|record| record.failed)
+            && let Some(fallback) = self.fallback_without_record(consts, release)
+        {
+            self.write_record(consts, who, Some(fallback), true);
         }
     }
 
@@ -399,7 +413,14 @@ impl ServerSwitchOver {
     }
 
     fn restart(&mut self, consts: &Consts, who: Who) -> Option<()> {
-        self.confirm_stop(who, false)?;
+        let running = self.confirm_stop(who, false)?;
+        if consts.rolls_back && running < who.ships() {
+            if consts.fails_preflight(who) {
+                self.fail_preflight(consts, who, running);
+                return Some(());
+            }
+            self.write_record(consts, who, Some(running), false);
+        }
         self.stop_for(consts, StoppedFor::Restart, true);
         Some(())
     }
@@ -946,6 +967,17 @@ pub fn checks() -> Vec<Box<dyn Check>> {
             Consts {
                 remote: true,
                 ..FIXED_WITH_SERVICE
+            },
+        ),
+        config(
+            "fixed-remotetoooldbad",
+            EVERY_RULE,
+            Consts {
+                first_release: Release::TooOld,
+                newer_binary: NewerBinary::CannotServe,
+                remote: true,
+                desktops: 1,
+                ..FIXED
             },
         ),
         config(

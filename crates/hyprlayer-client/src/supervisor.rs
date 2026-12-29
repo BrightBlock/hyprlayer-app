@@ -698,28 +698,119 @@ async fn ssh_relay_connect(
     // A relay that finds no server starts its own binary, so this is the update's choice.
     let installed = |v: &str| provisioning.installed_versions.iter().any(|i| i == v);
     let version = swap_record::start(&own, swap.as_ref(), installed);
-    // The host's hash is of this client's version directory, so it says
-    // nothing about an older one the relay falls back to.
-    let host_sha = host_sha.filter(|_| version == SERVER_VERSION);
+    let host_sha_for = |v: &str| host_sha.clone().filter(|_| v == SERVER_VERSION);
 
+    let first_error = match relay_once(host, &version, allow_too_old, ssh).await {
+        RelayOutcome::Connected { client, relay } => {
+            return Ok((client, relay, host_sha_for(&version)));
+        }
+        RelayOutcome::Answered(error)
+        | RelayOutcome::Failed {
+            error,
+            did_not_start: false,
+        } => return Err(error),
+        RelayOutcome::Failed {
+            error,
+            did_not_start: true,
+        } => error,
+    };
+
+    let (fallback, synthesized) =
+        if let Some(record) = swap.as_ref().filter(|r| r.target == version) {
+            provision::mark_failed(host, &version, ssh).await;
+            let marked = SwapRecord {
+                failed: true,
+                ..record.clone()
+            };
+            let next = swap_record::start(&own, Some(&marked), installed);
+            ((next != version).then_some(next), None)
+        } else if version == own && !swap.as_ref().is_some_and(|r| r.failed) {
+            let candidate = server_version::newest_older_usable(
+                &version,
+                provisioning
+                    .installed_versions
+                    .iter()
+                    .map(String::as_str)
+                    .filter(|v| provision::shell_safe(v)),
+            )
+            .filter(|_| provision::shell_safe(&version))
+            .map(str::to_string);
+            match candidate {
+                Some(next) => {
+                    let written = SwapRecord {
+                        target: version.clone(),
+                        replaced: Some(next.clone()),
+                        path: None,
+                        failed: true,
+                    };
+                    if provision::record_failed_fallback(host, &written, swap.as_ref(), ssh).await {
+                        (Some(next), Some(written))
+                    } else {
+                        (None, None)
+                    }
+                }
+                None => (None, None),
+            }
+        } else {
+            (None, None)
+        };
+
+    let Some(fallback) = fallback else {
+        return Err(first_error);
+    };
+    log::warn!(
+        "server {version} on {} did not serve; trying {fallback} in its place",
+        host_name(host)
+    );
+    match relay_once(host, &fallback, allow_too_old, ssh).await {
+        RelayOutcome::Connected { client, relay } => Ok((client, relay, host_sha_for(&fallback))),
+        RelayOutcome::Answered(error) => Err(error),
+        RelayOutcome::Failed { error, .. } => {
+            if let Some(written) = synthesized {
+                provision::revert_failed_fallback(host, &written, swap.as_ref(), ssh).await;
+            }
+            Err(error)
+        }
+    }
+}
+
+enum RelayOutcome {
+    Connected {
+        client: Arc<RpcClient>,
+        relay: Relay,
+    },
+    Answered(AppError),
+    Failed {
+        error: AppError,
+        did_not_start: bool,
+    },
+}
+
+async fn relay_once(host: &Host, version: &str, allow_too_old: bool, ssh: &Ssh) -> RelayOutcome {
     let SshCommand {
         mut cmd,
         mut sign_in,
         batch,
     } = ssh
-        .command(host, &RemoteScript::sh(&provision::relay_command(&version)))
+        .command(host, &RemoteScript::sh(&provision::relay_command(version)))
         .await;
     cmd.kill_on_drop(true)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
-    let mut child = cmd.spawn().map_err(|e| {
-        AppError::remote_unreachable(
-            &host.label,
-            format!("Could not run ssh to reach {}: {e}", host.label),
-        )
-    })?;
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            return RelayOutcome::Failed {
+                error: AppError::remote_unreachable(
+                    &host.label,
+                    format!("Could not run ssh to reach {}: {e}", host.label),
+                ),
+                did_not_start: false,
+            };
+        }
+    };
     let stdin = child.stdin.take().expect("stdin is piped");
     let stdout = child.stdout.take().expect("stdout is piped");
     let stderr = child.stderr.take().expect("stderr is piped");
@@ -730,7 +821,10 @@ async fn ssh_relay_connect(
         Ok(handshake) => handshake,
         Err(ended) => {
             let _ = child.start_kill();
-            return Err(sign_in_ended(host, ended));
+            return RelayOutcome::Failed {
+                error: sign_in_ended(host, ended),
+                did_not_start: false,
+            };
         }
     };
     match handshake {
@@ -739,43 +833,31 @@ async fn ssh_relay_connect(
         {
             let _ = child.start_kill();
             let _ = tokio::time::timeout(DRAIN_TIMEOUT, drained).await;
-            Err(AppError::remote_server_outdated(
+            RelayOutcome::Answered(AppError::remote_server_outdated(
                 &host.label,
                 &server_version::describe(client.server_semver()),
                 MIN_SERVER_VERSION,
             ))
         }
-        Ok(client) => Ok((
+        Ok(client) => RelayOutcome::Connected {
             client,
-            Relay {
+            relay: Relay {
                 pid: child.id().map(RelayPid::new),
                 child,
                 stderr: tail,
                 drained,
             },
-            host_sha,
-        )),
-        // A version skew is not an ssh failure to classify — the peer
-        // answered, just with a refusal. Its own remedy already names the
-        // fix, so it is preserved verbatim rather than folded into the
-        // remote taxonomy (plan Phase 1 §1: `remote_protocol_mismatch` is
-        // deliberately not added).
+        },
         Err(ConnectError::Refused(e)) => {
             let _ = tokio::time::timeout(DRAIN_TIMEOUT, drained).await;
             let _ = child.kill().await;
             let mut error = AppError::from(e);
-            // `WireError::version_mismatch` leaves the newer side's remedy
-            // `None` because the local case just evicts and respawns its own
-            // server. There is no such move for someone else's machine (plan
-            // Phase 1 §8), so the remote path names the actual fix.
             if error.code == "protocol_version_mismatch" && error.remedy.is_none() {
                 error.remedy = Some(format!("Update hyprlayer-server on {}.", host.label));
             }
-            Err(error)
+            RelayOutcome::Answered(error)
         }
-        // Something answered, but not with a hello: output from the host's
-        // shell startup files, or nothing within the handshake timeout.
-        Err(ConnectError::Protocol(detail)) => {
+        Err(ConnectError::Protocol(detail)) if detail != "closed before hello" => {
             let _ = child.start_kill();
             let _ = tokio::time::timeout(DRAIN_TIMEOUT, drained).await;
             let seen = tail.lock().unwrap_or_else(PoisonError::into_inner).clone();
@@ -784,13 +866,16 @@ async fn ssh_relay_connect(
                 host_name(host),
                 seen.trim()
             );
-            Err(AppError::remote_command_failed(
-                &host.label,
-                format!(
-                    "{detail}. Anything the host's shell startup files print to stdout \
-                     breaks the connection."
+            RelayOutcome::Failed {
+                error: AppError::remote_command_failed(
+                    &host.label,
+                    format!(
+                        "{detail}. Anything the host's shell startup files print to stdout \
+                         breaks the connection."
+                    ),
                 ),
-            ))
+                did_not_start: false,
+            }
         }
         Err(e) => {
             let _ = tokio::time::timeout(DRAIN_TIMEOUT, drained).await;
@@ -804,10 +889,10 @@ async fn ssh_relay_connect(
             );
             let did_not_start =
                 exit_code == Some(126) || seen.contains(hyprlayer_server::RELAY_FAILED);
-            if did_not_start && swap.as_ref().is_some_and(|r| r.target == version) {
-                provision::mark_failed(host, &version, ssh).await;
+            RelayOutcome::Failed {
+                error: classify(host, RemoteCall::Server, exit_code, &seen, batch),
+                did_not_start,
             }
-            Err(classify(host, RemoteCall::Server, exit_code, &seen, batch))
         }
     }
 }
@@ -1629,6 +1714,68 @@ async fn spawn_and_connect(
     start_own(own_server(), app_config_dir, app_data_dir, app_log_dir).await
 }
 
+struct LocalFallbackRecord {
+    written: SwapRecord,
+    previous: Option<SwapRecord>,
+    previous_autostart: Option<PathBuf>,
+}
+
+fn kept_fallback(own: &str, app_data_dir: &Path) -> Option<String> {
+    kept_server::versions(app_data_dir)
+        .into_iter()
+        .filter(|v| {
+            v.trim() != own.trim()
+                && server_version::exact_fit_against(Some(v), own) != Fit::Current
+        })
+        .max_by(|a, b| server_version::parse(a).cmp(&server_version::parse(b)))
+}
+
+fn record_local_fallback(
+    own: &OwnServer,
+    previous: Option<SwapRecord>,
+    app_data_dir: &Path,
+) -> Option<LocalFallbackRecord> {
+    let replaced = kept_fallback(&own.version, app_data_dir)?;
+    let previous_autostart = autostart::target(app_data_dir);
+    let written = SwapRecord {
+        target: own.version.clone(),
+        replaced: Some(replaced),
+        path: Some(own.path.clone()),
+        failed: true,
+    };
+    if let Err(e) = written.write(app_data_dir) {
+        log::warn!(
+            "could not record that server {} failed to start: {e}",
+            own.version
+        );
+        return None;
+    }
+    point_autostart(own, app_data_dir);
+    Some(LocalFallbackRecord {
+        written,
+        previous,
+        previous_autostart,
+    })
+}
+
+fn revert_local_fallback(own: &OwnServer, record: LocalFallbackRecord, app_data_dir: &Path) {
+    if SwapRecord::read(app_data_dir).as_ref() != Some(&record.written) {
+        return;
+    }
+    match record.previous {
+        Some(previous) => {
+            if let Err(e) = previous.write(app_data_dir) {
+                log::warn!("could not restore the server update record: {e}");
+            }
+        }
+        None => SwapRecord::remove(app_data_dir),
+    }
+    match record.previous_autostart {
+        Some(bin) => point_autostart_at(app_data_dir, &bin),
+        None => point_autostart(own, app_data_dir),
+    }
+}
+
 async fn start_own(
     own: OwnServer,
     app_config_dir: &Path,
@@ -1644,12 +1791,28 @@ async fn start_own(
     let (outcome, child) = match spawn_server(&chosen.path, dirs).await {
         Spawned::Served(client) => return Outcome::connected(client),
         Spawned::Busy(outcome) => return outcome,
+        Spawned::Refused { outcome, child } => (outcome, Some(child)),
         Spawned::Failed { outcome, child } => (outcome, child),
     };
-    SwapRecord::mark_failed(app_data_dir, &chosen.version);
-    point_autostart(&own, app_data_dir);
-    let fallback = server_to_start(own, SwapRecord::read(app_data_dir).as_ref(), app_data_dir);
+    let current = SwapRecord::read(app_data_dir);
+    let synthesized = if current.as_ref().is_some_and(|r| r.target == chosen.version) {
+        SwapRecord::mark_failed(app_data_dir, &chosen.version);
+        point_autostart(&own, app_data_dir);
+        None
+    } else if chosen.version == own.version && !current.as_ref().is_some_and(|r| r.failed) {
+        record_local_fallback(&own, current, app_data_dir)
+    } else {
+        None
+    };
+    let fallback = server_to_start(
+        own.clone(),
+        SwapRecord::read(app_data_dir).as_ref(),
+        app_data_dir,
+    );
     if fallback.version == chosen.version {
+        if let Some(record) = synthesized {
+            revert_local_fallback(&own, record, app_data_dir);
+        }
         return outcome;
     }
     log::warn!(
@@ -1664,7 +1827,19 @@ async fn start_own(
     }
     match spawn_server(&fallback.path, dirs).await {
         Spawned::Served(client) => Outcome::connected(client),
-        Spawned::Busy(outcome) | Spawned::Failed { outcome, .. } => outcome,
+        Spawned::Refused { outcome, .. } => {
+            if fallback.version == own.version {
+                outcome
+            } else {
+                own_update_failed_outcome(&own)
+            }
+        }
+        Spawned::Busy(outcome) | Spawned::Failed { outcome, .. } => {
+            if let Some(record) = synthesized {
+                revert_local_fallback(&own, record, app_data_dir);
+            }
+            outcome
+        }
     }
 }
 
@@ -1672,6 +1847,10 @@ enum Spawned {
     Served(Arc<RpcClient>),
     /// Another server holds the profile lock.
     Busy(Outcome),
+    Refused {
+        outcome: Outcome,
+        child: Box<Child>,
+    },
     /// The binary did not serve this app. `child` is set while it still runs.
     Failed {
         outcome: Outcome,
@@ -1722,7 +1901,7 @@ async fn spawn_server(
                 } else {
                     "Reinstall Hyprlayer and reopen the app."
                 };
-                return Spawned::Failed {
+                return Spawned::Refused {
                     outcome: Outcome::Blocked {
                         title: CANNOT_START.to_string(),
                         error: AppError::server_unavailable_with(
@@ -1730,7 +1909,7 @@ async fn spawn_server(
                             remedy,
                         ),
                     },
-                    child: Some(Box::new(child)),
+                    child: Box::new(child),
                 };
             }
             SpawnWait::ExitedEarly(status) => {
