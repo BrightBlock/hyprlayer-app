@@ -111,6 +111,41 @@ pub(crate) fn store_lookup(
     Some((next, changed))
 }
 
+pub(crate) fn store_merged_if_matching(
+    cache: &PrCache,
+    id: &str,
+    pr_ref: &str,
+    status: PrStatus,
+    fallback_pr: Option<u32>,
+    still_on_branch: impl FnOnce() -> bool,
+) -> Option<bool> {
+    let mut cache = cache.write().unwrap_or_else(PoisonError::into_inner);
+    let saved_matches = match cache.get(id) {
+        Some(e) if e.pr_ref == pr_ref => {
+            e.lookup.known().is_some_and(|p| p.number == status.number)
+        }
+        Some(_) => false,
+        None => fallback_pr == Some(status.number),
+    };
+    if !saved_matches || !still_on_branch() {
+        return None;
+    }
+    let next = PrLookup::Found { pr: status };
+    let changed = cache
+        .get(id)
+        .filter(|e| e.pr_ref == pr_ref)
+        .is_none_or(|e| e.lookup != next);
+    cache.insert(
+        id.to_string(),
+        PrEntry {
+            pr_ref: pr_ref.to_string(),
+            lookup: next,
+            written: Instant::now(),
+        },
+    );
+    Some(changed)
+}
+
 #[derive(Default)]
 pub(crate) struct PrBudget(std::sync::Mutex<Budget>);
 

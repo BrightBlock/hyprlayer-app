@@ -9,7 +9,7 @@ use gpui::{
     IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
     Window, div,
 };
-use hyprlayer_models::{Stage, TaskProgress};
+use hyprlayer_models::{MergeLineState, Stage, TaskProgress};
 use hyprlayer_ui::brand::mark;
 use hyprlayer_ui::button::icon_button;
 use hyprlayer_ui::fonts;
@@ -26,6 +26,7 @@ use serde_json::{Map, Value, json};
 use super::row::{Inputs, RowState, TableRow, Ws, agent_rows, workstream_rows};
 use super::{BoardFrame, BoardView, TableRows};
 use crate::format::{Hour, clock_time, now_ms, running_elapsed};
+use crate::state::merge_line::{entry_needs_ok, entry_needs_user, stop_label};
 use crate::status_controls::ContextUse;
 
 // WHY: these are least widths in px, in the order the table shows them, and the heading and every
@@ -478,6 +479,16 @@ impl BoardView {
                 title: &w.item.title,
                 branch: &w.item.branch,
                 lead: w.item.lead || lead_workstream == Some(w.item.id.as_str()),
+                merge_needs_user: frame.merge_entry_for(w).and_then(|m| {
+                    entry_needs_user(m).map(|_| match &m.line.state {
+                        MergeLineState::Stopped { stop, .. }
+                            if m.entry_idx == 0 && !entry_needs_ok(m.entry) =>
+                        {
+                            stop_label(*stop, &m.line.target)
+                        }
+                        _ => "Needs your OK".to_string(),
+                    })
+                }),
             })
             .collect();
         let inputs = Inputs {

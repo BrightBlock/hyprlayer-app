@@ -11,7 +11,7 @@ use hyprlayer_models::{
 
 use super::HyprlayerRuntime;
 use super::agent_control::AgentIdentity;
-use super::pr_watcher::{PrBudget, failure_cause};
+use super::pr_watcher::{PrBudget, cached_lookup_any_ref, failure_cause};
 use super::scripts::StartedBy;
 use super::workstreams::WorkstreamPrStatusRequest;
 use crate::error::{CoreError, Result};
@@ -103,8 +103,11 @@ impl MergeLineService<'_> {
             return Ok(refusal(MergeRefusal::NoPr, String::new()));
         };
         let base = pr.base_ref_name.clone();
-        if pr.state != PrState::Open || pr.is_draft {
+        if pr.state != PrState::Open {
             return Ok(refusal(MergeRefusal::NotOpen, base));
+        }
+        if pr.is_draft {
+            return Ok(refusal(MergeRefusal::Draft, base));
         }
         let repo = Repository::of_pr(&pr.url)?;
         let entry = Entry {
@@ -398,6 +401,11 @@ impl MergeLineService<'_> {
     }
 
     pub(crate) async fn kick_for(&self, workstream_id: &str) {
+        let Some((_, PrLookup::Found { pr })) =
+            cached_lookup_any_ref(&self.runtime.watchers.pr_cache, workstream_id)
+        else {
+            return;
+        };
         let Ok(item) = self.runtime.workstreams().find(workstream_id).await else {
             return;
         };
@@ -406,7 +414,7 @@ impl MergeLineService<'_> {
             .await
             .unwrap_or_default()
         {
-            if line.has_work() && line.holds(workstream_id) {
+            if line.has_work() && line.should_wake_for(workstream_id, &pr) {
                 self.kick(&line.project_path, &line.target);
             }
         }
@@ -600,10 +608,16 @@ impl MergeLineService<'_> {
         facts: &MergeFacts,
     ) -> Result<String> {
         let status = &facts.status;
-        if status.state != PrState::Open || status.is_draft {
+        if status.state != PrState::Open {
             return Err(refused(
                 MergeRefusal::NotOpen,
                 format!("#{} isn't open for merging.", status.number),
+            ));
+        }
+        if status.is_draft {
+            return Err(refused(
+                MergeRefusal::Draft,
+                format!("#{} is a draft.", status.number),
             ));
         }
         let base = status.base_ref_name.clone();
@@ -708,10 +722,16 @@ fn note(entry: &Entry, target: &str) -> Option<String> {
         Status::Failed { check, tail, .. } => format!(
             "Pull request #{pr} went out of the merge queue for {target}: the check `{check}` passes without it and fails with it. The end of its output:\n\n{tail}\n\nThe check ran on {target} with the pull requests ahead of this one merged in, so merge {target} into this branch before you look for the cause. {then}"
         ),
-        Status::Conflict { files, .. } if entry.was_on.is_some() => format!(
-            "Pull request #{pr} can't merge into {target} yet. The pull request it was stacked on was squashed there, and this branch still carries its original commits. Merge {target} into this branch and keep this branch's own side of each conflict. Files: {}. It keeps its place in the queue and is checked again once you push.",
-            files.join(", ")
-        ),
+        Status::Conflict { files, .. } if let Some(below) = &entry.was_on => {
+            let below = match below.title.is_empty() {
+                true => format!("pull request #{}", below.pr),
+                false => format!("pull request #{} \"{}\"", below.pr, below.title),
+            };
+            format!(
+                "Pull request #{pr} can't merge into {target} yet. It was stacked on {below}, which already landed on {target}, and this branch still carries those original commits. Merge {target} into this branch. For lines that came from {below}, keep this branch's side; keep every other change {target} has, and check the result before pushing. Files: {}. It keeps its place in the queue and is checked again once you push.",
+                files.join(", ")
+            )
+        }
         Status::Conflict { with, files, .. } => {
             let with = with.as_ref().map_or_else(
                 || target.to_string(),

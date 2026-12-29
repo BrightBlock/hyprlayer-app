@@ -66,6 +66,7 @@ pub(super) struct Ws<'a> {
     pub(super) title: &'a str,
     pub(super) branch: &'a str,
     pub(super) lead: bool,
+    pub(super) merge_needs_user: Option<String>,
 }
 
 /// What the table reads its rows from.
@@ -132,7 +133,7 @@ pub(super) fn workstream_rows(inputs: &Inputs<'_>) -> Vec<TableRow> {
         .map(|ws| {
             let agents = agents_in(inputs, ws);
             let others = agents.len().saturating_sub(1);
-            agents
+            let mut row = agents
                 .into_iter()
                 .min_by_key(|a| a.state)
                 .map(|pick| TableRow {
@@ -150,7 +151,14 @@ pub(super) fn workstream_rows(inputs: &Inputs<'_>) -> Vec<TableRow> {
                     session: None,
                     others: 0,
                     question: None,
-                })
+                });
+            if row.state != RowState::NeedsYou
+                && let Some(ask) = &ws.merge_needs_user
+            {
+                row.state = RowState::NeedsYou;
+                row.question = Some(ask.clone());
+            }
+            row
         })
         .collect()
 }

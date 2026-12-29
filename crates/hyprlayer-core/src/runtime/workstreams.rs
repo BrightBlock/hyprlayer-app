@@ -34,6 +34,7 @@ use super::agent_control::AgentIdentity;
 use super::doc_status;
 use super::pr_watcher::{
     PrBudget, cached_lookup, cached_lookup_any_ref, edit_cached_pr, failure_cause, store_lookup,
+    store_merged_if_matching,
 };
 use super::scripts::StartedBy;
 
@@ -929,6 +930,94 @@ impl WorkstreamService<'_> {
             written.map_err(CoreError::Io)
         })
         .await
+    }
+
+    pub(crate) async fn note_pr_merged(&self, id: &str, head_ref: &str, status: PrStatus) {
+        let Ok(item) = self.find(id).await else {
+            return;
+        };
+        if item.is_folder() {
+            return;
+        }
+        if item.status != WorkstreamStatus::Active
+            || item.pr_number.is_some_and(|n| n != status.number)
+        {
+            self.runtime.watchers.pr_kick.kick(&item.id);
+            return;
+        }
+        let own_pr = has_own_pr(&item);
+        let cache = self.runtime.watchers.pr_cache.clone();
+        let db = self.runtime.db.clone();
+        let item_for_write = item.clone();
+        let head_ref = head_ref.to_string();
+        let status_for_write = status.clone();
+        let outcome = blocking(move || {
+            let worktree = PathBuf::from(&item_for_write.worktree_path);
+            if !worktree_on_branch(&worktree, &head_ref) {
+                return Ok(None);
+            }
+            let Some(pr_ref) = current_pr_ref(&item_for_write) else {
+                return Ok(None);
+            };
+            let fallback_pr = item_for_write.pr_number.or_else(|| {
+                observed_on_row(&item_for_write, &pr_ref, status_for_write.number).map(|o| o.number)
+            });
+            let Some(changed) = store_merged_if_matching(
+                &cache,
+                &item_for_write.id,
+                &pr_ref,
+                status_for_write.clone(),
+                fallback_pr,
+                || worktree_on_branch(&worktree, &head_ref),
+            ) else {
+                return Ok(None);
+            };
+            let recorded = if own_pr && worktree_on_branch(&worktree, &head_ref) {
+                let observed = ObservedPr {
+                    number: status_for_write.number,
+                    state: status_for_write.state,
+                };
+                let tip = crate::gitops::local_tip(&worktree, &pr_ref);
+                db.record_pr_observation(
+                    &item_for_write.id,
+                    Some(observed),
+                    &pr_ref,
+                    Some(&status_for_write.head_ref_oid),
+                    tip.as_deref(),
+                )
+                .unwrap_or_else(|e| {
+                    tracing::warn!("recording {}'s merged PR failed: {e}", item_for_write.id);
+                    false
+                })
+            } else {
+                false
+            };
+            Ok(Some((changed, recorded)))
+        })
+        .await
+        .ok()
+        .flatten();
+        let Some((changed, recorded)) = outcome else {
+            self.runtime.watchers.pr_kick.kick(&item.id);
+            return;
+        };
+        if own_pr {
+            doc_status::settle_workstream(
+                self.runtime.db.clone(),
+                &self.runtime.config,
+                &item.id,
+                &item.project_path,
+                status.number,
+                status.state,
+            )
+            .await;
+        }
+        if changed || recorded {
+            let _ = self.runtime.events.send(RuntimeEvent::PrStatusChanged {
+                workstream_id: item.id,
+                observed_pr_changed: recorded,
+            });
+        }
     }
 
     pub async fn pr_status(&self, req: WorkstreamPrStatusRequest) -> Result<WorkstreamPrStatus> {
@@ -2910,6 +2999,12 @@ pub(crate) async fn workstream_pr(
             }
         }
     }
+}
+
+fn worktree_on_branch(worktree: &Path, head_ref: &str) -> bool {
+    !head_ref.is_empty()
+        && worktree.is_dir()
+        && crate::gitops::current_branch(worktree).as_deref() == Some(head_ref)
 }
 
 fn not_github(item: &Workstream) -> bool {

@@ -56,6 +56,15 @@
         },
         {
           "evidence": {
+            "afterMerged": true,
+            "extraCalls": 0,
+            "mergedEvent": true
+          },
+          "guard": "while unfocused, the queue passes Merged to the PR cache and notifies without extra GitHub calls",
+          "ok": true
+        },
+        {
+          "evidence": {
             "checks": 2
           },
           "guard": "the last tree was the one checked, so the target needs no run of its own",
@@ -70,6 +79,34 @@
         }
       ],
       "step": "one OK merges the group in order, each its own way"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "under25s": true,
+            "woke": "needs_ok"
+          },
+          "guard": "PR watcher wakes the queue on checks passing without waiting for the 60s timer",
+          "ok": true
+        }
+      ],
+      "step": "when the PR watcher sees checks finish on a waiting PR, the queue wakes well before 60s"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "gotReadyEvent": true,
+            "ranBeforeOverlay": false,
+            "seenOverlay": "arrived",
+            "state": "needs_ok"
+          },
+          "guard": "early PR wake does not run checks before the client environment arrives, then runs with it",
+          "ok": true
+        }
+      ],
+      "step": "after a restart, an early PR wake waits for the client environment before running checks"
     }
   ]
 }
