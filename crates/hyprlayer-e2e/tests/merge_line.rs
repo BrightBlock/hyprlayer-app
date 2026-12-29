@@ -952,6 +952,11 @@ async fn merge_line_bad_ones_go_out() {
         "half2",
         with_checks(5, vec![ran("lint", "FAILURE", 1)]),
     );
+    for _ in 0..2 {
+        let read = fake_gh::calls(&gh.state, "5");
+        look_again(&c, &project).await;
+        eventually(IO, || fake_gh::calls(&gh.state, "5") > read).await;
+    }
     join(&mut j, &c, &ids[4], MergePlace::Back).await;
     let red = until(&c, &project, |line| kind(line, "half2") == "blocked").await;
     let red = entry(&red, "half2").clone();
