@@ -1547,49 +1547,7 @@ against the models at that commit:
 Run this from the repo root (the sync commit):
 
 ```sh
-git diff --stat 49f66af266b42c1e08985eb88a2994e3e8208c75 -- \
-  crates/hyprlayer-core/src/agent.rs \
-  crates/hyprlayer-core/src/claude/driver.rs \
-  crates/hyprlayer-core/src/claude/protocol.rs \
-  crates/hyprlayer-core/src/codex/driver.rs \
-  crates/hyprlayer-core/src/codex/protocol.rs \
-  crates/hyprlayer-core/src/opencode/driver.rs \
-  crates/hyprlayer-core/src/opencode/runtime.rs \
-  crates/hyprlayer-core/src/antigravity/driver.rs \
-  crates/hyprlayer-core/src/antigravity/protocol.rs \
-  crates/hyprlayer-core/src/antigravity/stop_note.rs \
-  crates/hyprlayer-core/src/pipeline.rs \
-  crates/hyprlayer-core/src/slash.rs \
-  crates/hyprlayer-core/src/runtime/sessions/held.rs \
-  crates/hyprlayer-core/src/runtime/sessions/registry.rs \
-  crates/hyprlayer-core/src/runtime/sessions/sent_docs.rs \
-  crates/hyprlayer-core/src/runtime/sessions/service.rs \
-  crates/hyprlayer-core/src/runtime/sessions/forwarder.rs \
-  crates/hyprlayer-core/src/runtime/sessions/mod.rs \
-  crates/hyprlayer-core/src/runtime/sessions/delivery.rs \
-  crates/hyprlayer-core/src/runtime/sessions/wake.rs \
-  crates/hyprlayer-core/src/store/sessions.rs \
-  crates/hyprlayer-core/src/store/partial_replies.rs \
-  crates/hyprlayer-core/src/runtime/workstreams.rs \
-  crates/hyprlayer-core/src/store/pty_agents.rs \
-  crates/hyprlayer-core/src/store/lead_handoffs.rs \
-  crates/hyprlayer-core/src/runtime/terminals.rs \
-  crates/hyprlayer-core/src/runtime/agent_control/resume.rs \
-  crates/hyprlayer-core/src/runtime/agent_control/pty_agents.rs \
-  crates/hyprlayer-core/src/runtime/agent_control/wake.rs \
-  crates/hyprlayer-core/src/runtime/agent_control/spawn.rs \
-  crates/hyprlayer-core/src/runtime/agent_control/notices.rs \
-  crates/hyprlayer-core/src/runtime/agent_control/leads.rs \
-  crates/hyprlayer-core/src/runtime/agent_control/prompts.rs \
-  crates/hyprlayer-server/src/streams.rs \
-  crates/hyprlayer-desktop/src/features/session/store \
-  crates/hyprlayer-desktop/src/features/session/sync.rs \
-  crates/hyprlayer-desktop/src/features/session/model \
-  crates/hyprlayer-desktop/src/features/session/composer \
-  crates/hyprlayer-desktop/src/features/session/tab.rs \
-  crates/hyprlayer-desktop/src/features/session/kept.rs \
-  crates/hyprlayer-client/src/session/transcript.rs \
-  crates/hyprlayer-client/src/session/sync.rs
+cargo xtask verify diff native-chat 49f66af266b42c1e08985eb88a2994e3e8208c75
 ```
 
 Anything listed means: read the diff against the tables below. A change to
@@ -2471,7 +2429,7 @@ wrong: fix the action, re-run, and say what you changed.
      `relaunched` too, as this model did until the desktop's rule was copied here.
 3. Run `check.sh`. Update `expected.txt` only for a rule whose verdict the
    change was meant to move, and say so in the PR.
-4. Move the sync commit (the hash in the `git diff` command above and below)
+4. Move the sync commit (the hash in the `verify diff` command above and below)
    forward only after you have read the covered code at the new commit and
    confirmed the models describe it. The Rust commit moves the same way, for
    the GPUI client's files.

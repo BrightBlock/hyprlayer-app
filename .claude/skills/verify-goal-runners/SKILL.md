@@ -108,10 +108,7 @@ When one of these is fixed in the code, change the model to match, run
 Run this from the repo root:
 
 ```sh
-git diff --stat f3de2861d23e1671af4b5c23021049bd8b4fe085 -- \
-  crates/hyprlayer-core/src/runtime/goals/mod.rs \
-  crates/hyprlayer-core/src/runtime/sessions/goal_loop.rs \
-  crates/hyprlayer-core/src/runtime/sessions/wake.rs
+cargo xtask verify diff goal-runners f3de2861d23e1671af4b5c23021049bd8b4fe085
 ```
 
 Anything listed means: read the diff against the table below. A change to the
@@ -181,7 +178,7 @@ what you changed.
    the wait for the earlier runner) and see `check.sh` report it, then undo the break.
 3. Run `check.sh`. Update `expected.txt` only for a rule whose verdict the
    change was meant to move, and say so in the PR.
-4. Move the sync commit (the hash in the `git diff` command above and below)
+4. Move the sync commit (the hash in the `verify diff` command above and below)
    forward only after you have read the covered code at the new commit and
    confirmed the model describes it.
 

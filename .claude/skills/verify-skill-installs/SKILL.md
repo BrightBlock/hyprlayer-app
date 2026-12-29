@@ -151,12 +151,7 @@ that rule's lines in `expected.txt` to `PASS`.
 Run this from the repo root:
 
 ```sh
-git diff --stat f3de2861d23e1671af4b5c23021049bd8b4fe085 -- \
-  crates/hyprlayer-core/src/skill_sources/install.rs \
-  crates/hyprlayer-core/src/skill_sources/layout.rs \
-  crates/hyprlayer-core/src/skill_sources/lock.rs \
-  crates/hyprlayer-core/src/skill_sources/repair.rs \
-  crates/hyprlayer-core/src/runtime/skills.rs
+cargo xtask verify diff skill-installs f3de2861d23e1671af4b5c23021049bd8b4fe085
 ```
 
 Anything listed means: read the diff against the table. Some changes do not move
@@ -246,7 +241,7 @@ the way a new call does. Fix the action, re-run, and say what you changed.
    break.
 3. Run `check.sh`. Update `expected.txt` only for verdicts the change was meant to
    move, and say so in the PR.
-4. Move the sync commit (in the `git diff` above and the line below) forward only
+4. Move the sync commit (in the `verify diff` above and the line below) forward only
    after you have read the covered code at the new commit and confirmed the model
    describes it.
 
