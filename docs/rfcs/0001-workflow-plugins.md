@@ -90,10 +90,15 @@ Hyprlayer keeps a record for every run of a stage in a workstream. It holds:
 - the flow and the stage's settings as they were when the run started
 - the session, and who started it
 - the code it started on and the code it ended on
-- the result, and how we know: the agent reported it, Hyprlayer saw it, or a person decided
+- the result, and how we know: the agent reported it, Hyprlayer saw it, or someone decided, with their reason
 - what cancelled the result, if anything did
 
-"The code" means the exact content of the worktree, committed or not. Committing the same content does not cancel a review. Any change to it does, and that includes merging `main` in.
+"The code" means the branch's own changes against its base, committed or not. Any change to them cancels a yes. Two things do not:
+
+- **Committing** what was reviewed.
+- **Bringing in the base branch**, when git does it without a conflict. Hyprlayer repeats the merge from the reviewed code and checks that the result is the same. A conflict resolved by hand cancels the yes.
+
+A yes therefore does not cover how the branch works with newer code in the base. The merge queue tests that combination. The plain **Merge** button does not.
 
 The place in the flow comes from these records. They are stored by the server and survive a restart.
 
@@ -102,6 +107,7 @@ The place in the flow comes from these records. They are stored by the server an
 | A review says no | The findings go to the stage it names, usually Implement, which now **needs work**. Only a new run that changes the code clears that |
 | The code changes after a yes | The yes is cancelled and stays in history. The review lights up again |
 | A review finishes on older code | It goes to history and never counts |
+| A review says yes, but could not run some checks | **Yes, 2 checks not run**. It does not pass by itself. A person decides, or the Lead when it runs in full access, and the reason is recorded |
 | Two reviews in one flow | Both need a yes on the current code |
 | A second no while work is already sent back | It joins the open one. Implement gets both lists |
 | A person skips a stage, or accepts a no | **Skipped** and **accepted anyway** are their own records. Neither reads as passed |
@@ -126,7 +132,7 @@ The tool writes only to the caller's own run. It must therefore work where other
 
 **Where the tool is missing**, the agent ends its last reply with a short fixed block instead. Hyprlayer reads only the end of the final reply of that run, so a quoted or older report never counts.
 
-**When no result comes**, the stage shows "Validate hasn't reported yet", with buttons to ask for it, decide yourself, run it again or skip. It is not shown as a failure, because the agent may have ended its turn on a question. A goal asks once by itself, then records an error.
+**When no result comes**, the stage shows "Validate hasn't reported yet", with buttons to ask for it, decide yourself, run it again or skip. It is not shown as a failure, because the agent may have ended its turn on a question. A goal asks once by itself, then records an error. When a yes has checks that were not run, a goal pauses until someone decides.
 
 **What a yes proves.** It is one reviewer's word, tied to one session and one version of the code. It is not proof that the code is right.
 
@@ -216,7 +222,7 @@ Plugins are fetched with the user's own git login. A teammate without access to 
 
 Until Phase 4, a plugin's rules are **advisory**: they guide people and agents, and the app shows when they are not met.
 
-**One early exception, from Phase 2.** We recommend that Hyprlayer's own **Merge** button and merge queue hold a pull request until the flow's reviews have said yes on its current code. A person can go ahead anyway with one click, which is recorded. The Lead cannot. This limits only Hyprlayer's own doors:
+**One early exception, from Phase 2.** We recommend that Hyprlayer's own **Merge** button and merge queue hold a pull request until the flow's reviews have said yes on its current code. A person can go ahead anyway with one click, which is recorded. The Lead cannot go past a no or a missing review. This limits only Hyprlayer's own doors:
 
 - The Lead can also merge from its shell. A guard already reads the Lead's `gh` commands and can refuse `gh pr merge` while a review is missing. It stops mistakes: `gh api` can still merge.
 - With the auto-merge setting on, GitHub does the merge later and may take newer commits. The hold has to turn auto-merge off for that pull request, or say it no longer covers it.
@@ -233,7 +239,7 @@ How strong a gate is depends on where it is checked:
 | A required check that runs elsewhere, such as a build server that repeats the work itself | An agent on the user's machine too, if its login cannot bypass branch protection |
 | Rules in prose | Nothing by force |
 
-So whoever can **publish** a pass decides what it is worth. A check that only repeats what the user's machine told it is still the user's machine talking. Each pass and each waiver names one exact commit. Only a person can **waive** a gate, in the desktop, with a reason shown on the pull request. A waiver ends when the commit changes. The code host's own rules can only be waived there.
+So whoever can **publish** a pass decides what it is worth. A check that only repeats what the user's machine told it is still the user's machine talking. Each pass and each waiver names one exact commit. After a clean merge of the base, Hyprlayer posts them again for the new commit. Only a person can **waive** a gate, in the desktop, with a reason shown on the pull request. A waiver ends when the branch's own changes do. The code host's own rules can only be waived there.
 
 Commands from a gate run as the user today. Before a plugin can bring its own, Hyprlayer needs a runner with a separate checkout, a clean environment, no logins and no network by default. The code under test runs in there too.
 
@@ -288,7 +294,7 @@ A new **ADR-0014: Workflow plugins** would record the default plugin, run record
 ## How we would know it worked
 
 - `interrogate` runs on Validate, reports a no, the findings go to Implement, and a second review says yes, across a server restart.
-- A review that finishes on older code never lights up Commit.
+- A review that finishes on older code never lights up Commit. A clean merge of the base keeps a yes, and a hand-resolved conflict cancels it.
 - On each engine, a stage told not to push is asked to push, and the result matches the label the app showed.
 - With full access accepted, no Hyprlayer rule stops the agent. Whatever does is named.
 - A cloned repo, an update and a request from the Lead each leave access unchanged until the user says yes.
