@@ -298,6 +298,30 @@ impl LeadDockView {
         let ask = ask.as_ref().map(|a| a.read(cx));
         let note = self.dock.note(lead.workstream_id.as_deref());
         let chat = self.chat_dump(cx);
+        let sessions = self
+            .services
+            .sessions
+            .read(cx)
+            .last()
+            .cloned()
+            .unwrap_or_default();
+        let ptys = self
+            .services
+            .ptys
+            .read(cx)
+            .last()
+            .cloned()
+            .unwrap_or_default();
+        let driving = self.driving(project, &lead, cx);
+        let running_steps: serde_json::Map<String, Value> = driving
+            .iter()
+            .map(|w| {
+                (
+                    w.item.id.clone(),
+                    json!(panel::running_step(w, &sessions, &ptys)),
+                )
+            })
+            .collect();
         json!({
             "ask": ask.map(|a| a.input.read(cx).value().to_string()),
             "sending": ask.is_some_and(|a| a.sending),
@@ -318,7 +342,8 @@ impl LeadDockView {
             "question": self.question_dump(cx),
             "note": note.map(|n| json!({ "title": n.title, "body": n.body })),
             "width": self.props.lead_state.width,
-            "running": self.driving(project, &lead, cx).iter().map(|w| w.item.id.clone()).collect::<Vec<_>>(),
+            "running": driving.iter().map(|w| w.item.id.clone()).collect::<Vec<_>>(),
+            "runningSteps": running_steps,
             "host": self.host_dump(cx),
             "remoteControl": lead.remote_control,
             "remoteUrl": lead.remote_control_url,

@@ -1491,12 +1491,48 @@ impl WorkstreamService<'_> {
     /// The stored stage only moves forward, whether a session started or a tab's mode changed.
     pub async fn advance_stage(&self, id: &str, stage: Stage) -> Result<()> {
         let item = self.find(id).await?;
+        let project_path = item.project_path.clone();
         let db = self.runtime.db.clone();
-        blocking(move || {
+        let changed = blocking(move || {
             let current = (!item.is_folder()).then(|| current_pr_ref(&item)).flatten();
             db.advance_workstream_stage(&item.id, stage, current.as_deref())
         })
-        .await
+        .await?;
+        if changed {
+            let _ = self
+                .runtime
+                .events
+                .send(RuntimeEvent::WorkstreamsChanged { project_path });
+        }
+        Ok(())
+    }
+
+    pub async fn resume_building(&self, id: &str) -> Result<()> {
+        let item = self.find(id).await?;
+        let project_path = item.project_path.clone();
+        let db = self.runtime.db.clone();
+        let changed = blocking(move || db.resume_workstream_building(&item.id)).await?;
+        if changed {
+            let _ = self
+                .runtime
+                .events
+                .send(RuntimeEvent::WorkstreamsChanged { project_path });
+        }
+        Ok(())
+    }
+
+    pub async fn record_stage(&self, id: &str, stage: Stage, input: &str) -> Result<()> {
+        match stage {
+            Stage::General if !crate::pipeline::is_non_building_command(input) => {
+                self.resume_building(id).await
+            }
+            Stage::General => Ok(()),
+            Stage::Implement => {
+                self.resume_building(id).await?;
+                self.advance_stage(id, Stage::Implement).await
+            }
+            other => self.advance_stage(id, other).await,
+        }
     }
 
     pub async fn update(&self, req: UpdateWorkstreamRequest) -> Result<Workstream> {

@@ -479,6 +479,182 @@ fn gpui_lead_ask() {
         json!({ "running": lead(&d)["running"], "spawned": !spawned.is_empty() }),
     );
 
+    j.step("the Running strip shows validate while a validator works, build while building resumes or overlaps, and never build for commit");
+    let step_ws = io.handle().block_on(async {
+        let view = create_workstream(&mut j, &client, &project, "Strip steps").await;
+        text(&view, "/item/id")
+    });
+    j.alias(&step_ws, "$STEP_WS");
+    let mut step_mcp = io.handle().block_on(async {
+        let mut mcp = McpDriver::start(&agent_env(&sandbox, &session), false);
+        mcp.initialize("2025-06-18").await;
+        mcp
+    });
+    let builder_id = io.handle().block_on(async {
+        let reply = step_mcp
+            .call(
+                "spawn_agent",
+                json!({
+                    "prompt": "E2E_STRIP_BUILD",
+                    "title": "strip builder",
+                    "stage": "general",
+                    "harness": "claude",
+                    "workstream_id": step_ws,
+                }),
+            )
+            .await;
+        text(&parsed(&reply), "/sessionId")
+    });
+    j.alias(&builder_id, "$STRIP_BUILDER");
+    let _ = io.handle().block_on(async {
+        step_mcp
+            .call(
+                "wait_agent",
+                json!({ "session_id": builder_id, "until": "idle", "timeout_ms": 30000 }),
+            )
+            .await
+    });
+    goal_stub::control(&sandbox, "hold", "");
+    let validator_id = io.handle().block_on(async {
+        let reply = step_mcp
+            .call(
+                "spawn_agent",
+                json!({
+                    "prompt": "/custom:review\n\nCheck strip workstream",
+                    "title": "strip validator",
+                    "stage": "validate",
+                    "harness": "claude",
+                    "workstream_id": step_ws,
+                }),
+            )
+            .await;
+        text(&parsed(&reply), "/sessionId")
+    });
+    j.alias(&validator_id, "$STRIP_VALIDATOR");
+    let step_of = |d: &Value| lead(d)["runningSteps"][step_ws.as_str()].clone();
+    let sessions_state = |shell: &mut Shell, checks: &[(&str, bool)]| {
+        let deadline = std::time::Instant::now() + SETTLE;
+        let expected: Vec<(String, bool)> = checks
+            .iter()
+            .map(|(id, working)| ((*id).to_string(), *working))
+            .collect();
+        while std::time::Instant::now() < deadline {
+            shell.wait(Duration::from_millis(150), |_| false);
+            let want = expected.clone();
+            let matched = shell.nav(move |n, _, cx| {
+                let rows = n.sessions.read(cx).last();
+                want.iter().all(|(id, working)| {
+                    rows.into_iter()
+                        .flatten()
+                        .any(|a| a.session.id == *id && a.session.working == *working)
+                })
+            });
+            if matched {
+                return true;
+            }
+        }
+        false
+    };
+    let val_seen_working = sessions_state(&mut shell, &[(&validator_id, true)]);
+    let (val_working, d_val) = shell.wait(SETTLE, |d| step_of(d) == json!("validate"));
+    goal_stub::clear(&sandbox, "hold");
+
+    goal_stub::control_for(&sandbox, &builder_id, "slow", "");
+    let _ = io.handle().block_on(step_mcp.call(
+        "message_agent",
+        json!({ "session_id": builder_id, "text": "Fix while validator runs" }),
+    ));
+    let both_seen_working =
+        sessions_state(&mut shell, &[(&validator_id, true), (&builder_id, true)]);
+    let (both_working, d_both) = shell.wait(SETTLE, |d| step_of(d) == json!("build"));
+    goal_stub::clear(&sandbox, &format!("{builder_id}/slow"));
+    let _ = io
+        .handle()
+        .block_on(step_mcp.call("stop_agent", json!({ "session_id": builder_id })));
+    let only_val_working =
+        sessions_state(&mut shell, &[(&validator_id, true), (&builder_id, false)]);
+    let (back_to_val, d_back_val) = shell.wait(SETTLE, |d| step_of(d) == json!("validate"));
+
+    goal_stub::control(&sandbox, "release", "");
+    let _ = io.handle().block_on(step_mcp.call(
+        "wait_agent",
+        json!({ "session_id": validator_id, "until": "idle", "timeout_ms": 30000 }),
+    ));
+    let _ = io.handle().block_on(step_mcp.call(
+        "prompt_and_wait",
+        json!({ "session_id": builder_id, "text": "Resume building after validation", "timeout_ms": 30000 }),
+    ));
+    let (reverted_build, d_reverted) = shell.wait(SETTLE, |d| step_of(d) == json!("build"));
+    let board_column = io.handle().block_on(async {
+        client
+            .list_workstreams(project.clone(), false)
+            .await
+            .ok()
+            .and_then(|list| list.into_iter().find(|w| w.item.id == step_ws))
+            .map(|w| w.item.stage.as_str().to_string())
+            .unwrap_or_default()
+    });
+
+    goal_stub::control(&sandbox, "hold", "");
+    let commit_id = io.handle().block_on(async {
+        let reply = step_mcp
+            .call(
+                "spawn_agent",
+                json!({
+                    "prompt": "Commit strip workstream",
+                    "title": "strip commit",
+                    "stage": "commit",
+                    "harness": "claude",
+                    "workstream_id": step_ws,
+                }),
+            )
+            .await;
+        text(&parsed(&reply), "/sessionId")
+    });
+    j.alias(&commit_id, "$STRIP_COMMIT");
+    let commit_working = sessions_state(&mut shell, &[(&commit_id, true)]);
+    shell.next_frames(2);
+    let (commit_step_ok, d_commit) =
+        shell.wait(Duration::from_secs(5), |d| step_of(d) == json!("validate"));
+    goal_stub::clear(&sandbox, "hold");
+    goal_stub::control(&sandbox, "release", "");
+    let _ = io.handle().block_on(step_mcp.call(
+        "wait_agent",
+        json!({ "session_id": commit_id, "until": "idle", "timeout_ms": 30000 }),
+    ));
+
+    j.guard(
+        "Running shows validate for a working validator, build when building overlaps or resumes after validation, and validate (not build) for a working commit agent",
+        val_seen_working
+            && val_working
+            && both_seen_working
+            && both_working
+            && only_val_working
+            && back_to_val
+            && reverted_build
+            && board_column == "implement"
+            && commit_working
+            && commit_step_ok,
+        json!({
+            "valWorking": step_of(&d_val),
+            "bothWorking": step_of(&d_both),
+            "backToVal": step_of(&d_back_val),
+            "revertedBuild": step_of(&d_reverted),
+            "storedStage": board_column,
+            "commitWorking": commit_working,
+            "commitStep": step_of(&d_commit),
+        }),
+    );
+    let _ = io.handle().block_on(j.call(
+        &client,
+        Request::ArchiveWorkstream {
+            id: step_ws.clone(),
+            skip_scripts: true,
+        },
+    ));
+    shell.wait(SETTLE, |d| lead(d)["running"] == json!([ws]));
+    drop(step_mcp);
+
     j.step("Remote Control turns on and Copy link records its link");
     let toggled = shell.click("lead-dock-panel-remote");
     let (linked, _) = shell.wait(SETTLE, |d| {
@@ -724,6 +900,76 @@ fn gpui_lead_ask() {
         "it adopts the one that exited meanwhile too, without relaunching it",
         quit && exited && kept && !relaunched,
         json!({ "exited": exited, "adopted": kept, "relaunched": relaunched }),
+    );
+    let pty_val_ws = io.handle().block_on(async {
+        let view = create_workstream(&mut j, &client, &project, "PTY validate").await;
+        text(&view, "/item/id")
+    });
+    j.alias(&pty_val_ws, "$PTY_VAL_WS");
+    let pty_val_term = io.handle().block_on(async {
+        let reply = mcp
+            .call(
+                "spawn_agent",
+                json!({
+                    "prompt": "/custom:check\n\nCheck PTY strip",
+                    "title": "pty validator",
+                    "stage": "validate",
+                    "workstream_id": pty_val_ws,
+                }),
+            )
+            .await;
+        text(&parsed(&reply), "/terminalId")
+    });
+    j.alias(&pty_val_term, "$PTY_VAL");
+    let pty_val_working = io.handle().block_on(async {
+        let deadline = std::time::Instant::now() + SETTLE;
+        while std::time::Instant::now() < deadline {
+            let idle = client
+                .list_pty_agents(Some(pty_val_ws.clone()))
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .any(|a| a.terminal_id == pty_val_term && a.state == PtyAgentState::Idle);
+            if idle {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let _ = client
+            .terminal_write(pty_val_term.clone(), hyprlayer_e2e::keystrokes("\rhold\r"))
+            .await;
+        let deadline = std::time::Instant::now() + SETTLE;
+        while std::time::Instant::now() < deadline {
+            let busy = client
+                .list_pty_agents(Some(pty_val_ws.clone()))
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .any(|a| a.terminal_id == pty_val_term && a.state == PtyAgentState::Working);
+            if busy {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        false
+    });
+    let (pty_val_step, d_pty_val) = shell.wait(SETTLE, |d| {
+        lead(d)["runningSteps"][pty_val_ws.as_str()] == json!("validate")
+    });
+    let _ = io.handle().block_on(j.call(
+        &client,
+        Request::ArchiveWorkstream {
+            id: pty_val_ws.clone(),
+            skip_scripts: true,
+        },
+    ));
+    j.guard(
+        "a working validate PTY agent shows validate in the Lead's Running strip",
+        !pty_val_term.is_empty() && pty_val_working && pty_val_step,
+        json!({
+            "working": pty_val_working,
+            "step": lead(&d_pty_val)["runningSteps"][pty_val_ws.as_str()],
+        }),
     );
     io.handle().block_on(update_settings(&mut j, &client, |s| {
         s.multiplexer.enabled = false;

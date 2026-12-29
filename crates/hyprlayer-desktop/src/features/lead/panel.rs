@@ -8,7 +8,7 @@ use gpui::{
 use hyprlayer_core::Stage;
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_models::workstream::PrState;
-use hyprlayer_models::{LeadView, PtyAgentState, SessionState};
+use hyprlayer_models::{LeadView, PtyAgent, PtyAgentState, SessionState};
 use hyprlayer_server::rpc::WorkstreamView;
 use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
@@ -23,17 +23,48 @@ use crate::navigation::{BoardColumn as Column, column_of};
 
 const STEPS: [&str; 4] = ["plan", "build", "validate", "merged"];
 
+pub(super) fn running_step(
+    view: &WorkstreamView,
+    sessions: &[ActiveSession],
+    ptys: &[PtyAgent],
+) -> &'static str {
+    STEPS
+        .get(reached_step(view, sessions, ptys))
+        .copied()
+        .unwrap_or("merged")
+}
+
 /// `reachedStep`: a working session names the step; an open PR alone is still build.
-fn reached_step(view: &WorkstreamView, sessions: &[ActiveSession]) -> usize {
+fn reached_step(view: &WorkstreamView, sessions: &[ActiveSession], ptys: &[PtyAgent]) -> usize {
     let working: Vec<Stage> = sessions
         .iter()
         .filter(|a| a.session.workstream_id == view.item.id && a.session.working)
         .map(|a| a.session.stage)
+        .chain(
+            ptys.iter()
+                .filter(|p| {
+                    p.hooked
+                        && p.workstream_id == view.item.id
+                        && matches!(
+                            p.state,
+                            PtyAgentState::Working
+                                | PtyAgentState::AwaitingPermission
+                                | PtyAgentState::AwaitingQuestion
+                        )
+                })
+                .map(|p| p.stage.unwrap_or(Stage::General)),
+        )
         .collect();
+    let building = working
+        .iter()
+        .any(|s| matches!(s, Stage::General | Stage::Implement | Stage::Revise));
+    let validating = working
+        .iter()
+        .any(|s| matches!(s, Stage::Validate | Stage::Commit | Stage::Ship));
     match column_of(view, false) {
         Column::Merged => STEPS.len(),
-        _ if working.contains(&Stage::Validate) => 2,
-        _ if !working.is_empty() => 1,
+        _ if building => 1,
+        _ if validating => 2,
         Column::Review
             if matches!(
                 view.item.stage,
@@ -101,8 +132,13 @@ fn stat_list(rows: Vec<(&'static str, String)>, t: Tokens) -> impl IntoElement {
 }
 
 /// `DrivingRow`: the title, its PR, and the four-step progress strip.
-fn driving_row(view: &WorkstreamView, sessions: &[ActiveSession], t: Tokens) -> AnyElement {
-    let reached = reached_step(view, sessions);
+fn driving_row(
+    view: &WorkstreamView,
+    sessions: &[ActiveSession],
+    ptys: &[PtyAgent],
+    t: Tokens,
+) -> AnyElement {
+    let reached = reached_step(view, sessions, ptys);
     let id = format!("lead-running:{}", view.item.id);
     tracked(
         id,
@@ -424,7 +460,7 @@ impl LeadDockView {
             empty("No workstreams running", t).into_any_element()
         } else {
             div()
-                .children(driving.iter().map(|w| driving_row(w, &sessions, t)))
+                .children(driving.iter().map(|w| driving_row(w, &sessions, &ptys, t)))
                 .into_any_element()
         };
         let host_section = host.map(|stats| {

@@ -869,6 +869,7 @@ impl AgentControlService<'_> {
                     permission_mode: Some(permission_mode_flag(mode).to_string()),
                     effort,
                     first_prompt: stage_prompt.clone(),
+                    stage,
                 },
                 cols,
                 rows,
@@ -917,6 +918,7 @@ impl AgentControlService<'_> {
                 status: Default::default(),
                 turn_started_at: None,
                 tasks: None,
+                stage,
             },
             |s| s.agent.clone(),
         );
@@ -1004,6 +1006,12 @@ impl AgentControlService<'_> {
         self.check_unhooked_input(identity, holds_mode(&target))
             .await?;
         let label = self.caller_label(identity).await;
+        let resumes_building = !pipeline::from_hyprlayer(text)
+            && !pipeline::is_non_building_command(text)
+            && matches!(
+                target.agent.stage.unwrap_or(Stage::General),
+                Stage::General | Stage::Implement
+            );
         let text = pipeline::headed(&header(identity, &label), text);
         let agents = &self.runtime.pty_agents;
         let _input = target.input.lock().await;
@@ -1054,6 +1062,18 @@ impl AgentControlService<'_> {
         if !identity.lead {
             self.record_hop(terminal_id).await;
         }
+        if resumes_building
+            && let Err(e) = self
+                .runtime
+                .workstreams()
+                .resume_building(&target.agent.workstream_id)
+                .await
+        {
+            tracing::warn!(
+                "workstream {}: stage not reverted: {e}",
+                target.agent.workstream_id
+            );
+        }
         Ok(delivery)
     }
 
@@ -1073,6 +1093,12 @@ impl AgentControlService<'_> {
                 .await?;
         }
         let label = self.caller_label(identity).await;
+        let resumes_building = !pipeline::from_hyprlayer(text)
+            && !pipeline::is_non_building_command(text)
+            && matches!(
+                row.launch.stage.unwrap_or(Stage::General),
+                Stage::General | Stage::Implement
+            );
         let text = pipeline::headed(&header(identity, &label), text);
         match self
             .resume_pty(terminal_id, ResumeCause::Message(text))
@@ -1081,6 +1107,15 @@ impl AgentControlService<'_> {
             Resumed::Launched => {
                 if !identity.lead {
                     self.record_hop(terminal_id).await;
+                }
+                if resumes_building
+                    && let Err(e) = self
+                        .runtime
+                        .workstreams()
+                        .resume_building(&row.workstream_id)
+                        .await
+                {
+                    tracing::warn!("workstream {}: stage not reverted: {e}", row.workstream_id);
                 }
                 Ok(Some(MessageDelivery::Sent))
             }

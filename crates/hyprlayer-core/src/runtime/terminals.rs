@@ -662,6 +662,12 @@ impl TerminalService<'_> {
 
         let mut session = req.session;
         let first_prompt = session.first_prompt.take();
+        let stage = first_prompt
+            .as_ref()
+            .map(|fp| fp.stage)
+            .or(session.stage)
+            .or_else(|| resume_of.as_ref().and_then(|row| row.launch.stage));
+        session.stage = stage;
         let claude_stage = first_prompt
             .as_ref()
             .filter(|_| engine.id == "claude-code")
@@ -893,6 +899,7 @@ impl TerminalService<'_> {
                 status,
                 turn_started_at: None,
                 tasks,
+                stage,
             },
             session: pty.clone(),
             token,

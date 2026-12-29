@@ -257,6 +257,8 @@ pub struct PtyAgent {
     /// A server that predates it never sends it.
     #[serde(default)]
     pub tasks: Option<TaskProgress>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<Stage>,
 }
 
 /// What a hooked PTY agent's own CLI last reported about its settings; never an app-side estimate.
