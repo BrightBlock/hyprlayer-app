@@ -179,6 +179,8 @@ append-only, applied by `PRAGMA user_version`. Add a step; never edit a shipped 
 invalidated via `events::topics_for` on each `RuntimeEvent`. One-shot imperative calls (PTY attach, resize)
 call `RpcClient` directly.
 
+**A change users can see.** Run `.claude/skills/design-critic/SKILL.md` on its captures before the owner sees them.
+
 **Tests.** Automated proof is the needed E2E scenarios, the live verify skills that drive the app
 (`verify-hyprlayer`) and the klaw models (`crates/hyprlayer-verify`, run by `.claude/skills/verify-*`); there are no unit or crate tests, and
 `cargo xtask lint` fails on any `#[test]`, `cfg(test)`, or `tests/` dir outside `crates/hyprlayer-e2e`.
