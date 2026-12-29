@@ -7,8 +7,6 @@ use gpui::{
     AnyElement, App, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window, div,
 };
-use gpui_component::Sizable as _;
-use gpui_component::spinner::Spinner;
 use hyprlayer_ui::button::{Variant, button};
 use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
@@ -249,7 +247,7 @@ impl Navigation {
                     }))
                     .map(|el| {
                         if updating {
-                            el.child(Spinner::new().xsmall().color(t.ink_dim))
+                            el.child(hyprlayer_ui::icon::spinner(Size::Xs, t.ink_dim))
                         } else {
                             el.child(
                                 div()

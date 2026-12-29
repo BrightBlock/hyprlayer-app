@@ -5,8 +5,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Transformation, Window, div, linear_color_stop,
     linear_gradient, relative, size, svg,
 };
-use gpui_component::spinner::Spinner;
-use gpui_component::{Sizable as _, TitleBar};
+use gpui_component::TitleBar;
 use hyprlayer_client::hosts::Target;
 use hyprlayer_client::setup::{SetupStep, is_last_step, show_back, step_done};
 use hyprlayer_core::Harness;
@@ -159,7 +158,7 @@ pub(super) fn failed_dot(t: Tokens) -> Div {
 }
 
 pub(super) fn spinner(t: Tokens) -> impl IntoElement {
-    Spinner::new().small().color(t.ink_dim)
+    hyprlayer_ui::icon::spinner(IconSize::Sm, t.ink_dim)
 }
 
 pub(super) fn button(

@@ -7,9 +7,8 @@ use gpui::{
     SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, actions,
     deferred, div,
 };
-use gpui_component::spinner::Spinner;
+use gpui_component::FocusTrapElement as _;
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{FocusTrapElement as _, Sizable as _};
 use hyprlayer_ui::dialog::{Modal, Size, modal};
 use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
 use hyprlayer_ui::scale::zpx;
@@ -484,7 +483,7 @@ fn danger_button(
             .text_color(t.bad_ink)
             .when(busy, |el| {
                 el.opacity(0.5)
-                    .child(Spinner::new().small().color(t.ink_dim))
+                    .child(hyprlayer_ui::icon::spinner(IconSize::Sm, t.ink_dim))
             })
             .child(label)
             .when(!busy, |el| {

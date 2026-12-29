@@ -1,7 +1,7 @@
 //! skills.sh (`SkillSourceBrowse.tsx`, `SkillSourceDetail.tsx`): the leaderboard, a search,
 //! and a pick's preview with its add dialog. Nothing is fetched until this view shows.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use gpui::Focusable as _;
@@ -16,9 +16,10 @@ use gpui_component::input::{InputEvent, InputState};
 use hyprlayer_core::skill_sources::skills_sh::{SkillSearchResult, SkillsShView};
 use hyprlayer_core::skill_sources::{SkillInstallPreview, SkillSourceInput};
 use hyprlayer_ui::badge::{Tone, badge};
+use hyprlayer_ui::icon::Size as IconSize;
 use hyprlayer_ui::markdown;
 use hyprlayer_ui::scale::zpx;
-use hyprlayer_ui::theme::{Ground, tokens};
+use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{PROSE, Type, Typed as _};
 use serde_json::{Value, json};
@@ -29,19 +30,12 @@ use super::widgets::{empty_note, preview_file_row, spinner};
 use super::{Place, Refresh, grouped, short_sha, skill_folder};
 use crate::error::UiError;
 use crate::features::workshop::chrome::{
-    Btn, Card, Segment, empty_state, error_note, frame, list_card_row, list_header, segmented,
-    strip_tab, text_input,
+    Btn, Card, empty_state, error_note, frame, list_card_row, list_header, strip_tab, text_input,
 };
 use crate::format::{compact_count, format_bytes, plural};
 use crate::services::Services;
 
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(300);
-
-const VIEWS: [(SkillsShView, &str); 3] = [
-    (SkillsShView::AllTime, "All time"),
-    (SkillsShView::Trending, "Trending"),
-    (SkillsShView::Hot, "Hot"),
-];
 
 /// One leaderboard's pages, as `useSkillLeaderboard` holds them.
 #[derive(Default)]
@@ -60,6 +54,7 @@ struct Search {
     answered: Option<String>,
     loading: Option<String>,
     error: Option<UiError>,
+    seq: u64,
 }
 
 /// The pick's preview: its token is what the add dialog installs.
@@ -87,10 +82,6 @@ fn same(a: &SkillSearchResult, b: &SkillSearchResult) -> bool {
     a.source == b.source && a.skill_id == b.skill_id
 }
 
-fn view_key(view: SkillsShView) -> &'static str {
-    view.as_str()
-}
-
 pub struct SkillSourceBrowse {
     services: Services,
     place: Place,
@@ -100,8 +91,7 @@ pub struct SkillSourceBrowse {
     /// The query after its pause; two characters or more searches.
     debounced: String,
     search: Search,
-    view: SkillsShView,
-    boards: HashMap<&'static str, Board>,
+    board: Board,
     pick: Option<Pick>,
     instructions: markdown::Store,
     asked: u64,
@@ -140,8 +130,7 @@ impl SkillSourceBrowse {
             input,
             debounced: String::new(),
             search: Search::default(),
-            view: SkillsShView::AllTime,
-            boards: HashMap::new(),
+            board: Board::default(),
             pick: None,
             instructions: markdown::Store::default(),
             asked: 0,
@@ -160,7 +149,7 @@ impl SkillSourceBrowse {
         self.refresh = refresh;
         // A pick's preview carries the old scope's conflicts.
         if let Some(result) = self.pick.as_ref().map(|p| p.result.clone()) {
-            self.choose(result, cx);
+            self.choose(result, true, cx);
         }
         cx.notify();
     }
@@ -175,8 +164,11 @@ impl SkillSourceBrowse {
             let _ = this.update(cx, |this, cx| {
                 this.debounced = this.input.read(cx).value().trim().to_string();
                 if this.searching() {
-                    this.run_search(cx);
+                    this.run_search(false, cx);
                 } else {
+                    this.search.seq += 1;
+                    this.search.loading = None;
+                    this.search.error = None;
                     this.load_board(cx);
                 }
                 cx.notify();
@@ -184,18 +176,25 @@ impl SkillSourceBrowse {
         }));
     }
 
-    fn run_search(&mut self, cx: &mut Context<Self>) {
+    fn run_search(&mut self, force: bool, cx: &mut Context<Self>) {
         let query = self.debounced.clone();
-        if self.search.answered.as_deref() == Some(query.as_str()) && self.search.error.is_none() {
+        self.search.seq += 1;
+        let seq = self.search.seq;
+        if !force
+            && self.search.answered.as_deref() == Some(query.as_str())
+            && self.search.error.is_none()
+        {
             self.search.loading = None;
             return;
         }
         self.search.loading = Some(query.clone());
+        self.search.error = None;
         let asked = query.clone();
+        cx.notify();
         self.services.call(
             move |c| async move { c.search_skill_source(query).await },
             move |this: &mut Self, result, cx| {
-                if this.search.loading.as_deref() != Some(asked.as_str()) {
+                if this.search.seq != seq {
                     return;
                 }
                 this.search.loading = None;
@@ -205,7 +204,13 @@ impl SkillSourceBrowse {
                         this.search.answered = Some(asked);
                         this.search.error = None;
                     }
-                    Err(e) => this.search.error = Some(e),
+                    Err(e) => {
+                        if this.search.answered.as_deref() != Some(asked.as_str()) {
+                            this.search.shown.clear();
+                            this.search.answered = None;
+                        }
+                        this.search.error = Some(e);
+                    }
                 }
                 cx.notify();
             },
@@ -215,47 +220,44 @@ impl SkillSourceBrowse {
 
     /// The first page of the shown view, unless it's read or reading.
     fn load_board(&mut self, cx: &mut Context<Self>) {
-        let board = self.boards.entry(view_key(self.view)).or_default();
-        if board.pages > 0 || board.loading {
+        if self.board.pages > 0 || self.board.loading {
             return;
         }
         self.load_page(cx);
     }
 
     fn load_page(&mut self, cx: &mut Context<Self>) {
-        let view = self.view;
-        let board = self.boards.entry(view_key(view)).or_default();
-        if board.loading {
+        if self.board.loading {
             return;
         }
-        board.loading = true;
-        board.error = None;
-        let page = board.pages;
+        self.board.loading = true;
+        self.board.error = None;
+        let page = self.board.pages;
         cx.notify();
         self.services.call(
-            move |c| async move { c.skill_leaderboard(view, page).await },
+            move |c| async move { c.skill_leaderboard(SkillsShView::AllTime, page).await },
             move |this: &mut Self, result, cx| {
-                let board = this.boards.entry(view_key(view)).or_default();
-                board.loading = false;
-                if board.pages != page {
+                this.board.loading = false;
+                if this.board.pages != page {
                     return;
                 }
                 match result {
                     Ok(next) => {
-                        let mut seen: BTreeSet<(String, String)> = board
+                        let mut seen: BTreeSet<(String, String)> = this
+                            .board
                             .rows
                             .iter()
                             .map(|r| (r.source.clone(), r.skill_id.clone()))
                             .collect();
-                        board.rows.extend(
+                        this.board.rows.extend(
                             next.skills
                                 .into_iter()
                                 .filter(|r| seen.insert((r.source.clone(), r.skill_id.clone()))),
                         );
-                        board.pages = page + 1;
-                        board.has_more = next.has_more;
+                        this.board.pages = page + 1;
+                        this.board.has_more = next.has_more;
                     }
-                    Err(e) => board.error = Some(e),
+                    Err(e) => this.board.error = Some(e),
                 }
                 cx.notify();
             },
@@ -263,22 +265,25 @@ impl SkillSourceBrowse {
         );
     }
 
-    fn set_view(&mut self, view: SkillsShView, cx: &mut Context<Self>) {
-        self.view = view;
-        self.load_board(cx);
-        cx.notify();
-    }
-
     fn installed(&self, r: &SkillSearchResult, cx: &App) -> bool {
         self.refresh.skills.read(cx).last().is_some_and(|all| {
             all.iter().any(|s| {
-                s.origin.as_ref().is_some_and(|o| o.repo == r.source)
+                s.origin
+                    .as_ref()
+                    .is_some_and(|o| o.repo.eq_ignore_ascii_case(&r.source))
                     && skill_folder(s) == r.skill_id
             })
         })
     }
 
-    fn choose(&mut self, result: SkillSearchResult, cx: &mut Context<Self>) {
+    fn choose(&mut self, result: SkillSearchResult, force: bool, cx: &mut Context<Self>) {
+        if !force
+            && self.pick.as_ref().is_some_and(|p| {
+                same(&p.result, &result) && !matches!(p.preview, PickPreview::Failed(_))
+            })
+        {
+            return;
+        }
         self.asked += 1;
         let asked = self.asked;
         let tab = match &self.pick {
@@ -315,7 +320,7 @@ impl SkillSourceBrowse {
 
     fn preview_again(&mut self, cx: &mut Context<Self>) {
         if let Some(result) = self.pick.as_ref().map(|p| p.result.clone()) {
-            self.choose(result, cx);
+            self.choose(result, true, cx);
         }
     }
 
@@ -349,46 +354,73 @@ impl SkillSourceBrowse {
         self.adding = Some((flow.clone(), events));
         let browse = cx.entity().downgrade();
         // The token is spent; a fresh preview lets the person install it again elsewhere.
-        let done = move |_: &mut Window, cx: &mut App| {
+        let closed = move |spent: bool, _: &mut Window, cx: &mut App| {
             let _ = browse.update(cx, |b, cx| {
-                b.adding = None;
-                b.preview_again(cx);
+                if b.adding.take().is_some() {
+                    if spent {
+                        b.preview_again(cx);
+                    } else {
+                        cx.notify();
+                    }
+                }
             });
         };
-        open_pick_dialog(flow, done, window, cx);
+        open_pick_dialog(flow, closed, window, cx);
         cx.notify();
     }
 
     fn render_list(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
         let searching = self.searching();
-        let board = self.boards.get(view_key(self.view));
         let rows: Vec<SkillSearchResult> = if searching {
             self.search.shown.clone()
         } else {
-            board.map(|b| b.rows.clone()).unwrap_or_default()
+            self.board.rows.clone()
         };
         let error = if searching {
             self.search.error.as_ref()
         } else {
-            board.and_then(|b| b.error.as_ref())
+            self.board.error.as_ref()
         };
-        let note = error.map(|e| error_note("skills-sh-error", e, None, cx));
-        let board_loading = !searching && board.is_none_or(|b| b.loading && b.pages == 0);
-        let more = !searching && board.is_some_and(|b| b.has_more);
-        let loading_more = board.is_some_and(|b| b.loading && b.pages > 0);
-        let segments = VIEWS
-            .into_iter()
-            .map(|(view, label)| Segment {
-                id: format!("skills-sh-view:{}", view_key(view)).into(),
-                label: label.into(),
-                on: self.view == view,
-                disabled: false,
-                on_click: Some(Box::new(
-                    cx.listener(move |this, _, _, cx| this.set_view(view, cx)),
-                )),
-            })
-            .collect();
+        let loading_list = if searching {
+            self.search.loading.is_some() && rows.is_empty()
+        } else {
+            self.board.loading && self.board.pages == 0
+        };
+        let refreshing_search = searching && self.search.loading.is_some() && !rows.is_empty();
+        let more = !searching && self.board.has_more;
+        let loading_more = !searching && self.board.loading && self.board.pages > 0;
+        let top_error = (searching || rows.is_empty()).then_some(error).flatten();
+        let bottom_error = (!searching && !rows.is_empty()).then_some(error).flatten();
+        let top_note = top_error.map(|e| {
+            div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(zpx(8.0))
+                .child(error_note("skills-sh-error", e, None, cx))
+                .when(!loading_list, |el| {
+                    el.child(
+                        Btn::new("skills-sh-list-retry", "Try again")
+                            .small()
+                            .render(
+                                cx.listener(|this, _, _, cx| {
+                                    if this.searching() {
+                                        this.run_search(true, cx);
+                                    } else {
+                                        this.load_page(cx);
+                                    }
+                                }),
+                                cx,
+                            ),
+                    )
+                })
+        });
+        let bottom_note = bottom_error.map(|e| {
+            div()
+                .mt(zpx(8.0))
+                .child(error_note("skills-sh-error", e, None, cx))
+        });
         let picked = self.pick.as_ref().map(|p| p.result.clone());
         let cards: Vec<AnyElement> = rows
             .iter()
@@ -409,23 +441,52 @@ impl SkillSourceBrowse {
                 let pick = r.clone();
                 tracked(
                     id.clone(),
-                    list_card_row(SharedString::from(id), card, on, cx)
-                        .on_click(cx.listener(move |this, _, _, cx| this.choose(pick.clone(), cx))),
+                    list_card_row(SharedString::from(id), card, on, cx).on_click(
+                        cx.listener(move |this, _, _, cx| this.choose(pick.clone(), false, cx)),
+                    ),
                 )
                 .into_any_element()
             })
             .collect();
-        let none = searching
-            && rows.is_empty()
-            && self.search.error.is_none()
-            && self.search.loading.is_none()
-            && self.search.answered.is_some();
+        let empty = if searching {
+            rows.is_empty()
+                && self.search.error.is_none()
+                && self.search.loading.is_none()
+                && self.search.answered.is_some()
+                && !loading_list
+        } else {
+            self.board.pages > 0
+                && rows.is_empty()
+                && self.board.error.is_none()
+                && !self.board.loading
+        };
+        let empty_text = if searching {
+            format!("No skills match “{}”", self.debounced)
+        } else {
+            "No skills".to_string()
+        };
+        let header_title = if searching {
+            "skills.sh · Search"
+        } else {
+            "skills.sh · All time"
+        };
+        let header_trailing = refreshing_search.then(|| {
+            tracked(
+                "skills-sh-searching",
+                div()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .child(hyprlayer_ui::icon::spinner(IconSize::Xs, t.ink_dim)),
+            )
+            .into_any_element()
+        });
         div()
             .size_full()
             .min_h_0()
             .flex()
             .flex_col()
-            .child(list_header("skills.sh", None, cx))
+            .child(list_header(header_title, header_trailing, cx))
             .child(
                 div()
                     .flex_none()
@@ -435,16 +496,7 @@ impl SkillSourceBrowse {
                     .child(tracked(
                         "skills-sh-search",
                         div().relative().child(text_input(&self.input, cx)),
-                    ))
-                    .when(!searching, |el| {
-                        el.child(
-                            div()
-                                .mt(zpx(8.0))
-                                .w_full()
-                                .flex()
-                                .child(segmented(segments, true, Ground::Panel, cx).flex_1()),
-                        )
-                    }),
+                    )),
             )
             .child(
                 div()
@@ -458,15 +510,13 @@ impl SkillSourceBrowse {
                     .flex()
                     .flex_col()
                     .gap(zpx(2.0))
-                    .children(note)
-                    .when(board_loading, |el| el.child(spinner(cx)))
-                    .children(cards)
-                    .when(none, |el| {
-                        el.child(empty_note(
-                            format!("No skills match “{}”", self.debounced),
-                            cx,
-                        ))
+                    .children(top_note)
+                    .when(loading_list, |el| {
+                        el.child(tracked("skills-sh-loading", spinner(cx).relative()))
                     })
+                    .children(cards)
+                    .when(empty, |el| el.child(empty_note(empty_text, cx)))
+                    .children(bottom_note)
                     .when(more, |el| {
                         el.child(
                             div().mt(zpx(8.0)).flex().child(
@@ -514,10 +564,13 @@ impl SkillSourceBrowse {
                         .child(
                             div()
                                 .flex()
+                                .flex_wrap()
                                 .items_center()
                                 .gap(zpx(8.0))
                                 .child(
                                     div()
+                                        .min_w_0()
+                                        .max_w_full()
                                         .truncate()
                                         .typed(Type::H3)
                                         .text_color(t.ink)
@@ -605,7 +658,9 @@ impl SkillSourceBrowse {
                         .render(cx.listener(|this, _, _, cx| this.preview_again(cx)), cx),
                 )
                 .into_any_element(),
-            PickPreview::Loading => spinner(cx).into_any_element(),
+            PickPreview::Loading => {
+                tracked("skills-sh-preview-loading", spinner(cx).relative()).into_any_element()
+            }
             PickPreview::Ready(p) if on == Tab::Files => div()
                 .flex()
                 .flex_col()
@@ -729,15 +784,31 @@ impl SkillSourceBrowse {
     pub fn dump(&self, cx: &App) -> Value {
         let searching = self.searching();
         let shown = if searching {
-            Some(&self.search.shown)
+            &self.search.shown
         } else {
-            self.boards.get(view_key(self.view)).map(|b| &b.rows)
+            &self.board.rows
         };
         let rows: Vec<String> = shown
-            .into_iter()
-            .flatten()
+            .iter()
             .map(|r| format!("{}/{}", r.source, r.skill_id))
             .collect();
+        let loading = if searching {
+            self.search.loading.is_some()
+        } else {
+            self.board.loading
+        };
+        let error = if searching {
+            self.search.error.as_ref()
+        } else {
+            self.board.error.as_ref()
+        }
+        .map(|e| {
+            json!({
+                "code": e.code,
+                "message": e.message,
+                "remedy": e.remedy,
+            })
+        });
         let pick = self.pick.as_ref().map(|p| {
             let (preview, name, files) = match &p.preview {
                 PickPreview::Loading => ("loading", None, None),
@@ -756,9 +827,11 @@ impl SkillSourceBrowse {
         json!({
             "query": self.debounced,
             "searching": searching,
-            "view": view_key(self.view),
+            "view": SkillsShView::AllTime.as_str(),
+            "loading": loading,
+            "error": error,
             "rows": rows,
-            "hasMore": !searching && self.boards.get(view_key(self.view)).is_some_and(|b| b.has_more),
+            "hasMore": !searching && self.board.has_more,
             "pick": pick,
             "add": self.adding.as_ref().map(|(f, _)| f.read(cx).dump(cx)),
         })

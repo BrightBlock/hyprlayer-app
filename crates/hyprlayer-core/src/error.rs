@@ -543,6 +543,9 @@ pub enum CoreError {
     #[error("Couldn't reach the skill source.")]
     SkillFetchFailed { detail: String },
 
+    #[error("The skill source refused the request (HTTP {status}).")]
+    SkillSourceRefused { status: u16, detail: String },
+
     #[error("{detail}")]
     SkillNotFoundInSource { detail: String },
 
@@ -1382,6 +1385,7 @@ impl CoreError {
             CoreError::PromptsSourceChanged => "prompts_source_changed",
             CoreError::SkillSourceInvalid { .. } => "skill_source_invalid",
             CoreError::SkillFetchFailed { .. } => "skill_fetch_failed",
+            CoreError::SkillSourceRefused { .. } => "skill_source_refused",
             CoreError::SkillNotFoundInSource { .. } => "skill_not_found_in_source",
             CoreError::SkillTooLarge { .. } => "skill_too_large",
             CoreError::SkillNameInvalid { .. } => "skill_name_invalid",

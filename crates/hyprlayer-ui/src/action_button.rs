@@ -136,16 +136,9 @@ fn frame(btn_id: &str, look: Look, cx: &App) -> Stateful<Div> {
 /// `Spinner size="xs"`, tracked as `<button id>:spinner`.
 fn tracked_spinner(btn_id: &str, cx: &App) -> AnyElement {
     let t = tokens(cx);
-    let glyph = if cx.reduce_motion() {
-        icon(Key::Loading, Size::Xs)
-            .text_color(t.ink_dim)
-            .into_any_element()
-    } else {
-        spinner(Size::Xs, t.ink_dim).into_any_element()
-    };
     tracked_with(
         || format!("{btn_id}:spinner"),
-        div().relative().flex().child(glyph),
+        div().relative().flex().child(spinner(Size::Xs, t.ink_dim)),
     )
     .into_any_element()
 }

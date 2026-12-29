@@ -416,6 +416,9 @@ pub fn wire_error(e: CoreError) -> WireError {
     // The message stays one sentence; the git or HTTP detail goes to the log.
     match &e {
         CoreError::SkillFetchFailed { detail } => tracing::warn!("skill fetch failed: {detail}"),
+        CoreError::SkillSourceRefused { detail, .. } => {
+            tracing::warn!("skill source refused: {detail}")
+        }
         CoreError::AccountSignInFailed { detail } => {
             tracing::warn!("Cloud sign-in failed: {detail}")
         }

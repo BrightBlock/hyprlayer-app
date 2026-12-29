@@ -2,7 +2,7 @@
 
 pub use crate::error::error_note_raw as error_note;
 pub use hyprlayer_ui::button::Btn;
-pub use hyprlayer_ui::card::{empty_state, panel as card};
+pub use hyprlayer_ui::card::empty_state;
 pub use hyprlayer_ui::field::text_input;
 pub use hyprlayer_ui::list_frame::{
     ListCard as Card, NAV_WIDTH, bordered_row, detail_width, frame, list_card_row, list_header,

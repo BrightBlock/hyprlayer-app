@@ -88,12 +88,10 @@ pub(super) fn file_icon(name: &str, t: &Tokens) -> Div {
         .child(icon(key, IconSize::Xs))
 }
 
-/// `Spinner`, held still as everywhere else in this client.
 pub(super) fn spinner(size: IconSize, t: &Tokens) -> Div {
     div()
         .flex_none()
-        .text_color(t.ink_dim)
-        .child(icon(Key::Loading, size))
+        .child(hyprlayer_ui::icon::spinner(size, t.ink_dim))
 }
 
 /// A pane's first read: `flex justify-center p-6`.
