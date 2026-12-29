@@ -300,7 +300,7 @@
 "crates/hyprlayer-core/src/runtime/terminal_registry.rs" = ["connection_backpressure", "gpui_terminal", "liveness", "restart_window", "shared_terminal_screen", "shared_terminal_size", "terminal_resume", "workstream_lifecycle", "archive_ends_sessions", "script_lifecycle", "outlives_the_client", "gpui_pty_close"]
 "crates/hyprlayer-server/src/lib.rs" = ["antigravity_acp", "crash_respawn", "restart_window", "sync_on_stop", "update_on_stop", "outlives_the_client", "tool_installed_while_away", "tool_on_a_new_path", "failed_start", "unsupported_command", "gpui_settings", "lead_codex_sign_in"]
 "crates/hyprlayer-server/src/socket.rs" = ["restart_window", "sync_on_stop", "update_on_stop", "outlives_the_client", "unsupported_command", "workstream_lifecycle"]
-"crates/hyprlayer-server/src/relay.rs" = ["restart_window", "agent_control_read", "attachment_wire", "remote_host", "remote_login_shell", "remote_slow_start", "server_memory", "ssh_sign_in"]
+"crates/hyprlayer-server/src/relay.rs" = ["crash_respawn", "restart_window", "agent_control_read", "attachment_wire", "remote_host", "remote_login_shell", "remote_slow_start", "server_memory", "ssh_sign_in"]
 "crates/hyprlayer-core/src/store/mod.rs" = ["crash_respawn", "stale_session_rows", "restart_window", "failed_start", "gpui_context_breakdown"]
 "crates/hyprlayer-e2e/tests/crash_respawn.rs" = ["crash_respawn"]
 "crates/hyprlayer-e2e/tests/rewind_reaches_agent.rs" = ["rewind_reaches_agent"]

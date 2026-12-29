@@ -33,6 +33,8 @@ host is and which design runs, as what differs from `FIXED`, `FIXED_WITH_SERVICE
 | `mut-nolock`, `mut-relay` | `fixed` with the profile lock or the relay's hang-up removed, so `OneServer` and `AttachedIsLive`, which the code keeps, are shown able to fail. Without the hang-up the desktops also never notice that the server went, so `AlwaysComesBack` fails. |
 | `mut-nokeep` | `fixed-badserve` with no kept copy of the replaced server (`keeps_replaced: false`), the code before it: `NoDeadSwap` fails (finding 7). |
 | `fixed-svclocal`, `fixed-svcremote`, `fixed-svcbadserve`, `fixed-svcbadremote` | The matching `fixed-*` config with the autostart service installed: one reboot, one crash and one switch-off, anywhere, including mid-swap. The switch-off stops the service's server only through its idle check, as on Linux and macOS (`service_off_stops`, `service_off_only_when_idle`). |
+| `fixed-slowlocal`, `fixed-slowremote` | `fixed-svc*` with one slow or lock-held (`runtime_in_use`) server start (`slow_start: true`). Remotely, and locally with no swap record naming the target, a timeout leaves the starting server alive with no failed record and no launcher change; `NoFalseFailure`, `OneServer`, and `AlwaysComesBack` all pass. |
+| `mut-slowlocal`, `mut-slowremote` | The same with `slow_triggers_fallback: true` (the pre-fix bug where a slow or lock-held start fell back): `NoFalseFailure` fails in both, and `OneServer` also fails in `mut-slowremote` because the fallback runs beside the live starting server. |
 | `mut-svcrace` | `fixed-svclocal` with a service that restarts every exit (`Restart=always`, `KeepAlive` true) and points at the server it last saw kept: `NoRevert` fails (finding 8). |
 | `mut-svcpinned` | The same with the shipped restart policy, so only a reboot or a crash during a swap brings the old server back: `NoRevert` fails (finding 8). |
 | `mut-svcoffnow` | `fixed-svclocal` with `service_off_only_when_idle: false`: the switch-off stops the service's server outright, as #480 and #493 did. `NoSwapUnderWork` fails (finding 9). |
@@ -91,6 +93,7 @@ the profile lock frees; every other config sets both `true`:
 | `AttachedIsLive` | A desktop that shows itself connected is connected to the server that runs, at the version it shows. | The desktop shows a dead server as live and its actions go nowhere. |
 | `HonestToast` | "Server updated" is said only over the server this desktop ships. | The toast says the update worked while the outdated server still runs. |
 | `NoRevert` | No start, by a desktop or a service, brings back a version older than the update's target unless that target failed. | A reboot undoes an update, and `may_update` then never replaces the old server again. |
+| `NoFalseFailure` | A healthy server that is only slow to start or waiting on the profile lock is never marked failed. | A cold start or busy lock permanently marks a healthy build failed, moves autostart back, or starts a second server beside it. |
 | `NoGitClash` | The running server's run in a repo never overlaps a stopped server's run there. | An update from base or a sync fails with "index.lock: File exists" after a restart, or the new server's git ends the stopped server's Setup. |
 | `TypeOK` | Agents, shells and repo runs exist only in a server that runs, and only one that runs is the service's. | None. It only guards the model. |
 
@@ -264,7 +267,9 @@ The names are the variants of `Action` and `DesktopStep`; `(c)` marks a step of 
 | `Crash` | the server dying on a signal; the service restarts it if it started it |
 | `ServiceOff` | the person switching "Start servers at login" off: `Autostart::remove`, or a host's `autostart::remote::script(false)`, run from `apply_autostart`. Bounded to once; switching it back on is not modeled |
 | `ServiceStart` | systemd, launchd or the scheduled task running the launcher: the binary in `server-autostart/target`. One that loses the profile lock exits 1 and is not restarted |
-| `Spawn(c)` | `connect_or_spawn` → `spawn_and_connect` → `start_own` of `server_to_start`, or a relay at the version `ssh_relay_connect` picks; a target that does not serve is marked failed (or, when `own` fails with no record naming it, recorded failed against the kept older server locally or `newest_older_usable` remotely, with autostart pointed at the fallback) and the fallback starts in its place; `runtime_in_use` retries: the desktop's spawn, and the relay's `start_server` (relay.rs) |
+| `Spawn(c)` | `connect_or_spawn` → `spawn_and_connect` → `start_own` of `server_to_start`, or a relay at the version `ssh_relay_connect` picks; a target that exited or could not be run is marked failed (or, when `own` fails with no record naming it, recorded failed against the kept older server locally or `newest_older_usable` remotely, with autostart pointed at the fallback) and the fallback starts in its place; `runtime_in_use` retries: the desktop's spawn, and the relay's `start_server` (relay.rs) |
+| `SlowSpawn(c)` | a start whose listen wait expires while the server is still booting or waiting on the profile lock (`runtime_in_use`): remotely (`remote_did_not_start` false) and locally without a record naming the target (`Spawned::TimedOut`), it leaves the server alive with no failed record, no fallback and no launcher change |
+| `ServerListens` | a slow-starting server finishes booting and binds its socket |
 
 ## What it leaves out
 

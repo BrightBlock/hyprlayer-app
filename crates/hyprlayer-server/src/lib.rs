@@ -343,6 +343,14 @@ async fn serve() -> i32 {
     let (config_dir, data_dir) = app_dirs();
     let log_dir = logging::log_dir(&data_dir);
     let _log = logging::init(logging::Process::Serve, &log_dir);
+    #[cfg(debug_assertions)]
+    if let Some(ms) = std::env::var("HYPRLAYER_SERVER_START_DELAY_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|ms| *ms > 0)
+    {
+        tokio::time::sleep(Duration::from_millis(ms)).await;
+    }
     if let Some(build) = std::env::current_exe()
         .ok()
         .and_then(|exe| executable_sha256(&exe))
@@ -518,6 +526,8 @@ async fn stop_when_unattended_and_missing_binaries(
 /// How a relay's stderr starts when it could not reach or start a server: a client reads it as
 /// the version it relayed failing to start.
 pub const RELAY_FAILED: &str = "relay failed";
+pub const RELAY_EXITED: &str = "the server exited during startup";
+pub const RELAY_SPAWN_FAILED: &str = "could not start the server";
 
 /// The desktop's remote transport: `ssh <host> hyprlayer-server relay`, with
 /// this process's stdin/stdout as the connection (ADR-0009, plan Phase 5 §1).

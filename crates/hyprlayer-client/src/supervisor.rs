@@ -809,14 +809,14 @@ async fn mark_remote_record_failed(
             synthesized: None,
         });
     }
-    let synthesized = match version == own && !record.failed {
+    let synthesized = match version == own {
         true => {
             synthesize_remote_fallback(host, version, installed, Some(record), Some(marked), ssh)
                 .await
         }
         false => None,
     };
-    if synthesized.is_none() {
+    if synthesized.is_none() && !record.failed {
         provision::mark_failed(host, version, ssh).await;
     }
     synthesized
@@ -955,14 +955,21 @@ async fn relay_once(host: &Host, version: &str, allow_too_old: bool, ssh: &Ssh) 
                 host_name(host),
                 seen.trim()
             );
-            let did_not_start =
-                exit_code == Some(126) || seen.contains(hyprlayer_server::RELAY_FAILED);
+            let did_not_start = remote_did_not_start(exit_code, &seen);
             RelayOutcome::Failed {
                 error: classify(host, RemoteCall::Server, exit_code, &seen, batch),
                 did_not_start,
             }
         }
     }
+}
+
+fn remote_did_not_start(exit_code: Option<i32>, seen: &str) -> bool {
+    matches!(exit_code, Some(126 | 127))
+        || (seen.contains(hyprlayer_server::RELAY_FAILED)
+            && !seen.contains("runtime_in_use")
+            && (seen.contains(hyprlayer_server::RELAY_EXITED)
+                || seen.contains(hyprlayer_server::RELAY_SPAWN_FAILED)))
 }
 
 fn sign_in_ended(host: &Host, ended: Ended) -> AppError {
@@ -1042,6 +1049,7 @@ fn classify_ssh_failure(
     // and reporting that as `remote_cli_missing` would offer to install a
     // server that is already there.
     if call == RemoteCall::Server
+        && !seen.contains(hyprlayer_server::RELAY_FAILED)
         && (exit_code == Some(127)
             || seen.contains("command not found")
             || seen.contains("No such file or directory"))
@@ -1330,6 +1338,10 @@ fn read_runtime_fatal(app_data_dir: &Path, since: SystemTime) -> Option<AppError
 
 /// Resolves the sibling `hyprlayer-server` binary next to this executable.
 fn server_binary() -> PathBuf {
+    #[cfg(debug_assertions)]
+    if let Some(bin) = std::env::var_os("HYPRLAYER_SERVER_BIN") {
+        return PathBuf::from(bin);
+    }
     std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(|dir| dir.join(SERVER_FILE)))
@@ -1753,9 +1765,21 @@ enum SpawnWait {
     TimedOut(String),
 }
 
+fn spawn_listen_retries() -> u32 {
+    #[cfg(debug_assertions)]
+    if let Some(ms) = std::env::var("HYPRLAYER_SPAWN_WAIT_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|ms| *ms > 0)
+    {
+        return ((ms as u128).div_ceil(CONNECT_RETRY_DELAY.as_millis()) as u32).max(1);
+    }
+    SPAWN_LISTEN_RETRIES
+}
+
 async fn wait_for_spawn(child: &mut Child, app_data_dir: &Path) -> SpawnWait {
     let mut last_error = String::new();
-    for _ in 0..SPAWN_LISTEN_RETRIES {
+    for _ in 0..spawn_listen_retries() {
         if let Ok(Some(status)) = child.try_wait() {
             return SpawnWait::ExitedEarly(status);
         }
@@ -1854,6 +1878,7 @@ struct LocalFallback {
 fn plan_local_fallback(
     own: &OwnServer,
     chosen: &OwnServer,
+    exited: bool,
     app_data_dir: &Path,
 ) -> Option<LocalFallback> {
     let synthesized = match SwapRecord::read(app_data_dir) {
@@ -1863,7 +1888,9 @@ fn plan_local_fallback(
             None
         }
         previous
-            if chosen.version == own.version && !previous.as_ref().is_some_and(|r| r.failed) =>
+            if exited
+                && chosen.version == own.version
+                && !previous.as_ref().is_some_and(|r| r.failed) =>
         {
             record_local_fallback(own, previous, app_data_dir)
         }
@@ -1898,13 +1925,15 @@ async fn start_own(
         SwapRecord::read(app_data_dir).as_ref(),
         app_data_dir,
     );
-    let (outcome, child) = match spawn_server(&chosen.path, dirs).await {
+    let (outcome, child, exited) = match spawn_server(&chosen.path, dirs).await {
         Spawned::Served(client) => return Outcome::connected(client),
         Spawned::Busy(outcome) => return outcome,
-        Spawned::Refused { outcome, child } => (outcome, Some(child)),
-        Spawned::Failed { outcome, child } => (outcome, child),
+        Spawned::Refused { outcome, child } | Spawned::TimedOut { outcome, child } => {
+            (outcome, Some(child), false)
+        }
+        Spawned::Failed { outcome } => (outcome, None, true),
     };
-    let Some(fallback) = plan_local_fallback(&own, &chosen, app_data_dir) else {
+    let Some(fallback) = plan_local_fallback(&own, &chosen, exited, app_data_dir) else {
         return outcome;
     };
     log::warn!(
@@ -1921,7 +1950,9 @@ async fn start_own(
         Spawned::Served(client) => Outcome::connected(client),
         Spawned::Refused { outcome, .. } if fallback.server.version == own.version => outcome,
         Spawned::Refused { .. } => own_update_failed_outcome(&own),
-        Spawned::Busy(outcome) | Spawned::Failed { outcome, .. } => {
+        Spawned::Busy(outcome)
+        | Spawned::Failed { outcome }
+        | Spawned::TimedOut { outcome, .. } => {
             if let Some(record) = fallback.synthesized {
                 revert_local_fallback(&own, record, app_data_dir);
             }
@@ -1938,10 +1969,13 @@ enum Spawned {
         outcome: Outcome,
         child: Box<Child>,
     },
-    /// The binary did not serve this app. `child` is set while it still runs.
+    TimedOut {
+        outcome: Outcome,
+        child: Box<Child>,
+    },
+    /// The binary could not be run or exited during startup.
     Failed {
         outcome: Outcome,
-        child: Option<Box<Child>>,
     },
 }
 
@@ -1969,7 +2003,6 @@ async fn spawn_server(
                                 bin.display()
                             ),
                         ),
-                        child: None,
                     };
                 }
             };
@@ -2019,10 +2052,7 @@ async fn spawn_server(
                         format!("The Hyprlayer server exited unexpectedly.\n\n{seen}"),
                     ),
                 };
-                return Spawned::Failed {
-                    outcome,
-                    child: None,
-                };
+                return Spawned::Failed { outcome };
             }
             SpawnWait::TimedOut(last_error) => {
                 log::error!(
@@ -2030,12 +2060,12 @@ async fn spawn_server(
                      error: {last_error}",
                     child.id()
                 );
-                return Spawned::Failed {
+                return Spawned::TimedOut {
                     outcome: Outcome::blocked(
                         CANNOT_START,
                         "The Hyprlayer server did not start listening in time.",
                     ),
-                    child: Some(Box::new(child)),
+                    child: Box::new(child),
                 };
             }
         }
