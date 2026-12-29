@@ -88,17 +88,30 @@ impl HyprlayerRuntime {
         effective: &EffectiveConfig,
         mapped: &str,
     ) -> Result<String> {
-        let (at, home) = (effective.clone(), self.environment.home_dir.clone());
-        blocking(move || {
+        let (at, home, dir) = (
+            effective.clone(),
+            self.environment.home_dir.clone(),
+            checkout.to_path_buf(),
+        );
+        let layout = blocking(move || {
             thoughts_links::refuse_missing_notes(&at, &home)?;
             if let BackendConfig::Git(git) = &at.backend
                 && let Some(notes) = at.backend.thoughts_root(&home)
             {
                 thoughts_repo::refuse_foreign(&notes, &git.repos_dir, &git.global_dir, false)?;
             }
-            Ok(())
+            thoughts_links::inspect_thoughts(&dir, &at, &home)
         })
         .await?;
+        match layout {
+            thoughts_links::ThoughtsLayout::OwnLink => return Ok(String::new()),
+            thoughts_links::ThoughtsLayout::Blocked(_) => {
+                return Err(CoreError::NotesInTheWay {
+                    path: checkout.join(crate::worktree::THOUGHTS_DIR),
+                });
+            }
+            thoughts_links::ThoughtsLayout::Normal => {}
+        }
         HyprCli::new(&self.binaries)
             .thoughts_init(checkout, mapped, effective.profile_name.as_deref())
             .await

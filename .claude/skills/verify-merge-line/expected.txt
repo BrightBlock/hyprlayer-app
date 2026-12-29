@@ -160,6 +160,7 @@ PASS current-target CheckedAsApproved
 FAIL free_order-people BaseFirst
 FAIL keep_group-people MergesAsChosen
 FAIL late_method-people TestedAsMerged
+FAIL lead_approves-check OnlyApprovedRuns
 PASS lost_wake-live TypeOK
 FAIL lost_wake-live NeverStuck
 FAIL no_last_run-people TargetTried

@@ -277,6 +277,17 @@ impl AgentControlService<'_> {
         }
     }
 
+    pub(crate) async fn check_bypass_lead(&self, identity: &AgentIdentity) -> Result<()> {
+        self.check_sitting_lead(identity).await?;
+        let bypass = Some(PermissionMode::BypassPermissions);
+        if self.mode_of(identity).await != bypass
+            || self.lead_mode(&identity.project_path).await? != bypass
+        {
+            return Err(denied("a Lead does this only in bypass mode"));
+        }
+        Ok(())
+    }
+
     pub(super) async fn lead_labels(&self) -> Result<Labels> {
         let db = self.runtime.db.clone();
         let projects = blocking(move || db.lead_projects()).await?;

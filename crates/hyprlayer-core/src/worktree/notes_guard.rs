@@ -151,6 +151,9 @@ pub(super) fn junctions(checkout: &Path) -> Vec<PathBuf> {
     if is_junction(&thoughts) {
         return vec![thoughts];
     }
+    if !real_folder(&thoughts).unwrap_or(false) {
+        return Vec::new();
+    }
     std::fs::read_dir(&thoughts)
         .into_iter()
         .flatten()
@@ -161,7 +164,8 @@ pub(super) fn junctions(checkout: &Path) -> Vec<PathBuf> {
 }
 
 pub(super) fn real_folder(path: &Path) -> std::io::Result<bool> {
-    std::fs::symlink_metadata(path).map(|meta| meta.is_dir() && !meta.is_symlink())
+    std::fs::symlink_metadata(path)
+        .map(|meta| meta.is_dir() && !meta.is_symlink() && !is_junction(path))
 }
 
 pub(super) fn protect(checkout: &Path, notes: &Path, git: Option<&Git>) -> Checked<()> {

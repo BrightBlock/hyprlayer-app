@@ -1,0 +1,164 @@
+{
+  "scenario": "worktree_seed_links",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "outside_kept": [
+              true,
+              true,
+              true,
+              true,
+              true,
+              true
+            ],
+            "tracked_got_edits": true
+          },
+          "guard": "nothing outside the worktree is written, hard-linked twins stay intact, and tracked local edits arrive",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "error_entries": [
+              "hooked/hooked-file",
+              "local.env",
+              "nested/sub/deep.env",
+              "secrets/in-folder"
+            ],
+            "has_reasons": true,
+            "normal_copied": [
+              true,
+              true,
+              true,
+              true,
+              true
+            ]
+          },
+          "guard": "skipped links are reported in seed.errors and safe files still copy",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "clone_ok": true
+          },
+          "guard": "on macOS APFS, copied files are cloned and preserve modification time",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "attrs_ok": true,
+            "locked_copied": true,
+            "no_temp_left": true
+          },
+          "guard": "locked or read-only sources copy cleanly with mode and mtime preserved and leave no staging files",
+          "ok": true
+        }
+      ],
+      "step": "create a workstream on a branch with links and a tracked file where copies go"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "created": true,
+            "entries": {},
+            "repair_refused": true,
+            "reported": true,
+            "thoughts_outside_empty": true
+          },
+          "guard": "creating a workstream succeeds with a tracked thoughts link, reports it in seed.errors, writes nothing behind it, and repair refuses",
+          "ok": true
+        }
+      ],
+      "step": "create a workstream on a branch whose thoughts path links outside"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "created": true,
+            "repair_ok": true,
+            "still_linked": true,
+            "thoughts_error": false,
+            "untouched_on_create": true,
+            "untouched_on_repair": true
+          },
+          "guard": "an untracked thoughts link into the user's notes is left alone with no error on create and repair",
+          "ok": true
+        }
+      ],
+      "step": "create and repair a workstream with an untracked thoughts link into the user's notes"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "entries": {},
+            "refused": true,
+            "thoughts_outside_empty": true
+          },
+          "guard": "repairing thoughts refuses a thoughts link and writes nothing behind it",
+          "ok": true
+        }
+      ],
+      "step": "repair thoughts links when thoughts itself links outside"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "hard_target_kept": true,
+            "plain_replaced": true,
+            "unicode_errored": true,
+            "unicode_kept": true
+          },
+          "guard": "seed_untracked leaves the hard-linked file untouched, writes a fresh copy, and skips the NFC/NFD tracked match",
+          "ok": true
+        }
+      ],
+      "step": "merge queue copy replaces an existing hard link without writing through it and skips Unicode tracked variants"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "short_name_safe": true
+          },
+          "guard": "an 8.3 short name of a tracked file is refused when 8.3 names are enabled",
+          "ok": true
+        }
+      ],
+      "step": "merge queue copy refuses a Windows 8.3 short name of a tracked file"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "child_untouched": true,
+            "target_entries": [
+              "shared"
+            ]
+          },
+          "guard": "the notes watcher leaves a child link behind a thoughts symlink untouched",
+          "ok": true
+        }
+      ],
+      "step": "notes watcher leaves a child junction behind a thoughts symlink untouched"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "errored": true,
+            "existing_kept": true,
+            "no_temp_left": true
+          },
+          "guard": "a failed rename keeps the existing file intact and leaves no staging file behind",
+          "ok": true
+        }
+      ],
+      "step": "failed seed rename leaves destination intact and removes staging file"
+    }
+  ]
+}

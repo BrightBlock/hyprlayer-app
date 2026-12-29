@@ -1961,6 +1961,19 @@ impl Dispatch for Server {
             .wire()
     }
 
+    async fn resume_merge_line_for_lead(
+        &self,
+        project_path: String,
+        target: String,
+    ) -> Result<MergeLine, WireError> {
+        let lead = self.agent_identity("resume_merge_line_for_lead")?;
+        self.runtime
+            .merge_lines()
+            .resume_for_lead(&project_path, &target, &lead)
+            .await
+            .wire()
+    }
+
     async fn send_user_message(
         &self,
         session_id: String,

@@ -10,11 +10,12 @@ use hyprlayer_models::{
 };
 
 use super::HyprlayerRuntime;
+use super::agent_control::AgentIdentity;
 use super::pr_watcher::{PrBudget, failure_cause};
 use super::scripts::StartedBy;
 use super::workstreams::WorkstreamPrStatusRequest;
 use crate::error::{CoreError, Result};
-use crate::merge_line::{Check, Entry, Line, Note, Status, refused};
+use crate::merge_line::{Check, Entry, Line, Note, Status, Stop, refused};
 use crate::pr::{self, MergeFacts, PrLookup, PrLookupFailure, PrState, PrStatus, Repository};
 use crate::process::binaries::BinaryKind;
 use crate::repo_settings;
@@ -284,14 +285,41 @@ impl MergeLineService<'_> {
         let command = self.change(project_path, approves).await??;
         let named = target.to_string();
         let start = move |lines: &mut Vec<Line>| {
-            lines
+            Ok(lines
                 .iter_mut()
-                .filter(|line| line.target == named)
-                .for_each(|line| line.stop = None);
-            Ok(())
+                .find(|line| line.target == named)
+                .and_then(|line| line.stop.take()))
         };
-        self.change_approving(project_path, command, start).await?;
+        let stop = self.change_approving(project_path, command, start).await?;
         drop(holding);
+        resumed(target, stop, "the user");
+        self.kicked(project_path, target.to_string()).await
+    }
+
+    pub async fn resume_for_lead(
+        &self,
+        project_path: &str,
+        target: &str,
+        lead: &AgentIdentity,
+    ) -> Result<MergeLine> {
+        let (holding, check) = self.hold_check(project_path).await?;
+        self.runtime.agent_control().check_bypass_lead(lead).await?;
+        let named = target.to_string();
+        let start = move |lines: &mut Vec<Line>| {
+            let line = lines
+                .iter_mut()
+                .find(|line| line.target == named)
+                .ok_or_else(|| {
+                    refused(
+                        MergeRefusal::NotInLine,
+                        format!("This project has no merge line for {named}."),
+                    )
+                })?;
+            Ok(line.lead_resumes(&check, now_ms()))
+        };
+        let stop = self.change(project_path, start).await??;
+        drop(holding);
+        resumed(target, stop, "the project's Lead");
         self.kicked(project_path, target.to_string()).await
     }
 
@@ -634,6 +662,15 @@ impl MergeLineService<'_> {
                 false
             }
         }
+    }
+}
+
+fn resumed(target: &str, stop: Option<Stop>, by: &str) {
+    if let Some(stop) = stop {
+        tracing::info!(
+            "merge line {target}: {by} started it again after {}",
+            stop.reason.as_str()
+        );
     }
 }
 
