@@ -23,18 +23,30 @@ use crate::query::{Query, fetch};
 #[cfg(feature = "test-support")]
 use serde_json::{Value, json};
 
-pub fn ordinal_place(place: u32) -> String {
-    if place <= 1 {
-        return "Next to merge".to_string();
-    }
-    let suffix = match (place % 100, place % 10) {
-        (11..=13, _) => "th",
-        (_, 1) => "st",
-        (_, 2) => "nd",
-        (_, 3) => "rd",
-        _ => "th",
-    };
-    format!("{place}{suffix} to merge")
+pub fn queue_number(line: &MergeLine, workstream_id: &str) -> Option<u32> {
+    line.in_line
+        .iter()
+        .position(|e| e.workstream_id == workstream_id)
+        .map(|i| i as u32 + 1)
+}
+
+pub fn can_move_next(line: &MergeLine, entry: &MergeEntry) -> bool {
+    entry.places.next
+        && !entry_under_test(entry)
+        && !entry_needs_ok(entry)
+        && line
+            .in_line
+            .iter()
+            .find(|e| !entry_under_test(e) && !entry_needs_ok(e))
+            .is_none_or(|first| first.workstream_id != entry.workstream_id)
+}
+
+pub fn has_waiting_entries(lines: &[MergeLine], target: &str) -> bool {
+    lines.iter().find(|l| l.target == target).is_some_and(|l| {
+        l.in_line
+            .iter()
+            .any(|e| !entry_under_test(e) && !entry_needs_ok(e))
+    })
 }
 
 pub fn approve_label(count: usize) -> String {
@@ -62,7 +74,7 @@ pub fn stop_label(stop: MergeStop, target: &str) -> String {
         MergeStop::TargetChanged => format!("{target} changed"),
         MergeStop::TargetFails => format!("{target} fails its check"),
         MergeStop::CheckBroken => "Check can't run".to_string(),
-        MergeStop::GithubQueue => "GitHub's queue is on".to_string(),
+        MergeStop::GithubQueue => "GitHub's merge queue is on".to_string(),
         MergeStop::CheckChanged => "Check changed".to_string(),
     }
 }
@@ -112,6 +124,7 @@ pub struct MergeCardFoot {
     pub detail: Option<String>,
     pub tone: MergeCardTone,
     pub right: MergeCardRight,
+    pub detail_trigger: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,6 +138,7 @@ pub struct LineSegment {
     pub role: LineRole,
     pub connect_up: Option<LineRole>,
     pub connect_down: Option<LineRole>,
+    pub number: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -201,7 +215,7 @@ pub fn entry_needs_ok(entry: &MergeEntry) -> bool {
 
 pub fn line_segments(
     entries: &[(Option<&str>, Option<LineRole>)],
-    gap_index: Option<usize>,
+    gap: Option<(usize, &str)>,
 ) -> Vec<Option<LineSegment>> {
     let pair_role = |a: LineRole, b: LineRole| match (a, b) {
         (LineRole::Active, LineRole::Active) => LineRole::Active,
@@ -212,25 +226,51 @@ pub fn line_segments(
         .enumerate()
         .map(|(i, &(target, role))| {
             let (target, role) = (target?, role?);
-            let prev = i
-                .checked_sub(1)
-                .filter(|_| gap_index != Some(i))
-                .and_then(|p| entries.get(p))
-                .and_then(|&(pt, pr)| (pt == Some(target)).then_some(pr?));
-            let next = (gap_index != Some(i + 1))
-                .then(|| entries.get(i + 1))
-                .flatten()
-                .and_then(|&(nt, nr)| (nt == Some(target)).then_some(nr?));
+            let prev = match gap {
+                Some((g, gt)) if g == i => (gt == target).then_some(LineRole::Quiet),
+                _ => i
+                    .checked_sub(1)
+                    .and_then(|p| entries.get(p))
+                    .and_then(|&(pt, pr)| (pt == Some(target)).then_some(pr?)),
+            };
+            let next = match gap {
+                Some((g, gt)) if g == i + 1 => (gt == target).then_some(LineRole::Quiet),
+                _ => entries
+                    .get(i + 1)
+                    .and_then(|&(nt, nr)| (nt == Some(target)).then_some(nr?)),
+            };
             Some(LineSegment {
                 role,
                 connect_up: prev.map(|p| pair_role(p, role)),
                 connect_down: next.map(|n| pair_role(role, n)),
+                number: 0,
             })
         })
         .collect()
 }
 
-pub fn merge_foot(matched: EntryMatch<'_>, waiting_card: bool, now_ms: f64) -> MergeCardFoot {
+pub fn gap_segment(
+    entries: &[(Option<&str>, Option<LineRole>)],
+    gap_index: usize,
+    gap_target: &str,
+    number: u32,
+) -> LineSegment {
+    let connect_up = gap_index
+        .checked_sub(1)
+        .and_then(|p| entries.get(p))
+        .and_then(|&(pt, pr)| (pt == Some(gap_target) && pr.is_some()).then_some(LineRole::Quiet));
+    let connect_down = entries
+        .get(gap_index)
+        .and_then(|&(nt, nr)| (nt == Some(gap_target) && nr.is_some()).then_some(LineRole::Quiet));
+    LineSegment {
+        role: LineRole::Active,
+        connect_up,
+        connect_down,
+        number,
+    }
+}
+
+pub fn merge_foot(matched: EntryMatch<'_>, now_ms: f64) -> MergeCardFoot {
     let (line, entry) = (matched.line, matched.entry);
     let is_first_in_line = matched.in_line && matched.entry_idx == 0;
     if is_first_in_line {
@@ -241,6 +281,7 @@ pub fn merge_foot(matched: EntryMatch<'_>, waiting_card: bool, now_ms: f64) -> M
                     detail: None,
                     tone: MergeCardTone::Dim,
                     right: MergeCardRight::Pr(entry.pr_number),
+                    detail_trigger: false,
                 };
             }
             MergeLineState::Held { hold, .. } => {
@@ -249,6 +290,19 @@ pub fn merge_foot(matched: EntryMatch<'_>, waiting_card: bool, now_ms: f64) -> M
                     detail: None,
                     tone: MergeCardTone::Warn,
                     right: MergeCardRight::Pr(entry.pr_number),
+                    detail_trigger: false,
+                };
+            }
+            MergeLineState::Stopped {
+                stop: MergeStop::TargetFails,
+                ..
+            } => {
+                return MergeCardFoot {
+                    text: stop_label(MergeStop::TargetFails, &line.target),
+                    detail: None,
+                    tone: MergeCardTone::Bad,
+                    right: MergeCardRight::Pr(entry.pr_number),
+                    detail_trigger: true,
                 };
             }
             MergeLineState::Stopped {
@@ -267,6 +321,7 @@ pub fn merge_foot(matched: EntryMatch<'_>, waiting_card: bool, now_ms: f64) -> M
                         target: line.target.clone(),
                         approval: approval.clone(),
                     },
+                    detail_trigger: false,
                 };
             }
             MergeLineState::Running | MergeLineState::Unknown => {}
@@ -276,15 +331,24 @@ pub fn merge_foot(matched: EntryMatch<'_>, waiting_card: bool, now_ms: f64) -> M
         since.map(|s| MergeCardRight::Fixing(format!("fixing {}", compact_age(s, now_ms))))
     };
     match &entry.state {
-        MergeEntryState::Waiting { place } => MergeCardFoot {
-            text: ordinal_place(*place),
+        MergeEntryState::Waiting { .. } => MergeCardFoot {
+            text: if entry.github_checks_pending {
+                "GitHub checks".to_string()
+            } else {
+                String::new()
+            },
             detail: None,
-            tone: MergeCardTone::Ink,
+            tone: if entry.github_checks_pending {
+                MergeCardTone::Dim
+            } else {
+                MergeCardTone::Ink
+            },
             right: MergeCardRight::Pr(entry.pr_number),
+            detail_trigger: false,
         },
         MergeEntryState::Checking { since } => {
             let age = compact_age(*since, now_ms);
-            let text = if age == "now" {
+            let text = if age == "0m" {
                 "Checking".to_string()
             } else {
                 format!("Checking {age}")
@@ -294,6 +358,7 @@ pub fn merge_foot(matched: EntryMatch<'_>, waiting_card: bool, now_ms: f64) -> M
                 detail: None,
                 tone: MergeCardTone::Info,
                 right: MergeCardRight::Pr(entry.pr_number),
+                detail_trigger: false,
             }
         }
         MergeEntryState::NeedsOk { .. } => {
@@ -315,6 +380,7 @@ pub fn merge_foot(matched: EntryMatch<'_>, waiting_card: bool, now_ms: f64) -> M
                 detail: None,
                 tone: MergeCardTone::Warn,
                 right: approve.unwrap_or(MergeCardRight::Pr(entry.pr_number)),
+                detail_trigger: false,
             }
         }
         MergeEntryState::Merging { .. } => MergeCardFoot {
@@ -322,10 +388,11 @@ pub fn merge_foot(matched: EntryMatch<'_>, waiting_card: bool, now_ms: f64) -> M
             detail: None,
             tone: MergeCardTone::Ok,
             right: MergeCardRight::Pr(entry.pr_number),
+            detail_trigger: false,
         },
         MergeEntryState::Merged { at } => {
             let age = compact_age(*at, now_ms);
-            let text = if age == "now" {
+            let text = if age == "0m" {
                 "Merged just now".to_string()
             } else {
                 format!("Merged {age} ago")
@@ -335,64 +402,74 @@ pub fn merge_foot(matched: EntryMatch<'_>, waiting_card: bool, now_ms: f64) -> M
                 detail: None,
                 tone: MergeCardTone::Ok,
                 right: MergeCardRight::Pr(entry.pr_number),
+                detail_trigger: false,
             }
         }
-        MergeEntryState::Failed { check, .. } => MergeCardFoot {
-            text: if check.is_empty() {
-                "Failed".to_string()
-            } else {
-                format!("Failed: {check}")
-            },
+        MergeEntryState::Failed { .. } => MergeCardFoot {
+            text: "Check failed".to_string(),
             detail: None,
             tone: MergeCardTone::Bad,
             right: fixing(entry.agent_fixing_since).unwrap_or(MergeCardRight::Pr(entry.pr_number)),
+            detail_trigger: true,
         },
-        MergeEntryState::Conflict { with, .. } => MergeCardFoot {
-            text: match with {
-                Some(party) => format!("Conflict with {}", party.title),
-                None => "Conflict".to_string(),
-            },
-            detail: None,
-            tone: if waiting_card {
-                MergeCardTone::Warn
-            } else {
-                MergeCardTone::Bad
-            },
-            right: fixing(entry.agent_fixing_since).unwrap_or(MergeCardRight::None),
-        },
+        MergeEntryState::Conflict { files, .. } => {
+            let text = match files.len() {
+                0 => "Conflict".to_string(),
+                1 => "Conflict: 1 file".to_string(),
+                n => format!("Conflict: {n} files"),
+            };
+            MergeCardFoot {
+                text,
+                detail: None,
+                tone: MergeCardTone::Bad,
+                right: fixing(entry.agent_fixing_since)
+                    .unwrap_or(MergeCardRight::Pr(entry.pr_number)),
+                detail_trigger: true,
+            }
+        }
         MergeEntryState::WaitsForBase { base, .. } => MergeCardFoot {
             text: format!("After {}", base.title),
             detail: None,
             tone: MergeCardTone::Dim,
             right: MergeCardRight::Pr(entry.pr_number),
+            detail_trigger: false,
         },
         MergeEntryState::Blocked { block, .. } => MergeCardFoot {
             text: block_label(*block).to_string(),
             detail: None,
             tone: MergeCardTone::Warn,
             right: fixing(entry.agent_fixing_since).unwrap_or(MergeCardRight::Pr(entry.pr_number)),
+            detail_trigger: false,
         },
         MergeEntryState::Unknown => MergeCardFoot {
-            text: "In merge line".to_string(),
+            text: "In merge queue".to_string(),
             detail: None,
             tone: MergeCardTone::Dim,
             right: MergeCardRight::Pr(entry.pr_number),
+            detail_trigger: false,
         },
     }
 }
 
-pub fn entry_place_pill(entry: &MergeEntry) -> String {
+pub fn entry_place_pill(line: &MergeLine, entry: &MergeEntry) -> String {
+    let number = queue_number(line, &entry.workstream_id);
     match &entry.state {
-        MergeEntryState::Waiting { place } => ordinal_place(*place),
-        MergeEntryState::Checking { .. } => "Checking".to_string(),
+        MergeEntryState::Waiting { .. } => {
+            number.map_or_else(|| "In the queue".to_string(), |n| format!("Queue {n}"))
+        }
+        MergeEntryState::Checking { .. } => {
+            number.map_or_else(|| "Checking".to_string(), |n| format!("Checking {n}"))
+        }
         MergeEntryState::NeedsOk { .. } => "Needs your OK".to_string(),
-        MergeEntryState::Merging { .. } => "Merging".to_string(),
+        MergeEntryState::Merging { .. } => {
+            number.map_or_else(|| "Merging".to_string(), |n| format!("Merging {n}"))
+        }
         MergeEntryState::WaitsForBase { base, .. } => format!("After {}", base.title),
         MergeEntryState::Blocked { block, .. } => block_label(*block).to_string(),
         MergeEntryState::Merged { .. } => "Merged".to_string(),
         MergeEntryState::Failed { .. } => "Failed".to_string(),
         MergeEntryState::Conflict { .. } => "Conflict".to_string(),
-        MergeEntryState::Unknown => "In line".to_string(),
+        MergeEntryState::Unknown => "In the queue".to_string(),
     }
 }
 
@@ -461,25 +538,25 @@ pub fn legal_drop_slots(
             (p.target.as_str(), &p.places)
         }
     };
-    let Some(line) = lines.iter().find(|l| l.target == target) else {
-        return Vec::new();
-    };
+    let line = lines.iter().find(|l| l.target == target);
     let mut slots = Vec::new();
     if places.next {
-        let first_waiting_pos = remaining_review_ids
-            .iter()
-            .position(|id| {
-                line.in_line
-                    .iter()
-                    .find(|e| e.workstream_id == *id)
-                    .is_some_and(|e| !entry_under_test(e))
-            })
-            .unwrap_or_else(|| {
-                remaining_review_ids
-                    .iter()
-                    .rposition(|id| line.in_line.iter().any(|e| e.workstream_id == *id))
-                    .map_or(0, |last| last + 1)
-            });
+        let first_waiting_pos = line.map_or(0, |line| {
+            remaining_review_ids
+                .iter()
+                .position(|id| {
+                    line.in_line
+                        .iter()
+                        .find(|e| e.workstream_id == *id)
+                        .is_some_and(|e| !entry_under_test(e))
+                })
+                .unwrap_or_else(|| {
+                    remaining_review_ids
+                        .iter()
+                        .rposition(|id| line.in_line.iter().any(|e| e.workstream_id == *id))
+                        .map_or(0, |last| last + 1)
+                })
+        });
         slots.push(DragSlot {
             visual_index: first_waiting_pos,
             target: target.to_string(),
@@ -507,16 +584,16 @@ pub fn legal_drop_slots(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SidebarMergeChip {
     Waiting(u32),
-    Checking,
-    Merging,
+    Checking(u32),
+    Merging(u32),
 }
 
 impl SidebarMergeChip {
     pub fn label(self) -> String {
         match self {
             Self::Waiting(n) => format!("MERGE {n}"),
-            Self::Checking => "CHECKING".to_string(),
-            Self::Merging => "MERGING".to_string(),
+            Self::Checking(n) => format!("CHECKING {n}"),
+            Self::Merging(n) => format!("MERGING {n}"),
         }
     }
 }
@@ -535,21 +612,6 @@ impl SidebarBadge {
     pub fn running(self) -> bool {
         matches!(self, Self::Working | Self::Background)
     }
-}
-
-fn waiting_place_for(line: &MergeLine, entry_idx: usize) -> u32 {
-    line.in_line
-        .iter()
-        .take(entry_idx + 1)
-        .filter(|e| {
-            !matches!(
-                e.state,
-                MergeEntryState::Checking { .. }
-                    | MergeEntryState::NeedsOk { .. }
-                    | MergeEntryState::Merging { .. }
-            )
-        })
-        .count() as u32
 }
 
 pub fn resolve_sidebar_status(
@@ -593,20 +655,17 @@ pub fn resolve_sidebar_status(
     }
     if let Some(m) = matched
         && m.in_line
+        && let Some(place) = queue_number(m.line, &m.entry.workstream_id)
     {
         match m.entry.state {
-            MergeEntryState::Waiting { place } => {
-                return Some((SidebarBadge::Merge(SidebarMergeChip::Waiting(place)), None));
-            }
-            MergeEntryState::WaitsForBase { .. } => {
-                let place = waiting_place_for(m.line, m.entry_idx);
+            MergeEntryState::Waiting { .. } | MergeEntryState::WaitsForBase { .. } => {
                 return Some((SidebarBadge::Merge(SidebarMergeChip::Waiting(place)), None));
             }
             MergeEntryState::Checking { .. } => {
-                return Some((SidebarBadge::Merge(SidebarMergeChip::Checking), None));
+                return Some((SidebarBadge::Merge(SidebarMergeChip::Checking(place)), None));
             }
             MergeEntryState::Merging { .. } => {
-                return Some((SidebarBadge::Merge(SidebarMergeChip::Merging), None));
+                return Some((SidebarBadge::Merge(SidebarMergeChip::Merging(place)), None));
             }
             _ => {}
         }
@@ -662,7 +721,7 @@ async fn fetch_project_lines(
 
 fn unavailable() -> WireError {
     AppError::server_unavailable_with(
-        "This Hyprlayer server doesn't support merge lines yet.",
+        "This Hyprlayer server doesn't support merge queues yet.",
         "Update it from the Hyprlayer server panel.",
     )
     .into()
@@ -1115,7 +1174,7 @@ impl MergeLines {
                 let err = UiError {
                     code: "merge_approval_outdated".into(),
                     message: "The check command changed again.".into(),
-                    remedy: Some("Look at the line again.".into()),
+                    remedy: Some("Look at the queue again.".into()),
                 };
                 cx.spawn(async move |_, cx| {
                     cx.update(|cx| done(Err(err), cx));
@@ -1260,11 +1319,9 @@ impl MergeLines {
 
 #[cfg(feature = "test-support")]
 pub fn renumber_waiting(line: &mut MergeLine) {
-    let mut place = 1u32;
-    for entry in &mut line.in_line {
+    for (idx, entry) in line.in_line.iter_mut().enumerate() {
         if let MergeEntryState::Waiting { place: p } = &mut entry.state {
-            *p = place;
-            place += 1;
+            *p = idx as u32 + 1;
         }
     }
     let waiting_ids: Vec<String> = line
@@ -1326,6 +1383,7 @@ fn join_in_test_state(
             stacked_on: None,
             places: Default::default(),
             agent_fixing_since: None,
+            github_checks_pending: false,
         });
     }
     move_in_test_line(line, workstream_id, place);

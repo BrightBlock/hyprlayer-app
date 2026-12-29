@@ -71,7 +71,6 @@ fn waiting(line: &Line, entry: &Entry) -> MergeEntryState {
                 place: line
                     .entries
                     .iter()
-                    .filter(|e| !line.in_group(&e.workstream_id) && !line.merging(&e.workstream_id))
                     .position(|e| e.workstream_id == entry.workstream_id)
                     .map_or(0, |at| at as u32 + 1),
             },
@@ -81,13 +80,16 @@ fn waiting(line: &Line, entry: &Entry) -> MergeEntryState {
 
 fn entry(line: &Line, entry: &Entry, workstreams: &[Workstream]) -> MergeEntry {
     let in_line = line.entry(&entry.workstream_id).is_some();
+    let entry_state = state(line, entry, workstreams);
+    let github_checks_pending =
+        matches!(entry_state, MergeEntryState::Waiting { .. }) && entry.checks_pending;
     MergeEntry {
         workstream_id: entry.workstream_id.clone(),
         title: title(workstreams, Some(&entry.workstream_id), &entry.title),
         pr_number: entry.pr,
         pr_url: entry.url.clone(),
         method: entry.method,
-        state: state(line, entry, workstreams),
+        state: entry_state,
         group_id: line
             .group
             .as_ref()
@@ -100,6 +102,7 @@ fn entry(line: &Line, entry: &Entry, workstreams: &[Workstream]) -> MergeEntry {
             Default::default()
         },
         agent_fixing_since: entry.note.agent_since,
+        github_checks_pending,
     }
 }
 

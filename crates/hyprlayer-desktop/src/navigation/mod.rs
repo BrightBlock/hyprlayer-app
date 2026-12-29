@@ -1268,7 +1268,10 @@ impl Navigation {
         self.reviewing = None;
         let kept = self.drawer.filter(|d| self.route.shows_drawer(*d));
         self.set_drawer(kept);
-        self.board.update(cx, |b, cx| b.close_picker(cx));
+        self.board.update(cx, |b, cx| {
+            b.close_picker(cx);
+            b.close_detail_popover(cx);
+        });
         self.status_open = false;
         self.follow_project(cx);
         cx.notify();
@@ -1898,7 +1901,10 @@ impl Navigation {
             keys::spend(cx);
         }
         self.set_overlay(None);
-        self.board.update(cx, |b, cx| b.close_picker(cx));
+        self.board.update(cx, |b, cx| {
+            b.close_picker(cx);
+            b.close_detail_popover(cx);
+        });
         self.status_open = false;
         session_extras::sessions::close(cx);
         self.focus.focus(window, cx);
@@ -2224,6 +2230,10 @@ impl Navigation {
     fn on_dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
         if self.board.read(cx).is_dragging() {
             self.board.update(cx, |b, cx| b.cancel_drag(cx));
+            return;
+        }
+        if self.board.read(cx).has_detail_popover() {
+            self.board.update(cx, |b, cx| b.close_detail_popover(cx));
             return;
         }
         if crate::features::review::shown(self) && !keys::once(cx) {

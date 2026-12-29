@@ -64,6 +64,8 @@ pub struct Entry {
     pub note: Note,
     #[serde(default)]
     pub refusals: u8,
+    #[serde(default)]
+    pub checks_pending: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -245,7 +247,10 @@ impl Room {
                     .iter()
                     .position(|id| id == workstream_id)
                     .ok_or_else(|| {
-                        refused(MergeRefusal::NotInLine, "That workstream isn't in line.")
+                        refused(
+                            MergeRefusal::NotInLine,
+                            "That workstream isn't in the queue.",
+                        )
                     })?;
                 at + 1
             }
@@ -453,7 +458,7 @@ impl Line {
 
     pub fn take_out(&mut self, workstream_id: &str) -> Result<()> {
         if !self.holds(workstream_id) {
-            return Err(refused(MergeRefusal::NotInLine, "It isn't in line."));
+            return Err(refused(MergeRefusal::NotInLine, "It isn't in the queue."));
         }
         if self.merging(workstream_id) {
             return Err(refused(

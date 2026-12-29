@@ -21,8 +21,8 @@ const LEAD_START: Duration = Duration::from_secs(120);
 const COLUMNS: [&str; 5] = ["planning", "implementing", "waiting", "review", "merged"];
 /// `PipelineBoard`: `px-6`, `gap-3.5`, `min-w-[200px]`.
 const PAD: f32 = 24.0;
-const GAP: f32 = 14.0;
-const MIN: f32 = 200.0;
+const GAP: f32 = 20.0;
+const MIN: f32 = 190.0;
 const ROW_PAD: f32 = 10.0;
 
 fn lead(dump: &Value) -> &Value {
@@ -362,7 +362,7 @@ fn gpui_board_lead() {
     let (narrow, narrow_evidence) = sized(&mut shell, false);
     shell.resize(1400.0, 860.0);
     j.guard(
-        "the columns start 24 in from the page, equal and 14 apart, all five whole at 1400 and the first three at 1180, where the row scrolls",
+        "the columns start 24 in from the page, equal and 20 apart, all five whole at 1400 and the first three at 1180, where the row scrolls",
         wide && narrow,
         json!({ "1400": wide_evidence, "1180": narrow_evidence }),
     );

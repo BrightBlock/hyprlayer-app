@@ -26,6 +26,7 @@ pub struct Seen {
     pub url: String,
     pub title: String,
     pub ready: Ready,
+    pub checks_pending: bool,
     pub facts: String,
     pub own: bool,
 }
@@ -141,6 +142,7 @@ impl Line {
                 e.base_ref.clone_from(&s.base_ref);
                 e.url.clone_from(&s.url);
                 e.title.clone_from(&s.title);
+                e.checks_pending = s.checks_pending;
                 if s.own {
                     e.trusted = Some(s.head.clone());
                 }

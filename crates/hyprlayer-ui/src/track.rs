@@ -6,18 +6,22 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 #[cfg(any(debug_assertions, feature = "drive-bridge"))]
 use std::collections::HashSet;
-#[cfg(any(debug_assertions, feature = "drive-bridge"))]
 use std::rc::Rc;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, AnyView, App, Bounds, Global, InteractiveElement, IntoElement, ParentElement,
-    Pixels, Point, SharedString, StyleRefinement, Styled, Window, canvas, div,
+    Anchor, AnyElement, AnyView, App, AppContext as _, AvailableSpace, Bounds, Context, ElementId,
+    Global, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point,
+    SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, Window, anchored,
+    canvas, deferred, div, point, px,
 };
 #[cfg(any(debug_assertions, feature = "drive-bridge"))]
 use gpui::{EntityId, Hitbox, HitboxBehavior};
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use gpui_component::tooltip::Tooltip;
 
+use crate::icon::{Key, Size as IconSize, icon};
+use crate::popover::{FLOAT_LAYER, panel};
 use crate::scale::zpx;
 use crate::theme::tokens;
 use crate::type_scale::{Type, Typed};
@@ -442,6 +446,216 @@ pub fn menu_row(
     content: impl Fn(&App) -> AnyElement + 'static,
 ) -> PopupMenuItem {
     row(id.into(), false, content)
+}
+
+pub fn disabled_menu_item(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    hint: impl Into<SharedString>,
+) -> PopupMenuItem {
+    let (id, label, hint) = (id.into(), label.into(), hint.into());
+    PopupMenuItem::element(move |_, cx| {
+        let t = tokens(cx);
+        let el = div()
+            .relative()
+            .flex_1()
+            .flex()
+            .flex_col()
+            .mx(zpx(-8.0))
+            .mb(zpx(-2.0))
+            .px(zpx(10.0))
+            .py(zpx(6.0))
+            .rounded(zpx(3.0))
+            .typed(Type::Body)
+            .text_color(t.ink)
+            .opacity(0.5)
+            .child(label.clone())
+            .child(tracked_with(
+                || format!("{id}:hint"),
+                div()
+                    .relative()
+                    .mt(zpx(2.0))
+                    .typed(Type::Ui)
+                    .text_color(t.warn_ink)
+                    .child(hint.clone()),
+            ));
+        #[cfg(any(debug_assertions, feature = "drive-bridge"))]
+        let el = tracked(id.clone(), el);
+        el
+    })
+    .disabled(true)
+}
+
+pub type SubmenuPick = Rc<dyn Fn(&mut Window, &mut App)>;
+
+pub struct SubmenuEntry {
+    pub id: SharedString,
+    pub label: SharedString,
+    pub ticked: bool,
+    pub on_pick: Option<SubmenuPick>,
+}
+
+pub fn menu_submenu(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    entries: Vec<SubmenuEntry>,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenuItem {
+    let (id, label) = (id.into(), label.into());
+    let hover = cx.new(|_| (false, false));
+    cx.observe(&hover, |_, _, cx| cx.notify()).detach();
+    let entries = Rc::new(entries);
+    PopupMenuItem::element(move |_, cx| {
+        let t = tokens(cx);
+        let (row_on, sub_on) = *hover.read(cx);
+        let open = row_on || sub_on;
+        let row_hover = hover.clone();
+        let row_click = hover.clone();
+        let sub_hover = hover.clone();
+        let entries = entries.clone();
+        let sub_id = SharedString::from(format!("{id}:submenu"));
+        let row_el = div()
+            .id(ElementId::Name(id.clone()))
+            .relative()
+            .flex_1()
+            .mx(zpx(-8.0))
+            .mb(zpx(-2.0))
+            .px(zpx(10.0))
+            .py(zpx(6.0))
+            .rounded(zpx(3.0))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(zpx(12.0))
+            .typed(Type::Body)
+            .text_color(t.ink)
+            .when(open, |el| el.bg(t.panel_2))
+            .hover(move |s| s.bg(t.panel_2))
+            .on_hover(move |hovered, _, cx| {
+                row_hover.update(cx, |state, cx| {
+                    if state.0 != *hovered {
+                        state.0 = *hovered;
+                        cx.notify();
+                    }
+                });
+            })
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                cx.stop_propagation();
+                row_click.update(cx, |state, cx| {
+                    if !state.0 {
+                        state.0 = true;
+                        cx.notify();
+                    }
+                });
+            })
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(div().min_w_0().flex_1().truncate().child(label.clone()))
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(t.ink_dim)
+                    .child(icon(Key::ChevronRight, IconSize::Xs)),
+            )
+            .when(open, move |el| {
+                el.child(
+                    canvas(
+                        move |bounds, window, cx| {
+                            let t = tokens(cx);
+                            let rem = window.rem_size();
+                            let min_w = zpx(174.0).to_pixels(rem);
+                            let on_left =
+                                bounds.right() + min_w + px(16.0) > window.viewport_size().width;
+                            let (corner, anchor, offset) = if on_left {
+                                (Anchor::TopLeft, Anchor::TopRight, point(px(2.0), px(-4.0)))
+                            } else {
+                                (Anchor::TopRight, Anchor::TopLeft, point(px(-2.0), px(-4.0)))
+                            };
+                            let rows: Vec<AnyElement> = entries
+                                .iter()
+                                .map(|entry| {
+                                    let entry_id = entry.id.clone();
+                                    let entry_label = entry.label.clone();
+                                    let ticked = entry.ticked;
+                                    let on_pick = entry.on_pick.clone();
+                                    let item_el = div()
+                                        .id(ElementId::Name(entry_id.clone()))
+                                        .relative()
+                                        .w_full()
+                                        .px(zpx(10.0))
+                                        .py(zpx(6.0))
+                                        .rounded(zpx(3.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(zpx(12.0))
+                                        .typed(Type::Body)
+                                        .text_color(t.ink)
+                                        .cursor_pointer()
+                                        .hover(move |s| s.bg(t.panel_2))
+                                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                            cx.stop_propagation();
+                                            if let Some(pick) = &on_pick {
+                                                pick(window, cx);
+                                            }
+                                        })
+                                        .child(
+                                            div().min_w_0().flex_1().truncate().child(entry_label),
+                                        )
+                                        .when(ticked, |el| {
+                                            el.child(
+                                                div()
+                                                    .flex_none()
+                                                    .text_color(t.ink_dim)
+                                                    .child(icon(Key::Check, IconSize::Xs)),
+                                            )
+                                        });
+                                    #[cfg(any(debug_assertions, feature = "drive-bridge"))]
+                                    let item_el = tracked(entry_id, item_el);
+                                    item_el.into_any_element()
+                                })
+                                .collect();
+                            let sub_hover = sub_hover.clone();
+                            let wrapper = div()
+                                .id(ElementId::Name(sub_id.clone()))
+                                .when(on_left, |el| el.pr(zpx(6.0)))
+                                .when(!on_left, |el| el.pl(zpx(6.0)))
+                                .on_hover(move |hovered, _, cx| {
+                                    sub_hover.update(cx, |state, cx| {
+                                        if state.1 != *hovered {
+                                            state.1 = *hovered;
+                                            cx.notify();
+                                        }
+                                    });
+                                })
+                                .child(panel(cx).min_w(min_w).occlude().children(rows));
+                            let mut placed = deferred(
+                                anchored()
+                                    .attach(bounds, corner)
+                                    .anchor(anchor)
+                                    .offset(offset)
+                                    .snap_to_window_with_margin(px(8.0))
+                                    .child(wrapper),
+                            )
+                            .with_priority(FLOAT_LAYER + 1)
+                            .into_any_element();
+                            placed.prepaint_as_root(
+                                bounds.origin,
+                                AvailableSpace::min_size(),
+                                window,
+                                cx,
+                            );
+                            placed
+                        },
+                        |_, mut placed, window, cx| placed.paint(window, cx),
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+            });
+        #[cfg(any(debug_assertions, feature = "drive-bridge"))]
+        let row_el = tracked(id.clone(), row_el);
+        row_el
+    })
 }
 
 fn item(id: SharedString, label: SharedString, danger: bool) -> PopupMenuItem {

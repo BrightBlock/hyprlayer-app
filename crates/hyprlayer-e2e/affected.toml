@@ -257,6 +257,7 @@
 "crates/hyprlayer-server/src/dispatch.rs" = ["setup_status", "tool_install", "sync_on_stop", "update_on_stop", "lead_codex", "gpui_board_lead", "gpui_session", "gpui_transcript", "agent_spawn_and_message", "gpui_session_images", "gpui_project_surfaces", "gpui_context_breakdown", "lead_codex_sign_in", "gpui_lead_codex_sign_in", "gpui_cli_auto_update", "leads_across_projects", "merge_line"]
 "crates/hyprlayer-server/src/agent_access.rs" = ["setup_status", "tool_install", "agent_control_read", "agent_breadth", "lead_codex", "gpui_session_images", "lead_codex_sign_in", "gpui_cli_auto_update", "leads_across_projects", "merge_line"]
 "crates/hyprlayer-server/src/client.rs" = ["lead_codex", "gpui_board_lead", "transcript_sync", "gpui_settings", "leads_across_projects"]
+"crates/hyprlayer-server/src/ctl.rs" = ["agent_control_read", "merge_line"]
 "crates/hyprlayer-server/src/hook.rs" = ["antigravity_acp", "lead_codex", "pty_hook_signals", "pty_status_bar", "pty_folder_trust", "gpui_board_lead", "worktree_links"]
 "crates/hyprlayer-server/src/shell.rs" = ["antigravity_acp", "lead_codex"]
 "crates/hyprlayer-server/src/powershell.rs" = ["antigravity_acp", "lead_codex"]

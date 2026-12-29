@@ -683,7 +683,7 @@ async fn merge_line_stack() {
         "the group ends before it, and it waits next with no fault of its own",
         line["groups"][0]["workstreamIds"] == json!(ids[..2])
             && kind(&line, "upper") == "waiting"
-            && entry(&line, "upper")["state"]["place"] == json!(1),
+            && entry(&line, "upper")["state"]["place"] == json!(3),
         json!({ "group": line["groups"][0]["workstreamIds"], "upper": entry(&line, "upper")["state"] }),
     );
 
@@ -928,7 +928,7 @@ async fn start_agent(c: &RpcClient, ws: &str) -> String {
 fn told(sandbox: &Sandbox, session: &str) -> usize {
     goal_stub::stdin(sandbox, session)
         .iter()
-        .filter(|line| line.to_string().contains("went out of the merge line"))
+        .filter(|line| line.to_string().contains("went out of the merge queue"))
         .count()
 }
 
@@ -1468,7 +1468,7 @@ async fn merge_line_check_changed() {
             && again["state"]["approval"] != newer["state"]["approval"]
             && twice == Err("merge_approval_outdated".into())
             && ran() == ["first"],
-        json!({ "early": early.err(), "shows": again["state"]["detail"], "twice": twice.err(), "ran": ran() }),
+        json!({ "early": early.err(), "shows": again["state"]["detail"] == json!(fourth), "twice": twice.err(), "ran": ran() }),
     );
 
     j.step("then somebody takes the check away");

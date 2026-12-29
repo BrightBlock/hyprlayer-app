@@ -8,7 +8,7 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, Context, Entity, FontWeight, Hsla, InteractiveElement as _, IntoElement,
     MouseButton, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, div, relative,
+    Subscription, canvas, div, relative,
 };
 use gpui_component::menu::ContextMenuExt as _;
 use hyprlayer_client::client::RpcClient;
@@ -47,7 +47,7 @@ use crate::state::merge_line::{
 };
 
 type PlanProgress = (u64, usize, Option<(usize, usize)>);
-type JoinPreviewQuery = Entity<Query<String, Option<MergeJoinPreview>>>;
+pub(super) type JoinPreviewQuery = Entity<Query<String, Option<MergeJoinPreview>>>;
 
 /// What the cards read beyond the lists the shell holds, and which folds are open.
 #[derive(Default)]
@@ -379,6 +379,10 @@ impl BoardView {
             .insert(id.to_string(), (query, observed));
     }
 
+    pub(super) fn preview_query(&self, id: &str) -> Option<JoinPreviewQuery> {
+        self.cards.previews.get(id).map(|(q, _)| q.clone())
+    }
+
     pub(super) fn join_preview_for(&self, id: &str, cx: &App) -> Option<MergeJoinPreview> {
         #[cfg(feature = "test-support")]
         if let Some(preview) = self.services.merge_lines.read(cx).test_preview(id) {
@@ -444,7 +448,8 @@ impl BoardView {
             && column == Column::Review
             && !archiving
             && can_drag_card(&frame.merge_lines, &id, preview.as_ref());
-        let drag_foot = merge_entry.map(|m| merge_foot(m, waiting, now_ms()));
+        let drag_foot = merge_entry.map(|m| merge_foot(m, now_ms()));
+        let has_detail_trigger = drag_foot.as_ref().is_some_and(|f| f.detail_trigger);
         let drag_pr = merge_entry
             .map(|m| m.entry.pr_number)
             .or_else(|| pr_number(w))
@@ -521,6 +526,20 @@ impl BoardView {
                 .shadow(elevation::card(cx))
                 .hover(move |s| s.border_color(hover))
                 .when(archiving, |el| el.opacity(0.5))
+                .when(has_detail_trigger, |el| {
+                    let anchors = self.detail_anchors.clone();
+                    let ws_id = id.clone();
+                    el.child(
+                        canvas(
+                            move |bounds, _, _| {
+                                anchors.borrow_mut().insert(ws_id.clone(), bounds);
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
+                })
                 .children(segment.map(|seg| merge::render_line_gutter(seg, &t)))
                 .children(segment.map(|seg| merge::render_card_bar(seg.role, &t)))
                 .child(body)
@@ -537,12 +556,14 @@ impl BoardView {
             // Read on the click that opens the menu, so painting the board reads no session.
             let want = cx.listener(move |this: &mut Self, _, _, cx| {
                 this.cancel_drag(cx);
+                this.close_detail_popover(cx);
                 if this.carried_plan(&id, cx).is_some() {
                     this.want_plan_keys(&id, cx);
                 }
                 if wants_preview && let Some(project) = this.props.project.clone() {
                     this.want_join_preview(&project, &id, cx);
                 }
+                cx.notify();
             });
             card.on_mouse_down(MouseButton::Right, want)
                 .context_menu(self.card_menu(w, cx))
@@ -675,7 +696,7 @@ impl BoardView {
         let t = tokens(cx);
         let id = &w.item.id;
         if let Some(matched) = state.merge_entry {
-            let foot = merge_foot(matched, waiting, now_ms());
+            let foot = merge_foot(matched, now_ms());
             return merge::render_merge_foot(&foot, id, board, &t);
         }
         let mono = || div().font_family(fonts::MONO).typed(Type::Meta);

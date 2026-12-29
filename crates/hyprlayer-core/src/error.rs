@@ -33,10 +33,10 @@ fn merge_code(refusal: MergeRefusal) -> &'static str {
 
 fn merge_remedy(refusal: MergeRefusal) -> Option<String> {
     match refusal {
-        MergeRefusal::BaseNotInLine => Some("Put the pull request it sits on in line first."),
-        MergeRefusal::ApprovalOutdated => Some("Look at the line again."),
-        MergeRefusal::GithubQueue => Some("Merge it through GitHub's own queue."),
-        MergeRefusal::UserOnly => Some("Ask the user to put it in line."),
+        MergeRefusal::BaseNotInLine => Some("Put the pull request it sits on in the queue first."),
+        MergeRefusal::ApprovalOutdated => Some("Look at the queue again."),
+        MergeRefusal::GithubQueue => Some("Merge it through GitHub's merge queue."),
+        MergeRefusal::UserOnly => Some("Ask the user to put it in the queue."),
         _ => None,
     }
     .map(String::from)
@@ -216,7 +216,7 @@ pub enum CoreError {
     #[error("{detail}")]
     LeadThreadInvalid { detail: String },
 
-    #[error("The line for {target} could not be read, so nothing in it merges: {detail}")]
+    #[error("The merge queue for {target} could not be read, so nothing in it merges: {detail}")]
     MergeLineUnreadable { target: String, detail: String },
 
     #[error("{detail}")]

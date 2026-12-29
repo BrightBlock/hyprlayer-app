@@ -51,12 +51,12 @@ At agent control Full:
   queue-start <item> <workstream>         mark a queued item running in its workstream
   queue-done <item>                       mark an item done
   queue-remove <item>                     drop an item from the queue
-  merge-line                              the project's merge lines, in order
+  merge-line                              the project's merge queues, in order
   merge-join <workstream> [--place back|next|<workstream>] [--method squash|merge|rebase]
-                                          put its pull request in line to be tested and merged
+                                          put its pull request in the queue to be tested and merged
   merge-move <workstream> <back|next|workstream>
                                           move a waiting one; the last form goes behind that one
-  merge-take-out <workstream>             take it out of line, with the ones stacked on it
+  merge-take-out <workstream>             take it out of the queue, with the ones stacked on it
   approve-plan <plan> [--workstream id] [--harness h] [--model m] [--effort e] [--mode m] [--title t]
                                           approve a plan and build it in a background session
   validate-plan <plan> [--workstream id] [--harness h] [--model m] [--effort e] [--title t]

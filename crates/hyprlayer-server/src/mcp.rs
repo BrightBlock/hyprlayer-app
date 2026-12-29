@@ -544,13 +544,13 @@ const TOOLS: [Tool; 51] = [
     },
     Tool {
         name: "merge_line",
-        description: "Lists this project's merge lines, one per target branch: the workstreams in line in order, and the ones that went out with the reason.",
+        description: "Lists this project's merge queues, one per target branch: the workstreams in the queue in order, and the ones that went out with the reason.",
         read_only: false,
         schema: no_args,
     },
     Tool {
         name: "merge_line_join",
-        description: "Puts a workstream's open pull request in line to be tested and merged. A pull request from a fork, or with someone else's commits, is the user's to put in line.",
+        description: "Puts a workstream's open pull request in the queue to be tested and merged. A pull request from a fork, or with someone else's commits, is the user's to put in the queue.",
         read_only: false,
         schema: || {
             json!({ "type": "object", "required": ["workstream_id"], "properties": {
@@ -562,7 +562,7 @@ const TOOLS: [Tool; 51] = [
     },
     Tool {
         name: "merge_line_move",
-        description: "Moves a waiting workstream in its merge line. One being checked keeps its place, and one never goes above the pull request it sits on.",
+        description: "Moves a waiting workstream in its merge queue. One being checked keeps its place, and one never goes above the pull request it sits on.",
         read_only: false,
         schema: || {
             json!({ "type": "object", "required": ["workstream_id", "place"], "properties": {
@@ -573,7 +573,7 @@ const TOOLS: [Tool; 51] = [
     },
     Tool {
         name: "merge_line_take_out",
-        description: "Takes a workstream out of its merge line, with the ones stacked on it. A check it is part of stops.",
+        description: "Takes a workstream out of its merge queue, with the ones stacked on it. A check it is part of stops.",
         read_only: false,
         schema: || {
             json!({ "type": "object", "required": ["workstream_id"], "properties": {

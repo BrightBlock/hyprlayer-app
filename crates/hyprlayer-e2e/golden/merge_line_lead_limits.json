@@ -8,11 +8,11 @@
             "refusals": [
               {
                 "failed": true,
-                "said": "merge_user_only: #2 has work by someone else, so only the user puts it in line."
+                "said": "merge_user_only: #2 has work by someone else, so only the user puts it in the queue."
               },
               {
                 "failed": true,
-                "said": "merge_user_only: #3 has work by someone else, so only the user puts it in line."
+                "said": "merge_user_only: #3 has work by someone else, so only the user puts it in the queue."
               }
             ]
           },
