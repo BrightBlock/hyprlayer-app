@@ -245,6 +245,10 @@ enum ActiveTurn {
         call_id: String,
         prompt_text: String,
     },
+    Refused {
+        prompt_rpc_id: Value,
+        prompt_text: String,
+    },
     WaitingPermission {
         prompt_rpc_id: Value,
         ask_rpc_id: Value,
@@ -678,6 +682,14 @@ impl AcpState {
                     call_id,
                     prompt_text: text,
                 });
+            }
+            Some(ActiveTurn::Refused {
+                prompt_rpc_id,
+                prompt_text,
+            }) => {
+                reply_ok(&prompt_rpc_id, json!({ "stopReason": "end_turn" }));
+                self.turns.push((prompt_text, String::new()));
+                self.start_prompt(id, text);
             }
             Some(
                 waiting @ (ActiveTurn::WaitingPermission { .. }
@@ -1333,7 +1345,10 @@ impl AcpState {
         }
         self.cut_running();
         match self.active_turn.take() {
-            Some(ActiveTurn::Writing { prompt_rpc_id, .. }) => {
+            Some(
+                ActiveTurn::Writing { prompt_rpc_id, .. }
+                | ActiveTurn::Refused { prompt_rpc_id, .. },
+            ) => {
                 self.emit_usage(50, 10);
                 reply_ok(
                     &prompt_rpc_id,
@@ -1421,6 +1436,12 @@ impl AcpState {
                 }));
 
                 match kind {
+                    _ if !allowed && prompt_text.contains("E2E_SLOW_RESULT") => {
+                        self.active_turn = Some(ActiveTurn::Refused {
+                            prompt_rpc_id,
+                            prompt_text,
+                        });
+                    }
                     PermKind::AskDeny if !allowed => {
                         self.turns.push((prompt_text, String::new()));
                         self.running.clear();

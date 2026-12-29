@@ -368,7 +368,7 @@ impl Translator {
             return Err("closed");
         }
         let text = match self.pending_deny_reasons.pop_front() {
-            Some(reason) => prepend_deny_reason(&reason, &text),
+            Some(told) => format!("{told}\n\n{text}"),
             None => text,
         };
         let idle = self.active_prompts.is_empty();
@@ -744,12 +744,10 @@ impl Translator {
         });
         if !allow && let Some(reason) = message.map(str::trim).filter(|m| !m.is_empty()) {
             if let Some(first) = self.held_back.front_mut() {
-                first.text = prepend_deny_reason(reason, &first.text);
+                first.text = format!("{}\n\n{}", user_denied(reason), first.text);
             } else {
                 self.pending_deny_reasons.clear();
-                self.pending_deny_reasons.push_back(format!(
-                    "The user denied the previous tool call with this feedback: {reason}"
-                ));
+                self.pending_deny_reasons.push_back(user_denied(reason));
             }
         }
         let option_id = if allow {
@@ -1922,8 +1920,8 @@ fn parse_elicitation_schema(params: &Value) -> (Vec<Question>, Vec<PendingQuesti
     (questions, fields)
 }
 
-fn prepend_deny_reason(reason: &str, text: &str) -> String {
-    format!("The user denied the previous tool call with this feedback: {reason}\n\n{text}")
+fn user_denied(reason: &str) -> String {
+    format!("The user denied the previous tool call with this feedback: {reason}")
 }
 
 fn question_key_order(key: &str) -> (u8, u64, &str) {

@@ -424,6 +424,14 @@
         },
         {
           "evidence": {
+            "afterGuard": "Hyprlayer denied the previous tool call: git push is disabled in Validate\n\nafter the guard",
+            "afterPerson": "The user denied the previous tool call with this feedback: read the plan first\n\nafter the person"
+          },
+          "guard": "a message sent after a refusal and before agy ends the prompt says once who refused the call",
+          "ok": true
+        },
+        {
+          "evidence": {
             "eventsAfter": 0,
             "told": 5
           },

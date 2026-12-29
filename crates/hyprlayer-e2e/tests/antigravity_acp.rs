@@ -1290,6 +1290,64 @@ async fn antigravity_acp() {
         json!({ "liveError": switch_live_err, "switched": switched }),
     );
 
+    send(
+        &mut j,
+        &client,
+        &val_bypass_id,
+        "E2E_HOOK_FAIL_OPEN run_command git push E2E_SLOW_RESULT",
+        "guard-refusal",
+    )
+    .await;
+    let guard_refused = recv_until(&mut val_bypass_events, is_tool_result).await;
+    send(
+        &mut j,
+        &client,
+        &val_bypass_id,
+        "after the guard",
+        "after-guard",
+    )
+    .await;
+    let guard_done = recv_until(&mut val_bypass_events, is_turn_done).await;
+    let after_guard = agy_stub::prompts(&sandbox).pop().unwrap_or_default();
+
+    send(
+        &mut j,
+        &client,
+        &val_id,
+        "E2E_HOOK_FAIL_OPEN run_command git status E2E_SLOW_RESULT",
+        "person-refusal",
+    )
+    .await;
+    let person_asked = recv_until(&mut val_events, is_permission_ask).await;
+    j.call(
+        &client,
+        Request::RespondPermission {
+            session_id: val_id.clone(),
+            request_id: find_permission_ask(&person_asked)
+                .map(|(request_id, _, _)| request_id)
+                .unwrap_or_default(),
+            allow: false,
+            message: Some("read the plan first".into()),
+        },
+    )
+    .await
+    .expect("respond_permission deny");
+    recv_until(&mut val_events, is_tool_result).await;
+    send(&mut j, &client, &val_id, "after the person", "after-person").await;
+    let person_done = recv_until(&mut val_events, is_turn_done).await;
+    let after_person = agy_stub::prompts(&sandbox).pop().unwrap_or_default();
+    j.guard(
+        "a message sent after a refusal and before agy ends the prompt says once who refused the call",
+        count_permission_asks(&guard_refused) == 0
+            && guard_done.last().is_some_and(is_turn_done)
+            && after_guard
+                == "Hyprlayer denied the previous tool call: git push is disabled in Validate\n\nafter the guard"
+            && person_done.last().is_some_and(is_turn_done)
+            && after_person
+                == "The user denied the previous tool call with this feedback: read the plan first\n\nafter the person",
+        json!({ "afterGuard": after_guard, "afterPerson": after_person }),
+    );
+
     let told_before = denials_told(&sandbox);
     send(
         &mut j,
@@ -3285,6 +3343,10 @@ fn guard_hook_timeout(launch: &Value) -> Option<u64> {
 
 fn is_turn_done(event: &SessionEvent) -> bool {
     matches!(event, SessionEvent::TurnDone { .. })
+}
+
+fn is_tool_result(event: &SessionEvent) -> bool {
+    matches!(event, SessionEvent::ToolResult { .. })
 }
 
 fn is_permission_ask(event: &SessionEvent) -> bool {
