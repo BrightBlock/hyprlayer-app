@@ -32,7 +32,7 @@ Designs == {"current", "no_look", "no_pin", "no_retarget", "no_settle", "blind_o
             "free_order", "no_lock", "no_verify", "blame_last", "save_blind",
             "void_named", "any_push", "no_last_run", "no_unblock",
             "late_method", "begin_blind", "keep_group", "trust_file", "old_check", "resume_any",
-            "stuck_test", "stale_target", "check_apart", "trust_name"}
+            "lead_approves", "stuck_test", "stale_target", "check_apart", "trust_name"}
 ASSUME Design \in Designs
 
 Flat(p) == 0
@@ -619,6 +619,15 @@ StartAgain ==
   /\ Act /\ stopped /\ stopped' = FALSE /\ surprise' = FALSE /\ kick' = TRUE
   /\ UNCHANGED <<edits, draft, meth, github, flight, rows, plan, intent, owe, drivers, pc, local, people, flaw, outside, pushes,
                  crashes, lost, good, ran, okd, left, bad>>
+(* The Lead starts it again, in bypass only and never with another command in the file, so it approves
+   none. A target it left untested still has to pass first: only the user's start waives that. *)
+LeadStarts ==
+  /\ mode = "bypass" /\ (check.file = check.approved \/ Design = "lead_approves")
+  /\ check' = [check EXCEPT !.shown = NotShown,
+                            !.approved = IF Design = "lead_approves" THEN check.file ELSE @]
+  /\ Act /\ stopped /\ stopped' = FALSE /\ kick' = TRUE
+  /\ UNCHANGED <<agreed, edits, draft, meth, github, flight, rows, plan, intent, owe, drivers, pc, local, people, flaw,
+                 outside, pushes, crashes, lost, ghosts>>
 RemoveProject ==
   /\ Act /\ intent = NoAsk /\ ~removed /\ removed' = TRUE
   /\ line' = <<>> /\ st' = [p \in PRs |-> "gone"] /\ outHead' = [p \in PRs |-> 0]
@@ -639,7 +648,7 @@ Approve ==
                  counts,                  good, ran, left, surprise, bad>>
 
 World ==
-  \/ PushTarget \/ ReasonGone \/ EditCheck \/ SaveCheck \/ ChangeMode \/ StartAgain \/ RemoveProject \/ See \/ Approve \/ Crash \/ SecondServer
+  \/ PushTarget \/ ReasonGone \/ EditCheck \/ SaveCheck \/ ChangeMode \/ StartAgain \/ LeadStarts \/ RemoveProject \/ See \/ Approve \/ Crash \/ SecondServer
   \/ \E p \in PRs : MergeByHand(p) \/ Close(p) \/ PushHead(p) \/ TakeOut(p) \/ Archive(p) \/ ChangeMethod(p)
                     \/ \E i \in 1..N : Move(p, i) \/ Join(p, i)
 

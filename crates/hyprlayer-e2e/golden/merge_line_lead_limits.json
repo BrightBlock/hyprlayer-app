@@ -47,7 +47,7 @@
           "ok": true
         }
       ],
-      "step": "the OK, starting again, the method and the check stay the user's"
+      "step": "the OK, the user's own Resume, the method and the check stay the user's"
     },
     {
       "guards": [
@@ -78,6 +78,80 @@
         }
       ],
       "step": "one that fails is handed to its own agent, once for each commit"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "detail": "BAD FILE",
+            "stop": "target_fails"
+          },
+          "guard": "the Lead reads why it stopped",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "agent": "agent_control_denied: agent control refused this: only a project's Lead may do this",
+            "auto": "agent_control_denied: agent control refused this: a Lead does this only in bypass mode",
+            "changed": "agent_control_denied: agent control refused this: the check command changed, and only the user approves the new one",
+            "stop": "target_fails",
+            "theirLead": "agent_control_denied: agent control refused this: that belongs to another project",
+            "user": "agent_control_denied: agent control refused this: resume_merge_line_for_lead is for agent connections; call announce_agent first"
+          },
+          "guard": "a Lead in auto, another agent, another project's Lead and a check that changed since are each refused, and nothing runs",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "logged": true,
+            "next": "merged",
+            "started": "ok"
+          },
+          "guard": "with main fixed, the Lead in bypass starts it again, the log says so, and the line goes on",
+          "ok": true
+        }
+      ],
+      "step": "main breaks and the line stops: who may start it again"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "last": "waiting",
+            "refused": "agent_control_denied: agent control refused this: the check command changed, and only the user approves the new one",
+            "stop": "check_changed"
+          },
+          "guard": "it is refused, the line shows the same command and approval, and nothing ran or merged",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "merges": [
+              "#1 --squash main",
+              "#4 --squash main",
+              "#6 --squash main",
+              "#7 --squash main"
+            ]
+          },
+          "guard": "the user's Resume still approves it, and only then it runs",
+          "ok": true
+        }
+      ],
+      "step": "the check changes, and the Lead can't start the line with it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "refused": "agent_control_denied: agent control refused this: the target merges through GitHub's own queue; the line goes on by itself once that is off",
+            "stop": "github_queue",
+            "then": "merged"
+          },
+          "guard": "the Lead is refused, and the line goes on by itself once the queue is off",
+          "ok": true
+        }
+      ],
+      "step": "main gets GitHub's own queue"
     }
   ]
 }

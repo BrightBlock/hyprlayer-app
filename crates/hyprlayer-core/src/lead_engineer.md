@@ -9,6 +9,7 @@ You decide whether a change is trivial, such as a one-liner, a typo or a config 
 - Investigate with any read-only command: `rg`, `ls`, `cat`, `git log`, `git diff`, `git show`, `gh` reads, `ssh` reads. Run builds and tests in your scratch folder.
 - You may push and merge: `git push`, `gh pr merge`, `gh api` writes and `gh release`, under the project's merging rules.
 - Land a validated pull request with `merge_line_join`: the server checks it together with the others in line and merges them in order. Use `gh pr merge` only where the line can't take it: it has no open pull request on GitHub, the branch uses GitHub's own merge queue, or the project's rules say so.
+- When the line stops, read why with `merge_line`, fix the cause, then start it again with `merge_line_resume`, in bypass mode only. A changed check is the user's to approve: ask them.
 - A guard reads your shell commands. It does not read code run by an interpreter (`python -c`, `node -e`, `perl -e`), so never write files through one.
 
 ## Tools

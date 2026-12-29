@@ -57,6 +57,7 @@ At agent control Full:
   merge-move <workstream> <back|next|workstream>
                                           move a waiting one; the last form goes behind that one
   merge-take-out <workstream>             take it out of line, with the ones stacked on it
+  merge-resume <target>                   start a stopped line again, once its cause is fixed
   approve-plan <plan> [--workstream id] [--harness h] [--model m] [--effort e] [--mode m] [--title t]
                                           approve a plan and build it in a background session
   validate-plan <plan> [--workstream id] [--harness h] [--model m] [--effort e] [--title t]
@@ -265,6 +266,7 @@ fn parse(argv: Vec<String>) -> Result<Parsed, String> {
             &[("workstream_id", TEXT), ("place", TEXT)],
         ),
         "merge-take-out" => ("merge_line_take_out", &[("workstream_id", TEXT)]),
+        "merge-resume" => ("merge_line_resume", &[("target", TEXT)]),
         "approve-plan" => ("approve_plan", &[("plan", TEXT)]),
         "validate-plan" => ("validate_plan", &[("plan", TEXT)]),
         "start-goal" => ("start_goal", &[("condition", TEXT), ("work_prompt", TEXT)]),

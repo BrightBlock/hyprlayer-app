@@ -22,7 +22,7 @@ export const title = "A merge line, from joining to merged";
 const names = (ps: number[]) => ps.map((p) => `#${p}`).join(", ");
 
 export const state = (v: Vars) => {
-  if (v.stopped) return "The line is stopped until a person starts it again";
+  if (v.stopped) return "The line is stopped until you or the Lead start it again";
   if (v.intent.p) return `#${v.intent.p} is merging`;
   if (v.plan.phase === "test") return `${names(v.plan.es)} checking together`;
   if (v.plan.phase === "ready")
@@ -71,6 +71,7 @@ const labels: Record<string, string> = {
   Move: "you move a pull request in the line",
   ChangeMode: "you change the Lead's permission mode",
   StartAgain: "you start the line again",
+  LeadStarts: "the Lead starts the line again",
   RemoveProject: "you remove the project",
   See: "you read the group that is ready",
   Approve: "you say OK to the group you read",
