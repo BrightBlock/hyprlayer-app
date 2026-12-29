@@ -152,11 +152,13 @@ impl SkillSourceBrowse {
         let subscriptions = vec![
             cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
-                    if this.local_filter_active() {
-                        this._debounce = None;
-                        this.debounced = this.input.read(cx).value().trim().to_string();
-                    } else {
-                        this.schedule(cx);
+                    match &this.filter {
+                        Some(SkillsShFilter::Official) => this.on_official_query_change(cx),
+                        Some(SkillsShFilter::Topic(_)) => {
+                            this._debounce = None;
+                            this.debounced = this.input.read(cx).value().trim().to_string();
+                        }
+                        None | Some(SkillsShFilter::Owner(_)) => this.schedule(cx),
                     }
                     cx.notify();
                 }
@@ -299,8 +301,31 @@ impl SkillSourceBrowse {
         }
     }
 
+    fn official_matches(&self, row: &SkillSearchResult) -> bool {
+        row.is_official && filter::matches_query(row, &self.debounced)
+    }
+
+    fn on_official_query_change(&mut self, cx: &mut Context<Self>) {
+        self.debounced = self.input.read(cx).value().trim().to_string();
+        self.board.official_budget = 0;
+        if self.board.rows.iter().any(|r| self.official_matches(r)) || !self.board.has_more {
+            self._debounce = None;
+            return;
+        }
+        self._debounce = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SEARCH_DEBOUNCE).await;
+            let _ = this.update(cx, |this, cx| {
+                this._debounce = None;
+                if this.filter == Some(SkillsShFilter::Official) {
+                    this.ensure_official(cx);
+                }
+                cx.notify();
+            });
+        }));
+    }
+
     fn ensure_official(&mut self, cx: &mut Context<Self>) {
-        if self.board.rows.iter().any(|r| r.is_official) {
+        if self.board.rows.iter().any(|r| self.official_matches(r)) {
             return;
         }
         if self.board.pages == 0 {
@@ -422,24 +447,28 @@ impl SkillSourceBrowse {
                             .iter()
                             .map(|r| (r.source.clone(), r.skill_id.clone()))
                             .collect();
-                        let before_official =
-                            this.board.rows.iter().filter(|r| r.is_official).count();
+                        let before_matching = this
+                            .board
+                            .rows
+                            .iter()
+                            .filter(|r| this.official_matches(r))
+                            .count();
                         this.board.rows.extend(
                             next.skills
                                 .into_iter()
                                 .filter(|r| seen.insert((r.source.clone(), r.skill_id.clone()))),
                         );
-                        let added_official = this
+                        let added_matching = this
                             .board
                             .rows
                             .iter()
-                            .filter(|r| r.is_official)
+                            .filter(|r| this.official_matches(r))
                             .count()
-                            .saturating_sub(before_official);
+                            .saturating_sub(before_matching);
                         this.board.pages = page + 1;
                         this.board.has_more = next.has_more;
                         if this.filter == Some(SkillsShFilter::Official)
-                            && added_official == 0
+                            && added_matching == 0
                             && this.board.has_more
                             && this.board.official_budget > 0
                         {
@@ -505,16 +534,18 @@ impl SkillSourceBrowse {
                     .board
                     .rows
                     .iter()
-                    .filter(|r| r.is_official && filter::matches_query(r, &self.debounced))
+                    .filter(|r| self.official_matches(r))
                     .cloned()
                     .collect();
                 let error = self.board.error.as_ref();
-                let loading_list = self.board.loading && rows.is_empty();
+                let pending = self._debounce.is_some() && rows.is_empty() && self.board.has_more;
+                let loading_list = (self.board.loading || pending) && rows.is_empty();
                 ListView {
                     empty: self.board.pages > 0
                         && rows.is_empty()
                         && error.is_none()
-                        && !self.board.loading,
+                        && !self.board.loading
+                        && !pending,
                     more: self.board.has_more && !loading_list,
                     loading_more: self.board.loading && !rows.is_empty(),
                     rows,
@@ -660,6 +691,19 @@ impl SkillSourceBrowse {
         cx.notify();
     }
 
+    fn empty_text(&self) -> String {
+        let empty_query = if self.local_filter_active() || self.searching() {
+            self.debounced.as_str()
+        } else {
+            ""
+        };
+        let partial_read = (self.filter == Some(SkillsShFilter::Official)
+            && self.board.has_more
+            && !self.board.rows.is_empty())
+        .then_some(self.board.rows.len());
+        filter::empty_text(self.filter.as_ref(), empty_query, partial_read)
+    }
+
     fn render_list(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
         let view = self.current_list();
@@ -727,12 +771,7 @@ impl SkillSourceBrowse {
                 .into_any_element()
             })
             .collect();
-        let empty_query = if self.local_filter_active() || self.searching() {
-            self.debounced.as_str()
-        } else {
-            ""
-        };
-        let empty_text = filter::empty_text(self.filter.as_ref(), empty_query);
+        let empty_text = self.empty_text();
         let has_filter = self.filter.is_some();
         let header_title = if has_filter {
             "skills.sh"
@@ -1123,6 +1162,7 @@ impl SkillSourceBrowse {
             "error": error,
             "rows": rows,
             "hasMore": view.more,
+            "emptyText": view.empty.then(|| self.empty_text()),
             "pick": pick,
             "add": self.adding.as_ref().map(|(f, _)| f.read(cx).dump(cx)),
         })

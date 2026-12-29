@@ -15,6 +15,7 @@ use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{Value, json};
 
+use super::grouped;
 use crate::keymap::Dismiss;
 
 const MENU_ID: &str = "skills-sh-filter-menu";
@@ -51,22 +52,37 @@ impl SkillsShFilter {
     }
 }
 
-pub fn empty_text(filter: Option<&SkillsShFilter>, query: &str) -> String {
-    match (filter, query) {
-        (Some(SkillsShFilter::Owner(owner)), q) if !q.is_empty() => {
+pub fn empty_text(
+    filter: Option<&SkillsShFilter>,
+    query: &str,
+    partial_read: Option<usize>,
+) -> String {
+    match (filter, query, partial_read) {
+        (Some(SkillsShFilter::Owner(owner)), q, _) if !q.is_empty() => {
             format!("No skills by {owner} match “{q}”")
         }
-        (Some(SkillsShFilter::Owner(owner)), _) => format!("No skills by {owner}"),
-        (Some(SkillsShFilter::Official), q) if !q.is_empty() => {
+        (Some(SkillsShFilter::Owner(owner)), _, _) => format!("No skills by {owner}"),
+        (Some(SkillsShFilter::Official), q, Some(read)) if !q.is_empty() => {
+            let noun = if read == 1 { "skill" } else { "skills" };
+            format!("No match in the first {} {noun}", grouped(read as f64))
+        }
+        (Some(SkillsShFilter::Official), _, Some(read)) => {
+            let noun = if read == 1 { "skill" } else { "skills" };
+            format!(
+                "No official skills in the first {} {noun}",
+                grouped(read as f64)
+            )
+        }
+        (Some(SkillsShFilter::Official), q, None) if !q.is_empty() => {
             format!("No official skills match “{q}”")
         }
-        (Some(SkillsShFilter::Official), _) => "No official skills".into(),
-        (Some(SkillsShFilter::Topic(topic)), q) if !q.is_empty() => {
+        (Some(SkillsShFilter::Official), _, None) => "No official skills".into(),
+        (Some(SkillsShFilter::Topic(topic)), q, _) if !q.is_empty() => {
             format!("No {} skills match “{q}”", topic.label())
         }
-        (Some(SkillsShFilter::Topic(topic)), _) => format!("No {} skills", topic.label()),
-        (None, q) if !q.is_empty() => format!("No skills match “{q}”"),
-        (None, _) => "No skills".into(),
+        (Some(SkillsShFilter::Topic(topic)), _, _) => format!("No {} skills", topic.label()),
+        (None, q, _) if !q.is_empty() => format!("No skills match “{q}”"),
+        (None, _, _) => "No skills".into(),
     }
 }
 
@@ -89,6 +105,7 @@ pub struct FilterMenu {
     open: bool,
     cursor: Option<usize>,
     trigger_focus: FocusHandle,
+    clear_focus: FocusHandle,
     menu_focus: FocusHandle,
     owner_input: Entity<InputState>,
     owner_error: Option<SharedString>,
@@ -112,7 +129,8 @@ impl FilterMenu {
             active: None,
             open: false,
             cursor: None,
-            trigger_focus: cx.focus_handle(),
+            trigger_focus: cx.focus_handle().tab_index(0).tab_stop(true),
+            clear_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             menu_focus: cx.focus_handle(),
             owner_input,
             owner_error: None,
@@ -241,6 +259,19 @@ impl FilterMenu {
         }
     }
 
+    fn on_clear_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(event.keystroke.key.as_str(), "enter" | "space")
+            && !event.keystroke.modifiers.platform
+            && !event.keystroke.modifiers.control
+            && !event.keystroke.modifiers.alt
+        {
+            cx.stop_propagation();
+            self.close_menu(false, window, cx);
+            self.trigger_focus.focus(window, cx);
+            cx.emit(FilterMenuEvent::Clear);
+        }
+    }
+
     fn on_menu_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
         let mods = &event.keystroke.modifiers;
@@ -315,8 +346,9 @@ impl FilterMenu {
             }
             "enter" | "space" => {
                 cx.stop_propagation();
-                let index = self.cursor.unwrap_or(0);
-                self.pick_index(index, window, cx);
+                if let Some(index) = self.cursor {
+                    self.pick_index(index, window, cx);
+                }
             }
             _ => {}
         }
@@ -414,8 +446,11 @@ impl FilterMenu {
                         .justify_center()
                         .cursor_pointer()
                         .text_color(t.ink_dim)
+                        .track_focus(&self.clear_focus)
                         .hover(move |s| s.bg(t.edge.opacity(0.6)).text_color(t.ink))
+                        .focus_visible(move |s| s.bg(t.edge.opacity(0.6)).text_color(t.ink))
                         .child(icon(Key::Close, IconSize::Xs))
+                        .on_key_down(cx.listener(Self::on_clear_key))
                         .on_click(cx.listener(|this, _, window, cx| {
                             cx.stop_propagation();
                             this.close_menu(false, window, cx);

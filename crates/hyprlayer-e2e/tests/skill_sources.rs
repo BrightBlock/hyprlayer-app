@@ -3548,6 +3548,15 @@ async fn skills_sh_stub() -> (std::net::SocketAddr, Arc<Mutex<Vec<String>>>) {
         "</body></html>"
     );
     const TOPIC_EMPTY: &str = "<!doctype html><html><body>HOSTILE-TOPIC-PAGE-BODY<a href=\"/topic/react\">back</a></body></html>";
+    let topic_huge: String = {
+        let mut html = String::from("<!doctype html><html><body>");
+        for i in 0..510 {
+            html.push_str(&format!("<a href=\"/owner/repo/skill-{i:03}\">s{i}</a>"));
+        }
+        html.push_str("</body></html>");
+        html
+    };
+    let topic_huge = Arc::new(topic_huge);
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind the stub");
@@ -3557,6 +3566,7 @@ async fn skills_sh_stub() -> (std::net::SocketAddr, Arc<Mutex<Vec<String>>>) {
     tokio::spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
             let log = log.clone();
+            let topic_huge = topic_huge.clone();
             tokio::spawn(async move {
                 let mut head = Vec::new();
                 let mut buf = [0u8; 1024];
@@ -3568,32 +3578,34 @@ async fn skills_sh_stub() -> (std::net::SocketAddr, Arc<Mutex<Vec<String>>>) {
                 }
                 let line = String::from_utf8_lossy(&head);
                 let first = line.lines().next().unwrap_or_default().to_string();
-                let (status, content_type, body) = if first.starts_with("GET /api/skills/all-time/")
-                {
-                    ("200 OK", "application/json", BOARD)
-                } else if first.starts_with("GET /api/skills/") {
-                    (
-                        "400 Bad Request",
-                        "application/json",
-                        r#"{"error":"Invalid view"}"#,
-                    )
-                } else if first.starts_with("GET /topic/react") {
-                    ("200 OK", "text/html; charset=utf-8", TOPIC_REACT)
-                } else if first.starts_with("GET /topic/marketing") {
-                    ("200 OK", "text/html; charset=utf-8", TOPIC_EMPTY)
-                } else if first.starts_with("GET /topic/") {
-                    ("502 Bad Gateway", "text/html", "bad gateway")
-                } else if first.starts_with("GET /api/search?q=refuse") {
-                    (
-                        "503 Service Unavailable",
-                        "application/json",
-                        r#"{"error":"Unavailable"}"#,
-                    )
-                } else if first.starts_with("GET /api/search?") && first.contains("&owner=") {
-                    ("200 OK", "application/json", OWNER_BODY)
-                } else {
-                    ("200 OK", "application/json", BODY)
-                };
+                let (status, content_type, body): (&str, &str, &str) =
+                    if first.starts_with("GET /api/skills/all-time/") {
+                        ("200 OK", "application/json", BOARD)
+                    } else if first.starts_with("GET /api/skills/") {
+                        (
+                            "400 Bad Request",
+                            "application/json",
+                            r#"{"error":"Invalid view"}"#,
+                        )
+                    } else if first.starts_with("GET /topic/react") {
+                        ("200 OK", "text/html; charset=utf-8", TOPIC_REACT)
+                    } else if first.starts_with("GET /topic/design") {
+                        ("200 OK", "text/html; charset=utf-8", topic_huge.as_str())
+                    } else if first.starts_with("GET /topic/marketing") {
+                        ("200 OK", "text/html; charset=utf-8", TOPIC_EMPTY)
+                    } else if first.starts_with("GET /topic/") {
+                        ("502 Bad Gateway", "text/html", "bad gateway")
+                    } else if first.starts_with("GET /api/search?q=refuse") {
+                        (
+                            "503 Service Unavailable",
+                            "application/json",
+                            r#"{"error":"Unavailable"}"#,
+                        )
+                    } else if first.starts_with("GET /api/search?") && first.contains("&owner=") {
+                        ("200 OK", "application/json", OWNER_BODY)
+                    } else {
+                        ("200 OK", "application/json", BODY)
+                    };
                 log.lock().expect("request log").push(first);
                 let response = format!(
                     "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -3843,6 +3855,16 @@ async fn check_skills_sh_filters(
         )
         .await
         .expect_err("a refused topic page surfaces HTTP status");
+    let capped_topic = j
+        .call(
+            client,
+            Request::SkillTopicList {
+                topic: SkillsShTopic::Design,
+            },
+        )
+        .await
+        .expect("a large topic page caps at 500 rows");
+    let capped_len = capped_topic.as_array().map_or(0, Vec::len);
     j.guard(
         "a topic page extracts only valid unique skill links in page order and never leaks page text",
         topic_rows
@@ -3856,10 +3878,12 @@ async fn check_skills_sh_filters(
             && empty_topic.remedy.is_none()
             && !empty_topic.message.contains("HOSTILE-TOPIC-PAGE")
             && refused_topic.code == "skill_source_refused"
-            && refused_topic.remedy.is_none(),
+            && refused_topic.remedy.is_none()
+            && capped_len == 500,
         json!({
             "rows": topic_rows,
             "request": topic_request,
+            "cappedLen": capped_len,
             "emptyTopic": { "code": empty_topic.code, "message": empty_topic.message, "remedy": empty_topic.remedy },
             "refusedTopic": { "code": refused_topic.code, "message": refused_topic.message, "remedy": refused_topic.remedy },
         }),

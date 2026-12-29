@@ -180,7 +180,7 @@ impl Connection {
 
     pub fn skills_sh_filters_supported(&self) -> bool {
         self.client()
-            .is_some_and(|client| client.server_features().skills_sh_filters)
+            .is_none_or(|client| client.server_features().skills_sh_filters)
     }
 
     /// The generation reads must match to count as current; `None` unless connected.

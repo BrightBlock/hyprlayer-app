@@ -11,6 +11,7 @@ use super::github::parse_owner_repo;
 
 pub const DEFAULT_API: &str = "https://skills.sh";
 const API_VAR: &str = "HYPRLAYER_SKILLS_API_URL";
+const TOPIC_MAX_ROWS: usize = 500;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -159,7 +160,7 @@ pub fn parse_topic_page(body: &str) -> Result<Vec<SkillSearchResult>> {
     let mut i = 0;
     let mut seen = BTreeSet::new();
     let mut rows = Vec::new();
-    while i < bytes.len() {
+    while i < bytes.len() && rows.len() < TOPIC_MAX_ROWS {
         let Some(rel) = bytes[i..].iter().position(|&b| b == b'<') else {
             break;
         };
@@ -226,7 +227,7 @@ fn skip_comment(bytes: &[u8], start: usize) -> usize {
 
 fn skip_raw_element(bytes: &[u8], start: usize, tag: &[u8]) -> usize {
     let mut i = start + 1 + tag.len();
-    while i < bytes.len() {
+    while i < bytes.len() && rows.len() < TOPIC_MAX_ROWS {
         let Some(rel) = bytes[i..].iter().position(|&b| b == b'<') else {
             return bytes.len();
         };
