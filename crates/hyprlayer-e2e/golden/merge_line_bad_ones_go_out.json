@@ -56,6 +56,56 @@
       "guards": [
         {
           "evidence": {
+            "end": "failed",
+            "red": "lint",
+            "then": "failed"
+          },
+          "guard": "the failing check shows first, then its earlier result until it is checked again",
+          "ok": true
+        }
+      ],
+      "step": "a failed one is put back while a GitHub check of it fails too"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "first": [
+              "blocked",
+              "blocked"
+            ],
+            "groups": 0,
+            "kept": true,
+            "merges": 4,
+            "then": [
+              "waiting",
+              "waiting"
+            ]
+          },
+          "guard": "neither moves before its push, and then both wait for the check",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "merges": [
+              "#1 --squash main",
+              "#3 --squash main",
+              "#6 --squash main",
+              "#4 --squash main",
+              "#2 --squash main",
+              "#5 --squash main"
+            ]
+          },
+          "guard": "both merge once it passed",
+          "ok": true
+        }
+      ],
+      "step": "a GitHub check fails on one that conflicts and on one that failed, then each gets a new push"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "files": [
               "late_shared"
             ],

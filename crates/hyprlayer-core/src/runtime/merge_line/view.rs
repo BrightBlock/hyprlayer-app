@@ -83,6 +83,7 @@ fn waiting(line: &Line, entry: &Entry) -> MergeEntryState {
                 place: line
                     .entries
                     .iter()
+                    .filter(|e| e.status == Status::Waiting)
                     .position(|e| e.workstream_id == entry.workstream_id)
                     .map_or(0, |at| at as u32 + 1),
             },

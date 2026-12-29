@@ -7,8 +7,8 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use hyprlayer_e2e::fake_gh::{
-    DROP_AFTER, ELSEWHERE, GITHUB, HANG_AFTER, LAND_LATE, LATE_MERGE, MERGES, ORG, OWNER,
-    PUSH_FIRST, PUSH_ON_READ, REFUSE,
+    DROP_AFTER, ELSEWHERE, FAIL_PAGE, GITHUB, HANG_AFTER, LAND_LATE, LATE_MERGE, LOSE_PAGE, MERGES,
+    ORG, OWNER, PUSH_FIRST, PUSH_ON_READ, REFUSE,
 };
 use serde_json::{Value, json};
 
@@ -165,6 +165,29 @@ fn create_repo(dir: &Path, name: &str, source: &str) -> Reply {
     }
 }
 
+const CHECKS_A_PAGE: usize = 100;
+
+fn checks_page(node: &str, after: usize, lost: bool) -> String {
+    let mut pr: Value = serde_json::from_str(node).expect("a PR node");
+    let Some(rollup) = pr.pointer_mut("/commits/nodes/0/commit/statusCheckRollup") else {
+        return node.to_string();
+    };
+    if lost {
+        *rollup = Value::Null;
+        return pr.to_string();
+    }
+    let all = rollup["contexts"]["nodes"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let end = all.len().min(after + CHECKS_A_PAGE);
+    rollup["contexts"] = json!({
+        "pageInfo": { "hasNextPage": end < all.len(), "endCursor": end.to_string() },
+        "nodes": all[after.min(end)..end],
+    });
+    pr.to_string()
+}
+
 fn graphql(dir: &Path, args: &[String]) -> Reply {
     let field = |name: &str| {
         args.iter()
@@ -194,12 +217,17 @@ fn graphql(dir: &Path, args: &[String]) -> Reply {
     let rate = read(&dir.join("RATE"))
         .map(|r| r.trim_end_matches('\n').to_string())
         .unwrap_or_else(|| DEFAULT_RATE.to_string());
+    let after: usize = field("after").parse().unwrap_or(0);
+    if after > 0 && dir.join(FAIL_PAGE).exists() {
+        return fail("", "HTTP 502: Bad Gateway\n");
+    }
+    let lost = after > 0 && dir.join(LOSE_PAGE).exists();
     if !number.is_empty() {
         let oid = head_of(dir, number).unwrap_or_else(|| head_oid(number));
         return match read(&dir.join(format!("{}.json", key(number)))) {
             Some(node) => ok(format!(
                 "{{\"data\":{{\"rateLimit\":{rate},\"viewer\":{{\"login\":\"{OWNER}\"}},\"repository\":{{\"ref\":{target},\"pullRequest\":{}}}}}}}\n",
-                with_oid(&node, &oid)
+                checks_page(&with_oid(&node, &oid), after, lost)
             )),
             None => fail(
                 &format!(
@@ -222,7 +250,7 @@ fn graphql(dir: &Path, args: &[String]) -> Reply {
                 .is_some_and(|n| n.ends_with(&suffix))
         }))
         .filter_map(|p| read(&p))
-        .map(|node| with_oid(&node, &oid))
+        .map(|node| checks_page(&with_oid(&node, &oid), after, lost))
         .collect();
     let slow_once = dir.join("SLOW_ONCE");
     if read(&slow_once).is_some_and(|b| b.trim_end_matches('\n') == branch) {

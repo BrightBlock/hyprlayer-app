@@ -5,7 +5,7 @@ use crate::check::{Check, Config, LeadsTo, Model, Rule};
 use crate::kit::{Seq, Set};
 
 const MAX_PRS: usize = 4;
-const VERSIONS: u8 = 2;
+const VERSIONS: u8 = 3;
 const TARGET_PUSHES: u8 = 2;
 const NO_BASE: u8 = 0;
 
@@ -38,6 +38,16 @@ enum Design {
     TrustsReplacedCheck,
     ReadsCheckApart,
     TrustsRemoteName,
+    IgnoresRedChecks,
+    GoesOnDuringRerun,
+    HoldsForGood,
+    SendsRedOut,
+    StopsAtTheHeld,
+    ForgetsRedWhileOut,
+    KeepsOutWhileRed,
+    KeepsOldMinute,
+    ForgetsHoldInCrash,
+    TrustsChecksOnceTested,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -54,6 +64,7 @@ enum FlawKind {
     Pair,
     Conflict,
     Refused,
+    NotReady,
     Squash,
     Target,
     Push,
@@ -84,6 +95,8 @@ pub struct Consts {
     max_edits: u8,
     max_troubles: u8,
     strangers: bool,
+    max_checks: u8,
+    race_checks: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -93,6 +106,7 @@ enum Flaw {
     Pair(u8, u8),
     Conflict(u8, u8),
     Refused(u8),
+    NotReady(u8),
     Squash(u8),
     Target,
     Push,
@@ -153,6 +167,23 @@ enum Place {
     Held,
     Gone,
     Done,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+enum Checks {
+    #[default]
+    Passed,
+    Red,
+    Running,
+    Missing,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+enum Awaits {
+    #[default]
+    Nothing,
+    Checks,
+    FirstCheck(u8),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -230,6 +261,9 @@ enum Breach {
     OtherCheck,
     Unfair,
     TakenOut,
+    Red,
+    TooSoon,
+    LostItsPlace,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -277,11 +311,18 @@ pub struct MergeLine {
     unchecked: Set,
     surprise: bool,
     breaches: Set,
+    checks: PerPr<Checks>,
+    awaits: PerPr<Awaits>,
+    minute_over: Set,
+    seen_red: Set,
+    turned: u8,
 }
 
 #[derive(Clone, Copy, Debug)]
 pub enum RunnerStep {
     TopGone,
+    TopNotReady,
+    TopChecks,
     TopStale,
     TopCombine,
     Begin,
@@ -314,6 +355,8 @@ pub enum Answer {
 pub enum Watch {
     Back,
     Gone,
+    Checks,
+    MinuteOver,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -325,6 +368,10 @@ pub enum WorldStep {
     Close(u8),
     PushHead { pr: u8, by_a_stranger: bool },
     ReasonGone,
+    CheckFails(u8),
+    ChecksRerun(u8),
+    ChecksAppear(u8),
+    ChecksEnd { pr: u8, red: bool },
     Join { pr: u8, at: usize },
     TakeOut(u8),
     Archive(u8),
@@ -609,6 +656,7 @@ impl Consts {
                 FlawKind::Pair => pairs().map(|(p, q)| Flaw::Pair(p, q)).collect(),
                 FlawKind::Conflict => pairs().map(|(p, q)| Flaw::Conflict(p, q)).collect(),
                 FlawKind::Refused => self.prs().map(Flaw::Refused).collect(),
+                FlawKind::NotReady => self.prs().map(Flaw::NotReady).collect(),
                 FlawKind::Squash => self
                     .prs()
                     .filter(|pr| self.stacking.base(*pr) != NO_BASE)
@@ -760,18 +808,116 @@ impl MergeLine {
         }
     }
 
-    fn waits_for_a_fix_below(&self, consts: &Consts, pr: u8) -> bool {
+    fn waits_for_one_below(&self, consts: &Consts, pr: u8) -> bool {
+        consts.prs().any(|below| {
+            consts.stacking.is_above(pr, below)
+                && (self.place[below] == Place::Fixing
+                    || (self.place[below] == Place::Waiting && self.is_held(below)))
+        })
+    }
+
+    fn is_held(&self, pr: u8) -> bool {
+        self.awaits[pr] != Awaits::Nothing
+    }
+
+    fn look_at_checks(&mut self, consts: &Consts, pr: u8) {
+        let (checks, head) = (self.checks[pr], self.head[pr]);
+        let over = self.minute_over.has(pr);
+        let had_its_minute = over && self.awaits[pr] == Awaits::FirstCheck(head);
+        match checks {
+            Checks::Red => self.seen_red.insert(pr),
+            Checks::Passed => self.seen_red.remove(pr),
+            Checks::Missing if had_its_minute => self.seen_red.remove(pr),
+            Checks::Running | Checks::Missing => {}
+        }
+        let sees_red = checks == Checks::Red
+            && !consts.is(Design::IgnoresRedChecks)
+            && !(consts.is(Design::ForgetsRedWhileOut) && self.place[pr].is_out());
+        let next = match (checks, self.awaits[pr]) {
+            (_, Awaits::Nothing) if !sees_red => Awaits::Nothing,
+            (_, held) if held != Awaits::Nothing && consts.is(Design::HoldsForGood) => held,
+            (Checks::Running, _) if consts.is(Design::GoesOnDuringRerun) => Awaits::Nothing,
+            (Checks::Red | Checks::Running, _) => Awaits::Checks,
+            (Checks::Passed, _) => Awaits::Nothing,
+            (Checks::Missing, Awaits::FirstCheck(_)) if had_its_minute => Awaits::Nothing,
+            (Checks::Missing, Awaits::FirstCheck(_))
+                if over && consts.is(Design::KeepsOldMinute) =>
+            {
+                Awaits::Nothing
+            }
+            (Checks::Missing, _) => Awaits::FirstCheck(head),
+        };
+        if next != self.awaits[pr] {
+            self.minute_over.remove(pr);
+        }
+        self.awaits[pr] = next;
+    }
+
+    fn with_checks_seen(&self, consts: &Consts) -> Self {
+        let mut looked = *self;
+        let is_read = |pr: &u8| self.place[*pr].is_in_line() && self.pulls[*pr] == Pull::Open;
+        for pr in consts.prs().filter(is_read) {
+            looked.look_at_checks(consts, pr);
+        }
+        looked
+    }
+
+    fn is_red_in_group(&self, consts: &Consts) -> bool {
+        let is_red = |entry: &Entry| {
+            self.pulls[entry.pr] == Pull::Open && self.checks[entry.pr] == Checks::Red
+        };
+        !consts.is(Design::IgnoresRedChecks) && self.plan.group.iter().any(is_red)
+    }
+
+    fn see_checks(&mut self, consts: &Consts) -> Option<()> {
+        let looked = self.with_checks_seen(consts);
+        when(looked != *self || self.is_red_in_group(consts))?;
+        let (line, held) = (self.line, looked.awaits);
+        *self = looked;
+        if self.is_red_in_group(consts) {
+            self.plan = Plan::default();
+        }
+        if consts.is(Design::SendsRedOut) {
+            let newly_red: Vec<u8> = line
+                .iter()
+                .copied()
+                .filter(|pr| held[*pr] == Awaits::Checks && self.checks[*pr] == Checks::Red)
+                .collect();
+            for pr in newly_red {
+                self.leave(consts, pr, Place::Blocked);
+            }
+        }
+        self.record(Breach::LostItsPlace, self.line != line);
+        Some(())
+    }
+
+    fn has_read_checks(&self, consts: &Consts) -> bool {
+        (consts.is(Design::TrustsChecksOnceTested) && self.plan.phase == Phase::Ready)
+            || (self.with_checks_seen(consts) == *self && !self.is_red_in_group(consts))
+    }
+
+    fn not_ready(&self, consts: &Consts) -> Option<u8> {
         consts
             .prs()
-            .any(|below| consts.stacking.is_above(pr, below) && self.place[below] == Place::Fixing)
+            .find(|pr| self.place[*pr].is_in_line() && self.flaw == Flaw::NotReady(*pr))
+    }
+
+    fn send_not_ready_out(&mut self, consts: &Consts) -> Option<()> {
+        let pr = self.not_ready(consts)?;
+        self.void_group_of(consts, pr);
+        self.leave(consts, pr, Place::Blocked);
+        Some(())
     }
 
     fn ready(&self, consts: &Consts) -> Line {
         self.line
             .iter()
             .copied()
+            .take_while(|pr| !consts.is(Design::StopsAtTheHeld) || !self.is_held(*pr))
             .filter(|pr| {
-                self.place[*pr] == Place::Waiting && !self.waits_for_a_fix_below(consts, *pr)
+                self.place[*pr] == Place::Waiting
+                    && !self.is_held(*pr)
+                    && !self.waits_for_one_below(consts, *pr)
             })
             .collect()
     }
@@ -857,6 +1003,8 @@ impl MergeLine {
 
     fn is_working(&self, consts: &Consts) -> bool {
         self.gone(consts).is_none()
+            && self.not_ready(consts).is_none()
+            && self.has_read_checks(consts)
             && !self.stopped
             && self.has_right_remote(consts)
             && self.has_fine_check(consts)
@@ -1203,6 +1351,11 @@ impl MergeLine {
         self.record(Breach::Repeated, repeated);
         let early = base != NO_BASE && self.pulls[base] != Pull::Merged;
         self.record(Breach::Early, early);
+        let is_its_head = self.head[entry.pr] == entry.version;
+        let red = is_its_head && self.checks[entry.pr] == Checks::Red;
+        self.record(Breach::Red, red);
+        let too_soon = is_its_head && self.seen_red.has(entry.pr);
+        self.record(Breach::TooSoon, too_soon);
         self.record(Breach::AfterUntested, self.surprise);
         self.record(Breach::TakenOut, self.left.has(entry.pr));
         self.flight = self.flight.with(Change::Merged(entry));
@@ -1279,6 +1432,8 @@ impl MergeLine {
     fn run(&mut self, consts: &Consts, step: RunnerStep) -> Option<()> {
         match step {
             RunnerStep::TopGone => self.see_gone(consts),
+            RunnerStep::TopNotReady => self.send_not_ready_out(consts),
+            RunnerStep::TopChecks => self.see_checks(consts),
             RunnerStep::TopStale => self.see_stale(consts),
             RunnerStep::TopCombine => self.combine(consts),
             RunnerStep::Begin => {
@@ -1321,6 +1476,9 @@ impl MergeLine {
         self.refused = false;
         self.kick = true;
         self.made = Plan::default();
+        if consts.is(Design::ForgetsHoldInCrash) {
+            self.awaits = PerPr::default();
+        }
         Some(())
     }
 
@@ -1332,7 +1490,11 @@ impl MergeLine {
         self.pulls[pr] == Pull::Open
             && match self.place[pr] {
                 Place::Out | Place::Fixing => self.has_moved(pr),
-                Place::Blocked => self.has_moved(pr) || self.flaw != Flaw::Refused(pr),
+                Place::Blocked => match self.flaw {
+                    Flaw::Refused(refused) if refused == pr => self.has_moved(pr),
+                    Flaw::NotReady(not_ready) => not_ready != pr,
+                    _ => true,
+                },
                 Place::Held => self.has_fine_base(consts, pr),
                 Place::Never | Place::Waiting | Place::Gone | Place::Done => false,
             }
@@ -1345,6 +1507,12 @@ impl MergeLine {
                 || self.place[pr] != Place::Blocked
                 || self.has_moved(pr),
         )?;
+        when(
+            !consts.is(Design::KeepsOutWhileRed)
+                || self.place[pr] != Place::Blocked
+                || self.checks[pr] != Checks::Red,
+        )?;
+        self.look_at_checks(consts, pr);
         self.out_head[pr] = 0;
         if self.place[pr] == Place::Fixing {
             self.place[pr] = Place::Waiting;
@@ -1367,6 +1535,22 @@ impl MergeLine {
                 self.out_head[pr] = 0;
                 Some(())
             }
+            Watch::Checks => {
+                when(self.place[pr].is_out() && self.pulls[pr] == Pull::Open)?;
+                let before = *self;
+                self.look_at_checks(consts, pr);
+                when(*self != before)
+            }
+            Watch::MinuteOver => {
+                when(
+                    self.place[pr].is_kept()
+                        && self.pulls[pr] == Pull::Open
+                        && matches!(self.awaits[pr], Awaits::FirstCheck(_))
+                        && !self.minute_over.has(pr),
+                )?;
+                self.minute_over.insert(pr);
+                Some(())
+            }
         }
     }
 
@@ -1374,7 +1558,7 @@ impl MergeLine {
         let Entry { pr, version, .. } = request;
         self.pulls[pr] == Pull::Open
             && (self.head[pr] == version || consts.is(Design::PinsNoHead))
-            && self.flaw != Flaw::Refused(pr)
+            && !matches!(self.flaw, Flaw::Refused(refused) | Flaw::NotReady(refused) if refused == pr)
             && !self.conflicts(consts, self.target, pr, self.head[pr])
     }
 
@@ -1417,9 +1601,35 @@ impl MergeLine {
     }
 
     fn moves_target(&mut self, consts: &Consts) -> Option<()> {
-        let window = self.flight != Changes::NONE || matches!(self.pc, Pc::Save | Pc::Ask);
-        when(consts.race_push || !window)?;
+        when(consts.race_push || !self.is_past_the_last_look())?;
         self.happens_outside(consts)
+    }
+
+    fn is_past_the_last_look(&self) -> bool {
+        self.flight != Changes::NONE || matches!(self.pc, Pc::Save | Pc::Ask)
+    }
+
+    fn turn_checks(&mut self, consts: &Consts, pr: u8, from: Checks, to: Checks) -> Option<()> {
+        let at_last_moment = to == Checks::Red && self.is_past_the_last_look();
+        when(
+            self.pulls[pr] == Pull::Open
+                && self.checks[pr] == from
+                && (consts.race_checks || !at_last_moment),
+        )?;
+        self.checks[pr] = to;
+        Some(())
+    }
+
+    fn turn_checks_again(
+        &mut self,
+        consts: &Consts,
+        pr: u8,
+        from: Checks,
+        to: Checks,
+    ) -> Option<()> {
+        when(self.turned < consts.max_checks)?;
+        self.turned += 1;
+        self.turn_checks(consts, pr, from, to)
     }
 
     fn merge_by_hand(&mut self, consts: &Consts, pr: u8) -> Option<()> {
@@ -1444,6 +1654,9 @@ impl MergeLine {
         when(self.pushes < consts.max_pushes && self.pulls[pr] == Pull::Open)?;
         self.pushes += 1;
         self.head[pr] += 1;
+        if consts.max_checks > 0 {
+            self.checks[pr] = Checks::Missing;
+        }
         if by_a_stranger {
             self.strange = self.strange.with(Self::pushed_head(pr, self.head[pr]));
         }
@@ -1467,6 +1680,9 @@ impl MergeLine {
         self.line = inserted(&self.line, at, pr);
         when(consts.is_in_order(&self.line))?;
         self.place[pr] = Place::Waiting;
+        self.awaits[pr] = Awaits::Nothing;
+        self.minute_over.remove(pr);
+        self.seen_red.remove(pr);
         self.kick = true;
         self.left.remove(pr);
         Some(())
@@ -1620,9 +1836,25 @@ impl MergeLine {
             WorldStep::PushHead { pr, by_a_stranger } => self.push_head(consts, pr, by_a_stranger),
             WorldStep::ReasonGone => {
                 self.happens_outside(consts)?;
-                when(matches!(self.flaw, Flaw::Refused(_) | Flaw::Remote))?;
+                when(matches!(
+                    self.flaw,
+                    Flaw::Refused(_) | Flaw::NotReady(_) | Flaw::Remote
+                ))?;
                 self.flaw = Flaw::None;
                 Some(())
+            }
+            WorldStep::CheckFails(pr) => {
+                self.turn_checks_again(consts, pr, Checks::Passed, Checks::Red)
+            }
+            WorldStep::ChecksRerun(pr) => {
+                self.turn_checks_again(consts, pr, Checks::Red, Checks::Running)
+            }
+            WorldStep::ChecksAppear(pr) => {
+                self.turn_checks(consts, pr, Checks::Missing, Checks::Running)
+            }
+            WorldStep::ChecksEnd { pr, red } => {
+                let end = if red { Checks::Red } else { Checks::Passed };
+                self.turn_checks(consts, pr, Checks::Running, end)
             }
             WorldStep::Join { pr, at } => self.join(consts, pr, at),
             WorldStep::TakeOut(pr) => self.take_out(consts, pr),
@@ -1645,6 +1877,8 @@ impl MergeLine {
             Pc::Off => &[],
             Pc::Top => &[
                 RunnerStep::TopGone,
+                RunnerStep::TopNotReady,
+                RunnerStep::TopChecks,
                 RunnerStep::TopStale,
                 RunnerStep::TopCombine,
                 RunnerStep::CheckChanged,
@@ -1657,6 +1891,7 @@ impl MergeLine {
             ],
             Pc::Begin => &[RunnerStep::Begin],
             Pc::Test => &[
+                RunnerStep::TopChecks,
                 RunnerStep::CheckChanged,
                 RunnerStep::TestStep,
                 RunnerStep::TestTrouble,
@@ -1685,6 +1920,15 @@ impl MergeLine {
                 who.iter()
                     .map(|&by_a_stranger| WorldStep::PushHead { pr, by_a_stranger }),
             );
+        }
+        if consts.max_checks > 0 {
+            out.extend([
+                WorldStep::CheckFails(pr),
+                WorldStep::ChecksRerun(pr),
+                WorldStep::ChecksAppear(pr),
+                WorldStep::ChecksEnd { pr, red: false },
+                WorldStep::ChecksEnd { pr, red: true },
+            ]);
         }
         let free = self.first_free();
         if self.place[pr] == Place::Never {
@@ -1763,7 +2007,10 @@ impl MergeLine {
         self.stopped
             || !self.has_right_remote(consts)
             || needs_ok
-            || self.waits_for_a_fix_below(consts, pr)
+            || self.waits_for_one_below(consts, pr)
+            || (self.pulls[pr] == Pull::Open
+                && self.awaits[pr] == Awaits::Checks
+                && matches!(self.checks[pr], Checks::Red | Checks::Running))
     }
 
     fn is_settled(&self, consts: &Consts) -> bool {
@@ -1774,7 +2021,11 @@ impl MergeLine {
                 && !self.rejoins(consts, pr)
                 && !(is_away && self.pulls[pr] != Pull::Open)
         };
-        self.intent.is_none() && self.flight == Changes::NONE && consts.prs().all(is_left_alone)
+        self.intent.is_none()
+            && self.flight == Changes::NONE
+            && self.not_ready(consts).is_none()
+            && self.with_checks_seen(consts) == *self
+            && consts.prs().all(is_left_alone)
     }
 }
 
@@ -1860,6 +2111,21 @@ impl Model for MergeLine {
             means: "A merge is asked for, and a target's check is cleared, only on the command the user approves now, while the file still holds it.",
             holds: |s, _| s.kept(Breach::OtherCheck),
         },
+        Rule {
+            name: "RedNeverMerges",
+            means: "The line never asks for a pull request while one of its own checks at GitHub fails.",
+            holds: |s, _| s.kept(Breach::Red),
+        },
+        Rule {
+            name: "WaitsForChecks",
+            means: "Once the line has read a failing check, it asks for that pull request only after its checks have ended and none failed, or a commit had none for its first minute.",
+            holds: |s, _| s.kept(Breach::TooSoon),
+        },
+        Rule {
+            name: "HeldInPlace",
+            means: "A failing check never moves a pull request in the line or takes it out.",
+            holds: |s, _| s.kept(Breach::LostItsPlace),
+        },
     ];
 
     fn init(consts: &Consts) -> Vec<Self> {
@@ -1897,7 +2163,10 @@ impl Model for MergeLine {
             );
         }
         for pr in consts.prs() {
-            out.extend([Watch::Back, Watch::Gone].map(|sees| Action::Watch { pr, sees }));
+            out.extend(
+                [Watch::Back, Watch::Gone, Watch::Checks, Watch::MinuteOver]
+                    .map(|sees| Action::Watch { pr, sees }),
+            );
         }
         out.extend(self.world_steps(consts).into_iter().map(Action::World));
     }
@@ -1940,13 +2209,20 @@ impl Model for MergeLine {
         live
     }
 
-    fn leads_to(_: &Consts) -> Vec<LeadsTo<Self>> {
-        vec![LeadsTo {
+    fn leads_to(consts: &Consts) -> Vec<LeadsTo<Self>> {
+        let goes_on = consts.prs().map(|pr| LeadsTo {
+            name: "HeldGoesOn",
+            means: "One held for its checks goes on once they have ended and none failed.",
+            from: Box::new(move |s: &Self, _: &Consts| s.is_held_for_nothing(pr)),
+            to: Box::new(move |s: &Self, _: &Consts| !s.is_held_for_nothing(pr)),
+        });
+        let never_stuck = LeadsTo {
             name: "NeverStuck",
             means: "Again and again the line reaches a point where nothing is left for the server to do.",
             from: Box::new(|_, _| true),
             to: Box::new(Self::is_settled),
-        }]
+        };
+        std::iter::once(never_stuck).chain(goes_on).collect()
     }
 
     fn weakly_fair(&self, _: &Consts, action: &Action, next: &Self, out: &mut Vec<u16>) {
@@ -1957,7 +2233,13 @@ impl Model for MergeLine {
             Action::Start => out.push(START),
             Action::Runner(_) => out.push(RUNNER),
             Action::GitHub { .. } => out.push(GITHUB),
-            Action::Watch { pr, .. } => out.push(GITHUB + u16::from(*pr)),
+            Action::Watch { pr, sees } => {
+                let clock = match sees {
+                    Watch::MinuteOver => MAX_PRS as u16,
+                    Watch::Back | Watch::Gone | Watch::Checks => 0,
+                };
+                out.push(GITHUB + clock + u16::from(*pr));
+            }
             Action::World(_) => {}
         }
     }
@@ -1976,6 +2258,8 @@ impl Model for MergeLine {
             Action::Watch { pr, sees } => match sees {
                 Watch::Back => format!("#{pr} was fixed or let through and goes back in line"),
                 Watch::Gone => format!("the server forgets #{pr}, which is no longer open"),
+                Watch::Checks => format!("the server reads the checks of #{pr}, which is out"),
+                Watch::MinuteOver => format!("a minute passes and #{pr} still waits for a check"),
             },
             Action::World(step) => say_world(*step),
         }
@@ -2009,6 +2293,13 @@ impl Model for MergeLine {
 }
 
 impl MergeLine {
+    fn is_held_for_nothing(&self, pr: u8) -> bool {
+        self.place[pr] == Place::Waiting
+            && self.pulls[pr] == Pull::Open
+            && self.is_held(pr)
+            && self.checks[pr] == Checks::Passed
+    }
+
     fn drop_dead_values_of(&mut self, pr: u8) {
         let place = self.place[pr];
         let watches_head = matches!(place, Place::Out | Place::Fixing | Place::Blocked);
@@ -2021,6 +2312,12 @@ impl MergeLine {
         }
         if self.pulls[pr] != Pull::Open {
             self.head[pr] = 1;
+            self.checks[pr] = Checks::Passed;
+        }
+        if !place.is_kept() && !is_picked {
+            self.awaits[pr] = Awaits::Nothing;
+            self.minute_over.remove(pr);
+            self.seen_red.remove(pr);
         }
         if is_picked {
             return;
@@ -2106,6 +2403,11 @@ impl MergeLine {
             unchecked: Set::EMPTY,
             surprise: false,
             breaches: Set::EMPTY,
+            checks: PerPr::default(),
+            awaits: PerPr::default(),
+            minute_over: Set::EMPTY,
+            seen_red: Set::EMPTY,
+            turned: 0,
         }
     }
 }
@@ -2113,6 +2415,8 @@ impl MergeLine {
 fn say_runner(step: RunnerStep) -> &'static str {
     match step {
         RunnerStep::TopGone => "the server sees a pull request was merged or closed at GitHub",
+        RunnerStep::TopNotReady => "one that is a draft, behind or needs a review goes out",
+        RunnerStep::TopChecks => "the server reads the pull requests' own checks at GitHub",
         RunnerStep::TopStale => "something in the group changed, so it is tested again",
         RunnerStep::TopCombine => "the server combines the front of the line",
         RunnerStep::Begin => "the server saves the group it combined, or who doesn't combine",
@@ -2155,6 +2459,13 @@ fn say_world(step: WorldStep) -> String {
         WorldStep::ReasonGone => {
             "the reason GitHub refused a merge, or the wrong remote, goes away".into()
         }
+        WorldStep::CheckFails(pr) => format!("a check of #{pr} fails at GitHub"),
+        WorldStep::ChecksRerun(pr) => format!("the checks of #{pr} run again"),
+        WorldStep::ChecksAppear(pr) => format!("GitHub starts the checks of #{pr}'s new commit"),
+        WorldStep::ChecksEnd { pr, red: false } => format!("the checks of #{pr} pass"),
+        WorldStep::ChecksEnd { pr, red: true } => {
+            format!("the checks of #{pr} end, and one failed")
+        }
         WorldStep::Join { pr, at } => format!("you put #{pr} in line at place {}", at + 1),
         WorldStep::TakeOut(pr) => format!("you take #{pr} out"),
         WorldStep::Archive(pr) => {
@@ -2190,6 +2501,8 @@ const CALM: Consts = Consts {
     max_edits: 0,
     max_troubles: 0,
     strangers: false,
+    max_checks: 0,
+    race_checks: false,
 };
 
 const EVERY_RULE: &[&str] = &[
@@ -2208,6 +2521,28 @@ const EVERY_RULE: &[&str] = &[
     "OnlyApprovedRuns",
     "CheckedAsApproved",
     "NeverStuck",
+];
+
+const EVERY_RULE_OF_CHECKS: &[&str] = &[
+    "TypeOK",
+    "TestedAsMerged",
+    "StopsAfterUntested",
+    "MergedOnce",
+    "OkWhereNeeded",
+    "BaseFirst",
+    "OneRunner",
+    "RightOneOut",
+    "TakenOutStaysOut",
+    "TargetTried",
+    "TestsTheFront",
+    "MergesAsChosen",
+    "OnlyApprovedRuns",
+    "CheckedAsApproved",
+    "NeverStuck",
+    "RedNeverMerges",
+    "WaitsForChecks",
+    "HeldInPlace",
+    "HeldGoesOn",
 ];
 
 const LIVE: &[&str] = &["TypeOK", "NeverStuck"];
@@ -2472,6 +2807,98 @@ pub fn checks() -> Vec<Box<dyn Check>> {
             },
         ),
         config(
+            "current-red",
+            EVERY_RULE_OF_CHECKS,
+            Consts {
+                prs: 3,
+                modes: &[Mode::Bypass, Mode::Ask],
+                max_checks: 2,
+                ..CALM
+            },
+        ),
+        config(
+            "current-red_crash",
+            EVERY_RULE_OF_CHECKS,
+            Consts {
+                stacking: Stacking::Pair,
+                max_pushes: 1,
+                max_crashes: 1,
+                max_lost: 1,
+                max_checks: 2,
+                ..CALM
+            },
+        ),
+        config(
+            "current-red_minute",
+            EVERY_RULE_OF_CHECKS,
+            Consts {
+                max_pushes: 2,
+                max_checks: 1,
+                ..CALM
+            },
+        ),
+        config(
+            "current-red_out",
+            EVERY_RULE_OF_CHECKS,
+            Consts {
+                flaws: &[
+                    FlawKind::NotReady,
+                    FlawKind::Refused,
+                    FlawKind::Bad,
+                    FlawKind::Conflict,
+                ],
+                max_outside: 1,
+                max_pushes: 1,
+                max_checks: 2,
+                ..CALM
+            },
+        ),
+        config(
+            "current-red_people",
+            EVERY_RULE_OF_CHECKS,
+            Consts {
+                modes: &[Mode::Bypass, Mode::Ask],
+                max_acts: 1,
+                max_outside: 1,
+                max_pushes: 1,
+                max_checks: 2,
+                ..CALM
+            },
+        ),
+        config(
+            "current-red_race",
+            EVERY_RULE_OF_CHECKS,
+            Consts {
+                race_checks: true,
+                max_checks: 1,
+                ..CALM
+            },
+        ),
+        config(
+            "current-red_stack",
+            EVERY_RULE_OF_CHECKS,
+            Consts {
+                prs: 3,
+                stacking: Stacking::Chain,
+                flaws: &[FlawKind::None, FlawKind::Squash],
+                modes: &[Mode::Bypass, Mode::Ask],
+                max_pushes: 1,
+                max_checks: 1,
+                ..CALM
+            },
+        ),
+        config(
+            "current-red_stop",
+            EVERY_RULE_OF_CHECKS,
+            Consts {
+                flaws: &[FlawKind::Target],
+                max_acts: 1,
+                max_outside: 1,
+                max_checks: 2,
+                ..CALM
+            },
+        ),
+        config(
             "current-remote",
             EVERY_RULE,
             Consts {
@@ -2707,6 +3134,103 @@ pub fn checks() -> Vec<Box<dyn Check>> {
                 flaws: &[FlawKind::Refused],
                 max_acts: 1,
                 max_outside: 1,
+                ..CALM
+            },
+        ),
+        config(
+            "crash_forgets-red",
+            &["WaitsForChecks"],
+            Consts {
+                design: Design::ForgetsHoldInCrash,
+                max_crashes: 1,
+                max_checks: 2,
+                ..CALM
+            },
+        ),
+        config(
+            "early_back-red",
+            &["WaitsForChecks"],
+            Consts {
+                design: Design::GoesOnDuringRerun,
+                max_checks: 2,
+                ..CALM
+            },
+        ),
+        config(
+            "forget_out-red",
+            &["WaitsForChecks"],
+            Consts {
+                design: Design::ForgetsRedWhileOut,
+                flaws: &[FlawKind::NotReady],
+                max_outside: 1,
+                max_checks: 2,
+                ..CALM
+            },
+        ),
+        config(
+            "keep_out-red",
+            LIVE,
+            Consts {
+                design: Design::KeepsOutWhileRed,
+                flaws: &[FlawKind::NotReady],
+                max_outside: 1,
+                max_checks: 1,
+                ..CALM
+            },
+        ),
+        config(
+            "old_minute-red",
+            &["WaitsForChecks"],
+            Consts {
+                design: Design::KeepsOldMinute,
+                max_pushes: 2,
+                max_checks: 1,
+                ..CALM
+            },
+        ),
+        config(
+            "pass_red-red",
+            &["RedNeverMerges"],
+            Consts {
+                design: Design::IgnoresRedChecks,
+                max_checks: 1,
+                ..CALM
+            },
+        ),
+        config(
+            "red_out-red",
+            &["HeldInPlace"],
+            Consts {
+                design: Design::SendsRedOut,
+                max_checks: 1,
+                ..CALM
+            },
+        ),
+        config(
+            "stay_red-red",
+            &["TypeOK", "NeverStuck", "HeldGoesOn"],
+            Consts {
+                design: Design::HoldsForGood,
+                max_checks: 2,
+                ..CALM
+            },
+        ),
+        config(
+            "stop_at_red-red",
+            LIVE,
+            Consts {
+                design: Design::StopsAtTheHeld,
+                max_checks: 1,
+                ..CALM
+            },
+        ),
+        config(
+            "trust_tested-red",
+            &["RedNeverMerges"],
+            Consts {
+                design: Design::TrustsChecksOnceTested,
+                modes: &[Mode::Ask],
+                max_checks: 1,
                 ..CALM
             },
         ),

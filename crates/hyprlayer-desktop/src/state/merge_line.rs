@@ -26,6 +26,7 @@ use serde_json::{Value, json};
 pub fn queue_number(line: &MergeLine, workstream_id: &str) -> Option<u32> {
     line.in_line
         .iter()
+        .filter(|e| entry_takes_bar(e, true))
         .position(|e| e.workstream_id == workstream_id)
         .map(|i| i as u32 + 1)
 }
@@ -90,6 +91,14 @@ pub fn block_label(block: MergeBlock) -> &'static str {
     }
 }
 
+fn checks_failing(names: &str) -> String {
+    let label = block_label(MergeBlock::ChecksFailing);
+    names
+        .lines()
+        .next()
+        .map_or_else(|| label.to_string(), |name| format!("{label}: {name}"))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MergeCardTone {
     Info,
@@ -121,6 +130,7 @@ pub enum MergeCardRight {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MergeCardFoot {
     pub text: String,
+    pub more: usize,
     pub detail: Option<String>,
     pub tone: MergeCardTone,
     pub right: MergeCardRight,
@@ -281,6 +291,7 @@ fn failure_foot(state: &MergeEntryState, entry: &MergeEntry, now_ms: f64) -> Opt
             detail: None,
             tone: MergeCardTone::Bad,
             right,
+            more: 0,
             detail_trigger: true,
         }),
         MergeEntryState::Conflict { files, .. } => {
@@ -294,14 +305,22 @@ fn failure_foot(state: &MergeEntryState, entry: &MergeEntry, now_ms: f64) -> Opt
                 detail: None,
                 tone: MergeCardTone::Bad,
                 right,
+                more: 0,
                 detail_trigger: true,
             })
         }
-        MergeEntryState::Blocked { block, .. } => Some(MergeCardFoot {
-            text: block_label(*block).to_string(),
+        MergeEntryState::Blocked { block, detail, .. } => Some(MergeCardFoot {
+            text: match block {
+                MergeBlock::ChecksFailing => checks_failing(detail),
+                _ => block_label(*block).to_string(),
+            },
             detail: None,
             tone: MergeCardTone::Warn,
             right,
+            more: match block {
+                MergeBlock::ChecksFailing => detail.lines().count().saturating_sub(1),
+                _ => 0,
+            },
             detail_trigger: false,
         }),
         _ => None,
@@ -319,6 +338,7 @@ pub fn merge_foot(matched: EntryMatch<'_>, now_ms: f64) -> MergeCardFoot {
                     detail: None,
                     tone: MergeCardTone::Dim,
                     right: MergeCardRight::Pr(entry.pr_number),
+                    more: 0,
                     detail_trigger: false,
                 };
             }
@@ -328,6 +348,7 @@ pub fn merge_foot(matched: EntryMatch<'_>, now_ms: f64) -> MergeCardFoot {
                     detail: None,
                     tone: MergeCardTone::Warn,
                     right: MergeCardRight::Pr(entry.pr_number),
+                    more: 0,
                     detail_trigger: false,
                 };
             }
@@ -340,6 +361,7 @@ pub fn merge_foot(matched: EntryMatch<'_>, now_ms: f64) -> MergeCardFoot {
                     detail: None,
                     tone: MergeCardTone::Bad,
                     right: MergeCardRight::Pr(entry.pr_number),
+                    more: 0,
                     detail_trigger: true,
                 };
             }
@@ -359,6 +381,7 @@ pub fn merge_foot(matched: EntryMatch<'_>, now_ms: f64) -> MergeCardFoot {
                         target: line.target.clone(),
                         approval: approval.clone(),
                     },
+                    more: 0,
                     detail_trigger: false,
                 };
             }
@@ -373,6 +396,7 @@ pub fn merge_foot(matched: EntryMatch<'_>, now_ms: f64) -> MergeCardFoot {
             if let Some(foot) = entry
                 .last_failure
                 .as_ref()
+                .filter(|_| !entry.github_checks_pending)
                 .and_then(|failure| failure_foot(failure, entry, now_ms))
             {
                 return foot;
@@ -390,6 +414,7 @@ pub fn merge_foot(matched: EntryMatch<'_>, now_ms: f64) -> MergeCardFoot {
                     MergeCardTone::Ink
                 },
                 right: MergeCardRight::Pr(entry.pr_number),
+                more: 0,
                 detail_trigger: false,
             }
         }
@@ -405,6 +430,7 @@ pub fn merge_foot(matched: EntryMatch<'_>, now_ms: f64) -> MergeCardFoot {
                 detail: None,
                 tone: MergeCardTone::Info,
                 right: MergeCardRight::Pr(entry.pr_number),
+                more: 0,
                 detail_trigger: false,
             }
         }
@@ -427,6 +453,7 @@ pub fn merge_foot(matched: EntryMatch<'_>, now_ms: f64) -> MergeCardFoot {
                 detail: None,
                 tone: MergeCardTone::Warn,
                 right: approve.unwrap_or(MergeCardRight::Pr(entry.pr_number)),
+                more: 0,
                 detail_trigger: false,
             }
         }
@@ -435,6 +462,7 @@ pub fn merge_foot(matched: EntryMatch<'_>, now_ms: f64) -> MergeCardFoot {
             detail: None,
             tone: MergeCardTone::Ok,
             right: MergeCardRight::Pr(entry.pr_number),
+            more: 0,
             detail_trigger: false,
         },
         MergeEntryState::Merged { at } => {
@@ -449,6 +477,7 @@ pub fn merge_foot(matched: EntryMatch<'_>, now_ms: f64) -> MergeCardFoot {
                 detail: None,
                 tone: MergeCardTone::Ok,
                 right: MergeCardRight::Pr(entry.pr_number),
+                more: 0,
                 detail_trigger: false,
             }
         }
@@ -457,6 +486,7 @@ pub fn merge_foot(matched: EntryMatch<'_>, now_ms: f64) -> MergeCardFoot {
             detail: None,
             tone: MergeCardTone::Dim,
             right: MergeCardRight::Pr(entry.pr_number),
+            more: 0,
             detail_trigger: false,
         },
         MergeEntryState::Failed { .. }
@@ -467,6 +497,7 @@ pub fn merge_foot(matched: EntryMatch<'_>, now_ms: f64) -> MergeCardFoot {
             detail: None,
             tone: MergeCardTone::Dim,
             right: MergeCardRight::Pr(entry.pr_number),
+            more: 0,
             detail_trigger: false,
         },
     }
@@ -1352,12 +1383,17 @@ impl MergeLines {
     }
 }
 
-pub fn renumber_waiting(line: &mut MergeLine) {
-    for (idx, entry) in line.in_line.iter_mut().enumerate() {
+pub fn number_waiting(line: &mut MergeLine) {
+    let numbered = line.in_line.iter_mut().filter(|e| entry_takes_bar(e, true));
+    for (idx, entry) in numbered.enumerate() {
         if let MergeEntryState::Waiting { place: p } = &mut entry.state {
             *p = idx as u32 + 1;
         }
     }
+}
+
+pub fn renumber_waiting(line: &mut MergeLine) {
+    number_waiting(line);
     let waiting_ids: Vec<String> = line
         .in_line
         .iter()
