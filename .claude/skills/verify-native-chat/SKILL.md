@@ -1113,6 +1113,8 @@ When one of these is fixed in the code, change the model to match, run
     once. It missed a crash between a second rewind's cut and its boundary, which lost the ids the first had
     declined (`-twostep`), and one between a force stop's mark and the end of its rows, which gave a stopped
     message back (`-mark`). Each pair is one transaction now, as is a refused relaunch's undo.
+    A message taken back counts as `away` now, so `-early`, `-held` and `-newid` no longer break `ReadIsShown`;
+    `ReadOnce` still catches each.
 
 ## The GPUI client's desktop side
 
@@ -1283,7 +1285,7 @@ sets or clears `Stop.stands`, or counts as a new instruction.
 | `Wake` (`Launch`) | `launch_driver` → `held::resend`: drops a person's row the log does not show (the desktop still has the message), and gives the rest again |
 | `Rewind` | `SessionService::rewind`: `waiting`, `cancel_queued_message` for each, then `ActorState::rewind` asks the driver. Refused with something waiting: `RewindRefused`, nothing cut. Refused with nothing waiting: the log is cut and the harness relaunched on the conversation it had. `rewind_session_events` cuts, stores `Rewound` (`removed`, `declined`, `taken_back`) and deletes the rows in one transaction; the declines after it are for older apps |
 | `RewindTorn` | only in `-twostep`: the cut and the boundary were two commits |
-| `Stop` | `stop_session` and `ClaudeDriver::interrupt`. `cancel_queued_message` logs `withdrawn`, whose transaction deletes the row. `record_stop` deletes the cut rows (`unread_on_show`) with the stop marks, before the harness hears of it. `"force"` is `kill_session`: `mark_person_stopped` sets the mark and deletes the rows in one transaction. `"lost"` drops the link before the desktop hears of the withdrawal |
+| `Stop` | `stop_session` and `ClaudeDriver::interrupt`. `cancel_queued_message` logs `withdrawn`, whose transaction deletes the row. `record_stop` deletes the cut rows (`unread_on_show`) with the stop marks, before the harness hears of it. `"force"` is `kill_session`: `set_session_person_stopped` sets the mark and deletes the rows in one transaction, and `relaunch_held` drops what a session still marked had on show (a replaced Lead keeps its rows until then, since a switch can be taken back). `"lost"` drops the link before the desktop hears of the withdrawal |
 | `Releases` | only in `-late` and `-mark`: the rows went when claude's own answer to the Stop came back, or when the killed harness's exit was handled |
 
 `OldHarness.tla`:

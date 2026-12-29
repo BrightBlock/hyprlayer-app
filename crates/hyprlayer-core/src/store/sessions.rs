@@ -810,24 +810,22 @@ impl Db {
                     )
                     .map(drop);
             }
+            // WHY: a crash between the mark and the rows would have a later resume give them again.
             let tx = conn.unchecked_transaction()?;
             mark_person_stopped(&tx, id)?;
+            drop_persons_held(&tx, id)?;
+            drop_shown_held(&tx, id)?;
             tx.commit()
         })
     }
 
+    // WHY: a replaced Lead keeps its held rows until a launch, as a switch taken back seats it again.
+    pub fn retire_lead(&self, id: &str) -> Result<()> {
+        self.with(|conn| mark_person_stopped(conn, id).map(drop))
+    }
+
     pub fn session_person_stopped(&self, id: &str) -> Result<bool> {
-        self.with(|conn| {
-            conn.query_row(
-                "SELECT person_stopped_at IS NOT NULL FROM sessions WHERE id = ?1",
-                params![id],
-                |row| row.get(0),
-            )
-            .or_else(|e| match e {
-                rusqlite::Error::QueryReturnedNoRows => Ok(false),
-                other => Err(other),
-            })
-        })
+        self.with(|conn| person_stopped(conn, id))
     }
 
     pub fn set_session_archived(&self, id: &str, archived: bool) -> Result<()> {
@@ -1894,6 +1892,9 @@ impl Db {
     pub fn relaunch_held(&self, session_id: &str) -> Result<(Vec<HeldMessage>, Vec<HeldMessage>)> {
         self.with(|conn| {
             let tx = conn.unchecked_transaction()?;
+            if person_stopped(&tx, session_id)? {
+                drop_shown_held(&tx, session_id)?;
+            }
             let (lost, resend): (Vec<_>, Vec<_>) = held_rows(&tx, session_id)?
                 .into_iter()
                 .partition(|held| held.resent && !held.from_person);
@@ -2094,21 +2095,32 @@ fn release_held(conn: &Connection, session_id: &str, nonce: &str) -> rusqlite::R
     .map(drop)
 }
 
-// WHY: a crash between the mark and the rows would have a later resume give again what the person stopped.
-pub(super) fn mark_person_stopped(tx: &Connection, id: &str) -> rusqlite::Result<usize> {
-    let marked = tx.execute(
+pub(super) fn mark_person_stopped(conn: &Connection, id: &str) -> rusqlite::Result<usize> {
+    conn.execute(
         "UPDATE sessions SET person_stopped_at = ?2 WHERE id = ?1",
         params![id, now_ms()],
-    )?;
-    drop_persons_held(tx, id)?;
-    tx.execute(
+    )
+}
+
+fn drop_shown_held(conn: &Connection, id: &str) -> rusqlite::Result<()> {
+    conn.execute(
         "DELETE FROM held_messages
           WHERE session_id = ?1 AND author_id IS NOT ?2
             AND nonce IN (SELECT json_extract(payload, '$.clientMessageId') FROM session_events
                            WHERE session_id = ?1 AND kind = 'userMessage')",
         params![id, lead_handoffs::notice_author_id()],
-    )?;
-    Ok(marked)
+    )
+    .map(drop)
+}
+
+fn person_stopped(conn: &Connection, id: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT person_stopped_at IS NOT NULL FROM sessions WHERE id = ?1",
+        params![id],
+        |row| row.get(0),
+    )
+    .optional()
+    .map(|stopped| stopped.unwrap_or(false))
 }
 
 fn drop_persons_held(conn: &Connection, session_id: &str) -> rusqlite::Result<()> {

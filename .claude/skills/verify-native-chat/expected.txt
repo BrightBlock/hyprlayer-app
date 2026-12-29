@@ -737,7 +737,7 @@ PASS KeptSends-twostep.NothingLost
 PASS KeptSends-twostep.NothingStuck
 FAIL KeptSends-twostep.ReadOnce  # what the cut removed is nowhere in the log, and its desktop sends it again
 FAIL KeptSends-twostep.InTypedOrder  # the same
-FAIL KeptSends-twostep.TakenBackStays  # the code before the fix: a crash between a second rewind's cut and its boundary loses what the first took back
+FAIL KeptSends-twostep.TakenBackStays  # the code before the fix: a crash between a rewind's cut and its boundary, and the log never says what was removed
 PASS KeptSends-twostep.ReadIsShown
 PASS KeptSends-twostep.RewindReachesClaude
 PASS KeptSends-unlogged.TypeOK
