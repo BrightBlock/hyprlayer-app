@@ -12,9 +12,9 @@ use std::time::Duration;
 use crate::hint::hint;
 use crate::scale::{device_pixels, zpx};
 use gpui::{
-    AbsoluteLength, App, AssetSource, DefiniteLength, Easing, Hsla, IntoElement, Length, Pixels,
-    Radians, Rems, RenderOnce, SharedString, StyleRefinement, Styled, Svg, TimedTransformation,
-    Transformation, Window, px, svg,
+    AbsoluteLength, AnyElement, App, AssetSource, DefiniteLength, Easing, Hsla, IntoElement,
+    Length, Pixels, Radians, Rems, RenderOnce, SharedString, StyleRefinement, Styled, Svg,
+    TimedTransformation, Transformation, Window, px, svg,
 };
 use gpui_component::{Icon, IconName, IconNamed as _};
 
@@ -487,7 +487,12 @@ enum Source {
 
 /// Coloured by the caller's `text_color`, as `currentColor` is in the webview.
 pub fn icon(key: Key, size: Size) -> Glyph {
-    Glyph::new(svg_data(key, size), size)
+    let glyph = Glyph::new(svg_data(key, size), size);
+    if key == Key::Loading {
+        glyph.spinning()
+    } else {
+        glyph
+    }
 }
 
 #[derive(Clone)]
@@ -513,6 +518,7 @@ pub struct Glyph {
     style: StyleRefinement,
     transformation: Option<Transformation>,
     hinted: bool,
+    spin: bool,
 }
 
 impl Glyph {
@@ -522,8 +528,15 @@ impl Glyph {
             style: StyleRefinement::default(),
             transformation: None,
             hinted: true,
+            spin: false,
         };
         glyph.size(size.px())
+    }
+
+    fn spinning(mut self) -> Self {
+        self.spin = true;
+        self.hinted = false;
+        self
     }
 
     /// For curved logos, which snapping edges to the grid would deform.
@@ -594,10 +607,14 @@ impl RenderOnce for Glyph {
             (Some(device), data) => element.size(px(device / scale)).data(data.as_slice()),
             (None, data) => element.data(data.as_slice()),
         };
+        if self.spin {
+            return tracked_spinner_svg(element);
+        }
         match self.transformation {
             Some(transformation) => element.with_transformation(transformation),
             None => element,
         }
+        .into_any_element()
     }
 }
 
@@ -605,6 +622,10 @@ impl RenderOnce for Glyph {
 /// hints it for them.
 impl From<Glyph> for Icon {
     fn from(glyph: Glyph) -> Self {
+        debug_assert!(
+            !glyph.spin,
+            "Key::Loading cannot spin inside gpui_component::Icon"
+        );
         let color = glyph.style.text.color;
         let mut icon = Icon::default().data(glyph.data.as_slice());
         *icon.style() = glyph.style;
@@ -660,15 +681,90 @@ pub fn spinner(size: Size, color: Hsla) -> impl IntoElement {
 
 /// Like [`spinner`], with an explicit SVG stroke width.
 pub fn spinner_with_stroke(size: Size, stroke: &'static str, color: Hsla) -> impl IntoElement {
-    svg()
-        .data(svg_data_with_stroke(Key::Loading, stroke))
-        .flex_shrink_0()
-        .size(size.px())
-        .text_color(color)
-        .with_timed_transformation(TimedTransformation::rotation(
-            Duration::from_secs(1),
-            Transformation::default(),
-        ))
+    tracked_spinner_svg(
+        svg()
+            .data(svg_data_with_stroke(Key::Loading, stroke))
+            .flex_shrink_0()
+            .size(size.px())
+            .text_color(color),
+    )
+}
+
+fn tracked_spinner_svg(element: Svg) -> AnyElement {
+    let svg = element.with_timed_transformation(TimedTransformation::rotation(
+        Duration::from_secs(1),
+        Transformation::default(),
+    ));
+    #[cfg(any(debug_assertions, feature = "drive-bridge"))]
+    {
+        TrackedSpinnerSvg(svg).into_any_element()
+    }
+    #[cfg(not(any(debug_assertions, feature = "drive-bridge")))]
+    {
+        svg.into_any_element()
+    }
+}
+
+#[cfg(any(debug_assertions, feature = "drive-bridge"))]
+struct TrackedSpinnerSvg(Svg);
+
+#[cfg(any(debug_assertions, feature = "drive-bridge"))]
+impl gpui::Element for TrackedSpinnerSvg {
+    type RequestLayoutState = <Svg as gpui::Element>::RequestLayoutState;
+    type PrepaintState = <Svg as gpui::Element>::PrepaintState;
+
+    fn id(&self) -> Option<gpui::ElementId> {
+        self.0.id()
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        self.0.source_location()
+    }
+
+    fn request_layout(
+        &mut self,
+        id: Option<&gpui::GlobalElementId>,
+        inspector_id: Option<&gpui::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (gpui::LayoutId, Self::RequestLayoutState) {
+        self.0.request_layout(id, inspector_id, window, cx)
+    }
+
+    fn prepaint(
+        &mut self,
+        id: Option<&gpui::GlobalElementId>,
+        inspector_id: Option<&gpui::InspectorElementId>,
+        bounds: gpui::Bounds<Pixels>,
+        request_layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        crate::track::record_spinner(bounds, window, cx);
+        self.0
+            .prepaint(id, inspector_id, bounds, request_layout, window, cx)
+    }
+
+    fn paint(
+        &mut self,
+        id: Option<&gpui::GlobalElementId>,
+        inspector_id: Option<&gpui::InspectorElementId>,
+        bounds: gpui::Bounds<Pixels>,
+        request_layout: &mut Self::RequestLayoutState,
+        prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.0.paint(
+            id,
+            inspector_id,
+            bounds,
+            request_layout,
+            prepaint,
+            window,
+            cx,
+        )
+    }
 }
 
 pub fn spinning(key: Key, size: Size, color: Hsla) -> impl IntoElement {

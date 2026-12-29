@@ -11,7 +11,6 @@ use gpui::{
     Styled, Window, div,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::spinner::Spinner;
 use gpui_component::{Disableable as _, Sizable as _};
 
 use crate::icon::{Key, Size, icon, spinner};
@@ -337,13 +336,7 @@ pub fn primary_button(
             .typed(Type::Body)
             .font_weight(FontWeight::MEDIUM)
             .text_color(t.accent_ink)
-            .when(busy, |el| {
-                el.child(
-                    div()
-                        .text_color(t.ink_dim)
-                        .child(icon(Key::Loading, Size::Sm)),
-                )
-            })
+            .when(busy, |el| el.child(icon(Key::Loading, Size::Sm)))
             .child(label.into())
             .map(|el| {
                 if disabled || busy {
@@ -546,9 +539,7 @@ impl ActionButton {
                     .typed(Type::Body)
             })
             .when(!live && look != Look::Primary, |el| el.opacity(0.5))
-            .when(busy, |el| {
-                el.child(Spinner::new().xsmall().color(t.ink_dim))
-            })
+            .when(busy, |el| el.child(spinner(Size::Xs, t.ink_dim)))
             .child(label);
         let styled = match look {
             Look::Primary => base

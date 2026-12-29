@@ -600,6 +600,7 @@ impl Desktop {
             "extras": crate::features::session_extras::dump(self, cx),
             "watches": self.watch.read(cx).sends(),
             "painted": painted,
+            "spinners": Tracker::spinners(cx),
             "renders": self.renders,
             "caretBlinks": !gpui_component::Theme::global(cx).cursor_blink.is_steady(),
             "effects": crate::effects::dump(cx),

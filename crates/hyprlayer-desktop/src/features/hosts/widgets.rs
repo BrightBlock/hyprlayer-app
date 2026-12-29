@@ -3,12 +3,12 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, Div, Entity, HighlightStyle, Hsla, ParentElement as _, SharedString,
-    Styled as _, StyledText, TextRun, div,
+    AnyElement, App, Div, Entity, HighlightStyle, Hsla, IntoElement, ParentElement as _,
+    SharedString, Styled as _, StyledText, TextRun, div,
 };
-use gpui_component::spinner::Spinner;
-use gpui_component::{FocusableExt as _, Sizable as _};
+use gpui_component::FocusableExt as _;
 use hyprlayer_ui::fonts;
+use hyprlayer_ui::icon::Size as IconSize;
 use hyprlayer_ui::input::{Input, InputState};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
@@ -22,8 +22,8 @@ pub use hyprlayer_ui::button::{
 pub use hyprlayer_ui::card::flush as card;
 pub use hyprlayer_ui::dialog::{Modal, modal};
 
-pub fn spinner(cx: &App) -> Spinner {
-    Spinner::new().xsmall().color(tokens(cx).ink_dim)
+pub fn spinner(cx: &App) -> impl IntoElement {
+    hyprlayer_ui::icon::spinner(IconSize::Xs, tokens(cx).ink_dim)
 }
 
 /// `WorkStatus`: a spinner and the step, with an ellipsis.

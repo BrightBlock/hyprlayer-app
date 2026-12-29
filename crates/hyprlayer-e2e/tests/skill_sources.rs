@@ -1054,7 +1054,7 @@ async fn skill_sources() {
         .call(
             &client,
             Request::SkillLeaderboard {
-                view: SkillsShView::Trending,
+                view: SkillsShView::AllTime,
                 page: 1,
             },
         )
@@ -1073,9 +1073,10 @@ async fn skill_sources() {
                 "skills": [{ "name": "demo", "source": "code/skill-src", "skillId": "demo", "installs": 3700000.0 }],
                 "hasMore": true,
             })
-            && board_request == "GET /api/skills/trending/1 HTTP/1.1",
+            && board_request == "GET /api/skills/all-time/1 HTTP/1.1",
         json!({ "page": board, "request": board_request }),
     );
+    Box::pin(check_skills_sh_refusal(&mut j, &client)).await;
 
     let picked = j
         .call(
@@ -3692,14 +3693,18 @@ async fn skills_sh_stub() -> (std::net::SocketAddr, Arc<Mutex<Vec<String>>>) {
                 }
                 let line = String::from_utf8_lossy(&head);
                 let first = line.lines().next().unwrap_or_default().to_string();
-                let body = if first.starts_with("GET /api/skills/") {
-                    BOARD
+                let (status, body) = if first.starts_with("GET /api/skills/all-time/") {
+                    ("200 OK", BOARD)
+                } else if first.starts_with("GET /api/skills/") {
+                    ("400 Bad Request", r#"{"error":"Invalid view"}"#)
+                } else if first.starts_with("GET /api/search?q=refuse") {
+                    ("503 Service Unavailable", r#"{"error":"Unavailable"}"#)
                 } else {
-                    BODY
+                    ("200 OK", BODY)
                 };
                 log.lock().expect("request log").push(first);
                 let response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 );
                 let _ = stream.write_all(response.as_bytes()).await;
@@ -3717,6 +3722,55 @@ fn skills_sh_request(project: &str, source: &str, skill_id: &str) -> Request {
             skill_id: skill_id.to_string(),
         },
     }
+}
+
+async fn check_skills_sh_refusal(j: &mut Journey, client: &RpcClient) {
+    let refused_trending = j
+        .call(
+            client,
+            Request::SkillLeaderboard {
+                view: SkillsShView::Trending,
+                page: 0,
+            },
+        )
+        .await
+        .expect_err("trending is refused by skills.sh");
+    let refused_hot = j
+        .call(
+            client,
+            Request::SkillLeaderboard {
+                view: SkillsShView::Hot,
+                page: 0,
+            },
+        )
+        .await
+        .expect_err("hot is refused by skills.sh");
+    let refused_search = j
+        .call(
+            client,
+            Request::SearchSkillSource {
+                query: "refuse".into(),
+            },
+        )
+        .await
+        .expect_err("refused search surfaces HTTP status");
+    j.guard(
+        "a skill source HTTP refusal states the refusal plainly with no connection remedy",
+        refused_trending.code == "skill_source_refused"
+            && refused_trending.message == "The skill source refused the request (HTTP 400)."
+            && refused_trending.remedy.is_none()
+            && refused_hot.code == "skill_source_refused"
+            && refused_hot.message == "The skill source refused the request (HTTP 400)."
+            && refused_hot.remedy.is_none()
+            && refused_search.code == "skill_source_refused"
+            && refused_search.message == "The skill source refused the request (HTTP 503)."
+            && refused_search.remedy.is_none(),
+        json!({
+            "trending": { "code": refused_trending.code, "message": refused_trending.message, "remedy": refused_trending.remedy },
+            "hot": { "code": refused_hot.code, "message": refused_hot.message, "remedy": refused_hot.remedy },
+            "search": { "code": refused_search.code, "message": refused_search.message, "remedy": refused_search.remedy },
+        }),
+    );
 }
 
 /// A `clash` branch carrying a skill for each name, then back to `main`.

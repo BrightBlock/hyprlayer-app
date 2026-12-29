@@ -45,9 +45,7 @@ pub fn step_row(
     };
     let mark = match status {
         Some(StepStatus::Done) => div().text_color(t.ok).child(icon(Key::Check, Size::Sm)),
-        Some(StepStatus::Running) => div()
-            .text_color(t.ink_dim)
-            .child(icon(Key::Loading, Size::Sm)),
+        Some(StepStatus::Running) => div().child(hyprlayer_ui::icon::spinner(Size::Sm, t.ink_dim)),
         Some(StepStatus::Failed) => div()
             .text_color(t.bad_ink)
             .child(icon(Key::Close, Size::Xs)),
@@ -101,8 +99,7 @@ pub fn spinner(cx: &App) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .text_color(tokens(cx).ink_dim)
-        .child(icon(Key::Loading, Size::Md))
+        .child(hyprlayer_ui::icon::spinner(Size::Md, tokens(cx).ink_dim))
 }
 
 /// The dashed box a list shows when nothing matches.
