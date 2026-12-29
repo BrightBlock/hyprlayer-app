@@ -371,6 +371,28 @@ impl ChangesPanel {
                     .child(rules.reason.clone()),
             )
         });
+        let github_checks = (open
+            && !pending
+            && self.merge_line_enabled(cx)
+            && match &in_line {
+                None => rules.can && pr.checks.state == ChecksState::Pending,
+                Some((_, entry)) => {
+                    matches!(entry.state, MergeEntryState::Waiting { .. })
+                        && (entry.github_checks_pending || pr.checks.state == ChecksState::Pending)
+                }
+            })
+        .then(|| {
+            tracked(
+                "changes-pr-github-checks",
+                div()
+                    .relative()
+                    .w_full()
+                    .typed(Type::UiSm)
+                    .line_height(Type::UiSm.leading(PROSE))
+                    .text_color(t.ink_dim)
+                    .child("GitHub checks"),
+            )
+        });
         let error = self.calls.merge.failed().map(|e| {
             tracked(
                 "changes-pr-merge-error",
@@ -422,6 +444,7 @@ impl ChangesPanel {
             .children(merge)
             .children(archive)
             .children(reason)
+            .children(github_checks)
             .children(error)
     }
 
@@ -438,7 +461,7 @@ impl ChangesPanel {
             .border_color(t.ship.opacity(0.5))
             .bg(t.ship.opacity(0.15))
             .text_color(t.ship)
-            .tooltip(tip(rules.reason.clone()))
+            .when(!self.merge_menu, |b| b.tooltip(tip(rules.reason.clone())))
             .when(can, |b| {
                 b.cursor_pointer()
                     .hover(move |s| s.bg(t.ship.opacity(0.25)))
