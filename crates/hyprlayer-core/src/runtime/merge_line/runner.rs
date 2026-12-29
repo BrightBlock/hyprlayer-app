@@ -167,20 +167,22 @@ pub(crate) fn spawn_worker(rt: &Arc<HyprlayerRuntime>) -> TrackedTask {
                 rt.merge_lines().kick_all().await;
             }
         };
-        tokio::pin!(kick_all);
-        let mut kicked = false;
+        tokio::select! {
+            () = kick_all => {}
+            _ = stop.notified() => return,
+        }
         loop {
-            tokio::select! {
-                () = &mut kick_all, if !kicked => kicked = true,
-                event = events.recv() => match event {
-                    Ok(RuntimeEvent::PrStatusChanged { workstream_id, .. }) => {
-                        let Some(rt) = runtime.upgrade() else { return };
-                        rt.merge_lines().kick_for(&workstream_id).await;
-                    }
-                    Ok(_) | Err(RecvError::Lagged(_)) => {}
-                    Err(RecvError::Closed) => return,
-                },
+            let event = tokio::select! {
+                event = events.recv() => event,
                 _ = stop.notified() => return,
+            };
+            match event {
+                Ok(RuntimeEvent::PrStatusChanged { workstream_id, .. }) => {
+                    let Some(rt) = runtime.upgrade() else { return };
+                    rt.merge_lines().kick_for(&workstream_id).await;
+                }
+                Ok(_) | Err(RecvError::Lagged(_)) => {}
+                Err(RecvError::Closed) => return,
             }
         }
     })
@@ -547,7 +549,7 @@ impl Runner {
             return Ok(None);
         }
         let (check, approved) = (now, check.approved);
-        let newly_merged: Vec<(String, pr::PrStatus)> = line
+        let newly_merged: Vec<(String, String, pr::PrStatus)> = line
             .entries
             .iter()
             .chain(&line.out)
@@ -555,8 +557,14 @@ impl Runner {
                 !matches!(e.status, Status::Merged { .. }) && !line.merging(&e.workstream_id)
             })
             .filter_map(|e| {
-                let status = facts.get(&e.pr).map(|f| &f.status)?;
-                (status.state == PrState::Merged).then(|| (e.workstream_id.clone(), status.clone()))
+                let f = facts.get(&e.pr)?;
+                (f.status.state == PrState::Merged).then(|| {
+                    (
+                        e.workstream_id.clone(),
+                        f.head_ref.clone(),
+                        f.status.clone(),
+                    )
+                })
             })
             .collect();
         let line = self
@@ -583,8 +591,11 @@ impl Runner {
                 line.clone()
             })
             .await?;
-        for (ws_id, status) in newly_merged {
-            self.rt.workstreams().note_pr_merged(&ws_id, status).await;
+        for (ws_id, head_ref, status) in newly_merged {
+            self.rt
+                .workstreams()
+                .note_pr_merged(&ws_id, &head_ref, status)
+                .await;
         }
         Ok(line.map(|line| Look {
             seen,
@@ -1091,7 +1102,7 @@ impl Runner {
             let last = read >= READS_BACK;
             match (facts.status.state, &answer) {
                 (PrState::Merged, _) if facts.merged.is_some() || last => {
-                    merged_status = Some(facts.status.clone());
+                    merged_status = Some((facts.head_ref.clone(), facts.status.clone()));
                     break Landing::Merged(facts.merged, facts.status.base_ref_name);
                 }
                 (PrState::Merged, _) => {}
@@ -1130,9 +1141,12 @@ impl Runner {
         };
         self.change(move |line| line.settle(landing, now_ms()))
             .await?;
-        if let Some(status) = merged_status {
+        if let Some((head_ref, status)) = merged_status {
             if let Some(ws_id) = asked_ws {
-                self.rt.workstreams().note_pr_merged(&ws_id, status).await;
+                self.rt
+                    .workstreams()
+                    .note_pr_merged(&ws_id, &head_ref, status)
+                    .await;
             }
             return Ok(Settled::Merged);
         }
