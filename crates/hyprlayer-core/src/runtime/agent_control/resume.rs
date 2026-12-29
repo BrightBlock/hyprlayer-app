@@ -600,7 +600,7 @@ fn resolve_row_last_reply(
         .map(|ws| ws.worktree_path);
     match rebuild_last_reply(dirs, worktree.as_deref(), &row.engine_id, sid) {
         Some(reply) => {
-            if let Err(e) = db.set_pty_agent_last_reply(&row.terminal_id, &reply) {
+            if let Err(e) = db.set_pty_agent_last_reply(&row.terminal_id, sid, &reply) {
                 tracing::warn!(
                     "terminal {}: rebuilt last_reply was not cached: {e}",
                     row.terminal_id
