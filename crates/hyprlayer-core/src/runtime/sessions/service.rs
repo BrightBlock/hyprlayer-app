@@ -1391,13 +1391,13 @@ impl SessionService<'_> {
     }
 
     async fn end_harness(&self, session_id: &str, driver: &Arc<dyn AgentDriver>) -> bool {
-        let process = driver.pid().and_then(Identity::of);
+        let process = driver.pid().map(|pid| (pid, Identity::of(pid)));
         driver.kill_detached();
         if self.await_exit(session_id, driver).await {
             return true;
         }
-        if let Some(process) = process {
-            orphan::kill_group_of_child(process);
+        if let Some((pid, process)) = process {
+            orphan::force_kill_group(pid, process);
         }
         self.await_exit(session_id, driver).await
     }

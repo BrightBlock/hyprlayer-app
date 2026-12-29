@@ -261,7 +261,7 @@ Rewind(k, takes) ==
          declines == [i \in 1..Cardinality(back) |-> Reply("declined", InOrder(back)[i], taken)]
          relaunch == cuts /\ (~takes \/ ("cutonly" \in Old /\ waits /= {}))
      IN
-     /\ back /= {} => net = <<>>
+     /\ back /= {} /\ ~cuts => net = <<>>
      /\ resets' = IF cuts THEN resets + 1 ELSE resets
      /\ log' = IF cuts THEN kept ELSE log
      /\ removed' = IF cuts THEN removed \cup past ELSE removed

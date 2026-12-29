@@ -184,7 +184,7 @@ fn app_server(args: &[String]) {
             held = rewound(id, &then, held, &mut turns);
             continue;
         }
-        if method == "thread/rollback" && held.is_some() {
+        if method == "thread/rollback" && held.is_some() && control("rewind-refused").exists() {
             emit(&json!({ "id": id, "error": {
                 "code": -32600,
                 "message": "Cannot rollback while a turn is in progress.",

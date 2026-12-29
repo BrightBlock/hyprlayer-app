@@ -77,6 +77,7 @@ fn gpui_mid_turn() {
     let io = Io::start();
     let sandbox = Sandbox::new();
     codex_lead_stub::stage(&sandbox, env!("CARGO_BIN_EXE_codex_lead"));
+    codex_lead_stub::write_control(&sandbox, "rewind-refused", "");
     let mut j = Journey::new("gpui_mid_turn", &sandbox);
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
     let server = io.handle().block_on(Server::start(&sandbox));
@@ -403,12 +404,13 @@ fn gpui_mid_turn() {
         (away && back).then(|| shell.link().said("fifth note") - before)
     };
     let older = asks(&mut shell, &["send_repeats"]);
+    let older_keeps = queued(&shell.dump()) == ["fifth note"];
     let newer = asks(&mut shell, &[]);
     let d = shell.dump();
     j.guard(
         "only one that says it knows repeats is, and the message waits either way",
-        older == Some(0) && newer == Some(1) && queued(&d) == ["fifth note"],
-        json!({ "older": older, "newer": newer, "chat": brief(&d) }),
+        older == Some(0) && older_keeps && newer == Some(1) && queued(&d) == ["fifth note"],
+        json!({ "older": older, "olderKeeps": older_keeps, "newer": newer, "chat": brief(&d) }),
     );
 
     j.step("another device rewinds while this one is closed");

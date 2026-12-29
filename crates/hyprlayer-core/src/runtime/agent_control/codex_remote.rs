@@ -315,12 +315,11 @@ mod unix {
             }
             orphan::kill_group(self.pid);
             let _ = std::fs::remove_file(&self.socket);
-            if let Ok(runtime) = tokio::runtime::Handle::try_current()
-                && let Some(process) = self.process
-            {
+            let (pid, process) = (self.pid, self.process);
+            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
                 runtime.spawn(async move {
                     tokio::time::sleep(STOP_GRACE).await;
-                    orphan::kill_group_of(process);
+                    orphan::force_kill_group(pid, process);
                 });
             }
         }
@@ -344,9 +343,7 @@ mod unix {
         }
 
         pub(crate) fn kill_now(&self) {
-            if let Some(process) = self.process {
-                orphan::kill_group_of(process);
-            }
+            orphan::force_kill_group(self.pid, self.process);
         }
 
         pub(crate) fn mode_reported(&self) -> bool {

@@ -381,7 +381,8 @@
               "streaming": true
             },
             "newer": 1,
-            "older": 0
+            "older": 0,
+            "olderKeeps": true
           },
           "guard": "only one that says it knows repeats is, and the message waits either way",
           "ok": true

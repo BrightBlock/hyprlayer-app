@@ -302,6 +302,7 @@ async fn crash_keeps_messages() {
             "givenBack": given_back,
         }),
     );
+    let declined_first = waited;
     let waited = uuid::Uuid::new_v4().to_string();
     send_as(&client, &rewound, "THE_FOLLOW_UP", &waited)
         .await
@@ -312,6 +313,7 @@ async fn crash_keeps_messages() {
         .map(|(_, live, ..)| live);
     let given_back = declined(&mut j, &client, &rewound, &waited).await;
     let asked = send_as(&client, &rewound, "THE_FOLLOW_UP", &waited).await;
+    let asked_first = send_as(&client, &rewound, "THE_FOLLOW_UP", &declined_first).await;
     let sent = send(&client, &rewound, "THE_FOLLOW_UP").await;
     eventually(IO, || stub.reads_of(&rewound, "THE_FOLLOW_UP") == 1).await;
     tokio::time::sleep(QUIET).await;
@@ -324,6 +326,7 @@ async fn crash_keeps_messages() {
         matches!(live, Ok(true))
             && given_back
             && asked.is_ok()
+            && asked_first.is_ok()
             && sent.is_ok()
             && !mistake
             && remembered.len() == 2

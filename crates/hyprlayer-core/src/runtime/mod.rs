@@ -1165,7 +1165,7 @@ pub(crate) async fn reap_orphans(db: &Db, orphans: &[(i64, String, f64)]) -> Rea
     for told in stubborn.iter().filter(|told| told.is_ours()) {
         let pid = told.process.pid();
         tracing::warn!("orphan pid {pid} was still running after {ORPHAN_EXIT_WAIT:?}; killing it");
-        orphan::kill_group_of(told.process);
+        orphan::force_kill_group(pid, Some(told.process));
     }
     let left = outlasting(stubborn).await;
     unread.retain(|pid| orphan::cmdline(*pid as u32).is_some());

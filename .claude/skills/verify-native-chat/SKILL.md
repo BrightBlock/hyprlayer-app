@@ -1,6 +1,6 @@
 ---
 name: verify-native-chat
-description: Model-check the native chat (composer) session protocol in TLA+ per provider (claude, codex app-server, OpenCode, antigravity acp): messages reaching the harness exactly once, asks clearing, turns ending, interrupts, restart wakes, and a desktop converging on the event log. Use before merging a change to the desktop's session store in hyprlayer-desktop/src/features/session (store/: dispatch.rs's dispatch, apply_event; delivery.rs's hand_back, confirm, reask, settle_unconfirmed, awaits_answer, deliver_message, hand_over, send_into_turn, send_waiting_now; restore.rs's attached, restore, resync; controls.rs's stop_session, rewound; sync.rs's pull_page, revised; mod.rs's unsent; sync.rs's route; model/; tab.rs's SessionTabs::close and SessionTab::build; kept.rs), and hyprlayer-client's session/transcript.rs, sync.rs (merge_entries); to an AgentDriver's send_user_turn, send_next_step, send_now, send_waiting_now, waiting, unread_on_show or rewind_to_ordinal; claude/driver.rs (Inbox and its shown_unread, Stop, stay_stopped, write_loop, read_and_wait) or claude/protocol.rs's control lines; codex/driver.rs or codex/protocol.rs's Translator (active_turn, requested_turn, steering, restarts, pending_approvals); opencode/driver.rs (Core's send/take/stop/cut/recall/resync, its Stop, spawn_posts, send_post, note_stop, note_again, read_back) or opencode/runtime.rs (spawn_sse, watch_exit); antigravity/driver.rs or antigravity/protocol.rs's Translator (active_prompts, PromptSlot::stopped, held_back, owed, pending_permissions, pending_questions) or antigravity/stop_note.rs; runtime/sessions/ service.rs (send, rewind, launch_driver, spawn_relay, list_turns), forwarder.rs, held.rs, delivery.rs, wake.rs (stop_stands), mod.rs (stops_landed); runtime/agent_control/ wake.rs (keep_notice, last_try, deliver) or spawn.rs (send_past_exit, past_exit, revive, revive_for_held); slash.rs's instructs or pipeline.rs's from_hyprlayer; runtime/sessions/registry.rs's remove or service.rs's kill_and_await_exit, end_harness, end_leftover or leftover; runtime/mod.rs's reap_orphans or process/orphan.rs's kill_group_of; store/sessions.rs's settle_stale_sessions, fail_unlaunched_sessions, append_failed_start, record_session_stops or knows_message; WorkstreamService::archive; or forward_session; and whenever a message or a child's report is lost, never read or sent twice, an ask won't clear, a session stays working, or a restart wakes one it should not.
+description: Model-check the native chat (composer) session protocol in TLA+ per provider (claude, codex app-server, OpenCode, antigravity acp): messages reaching the harness exactly once, asks clearing, turns ending, interrupts, restart wakes, and a desktop converging on the event log. Use before merging a change to the desktop's session store in hyprlayer-desktop/src/features/session (store/: dispatch.rs's dispatch, apply_event; delivery.rs's hand_back, confirm, reask, settle_unconfirmed, awaits_answer, deliver_message, hand_over, send_into_turn, send_waiting_now; restore.rs's attached, restore, resync; controls.rs's stop_session, rewound; sync.rs's pull_page, revised; mod.rs's unsent; sync.rs's route; model/; tab.rs's SessionTabs::close and SessionTab::build; kept.rs), and hyprlayer-client's session/transcript.rs, sync.rs (merge_entries); to an AgentDriver's send_user_turn, send_next_step, send_now, send_waiting_now, waiting, unread_on_show or rewind_to_ordinal; claude/driver.rs (Inbox and its shown_unread, Stop, stay_stopped, write_loop, read_and_wait) or claude/protocol.rs's control lines; codex/driver.rs or codex/protocol.rs's Translator (active_turn, requested_turn, steering, restarts, pending_approvals); opencode/driver.rs (Core's send/take/stop/cut/recall/resync, its Stop, spawn_posts, send_post, note_stop, note_again, read_back) or opencode/runtime.rs (spawn_sse, watch_exit); antigravity/driver.rs or antigravity/protocol.rs's Translator (active_prompts, PromptSlot::stopped, held_back, owed, pending_permissions, pending_questions) or antigravity/stop_note.rs; runtime/sessions/ service.rs (send, rewind, launch_driver, spawn_relay, list_turns), forwarder.rs, held.rs, delivery.rs, wake.rs (stop_stands), mod.rs (stops_landed); runtime/agent_control/ wake.rs (keep_notice, last_try, deliver) or spawn.rs (send_past_exit, past_exit, revive, revive_for_held); slash.rs's instructs or pipeline.rs's from_hyprlayer; runtime/sessions/registry.rs's remove or service.rs's kill_and_await_exit, end_harness, end_leftover or leftover; runtime/mod.rs's reap_orphans or process/orphan.rs's force_kill_group; store/sessions.rs's settle_stale_sessions, fail_unlaunched_sessions, append_failed_start, record_session_stops or knows_message; WorkstreamService::archive; or forward_session; and whenever a message or a child's report is lost, never read or sent twice, an ask won't clear, a session stays working, or a restart wakes one it should not.
 ---
 
 # Verify the native chat
@@ -241,13 +241,13 @@ names, so each rule is checked per provider.
   `-forgets` one whose decline a later rewind cut, `-removed` has a rewind not say what it removed,
   `-unshown` leaves what a leftover read out of the log, `-unstored` drops the row before the log has the
   echo, `-late` clears a stopped message's row some time after the Stop, and `-cutonly` rewinds over a waiting
-  message, cutting the log alone, and relaunches claude on the conversation it had. 4.7 M distinct states.
+  message, cutting the log alone, and relaunches claude on the conversation it had. 5.1 M distinct states.
 - `OldHarness.tla` covers a Restart while the harness it replaces is slow to die or ignores
   its first signal: `kill_and_await_exit`, the registry's one entry per session and its
   removal by the old harness's relay, and the op lock. `-gone` launches after the wait
   whether or not the old one ended, `-own` also removes the entry by session id alone (the
   code before the fix), `-lock` leaves the lock out, and `-who` force-kills by pid alone, after
-  the pid may have gone to another program. OLDSTATES distinct states.
+  the pid may have gone to another program. 260 distinct states.
 
 ## The rules
 
@@ -1069,7 +1069,8 @@ When one of these is fixed in the code, change the model to match, run
     reserved as a replay, so it is stored once (`-store`), and a Stop counts the
     message on show as read, so a stopped message is not given again (`-cut`).
     e2e: `agent_person_stop`. Left: a server killed between claude's frame, or a Stop,
-    and the row's delete gives the message again (`-latestop`).
+    and the row's delete gives the message again (`-latestop`). Since 47 a Stop deletes the
+    row before claude hears of it, so by reading only the first half is left; the model still has both.
 
 46. **Fixed (reproduced by `crash_keeps_messages`, `gpui_mid_turn` and the models): a chat did not survive a crash, a restart or a reconnect.**
     Five causes. The desktop let go of a message on its echo, which claude's driver writes
@@ -1278,7 +1279,7 @@ sets or clears `Stop.stands`, or counts as a new instruction.
 | `Restart` | `RestartSession` under the op lock → `kill_for_relaunch` → `end_harness` |
 | `Gone`, `GivesUp` | `await_exit` true, or false after both waits: `HarnessStillRunning`, and nothing starts |
 | `Launch` | `launch_driver`, which registers its driver |
-| `Force` | `end_harness`, `CodexRemote::stop` and `kill_now`, `reap_orphans`: `kill_group_of` and `kill_group_of_child` check the pid's start time (`Identity`) right before the kill; `reap_orphans` the command line too |
+| `Force` | `end_harness`, `CodexRemote::stop` and `kill_now`, `reap_orphans`: `force_kill_group` compares the pid's start time (`Identity`) right before the kill; `reap_orphans` the command line too |
 | `PidReused` | the system gives a dead process's pid to another. On Windows a harness is ended through its job's handle, so no pid is involved |
 | `RelayEnds` | `spawn_relay`'s end → `SessionRegistry::remove`, only of its own driver (`Weak::ptr_eq`) |
 
@@ -1698,7 +1699,7 @@ attachment together).
   Left out: a send into a running turn that crosses the harness declining an earlier one as
   that turn ends. The server cannot tell it was meant for the turn that ended, so it opens
   the next one, ahead of the declined message. The same goes for a send that crosses a rewind which hands an earlier message back: `Rewind` asks for
-  no send on its way then. Also left out: a server or desktop older than `send_repeats` or `Rewound.removed`
+  no send on its way when claude refuses. Also left out: a server or desktop older than `send_repeats` or `Rewound.removed`
   (`gpui_mid_turn` checks that such a server is never asked twice), a harness that ends with the
   link up, a message its writer takes back as the link drops (`gpui_mid_turn` too), agents' messages
   (`HeldReads`), and a rewind with nothing waiting that the harness refuses: the log alone is
