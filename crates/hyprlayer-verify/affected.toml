@@ -86,6 +86,7 @@ code = [
     "crates/hyprlayer-core/src/runtime/agent_control/resume.rs",
     "crates/hyprlayer-core/src/runtime/agent_control/spawn.rs",
     "crates/hyprlayer-core/src/runtime/agent_control/wake.rs",
+    "crates/hyprlayer-core/src/runtime/operation_locks.rs",
     "crates/hyprlayer-core/src/runtime/sessions/delivery.rs",
     "crates/hyprlayer-core/src/runtime/sessions/forwarder.rs",
     "crates/hyprlayer-core/src/runtime/sessions/held.rs",

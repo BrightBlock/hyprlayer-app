@@ -902,6 +902,8 @@ impl AgentControlService<'_> {
             && (!launched.hooked || !mode_held)
             && let Err(e) = self.check_unhooked_input(identity, false).await
         {
+            // WHY: a Restart of the new terminal holds its lock and waits for this spawner's slot.
+            drop(check);
             let _ = self
                 .runtime
                 .terminals()

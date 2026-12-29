@@ -26,8 +26,10 @@ use crate::claude::driver::permission_mode_flag;
 use crate::error::{CoreError, Result};
 use crate::runtime::HyprlayerRuntime;
 use crate::runtime::goals::OVERLAY_WAIT;
+use crate::runtime::operation_locks::TerminalLock;
 use crate::runtime::terminals::{
-    LaunchAgentRequest, PtyLineage, SessionExistsRequest, claude_session_path, codex_rollout_path,
+    LaunchAgentRequest, PtyLineage, ResumeInPlace, SessionExistsRequest, claude_session_path,
+    codex_rollout_path,
 };
 use crate::store::{Db, PtyAgentRow, PtyAgentSync};
 use crate::terminal::{PtySession, engines, text};
@@ -164,7 +166,11 @@ impl AgentControlService<'_> {
         terminal_id: &str,
         cause: ResumeCause,
     ) -> Result<Resumed> {
-        let _resume = self.runtime.pty_resume_locks.acquire(terminal_id).await;
+        let terminal = self
+            .runtime
+            .workstream_locks
+            .lock_terminal(terminal_id)
+            .await;
         if self.runtime.pty_agents.snapshot(terminal_id).is_some() {
             return Ok(Resumed::Live);
         }
@@ -183,34 +189,40 @@ impl AgentControlService<'_> {
                 ))),
             };
         }
-        self.relaunch(row, cause).await
+        self.relaunch(&terminal, row, cause).await
     }
 
     /// A person's Restart: relaunches the agent in place, under the same id and spawner.
     pub async fn restart_pty_agent(&self, terminal_id: &str) -> Result<()> {
-        let _resume = self.runtime.pty_resume_locks.acquire(terminal_id).await;
+        let terminal = self
+            .runtime
+            .workstream_locks
+            .lock_terminal(terminal_id)
+            .await;
         let row = self
             .row(terminal_id)
             .await?
             .ok_or_else(|| denied("that agent keeps no conversation to restart"))?;
         // A stopped agent's tab only says it exited, so a refusal says why on the desktops.
         let stopped = self.runtime.pty_agents.snapshot(terminal_id).is_none();
-        let restarted = self.restart(terminal_id, row.clone()).await;
+        let restarted = self.restart(&terminal, row.clone()).await;
         if let Some(e) = restarted.as_ref().err().filter(|_| stopped) {
             notify_not_resumed(self.runtime, &row, &e.to_string(), None);
         }
         restarted
     }
 
-    async fn restart(&self, terminal_id: &str, row: PtyAgentRow) -> Result<()> {
+    async fn restart(&self, terminal: &TerminalLock, row: PtyAgentRow) -> Result<()> {
         if let Some(skip) = self.skip(&row, &ResumeCause::User).await? {
             return Err(denied(&format!(
                 "that agent cannot restart: {}",
                 skip.reason()
             )));
         }
-        self.end_running(terminal_id).await?;
-        self.relaunch(row, ResumeCause::User).await.map(|_| ())
+        self.end_running(terminal.terminal_id()).await?;
+        self.relaunch(terminal, row, ResumeCause::User)
+            .await
+            .map(|_| ())
     }
 
     /// Kills it and waits out its exit watcher, which would release a relaunch under the same id.
@@ -272,7 +284,13 @@ impl AgentControlService<'_> {
     }
 
     /// Launches a stored agent under its own id; the caller holds its resume lock.
-    async fn relaunch(&self, row: PtyAgentRow, cause: ResumeCause) -> Result<Resumed> {
+    async fn relaunch(
+        &self,
+        terminal: &TerminalLock,
+        mut row: PtyAgentRow,
+        cause: ResumeCause,
+    ) -> Result<Resumed> {
+        let terminal_id = terminal.terminal_id();
         let user = matches!(cause, ResumeCause::User | ResumeCause::Reopen);
         let _slot = match &row.spawned_by {
             Some(parent) => {
@@ -284,7 +302,28 @@ impl AgentControlService<'_> {
             }
             None => None,
         };
-        let resume = self.resumable(&row).await?;
+        // WHY: the CLIs' own folders can be slow or never answer, so they are read before the workstream's
+        // lock, which an archive waits for. A Restart's row predates its kill, so its conversation can change.
+        let (held, row, resume, found_reply) = loop {
+            let resume = self.resumable(&row).await?;
+            let found_reply = match resume {
+                true => self.resolved_last_reply(&row).await,
+                false => None,
+            };
+            let held = self
+                .runtime
+                .workstreams()
+                .hold_unarchived(&row.workstream_id)
+                .await?;
+            let checked = row.provider_session_id;
+            // WHY: an archive that failed while this waited has ended the agent and dropped its row.
+            row = self.row(terminal_id).await?.ok_or_else(|| {
+                denied("an archive of its workstream ended it, so there is nothing to resume")
+            })?;
+            if row.provider_session_id == checked {
+                break (held, row, resume, found_reply);
+            }
+        };
         if !resume && !user {
             self.runtime.pty_agents.forget(&row.terminal_id);
             return Err(denied(&format!(
@@ -297,13 +336,7 @@ impl AgentControlService<'_> {
             .provider_session_id
             .clone()
             .filter(|_| resume || row.engine_id == "claude-code");
-        let last_reply = if !resume {
-            None
-        } else if row.last_reply.is_some() {
-            row.last_reply.clone()
-        } else {
-            self.resolved_last_reply(&row).await
-        };
+        let last_reply = row.last_reply.clone().filter(|_| resume).or(found_reply);
         let mut status = row.status.clone();
         if !resume {
             status.context = None;
@@ -318,7 +351,6 @@ impl AgentControlService<'_> {
             tasks: row.tasks.clone().filter(|_| resume),
             ..row
         };
-        let terminal_id = row.terminal_id.as_str();
         if !user {
             let (db, id) = (self.runtime.db.clone(), terminal_id.to_string());
             blocking(move || db.record_pty_resume(&id)).await?;
@@ -368,17 +400,20 @@ impl AgentControlService<'_> {
                 cols,
                 rows,
                 lineage,
-                resume_of: Some(match user {
-                    true => PtyAgentRow {
-                        resumes: 0,
-                        working: false,
-                        pending_tasks: Vec::new(),
-                        ..row.clone()
+                resume_of: Some(ResumeInPlace {
+                    row: match user {
+                        true => PtyAgentRow {
+                            resumes: 0,
+                            working: false,
+                            pending_tasks: Vec::new(),
+                            ..row.clone()
+                        },
+                        false => PtyAgentRow {
+                            resumes: row.resumes + 1,
+                            ..row.clone()
+                        },
                     },
-                    false => PtyAgentRow {
-                        resumes: row.resumes + 1,
-                        ..row.clone()
-                    },
+                    held,
                 }),
             })
             .await?;
@@ -568,7 +603,7 @@ fn resolve_row_last_reply(
         .map(|ws| ws.worktree_path);
     match rebuild_last_reply(dirs, worktree.as_deref(), &row.engine_id, sid) {
         Some(reply) => {
-            if let Err(e) = db.set_pty_agent_last_reply(&row.terminal_id, &reply) {
+            if let Err(e) = db.set_pty_agent_last_reply(&row.terminal_id, sid, &reply) {
                 tracing::warn!(
                     "terminal {}: rebuilt last_reply was not cached: {e}",
                     row.terminal_id
