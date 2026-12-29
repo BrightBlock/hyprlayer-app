@@ -120,28 +120,22 @@ impl Seen {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Existing {
-    Refuse,
-    OverwritePlain,
-}
-
 struct Into<'a> {
     worktree: &'a Path,
-    tracked: TrackedSet,
-    existing: Existing,
+    tracked: Option<TrackedSet>,
     seen: Seen,
 }
 
 impl<'a> Into<'a> {
-    fn new(worktree: &'a Path, tracked: &HashSet<PathBuf>, existing: Existing) -> Self {
-        let tracked = TrackedSet::new(worktree, tracked);
-        let seen = Seen::new(tracked.folded.is_some());
+    fn new(worktree: &'a Path, tracked: Option<&HashSet<PathBuf>>) -> Self {
+        let tracked = tracked.map(|paths| TrackedSet::new(worktree, paths));
+        let folds = tracked
+            .as_ref()
+            .map_or_else(|| folds_case(worktree), |t| t.folded.is_some());
         Self {
             worktree,
             tracked,
-            existing,
-            seen,
+            seen: Seen::new(folds),
         }
     }
 
@@ -153,7 +147,11 @@ impl<'a> Into<'a> {
         if !self.seen.record(&rel) {
             return Ok(false);
         }
-        if self.tracked.contains_or_ancestor(&rel) {
+        if self
+            .tracked
+            .as_ref()
+            .is_some_and(|tracked| tracked.contains_or_ancestor(&rel))
+        {
             return Err(std::io::Error::other("file is tracked by git"));
         }
         let mut src_file = File::open(src)?;
@@ -161,10 +159,13 @@ impl<'a> Into<'a> {
         if !src_meta.is_file() {
             return Err(std::io::Error::other("source is not a regular file"));
         }
-        let (mut dst_file, _guard) =
-            confined::open_for_write(self.worktree, &rel, self.existing, &self.tracked)?;
-        std::io::copy(&mut src_file, &mut dst_file)?;
-        dst_file.set_permissions(src_meta.permissions())?;
+        confined::copy_file(
+            self.worktree,
+            &rel,
+            &mut src_file,
+            &src_meta,
+            self.tracked.as_ref(),
+        )?;
         Ok(true)
     }
 }
@@ -280,19 +281,7 @@ pub fn seed_worktree(repo: &Path, worktree: &Path, patterns: &[String]) -> SeedR
     if patterns.is_empty() {
         return SeedReport::default();
     }
-    let tracked = match read_tracked(worktree) {
-        Ok(tracked) => tracked,
-        Err(e) => {
-            return SeedReport {
-                errors: vec![SeedError {
-                    entry: String::new(),
-                    message: format!("could not list tracked files: {e}"),
-                }],
-                ..SeedReport::default()
-            };
-        }
-    };
-    let into = Into::new(worktree, &tracked, Existing::Refuse);
+    let into = Into::new(worktree, None);
     run(repo, Some(into), patterns)
 }
 
@@ -302,7 +291,7 @@ pub fn seed_untracked(
     patterns: &[String],
     tracked: &HashSet<PathBuf>,
 ) -> SeedReport {
-    let into = Into::new(worktree, tracked, Existing::OverwritePlain);
+    let into = Into::new(worktree, Some(tracked));
     run(repo, Some(into), patterns)
 }
 
@@ -456,27 +445,26 @@ fn run(repo: &Path, mut dst: Option<Into<'_>>, patterns: &[String]) -> SeedRepor
 #[cfg(unix)]
 mod confined {
     use std::ffi::{CString, OsStr};
-    use std::fs::File;
+    use std::fs::{File, Metadata};
     use std::io::{self, ErrorKind};
     use std::mem::MaybeUninit;
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::os::unix::ffi::OsStrExt;
     use std::path::{Component, Path};
 
-    use super::{Existing, TrackedSet};
-
-    pub(super) struct Guard;
+    use super::TrackedSet;
 
     pub(super) fn open_real_dir(path: &Path) -> io::Result<File> {
         open_dir_fd(path).map(File::from)
     }
 
-    pub(super) fn open_for_write(
+    pub(super) fn copy_file(
         worktree: &Path,
         rel: &Path,
-        existing: Existing,
-        _tracked: &TrackedSet,
-    ) -> io::Result<(File, Guard)> {
+        src_file: &mut File,
+        src_meta: &Metadata,
+        _tracked: Option<&TrackedSet>,
+    ) -> io::Result<()> {
         let mut dir = open_dir_fd(worktree)?;
         let components: Vec<&OsStr> = rel
             .components()
@@ -491,8 +479,39 @@ mod confined {
         for parent in parents {
             dir = open_or_create_dir(&dir, parent)?;
         }
-        let file = open_leaf(&dir, file_name, existing)?;
-        Ok((file, Guard))
+        let c_name = to_cstring(file_name)?;
+        refuse_unreplaceable(&dir, &c_name)?;
+
+        let tmp_name = format!(".hyprlayer-seed-{}", uuid::Uuid::new_v4());
+        let c_tmp = to_cstring(OsStr::new(&tmp_name))?;
+        let mut tmp_file = open_exclusive(&dir, &c_tmp)?;
+        let written = io::copy(src_file, &mut tmp_file)
+            .and_then(|_| tmp_file.set_permissions(src_meta.permissions()));
+        drop(tmp_file);
+        if let Err(e) = written {
+            unlink_quiet(&dir, &c_tmp);
+            return Err(e);
+        }
+
+        if let Err(e) = refuse_unreplaceable(&dir, &c_name) {
+            unlink_quiet(&dir, &c_tmp);
+            return Err(e);
+        }
+        // SAFETY: `dir` is an open directory fd and `c_tmp`, `c_name` are NUL-terminated names in it.
+        let rc = unsafe {
+            libc::renameat(
+                dir.as_raw_fd(),
+                c_tmp.as_ptr(),
+                dir.as_raw_fd(),
+                c_name.as_ptr(),
+            )
+        };
+        if rc < 0 {
+            let err = io::Error::last_os_error();
+            unlink_quiet(&dir, &c_tmp);
+            return Err(map_leaf_error(&dir, &c_name, err));
+        }
+        Ok(())
     }
 
     fn to_cstring(s: &OsStr) -> io::Result<CString> {
@@ -576,36 +595,20 @@ mod confined {
         (rc == 0).then(|| unsafe { stat.assume_init() })
     }
 
-    fn open_leaf(parent: &OwnedFd, name: &OsStr, existing: Existing) -> io::Result<File> {
-        let c_name = to_cstring(name)?;
-        match open_exclusive(parent, &c_name) {
-            Ok(file) => Ok(file),
-            Err(e)
-                if e.kind() == ErrorKind::AlreadyExists && existing == Existing::OverwritePlain =>
-            {
-                let Some(stat) = lstat_at(parent, &c_name) else {
-                    return open_exclusive(parent, &c_name)
-                        .map_err(|err| map_leaf_error(parent, &c_name, err));
-                };
-                match stat.st_mode & libc::S_IFMT {
-                    libc::S_IFLNK => Err(io::Error::other("destination is a link")),
-                    libc::S_IFREG => {
-                        // SAFETY: `parent` is an open directory fd and `c_name` is NUL-terminated.
-                        let rc = unsafe { libc::unlinkat(parent.as_raw_fd(), c_name.as_ptr(), 0) };
-                        if rc < 0 {
-                            let err = io::Error::last_os_error();
-                            if err.kind() != ErrorKind::NotFound {
-                                return Err(err);
-                            }
-                        }
-                        open_exclusive(parent, &c_name)
-                            .map_err(|err| map_leaf_error(parent, &c_name, err))
-                    }
-                    _ => Err(io::Error::other("destination already exists")),
-                }
-            }
-            Err(e) => Err(map_leaf_error(parent, &c_name, e)),
+    fn refuse_unreplaceable(parent: &OwnedFd, name: &CString) -> io::Result<()> {
+        let Some(stat) = lstat_at(parent, name) else {
+            return Ok(());
+        };
+        match stat.st_mode & libc::S_IFMT {
+            libc::S_IFLNK => Err(io::Error::other("destination is a link")),
+            libc::S_IFREG => Ok(()),
+            _ => Err(io::Error::other("destination is not a regular file")),
         }
+    }
+
+    fn unlink_quiet(parent: &OwnedFd, name: &CString) {
+        // SAFETY: `parent` is an open directory fd and `name` is NUL-terminated.
+        let _ = unsafe { libc::unlinkat(parent.as_raw_fd(), name.as_ptr(), 0) };
     }
 
     fn is_link_at(parent: &OwnedFd, name: &CString) -> bool {
@@ -648,7 +651,7 @@ mod confined {
 #[cfg(windows)]
 mod confined {
     use std::ffi::{OsStr, OsString};
-    use std::fs::{File, OpenOptions};
+    use std::fs::{File, Metadata, OpenOptions};
     use std::io::{self, ErrorKind};
     use std::os::windows::ffi::OsStringExt;
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
@@ -662,25 +665,22 @@ mod confined {
         VOLUME_NAME_DOS,
     };
 
-    use super::{Existing, TrackedSet, normalize_rel};
+    use super::{TrackedSet, normalize_rel};
 
     const NAME_SURROGATE_BIT: u32 = 0x2000_0000;
-
-    pub(super) struct Guard {
-        _held_dirs: Vec<File>,
-    }
 
     pub(super) fn open_real_dir(path: &Path) -> io::Result<File> {
         let exact = exact_root(path)?;
         open_dir_handle(&exact)
     }
 
-    pub(super) fn open_for_write(
+    pub(super) fn copy_file(
         worktree: &Path,
         rel: &Path,
-        existing: Existing,
-        tracked: &TrackedSet,
-    ) -> io::Result<(File, Guard)> {
+        src_file: &mut File,
+        src_meta: &Metadata,
+        tracked: Option<&TrackedSet>,
+    ) -> io::Result<()> {
         let root = exact_root(worktree)?;
         let mut held_dirs = Vec::new();
         held_dirs.push(open_dir_handle(&root)?);
@@ -702,14 +702,28 @@ mod confined {
             held_dirs.push(open_or_create_dir(&cur)?);
         }
 
-        cur.push(file_name);
-        let file = open_leaf(&cur, existing, &held_dirs[0], tracked)?;
-        Ok((
-            file,
-            Guard {
-                _held_dirs: held_dirs,
-            },
-        ))
+        let dst = cur.join(file_name);
+        check_replaceable(&dst, &held_dirs[0], tracked)?;
+
+        let tmp = cur.join(format!(".hyprlayer-seed-{}", uuid::Uuid::new_v4()));
+        let mut tmp_file = open_exclusive(&tmp)?;
+        let written = io::copy(src_file, &mut tmp_file)
+            .and_then(|_| tmp_file.set_permissions(src_meta.permissions()));
+        drop(tmp_file);
+        if let Err(e) = written {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
+
+        if let Err(e) = check_replaceable(&dst, &held_dirs[0], tracked) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
+        if let Err(e) = std::fs::rename(&tmp, &dst) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(map_leaf_error(&dst, e));
+        }
+        Ok(())
     }
 
     fn exact_root(path: &Path) -> io::Result<PathBuf> {
@@ -837,45 +851,30 @@ mod confined {
         Ok(())
     }
 
-    fn open_leaf(
+    fn check_replaceable(
         path: &Path,
-        existing: Existing,
         root_dir: &File,
-        tracked: &TrackedSet,
-    ) -> io::Result<File> {
-        match open_exclusive(path) {
-            Ok(file) => Ok(file),
-            Err(e)
-                if e.kind() == ErrorKind::AlreadyExists && existing == Existing::OverwritePlain =>
-            {
-                let existing_file = OpenOptions::new()
-                    .access_mode(0)
-                    .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-                    .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
-                    .open(path);
-                let existing_file = match existing_file {
-                    Ok(file) => file,
-                    Err(err) if err.kind() == ErrorKind::NotFound => {
-                        return open_exclusive(path).map_err(|err| map_leaf_error(path, err));
-                    }
-                    Err(err) => return Err(err),
-                };
-                if is_reparse_link(&existing_file)? {
-                    return Err(io::Error::other("destination is a link"));
-                }
-                if !existing_file.metadata()?.is_file() {
-                    return Err(io::Error::other("destination already exists"));
-                }
-                verify_removable(&existing_file, root_dir, tracked)?;
-                drop(existing_file);
-                match std::fs::remove_file(path) {
-                    Ok(()) => {}
-                    Err(err) if err.kind() == ErrorKind::NotFound => {}
-                    Err(err) => return Err(err),
-                }
-                open_exclusive(path).map_err(|err| map_leaf_error(path, err))
-            }
-            Err(e) => Err(map_leaf_error(path, e)),
+        tracked: Option<&TrackedSet>,
+    ) -> io::Result<()> {
+        let existing_file = match OpenOptions::new()
+            .access_mode(0)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)
+        {
+            Ok(file) => file,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        if is_reparse_link(&existing_file)? {
+            return Err(io::Error::other("destination is a link"));
         }
+        if !existing_file.metadata()?.is_file() {
+            return Err(io::Error::other("destination is not a regular file"));
+        }
+        if let Some(tracked) = tracked {
+            verify_removable(&existing_file, root_dir, tracked)?;
+        }
+        Ok(())
     }
 }

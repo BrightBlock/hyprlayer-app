@@ -269,6 +269,7 @@ copy = [
   "tracked.env",
   "case.env",
   "hooked",
+  "hardlinked.env",
   "plain.env",
   "plain.*",
   "nested_ok",
@@ -284,7 +285,14 @@ copy = [
         ],
     );
     let outside = sandbox.home.join("outside");
-    for file in ["file", "in-folder", "deep.env", "case-file", "hooked-file"] {
+    for file in [
+        "file",
+        "in-folder",
+        "deep.env",
+        "case-file",
+        "hooked-file",
+        "ws-hardlinked",
+    ] {
         write(&outside.join(file), "mine\n");
     }
     write(&outside.join("source.env"), "from-link\n");
@@ -292,6 +300,7 @@ copy = [
     std::fs::create_dir_all(&thoughts_outside).expect("create a thoughts target outside");
 
     let git = |args: &[&str]| sandbox.git(&repo, args);
+    git(&["config", "core.symlinks", "true"]);
     git(&["checkout", "--quiet", "-b", "linked"]);
     let link_text = sandbox.home.join("link-text");
     for (name, to) in [
@@ -340,21 +349,26 @@ copy = [
         "local.env",
         "secrets/in-folder",
         "nested/sub/deep.env",
-        "tracked.env",
         "case.env",
         "hooked/hooked-file",
+        "hardlinked.env",
         "plain.env",
         "nested_ok/a/b.env",
         "glob.local",
     ] {
         write(&repo.join(file), "copied\n");
     }
+    write(&repo.join("tracked.env"), "local-edit\n");
     hyprlayer_e2e::symlinks::symlink(outside.join("source.env"), repo.join("from-link.env"))
         .expect("link a source file");
 
     let hook = repo.join(".git/hooks/post-checkout");
     std::fs::create_dir_all(hook.parent().expect("the hooks folder")).expect("make it");
-    hyprlayer_core::process::write_executable(&hook, link_hook(&outside)).expect("write the hook");
+    hyprlayer_core::process::write_executable(
+        &hook,
+        seed_links_hook(&outside, &outside.join("ws-hardlinked")),
+    )
+    .expect("write the hook");
 
     let mut j = Journey::new("worktree_seed_links", &sandbox);
     let server = Server::start(&sandbox).await;
@@ -377,12 +391,20 @@ copy = [
         .await
         .expect("create_workstream");
     let worktree = PathBuf::from(text(&view, "/item/worktreePath"));
-    let kept = ["file", "in-folder", "deep.env", "case-file", "hooked-file"]
-        .map(|file| std::fs::read_to_string(outside.join(file)).is_ok_and(|s| s == "mine\n"));
-    let tracked_kept =
-        std::fs::read_to_string(worktree.join("tracked.env")).is_ok_and(|s| s == "tracked\n");
+    let kept = [
+        "file",
+        "in-folder",
+        "deep.env",
+        "case-file",
+        "hooked-file",
+        "ws-hardlinked",
+    ]
+    .map(|file| std::fs::read_to_string(outside.join(file)).is_ok_and(|s| s == "mine\n"));
+    let tracked_got_edits =
+        std::fs::read_to_string(worktree.join("tracked.env")).is_ok_and(|s| s == "local-edit\n");
     let normal_copied = [
         ("plain.env", "copied\n"),
+        ("hardlinked.env", "copied\n"),
         ("nested_ok/a/b.env", "copied\n"),
         ("glob.local", "copied\n"),
         ("from-link.env", "from-link\n"),
@@ -401,7 +423,6 @@ copy = [
         "local.env",
         "nested/sub/deep.env",
         "secrets/in-folder",
-        "tracked.env",
     ];
     let has_reasons = view["seed"]["errors"].as_array().is_some_and(|errors| {
         errors
@@ -409,13 +430,13 @@ copy = [
             .all(|e| !e["message"].as_str().unwrap_or("").is_empty())
     });
     j.guard(
-        "nothing outside the worktree is written and tracked files stay intact",
-        kept == [true; 5] && tracked_kept,
-        json!({ "outside_kept": kept, "tracked_kept": tracked_kept }),
+        "nothing outside the worktree is written, hard-linked twins stay intact, and tracked local edits arrive",
+        kept == [true; 6] && tracked_got_edits,
+        json!({ "outside_kept": kept, "tracked_got_edits": tracked_got_edits }),
     );
     j.guard(
-        "skipped files are reported in seed.errors and safe files still copy",
-        error_entries == wanted_errors && has_reasons && normal_copied == [true; 4],
+        "skipped links are reported in seed.errors and safe files still copy",
+        error_entries == wanted_errors && has_reasons && normal_copied == [true; 5],
         json!({
             "error_entries": error_entries,
             "has_reasons": has_reasons,
@@ -764,6 +785,27 @@ fn unharmed(j: &mut Journey, after: &str, outside: &Path, notes: &Path) {
 
 fn link_hook(target: &Path) -> String {
     link_as_hook(target, "hooked")
+}
+
+fn seed_links_hook(dir_target: &Path, hard_target: &Path) -> String {
+    let dir_target: PathBuf = dir_target.components().collect();
+    let hard_target: PathBuf = hard_target.components().collect();
+    let (dir_link, hard_link) = match cfg!(windows) {
+        true => (
+            format!("cmd //c mklink //J hooked '{}'", dir_target.display()),
+            format!(
+                "cmd //c mklink //H hardlinked.env '{}'",
+                hard_target.display()
+            ),
+        ),
+        false => (
+            format!("ln -s '{}' hooked", dir_target.display()),
+            format!("ln '{}' hardlinked.env", hard_target.display()),
+        ),
+    };
+    format!(
+        "#!/bin/sh\n{dir_link} > /dev/null && {hard_link} > /dev/null && touch \"$(git rev-parse --git-common-dir)/../hook-ran\"\n"
+    )
 }
 
 fn link_as_hook(target: &Path, name: &str) -> String {

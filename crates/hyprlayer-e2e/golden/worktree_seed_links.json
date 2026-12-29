@@ -10,11 +10,12 @@
               true,
               true,
               true,
+              true,
               true
             ],
-            "tracked_kept": true
+            "tracked_got_edits": true
           },
-          "guard": "nothing outside the worktree is written and tracked files stay intact",
+          "guard": "nothing outside the worktree is written, hard-linked twins stay intact, and tracked local edits arrive",
           "ok": true
         },
         {
@@ -23,18 +24,18 @@
               "hooked/hooked-file",
               "local.env",
               "nested/sub/deep.env",
-              "secrets/in-folder",
-              "tracked.env"
+              "secrets/in-folder"
             ],
             "has_reasons": true,
             "normal_copied": [
               true,
               true,
               true,
+              true,
               true
             ]
           },
-          "guard": "skipped files are reported in seed.errors and safe files still copy",
+          "guard": "skipped links are reported in seed.errors and safe files still copy",
           "ok": true
         }
       ],
