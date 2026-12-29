@@ -413,7 +413,7 @@ fn gpui_agent_tab() {
     let claude = goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
     let mut j = Journey::new("gpui_agent_tab", &sandbox);
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
-    let server = io.handle().block_on(Server::start(&sandbox));
+    let server = io.handle().block_on(Server::start_on_plain_path(&sandbox));
     let client = server.client();
     let project = io
         .handle()
