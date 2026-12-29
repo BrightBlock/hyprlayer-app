@@ -243,7 +243,6 @@ pub struct SessionModel {
     auth_polling: bool,
     sign_in_at: SignInAt,
     returned: Vec<QueuedMessage>,
-    /// How many of `returned` the composer shows already, its draft not yet on disk.
     shown_back: usize,
     // WHY: a crash can leave it both saved here and in the draft.
     returned_on_open: bool,
