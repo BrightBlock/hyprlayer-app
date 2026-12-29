@@ -183,7 +183,7 @@ Two related, harness-aware seams sit alongside it:
 
   | Harness | In place | At a launch |
   |---|---|---|
-  | claude | `rewind_conversation`, newest turn first, in memory only | `--resume-session-at` the row before the first removed one; the first message starts over, with the old file set aside. A claude that exits rather than resume there is started again with its whole conversation |
+  | claude | `rewind_conversation`, newest turn first, in memory only | `--resume-session-at` the row before the first removed one; the first message starts over, with the old file set aside. A claude that exits, or says nothing for 20 s, rather than resume there is started again with its whole conversation |
   | codex | `thread/revert` | `thread/fork` with `beforeTurnId` |
   | OpenCode | none | `revert/stage` and `revert/commit`, before the driver reads the session |
   | antigravity | none | `session/fork` after the last kept reply |

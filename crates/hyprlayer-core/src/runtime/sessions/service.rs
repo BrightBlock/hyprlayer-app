@@ -44,8 +44,8 @@ use crate::runtime::lead_dirs;
 use crate::runtime::reap_orphans;
 use crate::skills;
 use crate::store::{
-    FirstTurnRecord, HeldMessage, LeadHandoff, LogCursor, NewSession, Rewinds, Session,
-    SessionLogEntry, SessionStart, Workstream,
+    AskedRewind, FirstTurnRecord, HeldMessage, LeadHandoff, LogCursor, NewSession, Rewinds,
+    Session, SessionLogEntry, SessionStart, Workstream,
 };
 use hyprlayer_models::{ClientRef, CutBy, RewindReach, RuntimeEvent, SessionRev, SessionTurns};
 use serde::{Deserialize, Serialize};
@@ -323,6 +323,7 @@ impl SessionService<'_> {
         session_id: &str,
         held: &OpGuard<'_>,
     ) -> Result<Arc<dyn AgentDriver>> {
+        self.finish_asked_rewind(session_id).await?;
         let driver = self.require_live(session_id).await?;
         let lead_relaunch = match self
             .lead_sandbox_outdated(session_id, driver.as_ref())
@@ -2344,10 +2345,39 @@ impl SessionService<'_> {
         }
         let id = &params.session.id;
         self.runtime.session_actors.settle_arrivals(id).await?;
+        self.finish_asked_rewind(id).await?;
         Ok(LaunchSessionParams {
             session: self.require_row(id).await?,
             ..params
         })
+    }
+
+    async fn asked_rewind(&self, session_id: &str) -> Result<Option<AskedRewind>> {
+        let (db, id) = (self.runtime.db.clone(), session_id.to_string());
+        blocking(move || db.asked_rewind(&id)).await
+    }
+
+    // WHY: its cut takes every later row, so no turn may be written while one is stored.
+    async fn finish_asked_rewind(&self, session_id: &str) -> Result<()> {
+        let Some(asked) = self.asked_rewind(session_id).await? else {
+            return Ok(());
+        };
+        self.kill_and_await_exit(session_id).await?;
+        let actors = &self.runtime.session_actors;
+        actors
+            .rewind(session_id, asked.cutoff, None, asked.waiting)
+            .await
+            .map(drop)
+    }
+
+    async fn end_uncut(&self, session_id: &str) {
+        let settled = self.runtime.session_actors.settle_on_detach(session_id);
+        if let Err(e) = settled.await {
+            tracing::warn!("session {session_id}: its row keeps the harness's last state: {e}");
+        }
+        if let Err(e) = self.kill_and_await_exit(session_id).await {
+            tracing::warn!("session {session_id}: its harness outlives a rewind left undone: {e}");
+        }
     }
 
     async fn end_leftover(&self, session: &Session) -> Result<()> {
@@ -3117,7 +3147,9 @@ impl SessionService<'_> {
                     }
                 };
                 if let Some(whole) = whole
-                    && !driver.took_resume_point(permission_mode).await
+                    && !driver
+                        .took_resume_point(permission_mode, self.resume_wait())
+                        .await?
                 {
                     let told = SessionEvent::ProtocolError {
                         detail:
@@ -3300,6 +3332,13 @@ impl SessionService<'_> {
         }
     }
 
+    fn resume_wait(&self) -> Duration {
+        (self.runtime.environment.var(RESUME_WAIT_ENV))
+            .and_then(|wait| wait.to_str()?.parse().ok())
+            .filter(|&ms| ms > 0)
+            .map_or(claude_driver::RESUME_WAIT, Duration::from_millis)
+    }
+
     async fn claude_start(&self, session: &Session, rewinds: Rewinds) -> Start {
         let config = self.runtime.paths.claude_config_dir.clone();
         let (id, cwd) = (session.id.clone(), PathBuf::from(&session.cwd));
@@ -3407,6 +3446,7 @@ impl SessionService<'_> {
 
         let op = self.op_lock(&session_id).await;
         let _op_guard = op.lock().await;
+        self.finish_asked_rewind(&session_id).await?;
 
         let cutoff = {
             let db = self.runtime.db.clone();
@@ -3443,6 +3483,13 @@ impl SessionService<'_> {
             .session_actors
             .rewind(&session_id, cutoff, live, waiting.clone())
             .await;
+        let rewound = match rewound {
+            Err(e) if !matches!(self.asked_rewind(&session_id).await, Ok(None)) => {
+                self.end_uncut(&session_id).await;
+                return Err(e);
+            }
+            rewound => rewound,
+        };
         // WHY: an app that doesn't know `Rewound.taken_back` learns from this that they went unread.
         let unread = match &rewound {
             Ok(outcome) => (waiting.into_iter())
@@ -3842,6 +3889,7 @@ async fn name_sender(rt: &HyprlayerRuntime, event: SessionEvent) -> SessionEvent
 }
 
 const START_CRASH_LIMIT: u32 = 3;
+const RESUME_WAIT_ENV: &str = "HYPRLAYER_CLAUDE_RESUME_WAIT_MS";
 const START_CRASH_PAUSE: Duration = Duration::from_secs(1);
 
 fn start_crash_error(harness: Harness, crashes: u32) -> CoreError {

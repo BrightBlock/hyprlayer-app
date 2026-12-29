@@ -4,7 +4,7 @@
    the log's cut, which remembers what the harness still held (Rewound.owed); the relaunch, which
    carries the cut out, and its Init, which reaches the log later; that relaunch failing, which puts
    the log back; a Restart that read the session before that Init; a message the harness had read,
-   logged between the ask and the cut; the server killed at any step, and its next start finishing a
+   logged between the ask and the cut; that cut failing while the server goes on; the server killed at any step, and its next start finishing a
    rewind it died in; and another rewind before any launch came.
    SKILL.md maps every action to the code. *)
 EXTENDS Integers, Sequences, FiniteSets
@@ -17,6 +17,7 @@ CONSTANTS MaxTurns, MaxRewinds, MaxDeaths, MaxFails,
           RevertLast, \* once OpenCode reverted, nothing in its launch can fail
           EchoDrops,  \* the next start drops a stored rewind once any message was logged after it
           Rereads,    \* a Restart launches from the session as it is once its turn comes
+          StopsUncut, \* a harness that was asked is stopped when the log's cut fails
           Finishes    \* a rewind asked of a running harness is stored first, and the next start of the
                       \* server finishes one it died in
 
@@ -62,7 +63,7 @@ Say ==
   /\ UNCHANGED <<kind, up, runs, stage, reach, owed, removed, asked, undo, goal, late, opens, rewinds, deaths, fails>>
 
 Rewind(k) ==
-  /\ up /\ stage = "idle" /\ opened = <<>> /\ k < Len(chat) /\ rewinds < MaxRewinds
+  /\ up /\ stage = "idle" /\ opened = <<>> /\ (asked = <<>> \/ ~StopsUncut) /\ k < Len(chat) /\ rewinds < MaxRewinds
   /\ goal' = k /\ rewinds' = rewinds + 1 /\ reach' = "none"
   /\ stage' = IF runs /\ (kind = "codex" \/ (kind = "claude" /\ k > 0)) THEN "asking" ELSE "cutting"
   /\ asked' = (IF runs /\ Finishes THEN <<k>> ELSE <<>>) /\ late' = FALSE
@@ -114,7 +115,20 @@ CutLog ==
   /\ late' = FALSE
   /\ UNCHANGED <<kind, up, reach, file, goal, opens, count>>
 
-Launching == up /\ ~runs /\ stage \in {"idle", "launching"}
+\* The transaction is refused (a full disk): the log and the stored rewind stay as they were.
+CutFails ==
+  /\ up /\ stage = "cutting" /\ fails < MaxFails
+  /\ fails' = fails + 1 /\ stage' = "idle" /\ reach' = "none"
+  /\ LET stops == asked /= <<>> /\ StopsUncut
+     IN runs' = (runs /\ ~stops) /\ mem' = IF stops THEN <<>> ELSE mem
+  /\ UNCHANGED <<kind, up, logs, file, undo, goal, late, opens, next, rewinds, deaths>>
+
+\* Ahead of a launch or another rewind.
+FinishesCut ==
+  /\ up /\ ~runs /\ stage = "idle" /\ asked /= <<>> /\ Cut(asked[1], FALSE) /\ late' = FALSE
+  /\ UNCHANGED <<kind, up, runs, stage, reach, file, mem, undo, goal, opens, count>>
+
+Launching == up /\ ~runs /\ asked = <<>> /\ stage \in {"idle", "launching"}
 Kept == Len(chat)
 Cuts == Kept > 0 /\ Len(file) \in Set(owed)
 
@@ -183,7 +197,7 @@ Starts ==
 Next ==
   \/ Say \/ (\E k \in 0..MaxTurns : Rewind(k)) \/ Peel
   \/ (\E answers, cuts \in BOOLEAN : Reverts(answers, cuts)) \/ (\E waits \in BOOLEAN : Refuses(waits))
-  \/ Echoes \/ CutLog \/ RevertsAtRest \/ Launches \/ Inits \/ Reads \/ Restarts \/ LaunchFails \/ Dies \/ Starts
+  \/ Echoes \/ CutLog \/ CutFails \/ FinishesCut \/ RevertsAtRest \/ Launches \/ Inits \/ Reads \/ Restarts \/ LaunchFails \/ Dies \/ Starts
   \/ UNCHANGED vars
 
 Spec == Init /\ [][Next]_vars

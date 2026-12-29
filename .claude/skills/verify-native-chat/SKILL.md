@@ -255,13 +255,14 @@ names, so each rule is checked per provider.
   place, refused at once or halfway, or never answered; the log's cut, whose `Rewound.owed`
   remembers what the harness still held; the launch that carries the cut out, or fails, and its
   `Init`, logged later; a Restart that read the session before that `Init`; a message the harness
-  had read, logged between the ask and the cut; the server killed at any step, and its next start finishing a rewind it died in (`asked_rewinds`). `kind` is
+  had read, logged between the ask and the cut; that cut failing while the server goes on; the server killed at any step, and its next start finishing a rewind it died in (`asked_rewinds`). `kind` is
   claude, codex, a harness cut into a fork (older codex threads, antigravity) or OpenCode. `-main`
   remembers nothing, `-half` cuts nothing when claude refuses halfway, `-gap` stores no rewind
   before it asks the harness, `-again` and `-first` store one count over a cut still owed,
   `-undo` puts the log back after half a rewind, `-revert` lets an OpenCode launch fail once it
-  has reverted, `-echo` drops a stored rewind once any message was logged after it, and `-early`
-  lets a Restart launch from the session it read before its turn. 198 k distinct states, a few seconds.
+  has reverted, `-echo` drops a stored rewind once any message was logged after it, `-early`
+  lets a Restart launch from the session it read before its turn, and `-uncut` lets the harness go on
+  once the log's cut failed. 242 k distinct states, a few seconds.
 
 ## The rules
 
@@ -1139,7 +1140,8 @@ When one of these is fixed in the code, change the model to match, run
     must not put the log back (`-revert`). A review found two more, which the model could not see while a
     launch, its id and its debt were one step: the next start took a steer's late echo for an older server's new
     turn and dropped the stored rewind (`-echo`), and a Restart waiting behind the fork's launch went back
-    to the old thread (`-early`).
+    to the old thread (`-early`). A second review found one more: after a cut the log refused, the chat went on
+    with the rewind still stored, and the next start cut the new messages too (`-uncut`).
 
 ## The GPUI client's desktop side
 
@@ -1439,7 +1441,9 @@ sets or clears `Stop.stands`, or counts as a new instruction.
 | `CutLog`, `Cut` | `cut_log`, forwarder.rs → `rewind_session_events`: the rows, `Rewound` (`removed`, `owed` from `owed_in`) and the stored rewind's row in one transaction |
 | `RevertsAtRest` | `revert`, opencode/driver.rs: `revert/stage`, then `revert/commit`. Nothing after it fails `OpenCodeDriver::spawn` |
 | `Echoes` | `settle_arrivals` in `ActorState::rewind`, between the harness's cut and the log's. `Db::asked_rewinds` drops a stored rewind only for a later `relaunched` or `rewound` row, which another server wrote |
-| `Launches` | `spawn_driver` reads `Db::session_rewinds`. claude: `history::start`, over the branch its file ends on, gives `--resume-session-at`, or a fresh start with the file set aside. codex: `cut_point`, `fork_before`. antigravity: `fork_after`. A claude that exits rather than answer a control request (`took_resume_point`) is started again with its whole conversation, and the reply says so |
+| `CutFails` | `cut_log` is an error: `SessionService::rewind` sees the stored rewind and stops the harness (`end_uncut`) |
+| `FinishesCut` | `finish_asked_rewind`: in `on_current_row`, before another rewind, and before a message goes to a harness that would not stop, which it tries to stop again |
+| `Launches` | `spawn_driver` reads `Db::session_rewinds`. claude: `history::start`, over the branch its file ends on, gives `--resume-session-at`, or a fresh start with the file set aside. codex: `cut_point`, `fork_before`. antigravity: `fork_after`. A claude that exits rather than answer a control request, or does not answer in 20 s and is stopped (`took_resume_point`), is started again with its whole conversation, and the reply says so |
 | `Inits` | the `Init` row, which sets `provider_session_id`; one after `Rewound` is what says that nothing is owed |
 | `Reads`, `Restarts` | `RestartSession` in streams.rs reads the session, waits for the op lock and stops the harness. `on_current_row` settles what is still on its way to the log and reads the session again, for every launch that resumes |
 | `LaunchFails` | `rewind`'s `launched` is an error: `restore_after_failed_relaunch`, but not after `LiveRewind::Partly` |

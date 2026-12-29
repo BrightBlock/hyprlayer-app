@@ -21,7 +21,8 @@ const HARNESSES: [Harness; 4] = [
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rewind_reaches_agent() {
-    let sandbox = Sandbox::new();
+    let mut sandbox = Sandbox::new();
+    sandbox.set_env("HYPRLAYER_CLAUDE_RESUME_WAIT_MS", "5000");
     sandbox.stage_binary("claude", Path::new(env!("CARGO_BIN_EXE_rewind_claude")));
     sandbox.stage_binary("codex", Path::new(env!("CARGO_BIN_EXE_rewind_codex")));
     sandbox.stage_binary("opencode", Path::new(env!("CARGO_BIN_EXE_opencode_stub")));
@@ -136,19 +137,34 @@ async fn rewind_reaches_agent() {
         );
     }
 
-    j.step("claude refuses to resume at the row before the cut");
-    let id = said(&mut j, &client, &ws, Harness::Claude, &["ALPHA", "BRAVO"]).await;
-    client.kill_session(id.clone()).await.expect("kill_session");
-    let refuses = sandbox.root.join("rewind-claude.refuses");
-    std::fs::write(&refuses, "").expect("have claude refuse the row");
-    let answer = rewind(&client, &id, 2).await;
-    let remembers = ask(&client, &id, "CHARLIE").await;
-    std::fs::remove_file(&refuses).expect("have claude take rows again");
-    j.guard(
-        "it goes on with all it has at once, and the answer says so",
-        answer.refused.is_none() && !answer.agent && remembers == ["ALPHA", "BRAVO"],
-        json!({ "answered": answer.json(), "remembers": remembers }),
-    );
+    for (marker, how) in [
+        (
+            "refuses",
+            "claude refuses to resume at the row before the cut",
+        ),
+        (
+            "silent",
+            "claude says nothing when told to resume there, and exits later",
+        ),
+    ] {
+        j.step(how);
+        let id = said(&mut j, &client, &ws, Harness::Claude, &["ALPHA", "BRAVO"]).await;
+        client.kill_session(id.clone()).await.expect("kill_session");
+        let marker = sandbox.root.join("rewind-claude").with_extension(marker);
+        std::fs::write(&marker, "").expect("have claude not take the row");
+        let answer = rewind(&client, &id, 2).await;
+        let remembers = ask(&client, &id, "CHARLIE").await;
+        std::fs::remove_file(&marker).expect("have claude take rows again");
+        let told = told_it_remembers(&mut j, &client, &id).await;
+        j.guard(
+            "it goes on with all it has at once, and the answer and the chat say so",
+            answer.refused.is_none()
+                && !answer.agent
+                && remembers == ["ALPHA", "BRAVO"]
+                && told == 1,
+            json!({ "answered": answer.json(), "remembers": remembers, "told": told }),
+        );
+    }
 
     let codex = |file: &str| sandbox.root.join("rewind-codex").with_extension(file);
 
@@ -207,9 +223,21 @@ async fn rewind_reaches_agent() {
     )
     .expect("stop at the chat's cut");
     let uncut = rewind(&client, &steered, 2).await.refused.is_some();
+    let mut failed = Vec::new();
+    for harness in [Harness::Claude, Harness::Codex] {
+        let id = said(&mut j, &client, &ws, harness, &words).await;
+        let refused = rewind(&client, &id, 2).await.refused;
+        let resumed = client.resume_session_stream(id.clone(), None, None, None, None);
+        let waits = resumed.await.is_err();
+        failed.push((harness.as_str(), id, refused, waits));
+    }
     let echoed = chat(&mut j, &client, &steered).await.contains(&"ECHO");
     db().execute_batch("DROP TRIGGER no_cut")
         .expect("let the chat be cut");
+    let mut heard = Vec::new();
+    for (_, id, ..) in &failed {
+        heard.push(ask(&client, id, "DELTA").await);
+    }
     let ahead = said(&mut j, &client, &ws, Harness::Codex, &words).await;
     std::fs::write(codex("hold"), "").expect("hold what codex answers");
     let mut cutting = Vec::new();
@@ -266,6 +294,23 @@ async fn rewind_reaches_agent() {
         json!({ "joined": joined, "uncut": uncut, "echoed": echoed, "shown": shown,
             "remembers": remembers }),
     );
+
+    for ((name, id, refused, waits), heard) in failed.into_iter().zip(heard) {
+        j.step(&format!(
+            "{name} cut its turns, the chat's cut failed, and the server died after the next message"
+        ));
+        let shown = chat(&mut j, &client, &id).await;
+        let remembers = ask(&client, &id, "ECHO").await;
+        j.guard(
+            "the message stays, and the chat and the agent agree",
+            refused.is_some()
+                && waits
+                && heard == ["ALPHA"]
+                && shown == ["ALPHA", "DELTA"]
+                && remembers == shown,
+            json!({ "refused": refused, "waitsForTheCut": waits, "heard": heard, "shown": shown, "remembers": remembers }),
+        );
+    }
 
     j.step("an older server went on with a chat whose rewind it never finished");
     let id = said(&mut j, &client, &ws, Harness::Codex, &words).await;
@@ -449,17 +494,24 @@ async fn until(mut events: EventStream<SessionEvent>, stop: impl Fn(&SessionEven
     );
 }
 
+async fn log(j: &mut Journey, client: &RpcClient, id: &str) -> Vec<Value> {
+    let request = Request::GetSessionLog {
+        session_id: id.to_string(),
+    };
+    let log = j.call(client, request).await.expect("get_session_log");
+    log.as_array().cloned().unwrap_or_default()
+}
+
+async fn told_it_remembers(j: &mut Journey, client: &RpcClient, id: &str) -> usize {
+    let log = log(j, client, id).await;
+    log.iter()
+        .filter(|row| text(row, "/event/kind") == "protocolError")
+        .filter(|row| text(row, "/event/detail").contains("still remembers"))
+        .count()
+}
+
 async fn chat(j: &mut Journey, client: &RpcClient, id: &str) -> Vec<&'static str> {
-    let log = j
-        .call(
-            client,
-            Request::GetSessionLog {
-                session_id: id.to_string(),
-            },
-        )
-        .await
-        .expect("get_session_log");
-    let said: Vec<String> = (log.as_array().into_iter().flatten())
+    let said: Vec<String> = (log(j, client, id).await.iter())
         .filter(|row| text(row, "/event/kind") == "userMessage")
         .map(|row| text(row, "/event/text"))
         .collect();

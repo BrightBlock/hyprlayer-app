@@ -363,13 +363,35 @@
             "remembers": [
               "ALPHA",
               "BRAVO"
-            ]
+            ],
+            "told": 1
           },
-          "guard": "it goes on with all it has at once, and the answer says so",
+          "guard": "it goes on with all it has at once, and the answer and the chat say so",
           "ok": true
         }
       ],
       "step": "claude refuses to resume at the row before the cut"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "answered": {
+              "agentRewound": false,
+              "inPlace": false,
+              "refused": null
+            },
+            "remembers": [
+              "ALPHA",
+              "BRAVO"
+            ],
+            "told": 1
+          },
+          "guard": "it goes on with all it has at once, and the answer and the chat say so",
+          "ok": true
+        }
+      ],
+      "step": "claude says nothing when told to resume there, and exits later"
     },
     {
       "guards": [
@@ -471,6 +493,54 @@
         }
       ],
       "step": "the server died after codex cut its thread and a message it had read was logged"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "heard": [
+              "ALPHA"
+            ],
+            "refused": "db",
+            "remembers": [
+              "ALPHA",
+              "DELTA"
+            ],
+            "shown": [
+              "ALPHA",
+              "DELTA"
+            ],
+            "waitsForTheCut": true
+          },
+          "guard": "the message stays, and the chat and the agent agree",
+          "ok": true
+        }
+      ],
+      "step": "claude cut its turns, the chat's cut failed, and the server died after the next message"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "heard": [
+              "ALPHA"
+            ],
+            "refused": "db",
+            "remembers": [
+              "ALPHA",
+              "DELTA"
+            ],
+            "shown": [
+              "ALPHA",
+              "DELTA"
+            ],
+            "waitsForTheCut": true
+          },
+          "guard": "the message stays, and the chat and the agent agree",
+          "ok": true
+        }
+      ],
+      "step": "codex cut its turns, the chat's cut failed, and the server died after the next message"
     },
     {
       "guards": [

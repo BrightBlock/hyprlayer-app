@@ -811,6 +811,9 @@ FAIL RewindOwed-main.AgentKeeps  # the same: codex counts turns from the log, an
 PASS RewindOwed-revert.TypeOK
 FAIL RewindOwed-revert.AgentForgets  # OpenCode reverted, its launch failed, and the log put back does not say so
 FAIL RewindOwed-revert.AgentKeeps  # the same: the chat shows a turn OpenCode dropped
+PASS RewindOwed-uncut.TypeOK
+FAIL RewindOwed-uncut.AgentForgets  # the log's cut fails, codex goes on without the turns, and a later rewind counts them
+FAIL RewindOwed-uncut.AgentKeeps  # the same: the chat still shows the turns codex cut
 PASS RewindOwed-undo.TypeOK
 FAIL RewindOwed-undo.AgentForgets  # as in -revert, for a codex that cut its thread and never answered
 FAIL RewindOwed-undo.AgentKeeps  # the same: the log is put back over it

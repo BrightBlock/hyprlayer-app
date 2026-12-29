@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::io::{BufRead, Lines, StdinLock, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -90,6 +91,10 @@ fn remembered(file: &Path, at: Option<String>) -> Vec<Value> {
     };
     let exe = std::env::current_exe().expect("the stub's own path");
     let root = exe.parent().and_then(Path::parent);
+    if root.is_some_and(|root| root.join("rewind-claude.silent").exists()) {
+        std::thread::sleep(Duration::from_secs(8));
+        fail("stopped with nothing said");
+    }
     if root.is_some_and(|root| root.join("rewind-claude.refuses").exists()) {
         fail("No message found with that message.uuid");
     }

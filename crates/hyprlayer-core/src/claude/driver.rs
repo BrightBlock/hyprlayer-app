@@ -20,6 +20,7 @@ use crate::agent::{
 };
 use crate::error::{CoreError, Result};
 use crate::pipeline::from_hyprlayer;
+use crate::process::{Identity, orphan::force_kill_group};
 use crate::store::Rewinds;
 use crate::store::session_event_codec::questions_from_value;
 use hyprlayer_models::session::{ClientRef, CommandCause, QuestionAnswers, QuestionSubject};
@@ -80,7 +81,8 @@ const INLINE_AGENTS_MAX: usize = 4096;
 const STDERR_RING_LINES: usize = 200;
 const EVENT_CHANNEL_CAP: usize = 1024;
 const REWIND_TIMEOUT: Duration = Duration::from_secs(20);
-const RESUME_TIMEOUT: Duration = Duration::from_secs(20);
+pub(crate) const RESUME_WAIT: Duration = Duration::from_secs(20);
+const EXIT_WAIT: Duration = Duration::from_secs(10);
 const REMOTE_CONTROL_TIMEOUT: Duration = Duration::from_secs(30);
 const CANCEL_TIMEOUT: Duration = Duration::from_secs(5);
 const MOVE_TIMEOUT: Duration = Duration::from_secs(6);
@@ -1202,15 +1204,35 @@ impl ClaudeDriver {
     }
 
     // WHY: claude answers nothing before it has loaded the conversation, and exits first when it
-    // cannot find the row. It is told the mode it has, which changes nothing.
-    pub(crate) async fn took_resume_point(&mut self, mode: PermissionMode) -> bool {
+    // cannot find the row. It is told the mode it has, which changes nothing. False: it is gone.
+    pub(crate) async fn took_resume_point(
+        &self,
+        mode: PermissionMode,
+        wait: Duration,
+    ) -> Result<bool> {
+        let mut events = self.events.subscribe();
         let mode = json!({ "mode": permission_mode_flag(mode) });
         let Ok(mut asked) = self.request("set_permission_mode", mode) else {
-            return false;
+            return Ok(false);
         };
-        let answer = tokio::time::timeout(RESUME_TIMEOUT, &mut asked.reply).await;
-        self.rewound = matches!(answer, Ok(Ok(_)));
-        !matches!(answer, Ok(Err(_)))
+        if let Ok(answer) = tokio::time::timeout(wait, &mut asked.reply).await {
+            return Ok(answer.is_ok());
+        }
+        tracing::warn!("claude did not say that it took the row to resume at; stopping it");
+        let process = self.pid().map(|pid| (pid, Identity::of(pid)));
+        self.kill_detached();
+        if exited(&mut events).await {
+            return Ok(false);
+        }
+        if let Some((pid, identity)) = process {
+            force_kill_group(pid, identity);
+        }
+        match exited(&mut events).await {
+            true => Ok(false),
+            false => Err(CoreError::HarnessStillRunning {
+                binary: "claude".into(),
+            }),
+        }
     }
 
     pub(crate) fn rewound(&self) -> bool {
@@ -1290,6 +1312,18 @@ impl ClaudeDriver {
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         format!("app-{}-{n}", self.session_id)
     }
+}
+
+async fn exited(events: &mut broadcast::Receiver<SessionEvent>) -> bool {
+    let ended = async {
+        loop {
+            match events.recv().await {
+                Ok(SessionEvent::Exited { .. }) | Err(broadcast::error::RecvError::Closed) => break,
+                Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+            }
+        }
+    };
+    tokio::time::timeout(EXIT_WAIT, ended).await.is_ok()
 }
 
 fn stdin_closed() -> CoreError {

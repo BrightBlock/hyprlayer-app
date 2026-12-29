@@ -1046,6 +1046,10 @@ impl ActorState {
             }
         }
         let live_rewound = reached == Some(LiveRewind::Done);
+        let state = match &live {
+            Some(_) => SessionState::Running,
+            None => SessionState::Idle,
+        };
 
         self.settle_arrivals(arrivals).await;
         // WHY: a harness that did not rewind is killed next, and what it says until then is of the old chat.
@@ -1061,17 +1065,7 @@ impl ActorState {
             stops,
             boundary,
             applied,
-        } = blocking(move || {
-            cut_log(
-                &db,
-                &sid,
-                cutoff,
-                &waiting,
-                live_rewound,
-                SessionState::Running,
-            )
-        })
-        .await?;
+        } = blocking(move || cut_log(&db, &sid, cutoff, &waiting, live_rewound, state)).await?;
         let taken_back = match &boundary {
             SessionEvent::Rewound { taken_back, .. } => taken_back.clone(),
             _ => Vec::new(),

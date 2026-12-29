@@ -1595,24 +1595,27 @@ impl Db {
     // launch or another rewind writes these rows; a message can be the old harness's, logged late.
     pub(crate) fn asked_rewinds(&self) -> Result<Vec<AskedRewind>> {
         self.with(|conn| {
-            conn.execute(
-                "DELETE FROM asked_rewinds WHERE EXISTS (
+            conn.prepare(
+                "SELECT session_id, cutoff, waiting FROM asked_rewinds WHERE NOT EXISTS (
                    SELECT 1 FROM session_events e
                     WHERE e.session_id = asked_rewinds.session_id
                       AND e.kind IN ('relaunched', 'rewound') AND e.created_at > asked_at)",
-                [],
-            )?;
-            conn.prepare("SELECT session_id, cutoff, waiting FROM asked_rewinds")?
-                .query_map([], |row| {
-                    let waiting: String = row.get("waiting")?;
-                    Ok(AskedRewind {
-                        session_id: row.get("session_id")?,
-                        cutoff: row.get("cutoff")?,
-                        waiting: serde_json::from_str(&waiting).unwrap_or_default(),
-                    })
-                })?
-                .collect()
+            )?
+            .query_map([], |row| {
+                let waiting: String = row.get("waiting")?;
+                Ok(AskedRewind {
+                    session_id: row.get("session_id")?,
+                    cutoff: row.get("cutoff")?,
+                    waiting: serde_json::from_str(&waiting).unwrap_or_default(),
+                })
+            })?
+            .collect()
         })
+    }
+
+    pub(crate) fn asked_rewind(&self, session_id: &str) -> Result<Option<AskedRewind>> {
+        let asked = self.asked_rewinds()?;
+        Ok(asked.into_iter().find(|ask| ask.session_id == session_id))
     }
 
     pub(crate) fn rewind_session_events(

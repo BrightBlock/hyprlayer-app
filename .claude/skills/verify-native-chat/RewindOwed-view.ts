@@ -31,6 +31,8 @@ const labels: Record<string, string> = {
   Reverts: "codex cuts its thread",
   Refuses: "the agent refuses",
   CutLog: "the chat is cut",
+  CutFails: "the chat cannot be cut, and the rewind is refused",
+  FinishesCut: "the stored rewind cuts the chat",
   RevertsAtRest: "OpenCode reverts its session",
   Echoes: "a message the agent had read reaches the chat",
   Launches: "the agent starts",
