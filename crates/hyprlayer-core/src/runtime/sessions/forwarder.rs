@@ -1025,6 +1025,8 @@ impl ActorState {
     ) -> Result<RewindOutcome> {
         let mut reached = None;
         if let Some((driver, ordinal)) = &live {
+            // WHY: `asked_rewinds` takes a later relaunch row for another server's.
+            self.settle_arrivals(arrivals).await;
             // WHY: a crash between the harness's cut and the log's is finished at the next start.
             let (db, sid, unread) = (self.db.clone(), self.session_id.clone(), waiting.clone());
             blocking(move || db.ask_rewind(&sid, cutoff, &unread)).await?;

@@ -30,6 +30,7 @@ pub(crate) fn permission_mode_flag(mode: PermissionMode) -> &'static str {
     mode.as_str()
 }
 
+#[derive(Clone)]
 pub struct SpawnConfig {
     pub claude_bin: PathBuf,
     pub cwd: PathBuf,
@@ -79,6 +80,7 @@ const INLINE_AGENTS_MAX: usize = 4096;
 const STDERR_RING_LINES: usize = 200;
 const EVENT_CHANNEL_CAP: usize = 1024;
 const REWIND_TIMEOUT: Duration = Duration::from_secs(20);
+const RESUME_TIMEOUT: Duration = Duration::from_secs(20);
 const REMOTE_CONTROL_TIMEOUT: Duration = Duration::from_secs(30);
 const CANCEL_TIMEOUT: Duration = Duration::from_secs(5);
 const MOVE_TIMEOUT: Duration = Duration::from_secs(6);
@@ -1199,6 +1201,18 @@ impl ClaudeDriver {
         }
     }
 
+    // WHY: claude answers nothing before it has loaded the conversation, and exits first when it
+    // cannot find the row. It is told the mode it has, which changes nothing.
+    pub(crate) async fn took_resume_point(&mut self, mode: PermissionMode) -> bool {
+        let mode = json!({ "mode": permission_mode_flag(mode) });
+        let Ok(mut asked) = self.request("set_permission_mode", mode) else {
+            return false;
+        };
+        let answer = tokio::time::timeout(RESUME_TIMEOUT, &mut asked.reply).await;
+        self.rewound = matches!(answer, Ok(Ok(_)));
+        !matches!(answer, Ok(Err(_)))
+    }
+
     pub(crate) fn rewound(&self) -> bool {
         self.rewound
     }
@@ -1604,6 +1618,7 @@ async fn read_and_wait(
     }
 
     let status = child.wait().await;
+    lock(&pending_controls).clear();
     remove_launch_dir(&launch_dir);
     let code = status.as_ref().ok().and_then(|s| s.code());
     let stderr_tail = stderr_ring.lock().map(|r| r.join("\n")).unwrap_or_default();

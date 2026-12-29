@@ -2276,6 +2276,7 @@ impl SessionService<'_> {
 
     /// A client's relaunch; only it records the mode asked for, so a server-started one never rewrites it.
     pub async fn launch(&self, params: LaunchSessionParams) -> Result<Arc<dyn AgentDriver>> {
+        let params = self.on_current_row(params).await?;
         let unsent = if params.resume && params.session.provider_session_id.is_none() {
             self.unsent_first_turn(&params.session).await
         } else {
@@ -2333,6 +2334,20 @@ impl SessionService<'_> {
             });
         }
         Ok(driver)
+    }
+
+    // WHY: the launch before this one can have moved the chat to another conversation since the caller
+    // read the row, and what it said last can still be on its way to the log.
+    async fn on_current_row(&self, params: LaunchSessionParams) -> Result<LaunchSessionParams> {
+        if !params.resume {
+            return Ok(params);
+        }
+        let id = &params.session.id;
+        self.runtime.session_actors.settle_arrivals(id).await?;
+        Ok(LaunchSessionParams {
+            session: self.require_row(id).await?,
+            ..params
+        })
     }
 
     async fn end_leftover(&self, session: &Session) -> Result<()> {
@@ -2456,6 +2471,7 @@ impl SessionService<'_> {
         if self.is_live(&params.session.id).await {
             return Ok(None);
         }
+        let params = self.on_current_row(params).await?;
         self.launch_driver(params).await.map(Some)
     }
 
@@ -3063,7 +3079,7 @@ impl SessionService<'_> {
                     Start::Fresh => (false, None, true),
                 };
 
-                let spawned = ClaudeDriver::spawn(SpawnConfig {
+                let config = SpawnConfig {
                     claude_bin: claude,
                     cwd: PathBuf::from(&session.cwd),
                     session_id: session.id.clone(),
@@ -3091,14 +3107,32 @@ impl SessionService<'_> {
                     plugin_dir: endpoint.and_then(|endpoint| endpoint.plugin_dir.clone()),
                     launch_dir: self.runtime.pty_agents.chat_launch_dir(),
                     claude_version,
-                });
-                let (driver, rx) = match spawned {
+                };
+                let whole = config.resume_at.is_some().then(|| config.clone());
+                let (mut driver, mut rx) = match ClaudeDriver::spawn(config) {
                     Ok(spawned) => spawned,
                     Err(e) => {
                         aside.into_iter().for_each(Aside::put_back);
                         return Err(e);
                     }
                 };
+                if let Some(whole) = whole
+                    && !driver.took_resume_point(permission_mode).await
+                {
+                    let told = SessionEvent::ProtocolError {
+                        detail:
+                            "Claude could not drop the removed turns, so it still remembers them"
+                                .into(),
+                        raw: driver.stderr_tail(),
+                    };
+                    self.runtime.session_actors.log(&session.id, told).await;
+                    (driver, rx) = ClaudeDriver::spawn(SpawnConfig {
+                        resume_at: None,
+                        rewound: false,
+                        launch_dir: self.runtime.pty_agents.chat_launch_dir(),
+                        ..whole
+                    })?;
+                }
                 let driver: Arc<dyn AgentDriver> = Arc::new(driver);
                 Ok((driver, rx, Some(permission_mode), None))
             }
@@ -3269,23 +3303,9 @@ impl SessionService<'_> {
     async fn claude_start(&self, session: &Session, rewinds: Rewinds) -> Start {
         let config = self.runtime.paths.claude_config_dir.clone();
         let (id, cwd) = (session.id.clone(), PathBuf::from(&session.cwd));
-        let start =
-            tokio::task::spawn_blocking(move || claude_driver::start(&id, &config, &cwd, &rewinds))
-                .await
-                .unwrap_or(Start::Whole { agrees: false });
-        let crashes = self.runtime.session_registry.start_crashes(&session.id);
-        // WHY: claude exits at once when it cannot find the row to resume at, so the last try names none.
-        let gives_up = matches!(start, Start::At(_))
-            && (crashes.await).is_some_and(|crashes| crashes.count + 1 >= START_CRASH_LIMIT);
-        if !gives_up {
-            return start;
-        }
-        let told = SessionEvent::ProtocolError {
-            detail: "Claude could not drop the removed turns, so it still remembers them".into(),
-            raw: format!("{start:?}"),
-        };
-        self.runtime.session_actors.log(&session.id, told).await;
-        Start::Whole { agrees: false }
+        tokio::task::spawn_blocking(move || claude_driver::start(&id, &config, &cwd, &rewinds))
+            .await
+            .unwrap_or(Start::Whole { agrees: false })
     }
 
     async fn stay_stopped(&self, session: &Session, driver: &dyn AgentDriver) {

@@ -1,5 +1,6 @@
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -69,6 +70,24 @@ fn hold() {
     }
 }
 
+fn steer() -> MutexGuard<'static, Option<Value>> {
+    static STEER: Mutex<Option<Value>> = Mutex::new(None);
+    STEER.lock().expect("the steer it has not read")
+}
+
+fn notify(method: &str, thread: &str, turn: &Value, key: &str, value: Value) {
+    let mut params = json!({ "threadId": thread, "turnId": turn });
+    params[key] = value;
+    emit(&json!({ "method": method, "params": params }));
+}
+
+fn read(thread: &str, turn: &Value, message: &Value) {
+    let client = &message["clientUserMessageId"];
+    let read = json!({ "type": "userMessage", "id": format!("user-{client}"),
+        "clientId": client, "content": message["input"] });
+    notify("item/completed", thread, turn, "item", read);
+}
+
 fn serve(request: &Value) {
     let (Some(id), Some(method)) = (request.get("id"), request["method"].as_str()) else {
         return;
@@ -91,10 +110,18 @@ fn serve(request: &Value) {
         ("thread/revert", Some(turns)) => {
             let at = (turns.iter()).position(|turn| turn["id"] == params["beforeTurnId"]);
             keep(thread, &turns[..at.expect("a turn it holds")]);
+            if let Some(steer) = steer().take() {
+                read(thread, &steer["expectedTurnId"], &steer);
+            }
             hold();
             json!({})
         }
         ("turn/start", Some(turns)) => return turn(id, thread, turns, params),
+        ("turn/steer", Some(_)) => {
+            *steer() = Some(params.clone());
+            let _ = std::fs::write(dir().with_extension("steered"), "");
+            json!({ "turnId": params["expectedTurnId"] })
+        }
         ("thread/resume" | "thread/turns/list" | "thread/fork" | "turn/start", None) => {
             return refuse(id, &format!("no rollout found for thread id {thread}"));
         }
@@ -114,15 +141,15 @@ fn turn(request: &Value, thread: &str, mut turns: Vec<Value>, params: &Value) {
     turns.push(json!({ "id": id, "said": params["input"][0]["text"] }));
     keep(thread, &turns);
     emit(&json!({ "id": request, "result": { "turn": { "id": id } } }));
-    let notify = |method: &str, key: &str, value: Value| {
-        let mut params = json!({ "threadId": thread, "turnId": id });
-        params[key] = value;
-        emit(&json!({ "method": method, "params": params }));
-    };
+    let turn = json!(id);
+    let notify = |method, key, value| notify(method, thread, &turn, key, value);
     notify("turn/started", "turn", json!({ "id": id }));
-    let read = json!({ "type": "userMessage", "id": format!("user-{id}"),
-        "clientId": params["clientUserMessageId"], "content": params["input"] });
-    notify("item/completed", "item", read);
+    read(thread, &turn, params);
+    if params["input"][0]["text"].to_string().contains("WORKS_ON") {
+        let tool = json!({ "type": "commandExecution", "id": format!("tool-{id}"),
+            "command": "sleep 60", "status": "inProgress" });
+        return notify("item/started", "item", tool);
+    }
     let reply = json!({ "type": "agentMessage", "id": format!("reply-{id}"),
         "text": format!("earlier=[{}]", earlier.join(" | ")) });
     notify("item/completed", "item", reply);

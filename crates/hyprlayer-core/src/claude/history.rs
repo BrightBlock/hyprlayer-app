@@ -50,7 +50,10 @@ pub(crate) fn branch(jsonl: &str) -> Vec<UserRow> {
         .filter(|uuid| seen.insert(*uuid))
         .and_then(|uuid| by_uuid.get(uuid))
     {
-        said.extend(user_row(row, summarized));
+        said.extend(user_row(row, summarized).map(|said| UserRow {
+            parent: said.parent.filter(|id| by_uuid.contains_key(id.as_str())),
+            ..said
+        }));
         next = field(row, "parentUuid").or_else(|| {
             let before = field(row, "logicalParentUuid");
             summarized |= before.is_some();
@@ -78,7 +81,7 @@ pub(crate) fn start(branch: &[UserRow], rewinds: &Rewinds) -> Start {
     }
     match &branch[first].parent {
         Some(parent) => Start::At(parent.clone()),
-        None => Start::Fresh,
+        None => Start::Whole { agrees: false },
     }
 }
 

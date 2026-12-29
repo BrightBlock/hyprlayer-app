@@ -790,6 +790,12 @@ PASS RewindOwed.AgentKeeps
 PASS RewindOwed-again.TypeOK
 FAIL RewindOwed-again.AgentForgets  # a second rewind before any launch stores only its own count, and the harness still holds the older one
 PASS RewindOwed-again.AgentKeeps
+PASS RewindOwed-early.TypeOK
+FAIL RewindOwed-early.AgentForgets  # a Restart launches from the session it read before the fork's Init, and the debt is settled
+FAIL RewindOwed-early.AgentKeeps  # the same: the old conversation has no turn sent since
+PASS RewindOwed-echo.TypeOK
+FAIL RewindOwed-echo.AgentForgets  # as in -gap: the stored rewind is dropped for a message the harness had read before its cut
+FAIL RewindOwed-echo.AgentKeeps  # the same
 PASS RewindOwed-first.TypeOK
 FAIL RewindOwed-first.AgentForgets  # the same, storing only the oldest: a cut nobody heard of left the harness between the two
 PASS RewindOwed-first.AgentKeeps

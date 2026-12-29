@@ -118,12 +118,98 @@ async fn rewind_reaches_agent() {
         json!({ "answered": answer.json(), "shown": shown, "remembers": remembers }),
     );
 
+    for gap in ["NO_PARENT", "LOST_PARENT"] {
+        j.step(&format!(
+            "claude's history has a gap where the rewind would cut it: {gap}"
+        ));
+        let gapped = format!("BRAVO {gap}");
+        let said_words = ["ALPHA", &gapped, "CHARLIE"];
+        let id = said(&mut j, &client, &ws, Harness::Claude, &said_words).await;
+        client.kill_session(id.clone()).await.expect("kill_session");
+        let answer = rewind(&client, &id, 2).await;
+        let shown = chat(&mut j, &client, &id).await;
+        let remembers = ask(&client, &id, "DELTA").await;
+        j.guard(
+            "claude goes on with all it has, and the answer says so",
+            !answer.agent && shown == ["ALPHA"] && remembers == ["BRAVO", "CHARLIE"],
+            json!({ "answered": answer.json(), "shown": shown, "remembers": remembers }),
+        );
+    }
+
+    j.step("claude refuses to resume at the row before the cut");
+    let id = said(&mut j, &client, &ws, Harness::Claude, &["ALPHA", "BRAVO"]).await;
+    client.kill_session(id.clone()).await.expect("kill_session");
+    let refuses = sandbox.root.join("rewind-claude.refuses");
+    std::fs::write(&refuses, "").expect("have claude refuse the row");
+    let answer = rewind(&client, &id, 2).await;
+    let remembers = ask(&client, &id, "CHARLIE").await;
+    std::fs::remove_file(&refuses).expect("have claude take rows again");
+    j.guard(
+        "it goes on with all it has at once, and the answer says so",
+        answer.refused.is_none() && !answer.agent && remembers == ["ALPHA", "BRAVO"],
+        json!({ "answered": answer.json(), "remembers": remembers }),
+    );
+
+    let codex = |file: &str| sandbox.root.join("rewind-codex").with_extension(file);
+
+    j.step("codex is restarted while a rewind still forks its thread");
+    let id = said(&mut j, &client, &ws, Harness::Codex, &words).await;
+    client.kill_session(id.clone()).await.expect("kill_session");
+    std::fs::write(codex("hold"), "").expect("hold what codex answers");
+    let rewinding = tokio::spawn({
+        let (client, id) = (client.clone(), id.clone());
+        async move { rewind(&client, &id, 2).await }
+    });
+    let held = eventually(IO, || codex("holding").exists()).await;
+    let restarting = tokio::spawn({
+        let (client, id) = (client.clone(), id.clone());
+        async move {
+            client
+                .restart_session_stream(id, None, None, None)
+                .await
+                .is_ok()
+        }
+    });
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let waited = !restarting.is_finished();
+    std::fs::remove_file(codex("hold")).expect("let codex go on");
+    std::fs::remove_file(codex("holding")).ok();
+    let answer = rewinding.await.expect("the rewind");
+    let restarted = restarting.await.expect("the restart");
+    let remembers = ask(&client, &id, "DELTA").await;
+    j.guard(
+        "the restart goes on from the fork",
+        held && waited && answer.agent && restarted && remembers == ["ALPHA"],
+        json!({ "held": held, "waited": waited, "answered": answer.json(),
+            "restarted": restarted, "remembers": remembers }),
+    );
+
     j.step("the server dies after claude rewound in place, before the next message");
     let in_place = said(&mut j, &client, &ws, Harness::Claude, &words).await;
     let live = rewind(&client, &in_place, 2).await.live;
     let owed = said(&mut j, &client, &ws, Harness::Codex, &words).await;
-    let codex = |file: &str| sandbox.root.join("rewind-codex").with_extension(file);
     std::fs::write(codex("paginated"), "").expect("have codex start newer threads");
+    let steered = said(&mut j, &client, &ws, Harness::Codex, &words).await;
+    let events = resume(&client, &steered).await;
+    send(&client, &steered, "DELTA WORKS_ON").await;
+    until(events, |event| {
+        matches!(event, SessionEvent::ToolUse { .. })
+    })
+    .await;
+    send(&client, &steered, "ECHO joins").await;
+    let joined = eventually(IO, || codex("steered").exists()).await;
+    let db = || {
+        rusqlite::Connection::open(sandbox.app_data.join("hyprlayer.db")).expect("open the store")
+    };
+    db().execute_batch(
+        "CREATE TRIGGER no_cut BEFORE INSERT ON session_events WHEN NEW.kind = 'rewound'
+         BEGIN SELECT RAISE(FAIL, 'stopped here'); END",
+    )
+    .expect("stop at the chat's cut");
+    let uncut = rewind(&client, &steered, 2).await.refused.is_some();
+    let echoed = chat(&mut j, &client, &steered).await.contains(&"ECHO");
+    db().execute_batch("DROP TRIGGER no_cut")
+        .expect("let the chat be cut");
     let ahead = said(&mut j, &client, &ws, Harness::Codex, &words).await;
     std::fs::write(codex("hold"), "").expect("hold what codex answers");
     let mut cutting = Vec::new();
@@ -169,6 +255,42 @@ async fn rewind_reaches_agent() {
         "the next start finishes the rewind",
         held == 2 && shown == ["ALPHA"] && remembers == ["ALPHA"],
         json!({ "held": held, "shown": shown, "remembers": remembers }),
+    );
+
+    j.step("the server died after codex cut its thread and a message it had read was logged");
+    let shown = chat(&mut j, &client, &steered).await;
+    let remembers = ask(&client, &steered, "FOXTROT").await;
+    j.guard(
+        "the next start finishes that rewind too",
+        joined && uncut && echoed && shown == ["ALPHA"] && remembers == ["ALPHA"],
+        json!({ "joined": joined, "uncut": uncut, "echoed": echoed, "shown": shown,
+            "remembers": remembers }),
+    );
+
+    j.step("an older server went on with a chat whose rewind it never finished");
+    let id = said(&mut j, &client, &ws, Harness::Codex, &words).await;
+    client
+        .restart_session_stream(id.clone(), None, None, None)
+        .await
+        .expect("restart_session");
+    ask(&client, &id, "DELTA").await;
+    let crashed = server.crash().await;
+    db().execute(
+        "INSERT INTO asked_rewinds (session_id, cutoff, waiting, asked_at)
+         SELECT session_id, seq, '[]', created_at FROM session_events
+          WHERE session_id = ?1 AND kind = 'userMessage' ORDER BY seq LIMIT 1 OFFSET 2",
+        [&id],
+    )
+    .expect("leave the rewind asked for");
+    let server = Server::start(&sandbox).await;
+    let client = server.client();
+    let shown = chat(&mut j, &client, &id).await;
+    let remembers = ask(&client, &id, "ECHO").await;
+    let all = ["ALPHA", "BRAVO", "CHARLIE", "DELTA"];
+    j.guard(
+        "its turns stay",
+        crashed && shown == all && remembers == all,
+        json!({ "shown": shown, "remembers": remembers }),
     );
 
     server.shutdown(&client).await;

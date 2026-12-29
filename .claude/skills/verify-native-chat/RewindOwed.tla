@@ -2,9 +2,10 @@
 (* What a rewind leaves the chat's log and the agent holding, for one session: a rewind of a
    harness that runs or of none, taken in place, refused at once or halfway, or never answered;
    the log's cut, which remembers what the harness still held (Rewound.owed); the relaunch, which
-   carries the cut out and logs its Init; that relaunch failing, which puts the log back; the
-   server killed at any step, and its next start finishing a rewind it died in; and another rewind
-   before any launch came.
+   carries the cut out, and its Init, which reaches the log later; that relaunch failing, which puts
+   the log back; a Restart that read the session before that Init; a message the harness had read,
+   logged between the ask and the cut; the server killed at any step, and its next start finishing a
+   rewind it died in; and another rewind before any launch came.
    SKILL.md maps every action to the code. *)
 EXTENDS Integers, Sequences, FiniteSets
 
@@ -14,6 +15,8 @@ CONSTANTS MaxTurns, MaxRewinds, MaxDeaths, MaxFails,
           CutsHalf,   \* a rewind claude refused halfway is carried out; if not, nothing is cut
           KeepsHalf,  \* the log stays cut when the relaunch after half a rewind fails
           RevertLast, \* once OpenCode reverted, nothing in its launch can fail
+          EchoDrops,  \* the next start drops a stored rewind once any message was logged after it
+          Rereads,    \* a Restart launches from the session as it is once its turn comes
           Finishes    \* a rewind asked of a running harness is stored first, and the next start of the
                       \* server finishes one it died in
 
@@ -32,11 +35,16 @@ VARIABLES
   asked,   \* <<>>, or <<n>>: the stored rewind, which keeps n turns
   undo,    \* the log's side before the cut
   goal,    \* how many turns the rewind keeps
+  late,    \* a message was logged since the rewind was stored
+  opened,  \* <<>>, or <<turns, new>>: the conversation a launch opened, until its Init is logged
+  early,   \* a Restart that has read the session: "no", "same", or "left" once the chat moved on
+  left,    \* the turns in the conversation it moved on from
   next, rewinds, deaths, fails
 
 count == <<next, rewinds, deaths, fails>>
 logs == <<chat, owed, removed, asked>>
-vars == <<kind, up, runs, stage, reach, logs, file, mem, undo, goal, count>>
+opens == <<opened, early, left>>
+vars == <<kind, up, runs, stage, reach, logs, file, mem, undo, goal, late, opens, count>>
 
 First(seq, n) == SubSeq(seq, 1, IF n < Len(seq) THEN n ELSE Len(seq))
 Set(seq) == {seq[i] : i \in 1..Len(seq)}
@@ -45,19 +53,20 @@ Init ==
   /\ kind \in {"claude", "codex", "fork", "opencode"}
   /\ up = TRUE /\ runs = TRUE /\ stage = "idle" /\ reach = "none"
   /\ chat = <<>> /\ file = <<>> /\ mem = <<>> /\ owed = <<>> /\ removed = {} /\ undo = <<>> /\ asked = <<>>
+  /\ late = FALSE /\ opened = <<>> /\ early = "no" /\ left = <<>>
   /\ goal = 0 /\ next = 1 /\ rewinds = 0 /\ deaths = 0 /\ fails = 0
 
 Say ==
-  /\ up /\ runs /\ stage = "idle" /\ next <= MaxTurns
+  /\ up /\ runs /\ stage = "idle" /\ opened = <<>> /\ next <= MaxTurns
   /\ chat' = Append(chat, next) /\ mem' = Append(mem, next) /\ file' = mem' /\ next' = next + 1
-  /\ UNCHANGED <<kind, up, runs, stage, reach, owed, removed, asked, undo, goal, rewinds, deaths, fails>>
+  /\ UNCHANGED <<kind, up, runs, stage, reach, owed, removed, asked, undo, goal, late, opens, rewinds, deaths, fails>>
 
 Rewind(k) ==
-  /\ up /\ stage = "idle" /\ k < Len(chat) /\ rewinds < MaxRewinds
+  /\ up /\ stage = "idle" /\ opened = <<>> /\ k < Len(chat) /\ rewinds < MaxRewinds
   /\ goal' = k /\ rewinds' = rewinds + 1 /\ reach' = "none"
   /\ stage' = IF runs /\ (kind = "codex" \/ (kind = "claude" /\ k > 0)) THEN "asking" ELSE "cutting"
-  /\ asked' = IF runs /\ Finishes THEN <<k>> ELSE <<>>
-  /\ UNCHANGED <<kind, up, runs, chat, owed, removed, file, mem, undo, next, deaths, fails>>
+  /\ asked' = (IF runs /\ Finishes THEN <<k>> ELSE <<>>) /\ late' = FALSE
+  /\ UNCHANGED <<kind, up, runs, chat, owed, removed, file, mem, undo, opens, next, deaths, fails>>
 
 \* One rewind_conversation takes claude's newest turn.
 Peel ==
@@ -66,14 +75,14 @@ Peel ==
   /\ LET done == Len(mem) - 1 = goal IN
        /\ reach' = IF done THEN "all" ELSE "part"
        /\ stage' = IF done THEN "cutting" ELSE "asking"
-  /\ UNCHANGED <<kind, up, runs, logs, file, undo, goal, count>>
+  /\ UNCHANGED <<kind, up, runs, logs, file, undo, goal, late, opens, count>>
 
 \* codex cuts its thread at once. Its answer can be lost, whether it cut or not.
 Reverts(answers, cuts) ==
   /\ up /\ stage = "asking" /\ kind = "codex" /\ (answers => cuts)
   /\ mem' = (IF cuts THEN First(mem, goal) ELSE mem) /\ file' = mem'
   /\ reach' = (IF answers THEN "all" ELSE "part") /\ stage' = "cutting"
-  /\ UNCHANGED <<kind, up, runs, logs, undo, goal, count>>
+  /\ UNCHANGED <<kind, up, runs, logs, undo, goal, late, opens, count>>
 
 \* waits: a message waits, so a rewind refused at once cuts nothing.
 Refuses(waits) ==
@@ -81,7 +90,12 @@ Refuses(waits) ==
   /\ stage' = IF reach = "part" THEN (IF CutsHalf THEN "cutting" ELSE "idle")
               ELSE IF waits THEN "idle" ELSE "cutting"
   /\ asked' = IF stage' = "idle" THEN <<>> ELSE asked
-  /\ UNCHANGED <<kind, up, runs, reach, chat, owed, removed, file, mem, undo, goal, count>>
+  /\ UNCHANGED <<kind, up, runs, reach, chat, owed, removed, file, mem, undo, goal, late, opens, count>>
+
+\* It joined a turn the rewind removes, so it is no turn of its own.
+Echoes ==
+  /\ up /\ stage = "cutting" /\ asked /= <<>> /\ ~late /\ late' = TRUE
+  /\ UNCHANGED <<kind, up, runs, stage, reach, logs, file, mem, undo, goal, opens, count>>
 
 \* The rows go and Rewound is stored in one transaction, which drops the stored rewind too.
 Cut(n, inPlace) ==
@@ -97,7 +111,8 @@ CutLog ==
   /\ undo' = <<chat, owed, removed>>
   /\ stage' = IF reach = "all" THEN "idle" ELSE "launching"
   /\ runs' = (reach = "all") /\ mem' = IF reach = "all" THEN mem ELSE <<>>
-  /\ UNCHANGED <<kind, up, reach, file, goal, count>>
+  /\ late' = FALSE
+  /\ UNCHANGED <<kind, up, reach, file, goal, opens, count>>
 
 Launching == up /\ ~runs /\ stage \in {"idle", "launching"}
 Kept == Len(chat)
@@ -111,9 +126,8 @@ Branch == LET gone == {i \in 1..Len(file) : file[i] \in removed}
 RevertsAtRest ==
   /\ Launching /\ kind = "opencode" /\ Cuts /\ Kept < Len(file)
   /\ file' = First(file, Kept) /\ stage' = "launching"
-  /\ UNCHANGED <<kind, up, runs, reach, logs, mem, undo, goal, count>>
+  /\ UNCHANGED <<kind, up, runs, reach, logs, mem, undo, goal, late, opens, count>>
 
-\* The driver's Init reaches the log with the id of the conversation it opened.
 Launches ==
   /\ Launching
   /\ kind = "opencode" /\ Cuts => Kept = Len(file)
@@ -121,9 +135,28 @@ Launches ==
               [] owed /= <<>> /\ Kept = 0 -> <<>>
               [] kind /= "claude" /\ Cuts -> First(file, Kept)
               [] OTHER -> file
-  /\ file' = IF kind = "claude" /\ mem' /= <<>> THEN file ELSE mem'
-  /\ runs' = TRUE /\ owed' = <<>> /\ stage' = "idle" /\ reach' = "none" /\ undo' = <<>>
-  /\ UNCHANGED <<kind, up, chat, removed, asked, goal, count>>
+  /\ opened' = <<IF kind = "claude" /\ mem' /= <<>> THEN file ELSE mem', kind /= "claude" /\ mem' /= file>>
+  /\ runs' = TRUE /\ stage' = "idle" /\ reach' = "none" /\ undo' = <<>>
+  /\ UNCHANGED <<kind, up, logs, file, goal, late, early, left, count>>
+
+\* Init reaches the log with the id of the conversation the launch opened, and settles what it owed.
+Inits ==
+  /\ up /\ runs /\ opened /= <<>>
+  /\ file' = opened[1] /\ owed' = <<>> /\ opened' = <<>>
+  /\ IF early = "same" /\ opened[2] THEN early' = "left" /\ left' = file ELSE UNCHANGED <<early, left>>
+  /\ UNCHANGED <<kind, up, runs, stage, reach, chat, removed, asked, mem, undo, goal, late, count>>
+
+Reads ==
+  /\ up /\ early = "no" /\ early' = "same"
+  /\ UNCHANGED <<kind, up, runs, stage, reach, logs, file, mem, undo, goal, late, opened, left, count>>
+
+\* Its turn comes once no other launch or rewind runs, and what the harness said is logged by then.
+Restarts ==
+  /\ up /\ stage = "idle" /\ early /= "no" /\ opened = <<>>
+  /\ file' = IF early = "left" /\ ~Rereads THEN left ELSE file
+  /\ stage' = "launching" /\ runs' = FALSE /\ mem' = <<>> /\ reach' = "none" /\ undo' = <<>>
+  /\ early' = "no" /\ left' = <<>>
+  /\ UNCHANGED <<kind, up, logs, goal, late, opened, count>>
 
 LaunchFails ==
   /\ up /\ stage = "launching" /\ ~runs /\ fails < MaxFails
@@ -131,23 +164,26 @@ LaunchFails ==
   /\ fails' = fails + 1 /\ stage' = "idle" /\ reach' = "none" /\ undo' = <<>>
   /\ IF undo = <<>> \/ (reach = "part" /\ KeepsHalf) THEN UNCHANGED logs
      ELSE chat' = undo[1] /\ owed' = undo[2] /\ removed' = undo[3] /\ UNCHANGED asked
-  /\ UNCHANGED <<kind, up, runs, file, mem, goal, next, rewinds, deaths>>
+  /\ UNCHANGED <<kind, up, runs, file, mem, goal, late, opens, next, rewinds, deaths>>
 
 Dies ==
   /\ up /\ deaths < MaxDeaths
   /\ up' = FALSE /\ runs' = FALSE /\ stage' = "idle" /\ reach' = "none" /\ mem' = <<>> /\ undo' = <<>>
-  /\ deaths' = deaths + 1
-  /\ UNCHANGED <<kind, logs, file, goal, next, rewinds, fails>>
+  /\ deaths' = deaths + 1 /\ opened' = <<>> /\ early' = "no" /\ left' = <<>>
+  /\ UNCHANGED <<kind, logs, file, goal, late, next, rewinds, fails>>
 
 Starts ==
   /\ ~up /\ up' = TRUE
-  /\ IF asked = <<>> THEN UNCHANGED logs ELSE Cut(asked[1], FALSE)
-  /\ UNCHANGED <<kind, runs, stage, reach, file, mem, undo, goal, count>>
+  /\ IF asked = <<>> THEN UNCHANGED logs
+     ELSE IF late /\ EchoDrops THEN asked' = <<>> /\ UNCHANGED <<chat, owed, removed>>
+     ELSE Cut(asked[1], FALSE)
+  /\ late' = FALSE
+  /\ UNCHANGED <<kind, runs, stage, reach, file, mem, undo, goal, opens, count>>
 
 Next ==
   \/ Say \/ (\E k \in 0..MaxTurns : Rewind(k)) \/ Peel
   \/ (\E answers, cuts \in BOOLEAN : Reverts(answers, cuts)) \/ (\E waits \in BOOLEAN : Refuses(waits))
-  \/ CutLog \/ RevertsAtRest \/ Launches \/ LaunchFails \/ Dies \/ Starts
+  \/ Echoes \/ CutLog \/ RevertsAtRest \/ Launches \/ Inits \/ Reads \/ Restarts \/ LaunchFails \/ Dies \/ Starts
   \/ UNCHANGED vars
 
 Spec == Init /\ [][Next]_vars
@@ -156,6 +192,7 @@ Spec == Init /\ [][Next]_vars
 TypeOK ==
   /\ stage \in {"idle", "asking", "cutting", "launching"} /\ reach \in {"none", "part", "all"}
   /\ Len(owed) <= MaxRewinds /\ Len(asked) <= 1 /\ Len(chat) <= MaxTurns /\ Len(file) <= MaxTurns /\ (runs => up)
+  /\ early \in {"no", "same", "left"} /\ (opened /= <<>> => runs) /\ (late => asked /= <<>>)
 
 Settled == up /\ runs /\ stage = "idle"
 

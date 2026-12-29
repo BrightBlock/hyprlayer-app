@@ -7,7 +7,8 @@ use serde_json::{Value, json};
 
 // WHY: measured on claude 2.1.358: it appends each row under the row it follows, `--resume` goes on from
 // the last one, `--resume-session-at` from the one named (and exits when that is unknown or older than the
-// last summary), and a live rewind takes only the newest turn and is written nowhere.
+// last summary, before it answers a control request), and a live rewind takes only the newest turn and is written
+// nowhere.
 struct Claude {
     session: String,
     file: PathBuf,
@@ -87,6 +88,11 @@ fn remembered(file: &Path, at: Option<String>) -> Vec<Value> {
     let Some(at) = at else {
         return memory;
     };
+    let exe = std::env::current_exe().expect("the stub's own path");
+    let root = exe.parent().and_then(Path::parent);
+    if root.is_some_and(|root| root.join("rewind-claude.refuses").exists()) {
+        fail("No message found with that message.uuid");
+    }
     match memory.iter().position(|row| text(row, "/uuid") == at) {
         Some(last) => memory[..=last].to_vec(),
         None => fail("No message found with that message.uuid"),
@@ -116,7 +122,11 @@ impl Claude {
             row["uuid"] = json!(format!("row-{}", self.rows()));
         }
         let parent = self.memory.last().map(|last| last["uuid"].clone());
-        row["parentUuid"] = parent.unwrap_or(Value::Null);
+        row["parentUuid"] = match said(&row).unwrap_or_default() {
+            said if said.contains("NO_PARENT") => Value::Null,
+            said if said.contains("LOST_PARENT") => json!("a-row-of-no-file"),
+            _ => parent.unwrap_or(Value::Null),
+        };
         let mut file = OpenOptions::new()
             .create(true)
             .append(true)
@@ -186,6 +196,7 @@ impl Claude {
     fn control(&mut self, line: &Value, rewound: usize) {
         let request = &line["request"];
         let answer = match text(request, "/subtype") {
+            "set_permission_mode" => json!({ "mode": request["mode"] }),
             "cancel_async_message" => {
                 let waited = text(request, "/message_uuid");
                 self.lifecycle(waited, "cancelled");

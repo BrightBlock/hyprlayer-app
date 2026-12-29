@@ -1591,14 +1591,15 @@ impl Db {
         self.with(|conn| drop_asked_rewind(conn, session_id))
     }
 
-    // WHY: a server from before this table can have gone on with the chat, whose new turns stay.
+    // WHY: a server from before this table can have gone on with the chat, whose new turns stay. Only a
+    // launch or another rewind writes these rows; a message can be the old harness's, logged late.
     pub(crate) fn asked_rewinds(&self) -> Result<Vec<AskedRewind>> {
         self.with(|conn| {
             conn.execute(
                 "DELETE FROM asked_rewinds WHERE EXISTS (
                    SELECT 1 FROM session_events e
                     WHERE e.session_id = asked_rewinds.session_id
-                      AND e.kind = 'userMessage' AND e.created_at > asked_at)",
+                      AND e.kind IN ('relaunched', 'rewound') AND e.created_at > asked_at)",
                 [],
             )?;
             conn.prepare("SELECT session_id, cutoff, waiting FROM asked_rewinds")?

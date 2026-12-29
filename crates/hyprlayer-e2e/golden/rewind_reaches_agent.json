@@ -309,6 +309,94 @@
       "guards": [
         {
           "evidence": {
+            "answered": {
+              "agentRewound": false,
+              "inPlace": false,
+              "refused": null
+            },
+            "remembers": [
+              "BRAVO",
+              "CHARLIE"
+            ],
+            "shown": [
+              "ALPHA"
+            ]
+          },
+          "guard": "claude goes on with all it has, and the answer says so",
+          "ok": true
+        }
+      ],
+      "step": "claude's history has a gap where the rewind would cut it: NO_PARENT"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "answered": {
+              "agentRewound": false,
+              "inPlace": false,
+              "refused": null
+            },
+            "remembers": [
+              "BRAVO",
+              "CHARLIE"
+            ],
+            "shown": [
+              "ALPHA"
+            ]
+          },
+          "guard": "claude goes on with all it has, and the answer says so",
+          "ok": true
+        }
+      ],
+      "step": "claude's history has a gap where the rewind would cut it: LOST_PARENT"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "answered": {
+              "agentRewound": false,
+              "inPlace": false,
+              "refused": null
+            },
+            "remembers": [
+              "ALPHA",
+              "BRAVO"
+            ]
+          },
+          "guard": "it goes on with all it has at once, and the answer says so",
+          "ok": true
+        }
+      ],
+      "step": "claude refuses to resume at the row before the cut"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "answered": {
+              "agentRewound": true,
+              "inPlace": false,
+              "refused": null
+            },
+            "held": true,
+            "remembers": [
+              "ALPHA"
+            ],
+            "restarted": true,
+            "waited": true
+          },
+          "guard": "the restart goes on from the fork",
+          "ok": true
+        }
+      ],
+      "step": "codex is restarted while a rewind still forks its thread"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "live": true,
             "remembers": [
               "ALPHA"
@@ -363,6 +451,49 @@
         }
       ],
       "step": "the server died after codex cut its thread, before the chat was cut"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "echoed": true,
+            "joined": true,
+            "remembers": [
+              "ALPHA"
+            ],
+            "shown": [
+              "ALPHA"
+            ],
+            "uncut": true
+          },
+          "guard": "the next start finishes that rewind too",
+          "ok": true
+        }
+      ],
+      "step": "the server died after codex cut its thread and a message it had read was logged"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "remembers": [
+              "ALPHA",
+              "BRAVO",
+              "CHARLIE",
+              "DELTA"
+            ],
+            "shown": [
+              "ALPHA",
+              "BRAVO",
+              "CHARLIE",
+              "DELTA"
+            ]
+          },
+          "guard": "its turns stay",
+          "ok": true
+        }
+      ],
+      "step": "an older server went on with a chat whose rewind it never finished"
     }
   ]
 }
