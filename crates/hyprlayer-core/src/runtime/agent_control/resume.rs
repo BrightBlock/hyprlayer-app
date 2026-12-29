@@ -1,7 +1,6 @@
 //! PTY agents a server stop cut off, resumed in place: the same terminal id, workstream, title,
 //! spawner and launch settings, on `--resume` of their own conversation.
 
-use std::collections::HashMap;
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
@@ -11,7 +10,6 @@ use hyprlayer_models::{
     AgentTask, PermissionMode, PtyAgent, PtyAgentState, PtyAgentStatus, PtyLaunchSession,
     RuntimeEvent, UiRequest, WorkstreamStatus,
 };
-use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 use super::antigravity;
@@ -301,6 +299,8 @@ impl AgentControlService<'_> {
             ),
             None => None,
         };
+        // WHY: this stores what a slow transcript read finds, so an archive doesn't wait for that read.
+        self.resolved_last_reply(&row).await;
         let held = self
             .runtime
             .workstreams()
@@ -828,33 +828,8 @@ pub(crate) async fn resume_after_restart(runtime: &Weak<HyprlayerRuntime>) {
     let Some(rt) = runtime.upgrade() else {
         return;
     };
-    let max_depth = rt.settings.get().await.agent_control.max_depth;
-    // WHY: one workstream's agents take turns on its lock anyway; one stuck there must not hold up the rest.
-    let mut workstreams: HashMap<String, Vec<PtyAgentRow>> = HashMap::new();
-    for row in rows {
-        workstreams
-            .entry(row.workstream_id.clone())
-            .or_default()
-            .push(row);
-    }
-    let passes: JoinSet<(u32, u32)> = workstreams
-        .into_values()
-        .map(|rows| resume_in_turn(rt.clone(), rows, max_depth))
-        .collect();
-    let (due, resumed) = passes
-        .join_all()
-        .await
-        .into_iter()
-        .fold((0, 0), |(due, resumed), (d, r)| (due + d, resumed + r));
-    tracing::info!("brought back {resumed} of {due} PTY agent(s) the last server left");
-}
-
-async fn resume_in_turn(
-    rt: Arc<HyprlayerRuntime>,
-    rows: Vec<PtyAgentRow>,
-    max_depth: u32,
-) -> (u32, u32) {
     let control = rt.agent_control();
+    let max_depth = rt.settings.get().await.agent_control.max_depth;
     let (mut due, mut resumed) = (0, 0);
     for row in rows {
         let archived = match rt.workstreams().find(&row.workstream_id).await {
@@ -891,5 +866,5 @@ async fn resume_in_turn(
             Err(e) => report_not_resumed(&rt, &row, &format!("its resume failed: {e}"), None).await,
         }
     }
-    (due, resumed)
+    tracing::info!("brought back {resumed} of {due} PTY agent(s) the last server left");
 }

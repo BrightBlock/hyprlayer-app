@@ -2131,7 +2131,8 @@ attachment together).
   asked for (its turns stay), and a rewind of a claude that has started but logged no `Init` yet.
 - `PtyResume`: three restart resumes, five server restarts and three acts (messages, desktop launches, Restarts and
   closes); an archive fails after it dropped the rows only in `-rolledback` and `-crossed`. One desktop:
-  two that relaunch one conversation at once are `restart_crosses_a_relaunch`'s.
+  two that relaunch one conversation at once are `restart_crosses_a_relaunch`'s. Left out: the spawner's slot (`admit_child`),
+  which a resume takes between the two locks, so whatever holds it must not wait for a terminal's lock.
 - `HeldReads`: one message and one report, four launches, and one each of an exit, a relaunch, a person's Stop, a kill and a server
   stop. `FailedStart`: three stops of the server and two Retries. `StartCrashes`: a crash limit of three, eight launches
   and two Retries. `StopMark`: three messages, two stops, two turn ends and one restart. `LeadNotices`: three tries. `OldHarness`: four launches.

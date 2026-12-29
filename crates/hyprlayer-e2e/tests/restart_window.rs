@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -335,17 +334,6 @@ async fn running(client: &RpcClient, agent: &Agent) -> Vec<String> {
         .collect()
 }
 
-async fn comes_back(client: &RpcClient, agent: &Agent) -> bool {
-    let deadline = Instant::now() + SETTLED;
-    while running(client, agent).await.is_empty() {
-        if Instant::now() > deadline {
-            return false;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    true
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn restart_crosses_a_relaunch() {
     let sandbox = Sandbox::new();
@@ -454,49 +442,6 @@ async fn restart_after_a_failed_archive() {
             .and_then(Result::ok)
             .is_some_and(|terminal| agents == [terminal]),
         json!({ "agents": agents.len() }),
-    );
-    j.finish();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn restart_past_a_stuck_agent() {
-    let sandbox = Sandbox::new();
-    let mut j = Journey::new("restart_past_a_stuck_agent", &sandbox);
-    let server = Server::start(&sandbox).await;
-    let client = server.client();
-    let project = open_project(&mut j, &sandbox, &client).await;
-    let mut agents = [
-        open_agent(&mut j, &sandbox, &client, &project, "One").await,
-        open_agent(&mut j, &sandbox, &client, &project, "Other").await,
-    ];
-    // WHY: the server reads its stored agents in terminal id order, so the stuck one comes first.
-    agents.sort_by(|a, b| a.terminal.cmp(&b.terminal));
-    let [stuck, free] = agents;
-    assert!(server.shutdown(&client).await.status.success());
-
-    j.step("a restarted server brings its agents back while an archive holds the first one up");
-    let server = Server::start(&sandbox).await;
-    let client = server.client();
-    let archive = Archive::begin(&sandbox, &client, &stuck.workstream).await;
-    client
-        .call(Request::SetEnvOverlay {
-            vars: BTreeMap::from([("LANG".to_string(), "C.UTF-8".to_string())]),
-        })
-        .await
-        .expect("set_env_overlay");
-    let back = comes_back(&client, &free).await;
-    let held = running(&client, &stuck).await.is_empty();
-    j.guard(
-        "the other agent comes back meanwhile",
-        back && held,
-        json!({ "otherBack": back, "firstStillWaits": held }),
-    );
-    let archived = archive.end("1").await;
-    let back = comes_back(&client, &stuck).await;
-    j.guard(
-        "the first comes back once the archive has failed",
-        archived.is_some_and(|a| a.is_err()) && back,
-        json!({ "back": back }),
     );
     j.finish();
 }
