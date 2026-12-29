@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Orchestrate your coding agents. Or let them do it.</strong><br />
-  A desktop app for running Claude Code, Codex, and OpenCode side by side.
+  A desktop app for running Claude Code, Codex, Antigravity, and OpenCode side by side.
 </p>
 
 <p align="center">
@@ -17,11 +17,11 @@
   <a href="https://discord.gg/QFyX2FVkZM">Discord</a>
 </p>
 
-![A Claude Code orchestrator in Hyprlayer reporting on the two workstreams it handed to a Claude Code worker and a Codex worker](docs/assets/hero.png)
+![The Lead Engineer in Hyprlayer summing up seven pull requests built by Claude Code, Codex, Antigravity, and OpenCode agents, with the new tests in each](docs/assets/hero.png)
 
 ## Install
 
-It's free and uses the Claude Code, Codex, and OpenCode logins you already have.
+It's free and uses the Claude Code, Codex, Antigravity, and OpenCode logins you already have.
 Every build is on the
 [latest release](https://github.com/BrightBlock/hyprlayer-app/releases/latest).
 
