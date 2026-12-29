@@ -270,6 +270,44 @@ pub fn gap_segment(
     }
 }
 
+fn failure_foot(state: &MergeEntryState, entry: &MergeEntry, now_ms: f64) -> Option<MergeCardFoot> {
+    let right = entry
+        .agent_fixing_since
+        .map(|s| MergeCardRight::Fixing(format!("fixing {}", compact_age(s, now_ms))))
+        .unwrap_or(MergeCardRight::Pr(entry.pr_number));
+    match state {
+        MergeEntryState::Failed { .. } => Some(MergeCardFoot {
+            text: "Check failed".to_string(),
+            detail: None,
+            tone: MergeCardTone::Bad,
+            right,
+            detail_trigger: true,
+        }),
+        MergeEntryState::Conflict { files, .. } => {
+            let text = match files.len() {
+                0 => "Conflict".to_string(),
+                1 => "Conflict: 1 file".to_string(),
+                n => format!("Conflict: {n} files"),
+            };
+            Some(MergeCardFoot {
+                text,
+                detail: None,
+                tone: MergeCardTone::Bad,
+                right,
+                detail_trigger: true,
+            })
+        }
+        MergeEntryState::Blocked { block, .. } => Some(MergeCardFoot {
+            text: block_label(*block).to_string(),
+            detail: None,
+            tone: MergeCardTone::Warn,
+            right,
+            detail_trigger: false,
+        }),
+        _ => None,
+    }
+}
+
 pub fn merge_foot(matched: EntryMatch<'_>, now_ms: f64) -> MergeCardFoot {
     let (line, entry) = (matched.line, matched.entry);
     let is_first_in_line = matched.in_line && matched.entry_idx == 0;
@@ -327,25 +365,34 @@ pub fn merge_foot(matched: EntryMatch<'_>, now_ms: f64) -> MergeCardFoot {
             MergeLineState::Running | MergeLineState::Unknown => {}
         }
     }
-    let fixing = |since: Option<f64>| {
-        since.map(|s| MergeCardRight::Fixing(format!("fixing {}", compact_age(s, now_ms))))
-    };
+    if let Some(foot) = failure_foot(&entry.state, entry, now_ms) {
+        return foot;
+    }
     match &entry.state {
-        MergeEntryState::Waiting { .. } => MergeCardFoot {
-            text: if entry.github_checks_pending {
-                "GitHub checks".to_string()
-            } else {
-                String::new()
-            },
-            detail: None,
-            tone: if entry.github_checks_pending {
-                MergeCardTone::Dim
-            } else {
-                MergeCardTone::Ink
-            },
-            right: MergeCardRight::Pr(entry.pr_number),
-            detail_trigger: false,
-        },
+        MergeEntryState::Waiting { .. } => {
+            if let Some(foot) = entry
+                .last_failure
+                .as_ref()
+                .and_then(|failure| failure_foot(failure, entry, now_ms))
+            {
+                return foot;
+            }
+            MergeCardFoot {
+                text: if entry.github_checks_pending {
+                    "GitHub checks".to_string()
+                } else {
+                    String::new()
+                },
+                detail: None,
+                tone: if entry.github_checks_pending {
+                    MergeCardTone::Dim
+                } else {
+                    MergeCardTone::Ink
+                },
+                right: MergeCardRight::Pr(entry.pr_number),
+                detail_trigger: false,
+            }
+        }
         MergeEntryState::Checking { since } => {
             let age = compact_age(*since, now_ms);
             let text = if age == "0m" {
@@ -405,28 +452,6 @@ pub fn merge_foot(matched: EntryMatch<'_>, now_ms: f64) -> MergeCardFoot {
                 detail_trigger: false,
             }
         }
-        MergeEntryState::Failed { .. } => MergeCardFoot {
-            text: "Check failed".to_string(),
-            detail: None,
-            tone: MergeCardTone::Bad,
-            right: fixing(entry.agent_fixing_since).unwrap_or(MergeCardRight::Pr(entry.pr_number)),
-            detail_trigger: true,
-        },
-        MergeEntryState::Conflict { files, .. } => {
-            let text = match files.len() {
-                0 => "Conflict".to_string(),
-                1 => "Conflict: 1 file".to_string(),
-                n => format!("Conflict: {n} files"),
-            };
-            MergeCardFoot {
-                text,
-                detail: None,
-                tone: MergeCardTone::Bad,
-                right: fixing(entry.agent_fixing_since)
-                    .unwrap_or(MergeCardRight::Pr(entry.pr_number)),
-                detail_trigger: true,
-            }
-        }
         MergeEntryState::WaitsForBase { base, .. } => MergeCardFoot {
             text: format!("After {}", base.title),
             detail: None,
@@ -434,13 +459,9 @@ pub fn merge_foot(matched: EntryMatch<'_>, now_ms: f64) -> MergeCardFoot {
             right: MergeCardRight::Pr(entry.pr_number),
             detail_trigger: false,
         },
-        MergeEntryState::Blocked { block, .. } => MergeCardFoot {
-            text: block_label(*block).to_string(),
-            detail: None,
-            tone: MergeCardTone::Warn,
-            right: fixing(entry.agent_fixing_since).unwrap_or(MergeCardRight::Pr(entry.pr_number)),
-            detail_trigger: false,
-        },
+        MergeEntryState::Failed { .. }
+        | MergeEntryState::Conflict { .. }
+        | MergeEntryState::Blocked { .. } => unreachable!("handled by failure_foot"),
         MergeEntryState::Unknown => MergeCardFoot {
             text: "In merge queue".to_string(),
             detail: None,
@@ -1379,7 +1400,20 @@ fn join_in_test_state(
         .values_mut()
         .flat_map(|v| v.iter_mut())
         .find(|l| l.target == target)?;
-    line.out.retain(|e| e.workstream_id != workstream_id);
+    let prior = line
+        .out
+        .iter()
+        .position(|e| e.workstream_id == workstream_id)
+        .map(|idx| line.out.remove(idx))
+        .and_then(|old| {
+            matches!(
+                old.state,
+                MergeEntryState::Failed { .. }
+                    | MergeEntryState::Conflict { .. }
+                    | MergeEntryState::Blocked { .. }
+            )
+            .then_some(old.state)
+        });
     if !line
         .in_line
         .iter()
@@ -1397,6 +1431,7 @@ fn join_in_test_state(
             places: Default::default(),
             agent_fixing_since: None,
             github_checks_pending: false,
+            last_failure: prior,
         });
     }
     move_in_test_line(line, workstream_id, place);

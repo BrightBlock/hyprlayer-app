@@ -540,7 +540,7 @@ impl Discover {
             .text_color(t.ink_dim)
             .map(|el| {
                 if l.fetching {
-                    el.child(spinner(t, cx))
+                    el.child(spinner(t))
                 } else {
                     el.cursor_pointer()
                         .hover(move |s| s.text_color(t.ink))
@@ -665,7 +665,7 @@ impl Discover {
                     .flex()
                     .items_center()
                     .gap(zpx(8.0))
-                    .child(spinner(t, cx))
+                    .child(spinner(t))
                     .child("Loading your GitHub repositories…")
                     .into_any_element(),
             ),
@@ -898,15 +898,10 @@ fn avatar(name: &str, size: f32, t: Tokens) -> impl IntoElement {
         .child(letter)
 }
 
-/// `Spinner size="sm"`: `animate-spin`, a turn a second, still under reduced motion.
-fn spinner(t: Tokens, cx: &App) -> impl IntoElement {
-    div().flex().child(if cx.reduce_motion() {
-        icon(Key::Loading, IconSize::Sm)
-            .text_color(t.ink_dim)
-            .into_any_element()
-    } else {
-        hyprlayer_ui::icon::spinner(IconSize::Sm, t.ink_dim).into_any_element()
-    })
+fn spinner(t: Tokens) -> impl IntoElement {
+    div()
+        .flex()
+        .child(hyprlayer_ui::icon::spinner(IconSize::Sm, t.ink_dim))
 }
 
 /// One centred paragraph with `gh auth login` in mono.
