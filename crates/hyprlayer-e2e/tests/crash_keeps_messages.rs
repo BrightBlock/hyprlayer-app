@@ -404,6 +404,10 @@ async fn crash_keeps_messages() {
         .cancel_queued_message(regretted.clone(), withdrawn.clone())
         .await;
 
+    // WHY: a leftover outlives its server, so a test killed before the next one starts must end it itself.
+    for id in [&told, &working, &booting, &unsaid, &joined, &regretted] {
+        sandbox.ends_with_test(stub.pid(id));
+    }
     let crashed = server.crash().await;
     std::fs::write(stub.dir.join("crashed"), "").expect("tell the leftovers");
     eventually(IO, || stub.reads_of(&joined, "READ_UNSAID") == 1).await;
@@ -574,6 +578,8 @@ async fn crash_keeps_messages() {
         }
         cut.push(id);
     }
+    cut.iter()
+        .for_each(|id| sandbox.ends_with_test(stub.pid(id)));
     let stop = async |n: usize| match n % 2 {
         0 => client.interrupt_session(cut[n].clone()).await,
         _ => client.kill_session(cut[n].clone()).await,
