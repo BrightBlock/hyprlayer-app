@@ -646,6 +646,31 @@
       "guards": [
         {
           "evidence": {
+            "afterFailure": {
+              "child": "ok",
+              "commit": "ok",
+              "runs": true,
+              "sits": true
+            },
+            "afterStale": {
+              "child": "ok",
+              "commit": "ok",
+              "runs": true,
+              "sits": true
+            },
+            "stale": "stale_transcript",
+            "unstarted": true
+          },
+          "guard": "after each, the first Lead still sits and runs, and reaches its agent and its worktree",
+          "ok": true
+        }
+      ],
+      "step": "the server turns down two sends to that chat: one from a stale transcript, one that needs an engine that can't start"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "commit": "ok",
             "firstRuns": false,
             "movedOn": false,
@@ -667,6 +692,20 @@
           },
           "guard": "the same Lead carries on, and no other starts",
           "ok": true
+        }
+      ],
+      "step": "you stop it and message the Lead, on the same engine setting"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "answered": true,
+            "secondCreates": "ok",
+            "secondSits": true
+          },
+          "guard": "the archived Lead answers, and the one that sits still leads",
+          "ok": true
         },
         {
           "evidence": true,
@@ -674,7 +713,7 @@
           "ok": true
         }
       ],
-      "step": "you stop it and message the Lead, on the same engine setting"
+      "step": "Lead is switched off, and you send to the archived Lead's old chat"
     }
   ]
 }

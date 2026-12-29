@@ -559,6 +559,7 @@ a push git would send to the upstream main is refused unless it names its destin
         &sandbox,
         &project,
         [&claude, &codex, &back],
+        &child,
         &owned,
     )
     .await;
@@ -579,6 +580,7 @@ async fn reopened_leads(
     sandbox: &Sandbox,
     project: &str,
     [first, second, third]: [&String; 3],
+    child: &str,
     owned: &(String, PathBuf),
 ) {
     j.step("the Lead that sits is archived, and you send to the first Lead's old chat");
@@ -628,7 +630,6 @@ async fn reopened_leads(
         &mcp.call("create_workstream", json!({ "title": "still leading" }))
             .await,
     );
-    drop(mcp);
     let waiting = json!({
         "firstSits": lead_view(j, c).await["sessionId"] == json!(first),
         "firstRuns": live(c, first).await,
@@ -642,7 +643,54 @@ async fn reopened_leads(
         waiting.clone(),
     );
 
+    j.step("the server turns down two sends to that chat: one from a stale transcript, one that needs an engine that can't start");
+    let stale = c
+        .send_chat_message(
+            second.clone(),
+            "E2E_STALE".into(),
+            vec![],
+            None,
+            None,
+            Some(0),
+        )
+        .await
+        .map_err(|e| e.code.to_string());
+    let after_stale = leads_on(j, c, &mut mcp, first, child, owned, "stale.txt").await;
+    goal_stub::control(sandbox, "version", "2.1.280 (Claude Code)\n");
+    c.redetect_binaries().await.expect("redetect_binaries");
+    set_harness(j, c, project, Harness::Claude).await;
+    let unstarted = c
+        .send_chat_message(
+            second.clone(),
+            "E2E_NO_ENGINE".into(),
+            vec![],
+            None,
+            None,
+            None,
+        )
+        .await
+        .map_err(|e| e.code.to_string());
+    goal_stub::clear(sandbox, "version");
+    c.redetect_binaries().await.expect("redetect_binaries");
+    set_harness(j, c, project, Harness::Codex).await;
+    let after_failure = leads_on(j, c, &mut mcp, first, child, owned, "failure.txt").await;
+    drop(mcp);
+    let turned_down = json!({
+        "stale": stale.err(),
+        "afterStale": after_stale,
+        "unstarted": unstarted.is_err(),
+        "afterFailure": after_failure,
+    });
+    let untouched = json!({ "sits": true, "runs": true, "child": "ok", "commit": "ok" });
+    j.guard(
+        "after each, the first Lead still sits and runs, and reaches its agent and its worktree",
+        turned_down
+            == json!({ "stale": "stale_transcript", "afterStale": untouched, "unstarted": true, "afterFailure": untouched }),
+        turned_down.clone(),
+    );
+
     j.step("you send to the second Lead's old chat");
+    let _second_again = reopen(c, second).await;
     let took = say(c, second, "E2E_SECOND_REOPENED").await;
     stopped(c, first).await;
     let mut mcp = lead_mcp(j, sandbox, second, "$SECOND_SEATED_TOKEN").await;
@@ -676,6 +724,59 @@ async fn reopened_leads(
         same == json!({ "sameLead": true, "firstRuns": false }),
         same.clone(),
     );
+
+    j.step("Lead is switched off, and you send to the archived Lead's old chat");
+    set_lead_enabled(c, false).await;
+    let _third_chat = reopen(c, third).await;
+    let took = say(c, third, "E2E_WHILE_OFF").await;
+    set_lead_enabled(c, true).await;
+    let mut mcp = lead_mcp(j, sandbox, second, "$SECOND_AFTER_OFF_TOKEN").await;
+    let made = outcome(
+        &mcp.call("create_workstream", json!({ "title": "led after off" }))
+            .await,
+    );
+    drop(mcp);
+    let kept = json!({
+        "answered": took.is_none(),
+        "secondSits": lead_view(j, c).await["sessionId"] == json!(second),
+        "secondCreates": made,
+    });
+    j.guard(
+        "the archived Lead answers, and the one that sits still leads",
+        kept == json!({ "answered": true, "secondSits": true, "secondCreates": "ok" }),
+        kept.clone(),
+    );
+}
+
+async fn set_lead_enabled(c: &RpcClient, enabled: bool) {
+    let mut settings = c.get_app_settings().await.expect("settings");
+    let mut lead = settings.agent_control.lead();
+    lead.enabled = enabled;
+    settings.agent_control.lead = Some(lead);
+    c.set_app_settings(settings).await.expect("switch Lead");
+}
+
+async fn leads_on(
+    j: &mut Journey,
+    c: &RpcClient,
+    mcp: &mut McpDriver,
+    lead: &str,
+    child: &str,
+    owned: &(String, PathBuf),
+    file: &str,
+) -> Value {
+    let messaged = mcp
+        .call(
+            "message_agent",
+            json!({ "session_id": child, "message": "E2E_STILL_YOURS" }),
+        )
+        .await;
+    json!({
+        "sits": lead_view(j, c).await["sessionId"] == json!(lead),
+        "runs": live(c, lead).await,
+        "child": outcome(&messaged),
+        "commit": commit_in(mcp, owned, file).await,
+    })
 }
 
 async fn reopen(c: &RpcClient, id: &str) -> impl Sized + use<> {
