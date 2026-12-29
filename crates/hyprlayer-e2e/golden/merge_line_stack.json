@@ -11,7 +11,7 @@
             ],
             "upper": {
               "kind": "waiting",
-              "place": 1
+              "place": 3
             }
           },
           "guard": "the group ends before it, and it waits next with no fault of its own",

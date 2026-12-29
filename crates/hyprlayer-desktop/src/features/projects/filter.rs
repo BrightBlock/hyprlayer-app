@@ -95,7 +95,7 @@ pub(super) fn nothing(state: FilterState) -> &'static str {
         FilterState::Error => "No workstreams have failed.",
         FilterState::Review => "No workstreams have finished.",
         FilterState::Working => "No workstreams are working.",
-        FilterState::Merge => "No workstreams are in the merge line.",
+        FilterState::Merge => "No workstreams are in the merge queue.",
         FilterState::Background => "No workstreams are running in the background.",
     }
 }

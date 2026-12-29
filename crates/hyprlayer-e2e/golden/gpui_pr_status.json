@@ -100,7 +100,7 @@
                 "inLine": null,
                 "label": "Merge",
                 "queues": false,
-                "reason": "Put in the merge line. Merges once requirements are met"
+                "reason": "Put in the merge queue. Merges once requirements are met"
               },
               "merging": false,
               "number": 7,
@@ -117,7 +117,7 @@
       "guards": [
         {
           "evidence": {
-            "inLine": "Next to merge",
+            "inLine": "Queue 1",
             "methods": [
               "squash",
               "merge",

@@ -26,6 +26,7 @@ pub struct Seen {
     pub url: String,
     pub title: String,
     pub ready: Ready,
+    pub checks_pending: bool,
     pub facts: String,
     pub own: bool,
 }
@@ -141,6 +142,7 @@ impl Line {
                 e.base_ref.clone_from(&s.base_ref);
                 e.url.clone_from(&s.url);
                 e.title.clone_from(&s.title);
+                e.checks_pending = s.checks_pending;
                 if s.own {
                     e.trusted = Some(s.head.clone());
                 }
@@ -437,10 +439,10 @@ impl Line {
                 Some("the check command changed, and only the user approves the new one")
             }
             (Some(MergeStop::TargetChanged), _) => Some(
-                "a pull request merged into another branch than this line's, so the user looks at it first",
+                "a pull request merged into another branch than this queue's, so the user looks at it first",
             ),
             (Some(MergeStop::GithubQueue), _) => Some(
-                "the target merges through GitHub's own queue; the line goes on by itself once that is off",
+                "the target merges through GitHub's own merge queue; the queue goes on by itself once that is off",
             ),
             (Some(MergeStop::TargetFails | MergeStop::CheckBroken) | None, _) => None,
         };
