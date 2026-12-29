@@ -32,8 +32,8 @@ and change nothing.
 
 For each picture, first say in one line what state the screen is in and what you would want to do next.
 Then go over the whole screen:
-- Every control: what would it do right now, in this state? Does its label say that, and what it does it to? Does
-  something else on screen already do that? Would you miss it if it were gone?
+- Every control: what would it do right now, in this state? Does its label say so, and say what it acts on?
+  Does something else on screen already do that? Would you miss it if it were gone?
 - Every line of text and every number: is it about your situation, or about how the app works inside? What would you
   take it to mean? Does it agree with the rest of the screen?
 - The screen as a whole: is what you came for the first thing you see, and the next step easy to find? Is anything cut
@@ -53,12 +53,13 @@ at the end of the [gpui-kit design guide](https://gpui-kit.com/docs/design-guide
 differ. In the running app, look at:
 - **Keyboard:** every action can be reached and pressed without the mouse, in the order the screen reads.
 - **Focus:** it is always visible, and closing a dialog or menu puts it back where it was.
-- **Smallest window** (`MIN_W` and `MIN_H` in the desktop crate): nothing is lost or out of reach.
+- **Smallest window** ([`MIN_W` by `MIN_H`](../../../crates/hyprlayer-client/src/geometry.rs)): nothing is lost or out of reach.
 - **Worst real data:** long names, missing fields, none, one, thousands. Cut text can still be read in full somewhere.
 
 ## 4. Sort the findings
 
-Take both passes together. Check each of the critic's against the picture, then the code. "It is there because…" explains a finding, it doesn't answer it.
+Take both passes together. Check each of the critic's against the picture, then the code.
+"It is there because…" explains a finding, it doesn't answer it.
 
 Drop what goes against a decision already made:
 - No explanatory subtext: titles stand alone. A card gets one short line.
