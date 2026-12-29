@@ -525,7 +525,7 @@ impl BoardView {
         }
     }
 
-    pub(super) fn toggle_detail_popover(&mut self, workstream_id: String, cx: &mut Context<Self>) {
+    pub fn toggle_detail_popover(&mut self, workstream_id: String, cx: &mut Context<Self>) {
         if self
             .detail_popover
             .as_ref()
@@ -536,6 +536,9 @@ impl BoardView {
             self.drag = merge::BoardDrag::Idle;
             self.project_picker = None;
             self.detail_popover = Some(merge::DetailPopover::new(workstream_id));
+            let _ = self
+                .nav
+                .update(cx, |n, cx| n.note_detail_popover_opened(cx));
         }
         cx.notify();
     }
@@ -2098,7 +2101,10 @@ impl Render for BoardView {
                     this.cancel_drag(cx);
                     cx.stop_propagation();
                 } else if this.has_detail_popover()
-                    && this.nav.upgrade().is_none_or(|n| !n.read(cx).has_overlay())
+                    && this
+                        .nav
+                        .upgrade()
+                        .is_none_or(|n| n.update(cx, |n, cx| n.detail_popover_is_topmost(cx)))
                 {
                     this.close_detail_popover(cx);
                     cx.stop_propagation();
