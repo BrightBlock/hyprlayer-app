@@ -100,14 +100,7 @@ When one of these is fixed in the code, change the model to match, run
 Run this from the repo root:
 
 ```sh
-git diff --stat 49f66af266b42c1e08985eb88a2994e3e8208c75 -- \
-  crates/hyprlayer-proto/src/lib.rs \
-  crates/hyprlayer-proto/src/frame.rs \
-  crates/hyprlayer-server/src/client.rs \
-  crates/hyprlayer-server/src/streams.rs \
-  crates/hyprlayer-server/src/outbound.rs \
-  crates/hyprlayer-server/src/lib.rs \
-  crates/hyprlayer-server/src/events.rs
+cargo xtask verify diff wire-protocol 49f66af266b42c1e08985eb88a2994e3e8208c75
 ```
 
 Anything listed means: read the diff against the tables below. A change to an
@@ -208,7 +201,7 @@ is wrong: fix the action, re-run, and say what you changed.
      has no bound on its states: klaw stops with a panic instead of a verdict.)
 3. Run `check.sh`. Update `expected.txt` only for a rule whose verdict the
    change was meant to move, and say so in the PR.
-4. Move the sync commit (the hash in the `git diff` command above and below)
+4. Move the sync commit (the hash in the `verify diff` command above and below)
    forward only after you have read the covered code at the new commit and
    confirmed the models describe it.
 
