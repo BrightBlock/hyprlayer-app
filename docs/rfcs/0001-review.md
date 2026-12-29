@@ -1,13 +1,13 @@
 # RFC 0001: Review of the 2026-12-17 draft
 
-This is the record of the review of [RFC 0001](0001-workflow-plugins.md)'s first draft. Section names, phases, question numbers and pstack counts in it refer to that draft, and it says "step" where the RFC now says "stage". The 2026-12-29 revision has not been reviewed.
+This is the record of the review of [RFC 0001](0001-workflow-plugins.md)'s first draft. Section names, phases, question numbers and pstack counts in it refer to that draft, and it says "step" where the RFC now says "stage". Two outside reviews, by Codex and Antigravity, first blocked the 2026-12-29 revision. Their points went in, and both then approved it. The outcome is in the RFC under [What changed on 2026-12-29](0001-workflow-plugins.md#what-changed-on-2026-12-29).
 
 The revision overrides these outcomes:
 
-- "Strictest wins" and "a restriction must leave a way through" no longer cover permissions. The second still holds for methods such as force-push.
+- "Strictest wins" and "a restriction must leave a way through" are gone. The strongest layer that writes a key decides it, and a rule such as "never force-push" is an added instruction.
 - "Assigned read-only verifier" is now "assigned verifier". Read-only is the plugin's choice.
-- "New Phase 1" and "phases reordered" put gates first. Gates are now Phase 4.
-- "Instruction changes re-consent" now means the user sees the diff before taking an update. A new yes is needed only when it asks for more.
+- "New Phase 1" and "phases reordered" put gates first. Gates are now Phase 4. Hyprlayer's own merge buttons may wait for reviews from Phase 2, if the owner agrees.
+- "Instruction changes re-consent" now covers every update: each one is a new yes, also when only the instructions changed.
 - Question 7, on naming a plugin's skills, is answered: yes.
 
 The draft was reviewed by three seats, run two at a time. Each finding below is marked **accepted** (the brief changed), **rejected** (with the reason), or **open** (moved to Open questions).
