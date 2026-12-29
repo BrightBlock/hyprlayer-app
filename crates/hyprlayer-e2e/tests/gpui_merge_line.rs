@@ -1840,6 +1840,14 @@ fn gpui_merge_line() {
     });
     let hold_check = gh.repo.with_file_name("hold-check");
     std::fs::write(&hold_check, "1").expect("create hold-check");
+    let count_415_look = || {
+        std::fs::read_to_string(gh.state.join("calls.log"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.contains("-F number=415 -f target=refs/heads/main"))
+            .count()
+    };
+    let looks_before_415 = count_415_look();
     io.handle().block_on(async {
         client
             .join_merge_line(ws[0].id.clone(), MergePlace::Back, None)
@@ -1850,6 +1858,11 @@ fn gpui_merge_line() {
             .await
             .expect("join ws1");
     });
+    let deadline_415 = Instant::now() + SETTLE;
+    while count_415_look() <= looks_before_415 && Instant::now() < deadline_415 {
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    std::thread::sleep(Duration::from_millis(150));
     open_pr(&gh.state, "cart-totals", ready_pr(412, "main"));
     open_pr(&gh.state, "saved-addresses", ready_pr(415, "main"));
     io.handle()
@@ -4669,6 +4682,17 @@ fn gpui_merge_line() {
     let (conf_went_out, _) = shell.wait(Duration::from_secs(60), |d| {
         d["shell"]["board"]["mergeLine"]["inLine"] == json!([d_q1.id])
             && painted(d, &format!("card-merge-detail:{}", d_conf.id))
+            && io
+                .handle()
+                .block_on(client.list_merge_lines(project.clone()))
+                .ok()
+                .and_then(|ls| ls.into_iter().next())
+                .is_some_and(|l| {
+                    l.in_line.iter().any(|e| {
+                        e.workstream_id == d_q1.id
+                            && matches!(e.state, MergeEntryState::Checking { .. })
+                    })
+                })
     });
 
     io.handle()
@@ -4712,9 +4736,16 @@ fn gpui_merge_line() {
         &d_conf.worktree,
         &["push", "--quiet", "origin", "drop-conf"],
     );
-    let _ = io
+    let pushed_head = sandbox.git(&d_conf.worktree, &["rev-parse", "HEAD"]);
+    let refreshed_pr = io
         .handle()
-        .block_on(client.attach_workstream_pr(d_conf.id.clone(), d_conf.pr));
+        .block_on(client.attach_workstream_pr(d_conf.id.clone(), d_conf.pr))
+        .expect("refresh d_conf pr");
+    assert_eq!(
+        refreshed_pr.as_ref().map(|p| p.head_ref_oid.as_str()),
+        Some(pushed_head.as_str()),
+        "attach_workstream_pr saw pushed head"
+    );
     let (new_head_cleared, _) = shell.wait(Duration::from_secs(15), |d| {
         d["shell"]["board"]["mergeLine"]["inLine"] == json!([d_q1.id, d_conf.id])
             && !painted(d, &format!("card-merge-detail:{}", d_conf.id))
