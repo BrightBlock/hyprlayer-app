@@ -523,6 +523,24 @@
         }
       ],
       "step": "Goal sheet lists Antigravity for New session and switches budget unit to Tokens"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "relaunches": 2,
+            "shown": {
+              "mode": "bypassPermissions",
+              "planning": false
+            },
+            "toBypass": true,
+            "toDefault": true
+          },
+          "guard": "the status bar shows bypass in Validate after agy reports its own mode, and each pick across bypass restarts agy",
+          "ok": true
+        }
+      ],
+      "step": "A Validate chat in bypass shows it, and picking another mode restarts it"
     }
   ]
 }

@@ -1782,6 +1782,80 @@ done
         }),
     );
 
+    j.step("A Validate chat in bypass shows it, and picking another mode restarts it");
+    shell.press_key("escape");
+    let validate_id = io.handle().block_on(async {
+        let (session, _, stream, events) = client
+            .start_stage_session_stream(
+                ws.clone(),
+                Stage::Validate,
+                "E2E_MODE_FLIP".into(),
+                Vec::new(),
+                StreamStartOpts {
+                    harness: Some(Harness::Antigravity),
+                    permission_mode: Some(PermissionMode::BypassPermissions),
+                    ..StreamStartOpts::default()
+                },
+            )
+            .await
+            .expect("start Validate in bypass");
+        client
+            .launch_and_converse(session.id.clone())
+            .await
+            .expect("launch Validate in bypass");
+        let _ = client.cancel_stream(stream).await;
+        drop(events);
+        session.id
+    });
+    j.alias(&validate_id, "$VALIDATE_AGY");
+    let (validate_open, _) = open_from_sessions(&mut shell, &validate_id);
+    let (answered, d_validate) = shell.wait(SETTLE, |d| {
+        d["session"]["rows"].as_array().is_some_and(|rows| {
+            rows.iter().any(|r| {
+                r["kind"] == "assistant"
+                    && r["text"]
+                        .as_str()
+                        .is_some_and(|t| t.ends_with("E2E_MODE_FLIP"))
+            })
+        })
+    });
+    let validate_shown = controls(&d_validate)["permission"].clone();
+    let launches_in_bypass = agy_stub::launches(&sandbox).len();
+    let pick = |shell: &mut Shell, mode: &str| {
+        shell.click("status:permission");
+        let item = format!("status:permission:{mode}");
+        let picked = shell.wait(PAINT, |d| painted(d, &item)).0 && shell.click(&item);
+        let (shown, _) = shell.wait(SETTLE, |d| {
+            controls(d)["permission"]["mode"] == json!(mode)
+                && d["session"]["link"] == json!("attached")
+        });
+        picked && shown
+    };
+    let to_default = pick(&mut shell, "default");
+    let (relaunched, _) = shell.wait(SETTLE, |_| {
+        agy_stub::launches(&sandbox).len() - launches_in_bypass == 1
+    });
+    let to_bypass = pick(&mut shell, "bypassPermissions");
+    let (relaunched_again, _) = shell.wait(SETTLE, |_| {
+        agy_stub::launches(&sandbox).len() - launches_in_bypass == 2
+    });
+    j.guard(
+        "the status bar shows bypass in Validate after agy reports its own mode, and each pick across bypass restarts agy",
+        validate_open
+            && answered
+            && validate_shown["mode"] == json!("bypassPermissions")
+            && to_default
+            && relaunched
+            && to_bypass
+            && relaunched_again,
+        json!({
+            "shown": validate_shown,
+            "toDefault": to_default,
+            "toBypass": to_bypass,
+            "relaunches": agy_stub::launches(&sandbox).len() - launches_in_bypass,
+        }),
+    );
+
     shell.quit();
     drop(server);
     j.finish();

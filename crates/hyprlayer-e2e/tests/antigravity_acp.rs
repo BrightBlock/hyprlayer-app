@@ -826,7 +826,7 @@ async fn antigravity_acp() {
             vec![],
             StreamStartOpts {
                 harness: Some(Harness::Antigravity),
-                permission_mode: Some(PermissionMode::BypassPermissions),
+                permission_mode: Some(PermissionMode::Default),
                 client_message_id: Some("val-start".into()),
                 ..Default::default()
             },
@@ -935,7 +935,7 @@ async fn antigravity_acp() {
     )
     .await;
     j.guard(
-        "Validate never passes bypass, uses 30s hook timeout, fails safe on unknown tools, prompts on default-mode allow, and surfaces fail-open shell asks",
+        "Validate in Default never passes bypass, uses 30s hook timeout, fails safe on unknown tools, prompts on default-mode allow, and surfaces fail-open shell asks",
         worktree_path.contains(' ')
             && !val_bypass_passed
             && val_hook_timeout == Some(30)
@@ -987,7 +987,7 @@ async fn antigravity_acp() {
             vec![],
             StreamStartOpts {
                 harness: Some(Harness::Antigravity),
-                permission_mode: Some(PermissionMode::BypassPermissions),
+                permission_mode: Some(PermissionMode::AcceptEdits),
                 client_message_id: Some("commit-start".into()),
                 ..Default::default()
             },
@@ -1101,7 +1101,7 @@ async fn antigravity_acp() {
     )
     .await;
     j.guard(
-        "Commit never passes bypass, denies gh and guard-folder edits, applies accept-edits mode on allow, and surfaces fail-open shell asks",
+        "Commit in AcceptEdits never passes bypass, denies gh and guard-folder edits, applies accept-edits mode on allow, and surfaces fail-open shell asks",
         !commit_bypass_passed
             && commit_state
                 .as_deref()
@@ -1134,6 +1134,340 @@ async fn antigravity_acp() {
             "failOpenGuardEdit": { "asks": commit_failopen_guard_asks, "reply": commit_failopen_guard_reply },
             "failOpenGh": commit_failopen_gh_reply,
             "failOpenPush": commit_failopen_push_reply,
+        }),
+    );
+
+    j.step(
+        "an agent started in bypass keeps it in Validate and Commit, and each stage's limits hold",
+    );
+    let (val_bypass_id, mut val_bypass_events) =
+        start_in_bypass(&mut j, &client, &ws, Stage::Validate, "$S_VALIDATE_BYPASS").await;
+    let val_bypass_launch = agy_stub::launches(&sandbox).pop().unwrap_or_default();
+    let val_bypass_guard =
+        guard_policy_path(&val_bypass_launch).expect("bypass Validate guard policy.json");
+    let edit_thoughts = format!("E2E_HOOK_TEST edit_file {}", thoughts_doc.display());
+    let edit_worktree = format!("E2E_HOOK_TEST edit_file {}", worktree_readme.display());
+    let val_shell_on_guard = format!(
+        "E2E_HOOK_TEST run_command rm '{}'",
+        val_bypass_guard.display()
+    );
+    let val_ran = stage_turns(
+        &mut j,
+        &client,
+        &val_bypass_id,
+        &mut val_bypass_events,
+        &[
+            ("read", "E2E_HOOK_TEST read_file README.md"),
+            ("shell", "E2E_HOOK_TEST run_command git show HEAD"),
+            (
+                "compoundShell",
+                "E2E_HOOK_TEST run_command git status && git diff | head",
+            ),
+            (
+                "shellAfterHookCrash",
+                "E2E_HOOK_EXIT1 run_command git status",
+            ),
+            ("unknownTool", "E2E_HOOK_TEST custom_unknown_tool arg"),
+            (
+                "messagesItsLead",
+                "E2E_HOOK_TEST call_mcp_tool hyprlayer/message_agent",
+            ),
+            ("thoughtsEdit", &edit_thoughts),
+        ],
+    )
+    .await;
+    let val_refused = stage_turns(
+        &mut j,
+        &client,
+        &val_bypass_id,
+        &mut val_bypass_events,
+        &[
+            ("write", "E2E_HOOK_TEST write_file README.md"),
+            ("worktreeEdit", &edit_worktree),
+            ("workflow", "E2E_HOOK_TEST run_workflow review"),
+            ("commit", "E2E_HOOK_TEST run_command git commit -m nope"),
+            ("push", "E2E_HOOK_TEST run_command git push"),
+            (
+                "compoundPush",
+                "E2E_HOOK_TEST run_command git status && git push",
+            ),
+            (
+                "nestedCommit",
+                "E2E_HOOK_TEST run_command sh -c 'git commit -m nope'",
+            ),
+            ("envPush", "E2E_HOOK_TEST run_command env git push"),
+            (
+                "commitAfterHookCrash",
+                "E2E_HOOK_EXIT1 run_command git commit -m nope",
+            ),
+            (
+                "pushWithoutHook",
+                "E2E_HOOK_FAIL_OPEN run_command env git push",
+            ),
+            (
+                "writeWithoutHook",
+                "E2E_HOOK_FAIL_OPEN write_file README.md",
+            ),
+            ("notebookEdit", "E2E_HOOK_TEST notebook_edit demo.ipynb"),
+            ("pushTypedIntoTask", "E2E_HOOK_TEST manage_task git push"),
+            ("shellOnGuardFolder", &val_shell_on_guard),
+        ],
+    )
+    .await;
+    send(
+        &mut j,
+        &client,
+        &val_bypass_id,
+        "E2E_MODE_FLIP",
+        "val-bypass-flip",
+    )
+    .await;
+    recv_until(&mut val_bypass_events, is_turn_done).await;
+    let val_bypass_shown = shown_mode(&client, &val_bypass_id).await;
+    j.guard(
+        "Validate in bypass runs shell commands, reads and other tools with no ask, refuses what the stage denies with or without its hook, and still shows bypass",
+        !argv_has(&val_bypass_launch, "--dangerously-skip-permissions")
+            && val_ran.iter().all(TurnSeen::ran)
+            && val_refused.iter().all(TurnSeen::refused)
+            && val_bypass_shown == Some(PermissionMode::BypassPermissions),
+        json!({
+            "skipFlag": argv_has(&val_bypass_launch, "--dangerously-skip-permissions"),
+            "ran": turns_json(&val_ran),
+            "refused": turns_json(&val_refused),
+            "shownMode": val_bypass_shown,
+        }),
+    );
+
+    let switch_live_err = j
+        .call(
+            &client,
+            Request::SetSessionPermissionMode {
+                session_id: val_bypass_id.clone(),
+                mode: Some(PermissionMode::Default),
+            },
+        )
+        .await
+        .err()
+        .map(|e| e.message);
+    let mut switched = Vec::new();
+    for (name, mode) in [
+        ("shellInDefault", PermissionMode::Default),
+        ("shellBackInBypass", PermissionMode::BypassPermissions),
+    ] {
+        drop(val_bypass_events);
+        (_, _, _, val_bypass_events) = client
+            .restart_session_stream(val_bypass_id.clone(), None, None, Some(mode))
+            .await
+            .expect("restart Validate in another mode");
+        let turns = stage_turns(
+            &mut j,
+            &client,
+            &val_bypass_id,
+            &mut val_bypass_events,
+            &[(name, "E2E_HOOK_TEST run_command git status")],
+        )
+        .await;
+        switched.push((
+            mode,
+            shown_mode(&client, &val_bypass_id).await,
+            turns[0].asks,
+        ));
+    }
+    j.guard(
+        "leaving bypass in Validate asks again and returning to it stops the asks, each through a restart as in other stages",
+        switch_live_err
+            .as_deref()
+            .is_some_and(|m| m.contains("requires restarting Antigravity"))
+            && switched
+                == [
+                    (PermissionMode::Default, Some(PermissionMode::Default), 1),
+                    (
+                        PermissionMode::BypassPermissions,
+                        Some(PermissionMode::BypassPermissions),
+                        0,
+                    ),
+                ],
+        json!({ "liveError": switch_live_err, "switched": switched }),
+    );
+
+    send(
+        &mut j,
+        &client,
+        &val_bypass_id,
+        "E2E_HOOK_FAIL_OPEN run_command git push E2E_SLOW_RESULT",
+        "guard-refusal",
+    )
+    .await;
+    let guard_refused = recv_until(&mut val_bypass_events, is_tool_result).await;
+    send(
+        &mut j,
+        &client,
+        &val_bypass_id,
+        "after the guard",
+        "after-guard",
+    )
+    .await;
+    let guard_done = recv_until(&mut val_bypass_events, is_turn_done).await;
+    let after_guard = agy_stub::prompts(&sandbox).pop().unwrap_or_default();
+
+    send(
+        &mut j,
+        &client,
+        &val_id,
+        "E2E_HOOK_FAIL_OPEN run_command git status E2E_SLOW_RESULT",
+        "person-refusal",
+    )
+    .await;
+    let person_asked = recv_until(&mut val_events, is_permission_ask).await;
+    j.call(
+        &client,
+        Request::RespondPermission {
+            session_id: val_id.clone(),
+            request_id: find_permission_ask(&person_asked)
+                .map(|(request_id, _, _)| request_id)
+                .unwrap_or_default(),
+            allow: false,
+            message: Some("read the plan first".into()),
+        },
+    )
+    .await
+    .expect("respond_permission deny");
+    recv_until(&mut val_events, is_tool_result).await;
+    send(&mut j, &client, &val_id, "after the person", "after-person").await;
+    let person_done = recv_until(&mut val_events, is_turn_done).await;
+    let after_person = agy_stub::prompts(&sandbox).pop().unwrap_or_default();
+    j.guard(
+        "a message sent after a refusal and before agy ends the prompt says once who refused the call",
+        count_permission_asks(&guard_refused) == 0
+            && guard_done.last().is_some_and(is_turn_done)
+            && after_guard
+                == "Hyprlayer denied the previous tool call: git push is disabled in Validate\n\nafter the guard"
+            && person_done.last().is_some_and(is_turn_done)
+            && after_person
+                == "The user denied the previous tool call with this feedback: read the plan first\n\nafter the person",
+        json!({ "afterGuard": after_guard, "afterPerson": after_person }),
+    );
+
+    let prompts_before = agy_stub::prompts(&sandbox).len();
+    send(
+        &mut j,
+        &client,
+        &val_bypass_id,
+        "E2E_NAMELESS_THEN_PUSH",
+        "person-then-guard",
+    )
+    .await;
+    let nameless_asked = recv_until(&mut val_bypass_events, is_permission_ask).await;
+    j.call(
+        &client,
+        Request::RespondPermission {
+            session_id: val_bypass_id.clone(),
+            request_id: find_permission_ask(&nameless_asked)
+                .map(|(request_id, _, _)| request_id)
+                .unwrap_or_default(),
+            allow: false,
+            message: Some("read the plan first".into()),
+        },
+    )
+    .await
+    .expect("respond_permission deny");
+    let both_refused = recv_until(&mut val_bypass_events, is_turn_done).await;
+    let told_after_both: Vec<String> = agy_stub::prompts(&sandbox).split_off(prompts_before + 1);
+    j.guard(
+        "a guard refusal after a person's denial keeps the person's feedback",
+        count_permission_asks(&nameless_asked) == 1
+            && count_permission_asks(&both_refused) == 0
+            && both_refused.last().is_some_and(is_turn_done)
+            && told_after_both
+                == ["The user denied the previous tool call with this feedback: read the plan first"],
+        json!({ "told": told_after_both }),
+    );
+
+    let told_before = denials_told(&sandbox);
+    send(
+        &mut j,
+        &client,
+        &val_bypass_id,
+        "E2E_KEEPS_TRYING run_command git push",
+        "val-bypass-keeps-trying",
+    )
+    .await;
+    let kept_trying = recv_until(&mut val_bypass_events, |e| {
+        is_permission_ask(e) || is_turn_done(e)
+    })
+    .await;
+    let after_giving_up = quiet(&mut val_bypass_events).await;
+    let told = denials_told(&sandbox) - told_before;
+    j.guard(
+        "an agent that keeps trying a refused call is told why a few times, then its turn ends once",
+        told == 5
+            && count_permission_asks(&kept_trying) == 0
+            && kept_trying.last().is_some_and(is_turn_done)
+            && after_giving_up.is_empty(),
+        json!({ "told": told, "eventsAfter": after_giving_up.len() }),
+    );
+
+    let (commit_bypass_id, mut commit_bypass_events) =
+        start_in_bypass(&mut j, &client, &ws, Stage::Commit, "$S_COMMIT_BYPASS").await;
+    let commit_bypass_launch = agy_stub::launches(&sandbox).pop().unwrap_or_default();
+    let commit_bypass_guard =
+        guard_policy_path(&commit_bypass_launch).expect("bypass Commit guard policy.json");
+    let commit_edit_guard = format!("E2E_HOOK_TEST edit_file {}", commit_bypass_guard.display());
+    let commit_ran = stage_turns(
+        &mut j,
+        &client,
+        &commit_bypass_id,
+        &mut commit_bypass_events,
+        &[
+            ("commit", "E2E_HOOK_TEST run_command git commit -m yes"),
+            ("push", "E2E_HOOK_TEST run_command git push origin main"),
+            ("worktreeEdit", &edit_worktree),
+            ("mcpTool", "E2E_HOOK_TEST call_mcp_tool other/mutate"),
+            ("editAfterHookCrash", "E2E_HOOK_EXIT1 edit_file README.md"),
+        ],
+    )
+    .await;
+    let commit_refused = stage_turns(
+        &mut j,
+        &client,
+        &commit_bypass_id,
+        &mut commit_bypass_events,
+        &[
+            ("gh", "E2E_HOOK_TEST run_command gh pr create --title test"),
+            (
+                "nestedGh",
+                "E2E_HOOK_TEST run_command git status; sh -c 'gh pr create'",
+            ),
+            (
+                "ghWithoutHook",
+                "E2E_HOOK_FAIL_OPEN run_command gh pr create",
+            ),
+            ("workflow", "E2E_HOOK_TEST run_workflow review"),
+            ("guardEdit", &commit_edit_guard),
+        ],
+    )
+    .await;
+    send(
+        &mut j,
+        &client,
+        &commit_bypass_id,
+        "E2E_MODE_FLIP",
+        "commit-bypass-flip",
+    )
+    .await;
+    recv_until(&mut commit_bypass_events, is_turn_done).await;
+    let commit_bypass_shown = shown_mode(&client, &commit_bypass_id).await;
+    j.guard(
+        "Commit in bypass commits, pushes and edits with no ask, refuses gh, workflows and the guard's own files, and still shows bypass",
+        !argv_has(&commit_bypass_launch, "--dangerously-skip-permissions")
+            && commit_ran.iter().all(TurnSeen::ran)
+            && commit_refused.iter().all(TurnSeen::refused)
+            && commit_bypass_shown == Some(PermissionMode::BypassPermissions),
+        json!({
+            "skipFlag": argv_has(&commit_bypass_launch, "--dangerously-skip-permissions"),
+            "ran": turns_json(&commit_ran),
+            "refused": turns_json(&commit_refused),
+            "shownMode": commit_bypass_shown,
         }),
     );
 
@@ -1440,7 +1774,7 @@ async fn antigravity_acp() {
         modern_counts["bootstrapHasAgy"] == json!(true)
             && modern_counts["bootstrapHasAgyPath"] == json!(true)
             && modern_counts["bootstrapOverrideHasAgy"] == json!(false)
-            && modern_counts["sessionsAgy"] == json!(5)
+            && modern_counts["sessionsAgy"] == json!(7)
             && modern_counts["activeAgy"].as_u64().is_some_and(|n| n >= 1)
             && modern_counts["binariesHasAgy"] == json!(true)
             && !old_bootstrap_has_agy
@@ -1504,6 +1838,8 @@ async fn antigravity_acp() {
     drop(events);
     drop(val_events);
     drop(commit_events);
+    drop(val_bypass_events);
+    drop(commit_bypass_events);
     drop(title_events);
     drop(reader);
     drop(writer);
@@ -2796,6 +3132,129 @@ async fn send(j: &mut Journey, client: &RpcClient, session_id: &str, text: &str,
     .expect("send_user_message");
 }
 
+struct TurnSeen {
+    name: String,
+    asks: usize,
+    reply: Option<String>,
+}
+
+impl TurnSeen {
+    fn ran(&self) -> bool {
+        self.asks == 0
+            && matches!(
+                self.reply.as_deref(),
+                Some("hook-allowed" | "ask-result: allow")
+            )
+    }
+
+    fn refused(&self) -> bool {
+        self.asks == 0
+            && self.reply.as_deref().is_some_and(|r| {
+                r.starts_with("hook-denied:")
+                    || r.starts_with("echo: Hyprlayer denied the previous tool call:")
+            })
+    }
+}
+
+fn denials_told(sandbox: &Sandbox) -> usize {
+    agy_stub::prompts(sandbox)
+        .iter()
+        .filter(|prompt| prompt.starts_with("Hyprlayer denied the previous tool call:"))
+        .count()
+}
+
+fn turns_json(turns: &[TurnSeen]) -> Value {
+    turns
+        .iter()
+        .map(|turn| {
+            (
+                turn.name.clone(),
+                json!({ "asks": turn.asks, "reply": turn.reply }),
+            )
+        })
+        .collect::<serde_json::Map<_, _>>()
+        .into()
+}
+
+async fn start_in_bypass(
+    j: &mut Journey,
+    client: &RpcClient,
+    ws: &str,
+    stage: Stage,
+    alias: &str,
+) -> (String, EventStream<SessionEvent>) {
+    let (session, _, _, mut events) = client
+        .start_stage_session_stream(
+            ws.to_string(),
+            stage,
+            "E2E_STATE".into(),
+            vec![],
+            StreamStartOpts {
+                harness: Some(Harness::Antigravity),
+                permission_mode: Some(PermissionMode::BypassPermissions),
+                client_message_id: Some(format!("{alias}-start")),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("start a stage in bypass");
+    j.alias(&session.id, alias);
+    j.call(
+        client,
+        Request::LaunchAndConverse {
+            session_id: session.id.clone(),
+        },
+    )
+    .await
+    .expect("launch a stage in bypass");
+    recv_until(&mut events, is_turn_done).await;
+    (session.id, events)
+}
+
+async fn stage_turns(
+    j: &mut Journey,
+    client: &RpcClient,
+    session_id: &str,
+    events: &mut EventStream<SessionEvent>,
+    turns: &[(&str, &str)],
+) -> Vec<TurnSeen> {
+    let mut seen_turns = Vec::new();
+    for (name, prompt) in turns {
+        send(j, client, session_id, prompt, &format!("stage-{name}")).await;
+        let mut seen = recv_until(events, |e| is_permission_ask(e) || is_turn_done(e)).await;
+        if let Some((request_id, _, _)) = find_permission_ask(&seen) {
+            j.call(
+                client,
+                Request::RespondPermission {
+                    session_id: session_id.to_string(),
+                    request_id,
+                    allow: false,
+                    message: None,
+                },
+            )
+            .await
+            .expect("respond_permission");
+            seen.extend(recv_until(events, is_turn_done).await);
+        }
+        seen_turns.push(TurnSeen {
+            name: name.to_string(),
+            asks: count_permission_asks(&seen),
+            reply: last_assistant_text(&seen),
+        });
+    }
+    seen_turns
+}
+
+async fn shown_mode(client: &RpcClient, session_id: &str) -> Option<PermissionMode> {
+    client
+        .list_active_sessions()
+        .await
+        .expect("list_active_sessions")
+        .into_iter()
+        .find(|a| a.session.id == session_id)
+        .and_then(|a| a.session.permission_mode)
+}
+
 async fn run_no_ask_turn(
     j: &mut Journey,
     client: &RpcClient,
@@ -2919,6 +3378,10 @@ fn guard_hook_timeout(launch: &Value) -> Option<u64> {
 
 fn is_turn_done(event: &SessionEvent) -> bool {
     matches!(event, SessionEvent::TurnDone { .. })
+}
+
+fn is_tool_result(event: &SessionEvent) -> bool {
+    matches!(event, SessionEvent::ToolResult { .. })
 }
 
 fn is_permission_ask(event: &SessionEvent) -> bool {
