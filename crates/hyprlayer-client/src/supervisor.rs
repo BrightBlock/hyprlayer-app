@@ -1973,7 +1973,6 @@ enum Spawned {
         outcome: Outcome,
         child: Box<Child>,
     },
-    /// The binary could not be run or exited during startup.
     Failed {
         outcome: Outcome,
     },
