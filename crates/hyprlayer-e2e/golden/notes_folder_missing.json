@@ -315,12 +315,37 @@
       "guards": [
         {
           "evidence": {
+            "code:desktop_ini": {
+              "cloneMatched": true,
+              "importOk": false,
+              "outsideClean": true
+            },
+            "code:extra_link": {
+              "cloneMatched": true,
+              "importOk": false,
+              "outsideClean": true
+            },
+            "code:leftover_new_shared": {
+              "cloneMatched": true,
+              "importOk": false,
+              "outsideClean": true
+            },
             "code:link_into_notes": {
               "cloneMatched": true,
               "importOk": true,
               "outsideClean": true
             },
             "code:none": {
+              "cloneMatched": true,
+              "importOk": false,
+              "outsideClean": true
+            },
+            "code:old_user": {
+              "cloneMatched": true,
+              "importOk": false,
+              "outsideClean": true
+            },
+            "code:only_leftover_new_user": {
               "cloneMatched": true,
               "importOk": false,
               "outsideClean": true
@@ -345,6 +370,24 @@
               "importOk": true,
               "outsideClean": true
             },
+            "healthy:desktop_ini": {
+              "cloneMatched": true,
+              "importOk": true,
+              "outsideClean": true,
+              "workstreamOk": true
+            },
+            "healthy:extra_link": {
+              "cloneMatched": true,
+              "importOk": true,
+              "outsideClean": true,
+              "workstreamOk": true
+            },
+            "healthy:leftover_new_shared": {
+              "cloneMatched": true,
+              "importOk": true,
+              "outsideClean": true,
+              "workstreamOk": true
+            },
             "healthy:link_into_notes": {
               "cloneMatched": true,
               "importOk": true,
@@ -354,6 +397,18 @@
               "cloneMatched": true,
               "importOk": true,
               "outsideClean": true
+            },
+            "healthy:old_user": {
+              "cloneMatched": true,
+              "importOk": true,
+              "outsideClean": true,
+              "workstreamOk": true
+            },
+            "healthy:only_leftover_new_user": {
+              "cloneMatched": true,
+              "importOk": true,
+              "outsideClean": true,
+              "workstreamOk": true
             },
             "healthy:plain_file": {
               "cloneMatched": true,
@@ -375,12 +430,37 @@
               "importOk": true,
               "outsideClean": true
             },
+            "missing:desktop_ini": {
+              "cloneMatched": true,
+              "importOk": false,
+              "outsideClean": true
+            },
+            "missing:extra_link": {
+              "cloneMatched": true,
+              "importOk": false,
+              "outsideClean": true
+            },
+            "missing:leftover_new_shared": {
+              "cloneMatched": true,
+              "importOk": false,
+              "outsideClean": true
+            },
             "missing:link_into_notes": {
               "cloneMatched": true,
               "importOk": true,
               "outsideClean": true
             },
             "missing:none": {
+              "cloneMatched": true,
+              "importOk": false,
+              "outsideClean": true
+            },
+            "missing:old_user": {
+              "cloneMatched": true,
+              "importOk": false,
+              "outsideClean": true
+            },
+            "missing:only_leftover_new_user": {
               "cloneMatched": true,
               "importOk": false,
               "outsideClean": true
@@ -411,6 +491,19 @@
         }
       ],
       "step": "importing or cloning repos with existing thoughts layouts matches main across notes states"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "e2eBack": true,
+            "oldGone": true
+          },
+          "guard": "relinking removes the old user's link and restores the current user's link",
+          "ok": true
+        }
+      ],
+      "step": "relinking a mapped project replaces an old user's link instead of leaving it behind"
     }
   ]
 }
