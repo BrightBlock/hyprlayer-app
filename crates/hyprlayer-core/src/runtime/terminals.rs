@@ -473,9 +473,11 @@ impl TerminalService<'_> {
                 }
                 self.runtime.lead_codex_sign_in.clear_attempt(&terminal_id);
                 session.wait_exited().await;
+                let _ = self.runtime.lead_codex_sign_in.settle();
             }
             ActiveSignIn::Stopping(session) => {
                 session.wait_exited().await;
+                let _ = self.runtime.lead_codex_sign_in.settle();
             }
             ActiveSignIn::None => {}
         }
@@ -494,10 +496,10 @@ impl TerminalService<'_> {
             return Ok(None);
         }
         let homes = LeadCodexHomes::of(self.runtime);
-        let (codex_home, auth_mtime_before) = blocking(move || {
+        let (codex_home, auth_before) = blocking(move || {
             let home = homes.own_home()?;
-            let mtime = crate::runtime::sessions::lead_codex_home::auth_mtime(&home);
-            Ok((home, mtime))
+            let stamp = crate::runtime::sessions::lead_codex_home::auth_stamp(&home);
+            Ok((home, stamp))
         })
         .await?;
         let args = ["login", "-c", codex::FILE_SIGN_IN].map(str::to_string);
@@ -529,7 +531,7 @@ impl TerminalService<'_> {
         let lease = self.runtime.lead_codex_sign_in.record_attempt(
             terminal_id.clone(),
             codex_home,
-            auth_mtime_before,
+            auth_before,
             session.clone(),
         );
         let mut attachment = self.register_with_id(terminal_id, session).await;

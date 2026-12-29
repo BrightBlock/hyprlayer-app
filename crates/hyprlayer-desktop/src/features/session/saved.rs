@@ -26,10 +26,20 @@ impl<T: Serialize + Send + 'static> Saved<T> {
         T: DeserializeOwned + Default,
     {
         let path = config_dir.join(name);
-        let value = std::fs::read(&path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
+        let value = match std::fs::read(&path) {
+            Ok(bytes) => match serde_json::from_slice(&bytes) {
+                Ok(value) => value,
+                Err(e) => {
+                    set_aside(&path, &e);
+                    T::default()
+                }
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => T::default(),
+            Err(e) => {
+                log::warn!("could not read {}: {e}", path.display());
+                T::default()
+            }
+        };
         let pending: Arc<Mutex<Option<T>>> = Arc::default();
         let write_lock: Arc<Mutex<()>> = Arc::default();
         let (notify, mut rx) = unbounded_channel();
@@ -63,8 +73,45 @@ impl<T: Serialize + Send + 'static> Saved<T> {
         let _ = self.notify.send(());
     }
 
+    pub fn save_now(&self, value: T) {
+        *self.pending.lock().unwrap_or_else(|e| e.into_inner()) = Some(value);
+        self.flush();
+    }
+
     pub fn flush(&self) {
         write_pending(&self.path, &self.pending, &self.write_lock);
+    }
+}
+
+fn set_aside(path: &Path, err: &serde_json::Error) {
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("saved");
+    let ext = path.extension().and_then(|s| s.to_str());
+    let candidate = |n: usize| {
+        let suffix = match n {
+            0 => "damaged".to_string(),
+            n => format!("damaged-{n}"),
+        };
+        let name = match ext {
+            Some(ext) => format!("{stem}.{suffix}.{ext}"),
+            None => format!("{stem}.{suffix}"),
+        };
+        path.with_file_name(name)
+    };
+    let aside = (0usize..)
+        .map(candidate)
+        .find(|target| !target.exists())
+        .unwrap_or_else(|| candidate(0));
+    match std::fs::rename(path, &aside) {
+        Ok(()) => log::warn!(
+            "{} is damaged ({err}); moved aside to {}",
+            path.display(),
+            aside.display()
+        ),
+        Err(e) => log::warn!(
+            "{} is damaged ({err}); could not move aside to {}: {e}",
+            path.display(),
+            aside.display()
+        ),
     }
 }
 

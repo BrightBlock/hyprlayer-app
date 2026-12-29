@@ -525,6 +525,12 @@ impl Guard {
     }
 }
 
+pub(super) fn is_guard(thoughts: &Path) -> bool {
+    let dot_git = thoughts.join(".git");
+    real_folder(&dot_git).unwrap_or(false)
+        && (is_ours(thoughts, &dot_git) || is_half_made(&dot_git))
+}
+
 fn is_ours(thoughts: &Path, dot_git: &Path) -> bool {
     let empty = Repository::open(thoughts).is_ok_and(|repo| {
         repo.references()

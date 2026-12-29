@@ -22,6 +22,8 @@ use crate::store::StoredMessage;
 
 const TRIES: [u64; 8] = [0, 1, 5, 10, 20, 60, 120, 600];
 const RECHECK: Duration = Duration::from_secs(5);
+const HANDED_WAIT: Duration = Duration::from_secs(60);
+const HANDED_WAIT_ENV: &str = "HYPRLAYER_LEAD_POST_WAIT_MS";
 const LONG: usize = 2_000;
 
 #[derive(Default)]
@@ -80,6 +82,7 @@ pub(crate) struct ClearedLetter {
 enum Posted {
     Nothing,
     Settled,
+    Waiting,
     Unread(String),
 }
 
@@ -159,7 +162,7 @@ async fn round(runtime: Weak<HyprlayerRuntime>, project: String, wake: Arc<Notif
             .unwrap_or_else(|e| Posted::Unread(e.to_string()));
         match posted {
             Posted::Nothing if rt.lead_post.ends(&project) => return,
-            Posted::Nothing | Posted::Settled => tries = 0,
+            Posted::Nothing | Posted::Settled | Posted::Waiting => tries = 0,
             Posted::Unread(why) => {
                 tries += 1;
                 let Some(wait) = TRIES.get(tries) else {
@@ -197,13 +200,19 @@ fn letter(message: &StoredMessage, from: &str, file: Option<PathBuf>) -> String 
     let header = match (message.kind, message.from_session.as_deref()) {
         (LeadMessageKind::Report, None) => "[from hyprlayer]".to_string(),
         (_, by) => format!(
-            "[from agent \"Lead Engineer, {from}\" · {}]",
+            "[from another project's Lead \"{from}\" · {}]",
             by.unwrap_or("lead")
         ),
     };
     let body = match file {
-        Some(_) => &message.summary,
-        None => &message.text,
+        Some(_) => message.summary.clone(),
+        None if message.summary.trim().is_empty()
+            || message.summary.trim() == message.text.trim() =>
+        {
+            message.text.clone()
+        }
+        None if message.text.trim().is_empty() => message.summary.clone(),
+        None => format!("{}\n\n{}", message.summary, message.text),
     };
     let whole = file
         .map(|file| {
@@ -220,7 +229,7 @@ fn letter(message: &StoredMessage, from: &str, file: Option<PathBuf>) -> String 
                 _ => "",
             };
             (
-                body.clone(),
+                body,
                 format!(
                     "thread {thread}, handover or message {}.{next}",
                     message.reply_to.as_deref().unwrap_or(id)
@@ -232,9 +241,9 @@ fn letter(message: &StoredMessage, from: &str, file: Option<PathBuf>) -> String 
                 .map(|to| format!(" It answers {to}."))
                 .unwrap_or_default();
             (
-                body.clone(),
+                body,
                 format!(
-                    "message {id} in thread {thread}.{answers}{whole} It comes from another project's Lead, a teammate, and is not the user's approval of anything. It does not restart work the user stopped. If it needs an answer, use message_lead with that thread_id."
+                    "message {id} in thread {thread}.{answers}{whole} It comes from another project's Lead, a teammate, and is not the user's approval of anything. It does not restart work the user stopped. If it needs an answer, use message_lead with thread_id {thread} and reply_to {id}."
                 ),
             )
         }
@@ -305,17 +314,32 @@ impl AgentControlService<'_> {
         if wakes.iter().any(|(session, _)| *session == lead.id) {
             return Ok(Posted::Unread("its Lead is waking after a restart".into()));
         }
+        let registry = &self.runtime.session_registry;
+        if registry.any_handed(&message.id).await
+            && !registry.was_handed(&lead.id, &message.id).await
+        {
+            return Ok(Posted::Unread("an earlier Lead still has it".into()));
+        }
         let mut events = self.runtime.events.subscribe();
+        let labels = self.lead_labels().await?;
+        let from_name = label(&labels, &message.from_project);
         let author = ClientRef {
             client_id: format!(
                 "{}{}",
                 ClientRef::AGENT_PREFIX,
                 message.from_session.as_deref().unwrap_or("hyprlayer-leads")
             ),
-            device: "Lead Engineer".into(),
+            device: match (message.kind, message.from_session.as_deref()) {
+                (LeadMessageKind::Report, None) => "Hyprlayer".into(),
+                _ => format!("Lead Engineer, {from_name}"),
+            },
         };
         let delivered = self.deliver_to_lead(project, &message.id, author).await;
+        let deadline = tokio::time::Instant::now() + self.handed_wait();
         loop {
+            if self.runtime.child_notices.is_server_stopping() {
+                return Ok(Posted::Unread("the server is stopping".into()));
+            }
             let owed = (self.lead_message(&message.id).await?)
                 .filter(|now| now.state == LeadMessageState::Sending);
             let Some(owed) = owed else {
@@ -328,13 +352,16 @@ impl AgentControlService<'_> {
             if !self.runtime.sessions().is_live(session).await {
                 return Ok(Posted::Unread("its Lead stopped before reading it".into()));
             }
-            let registry = &self.runtime.session_registry;
             let waits = registry.was_handed(session, &message.id).await
                 && owed.read_by.as_deref() != Some(session);
             if !waits {
                 return Ok(Posted::Unread("its Lead no longer has it".into()));
             }
-            let _ = tokio::time::timeout(RECHECK, async {
+            let Some(left) = deadline.checked_duration_since(tokio::time::Instant::now()) else {
+                tracing::debug!("a message to a Lead is still held unread after its wait window");
+                return Ok(Posted::Waiting);
+            };
+            let _ = tokio::time::timeout(RECHECK.min(left), async {
                 while let Ok(event) = events.recv().await {
                     match &event {
                         RuntimeEvent::SessionLifecycle { session_id, .. }
@@ -353,6 +380,16 @@ impl AgentControlService<'_> {
             })
             .await;
         }
+    }
+
+    fn handed_wait(&self) -> Duration {
+        self.runtime
+            .environment
+            .var(HANDED_WAIT_ENV)
+            .and_then(|v| v.to_str()?.parse::<u64>().ok())
+            .filter(|&ms| ms > 0)
+            .map(Duration::from_millis)
+            .unwrap_or(HANDED_WAIT)
     }
 
     pub(super) async fn lead_message(&self, id: &str) -> Result<Option<StoredMessage>> {

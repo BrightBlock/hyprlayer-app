@@ -19,10 +19,34 @@ const REFUSE_LINK_ENV: &str = "HYPRLAYER_REFUSE_LEAD_CODEX_LINK";
 // WHY: a thread is stored in the home it began in, so a Lead stays there when links work later.
 const OWN_SIGN_IN: &str = "own-sign-in";
 const LAST_LAUNCH: &str = "last-launch";
+const SETTLED_PRESS: &str = "settled-press.json";
 
 // WHY: Linux coarse file timestamps can lag wall time by a tick, and whole-second filesystems round mtime.
 const FINE_MTIME_MARGIN: Duration = Duration::from_millis(15);
 const COARSE_MTIME_MARGIN: Duration = Duration::from_secs(2);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct AuthStamp {
+    mtime_secs: u64,
+    mtime_nanos: u32,
+    len: u64,
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+}
+
+impl AuthStamp {
+    fn mtime(self) -> Option<SystemTime> {
+        UNIX_EPOCH.checked_add(Duration::new(self.mtime_secs, self.mtime_nanos))
+    }
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+struct PersistedPress {
+    auth_stamp: Option<AuthStamp>,
+    rejected_stamp: Option<AuthStamp>,
+}
 
 #[derive(Clone)]
 pub(super) struct CodexLeadAuth {
@@ -34,11 +58,14 @@ pub(super) struct CodexLeadAuth {
 
 #[derive(Clone, Copy)]
 enum HomeRejection {
-    ForAuthMtime {
+    ForAuth {
         auth_mtime: SystemTime,
+        auth_stamp: AuthStamp,
         rejected_at: SystemTime,
     },
-    AfterSettledPress,
+    AfterSettledPress {
+        auth_stamp: AuthStamp,
+    },
 }
 
 #[derive(Default)]
@@ -64,6 +91,7 @@ pub(crate) struct LeadCodexSignInGate {
 struct SignInGateState {
     seq: u64,
     attempt: Option<SignInAttempt>,
+    stopping: Vec<StoppingAttempt>,
     homes: HashMap<PathBuf, HomeGateState>,
     log_cache: Option<CachedLogTail>,
 }
@@ -71,24 +99,42 @@ struct SignInGateState {
 struct SignInAttempt {
     terminal_id: String,
     home: PathBuf,
-    auth_mtime_before: Option<SystemTime>,
+    auth_before: Option<AuthStamp>,
     session: Arc<PtySession>,
     lease: Weak<SignInLease>,
 }
 
+struct StoppingAttempt {
+    home: PathBuf,
+    auth_before: Option<AuthStamp>,
+    session: Arc<PtySession>,
+}
+
 pub(crate) struct SignInLease {
     session: Arc<PtySession>,
+    gate: Weak<LeadCodexSignInGate>,
 }
 
 impl Drop for SignInLease {
     fn drop(&mut self) {
-        if self.session.exited().is_none() {
-            let session = self.session.clone();
-            if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                handle.spawn_blocking(move || session.kill());
-            } else {
-                std::thread::spawn(move || session.kill());
+        if self.session.exited().is_some() {
+            if let Some(gate) = self.gate.upgrade() {
+                let _ = gate.settle();
             }
+            return;
+        }
+        let session = self.session.clone();
+        let gate = self.gate.clone();
+        let finish = move || {
+            session.kill();
+            if let Some(gate) = gate.upgrade() {
+                let _ = gate.settle();
+            }
+        };
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn_blocking(finish);
+        } else {
+            std::thread::spawn(finish);
         }
     }
 }
@@ -113,22 +159,58 @@ impl SignInGateState {
         let entry = self.homes.entry(home_key(home)).or_default();
         entry.rejection = None;
         entry.settled_press_seq = None;
+        clear_persisted_press(home);
     }
 
-    fn settle(&mut self) -> ActiveSignIn {
+    fn settle_stopping(&mut self) {
+        let mut still_running = Vec::new();
+        for attempt in std::mem::take(&mut self.stopping) {
+            if let Some(code) = attempt.session.exited() {
+                let saved_new_auth = auth_stamp(&attempt.home)
+                    .is_some_and(|after| Some(after) != attempt.auth_before);
+                if code == Some(0) || saved_new_auth {
+                    self.clear_home(&attempt.home);
+                }
+            } else {
+                still_running.push(attempt);
+            }
+        }
+        self.stopping = still_running;
+    }
+
+    fn settle_exited(&mut self) {
+        self.settle_stopping();
         let Some(attempt) = self.attempt.as_ref() else {
-            return ActiveSignIn::None;
+            return;
         };
         let saved_new_auth =
-            auth_mtime(&attempt.home).is_some_and(|after| Some(after) != attempt.auth_mtime_before);
+            auth_stamp(&attempt.home).is_some_and(|after| Some(after) != attempt.auth_before);
         if let Some(code) = attempt.session.exited() {
             let home = attempt.home.clone();
             self.attempt = None;
             if code == Some(0) || saved_new_auth {
                 self.clear_home(&home);
             }
-            return ActiveSignIn::None;
+            return;
         }
+        if attempt.lease.strong_count() == 0 {
+            let attempt = self.attempt.take().expect("checked above");
+            if saved_new_auth {
+                self.clear_home(&attempt.home);
+            }
+            self.stopping.push(StoppingAttempt {
+                home: attempt.home,
+                auth_before: attempt.auth_before,
+                session: attempt.session,
+            });
+        }
+    }
+
+    fn settle(&mut self) -> ActiveSignIn {
+        self.settle_exited();
+        let Some(attempt) = self.attempt.as_ref() else {
+            return ActiveSignIn::None;
+        };
         if let Some(lease) = attempt.lease.upgrade() {
             return ActiveSignIn::Running {
                 terminal_id: attempt.terminal_id.clone(),
@@ -136,12 +218,18 @@ impl SignInGateState {
                 lease,
             };
         }
-        let home = attempt.home.clone();
+        let attempt = self.attempt.take().expect("checked above");
+        let saved_new_auth =
+            auth_stamp(&attempt.home).is_some_and(|after| Some(after) != attempt.auth_before);
         let session = attempt.session.clone();
-        self.attempt = None;
         if saved_new_auth {
-            self.clear_home(&home);
+            self.clear_home(&attempt.home);
         }
+        self.stopping.push(StoppingAttempt {
+            home: attempt.home,
+            auth_before: attempt.auth_before,
+            session: attempt.session,
+        });
         ActiveSignIn::Stopping(session)
     }
 }
@@ -167,42 +255,68 @@ impl LeadCodexSignInGate {
 
     pub(crate) fn clear_attempt(&self, terminal_id: &str) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.settle_stopping();
         if state
             .attempt
             .as_ref()
             .is_some_and(|a| a.terminal_id == terminal_id)
             && let Some(attempt) = state.attempt.take()
-            && auth_mtime(&attempt.home)
-                .is_some_and(|after| Some(after) != attempt.auth_mtime_before)
         {
-            state.clear_home(&attempt.home);
+            let saved_new_auth =
+                auth_stamp(&attempt.home).is_some_and(|after| Some(after) != attempt.auth_before);
+            match attempt.session.exited() {
+                Some(code) => {
+                    if code == Some(0) || saved_new_auth {
+                        state.clear_home(&attempt.home);
+                    }
+                }
+                None => {
+                    if saved_new_auth {
+                        state.clear_home(&attempt.home);
+                    }
+                    state.stopping.push(StoppingAttempt {
+                        home: attempt.home,
+                        auth_before: attempt.auth_before,
+                        session: attempt.session,
+                    });
+                }
+            }
         }
     }
 
     pub(crate) fn record_attempt(
-        &self,
+        self: &Arc<Self>,
         terminal_id: String,
         home: PathBuf,
-        auth_mtime_before: Option<SystemTime>,
+        auth_before: Option<AuthStamp>,
         session: Arc<PtySession>,
     ) -> Arc<SignInLease> {
         let lease = Arc::new(SignInLease {
             session: session.clone(),
+            gate: Arc::downgrade(self),
         });
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.attempt = Some(SignInAttempt {
             terminal_id,
             home,
-            auth_mtime_before,
-            session,
+            auth_before,
+            session: session.clone(),
             lease: Arc::downgrade(&lease),
+        });
+        drop(state);
+        let gate = Arc::downgrade(self);
+        tokio::spawn(async move {
+            session.wait_exited().await;
+            if let Some(gate) = gate.upgrade() {
+                let _ = gate.settle();
+            }
         });
         lease
     }
 
     pub(crate) fn note_settled_press(&self, home: &Path) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let _ = state.settle();
+        state.settle_exited();
         let key = home_key(home);
         if state
             .homes
@@ -213,22 +327,48 @@ impl LeadCodexSignInGate {
         }
         let seq = state.next_seq();
         state.homes.entry(key).or_default().settled_press_seq = Some(seq);
+        if read_persisted_press(home).is_none_or(|p| p.rejected_stamp.is_none()) {
+            write_persisted_press(
+                home,
+                &PersistedPress {
+                    auth_stamp: auth_stamp(home),
+                    rejected_stamp: None,
+                },
+            );
+        }
     }
 
     pub(super) fn mark_rejected(&self, auth: &CodexLeadAuth) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let _ = state.settle();
+        state.settle_exited();
         let key = home_key(&auth.home);
-        if state
+        let in_mem_press = state
             .homes
             .get(&key)
-            .and_then(|entry| entry.settled_press_seq)
-            .is_some_and(|press_seq| auth.launch_seq > press_seq)
-        {
-            state.homes.entry(key).or_default().rejection = Some(HomeRejection::AfterSettledPress);
+            .and_then(|entry| entry.settled_press_seq);
+        let after_press = match in_mem_press {
+            Some(press_seq) => auth.launch_seq > press_seq,
+            None => read_persisted_press(&auth.home).is_some_and(|press| {
+                press.auth_stamp.is_some_and(|stamp| {
+                    auth.auth_mtime.is_some() && auth.auth_mtime == stamp.mtime()
+                })
+            }),
+        };
+        if after_press {
+            if let Some(stamp) = auth_stamp(&auth.home) {
+                state.homes.entry(key).or_default().rejection =
+                    Some(HomeRejection::AfterSettledPress { auth_stamp: stamp });
+                write_persisted_press(
+                    &auth.home,
+                    &PersistedPress {
+                        auth_stamp: Some(stamp),
+                        rejected_stamp: Some(stamp),
+                    },
+                );
+            }
             return;
         }
-        let Some(current_mtime) = auth_mtime(&auth.home) else {
+        let Some((current_mtime, current_stamp)) = auth_meta(&auth.home) else {
             return;
         };
         if auth.auth_mtime != Some(current_mtime) {
@@ -241,15 +381,16 @@ impl LeadCodexSignInGate {
         {
             return;
         }
-        state.homes.entry(key).or_default().rejection = Some(HomeRejection::ForAuthMtime {
+        state.homes.entry(key).or_default().rejection = Some(HomeRejection::ForAuth {
             auth_mtime: current_mtime,
+            auth_stamp: current_stamp,
             rejected_at: now,
         });
     }
 
     pub(crate) fn mark_working(&self, home: &Path) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let _ = state.settle();
+        state.settle_exited();
         state.clear_home(home);
     }
 
@@ -257,27 +398,42 @@ impl LeadCodexSignInGate {
         &self,
         home: &Path,
         current_mtime: SystemTime,
+        current_stamp: AuthStamp,
         now: SystemTime,
         margin: Duration,
     ) -> bool {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let _ = state.settle();
-        let Some(entry) = state.homes.get_mut(&home_key(home)) else {
-            return false;
-        };
-        match entry.rejection {
-            None => false,
-            Some(HomeRejection::AfterSettledPress) => true,
-            Some(HomeRejection::ForAuthMtime {
+        state.settle_exited();
+        let key = home_key(home);
+        match state.homes.get(&key).and_then(|entry| entry.rejection) {
+            Some(HomeRejection::AfterSettledPress { auth_stamp }) => {
+                if auth_stamp != current_stamp {
+                    state.clear_home(home);
+                    return false;
+                }
+                true
+            }
+            Some(HomeRejection::ForAuth {
                 auth_mtime,
+                auth_stamp,
                 rejected_at,
             }) => {
-                if auth_mtime != current_mtime {
-                    entry.rejection = None;
+                if auth_mtime != current_mtime || auth_stamp != current_stamp {
+                    if let Some(entry) = state.homes.get_mut(&key) {
+                        entry.rejection = None;
+                    }
                     return false;
                 }
                 is_after(rejected_at, current_mtime, now, margin)
             }
+            None => match read_persisted_press(home).and_then(|p| p.rejected_stamp) {
+                Some(stamp) if stamp == current_stamp => true,
+                Some(_) => {
+                    state.clear_home(home);
+                    false
+                }
+                None => false,
+            },
         }
     }
 
@@ -558,11 +714,55 @@ fn leads_to(link: &Path, auth: &Path) -> bool {
             .unwrap_or(false)
 }
 
-pub(crate) fn auth_mtime(home: &Path) -> Option<SystemTime> {
-    std::fs::symlink_metadata(home.join("auth.json"))
+fn auth_meta(home: &Path) -> Option<(SystemTime, AuthStamp)> {
+    let meta = std::fs::symlink_metadata(home.join("auth.json"))
         .ok()
-        .filter(|meta| !is_link(meta) && meta.is_file())
-        .and_then(|meta| meta.modified().ok())
+        .filter(|meta| !is_link(meta) && meta.is_file())?;
+    let mtime = meta.modified().ok()?;
+    let since = mtime.duration_since(UNIX_EPOCH).unwrap_or_default();
+    #[cfg(unix)]
+    let (dev, ino) = {
+        use std::os::unix::fs::MetadataExt;
+        (meta.dev(), meta.ino())
+    };
+    Some((
+        mtime,
+        AuthStamp {
+            mtime_secs: since.as_secs(),
+            mtime_nanos: since.subsec_nanos(),
+            len: meta.len(),
+            #[cfg(unix)]
+            dev,
+            #[cfg(unix)]
+            ino,
+        },
+    ))
+}
+
+pub(crate) fn auth_stamp(home: &Path) -> Option<AuthStamp> {
+    auth_meta(home).map(|(_, stamp)| stamp)
+}
+
+pub(crate) fn auth_mtime(home: &Path) -> Option<SystemTime> {
+    auth_meta(home).map(|(mtime, _)| mtime)
+}
+
+fn read_persisted_press(home: &Path) -> Option<PersistedPress> {
+    let bytes = std::fs::read(home.join(SETTLED_PRESS)).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn write_persisted_press(home: &Path, press: &PersistedPress) {
+    let Ok(bytes) = serde_json::to_vec(press) else {
+        return;
+    };
+    let path = home.join(SETTLED_PRESS);
+    let tmp = path.with_extension("json.tmp");
+    let _ = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, &path));
+}
+
+fn clear_persisted_press(home: &Path) {
+    let _ = std::fs::remove_file(home.join(SETTLED_PRESS));
 }
 
 pub(super) fn record_last_launch(lead_dir: &Path, started_at: SystemTime) {
@@ -706,12 +906,12 @@ impl SessionService<'_> {
         let db = self.runtime.db.clone();
         let gate = self.runtime.lead_codex_sign_in.clone();
         blocking(move || {
-            let Some(current_mtime) = auth_mtime(&home) else {
+            let Some((current_mtime, current_stamp)) = auth_meta(&home) else {
                 return Ok(false);
             };
             let now = SystemTime::now();
             let margin = mtime_margin(&home, current_mtime);
-            if gate.is_rejected_for(&home, current_mtime, now, margin) {
+            if gate.is_rejected_for(&home, current_mtime, current_stamp, now, margin) {
                 return Ok(true);
             }
             let rev = db.session_events_rev();

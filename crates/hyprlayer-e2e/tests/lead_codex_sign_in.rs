@@ -631,6 +631,78 @@ async fn lead_codex_sign_in() {
         clock_step.clone(),
     );
 
+    j.step("a settled press survives a server restart, and swapping the stand-in login by hand clears a refused mark");
+    let restarted = c
+        .restart_session_stream(next.clone(), None, None, None)
+        .await
+        .expect("restart for persisted press");
+    message_lead(&mut j, &c, &first, "E2E_PERSIST_WARM")
+        .await
+        .expect("warm persist");
+    turns_done(&c, &next, 21).await;
+    drop(restarted);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&auth_path)
+        .expect("open stand-in auth.json")
+        .set_modified(std::time::SystemTime::now() + Duration::from_secs(3600))
+        .expect("date stand-in auth.json ahead");
+    codex_lead_stub::expire_sign_in(&sandbox);
+    message_lead(&mut j, &c, &first, "E2E_PERSIST_FAIL_1")
+        .await
+        .expect("persist fail 1");
+    turns_done(&c, &next, 22).await;
+    let logins_before = codex_lead_stub::logins(&sandbox).len();
+    let persist_press1 = sign_in(&c).await;
+    let logins_after_persist_press1 = codex_lead_stub::logins(&sandbox).len() - logins_before;
+    server.shutdown(&c).await;
+    let server = Server::start(&sandbox).await;
+    let c = server.client();
+    message_lead(&mut j, &c, &first, "E2E_PERSIST_FAIL_2")
+        .await
+        .expect("persist fail 2");
+    turns_done(&c, &next, 23).await;
+    server.shutdown(&c).await;
+    let server = Server::start(&sandbox).await;
+    let c = server.client();
+    let status_after_restart_refusal = status(&mut j, &c, &next).await;
+    let swapped_body = r#"{"stand-in":"swapped-by-hand","version":2}"#;
+    let swap_tmp = own_home.join("auth.json.swap");
+    std::fs::write(&swap_tmp, swapped_body).expect("write stand-in swap");
+    std::fs::rename(&swap_tmp, &auth_path).expect("swap stand-in auth.json");
+    codex_lead_stub::clear_control(&sandbox, "expired");
+    let status_after_swap = status(&mut j, &c, &next).await;
+    let swap_press_exit = sign_in(&c).await;
+    let logins_after_swap = codex_lead_stub::logins(&sandbox).len() - logins_before;
+    let swap_kept = std::fs::read_to_string(&auth_path).is_ok_and(|raw| raw == swapped_body);
+    message_lead(&mut j, &c, &first, "E2E_AFTER_SWAP")
+        .await
+        .expect("run after swap");
+    turns_done(&c, &next, 24).await;
+    let persist_and_swap = json!({
+        "press1Exit": persist_press1,
+        "loginsAfterPress1": logins_after_persist_press1,
+        "statusAfterRestartRefusal": status_after_restart_refusal,
+        "statusAfterSwap": status_after_swap,
+        "swapPressExit": swap_press_exit,
+        "loginsAfterSwap": logins_after_swap,
+        "swapKept": swap_kept,
+    });
+    j.guard(
+        "the press and its refusal survive server restarts, and swapping the stand-in file by hand clears the refusal so the next press keeps it",
+        persist_and_swap
+            == json!({
+                "press1Exit": 0,
+                "loginsAfterPress1": 0,
+                "statusAfterRestartRefusal": { "own": true, "signedIn": false },
+                "statusAfterSwap": { "own": true, "signedIn": true },
+                "swapPressExit": 0,
+                "loginsAfterSwap": 0,
+                "swapKept": true,
+            }),
+        persist_and_swap.clone(),
+    );
+
     j.step("the shared home is a link to the user's codex home");
     stop(&mut j, &c, &next).await;
     std::fs::remove_dir_all(&own_home).expect("remove the shared home");

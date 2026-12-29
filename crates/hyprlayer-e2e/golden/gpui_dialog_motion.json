@@ -79,6 +79,32 @@
         }
       ],
       "step": "Project settings opens"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "create": [
+              true,
+              true,
+              true
+            ],
+            "remove": [
+              true,
+              true,
+              true
+            ],
+            "rename": [
+              true,
+              true,
+              true
+            ]
+          },
+          "guard": "all three dialogs reopen cleanly when triggered during fade-out",
+          "ok": true
+        }
+      ],
+      "step": "create, rename and remove dialogs reopen during their fade-out"
     }
   ]
 }

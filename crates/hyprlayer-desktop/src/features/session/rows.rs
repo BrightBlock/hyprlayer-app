@@ -687,8 +687,11 @@ fn introductions(items: &[TranscriptItem]) -> HashMap<&str, String> {
             } => [text.lines().next(), text.lines().next_back()]
                 .into_iter()
                 .flatten()
-                .filter(|line| line.starts_with("[from agent "))
-                .find_map(|line| AGENT.captures(line))
+                .filter(|line| {
+                    line.starts_with("[from agent ")
+                        || line.starts_with("[from another project's Lead ")
+                })
+                .find_map(|line| AGENT.captures(line).or_else(|| OTHER_LEAD.captures(line)))
                 .and_then(|header| {
                     let id = header.get(2)?.as_str();
                     Some((Some(id), None, header.get(1)?.as_str()))
@@ -1556,6 +1559,9 @@ static WAKE: LazyLock<Regex> = LazyLock::new(|| {
 static AGENT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"^\[from agent "(.*)" · ([^\]\s]+)\]$"#).expect("a valid pattern")
 });
+static OTHER_LEAD: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"^\[from another project's Lead "(.*)" · ([^\]\s]+)\]$"#).expect("a valid pattern")
+});
 static AGENT_REF: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"\b(session|terminal) ([0-9a-f][0-9a-f-]{7,})(?: "((?:[^"\\]|\\.)*)")?"#)
         .expect("a valid pattern")
@@ -1675,6 +1681,15 @@ fn parse_incoming(text: &str) -> Option<Incoming> {
                 links: Vec::new(),
             });
         }
+    }
+    if let Some(lead) = OTHER_LEAD.captures(header) {
+        return Some(Incoming {
+            kind: IncomingKind::Agent,
+            title: format!("Message from Lead Engineer, {}", &lead[1]),
+            body: without_spawner_note(&body),
+            ids: vec![lead[2].to_string()],
+            links: Vec::new(),
+        });
     }
     let agent = AGENT.captures(header)?;
     Some(from_agent(

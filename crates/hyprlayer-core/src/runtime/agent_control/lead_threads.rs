@@ -144,6 +144,7 @@ fn brief_for(
             )
         }),
         updated_at: heard.last()?.created_at,
+        last_seq: 0,
         ..brief(thread, labels, false)
     })
 }

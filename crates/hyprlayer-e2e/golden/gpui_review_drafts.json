@@ -238,6 +238,82 @@
         }
       ],
       "step": "a comment lands but its reply is lost, its line moves, and the app starts again"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "texts": [
+              "Its line goes",
+              "Keep me",
+              "Same body"
+            ]
+          },
+          "guard": "the failed draft is kept because its anchor text differs from the posted comment on that line",
+          "ok": true
+        }
+      ],
+      "step": "a failed draft on a changed line at the same number as an identical posted comment survives relaunch"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "cleared": true,
+            "restored": true
+          },
+          "guard": "the summary text returns in the submit box after relaunch and is cleared after submit",
+          "ok": true
+        }
+      ],
+      "step": "the submit box summary survives relaunch and clears once submitted"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "texts": [
+              "Its line goes",
+              "Keep me",
+              "Same body"
+            ]
+          },
+          "guard": "reopening without quit handlers does not bring back the draft that just sent",
+          "ok": true
+        }
+      ],
+      "step": "a kill right after sending a draft does not offer that draft again"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "bothArchived": true,
+            "keptAfterRelaunch": true,
+            "keptBeforeRelaunch": true,
+            "restoredVisible": true,
+            "returnedOnRestore": true,
+            "savedBoth": true,
+            "victimPruned": true
+          },
+          "guard": "restore updates the other window, X's draft survives, and Y's draft is pruned on relaunch",
+          "ok": true
+        }
+      ],
+      "step": "another client restoring a workstream preserves its draft, and deleting another prunes only the deleted one on relaunch"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "chatAside": "{damaged chat",
+            "reviewAside": "{damaged review"
+          },
+          "guard": "both damaged draft files are moved aside with their contents intact",
+          "ok": true
+        }
+      ],
+      "step": "damaged review and chat draft files are set aside instead of silently replaced"
     }
   ]
 }

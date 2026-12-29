@@ -21,7 +21,8 @@ const CAP: u32 = 20;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn leads_across_projects() {
-    let sandbox = Sandbox::new();
+    let mut sandbox = Sandbox::new();
+    sandbox.set_env("HYPRLAYER_LEAD_POST_WAIT_MS", "500");
     goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
     goal_stub::control(&sandbox, "lifecycle", "");
     codex_lead_stub::stage(&sandbox, env!("CARGO_BIN_EXE_codex_lead"));
@@ -123,13 +124,35 @@ async fn leads_across_projects() {
     decide(&mut j, &c, &question, LeadReviewDecision::Approve).await;
     let heard = arrives(&c, &maker, &question, IO).await;
     let letter = message_with(&c, &maker, &question).await;
+    let user_author = c
+        .get_session_log(maker.clone())
+        .await
+        .expect("get_session_log")
+        .into_iter()
+        .find_map(|entry| match entry.event {
+            SessionEvent::UserMessage { text, author, .. } if text.contains(&question) => {
+                author.map(|a| a.device)
+            }
+            _ => None,
+        });
     j.guard(
-        "the user's approval sends it, once, under the asking project's name",
+        "the user's approval sends it, once, under the asking project's name with summary, text and reply_to",
         heard
             && count(&c, &maker, &question).await == 1
-            && letter.starts_with("[from agent \"Lead Engineer, storefront\" · ")
-            && letter.contains("is not the user's approval of anything"),
-        json!({ "heard": heard, "header": letter.lines().next().unwrap_or_default() }),
+            && letter.starts_with("[from another project's Lead \"storefront\" · ")
+            && letter.contains("Asks which fields the order list returns.")
+            && letter.contains("Which fields does the order list return?")
+            && letter.contains(&format!("thread_id {thread} and reply_to {question}"))
+            && letter.contains("is not the user's approval of anything")
+            && user_author.as_deref() == Some("Lead Engineer, storefront"),
+        json!({
+            "heard": heard,
+            "header": letter.lines().next().unwrap_or_default(),
+            "hasSummary": letter.contains("Asks which fields the order list returns."),
+            "hasText": letter.contains("Which fields does the order list return?"),
+            "hasReplyTo": letter.contains(&format!("thread_id {thread} and reply_to {question}")),
+            "author": user_author,
+        }),
     );
 
     j.step("the other Lead asks back, and the user allows the rest of the thread");
@@ -299,6 +322,14 @@ async fn leads_across_projects() {
         &b.call("read_lead_thread", json!({ "thread_id": thread }))
             .await,
     );
+    let peers_after = parsed(&b.call("list_leads", json!({})).await);
+    let brief_seqs_zero = read["brief"]["lastSeq"] == json!(0)
+        && peers_after
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|p| p["threads"].as_array().into_iter().flatten())
+            .all(|t| t["lastSeq"] == json!(0));
     let order: Vec<String> = read["messages"]
         .as_array()
         .into_iter()
@@ -313,9 +344,11 @@ async fn leads_across_projects() {
         })
         .collect();
     j.guard(
-        "the other Lead reads the thread in order, without the message the user declined",
-        order.len() == 7 && !order.iter().any(|line| line.contains("declined")),
-        json!({ "thread": order }),
+        "the other Lead reads the thread in order, without the message the user declined, and briefs hide lastSeq",
+        order.len() == 7
+            && !order.iter().any(|line| line.contains("declined"))
+            && brief_seqs_zero,
+        json!({ "thread": order, "briefSeqsZero": brief_seqs_zero }),
     );
 
     j.step("with both Leads in bypass, work goes straight through, and a risky one comes back to the user");
@@ -718,10 +751,74 @@ async fn leads_across_projects() {
         json!({ "read": read, "ownFile": whole, "oldFile": place(&predecessor).exists() }),
     );
 
+    j.step("a busy Lead holding a message past the wait window keeps its round alive without counting retries");
+    let mut b = lead_mcp(&mut j, &sandbox, &maker, "$ORDERS_TOKEN_4", "").await;
+    stop_reading(&c, &sandbox, &orders, &maker).await;
+    let busy1 = parsed(
+        &a.call(
+            "message_lead",
+            json!({ "project": "orders-api", "summary": "First while busy." }),
+        )
+        .await,
+    );
+    let busy2 = parsed(
+        &a.call(
+            "message_lead",
+            json!({ "project": "orders-api", "summary": "Second while busy." }),
+        )
+        .await,
+    );
+    let [busy1_id, busy2_id] = [&busy1, &busy2].map(|sent| text(sent, "/id"));
+    j.alias(&busy1_id, "$BUSY_1");
+    j.alias(&busy2_id, "$BUSY_2");
+    let busy1_handed = eventually(IO, || held(&sandbox, &busy1_id)).await;
+    let busy_waited = eventually(IO, || {
+        std::fs::read_dir(&sandbox.logs)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|entry| {
+                std::fs::read_to_string(entry.path()).is_ok_and(|log| {
+                    log.contains("a message to a Lead is still held unread after its wait window")
+                })
+            })
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(1400)).await;
+    let busy_logged_unread = std::fs::read_dir(&sandbox.logs)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|entry| {
+            std::fs::read_to_string(entry.path()).is_ok_and(|log| {
+                log.contains("its Lead has not acknowledged it yet")
+                    || log.contains("a message to a Lead waits for it to run again")
+            })
+        });
+    let busy1_once =
+        held_count(&sandbox, &busy1_id) == 1 && count(&c, &maker, &busy1_id).await == 1;
+    release(&sandbox, &maker, "unread");
+    let quick = Duration::from_millis(2500);
+    let both_arrived =
+        arrives(&c, &maker, &busy1_id, quick).await && arrives(&c, &maker, &busy2_id, quick).await;
+    let both_once =
+        count(&c, &maker, &busy1_id).await == 1 && count(&c, &maker, &busy2_id).await == 1;
+    j.guard(
+        "after waiting across multiple windows while busy, both queued messages arrive promptly and once, with no failure notice",
+        busy1_handed && busy_waited && !busy_logged_unread && busy1_once && both_arrived && both_once,
+        json!({
+            "handed": busy1_handed,
+            "waited": busy_waited,
+            "loggedFailure": busy_logged_unread,
+            "onceWhileBusy": busy1_once,
+            "bothArrivedQuickly": both_arrived,
+            "bothOnce": both_once,
+        }),
+    );
+
     j.step(
         "the user lowers the Leads' mode, and the server restarts with a message unread by each",
     );
-    let mut b = lead_mcp(&mut j, &sandbox, &maker, "$ORDERS_TOKEN_4", "").await;
     stop_reading(&c, &sandbox, &shop, &asker).await;
     stop_reading(&c, &sandbox, &orders, &maker).await;
     let there = json!({ "project": "orders-api", "summary": "Can a total be negative?" });
@@ -733,6 +830,36 @@ async fn leads_across_projects() {
     j.alias(&there, "$TO_ORDERS");
     j.alias(&back, "$TO_SHOP");
     let handed = eventually(IO, || held(&sandbox, &there) && held(&sandbox, &back)).await;
+    let timed_out = eventually(IO, || {
+        std::fs::read_dir(&sandbox.logs)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|entry| {
+                std::fs::read_to_string(entry.path()).is_ok_and(|log| {
+                    log.contains("a message to a Lead is still held unread after its wait window")
+                })
+            })
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    let to_orders_held = held_count(&sandbox, &there);
+    let to_shop_held = held_count(&sandbox, &back);
+    let to_orders_log = count(&c, &maker, &there).await;
+    let to_shop_log = count(&c, &asker, &back).await;
+    let delivered_once =
+        to_orders_held == 1 && to_shop_held == 1 && to_orders_log == 1 && to_shop_log == 1;
+    j.guard(
+        "post_next stops waiting after its limit without delivering a held message twice",
+        handed && timed_out && delivered_once,
+        json!({
+            "timedOut": timed_out,
+            "toOrdersHeld": to_orders_held,
+            "toShopHeld": to_shop_held,
+            "toOrdersLog": to_orders_log,
+            "toShopLog": to_shop_log,
+        }),
+    );
     set_lead_mode(&mut j, &c, PermissionMode::Auto).await;
     let tokens = [token(&sandbox, &asker), token(&sandbox, &maker)];
     drop((a, b));
@@ -1058,6 +1185,10 @@ fn rows(sandbox: &Sandbox, table: &str) -> u32 {
 }
 
 fn held(sandbox: &Sandbox, message: &str) -> bool {
+    held_count(sandbox, message) > 0
+}
+
+fn held_count(sandbox: &Sandbox, message: &str) -> u32 {
     rusqlite::Connection::open(sandbox.app_data.join("hyprlayer.db"))
         .and_then(|db| {
             db.query_row(
@@ -1066,7 +1197,7 @@ fn held(sandbox: &Sandbox, message: &str) -> bool {
                 |row| row.get::<_, u32>(0),
             )
         })
-        .is_ok_and(|rows| rows > 0)
+        .unwrap_or(0)
 }
 
 async fn reviews_become(c: &RpcClient, wanted: &[String]) -> bool {
