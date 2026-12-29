@@ -1,5 +1,7 @@
+use std::collections::BTreeSet;
 use std::sync::Once;
 
+pub use hyprlayer_models::SkillsShTopic;
 use serde::{Deserialize, Serialize};
 
 use crate::env::{RuntimeEnvironment, https_or_loopback_http};
@@ -17,6 +19,8 @@ pub struct SkillSearchResult {
     pub source: String,
     pub skill_id: String,
     pub installs: Option<f64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_official: bool,
 }
 
 /// The skills.sh leaderboards its own site pages through (`/api/skills/{view}/{page}`).
@@ -61,6 +65,8 @@ struct Row {
     skill_id: String,
     #[serde(default)]
     installs: Option<f64>,
+    #[serde(default)]
+    is_official: Option<bool>,
 }
 
 /// The test knob accepts `https://` or loopback `http://`; anything else is ignored.
@@ -77,10 +83,34 @@ pub fn api_base(env: &RuntimeEnvironment) -> String {
     DEFAULT_API.to_string()
 }
 
+fn is_valid_owner(s: &str) -> bool {
+    (1..=39).contains(&s.len())
+        && !s.starts_with('-')
+        && !s.ends_with('-')
+        && !s.contains("--")
+        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+pub fn valid_owner(raw: &str) -> Option<&str> {
+    let owner = raw.trim();
+    is_valid_owner(owner).then_some(owner)
+}
+
 pub fn search_url(base: &str, query: &str, limit: u32) -> Result<String> {
     let url = reqwest::Url::parse_with_params(
         &format!("{}/api/search", base.trim_end_matches('/')),
         [("q", query), ("limit", &limit.to_string())],
+    )
+    .map_err(|e| CoreError::SkillFetchFailed {
+        detail: e.to_string(),
+    })?;
+    Ok(url.to_string())
+}
+
+pub fn search_owner_url(base: &str, query: &str, owner: &str, limit: u32) -> Result<String> {
+    let url = reqwest::Url::parse_with_params(
+        &format!("{}/api/search", base.trim_end_matches('/')),
+        [("q", query), ("owner", owner), ("limit", &limit.to_string())],
     )
     .map_err(|e| CoreError::SkillFetchFailed {
         detail: e.to_string(),
@@ -96,12 +126,215 @@ pub fn leaderboard_url(base: &str, view: SkillsShView, page: u32) -> String {
     )
 }
 
+pub fn topic_url(base: &str, topic: SkillsShTopic) -> String {
+    format!(
+        "{}/topic/{}",
+        base.trim_end_matches('/'),
+        topic.as_str()
+    )
+}
+
 pub fn parse_search(body: &str) -> Result<Vec<SkillSearchResult>> {
     Ok(parse(body)?.skills)
 }
 
+pub fn parse_owner_search(body: &str, owner: &str) -> Result<Vec<SkillSearchResult>> {
+    Ok(parse(body)?
+        .skills
+        .into_iter()
+        .filter(|row| {
+            row.source
+                .split_once('/')
+                .is_some_and(|(o, _)| o.eq_ignore_ascii_case(owner))
+        })
+        .collect())
+}
+
 pub fn parse_leaderboard(body: &str) -> Result<SkillLeaderboardPage> {
     parse(body)
+}
+
+pub fn parse_topic_page(body: &str) -> Result<Vec<SkillSearchResult>> {
+    let bytes = body.as_bytes();
+    let mut i = 0;
+    let mut seen = BTreeSet::new();
+    let mut rows = Vec::new();
+    while i < bytes.len() {
+        let Some(rel) = bytes[i..].iter().position(|&b| b == b'<') else {
+            break;
+        };
+        i += rel;
+        if bytes[i..].starts_with(b"<!--") {
+            i = skip_comment(bytes, i);
+            continue;
+        }
+        if starts_open_tag(bytes, i, b"script") {
+            i = skip_raw_element(bytes, i, b"script");
+            continue;
+        }
+        if starts_open_tag(bytes, i, b"style") {
+            i = skip_raw_element(bytes, i, b"style");
+            continue;
+        }
+        if bytes.get(i + 1).is_some_and(|b| b.eq_ignore_ascii_case(&b'a'))
+            && bytes.get(i + 2).is_some_and(u8::is_ascii_whitespace)
+        {
+            let (href, next) = parse_anchor_href(bytes, i + 2);
+            i = next;
+            if let Some((source, skill)) = href.and_then(parse_topic_href)
+                && seen.insert((source.clone(), skill.clone()))
+            {
+                rows.push(SkillSearchResult {
+                    name: skill.clone(),
+                    source,
+                    skill_id: skill,
+                    installs: None,
+                    is_official: false,
+                });
+            }
+            continue;
+        }
+        i += 1;
+    }
+    if rows.is_empty() {
+        return Err(CoreError::SkillSourceUnreadable {
+            detail: "topic page held no skill links".into(),
+        });
+    }
+    Ok(rows)
+}
+
+fn starts_open_tag(bytes: &[u8], at: usize, tag: &[u8]) -> bool {
+    let end = at + 1 + tag.len();
+    bytes
+        .get(at + 1..end)
+        .is_some_and(|slice| slice.eq_ignore_ascii_case(tag))
+        && bytes
+            .get(end)
+            .is_some_and(|&b| b.is_ascii_whitespace() || b == b'>' || b == b'/')
+}
+
+fn skip_comment(bytes: &[u8], start: usize) -> usize {
+    let from = start + 4;
+    bytes
+        .get(from..)
+        .and_then(|rest| rest.windows(3).position(|w| w == b"-->"))
+        .map_or(bytes.len(), |off| from + off + 3)
+}
+
+fn skip_raw_element(bytes: &[u8], start: usize, tag: &[u8]) -> usize {
+    let mut i = start + 1 + tag.len();
+    while i < bytes.len() {
+        let Some(rel) = bytes[i..].iter().position(|&b| b == b'<') else {
+            return bytes.len();
+        };
+        i += rel;
+        let name_start = i + 2;
+        let name_end = name_start + tag.len();
+        if bytes.get(i + 1) == Some(&b'/')
+            && bytes
+                .get(name_start..name_end)
+                .is_some_and(|slice| slice.eq_ignore_ascii_case(tag))
+            && bytes
+                .get(name_end)
+                .is_some_and(|&b| b.is_ascii_whitespace() || b == b'>' || b == b'/')
+        {
+            return bytes[name_end..]
+                .iter()
+                .position(|&b| b == b'>')
+                .map_or(bytes.len(), |gt| name_end + gt + 1);
+        }
+        i += 1;
+    }
+    bytes.len()
+}
+
+fn parse_anchor_href(bytes: &[u8], start: usize) -> (Option<&str>, usize) {
+    let mut pos = start;
+    let mut found = None;
+    while pos < bytes.len() {
+        while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+            pos += 1;
+        }
+        if pos >= bytes.len() {
+            break;
+        }
+        if bytes[pos] == b'>' {
+            pos += 1;
+            break;
+        }
+        if bytes[pos] == b'/' {
+            pos += 1;
+            continue;
+        }
+        let name_start = pos;
+        while pos < bytes.len()
+            && !bytes[pos].is_ascii_whitespace()
+            && !matches!(bytes[pos], b'=' | b'>' | b'/')
+        {
+            pos += 1;
+        }
+        if pos == name_start {
+            pos += 1;
+            continue;
+        }
+        let name = &bytes[name_start..pos];
+        while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+            pos += 1;
+        }
+        if pos < bytes.len() && bytes[pos] == b'=' {
+            pos += 1;
+            while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+                pos += 1;
+            }
+            let val = if pos < bytes.len() && matches!(bytes[pos], b'"' | b'\'') {
+                let quote = bytes[pos];
+                pos += 1;
+                let v_start = pos;
+                while pos < bytes.len() && bytes[pos] != quote {
+                    pos += 1;
+                }
+                let slice = &bytes[v_start..pos];
+                if pos < bytes.len() {
+                    pos += 1;
+                }
+                slice
+            } else {
+                let v_start = pos;
+                while pos < bytes.len() && !bytes[pos].is_ascii_whitespace() && bytes[pos] != b'>' {
+                    pos += 1;
+                }
+                &bytes[v_start..pos]
+            };
+            if found.is_none() && name.eq_ignore_ascii_case(b"href") {
+                found = std::str::from_utf8(val).ok();
+            }
+        }
+    }
+    (found, pos)
+}
+
+fn is_valid_skill_segment(s: &str) -> bool {
+    (1..=128).contains(&s.len())
+        && !s.starts_with('.')
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+fn parse_topic_href(href: &str) -> Option<(String, String)> {
+    let rest = href.strip_prefix('/')?;
+    let mut parts = rest.split('/');
+    let owner = parts.next()?;
+    let repo = parts.next()?;
+    let skill = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    if !is_valid_owner(owner) || !is_valid_skill_segment(skill) {
+        return None;
+    }
+    let source = parse_owner_repo(&format!("{owner}/{repo}"))?;
+    Some((source, skill.to_string()))
 }
 
 /// Rows whose `source` isn't `owner/repo` can't be cloned from GitHub and drop out.
@@ -119,6 +352,7 @@ fn parse(body: &str) -> Result<SkillLeaderboardPage> {
                 source: row.source,
                 skill_id: row.skill_id,
                 installs: row.installs,
+                is_official: row.is_official.unwrap_or(false),
             })
             .collect(),
         has_more: parsed.has_more,

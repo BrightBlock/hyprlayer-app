@@ -546,6 +546,12 @@ pub enum CoreError {
     #[error("The skill source refused the request (HTTP {status}).")]
     SkillSourceRefused { status: u16, detail: String },
 
+    #[error("Couldn't read skills from skills.sh.")]
+    SkillSourceUnreadable { detail: String },
+
+    #[error("That isn't a valid GitHub owner name.")]
+    SkillOwnerInvalid,
+
     #[error("{detail}")]
     SkillNotFoundInSource { detail: String },
 
@@ -1386,6 +1392,8 @@ impl CoreError {
             CoreError::SkillSourceInvalid { .. } => "skill_source_invalid",
             CoreError::SkillFetchFailed { .. } => "skill_fetch_failed",
             CoreError::SkillSourceRefused { .. } => "skill_source_refused",
+            CoreError::SkillSourceUnreadable { .. } => "skill_source_unreadable",
+            CoreError::SkillOwnerInvalid => "skill_owner_invalid",
             CoreError::SkillNotFoundInSource { .. } => "skill_not_found_in_source",
             CoreError::SkillTooLarge { .. } => "skill_too_large",
             CoreError::SkillNameInvalid { .. } => "skill_name_invalid",

@@ -142,12 +142,26 @@ struct SkillsShStub {
     addr: std::net::SocketAddr,
     requests: Arc<Mutex<Vec<String>>>,
     release: Arc<Notify>,
+    official_skip_mode: Arc<AtomicBool>,
+    hold_nextjs: Arc<AtomicBool>,
+    release_nextjs: Arc<Notify>,
 }
 
 async fn skills_sh_stub() -> SkillsShStub {
-    const PAGE_0: &str = r#"{"skills":[{"source":"code/skill-src","skillId":"demo","name":"demo","installs":3700000},{"source":"code/skill-src","skillId":"other","name":"other","installs":1200}],"total":3,"hasMore":true,"page":0}"#;
-    const PAGE_1: &str = r#"{"skills":[{"source":"code/skill-src","skillId":"third","name":"third","installs":40}],"total":3,"hasMore":false,"page":1}"#;
+    const PAGE_0: &str = r#"{"skills":[{"source":"code/skill-src","skillId":"demo","name":"demo","installs":3700000,"isOfficial":true},{"source":"code/skill-src","skillId":"other","name":"other","installs":1200,"isOfficial":false}],"total":3,"hasMore":true,"page":0}"#;
+    const PAGE_1: &str = r#"{"skills":[{"source":"code/skill-src","skillId":"third","name":"third","installs":40,"isOfficial":false}],"total":3,"hasMore":false,"page":1}"#;
+    const SKIP_PAGE_0: &str = r#"{"skills":[{"source":"code/skill-src","skillId":"other","name":"other","installs":1200,"isOfficial":false}],"total":4,"hasMore":true,"page":0}"#;
+    const SKIP_PAGE_1: &str = r#"{"skills":[{"source":"code/skill-src","skillId":"third","name":"third","installs":40,"isOfficial":false}],"total":4,"hasMore":true,"page":1}"#;
+    const SKIP_PAGE_2: &str = r#"{"skills":[{"source":"vercel-labs/skills","skillId":"official-pick","name":"official-pick","installs":9000,"isOfficial":true}],"total":4,"hasMore":true,"page":2}"#;
+    const SKIP_PAGE_3: &str = r#"{"skills":[{"source":"anthropics/skills","skillId":"official-next","name":"official-next","installs":5000,"isOfficial":true}],"total":4,"hasMore":false,"page":3}"#;
     const SEARCH: &str = r#"{"skills":[{"id":"code/skill-src/other","source":"code/skill-src","skillId":"other","name":"other","installs":1200}]}"#;
+    const SEARCH_KUBE: &str = r#"{"skills":[{"id":"code/skill-src/demo","source":"code/skill-src","skillId":"demo","name":"demo","installs":3700000}]}"#;
+    const OWNER_ALL: &str = r#"{"skills":[{"id":"vercel-labs/agent-skills/deploy-to-vercel","source":"vercel-labs/agent-skills","skillId":"deploy-to-vercel","name":"deploy-to-vercel","installs":241000},{"id":"vercel-labs/agent-skills/vercel-optimize","source":"vercel-labs/agent-skills","skillId":"vercel-optimize","name":"vercel-optimize","installs":174000}]}"#;
+    const OWNER_DEPLOY: &str = r#"{"skills":[{"id":"vercel-labs/agent-skills/deploy-to-vercel","source":"vercel-labs/agent-skills","skillId":"deploy-to-vercel","name":"deploy-to-vercel","installs":241000}]}"#;
+    const OWNER_EMPTY: &str = r#"{"skills":[]}"#;
+    const TOPIC_REACT: &str = r#"<!doctype html><html><body><a href="/vercel-labs/agent-skills/vercel-react-best-practices">r</a><a href="/shadcn/ui/shadcn">s</a></body></html>"#;
+    const TOPIC_NEXTJS: &str = r#"<!doctype html><html><body><a href="/vercel-labs/next-skills/next-best-practices">n</a></body></html>"#;
+    const TOPIC_EMPTY: &str = r#"<!doctype html><html><body><a href="/topic/react">none</a></body></html>"#;
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind the stub");
@@ -155,10 +169,27 @@ async fn skills_sh_stub() -> SkillsShStub {
     let requests = Arc::new(Mutex::new(Vec::new()));
     let hold_first = Arc::new(AtomicBool::new(true));
     let release = Arc::new(Notify::new());
-    let (log, gate, notify) = (requests.clone(), hold_first.clone(), release.clone());
+    let official_skip_mode = Arc::new(AtomicBool::new(false));
+    let hold_nextjs = Arc::new(AtomicBool::new(false));
+    let release_nextjs = Arc::new(Notify::new());
+    let (log, gate, notify, skip_mode, next_gate, next_notify) = (
+        requests.clone(),
+        hold_first.clone(),
+        release.clone(),
+        official_skip_mode.clone(),
+        hold_nextjs.clone(),
+        release_nextjs.clone(),
+    );
     tokio::spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
-            let (log, gate, notify) = (log.clone(), gate.clone(), notify.clone());
+            let (log, gate, notify, skip_mode, next_gate, next_notify) = (
+                log.clone(),
+                gate.clone(),
+                notify.clone(),
+                skip_mode.clone(),
+                next_gate.clone(),
+                next_notify.clone(),
+            );
             tokio::spawn(async move {
                 let mut head = Vec::new();
                 let mut buf = [0u8; 1024];
@@ -171,22 +202,63 @@ async fn skills_sh_stub() -> SkillsShStub {
                 let line = String::from_utf8_lossy(&head);
                 let first = line.lines().next().unwrap_or_default().to_string();
                 log.lock().expect("request log").push(first.clone());
-                let (status, body) = if first.starts_with("GET /api/skills/all-time/0") {
-                    if gate.swap(false, Ordering::SeqCst) {
+                let skip = skip_mode.load(Ordering::SeqCst);
+                let (status, content_type, body) = if first.starts_with("GET /api/skills/all-time/0")
+                {
+                    if skip {
+                        ("200 OK", "application/json", SKIP_PAGE_0)
+                    } else if gate.swap(false, Ordering::SeqCst) {
                         notify.notified().await;
-                        ("400 Bad Request", r#"{"error":"Invalid view"}"#)
+                        (
+                            "400 Bad Request",
+                            "application/json",
+                            r#"{"error":"Invalid view"}"#,
+                        )
                     } else {
-                        ("200 OK", PAGE_0)
+                        ("200 OK", "application/json", PAGE_0)
                     }
                 } else if first.starts_with("GET /api/skills/all-time/1") {
-                    ("200 OK", PAGE_1)
+                    (
+                        "200 OK",
+                        "application/json",
+                        if skip { SKIP_PAGE_1 } else { PAGE_1 },
+                    )
+                } else if first.starts_with("GET /api/skills/all-time/2") {
+                    ("200 OK", "application/json", SKIP_PAGE_2)
+                } else if first.starts_with("GET /api/skills/all-time/3") {
+                    ("200 OK", "application/json", SKIP_PAGE_3)
                 } else if first.starts_with("GET /api/skills/") {
-                    ("400 Bad Request", r#"{"error":"Invalid view"}"#)
+                    (
+                        "400 Bad Request",
+                        "application/json",
+                        r#"{"error":"Invalid view"}"#,
+                    )
+                } else if first.starts_with("GET /topic/react") {
+                    ("200 OK", "text/html; charset=utf-8", TOPIC_REACT)
+                } else if first.starts_with("GET /topic/nextjs") {
+                    if next_gate.swap(false, Ordering::SeqCst) {
+                        next_notify.notified().await;
+                    }
+                    ("200 OK", "text/html; charset=utf-8", TOPIC_NEXTJS)
+                } else if first.starts_with("GET /topic/marketing") {
+                    ("200 OK", "text/html; charset=utf-8", TOPIC_EMPTY)
+                } else if first.starts_with("GET /api/search?")
+                    && first.contains("owner=vercel-labs")
+                {
+                    if first.contains("q=kubernetes") {
+                        ("200 OK", "application/json", OWNER_EMPTY)
+                    } else if first.contains("q=deploy") {
+                        ("200 OK", "application/json", OWNER_DEPLOY)
+                    } else {
+                        ("200 OK", "application/json", OWNER_ALL)
+                    }
+                } else if first.starts_with("GET /api/search?q=kubernetes") {
+                    ("200 OK", "application/json", SEARCH_KUBE)
                 } else {
-                    ("200 OK", SEARCH)
+                    ("200 OK", "application/json", SEARCH)
                 };
                 let response = format!(
-                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 );
                 let _ = stream.write_all(response.as_bytes()).await;
@@ -197,6 +269,9 @@ async fn skills_sh_stub() -> SkillsShStub {
         addr,
         requests,
         release,
+        official_skip_mode,
+        hold_nextjs,
+        release_nextjs,
     }
 }
 
@@ -218,6 +293,11 @@ fn preview_link(shell: &mut Shell, link: &str) -> (bool, Value) {
 #[test]
 fn gpui_skills() {
     let io = Io::start();
+    #[cfg(feature = "render-capture")]
+    if std::env::var("HYPRLAYER_CAPTURE_SKILLS_FILTERS").is_ok() {
+        capture::run(&io);
+        return;
+    }
     let mut sandbox = Sandbox::new();
     let claude_config = sandbox.root.join("claude-config");
     sandbox.set_env("CLAUDE_CONFIG_DIR", claude_config.clone());
@@ -933,6 +1013,233 @@ fn gpui_skills() {
         }),
     );
 
+    j.step("skills.sh filter menu, Official auto-paging, topics, owner search, late answers, and clear");
+    let clear_search = |shell: &mut Shell| {
+        shell.click("skills-sh-search");
+        shell.key(if cfg!(target_os = "macos") {
+            "cmd-a"
+        } else {
+            "ctrl-a"
+        });
+        shell.key("backspace");
+    };
+    clear_search(&mut shell);
+    let (back_to_board, _) = shell.wait(SETTLE, |d| {
+        view(d)["browse"]["searching"] == false && painted(d, "skills-sh-filter")
+    });
+    shell.click("skills-sh-filter");
+    let (menu_open, _) = shell.wait(SETTLE, |d| {
+        view(d)["browse"]["filterMenu"]["open"] == true && painted(d, "skills-sh-filter-menu")
+    });
+    shell.key("escape");
+    let (menu_escaped, _) = shell.wait(SETTLE, |d| {
+        view(d)["browse"]["filterMenu"]["open"] == false && !painted(d, "skills-sh-filter-menu")
+    });
+    shell.key("enter");
+    let (kb_open, _) = shell.wait(SETTLE, |d| {
+        view(d)["browse"]["filterMenu"]["open"] == true
+            && view(d)["browse"]["filterMenu"]["cursor"] == 0
+    });
+    shell.key("down");
+    let (kb_moved, _) = shell.wait(SETTLE, |d| view(d)["browse"]["filterMenu"]["cursor"] == 1);
+    shell.key("enter");
+    let (topic_loaded, d) = shell.wait(SETTLE, |d| {
+        view(d)["browse"]["filter"]["topic"] == "react"
+            && view(d)["browse"]["rows"]
+                == json!([
+                    "vercel-labs/agent-skills/vercel-react-best-practices",
+                    "shadcn/ui/shadcn",
+                ])
+    });
+    let react_rows = view(&d)["browse"]["rows"].clone();
+    let reqs_before_topic_narrow = stub.requests.lock().expect("request log").len();
+    shell.click("skills-sh-search");
+    shell.type_text("shadcn");
+    let (topic_narrowed, d) = shell.wait(SETTLE, |d| {
+        view(d)["browse"]["rows"] == json!(["shadcn/ui/shadcn"])
+    });
+    let reqs_after_topic_narrow = stub.requests.lock().expect("request log").len();
+    let topic_local_only = reqs_after_topic_narrow == reqs_before_topic_narrow;
+    clear_search(&mut shell);
+    shell.wait(SETTLE, |d| {
+        view(d)["browse"]["rows"]
+            .as_array()
+            .is_some_and(|r| r.len() == 2)
+    });
+    shell.click("skills-sh-filter");
+    shell.wait(SETTLE, |d| painted(d, "skills-sh-filter-item:marketing"));
+    shell.click("skills-sh-filter-item:marketing");
+    let (topic_error, d) = shell.wait(SETTLE, |d| {
+        view(d)["browse"]["filter"]["topic"] == "marketing"
+            && view(d)["browse"]["error"]["code"] == "skill_source_unreadable"
+    });
+    let empty_topic_error = view(&d)["browse"]["error"].clone();
+    let react_hits_before = stub
+        .requests
+        .lock()
+        .expect("request log")
+        .iter()
+        .filter(|r| r.starts_with("GET /topic/react"))
+        .count();
+    shell.click("skills-sh-filter");
+    shell.wait(SETTLE, |d| painted(d, "skills-sh-filter-item:react"));
+    shell.click("skills-sh-filter-item:react");
+    let (topic_cached, _) = shell.wait(SETTLE, |d| {
+        view(d)["browse"]["filter"]["topic"] == "react"
+            && view(d)["browse"]["rows"]
+                == json!([
+                    "vercel-labs/agent-skills/vercel-react-best-practices",
+                    "shadcn/ui/shadcn",
+                ])
+    });
+    let react_hits_after = stub
+        .requests
+        .lock()
+        .expect("request log")
+        .iter()
+        .filter(|r| r.starts_with("GET /topic/react"))
+        .count();
+
+    stub.hold_nextjs.store(true, Ordering::SeqCst);
+    shell.click("skills-sh-filter");
+    shell.wait(SETTLE, |d| painted(d, "skills-sh-filter-item:nextjs"));
+    shell.click("skills-sh-filter-item:nextjs");
+    let (nextjs_loading, _) = shell.wait(SETTLE, |d| {
+        view(d)["browse"]["filter"]["topic"] == "nextjs" && view(d)["browse"]["loading"] == true
+    });
+    shell.click("skills-sh-filter");
+    shell.wait(SETTLE, |d| painted(d, "skills-sh-filter-owner"));
+    shell.click("skills-sh-filter-owner");
+    shell.type_text("bad/owner");
+    shell.key("enter");
+    let (bad_owner_rejected, _) = shell.wait(SETTLE, |d| {
+        view(d)["browse"]["filterMenu"]["open"] == true
+            && painted(d, "skills-sh-filter-owner-error")
+    });
+    shell.key(if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    });
+    shell.type_text("vercel-labs");
+    shell.key("enter");
+    let (owner_loaded, d) = shell.wait(SETTLE, |d| {
+        view(d)["browse"]["filter"]["owner"] == "vercel-labs"
+            && view(d)["browse"]["rows"]
+                == json!([
+                    "vercel-labs/agent-skills/deploy-to-vercel",
+                    "vercel-labs/agent-skills/vercel-optimize",
+                ])
+    });
+    stub.release_nextjs.notify_one();
+    shell.wait(Duration::from_millis(300), |_| false);
+    let late_dropped = view(&shell.dump())["browse"]["rows"]
+        == json!([
+            "vercel-labs/agent-skills/deploy-to-vercel",
+            "vercel-labs/agent-skills/vercel-optimize",
+        ]);
+    let owner_rows = view(&d)["browse"]["rows"].clone();
+    shell.click("skills-sh-search");
+    shell.type_text("deploy");
+    let (owner_searched, d) = shell.wait(SETTLE, |d| {
+        view(d)["browse"]["rows"] == json!(["vercel-labs/agent-skills/deploy-to-vercel"])
+    });
+    let owner_deploy_rows = view(&d)["browse"]["rows"].clone();
+    clear_search(&mut shell);
+    shell.type_text("kubernetes");
+    let (owner_empty, _) = shell.wait(SETTLE, |d| {
+        view(d)["browse"]["rows"] == json!([])
+            && view(d)["browse"]["loading"] == false
+            && painted(d, "skills-sh-clear-filter")
+    });
+    shell.click("skills-sh-clear-filter");
+    let (cleared_kept_query, d) = shell.wait(SETTLE, |d| {
+        view(d)["browse"]["filter"].is_null()
+            && view(d)["browse"]["query"] == "kubernetes"
+            && view(d)["browse"]["rows"] == json!(["code/skill-src/demo"])
+    });
+    let after_clear = view(&d)["browse"]["rows"].clone();
+
+    stub.official_skip_mode.store(true, Ordering::SeqCst);
+    shell.click("skills-filter:all");
+    shell.wait(SETTLE, |d| view(d)["browsing"] == false);
+    shell.click("skills-browse");
+    shell.wait(SETTLE, |d| {
+        view(d)["browse"]["rows"] == json!(["code/skill-src/other"])
+    });
+    shell.click("skills-sh-filter");
+    shell.wait(SETTLE, |d| painted(d, "skills-sh-filter-item:official"));
+    shell.click("skills-sh-filter-item:official");
+    let (official_auto_paged, d) = shell.wait(SETTLE, |d| {
+        view(d)["browse"]["filter"]["kind"] == "official"
+            && view(d)["browse"]["rows"] == json!(["vercel-labs/skills/official-pick"])
+            && view(d)["browse"]["hasMore"] == true
+            && view(d)["browse"]["loading"] == false
+    });
+    let official_first = view(&d)["browse"]["rows"].clone();
+    shell.click("skills-sh-more");
+    let (official_loaded_more, d) = shell.wait(SETTLE, |d| {
+        view(d)["browse"]["rows"]
+            == json!([
+                "vercel-labs/skills/official-pick",
+                "anthropics/skills/official-next",
+            ])
+            && view(d)["browse"]["hasMore"] == false
+    });
+    let official_more = view(&d)["browse"]["rows"].clone();
+    let reqs_before_official_narrow = stub.requests.lock().expect("request log").len();
+    shell.click("skills-sh-search");
+    shell.type_text("anthropics");
+    let (official_narrowed, _) = shell.wait(SETTLE, |d| {
+        view(d)["browse"]["rows"] == json!(["anthropics/skills/official-next"])
+    });
+    let official_local_only =
+        stub.requests.lock().expect("request log").len() == reqs_before_official_narrow;
+    shell.click("skills-sh-filter-clear");
+    let (official_cleared, _) = shell.wait(SETTLE, |d| {
+        view(d)["browse"]["filter"].is_null() && view(d)["browse"]["query"] == "anthropics"
+    });
+    stub.official_skip_mode.store(false, Ordering::SeqCst);
+
+    j.guard(
+        "filter menu supports keyboard use, Official auto-paging, cached topics, owner search, late-answer dropping, and clear keeping query",
+        back_to_board
+            && menu_open
+            && menu_escaped
+            && kb_open
+            && kb_moved
+            && topic_loaded
+            && topic_narrowed
+            && topic_local_only
+            && topic_error
+            && topic_cached
+            && react_hits_before == 1
+            && react_hits_after == 1
+            && nextjs_loading
+            && bad_owner_rejected
+            && owner_loaded
+            && late_dropped
+            && owner_searched
+            && owner_empty
+            && cleared_kept_query
+            && official_auto_paged
+            && official_loaded_more
+            && official_narrowed
+            && official_local_only
+            && official_cleared,
+        json!({
+            "reactRows": react_rows,
+            "emptyTopicError": empty_topic_error,
+            "reactFetches": react_hits_after,
+            "lateDropped": late_dropped,
+            "ownerRows": owner_rows,
+            "ownerDeploy": owner_deploy_rows,
+            "afterClear": after_clear,
+            "officialFirst": official_first,
+            "officialMore": official_more,
+        }),
+    );
+
     j.step("with the server gone, an install and a bundle update fail, say why, and write nothing");
     shell.click("skills-filter:all");
     shell.wait(SETTLE, |d| view(d)["browsing"] == false);
@@ -1018,7 +1325,402 @@ fn gpui_skills() {
         }),
     );
 
+    j.step("an older server without skills_sh_filters hides the Filter button");
+    shell.link().hide_features(&["skills_sh_filters"]);
+    let mut shell = shell.reopen(&io, &sandbox);
+    shell.wait(SETTLE, |d| d["connection"]["state"] == "connected");
+    shell.nav(|n, _, cx| n.open_workshop(Section::Skills, None, cx));
+    shell.wait(SETTLE, |d| painted(d, "skills-browse"));
+    shell.click("skills-browse");
+    let (older_loaded, d) = shell.wait(SETTLE, |d| {
+        view(d)["browse"]["filterSupported"] == false
+            && view(d)["browse"]["rows"]
+                .as_array()
+                .is_some_and(|r| !r.is_empty())
+    });
+    let filter_hidden = !painted(&d, "skills-sh-filter");
+    j.guard(
+        "without skills_sh_filters on hello, the Filter button is hidden",
+        older_loaded && filter_hidden,
+        json!({
+            "filterSupported": view(&d)["browse"]["filterSupported"],
+            "filterHidden": filter_hidden,
+        }),
+    );
+
     shell.quit();
     drop(server);
     j.finish();
+}
+
+#[cfg(feature = "render-capture")]
+mod capture {
+    use std::path::{Path, PathBuf};
+    use std::time::{Duration, Instant};
+
+    use gpui::{AppContext as _, Entity, HeadlessAppContext, MouseButton, WindowHandle, px, size};
+    use gpui_component::Root;
+    use hyprlayer_client::hosts::Target;
+    use hyprlayer_client::paths::AppPaths;
+    use hyprlayer_desktop::appearance::ThemeMode;
+    use hyprlayer_desktop::config::Config;
+    use hyprlayer_desktop::desktop::Desktop;
+    use hyprlayer_desktop::drive;
+    use hyprlayer_desktop::features::workshop::Section;
+    use hyprlayer_desktop::io::Io;
+    use hyprlayer_desktop::shell;
+    use hyprlayer_e2e::desktop::{painted, settle};
+    use hyprlayer_e2e::flows::onboard_and_import;
+    use hyprlayer_e2e::proxy::Proxy;
+    use hyprlayer_e2e::{Journey, Sandbox, Server, Value};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    use super::{SETTLE, view};
+
+    fn headless_text_system() -> std::sync::Arc<dyn gpui::PlatformTextSystem> {
+        #[cfg(target_os = "macos")]
+        {
+            std::sync::Arc::new(gpui_apple::AppleTextSystem::new())
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            gpui_platform::current_platform(true).text_system()
+        }
+    }
+
+    fn save_png(image: &image::RgbaImage, path: &Path) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("create screenshot dir");
+        }
+        image.save(path).expect("save screenshot png");
+    }
+
+    async fn capture_stub() -> std::net::SocketAddr {
+        const ALL_TIME: &str = r#"{"skills":[
+            {"source":"vercel-labs/skills","skillId":"find-skills","name":"find-skills","installs":4900000,"isOfficial":true},
+            {"source":"vercel-labs/agent-browser","skillId":"agent-browser","name":"agent-browser","installs":2200000,"isOfficial":true},
+            {"source":"heygen-com/hyperframes","skillId":"hyperframes-cli","name":"hyperframes-cli","installs":2000000,"isOfficial":false},
+            {"source":"heygen-com/hyperframes","skillId":"hyperframes","name":"hyperframes","installs":2000000,"isOfficial":false},
+            {"source":"heygen-com/hyperframes","skillId":"media-use","name":"media-use","installs":1900000,"isOfficial":false},
+            {"source":"mattpocock/skills","skillId":"grill-me","name":"grill-me","installs":1700000,"isOfficial":false},
+            {"source":"anthropics/skills","skillId":"frontend-design","name":"frontend-design","installs":1300000,"isOfficial":true},
+            {"source":"remotion-dev/skills","skillId":"remotion-best-practices","name":"remotion-best-practices","installs":1100000,"isOfficial":true},
+            {"source":"vercel-labs/agent-skills","skillId":"web-design-guidelines","name":"web-design-guidelines","installs":1000000,"isOfficial":true},
+            {"source":"vercel-labs/agent-skills","skillId":"vercel-react-best-practices","name":"vercel-react-best-practices","installs":1000000,"isOfficial":true},
+            {"source":"microsoft/azure-skills","skillId":"microsoft-foundry","name":"microsoft-foundry","installs":962000,"isOfficial":true},
+            {"source":"microsoft/azure-skills","skillId":"azure-diagnostics","name":"azure-diagnostics","installs":953000,"isOfficial":true}
+        ],"total":12,"hasMore":false,"page":0}"#;
+        const TOPIC_REACT: &str = concat!(
+            "<!doctype html><html><body>",
+            "<a href=\"/vercel-labs/agent-skills/vercel-react-best-practices\">1</a>",
+            "<a href=\"/vercel-labs/agent-skills/vercel-composition-patterns\">2</a>",
+            "<a href=\"/shadcn/ui/shadcn\">3</a>",
+            "<a href=\"/anthropics/skills/webapp-testing\">4</a>",
+            "<a href=\"/wshobson/agents/typescript-advanced-types\">5</a>",
+            "<a href=\"/wshobson/agents/tailwind-design-system\">6</a>",
+            "</body></html>"
+        );
+        const OWNER_DEPLOY: &str = r#"{"skills":[
+            {"source":"vercel-labs/agent-skills","skillId":"deploy-to-vercel","name":"deploy-to-vercel","installs":241000},
+            {"source":"vercel-labs/agent-skills","skillId":"vercel-deploy","name":"vercel-deploy","installs":535},
+            {"source":"vercel-labs/open-agents","skillId":"deploy-open-harness","name":"deploy-open-harness","installs":183},
+            {"source":"vercel-labs/vercel-deploy-codex-skill","skillId":"vercel-deploy","name":"vercel-deploy","installs":76},
+            {"source":"vercel-labs/sitecore-skills","skillId":"marketplace-deploy","name":"marketplace-deploy","installs":59},
+            {"source":"vercel-labs/agent-browser","skillId":"protected-vercel-deployments","name":"protected-vercel-deployments","installs":56}
+        ]}"#;
+        const OWNER_LONG: &str = r#"{"skills":[
+            {"source":"very-long-github-organization-name-here/skills","skillId":"demo-skill","name":"demo-skill","installs":1200}
+        ]}"#;
+        const EMPTY: &str = r#"{"skills":[]}"#;
+
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind capture stub");
+        let addr = listener.local_addr().expect("capture stub addr");
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut head = Vec::new();
+                    let mut buf = [0u8; 1024];
+                    while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                        match stream.read(&mut buf).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => head.extend_from_slice(&buf[..n]),
+                        }
+                    }
+                    let line = String::from_utf8_lossy(&head);
+                    let first = line.lines().next().unwrap_or_default();
+                    let (content_type, body) = if first.starts_with("GET /api/skills/all-time/") {
+                        ("application/json", ALL_TIME)
+                    } else if first.starts_with("GET /topic/react") {
+                        ("text/html; charset=utf-8", TOPIC_REACT)
+                    } else if first.contains("owner=very-long-github-organization-name-here") {
+                        ("application/json", OWNER_LONG)
+                    } else if first.contains("owner=vercel-labs") && first.contains("q=kubernetes")
+                    {
+                        ("application/json", EMPTY)
+                    } else if first.contains("owner=vercel-labs") {
+                        ("application/json", OWNER_DEPLOY)
+                    } else {
+                        ("application/json", EMPTY)
+                    };
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(response.as_bytes()).await;
+                });
+            }
+        });
+        addr
+    }
+
+    struct HeadlessShell {
+        cx: HeadlessAppContext,
+        window: WindowHandle<Root>,
+        desktop: Entity<Desktop>,
+        _proxy: Proxy,
+    }
+
+    impl HeadlessShell {
+        fn open(io: &Io, sandbox: &Sandbox, width: f32, height: f32) -> Self {
+            let proxy_dir = sandbox.root.join("cap-proxy");
+            let proxy = Proxy::start(io.handle(), &proxy_dir, sandbox.socket());
+            let dir = sandbox.root.join("cap-desktop");
+            let paths = AppPaths {
+                config: dir.join("config"),
+                data: dir.join("data"),
+                log: dir.join("logs"),
+            };
+            let config = settle(
+                Config::new(
+                    "ai.brightblock.hyprlayer.e2e".into(),
+                    paths,
+                    Some(Target::LocalProfile(proxy_dir)),
+                )
+                .expect("prepare capture profile"),
+            );
+            let mut cx = HeadlessAppContext::with_platform(
+                headless_text_system(),
+                std::sync::Arc::new(hyprlayer_ui::art::Assets),
+                gpui_platform::current_headless_renderer,
+            );
+            cx.allow_parking();
+            cx.update(shell::init);
+            let mut desktop = None;
+            let io = io.clone();
+            let window = cx
+                .open_window(size(px(width), px(height)), |window, cx| {
+                    let view = cx.new(|cx| Desktop::new(config, io, window, cx));
+                    desktop = Some(view.clone());
+                    cx.new(|cx| Root::new(view, window, cx))
+                })
+                .expect("open headless window");
+            cx.simulate_window_scale_factor_change(window.into(), 2.0);
+            cx.run_until_parked();
+            Self {
+                cx,
+                window,
+                desktop: desktop.expect("desktop root"),
+                _proxy: proxy,
+            }
+        }
+
+        fn dump(&mut self) -> Value {
+            let _ = self.cx.update_window(self.window.into(), |_, window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            self.cx.run_until_parked();
+            let desktop = self.desktop.clone();
+            self.cx.read_entity(&desktop, |d, cx| d.dump(cx))
+        }
+
+        fn wait(&mut self, within: Duration, done: impl Fn(&Value) -> bool) -> Value {
+            let deadline = Instant::now() + within;
+            loop {
+                let d = self.dump();
+                if done(&d) {
+                    return d;
+                }
+                assert!(Instant::now() < deadline, "capture wait timed out");
+                std::thread::sleep(Duration::from_millis(50));
+                self.cx.advance_clock(Duration::from_millis(50));
+            }
+        }
+
+        fn click(&mut self, id: &str) {
+            self.dump();
+            let _ = self.cx.update_window(self.window.into(), |_, window, cx| {
+                drive::press_id(window, id, MouseButton::Left, cx)
+            });
+            self.cx.run_until_parked();
+        }
+
+        fn key(&mut self, ks: &str) {
+            let os = if cfg!(target_os = "macos") {
+                gpui::OperatingSystem::Mac
+            } else {
+                gpui::OperatingSystem::Linux
+            };
+            let k = gpui::Keystroke::parse_with_os(ks, os).expect("keystroke");
+            let _ = self.cx.update_window(self.window.into(), |_, window, cx| {
+                window.dispatch_keystroke(k, cx)
+            });
+            self.cx.run_until_parked();
+        }
+
+        fn type_text(&mut self, text: &str) {
+            for ch in text.chars() {
+                let ks = gpui::Keystroke {
+                    key: ch.to_string(),
+                    key_char: Some(ch.to_string()),
+                    ..Default::default()
+                };
+                let _ = self.cx.update_window(self.window.into(), |_, window, cx| {
+                    window.dispatch_keystroke(ks, cx)
+                });
+                self.cx.run_until_parked();
+            }
+        }
+
+        fn set_theme(&mut self, mode: ThemeMode) {
+            let nav = self
+                .cx
+                .read_entity(&self.desktop, |d, _| d.navigation.clone());
+            self.cx.update_entity(&nav, |n, cx| {
+                n.set_appearance(|a| a.set_theme(mode), cx);
+            });
+            self.cx.run_until_parked();
+            self.dump();
+        }
+
+        fn save(&mut self, out: &Path, name: &str) {
+            self.cx.advance_clock(Duration::from_millis(200));
+            self.dump();
+            let image = self
+                .cx
+                .capture_screenshot(self.window.into())
+                .expect("render offscreen screenshot");
+            save_png(&image, &out.join(format!("{name}.png")));
+        }
+    }
+
+    pub fn run(io: &Io) {
+        let mut sandbox = Sandbox::new();
+        let addr = io.handle().block_on(capture_stub());
+        sandbox.set_env("HYPRLAYER_SKILLS_API_URL", format!("http://{addr}"));
+        let repo = sandbox.fixture_repo("notes", &[("README.md", "# notes\n")]);
+        let mut j = Journey::new("gpui_skills_capture", &sandbox);
+        let server = io.handle().block_on(Server::start(&sandbox));
+        let client = server.client();
+        let project = io
+            .handle()
+            .block_on(onboard_and_import(&mut j, &client, &sandbox, &repo));
+        let mut s = HeadlessShell::open(io, &sandbox, 1440.0, 810.0);
+        s.wait(SETTLE, |d| d["connection"]["state"] == "connected");
+        let nav = s.cx.read_entity(&s.desktop, |d, _| d.navigation.clone());
+        let p = project.clone();
+        s.cx.update_entity(&nav, |n, cx| {
+            n.open_workshop(Section::Skills, Some(p), cx);
+        });
+        s.wait(SETTLE, |d| painted(d, "skills-browse"));
+        s.click("skills-browse");
+        s.wait(SETTLE, |d| {
+            view(d)["browse"]["rows"]
+                .as_array()
+                .is_some_and(|r| r.len() >= 10)
+                && painted(d, "skills-sh-filter")
+        });
+
+        let out = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/e2e/skills-filters-captures");
+
+        s.set_theme(ThemeMode::Dark);
+        s.save(&out, "A-Rest");
+
+        s.click("skills-sh-filter");
+        s.wait(SETTLE, |d| painted(d, "skills-sh-filter-menu"));
+        s.save(&out, "A-Menu");
+
+        s.click("skills-sh-filter-item:react");
+        s.wait(SETTLE, |d| {
+            view(d)["browse"]["filter"]["topic"] == "react"
+                && view(d)["browse"]["rows"]
+                    .as_array()
+                    .is_some_and(|r| r.len() == 6)
+        });
+        s.save(&out, "A-Topic");
+
+        s.set_theme(ThemeMode::Light);
+        s.save(&out, "A-TopicLight");
+        s.set_theme(ThemeMode::Dark);
+
+        s.click("skills-sh-filter");
+        s.wait(SETTLE, |d| painted(d, "skills-sh-filter-item:official"));
+        s.click("skills-sh-filter-item:official");
+        s.wait(SETTLE, |d| {
+            view(d)["browse"]["filter"]["kind"] == "official"
+                && view(d)["browse"]["rows"]
+                    .as_array()
+                    .is_some_and(|r| r.len() == 8)
+        });
+        s.save(&out, "A-Official");
+
+        s.click("skills-sh-search");
+        s.type_text("deploy");
+        s.click("skills-sh-filter");
+        s.wait(SETTLE, |d| painted(d, "skills-sh-filter-owner"));
+        s.click("skills-sh-filter-owner");
+        s.type_text("vercel-labs");
+        s.key("enter");
+        s.wait(SETTLE, |d| {
+            view(d)["browse"]["filter"]["owner"] == "vercel-labs"
+                && view(d)["browse"]["rows"]
+                    .as_array()
+                    .is_some_and(|r| r.len() == 6)
+        });
+        s.save(&out, "A-Owner");
+
+        s.click("skills-sh-search");
+        s.key(if cfg!(target_os = "macos") {
+            "cmd-a"
+        } else {
+            "ctrl-a"
+        });
+        s.type_text("kubernetes");
+        s.wait(SETTLE, |d| {
+            view(d)["browse"]["rows"].as_array().is_some_and(Vec::is_empty)
+                && painted(d, "skills-sh-clear-filter")
+        });
+        s.save(&out, "A-None");
+
+        s.click("skills-sh-search");
+        s.key(if cfg!(target_os = "macos") {
+            "cmd-a"
+        } else {
+            "ctrl-a"
+        });
+        s.key("backspace");
+        s.click("skills-sh-filter");
+        s.wait(SETTLE, |d| painted(d, "skills-sh-filter-owner"));
+        s.click("skills-sh-filter-owner");
+        s.key(if cfg!(target_os = "macos") {
+            "cmd-a"
+        } else {
+            "ctrl-a"
+        });
+        s.type_text("very-long-github-organization-name-here");
+        s.key("enter");
+        s.wait(SETTLE, |d| {
+            view(d)["browse"]["filter"]["owner"] == "very-long-github-organization-name-here"
+                && view(d)["browse"]["rows"]
+                    .as_array()
+                    .is_some_and(|r| r.len() == 1)
+        });
+        s.save(&out, "A-LongOwner");
+
+        eprintln!("saved skills-filters captures to {}", out.display());
+    }
 }

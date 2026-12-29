@@ -57,3 +57,59 @@ impl SkillSourceKind {
         }
     }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SkillsShTopic {
+    React,
+    Nextjs,
+    Design,
+    Mobile,
+    AgentWorkflows,
+    Databases,
+    Testing,
+    Marketing,
+}
+
+impl SkillsShTopic {
+    pub const ALL: [Self; 8] = [
+        Self::React,
+        Self::Nextjs,
+        Self::Design,
+        Self::Mobile,
+        Self::AgentWorkflows,
+        Self::Databases,
+        Self::Testing,
+        Self::Marketing,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::React => "react",
+            Self::Nextjs => "nextjs",
+            Self::Design => "design",
+            Self::Mobile => "mobile",
+            Self::AgentWorkflows => "agent-workflows",
+            Self::Databases => "databases",
+            Self::Testing => "testing",
+            Self::Marketing => "marketing",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::React => "React",
+            Self::Nextjs => "Next.js",
+            Self::Design => "Design & UI",
+            Self::Mobile => "Mobile",
+            Self::AgentWorkflows => "Agent workflows",
+            Self::Databases => "Databases",
+            Self::Testing => "Testing",
+            Self::Marketing => "Marketing",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|t| t.as_str() == s)
+    }
+}

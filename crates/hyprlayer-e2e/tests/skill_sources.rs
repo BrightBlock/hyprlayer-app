@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use hyprlayer_core::models::{SkillScope, SkillTarget};
 use hyprlayer_core::skill_sources::SkillSourceInput;
-use hyprlayer_core::skill_sources::skills_sh::SkillsShView;
+use hyprlayer_core::skill_sources::skills_sh::{SkillsShTopic, SkillsShView};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::symlinks::{remove_symlink, symlink};
 use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, eventually, json, text};
@@ -1070,12 +1070,16 @@ async fn skill_sources() {
         "a leaderboard page maps rows and paging",
         board
             == json!({
-                "skills": [{ "name": "demo", "source": "code/skill-src", "skillId": "demo", "installs": 3700000.0 }],
+                "skills": [
+                    { "name": "demo", "source": "code/skill-src", "skillId": "demo", "installs": 3700000.0, "isOfficial": true },
+                    { "name": "other", "source": "code/skill-src", "skillId": "other", "installs": 1200.0 },
+                ],
                 "hasMore": true,
             })
             && board_request == "GET /api/skills/all-time/1 HTTP/1.1",
         json!({ "page": board, "request": board_request }),
     );
+    Box::pin(check_skills_sh_filters(&mut j, &client, &api_requests)).await;
     Box::pin(check_skills_sh_refusal(&mut j, &client)).await;
 
     let picked = j
@@ -3671,8 +3675,35 @@ fn skill_source(sandbox: &Sandbox) -> std::path::PathBuf {
 
 /// Answers `/api/skills/...` with a leaderboard page, anything else with a search body, and logs each request line.
 async fn skills_sh_stub() -> (std::net::SocketAddr, Arc<Mutex<Vec<String>>>) {
-    const BOARD: &str = r#"{"skills":[{"source":"code/skill-src","skillId":"demo","name":"demo","installs":3700000,"weeklyInstalls":[1,2],"isOfficial":true},{"source":"uizze.sh","skillId":"ui","name":"ui","installs":9}],"total":2,"hasMore":true,"page":1}"#;
+    const BOARD: &str = r#"{"skills":[{"source":"code/skill-src","skillId":"demo","name":"demo","installs":3700000,"weeklyInstalls":[1,2],"isOfficial":true},{"source":"code/skill-src","skillId":"other","name":"other","installs":1200,"isOfficial":false},{"source":"uizze.sh","skillId":"ui","name":"ui","installs":9}],"total":3,"hasMore":true,"page":1}"#;
     const BODY: &str = r#"{"skills":[{"id":"code/skill-src/demo","source":"code/skill-src","skillId":"demo","name":"demo","installs":42},{"id":"code/skill-src/tools","source":"code/skill-src","skillId":"tools","name":"tools","installs":1},{"id":"x","source":"not-a-repo","skillId":"y","name":"y","installs":0}]}"#;
+    const OWNER_BODY: &str = r#"{"skills":[{"id":"code/skill-src/demo","source":"code/skill-src","skillId":"demo","name":"demo","installs":42},{"id":"code/skill-src/tools","source":"code/skill-src","skillId":"tools","name":"tools","installs":1},{"id":"other/repo/leak","source":"other/repo","skillId":"leak","name":"leak","installs":99},{"id":"x","source":"not-a-repo","skillId":"y","name":"y","installs":0}]}"#;
+    const TOPIC_REACT: &str = concat!(
+        "<!doctype html><html><head>",
+        "<link rel=\"preload\" href=\"/linked/repo/skill\">",
+        "<style>a::after{content:\"<a href='/styled/repo/skill'>\"}</style>",
+        "<script>self.__next_f.push([1,\"<a href=\\\"/scripted/repo/skill\\\">\"])</script>",
+        "</head><body>",
+        "<!-- <a href=\"/commented/repo/skill\">comment</a> -->",
+        "<nav><a href=\"/topic/nextjs\">Next.js</a><a href=\"/_next/static/chunk\">chunk</a></nav>",
+        "<a href=\"https://evil.com/ext/repo/skill\">ext</a>",
+        "<a href=\"//evil.com/proto/repo/skill\">proto</a>",
+        "<a href=\"/../etc/passwd\">dotdot</a>",
+        "<a href=\"/owner/../skill\">dotdot2</a>",
+        "<a href=\"/owner/repo/..\">dotdot3</a>",
+        "<a href=\"/owner/repo/skill?q=1\">query</a>",
+        "<a href=\"/owner/repo/skill#frag\">frag</a>",
+        "<a href=\"/owner/repo/skill/extra\">four</a>",
+        "<a href=\"/-bad/repo/skill\">dash</a>",
+        "<a href=\"/bad--owner/repo/skill\">ddash</a>",
+        "<a class=\"row\" href=\"/vercel-labs/agent-skills/vercel-react-best-practices\">react</a>",
+        "<a href='/shadcn/ui/shadcn'>shadcn</a>",
+        "<a href=\"/vercel-labs/agent-skills/vercel-react-best-practices\">dup</a>",
+        "<a data-href=\"/evil/repo/fake\" href=\"/anthropics/skills/webapp-testing\">test</a>",
+        "</body></html>"
+    );
+    const TOPIC_EMPTY: &str =
+        "<!doctype html><html><body>HOSTILE-TOPIC-PAGE-BODY<a href=\"/topic/react\">back</a></body></html>";
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind the stub");
@@ -3693,18 +3724,27 @@ async fn skills_sh_stub() -> (std::net::SocketAddr, Arc<Mutex<Vec<String>>>) {
                 }
                 let line = String::from_utf8_lossy(&head);
                 let first = line.lines().next().unwrap_or_default().to_string();
-                let (status, body) = if first.starts_with("GET /api/skills/all-time/") {
-                    ("200 OK", BOARD)
+                let (status, content_type, body) = if first.starts_with("GET /api/skills/all-time/")
+                {
+                    ("200 OK", "application/json", BOARD)
                 } else if first.starts_with("GET /api/skills/") {
-                    ("400 Bad Request", r#"{"error":"Invalid view"}"#)
+                    ("400 Bad Request", "application/json", r#"{"error":"Invalid view"}"#)
+                } else if first.starts_with("GET /topic/react") {
+                    ("200 OK", "text/html; charset=utf-8", TOPIC_REACT)
+                } else if first.starts_with("GET /topic/marketing") {
+                    ("200 OK", "text/html; charset=utf-8", TOPIC_EMPTY)
+                } else if first.starts_with("GET /topic/") {
+                    ("502 Bad Gateway", "text/html", "bad gateway")
                 } else if first.starts_with("GET /api/search?q=refuse") {
-                    ("503 Service Unavailable", r#"{"error":"Unavailable"}"#)
+                    ("503 Service Unavailable", "application/json", r#"{"error":"Unavailable"}"#)
+                } else if first.starts_with("GET /api/search?") && first.contains("&owner=") {
+                    ("200 OK", "application/json", OWNER_BODY)
                 } else {
-                    ("200 OK", BODY)
+                    ("200 OK", "application/json", BODY)
                 };
                 log.lock().expect("request log").push(first);
                 let response = format!(
-                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 );
                 let _ = stream.write_all(response.as_bytes()).await;
@@ -3722,6 +3762,148 @@ fn skills_sh_request(project: &str, source: &str, skill_id: &str) -> Request {
             skill_id: skill_id.to_string(),
         },
     }
+}
+
+async fn check_skills_sh_filters(
+    j: &mut Journey,
+    client: &RpcClient,
+    api_requests: &Arc<Mutex<Vec<String>>>,
+) {
+    let topic_rows = j
+        .call(
+            client,
+            Request::SkillTopicList {
+                topic: SkillsShTopic::React,
+            },
+        )
+        .await
+        .expect("load a topic page");
+    let topic_request = api_requests
+        .lock()
+        .expect("request log")
+        .last()
+        .cloned()
+        .unwrap_or_default();
+    let empty_topic = j
+        .call(
+            client,
+            Request::SkillTopicList {
+                topic: SkillsShTopic::Marketing,
+            },
+        )
+        .await
+        .expect_err("a topic page with no skill links errors");
+    let refused_topic = j
+        .call(
+            client,
+            Request::SkillTopicList {
+                topic: SkillsShTopic::Testing,
+            },
+        )
+        .await
+        .expect_err("a refused topic page surfaces HTTP status");
+    j.guard(
+        "a topic page extracts only valid unique skill links in page order and never leaks page text",
+        topic_rows
+            == json!([
+                { "name": "vercel-react-best-practices", "source": "vercel-labs/agent-skills", "skillId": "vercel-react-best-practices", "installs": null },
+                { "name": "shadcn", "source": "shadcn/ui", "skillId": "shadcn", "installs": null },
+                { "name": "webapp-testing", "source": "anthropics/skills", "skillId": "webapp-testing", "installs": null },
+            ])
+            && topic_request == "GET /topic/react HTTP/1.1"
+            && empty_topic.code == "skill_source_unreadable"
+            && empty_topic.remedy.is_none()
+            && !empty_topic.message.contains("HOSTILE-TOPIC-PAGE")
+            && refused_topic.code == "skill_source_refused"
+            && refused_topic.remedy.is_none(),
+        json!({
+            "rows": topic_rows,
+            "request": topic_request,
+            "emptyTopic": { "code": empty_topic.code, "message": empty_topic.message, "remedy": empty_topic.remedy },
+            "refusedTopic": { "code": refused_topic.code, "message": refused_topic.message, "remedy": refused_topic.remedy },
+        }),
+    );
+
+    let owner_all = j
+        .call(
+            client,
+            Request::SkillOwnerSearch {
+                owner: "code".into(),
+                query: String::new(),
+            },
+        )
+        .await
+        .expect("list skills by owner");
+    let owner_all_request = api_requests
+        .lock()
+        .expect("request log")
+        .last()
+        .cloned()
+        .unwrap_or_default();
+    let owner_filtered = j
+        .call(
+            client,
+            Request::SkillOwnerSearch {
+                owner: "code".into(),
+                query: "demo & tools".into(),
+            },
+        )
+        .await
+        .expect("search within owner");
+    let owner_filtered_request = api_requests
+        .lock()
+        .expect("request log")
+        .last()
+        .cloned()
+        .unwrap_or_default();
+    let requests_before_bad_owner = api_requests.lock().expect("request log").len();
+    let mut bad_owner_codes = Vec::new();
+    for bad in [
+        "bad/owner",
+        "-bad",
+        "bad-",
+        "a--b",
+        "a b",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    ] {
+        let err = j
+            .call(
+                client,
+                Request::SkillOwnerSearch {
+                    owner: bad.into(),
+                    query: String::new(),
+                },
+            )
+            .await
+            .expect_err("invalid GitHub owner is refused");
+        bad_owner_codes.push(err.code);
+    }
+    let requests_after_bad_owner = api_requests.lock().expect("request log").len();
+    j.guard(
+        "owner search defaults empty query to owner, encodes parameters, drops other owners, and rejects invalid owners",
+        owner_all
+            == json!([
+                { "name": "demo", "source": "code/skill-src", "skillId": "demo", "installs": 42.0 },
+                { "name": "tools", "source": "code/skill-src", "skillId": "tools", "installs": 1.0 },
+            ])
+            && owner_all_request == "GET /api/search?q=code&owner=code&limit=200 HTTP/1.1"
+            && owner_filtered
+                == json!([
+                    { "name": "demo", "source": "code/skill-src", "skillId": "demo", "installs": 42.0 },
+                    { "name": "tools", "source": "code/skill-src", "skillId": "tools", "installs": 1.0 },
+                ])
+            && owner_filtered_request
+                == "GET /api/search?q=demo+%26+tools&owner=code&limit=200 HTTP/1.1"
+            && bad_owner_codes.iter().all(|c| c == "skill_owner_invalid")
+            && requests_after_bad_owner == requests_before_bad_owner,
+        json!({
+            "ownerAll": owner_all,
+            "ownerAllRequest": owner_all_request,
+            "ownerFilteredRequest": owner_filtered_request,
+            "badOwnerCodes": bad_owner_codes,
+            "extraRequests": requests_after_bad_owner - requests_before_bad_owner,
+        }),
+    );
 }
 
 async fn check_skills_sh_refusal(j: &mut Journey, client: &RpcClient) {

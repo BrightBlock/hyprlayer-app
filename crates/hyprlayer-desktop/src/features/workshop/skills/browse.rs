@@ -1,7 +1,7 @@
 //! skills.sh (`SkillSourceBrowse.tsx`, `SkillSourceDetail.tsx`): the leaderboard, a search,
 //! and a pick's preview with its add dialog. Nothing is fetched until this view shows.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use gpui::Focusable as _;
@@ -13,7 +13,7 @@ use gpui::{
 };
 use gpui_component::WindowExt as _;
 use gpui_component::input::{InputEvent, InputState};
-use hyprlayer_core::skill_sources::skills_sh::{SkillSearchResult, SkillsShView};
+use hyprlayer_core::skill_sources::skills_sh::{SkillSearchResult, SkillsShTopic, SkillsShView};
 use hyprlayer_core::skill_sources::{SkillInstallPreview, SkillSourceInput};
 use hyprlayer_ui::badge::{Tone, badge};
 use hyprlayer_ui::icon::Size as IconSize;
@@ -25,6 +25,7 @@ use hyprlayer_ui::type_scale::{PROSE, Type, Typed as _};
 use serde_json::{Value, json};
 
 use super::detail::{detail_frame, rail_row, rail_section, repo_link};
+use super::filter::{self, FilterMenu, FilterMenuEvent, SkillsShFilter};
 use super::install::{FlowEvent, InstallFlow, Mode, open_pick_dialog};
 use super::widgets::{empty_note, preview_file_row, spinner};
 use super::{Place, Refresh, grouped, short_sha, skill_folder};
@@ -36,6 +37,7 @@ use crate::format::{compact_count, format_bytes, plural};
 use crate::services::Services;
 
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(300);
+const OFFICIAL_AUTO_PAGES: u32 = 4;
 
 /// One leaderboard's pages, as `useSkillLeaderboard` holds them.
 #[derive(Default)]
@@ -45,16 +47,46 @@ struct Board {
     has_more: bool,
     loading: bool,
     error: Option<UiError>,
+    official_budget: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum RemoteKey {
+    Search(String),
+    Topic(SkillsShTopic),
+    Owner { owner: String, query: String },
+}
+
+impl RemoteKey {
+    fn same_scope(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Search(_), Self::Search(_)) => true,
+            (Self::Topic(a), Self::Topic(b)) => a == b,
+            (Self::Owner { owner: a, .. }, Self::Owner { owner: b, .. }) => a == b,
+            _ => false,
+        }
+    }
 }
 
 /// A search's results; the last answered query's rows stay while the next one loads.
 #[derive(Default)]
-struct Search {
+struct RemoteList {
     shown: Vec<SkillSearchResult>,
-    answered: Option<String>,
-    loading: Option<String>,
+    answered: Option<RemoteKey>,
+    loading: Option<RemoteKey>,
     error: Option<UiError>,
     seq: u64,
+}
+
+struct ListView<'a> {
+    rows: Vec<SkillSearchResult>,
+    error: Option<&'a UiError>,
+    loading_list: bool,
+    refreshing: bool,
+    more: bool,
+    loading_more: bool,
+    empty: bool,
+    board_backed: bool,
 }
 
 /// The pick's preview: its token is what the add dialog installs.
@@ -90,7 +122,10 @@ pub struct SkillSourceBrowse {
     input: Entity<InputState>,
     /// The query after its pause; two characters or more searches.
     debounced: String,
-    search: Search,
+    filter: Option<SkillsShFilter>,
+    filter_menu: Entity<FilterMenu>,
+    topic_cache: BTreeMap<SkillsShTopic, Vec<SkillSearchResult>>,
+    remote: RemoteList,
     board: Board,
     pick: Option<Pick>,
     instructions: markdown::Store,
@@ -112,12 +147,31 @@ impl SkillSourceBrowse {
     ) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search…"));
         input.read(cx).focus_handle(cx).focus(window, cx);
+        let filter_menu = cx.new(|cx| FilterMenu::new(window, cx));
+        let connection = services.connection.clone();
         let subscriptions = vec![
             cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
-                    this.schedule(cx);
+                    if this.local_filter_active() {
+                        this._debounce = None;
+                        this.debounced = this.input.read(cx).value().trim().to_string();
+                    } else {
+                        this.schedule(cx);
+                    }
                     cx.notify();
                 }
+            }),
+            cx.subscribe(&filter_menu, |this, _, event: &FilterMenuEvent, cx| {
+                match event {
+                    FilterMenuEvent::Apply(filter) => this.set_filter(Some(filter.clone()), cx),
+                    FilterMenuEvent::Clear => this.set_filter(None, cx),
+                }
+            }),
+            cx.observe(&connection, |this, _, cx| {
+                if !this.filters_supported(cx) && this.filter.is_some() {
+                    this.set_filter(None, cx);
+                }
+                cx.notify();
             }),
             cx.observe(&wide, |_, _, cx| cx.notify()),
         ];
@@ -129,7 +183,10 @@ impl SkillSourceBrowse {
             wide,
             input,
             debounced: String::new(),
-            search: Search::default(),
+            filter: None,
+            filter_menu,
+            topic_cache: BTreeMap::new(),
+            remote: RemoteList::default(),
             board: Board::default(),
             pick: None,
             instructions: markdown::Store::default(),
@@ -143,6 +200,10 @@ impl SkillSourceBrowse {
         this
     }
 
+    pub fn dismiss(&mut self, cx: &mut Context<Self>) -> bool {
+        self.filter_menu.update(cx, |m, cx| m.dismiss(cx))
+    }
+
     pub fn set_place(&mut self, place: Place, refresh: Refresh, cx: &mut Context<Self>) {
         self._skills_subscription = cx.observe(&refresh.skills, |_, _, cx| cx.notify());
         self.place = place;
@@ -154,8 +215,35 @@ impl SkillSourceBrowse {
         cx.notify();
     }
 
+    fn filters_supported(&self, cx: &App) -> bool {
+        self.services.connection.read(cx).skills_sh_filters_supported()
+    }
+
+    fn local_filter_active(&self) -> bool {
+        matches!(
+            self.filter,
+            Some(SkillsShFilter::Official | SkillsShFilter::Topic(_))
+        )
+    }
+
     fn searching(&self) -> bool {
         self.debounced.chars().count() >= 2
+    }
+
+    fn set_filter(&mut self, next: Option<SkillsShFilter>, cx: &mut Context<Self>) {
+        self._debounce = None;
+        self.debounced = self.input.read(cx).value().trim().to_string();
+        if self.filter == next {
+            cx.notify();
+            return;
+        }
+        self.filter = next.clone();
+        self.filter_menu.update(cx, |m, cx| m.set_active(next, cx));
+        self.board.official_budget = 0;
+        self.remote.shown.clear();
+        self.remote.answered = None;
+        self.sync_for_state(false, cx);
+        cx.notify();
     }
 
     fn schedule(&mut self, cx: &mut Context<Self>) {
@@ -163,53 +251,128 @@ impl SkillSourceBrowse {
             cx.background_executor().timer(SEARCH_DEBOUNCE).await;
             let _ = this.update(cx, |this, cx| {
                 this.debounced = this.input.read(cx).value().trim().to_string();
-                if this.searching() {
-                    this.run_search(false, cx);
-                } else {
-                    this.search.seq += 1;
-                    this.search.loading = None;
-                    this.search.error = None;
-                    this.load_board(cx);
-                }
+                this.sync_for_state(false, cx);
                 cx.notify();
             });
         }));
     }
 
-    fn run_search(&mut self, force: bool, cx: &mut Context<Self>) {
-        let query = self.debounced.clone();
-        if !force
-            && self.search.answered.as_deref() == Some(query.as_str())
-            && self.search.error.is_none()
-        {
-            self.search.loading = None;
+    fn cancel_remote(&mut self) {
+        self.remote.seq += 1;
+        self.remote.loading = None;
+        self.remote.error = None;
+    }
+
+    fn sync_for_state(&mut self, force: bool, cx: &mut Context<Self>) {
+        match self.filter.clone() {
+            None => {
+                if self.searching() {
+                    self.fetch_remote(RemoteKey::Search(self.debounced.clone()), force, cx);
+                } else {
+                    self.cancel_remote();
+                    self.load_board(cx);
+                }
+            }
+            Some(SkillsShFilter::Official) => {
+                self.cancel_remote();
+                self.ensure_official(cx);
+            }
+            Some(SkillsShFilter::Topic(topic)) => {
+                if !force && self.topic_cache.contains_key(&topic) {
+                    self.cancel_remote();
+                } else {
+                    self.fetch_remote(RemoteKey::Topic(topic), force, cx);
+                }
+            }
+            Some(SkillsShFilter::Owner(owner)) => {
+                let query = if self.searching() {
+                    self.debounced.clone()
+                } else {
+                    String::new()
+                };
+                self.fetch_remote(RemoteKey::Owner { owner, query }, force, cx);
+            }
+        }
+    }
+
+    fn ensure_official(&mut self, cx: &mut Context<Self>) {
+        if self.board.rows.iter().any(|r| r.is_official) {
             return;
         }
-        self.search.seq += 1;
-        let seq = self.search.seq;
-        self.search.loading = Some(query.clone());
-        self.search.error = None;
-        let asked = query.clone();
+        if self.board.pages == 0 {
+            self.board.official_budget = OFFICIAL_AUTO_PAGES.saturating_sub(1);
+            self.load_board(cx);
+        } else if self.board.loading {
+            self.board.official_budget = OFFICIAL_AUTO_PAGES.saturating_sub(1);
+        } else if self.board.has_more {
+            self.board.official_budget = OFFICIAL_AUTO_PAGES.saturating_sub(1);
+            self.load_page(cx);
+        }
+    }
+
+    fn fetch_remote(&mut self, key: RemoteKey, force: bool, cx: &mut Context<Self>) {
+        if !force
+            && self.remote.answered.as_ref() == Some(&key)
+            && self.remote.error.is_none()
+        {
+            self.remote.loading = None;
+            return;
+        }
+        if !self
+            .remote
+            .answered
+            .as_ref()
+            .is_some_and(|prev| prev.same_scope(&key))
+        {
+            self.remote.shown.clear();
+            self.remote.answered = None;
+        }
+        self.remote.seq += 1;
+        let seq = self.remote.seq;
+        self.remote.loading = Some(key.clone());
+        self.remote.error = None;
+        let asked = key.clone();
         cx.notify();
         self.services.call(
-            move |c| async move { c.search_skill_source(query).await },
+            move |c| async move {
+                match key {
+                    RemoteKey::Search(query) => c.search_skill_source(query).await,
+                    RemoteKey::Topic(topic) => {
+                        if !c.server_features().skills_sh_filters {
+                            return Err(hyprlayer_proto::WireError::unsupported_command());
+                        }
+                        // server-compat: gated on skills_sh_filters
+                        c.skill_topic_list(topic).await
+                    }
+                    RemoteKey::Owner { owner, query } => {
+                        if !c.server_features().skills_sh_filters {
+                            return Err(hyprlayer_proto::WireError::unsupported_command());
+                        }
+                        // server-compat: gated on skills_sh_filters
+                        c.skill_owner_search(owner, query).await
+                    }
+                }
+            },
             move |this: &mut Self, result, cx| {
-                if this.search.seq != seq {
+                if this.remote.seq != seq {
                     return;
                 }
-                this.search.loading = None;
+                this.remote.loading = None;
                 match result {
                     Ok(rows) => {
-                        this.search.shown = rows;
-                        this.search.answered = Some(asked);
-                        this.search.error = None;
+                        if let RemoteKey::Topic(topic) = asked {
+                            this.topic_cache.insert(topic, rows.clone());
+                        }
+                        this.remote.shown = rows;
+                        this.remote.answered = Some(asked);
+                        this.remote.error = None;
                     }
                     Err(e) => {
-                        if this.search.answered.as_deref() != Some(asked.as_str()) {
-                            this.search.shown.clear();
-                            this.search.answered = None;
+                        if this.remote.answered.as_ref() != Some(&asked) {
+                            this.remote.shown.clear();
+                            this.remote.answered = None;
                         }
-                        this.search.error = Some(e);
+                        this.remote.error = Some(e);
                     }
                 }
                 cx.notify();
@@ -223,6 +386,15 @@ impl SkillSourceBrowse {
         if self.board.pages > 0 || self.board.loading {
             return;
         }
+        self.load_page(cx);
+    }
+
+    fn load_more(&mut self, cx: &mut Context<Self>) {
+        self.board.official_budget = if self.filter == Some(SkillsShFilter::Official) {
+            OFFICIAL_AUTO_PAGES.saturating_sub(1)
+        } else {
+            0
+        };
         self.load_page(cx);
     }
 
@@ -249,20 +421,138 @@ impl SkillSourceBrowse {
                             .iter()
                             .map(|r| (r.source.clone(), r.skill_id.clone()))
                             .collect();
+                        let before_official =
+                            this.board.rows.iter().filter(|r| r.is_official).count();
                         this.board.rows.extend(
                             next.skills
                                 .into_iter()
                                 .filter(|r| seen.insert((r.source.clone(), r.skill_id.clone()))),
                         );
+                        let added_official = this
+                            .board
+                            .rows
+                            .iter()
+                            .filter(|r| r.is_official)
+                            .count()
+                            .saturating_sub(before_official);
                         this.board.pages = page + 1;
                         this.board.has_more = next.has_more;
+                        if this.filter == Some(SkillsShFilter::Official)
+                            && added_official == 0
+                            && this.board.has_more
+                            && this.board.official_budget > 0
+                        {
+                            this.board.official_budget -= 1;
+                            this.load_page(cx);
+                            return;
+                        }
+                        this.board.official_budget = 0;
                     }
-                    Err(e) => this.board.error = Some(e),
+                    Err(e) => {
+                        this.board.official_budget = 0;
+                        this.board.error = Some(e);
+                    }
                 }
                 cx.notify();
             },
             cx,
         );
+    }
+
+    fn current_list(&self) -> ListView<'_> {
+        match &self.filter {
+            None if !self.searching() => {
+                let rows = self.board.rows.clone();
+                let error = self.board.error.as_ref();
+                let loading_list = self.board.loading && self.board.pages == 0;
+                ListView {
+                    empty: self.board.pages > 0
+                        && rows.is_empty()
+                        && error.is_none()
+                        && !self.board.loading,
+                    more: self.board.has_more,
+                    loading_more: self.board.loading && self.board.pages > 0,
+                    rows,
+                    error,
+                    loading_list,
+                    refreshing: false,
+                    board_backed: true,
+                }
+            }
+            None | Some(SkillsShFilter::Owner(_)) => {
+                let rows = self.remote.shown.clone();
+                let error = self.remote.error.as_ref();
+                let loading_list = self.remote.loading.is_some() && rows.is_empty();
+                let refreshing = self.remote.loading.is_some() && !rows.is_empty();
+                ListView {
+                    empty: rows.is_empty()
+                        && error.is_none()
+                        && self.remote.loading.is_none()
+                        && self.remote.answered.is_some()
+                        && !loading_list,
+                    rows,
+                    error,
+                    loading_list,
+                    refreshing,
+                    more: false,
+                    loading_more: false,
+                    board_backed: false,
+                }
+            }
+            Some(SkillsShFilter::Official) => {
+                let rows: Vec<SkillSearchResult> = self
+                    .board
+                    .rows
+                    .iter()
+                    .filter(|r| r.is_official && filter::matches_query(r, &self.debounced))
+                    .cloned()
+                    .collect();
+                let error = self.board.error.as_ref();
+                let loading_list = self.board.loading && rows.is_empty();
+                ListView {
+                    empty: self.board.pages > 0
+                        && rows.is_empty()
+                        && error.is_none()
+                        && !self.board.loading,
+                    more: self.board.has_more && !loading_list,
+                    loading_more: self.board.loading && !rows.is_empty(),
+                    rows,
+                    error,
+                    loading_list,
+                    refreshing: false,
+                    board_backed: true,
+                }
+            }
+            Some(SkillsShFilter::Topic(topic)) => match self.topic_cache.get(topic) {
+                Some(cached) => {
+                    let rows: Vec<SkillSearchResult> = cached
+                        .iter()
+                        .filter(|r| filter::matches_query(r, &self.debounced))
+                        .cloned()
+                        .collect();
+                    ListView {
+                        empty: rows.is_empty(),
+                        rows,
+                        error: None,
+                        loading_list: false,
+                        refreshing: false,
+                        more: false,
+                        loading_more: false,
+                        board_backed: false,
+                    }
+                }
+                None => ListView {
+                    rows: Vec::new(),
+                    error: self.remote.error.as_ref(),
+                    loading_list: self.remote.loading.is_some(),
+                    refreshing: false,
+                    more: false,
+                    loading_more: false,
+                    empty: false,
+                    board_backed: false,
+                },
+            },
+        }
     }
 
     fn installed(&self, r: &SkillSearchResult, cx: &App) -> bool {
@@ -371,27 +661,14 @@ impl SkillSourceBrowse {
 
     fn render_list(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
-        let searching = self.searching();
-        let rows: Vec<SkillSearchResult> = if searching {
-            self.search.shown.clone()
-        } else {
-            self.board.rows.clone()
-        };
-        let error = if searching {
-            self.search.error.as_ref()
-        } else {
-            self.board.error.as_ref()
-        };
-        let loading_list = if searching {
-            self.search.loading.is_some() && rows.is_empty()
-        } else {
-            self.board.loading && self.board.pages == 0
-        };
-        let refreshing_search = searching && self.search.loading.is_some() && !rows.is_empty();
-        let more = !searching && self.board.has_more;
-        let loading_more = !searching && self.board.loading && self.board.pages > 0;
-        let top_error = (searching || rows.is_empty()).then_some(error).flatten();
-        let bottom_error = (!searching && !rows.is_empty()).then_some(error).flatten();
+        let view = self.current_list();
+        let top_error = (!view.board_backed || view.rows.is_empty())
+            .then_some(view.error)
+            .flatten();
+        let bottom_error = (view.board_backed && !view.rows.is_empty())
+            .then_some(view.error)
+            .flatten();
+        let retry_board = view.board_backed;
         let top_note = top_error.map(|e| {
             div()
                 .flex()
@@ -399,16 +676,16 @@ impl SkillSourceBrowse {
                 .items_start()
                 .gap(zpx(8.0))
                 .child(error_note("skills-sh-error", e, None, cx))
-                .when(!loading_list, |el| {
+                .when(!view.loading_list, |el| {
                     el.child(
                         Btn::new("skills-sh-list-retry", "Try again")
                             .small()
                             .render(
-                                cx.listener(|this, _, _, cx| {
-                                    if this.searching() {
-                                        this.run_search(true, cx);
+                                cx.listener(move |this, _, _, cx| {
+                                    if retry_board {
+                                        this.load_more(cx);
                                     } else {
-                                        this.load_page(cx);
+                                        this.sync_for_state(true, cx);
                                     }
                                 }),
                                 cx,
@@ -422,7 +699,8 @@ impl SkillSourceBrowse {
                 .child(error_note("skills-sh-error", e, None, cx))
         });
         let picked = self.pick.as_ref().map(|p| p.result.clone());
-        let cards: Vec<AnyElement> = rows
+        let cards: Vec<AnyElement> = view
+            .rows
             .iter()
             .map(|r| {
                 let id = format!("skills-sh-row:{}/{}", r.source, r.skill_id);
@@ -448,38 +726,38 @@ impl SkillSourceBrowse {
                 .into_any_element()
             })
             .collect();
-        let empty = if searching {
-            rows.is_empty()
-                && self.search.error.is_none()
-                && self.search.loading.is_none()
-                && self.search.answered.is_some()
-                && !loading_list
+        let empty_query = if self.local_filter_active() || self.searching() {
+            self.debounced.as_str()
         } else {
-            self.board.pages > 0
-                && rows.is_empty()
-                && self.board.error.is_none()
-                && !self.board.loading
+            ""
         };
-        let empty_text = if searching {
-            format!("No skills match “{}”", self.debounced)
-        } else {
-            "No skills".to_string()
-        };
-        let header_title = if searching {
+        let empty_text = filter::empty_text(self.filter.as_ref(), empty_query);
+        let has_filter = self.filter.is_some();
+        let header_title = if has_filter {
+            "skills.sh"
+        } else if self.searching() {
             "skills.sh · Search"
         } else {
             "skills.sh · All time"
         };
-        let header_trailing = refreshing_search.then(|| {
-            tracked(
-                "skills-sh-searching",
-                div()
-                    .relative()
-                    .flex()
-                    .items_center()
-                    .child(hyprlayer_ui::icon::spinner(IconSize::Xs, t.ink_dim)),
-            )
-            .into_any_element()
+        let filters_supported = self.filters_supported(cx);
+        let header_trailing = (view.refreshing || filters_supported).then(|| {
+            div()
+                .flex()
+                .items_center()
+                .gap(zpx(6.0))
+                .when(view.refreshing, |el| {
+                    el.child(tracked(
+                        "skills-sh-searching",
+                        div()
+                            .relative()
+                            .flex()
+                            .items_center()
+                            .child(hyprlayer_ui::icon::spinner(IconSize::Xs, t.ink_dim)),
+                    ))
+                })
+                .when(filters_supported, |el| el.child(self.filter_menu.clone()))
+                .into_any_element()
         });
         div()
             .size_full()
@@ -511,19 +789,41 @@ impl SkillSourceBrowse {
                     .flex_col()
                     .gap(zpx(2.0))
                     .children(top_note)
-                    .when(loading_list, |el| {
+                    .when(view.loading_list, |el| {
                         el.child(tracked("skills-sh-loading", spinner(cx).relative()))
                     })
                     .children(cards)
-                    .when(empty, |el| el.child(empty_note(empty_text, cx)))
+                    .when(view.empty, |el| {
+                        el.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(zpx(8.0))
+                                .child(empty_note(empty_text, cx))
+                                .when(has_filter, |el| {
+                                    el.child(
+                                        div().ml(zpx(2.0)).flex().child(
+                                            Btn::new("skills-sh-clear-filter", "Clear filter")
+                                                .small()
+                                                .render(
+                                                    cx.listener(|this, _, _, cx| {
+                                                        this.set_filter(None, cx)
+                                                    }),
+                                                    cx,
+                                                ),
+                                        ),
+                                    )
+                                }),
+                        )
+                    })
                     .children(bottom_note)
-                    .when(more, |el| {
+                    .when(view.more, |el| {
                         el.child(
                             div().mt(zpx(8.0)).flex().child(
                                 Btn::new("skills-sh-more", "Load more")
                                     .small()
-                                    .busy(loading_more)
-                                    .render(cx.listener(|this, _, _, cx| this.load_page(cx)), cx)
+                                    .busy(view.loading_more)
+                                    .render(cx.listener(|this, _, _, cx| this.load_more(cx)), cx)
                                     .flex_1()
                                     .justify_center(),
                             ),
@@ -782,27 +1082,14 @@ impl SkillSourceBrowse {
     }
 
     pub fn dump(&self, cx: &App) -> Value {
-        let searching = self.searching();
-        let shown = if searching {
-            &self.search.shown
-        } else {
-            &self.board.rows
-        };
-        let rows: Vec<String> = shown
+        let view = self.current_list();
+        let rows: Vec<String> = view
+            .rows
             .iter()
             .map(|r| format!("{}/{}", r.source, r.skill_id))
             .collect();
-        let loading = if searching {
-            self.search.loading.is_some()
-        } else {
-            self.board.loading
-        };
-        let error = if searching {
-            self.search.error.as_ref()
-        } else {
-            self.board.error.as_ref()
-        }
-        .map(|e| {
+        let loading = view.loading_list || view.refreshing || view.loading_more;
+        let error = view.error.map(|e| {
             json!({
                 "code": e.code,
                 "message": e.message,
@@ -826,12 +1113,15 @@ impl SkillSourceBrowse {
         });
         json!({
             "query": self.debounced,
-            "searching": searching,
+            "searching": self.searching(),
             "view": SkillsShView::AllTime.as_str(),
+            "filter": self.filter.as_ref().map(SkillsShFilter::dump),
+            "filterSupported": self.filters_supported(cx),
+            "filterMenu": self.filter_menu.read(cx).dump(cx),
             "loading": loading,
             "error": error,
             "rows": rows,
-            "hasMore": !searching && self.board.has_more,
+            "hasMore": view.more,
             "pick": pick,
             "add": self.adding.as_ref().map(|(f, _)| f.read(cx).dump(cx)),
         })
