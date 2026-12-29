@@ -44,6 +44,7 @@ const STAGES: [Stage; 8] = [
 async fn lead_stage_spawn() {
     let sandbox = Sandbox::new();
     goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
+    goal_stub::control(&sandbox, "idle-turn", "");
     let pty_claude = install(&sandbox, "pty-claude", PTY_CLAUDE);
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
     let mut j = Journey::new("lead_stage_spawn", &sandbox);
