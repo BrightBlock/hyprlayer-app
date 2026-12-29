@@ -6,7 +6,7 @@
 |---|---|
 | `cargo fmt --all` | Format the Rust workspace — **run before every push** |
 | `cargo clippy --workspace --all-targets --features hyprlayer-e2e/gpui -- -D warnings` | Must be warning-free |
-| `cargo xtask lint` | No unit tests, no private names/signing values/key files in tracked files, no unmarked comments added since origin/main, `affected.toml` validation, a specific `// windows:` blocker on every E2E platform gate, and the server compat check |
+| `cargo xtask lint` | No unit tests, no private names/signing values/key files in tracked files, no unmarked comments added since origin/main, `affected.toml` validation, that each klaw model whose code changed was changed or reviewed, a specific `// windows:` blocker on every E2E platform gate, and the server compat check |
 | `cargo nextest run -p hyprlayer-e2e` | The E2E scenarios, one process each, in parallel; the only Rust tests the repo keeps |
 | `cargo build -p hyprlayer-desktop -p hyprlayer-server` | Build the GPUI desktop (`hyprlayer-native`) and server binaries |
 
@@ -105,9 +105,9 @@ here). The test host's codex login is a free plan, so `HYPRLAYER_CODEX_MODEL` de
 `prompts` never uses your own logins: claude and codex run on that host's test logins (verify-hyprlayer's `real-login.sh`, which
 prints the steps when one is missing), opencode runs logged out and only when named, and agy is refused.
 
-The klaw models live in `crates/hyprlayer-verify`, one module per protocol. A model runs only when its `verify-*` skill's
-trigger files are touched, through that skill's `check.sh` (`cargo run --profile verify -p hyprlayer-verify -- <area>`), on
-the machine you are on. Every new model is a klaw one, whatever a pstack skill suggests: `.claude/rules/formal-verification.md`
+The klaw models live in `crates/hyprlayer-verify`, one module per protocol. `cargo xtask verify affected` runs those
+whose code this branch changes (`crates/hyprlayer-verify/affected.toml`), on the machine you are on. Lint then wants each such
+model changed, or a `Model-Reviewed: <area>: <why it still matches>` line in a commit message. Every new model is a klaw one, whatever a pstack skill suggests: `.claude/rules/formal-verification.md`
 has the steps. nextest defaults to 8 threads (`-j` overrides), and the Windows leg of `e2e full` and the gate to 4, since its gpui scenarios miss timing guards on the VM at 8 (`HYPRLAYER_E2E_WINDOWS_THREADS` or `--test-threads` overrides): nextest's
 `-j` is test threads, not build jobs, which are `--build-jobs` or `CARGO_BUILD_JOBS`; the gate sets
 `CARGO_BUILD_JOBS` to half the cores unless it is set.
@@ -178,6 +178,8 @@ append-only, applied by `PRAGMA user_version`. Add a step; never edit a shipped 
 **Desktop state.** Shared server state goes through `Query<K, T>` entities in `crates/hyprlayer-desktop/src/state/`,
 invalidated via `events::topics_for` on each `RuntimeEvent`. One-shot imperative calls (PTY attach, resize)
 call `RpcClient` directly.
+
+**A change users can see.** Run `.claude/skills/design-critic/SKILL.md` on its captures before the owner sees them.
 
 **Tests.** Automated proof is the needed E2E scenarios, the live verify skills that drive the app
 (`verify-hyprlayer`) and the klaw models (`crates/hyprlayer-verify`, run by `.claude/skills/verify-*`); there are no unit or crate tests, and

@@ -204,18 +204,7 @@ under the project's Lead lock between two awaits. An action's `Relaunch::Works` 
 Run this from the repo root and read anything it lists against the table above:
 
 ```sh
-git diff --stat 49f66af266b42c1e08985eb88a2994e3e8208c75 -- \
-  crates/hyprlayer-core/src/runtime/agent_control/leads.rs \
-  crates/hyprlayer-core/src/runtime/agent_control/wake.rs \
-  crates/hyprlayer-core/src/runtime/agent_control/spawn.rs \
-  crates/hyprlayer-core/src/runtime/agent_control/notices.rs \
-  crates/hyprlayer-core/src/runtime/sessions/service.rs \
-  crates/hyprlayer-core/src/runtime/sessions/wake.rs \
-  crates/hyprlayer-core/src/runtime/sessions/held.rs \
-  crates/hyprlayer-core/src/store/lead_handoffs.rs \
-  crates/hyprlayer-core/src/store/sessions.rs \
-  crates/hyprlayer-server/src/streams.rs \
-  crates/hyprlayer-server/src/dispatch.rs
+cargo xtask verify diff lead-handoff 49f66af266b42c1e08985eb88a2994e3e8208c75
 ```
 
 ## When a change is intended
@@ -227,7 +216,7 @@ git diff --stat 49f66af266b42c1e08985eb88a2994e3e8208c75 -- \
    `move_holdings`: `current-crash` then fails `HoldingsFollowSeat` and `SeatedLeadHolds`) and watch `check.sh` report it. Then undo the break.
 3. Run `check.sh`. Change `expected.txt` only for the verdicts the change meant to
    move, and say why in the commit.
-4. Move the commit in the `git diff` above and the line below forward only once
+4. Move the commit in the `verify diff` above and the line below forward only once
    the model describes the code at the new commit.
 
 Last confirmed against: `49f66af266b42c1e08985eb88a2994e3e8208c75`.

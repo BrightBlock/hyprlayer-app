@@ -392,6 +392,7 @@ pub fn compose_prompt(
             p.push_str(RESEARCH_PROMPT_CODEX_SUFFIX);
             p
         }
+        Stage::Validate if leading_command(input).is_some() => input.to_string(),
         _ => skill_prompt(
             stage.command().expect("skill-driven stage has a command"),
             input,
@@ -487,7 +488,6 @@ pub fn pty_prompt(
         ),
         _ => compose_prompt(stage, input, base_branch, bodies, Harness::Claude),
     };
-    // General is the user's own text, which may be a real command of that CLI.
     if harness == Some(Harness::Claude) || stage == Stage::General {
         prompt
     } else {
@@ -512,10 +512,22 @@ fn skill_in_prose(prompt: &str) -> String {
 /// wrapped, for rows that predate `first_input`. Action-body stages are not
 /// recoverable.
 pub fn recover_input(stage: Stage, prompt: &str) -> Option<String> {
-    let prompt = prompt.split(DOCS_HEADER).next().unwrap_or(prompt);
+    let prompt = prompt.split(DOCS_HEADER).next().unwrap_or(prompt).trim();
     let input = match (stage, stage.command()) {
         (Stage::General, _) => prompt,
         (Stage::Commit | Stage::Ship | Stage::Revise, _) | (_, None) => return None,
+        (Stage::Validate, Some(command)) => {
+            if let Some(rest) = prompt
+                .strip_prefix(command)
+                .and_then(|r| r.strip_prefix(' '))
+            {
+                rest
+            } else if prompt != command && leading_command(prompt).is_some() {
+                prompt
+            } else {
+                return None;
+            }
+        }
         (_, Some(command)) => {
             let rest = prompt.strip_prefix(command)?.strip_prefix(' ')?;
             [PLAN_PROMPT_CODEX_SUFFIX, RESEARCH_PROMPT_CODEX_SUFFIX]
@@ -528,6 +540,37 @@ pub fn recover_input(stage: Stage, prompt: &str) -> Option<String> {
     (!input.is_empty()).then(|| input.to_string())
 }
 
+const ROOT_DIRS: &[&str] = &[
+    "tmp",
+    "var",
+    "etc",
+    "usr",
+    "opt",
+    "bin",
+    "sbin",
+    "proc",
+    "sys",
+    "mnt",
+    "srv",
+    "boot",
+    "Users",
+    "Applications",
+    "Library",
+    "System",
+    "Volumes",
+    "private",
+];
+
+pub fn is_non_building_command(text: &str) -> bool {
+    let Some((line, _)) = leading_command(text.trim()) else {
+        return false;
+    };
+    matches!(
+        line.split(' ').next().unwrap_or_default(),
+        "/validate_plan" | "/commit" | "/describe_pr" | "/create_plan" | "/research_codebase"
+    )
+}
+
 /// A first line a CLI's prompt runs as a command (`/name` and arguments), and the text after it.
 /// A trailing `\` is left out: Enter after it is a newline in claude's input, not a submit.
 pub fn leading_command(text: &str) -> Option<(&str, &str)> {
@@ -535,6 +578,7 @@ pub fn leading_command(text: &str) -> Option<(&str, &str)> {
     let line = line.trim_end();
     let name = line.strip_prefix('/')?.split(' ').next()?;
     let named = !name.is_empty()
+        && !ROOT_DIRS.contains(&name)
         && name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':'));

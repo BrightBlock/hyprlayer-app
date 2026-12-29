@@ -328,7 +328,7 @@ fn is_working(state: SessionState, last_turn_kind: Option<&str>) -> bool {
     }
 }
 
-const LEAD_ORIGIN: &str = "lead";
+pub(super) const LEAD_ORIGIN: &str = "lead";
 
 pub struct LeadLink {
     pub id: String,

@@ -349,7 +349,7 @@ const TOOLS: [Tool; 52] = [
     },
     Tool {
         name: "spawn_agent",
-        description: "Starts a background agent in this project: a PTY agent when the user runs app actions in a CLI, else a composer session. Set harness to pick a provider while following that setting; leave it unset for the user's default engine. Use terminal_engine only to force a PTY agent. The result names a sessionId or a terminalId; wait on a terminalId with wake_when. It runs no higher than this agent's own permission mode.",
+        description: "Starts a background agent in this project: a PTY agent when the user runs app actions in a CLI, else a composer session. Set harness to pick a provider while following that setting; leave it unset for the user's default engine. Use terminal_engine only to force a PTY agent. Use stage validate for every agent that reviews, validates or checks finished work, also when a named skill runs it. The result names a sessionId or a terminalId; wait on a terminalId with wake_when. It runs no higher than this agent's own permission mode.",
         read_only: false,
         schema: || {
             json!({ "type": "object", "properties": {
@@ -357,7 +357,7 @@ const TOOLS: [Tool; 52] = [
                 "terminal_engine": { "type": "string", "description": "A multiplexer engine id, such as claude-code, codex, or antigravity, to force a PTY agent regardless of the user's setting. A stage other than general needs claude-code." },
                 "bypass": { "type": "boolean", "description": "PTY agents only; needs this agent to be in bypass mode." },
                 "workstream_id": { "type": "string", "description": "Defaults to this agent's workstream. A Lead names one it created; its own is refused." },
-                "stage": { "type": "string", "enum": ["general", "research", "plan", "implement", "validate", "commit", "ship", "revise"] },
+                "stage": { "type": "string", "enum": ["general", "research", "plan", "implement", "validate", "commit", "ship", "revise"], "description": "Every agent that reviews, validates or checks finished work gets validate, also when the prompt opens with its own slash command (which runs instead of /validate_plan)." },
                 "harness": { "type": "string", "enum": ["claude", "codex", "antigravity", "opencode"], "description": "Provider to run. Opens as a PTY agent or a composer session per the user's app-actions setting (falling back to a composer session if that engine is turned off). Unset, uses the user's default engine." },
                 "model": { "type": "string" },
                 "effort": { "type": "string" },

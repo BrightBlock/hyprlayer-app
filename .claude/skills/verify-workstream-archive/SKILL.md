@@ -143,16 +143,7 @@ What the steps assume, where the names don't say it:
 A change to any of these files since the sync commit may move the model:
 
 ```sh
-git diff --stat 7572ab55529b13e1b7a3b7f7fe5fd5073462ced0 -- \
-  crates/hyprlayer-core/src/runtime/workstreams.rs \
-  crates/hyprlayer-core/src/index/watcher.rs \
-  crates/hyprlayer-core/src/runtime/terminal_registry.rs \
-  crates/hyprlayer-core/src/runtime/script_registry.rs \
-  crates/hyprlayer-core/src/terminal/mod.rs \
-  crates/hyprlayer-core/src/process/mod.rs \
-  crates/hyprlayer-core/src/process/job.rs \
-  crates/hyprlayer-core/src/worktree/manager.rs \
-  crates/hyprlayer-server/src/hook.rs
+cargo xtask verify diff workstream-archive 7572ab55529b13e1b7a3b7f7fe5fd5073462ced0
 ```
 
 ## When a change is intended

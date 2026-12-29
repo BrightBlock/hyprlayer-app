@@ -49,7 +49,7 @@ pub fn default_rules() -> Vec<GuardrailRule> {
         (
             "named-skills-only",
             "Skills only when named",
-            "Use a skill, plugin or workflow only when the user or the project rules name it for that work. Then spawn with stage general and put its slash command on the brief's first line. Otherwise briefs use only hyprlayer's own stage commands, through spawn_agent's stage.",
+            "Use a skill, plugin or workflow only when the user or the project rules name it for that work, putting its slash command on the brief's first line. Every agent that reviews, validates or checks finished work gets stage validate, also when a named skill runs it; other named-skill spawns use stage general. Otherwise briefs use only hyprlayer's own stage commands, through spawn_agent's stage.",
         ),
         (
             "no-plan-unless-asked",
@@ -90,6 +90,10 @@ const RETIRED_RULE_TEXTS: &[(&str, &str)] = &[
     (
         "named-skills-only",
         "Use a skill, plugin or workflow only when the user names it for that work. Otherwise briefs use only hyprlayer's own stage commands, through spawn_agent's stage.",
+    ),
+    (
+        "named-skills-only",
+        "Use a skill, plugin or workflow only when the user or the project rules name it for that work. Then spawn with stage general and put its slash command on the brief's first line. Otherwise briefs use only hyprlayer's own stage commands, through spawn_agent's stage.",
     ),
     (
         "briefs-open-with-goal",

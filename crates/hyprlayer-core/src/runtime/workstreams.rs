@@ -1491,12 +1491,74 @@ impl WorkstreamService<'_> {
     /// The stored stage only moves forward, whether a session started or a tab's mode changed.
     pub async fn advance_stage(&self, id: &str, stage: Stage) -> Result<()> {
         let item = self.find(id).await?;
+        let project_path = item.project_path.clone();
         let db = self.runtime.db.clone();
-        blocking(move || {
+        let changed = blocking(move || {
             let current = (!item.is_folder()).then(|| current_pr_ref(&item)).flatten();
             db.advance_workstream_stage(&item.id, stage, current.as_deref())
         })
-        .await
+        .await?;
+        if changed {
+            let _ = self
+                .runtime
+                .events
+                .send(RuntimeEvent::WorkstreamsChanged { project_path });
+        }
+        Ok(())
+    }
+
+    pub async fn resume_building(
+        &self,
+        id: &str,
+        stage: Stage,
+        parent_session_id: Option<&str>,
+    ) -> Result<()> {
+        if !matches!(stage, Stage::General | Stage::Implement) {
+            return Ok(());
+        }
+        let item = self.find(id).await?;
+        let project_path = item.project_path.clone();
+        let db = self.runtime.db.clone();
+        let parent = parent_session_id.map(str::to_string);
+        let changed =
+            blocking(move || db.resume_workstream_building(&item.id, stage, parent.as_deref()))
+                .await?;
+        if changed {
+            let _ = self
+                .runtime
+                .events
+                .send(RuntimeEvent::WorkstreamsChanged { project_path });
+        }
+        Ok(())
+    }
+
+    pub async fn resume_building_from_message(
+        &self,
+        id: &str,
+        stage: Stage,
+        parent_session_id: Option<&str>,
+        text: &str,
+    ) -> Result<()> {
+        if crate::pipeline::is_non_building_command(text) {
+            return Ok(());
+        }
+        self.resume_building(id, stage, parent_session_id).await
+    }
+
+    pub async fn record_stage(
+        &self,
+        id: &str,
+        stage: Stage,
+        parent_session_id: Option<&str>,
+    ) -> Result<()> {
+        match stage {
+            Stage::General => self.resume_building(id, stage, parent_session_id).await,
+            Stage::Implement => {
+                self.resume_building(id, stage, parent_session_id).await?;
+                self.advance_stage(id, Stage::Implement).await
+            }
+            other => self.advance_stage(id, other).await,
+        }
     }
 
     pub async fn update(&self, req: UpdateWorkstreamRequest) -> Result<Workstream> {

@@ -450,6 +450,7 @@ pub fn run(root: &Path) -> Result<()> {
     crate::comments::check(root, None)?;
     private(root)?;
     affected(root)?;
+    crate::verify::check(root)?;
     scenario_roots(root)?;
     crate::gates::check(root)?;
     crate::contrast::check()?;

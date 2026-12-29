@@ -486,6 +486,7 @@ impl PtyControls {
                         permission_mode: keep.permission_mode,
                         effort: keep.effort,
                         first_prompt: None,
+                        stage: None,
                     },
                     cx,
                 )
@@ -570,6 +571,7 @@ impl PtyControls {
                                     permission_mode: keep.permission_mode,
                                     effort: keep.effort,
                                     first_prompt: None,
+                                    stage: None,
                                 },
                                 cx,
                             )

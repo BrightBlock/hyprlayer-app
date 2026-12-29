@@ -578,6 +578,27 @@ impl SessionService<'_> {
                 .release_user_turn(session_id, nonce)
                 .await;
         }
+        if sent.is_ok()
+            && !ctx.letter
+            && !prompt_name.is_some_and(pipeline::is_system_prompt)
+            && !pipeline::from_hyprlayer(text)
+            && let Ok(Some(session)) = self.get(session_id).await
+            && let Err(e) = self
+                .runtime
+                .workstreams()
+                .resume_building_from_message(
+                    &session.workstream_id,
+                    session.stage,
+                    session.spawn_parent(),
+                    text,
+                )
+                .await
+        {
+            tracing::warn!(
+                "workstream {}: stage not reverted: {e}",
+                session.workstream_id
+            );
+        }
         sent
     }
 
@@ -1845,6 +1866,7 @@ impl SessionService<'_> {
         ws: &Workstream,
         harness: Option<Harness>,
         req: hyprlayer_models::PtyFirstPrompt,
+        spawned_by: Option<&AgentCaller>,
     ) -> String {
         let bodies = self.action_prompt_bodies(req.stage, ws).await;
         let prompt = pipeline::pty_prompt(
@@ -1857,6 +1879,18 @@ impl SessionService<'_> {
         );
         self.stage_start_effects(ws, req.stage, &req.attached_docs, &req.input)
             .await;
+        if let Err(e) = self
+            .runtime
+            .workstreams()
+            .record_stage(
+                &ws.id,
+                req.stage,
+                spawned_by.and_then(AgentCaller::session_id),
+            )
+            .await
+        {
+            tracing::warn!("workstream {}: stage not recorded: {e}", ws.id);
+        }
         pipeline::append_docs(prompt, &req.attached_docs)
     }
 
@@ -2006,10 +2040,10 @@ impl SessionService<'_> {
         if let Err(e) = self
             .runtime
             .workstreams()
-            .advance_stage(&workstream.id, stage)
+            .record_stage(&workstream.id, stage, session.spawn_parent())
             .await
         {
-            tracing::warn!("workstream {}: stage not advanced: {e}", workstream.id);
+            tracing::warn!("workstream {}: stage not recorded: {e}", workstream.id);
         }
 
         Ok(StartedStageSession {
