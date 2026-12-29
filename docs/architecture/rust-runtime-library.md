@@ -693,7 +693,8 @@ When it ends, or the server shuts down, so does everything still in its session 
 Without a check command, a clean combination and the pull requests' own checks decide.
 
 A pull request with a failing or cancelled GitHub check, required or not, is held as `checks_failing` with or without a
-check command. Only a check's newest run counts, and skipped and neutral ones pass. The held one keeps its place, the
+check command. Only a check's newest run counts, and skipped and neutral ones pass. Every page of its checks is read; while one can't be, the queue is held and
+merges nothing. The held one keeps its place, the
 ones stacked on it wait, and the others pass it. A group it was in is void, and the rest is tested without it. It goes on
 once no check fails and none still runs, on the same commit or a new one; meanwhile it reads as waiting, with
 `github_checks_pending`. A new commit without checks counts as checked after a minute. `detail` has the names, one per

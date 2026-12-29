@@ -243,7 +243,7 @@ macro_rules! pr_fragment {
     pageInfo { hasNextPage endCursor }
     nodes { __typename
       ... on CheckRun { name status conclusion startedAt detailsUrl
-                        checkSuite { workflowRun { event workflow { name } } } }
+                        checkSuite { app { slug } workflowRun { event workflow { name } } } }
       ... on StatusContext { context state startedAt: createdAt targetUrl } } } } } } }
 }
 "
@@ -439,16 +439,18 @@ impl RawPr {
             .flatten()
     }
 
-    fn append_page(&mut self, mut page: Option<RawPr>) {
-        let from = page.as_mut().and_then(RawPr::contexts);
-        let Some(into) = self.contexts() else { return };
-        match from {
-            Some(from) => {
-                into.nodes.append(&mut from.nodes);
-                into.page_info = std::mem::take(&mut from.page_info);
-            }
-            None => into.page_info = PageInfo::default(),
-        }
+    fn append_page(&mut self, page: Option<RawPr>) -> Result<()> {
+        let mut page = page.filter(|page| page.head_ref_oid == self.head_ref_oid);
+        let (into, from) = self
+            .contexts()
+            .zip(page.as_mut().and_then(RawPr::contexts))
+            .ok_or_else(|| CoreError::OutputParse {
+                program: "gh".into(),
+                detail: "the pull request changed while its checks were read".into(),
+            })?;
+        into.nodes.append(&mut from.nodes);
+        into.page_info = std::mem::take(&mut from.page_info);
+        Ok(())
     }
 }
 
@@ -479,7 +481,14 @@ struct RollupEntry {
 #[serde(rename_all = "camelCase")]
 struct RawSuite {
     #[serde(default)]
+    app: Option<RawApp>,
+    #[serde(default)]
     workflow_run: Option<RawRun>,
+}
+
+#[derive(Deserialize)]
+struct RawApp {
+    slug: String,
 }
 
 #[derive(Deserialize)]
@@ -494,6 +503,7 @@ struct RawRun {
 enum CheckKey {
     Status(String),
     Run {
+        app: String,
         name: String,
         workflow: String,
         event: String,
@@ -505,11 +515,13 @@ impl RollupEntry {
         if let Some(context) = &self.context {
             return CheckKey::Status(context.clone());
         }
-        let run = self
-            .check_suite
-            .as_ref()
-            .and_then(|s| s.workflow_run.as_ref());
+        let suite = self.check_suite.as_ref();
+        let run = suite.and_then(|s| s.workflow_run.as_ref());
         CheckKey::Run {
+            app: suite
+                .and_then(|s| s.app.as_ref())
+                .map(|a| a.slug.clone())
+                .unwrap_or_default(),
             name: self.name.clone().unwrap_or_default(),
             workflow: run
                 .and_then(|r| r.workflow.as_ref())
@@ -956,21 +968,25 @@ pub async fn merge_facts(
     ];
     let out = graphql(gh, dir, MERGE_FACTS, &vars, repo.target(), overlay).await?;
     let data: MergeFactsData = graphql_data(&out)?;
-    let viewer = data.viewer.login;
-    let facts = data
+    let quota = data.rate_limit.map(Quota::from);
+    let Some((mut raw, target_head)) = data
         .repository
         .and_then(|r| Some((r.pull_request?, r.target.head())))
-        .map(|(raw, target_head)| MergeFacts {
-            target_head,
-            head_ref: raw.pr.head_ref_name.clone(),
-            fork: raw.pr.is_cross_repository,
-            author: raw.author.map(|a| a.login),
-            viewer,
-            github_queue: raw.is_merge_queue_enabled,
-            merged: raw.merge_commit,
-            status: parse_pr(raw.pr),
-        });
-    Ok((facts, data.rate_limit.map(Quota::from)))
+    else {
+        return Ok((None, quota));
+    };
+    let later = read_all_checks(gh, dir, &mut raw.pr, repo.target(), overlay).await?;
+    let facts = MergeFacts {
+        target_head,
+        head_ref: raw.pr.head_ref_name.clone(),
+        fork: raw.pr.is_cross_repository,
+        author: raw.author.map(|a| a.login),
+        viewer: data.viewer.login,
+        github_queue: raw.is_merge_queue_enabled,
+        merged: raw.merge_commit,
+        status: parse_pr(raw.pr),
+    };
+    Ok((Some(facts), later.or(quota)))
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1025,6 +1041,27 @@ pub fn pushed_only_by(login: &str, pushes: &[Push], head: &str, trusted: Option<
     })
 }
 
+async fn read_all_checks(
+    gh: &Path,
+    dir: &Path,
+    pr: &mut RawPr,
+    asked: Target<'_>,
+    overlay: &[(String, String)],
+) -> Result<Option<Quota>> {
+    let mut quota = None;
+    while let Some(after) = pr.next_page() {
+        let vars = [
+            ("-F", format!("number={}", pr.number)),
+            ("-f", format!("after={after}")),
+        ];
+        let out = graphql(gh, dir, BY_NUMBER, &vars, asked, overlay).await?;
+        let (page, page_quota) = pr_by_number(&out)?;
+        pr.append_page(page)?;
+        quota = page_quota.or(quota);
+    }
+    Ok(quota)
+}
+
 pub async fn open_pr_of(
     gh: &Path,
     dir: &Path,
@@ -1063,7 +1100,7 @@ pub async fn pr_status(
         }
     };
     let asked = target(&remotes, attempt);
-    let (first, mut quota) = if by_number {
+    let (first, quota) = if by_number {
         pr_by_number(&out)?
     } else {
         let fork_owner = remotes
@@ -1074,19 +1111,10 @@ pub async fn pr_status(
     let Some(mut pr) = first else {
         return Ok(PrAnswer { pr: None, quota });
     };
-    while let Some(after) = pr.next_page() {
-        let vars = [
-            ("-F", format!("number={}", pr.number)),
-            ("-f", format!("after={after}")),
-        ];
-        let out = graphql(gh, worktree, BY_NUMBER, &vars, asked, overlay).await?;
-        let (page, page_quota) = pr_by_number(&out)?;
-        pr.append_page(page);
-        quota = page_quota.or(quota);
-    }
+    let later = read_all_checks(gh, worktree, &mut pr, asked, overlay).await?;
     Ok(PrAnswer {
         pr: Some(parse_pr(pr)),
-        quota,
+        quota: later.or(quota),
     })
 }
 

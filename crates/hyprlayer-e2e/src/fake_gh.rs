@@ -159,6 +159,8 @@ pub fn calls(dir: &Path, reference: &str) -> usize {
 }
 
 pub const GITHUB: &str = "GITHUB";
+pub const FAIL_PAGE: &str = "FAIL_PAGE";
+pub const LOSE_PAGE: &str = "LOSE_PAGE";
 pub const PUSH_FIRST: &str = "PUSH_FIRST";
 pub const HANG_AFTER: &str = "HANG_AFTER";
 pub const DROP_AFTER: &str = "DROP_AFTER";
