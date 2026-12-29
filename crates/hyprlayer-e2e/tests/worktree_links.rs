@@ -359,6 +359,13 @@ copy = [
         write(&repo.join(file), "copied\n");
     }
     write(&repo.join("tracked.env"), "local-edit\n");
+    let past_mtime = std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(repo.join("plain.env"))
+        .expect("open plain.env")
+        .set_modified(past_mtime)
+        .expect("set past mtime on plain.env");
     hyprlayer_e2e::symlinks::symlink(outside.join("source.env"), repo.join("from-link.env"))
         .expect("link a source file");
 
@@ -442,6 +449,44 @@ copy = [
             "has_reasons": has_reasons,
             "normal_copied": normal_copied,
         }),
+    );
+    let clone_ok = if cfg!(target_os = "macos") {
+        let probe_dst = worktree.join(".e2e-clone-probe");
+        let can_clone = std::process::Command::new("/bin/cp")
+            .arg("-c")
+            .arg(repo.join("plain.env"))
+            .arg(&probe_dst)
+            .status()
+            .is_ok_and(|s| s.success());
+        let _ = std::fs::remove_file(&probe_dst);
+        if can_clone {
+            let preserved = std::fs::metadata(worktree.join("plain.env"))
+                .and_then(|m| m.modified())
+                .ok()
+                == Some(past_mtime);
+            j.note(
+                "apfs_clone_check",
+                json!({ "ran": true, "mtime_preserved": preserved }),
+            );
+            preserved
+        } else {
+            j.note(
+                "apfs_clone_check",
+                json!({ "ran": false, "reason": "volume does not support APFS clones" }),
+            );
+            true
+        }
+    } else {
+        j.note(
+            "apfs_clone_check",
+            json!({ "ran": false, "reason": "macOS APFS only" }),
+        );
+        true
+    };
+    j.guard(
+        "on macOS APFS, copied files are cloned and preserve modification time",
+        clone_ok,
+        json!({ "clone_ok": clone_ok }),
     );
 
     j.step("create a workstream on a branch whose thoughts path links outside");

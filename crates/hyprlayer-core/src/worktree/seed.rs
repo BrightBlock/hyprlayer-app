@@ -484,13 +484,15 @@ mod confined {
 
         let tmp_name = format!(".hyprlayer-seed-{}", uuid::Uuid::new_v4());
         let c_tmp = to_cstring(OsStr::new(&tmp_name))?;
-        let mut tmp_file = open_exclusive(&dir, &c_tmp)?;
-        let written = io::copy(src_file, &mut tmp_file)
-            .and_then(|_| tmp_file.set_permissions(src_meta.permissions()));
-        drop(tmp_file);
-        if let Err(e) = written {
-            unlink_quiet(&dir, &c_tmp);
-            return Err(e);
+        if !try_clone_into(src_file, &dir, &c_tmp)? {
+            let mut tmp_file = open_exclusive(&dir, &c_tmp)?;
+            let written = io::copy(src_file, &mut tmp_file)
+                .and_then(|_| tmp_file.set_permissions(src_meta.permissions()));
+            drop(tmp_file);
+            if let Err(e) = written {
+                unlink_quiet(&dir, &c_tmp);
+                return Err(e);
+            }
         }
 
         if let Err(e) = refuse_unreplaceable(&dir, &c_name) {
@@ -512,6 +514,34 @@ mod confined {
             return Err(map_leaf_error(&dir, &c_name, err));
         }
         Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    fn try_clone_into(src_file: &File, dir: &OwnedFd, c_tmp: &CString) -> io::Result<bool> {
+        // SAFETY: `src_file` and `dir` are open file descriptors and `c_tmp` is NUL-terminated.
+        let rc =
+            unsafe { libc::fclonefileat(src_file.as_raw_fd(), dir.as_raw_fd(), c_tmp.as_ptr(), 0) };
+        if rc == 0 {
+            return Ok(true);
+        }
+        let err = io::Error::last_os_error();
+        match err.raw_os_error() {
+            Some(
+                libc::EXDEV
+                | libc::ENOTSUP
+                | libc::EOPNOTSUPP
+                | libc::EINVAL
+                | libc::ENOSYS
+                | libc::EPERM
+                | libc::EACCES,
+            ) => Ok(false),
+            _ => Err(err),
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn try_clone_into(_src_file: &File, _dir: &OwnedFd, _c_tmp: &CString) -> io::Result<bool> {
+        Ok(false)
     }
 
     fn to_cstring(s: &OsStr) -> io::Result<CString> {
