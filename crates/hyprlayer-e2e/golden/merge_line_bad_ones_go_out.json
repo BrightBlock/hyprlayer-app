@@ -51,6 +51,22 @@
         }
       ],
       "step": "a fixed one goes back in line by itself"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "files": [
+              "late_shared"
+            ],
+            "sawBlocked": false,
+            "state": "conflict"
+          },
+          "guard": "a surprise conflicting push on main classifies directly as conflict with its file, never blocked",
+          "ok": true
+        }
+      ],
+      "step": "a late conflict at merge time reports Conflict instead of Blocked at GitHub"
     }
   ]
 }

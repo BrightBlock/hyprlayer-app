@@ -148,6 +148,7 @@ pub(super) fn render_line_gutter(segment: LineSegment, t: &Tokens) -> Div {
 pub(super) fn render_merge_foot(
     foot: &MergeCardFoot,
     workstream_id: &str,
+    connected: bool,
     board: WeakEntity<BoardView>,
     t: &Tokens,
 ) -> AnyElement {
@@ -234,7 +235,7 @@ pub(super) fn render_merge_foot(
             target,
             approval,
             label,
-        } => {
+        } if connected => {
             let (project_path, target, approval) =
                 (project_path.clone(), target.clone(), approval.clone());
             let key = format!("card-merge-ok:{workstream_id}");
@@ -281,7 +282,7 @@ pub(super) fn render_merge_foot(
             project_path,
             target,
             approval,
-        } => {
+        } if connected => {
             let (project_path, target, approval) =
                 (project_path.clone(), target.clone(), approval.clone());
             let key = format!("card-merge-resume:{workstream_id}");
@@ -330,7 +331,9 @@ pub(super) fn render_merge_foot(
                 .into_any_element(),
             )
         }
-        MergeCardRight::None => None,
+        MergeCardRight::Approve { .. } | MergeCardRight::Resume { .. } | MergeCardRight::None => {
+            None
+        }
     };
     let foot_row = div()
         .mt(zpx(8.0))
@@ -449,9 +452,19 @@ pub(super) struct ActiveDrag {
     pub slots: Vec<DragSlot>,
     pub queue_end: usize,
     pub hover: DropHover,
+    pub drawn_slot: Option<DragSlot>,
+    pub drawn_hover: bool,
     pub original_index: Option<usize>,
     pub started_in_line: bool,
-    pub last_scroll_y: Pixels,
+}
+
+impl ActiveDrag {
+    pub(super) fn hovered_slot(&self) -> Option<DragSlot> {
+        match self.hover {
+            DropHover::Legal(i) => self.slots.get(i).cloned(),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -507,6 +520,7 @@ pub(super) struct ReviewGeometry {
     pub review_hitbox: Rc<RefCell<Option<Hitbox>>>,
     pub card_bounds: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
     pub review_order: Rc<RefCell<Vec<String>>>,
+    pub drawn_scroll_y: Rc<Cell<Pixels>>,
 }
 
 impl ReviewGeometry {
@@ -888,6 +902,13 @@ pub(super) fn append_merge_menu_items(
             reason,
         ));
     }
+    if preview.refusal == Some(MergeRefusal::Draft) {
+        return menu.separator().item(disabled_menu_item(
+            "menu:merge-join-disabled",
+            "Merge",
+            "Mark ready for review first",
+        ));
+    }
     if preview.refusal.is_some() {
         return menu;
     }
@@ -1056,6 +1077,7 @@ pub(super) struct FailureDetail {
     pub workstream_id: String,
     pub title: String,
     pub state_label: String,
+    pub hint: Option<String>,
     pub body: FailureBody,
     pub resume: Option<(String, String, Option<MergeApproval>)>,
 }
@@ -1097,12 +1119,15 @@ pub(super) fn resolve_failure_detail(
             workstream_id: workstream_id.to_string(),
             title: line.target.clone(),
             state_label: check_failed_state_label(*since, now_ms),
+            hint: None,
             body: FailureBody::Output(detail.clone()),
-            resume: Some((
-                line.project_path.clone(),
-                line.target.clone(),
-                approval.clone(),
-            )),
+            resume: frame.connected.then(|| {
+                (
+                    line.project_path.clone(),
+                    line.target.clone(),
+                    approval.clone(),
+                )
+            }),
         });
     }
     match &entry.state {
@@ -1112,19 +1137,32 @@ pub(super) fn resolve_failure_detail(
             workstream_id: workstream_id.to_string(),
             title,
             state_label: check_failed_state_label(*since, now_ms),
+            hint: None,
             body: FailureBody::Output(output_tail.clone()),
             resume: None,
         }),
         MergeEntryState::Conflict { with, files, .. } => {
-            let against = match with {
-                Some(party) if !party.title.is_empty() => party.title.clone(),
-                Some(party) => format!("#{}", party.pr_number),
-                None => line.target.clone(),
+            let (state_label, hint) = if matched.in_line {
+                (
+                    format!("Conflicts with {}", line.target),
+                    Some(format!(
+                        "Merge {} into this branch and resolve each conflict.",
+                        line.target
+                    )),
+                )
+            } else {
+                let against = match with {
+                    Some(party) if !party.title.is_empty() => party.title.clone(),
+                    Some(party) => format!("#{}", party.pr_number),
+                    None => line.target.clone(),
+                };
+                (format!("Conflicts with {against}"), None)
             };
             Some(FailureDetail {
                 workstream_id: workstream_id.to_string(),
                 title,
-                state_label: format!("Conflicts with {against}"),
+                state_label,
+                hint,
                 body: FailureBody::Files(files.clone()),
                 resume: None,
             })
@@ -1380,6 +1418,22 @@ pub(super) fn render_detail_popover(
             .collect(),
     };
 
+    let hint_line = detail.hint.as_ref().map(|hint| {
+        tracked(
+            "merge-detail-hint",
+            div()
+                .relative()
+                .w_full()
+                .min_w_0()
+                .mb(zpx(8.0))
+                .typed(Type::UiSm)
+                .line_height(Type::UiSm.leading(hyprlayer_ui::type_scale::PROSE))
+                .text_color(t.ink_dim)
+                .child(hint.clone()),
+        )
+        .into_any_element()
+    });
+
     let body = tracked(
         "merge-detail-body",
         div()
@@ -1399,6 +1453,7 @@ pub(super) fn render_detail_popover(
                     .flex()
                     .flex_col()
                     .gap(zpx(2.0))
+                    .children(hint_line)
                     .children(body_content),
             ),
     );

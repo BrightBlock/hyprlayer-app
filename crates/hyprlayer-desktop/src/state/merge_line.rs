@@ -511,7 +511,9 @@ pub fn can_drag_card(
 ) -> bool {
     match find_entry(lines, workstream_id) {
         Some(m) if m.in_line => {
-            !entry_under_test(m.entry) && (m.entry.places.next || !m.entry.places.after.is_empty())
+            !entry_under_test(m.entry)
+                && !entry_needs_ok(m.entry)
+                && (m.entry.places.next || !m.entry.places.after.is_empty())
         }
         _ => preview
             .is_some_and(|p| p.refusal.is_none() && (p.places.next || !p.places.after.is_empty())),
@@ -526,7 +528,7 @@ pub fn legal_drop_slots(
 ) -> Vec<DragSlot> {
     let (target, places) = match find_entry(lines, dragged_id) {
         Some(m) if m.in_line => {
-            if entry_under_test(m.entry) {
+            if entry_under_test(m.entry) || entry_needs_ok(m.entry) {
                 return Vec::new();
             }
             (m.line.target.as_str(), &m.entry.places)
@@ -614,6 +616,19 @@ impl SidebarBadge {
     }
 }
 
+pub fn entry_needs_user(matched: EntryMatch<'_>) -> Option<&'static str> {
+    if !matched.in_line {
+        return None;
+    }
+    if entry_needs_ok(matched.entry) {
+        return Some("Merge");
+    }
+    if matched.entry_idx == 0 && matches!(matched.line.state, MergeLineState::Stopped { .. }) {
+        return Some("Resume");
+    }
+    None
+}
+
 pub fn resolve_sidebar_status(
     activity: Option<Activity>,
     ask: Option<String>,
@@ -622,18 +637,8 @@ pub fn resolve_sidebar_status(
     if activity == Some(Activity::NeedsYou) {
         return Some((SidebarBadge::NeedsYou, ask));
     }
-    if let Some(m) = matched
-        && m.in_line
-        && matches!(m.entry.state, MergeEntryState::NeedsOk { .. })
-    {
-        return Some((SidebarBadge::NeedsYou, Some("Merge".to_string())));
-    }
-    if let Some(m) = matched
-        && m.in_line
-        && m.entry_idx == 0
-        && matches!(m.line.state, MergeLineState::Stopped { .. })
-    {
-        return Some((SidebarBadge::NeedsYou, Some("Resume".to_string())));
+    if let Some(label) = matched.and_then(entry_needs_user) {
+        return Some((SidebarBadge::NeedsYou, Some(label.to_string())));
     }
     if activity == Some(Activity::Error) {
         return Some((SidebarBadge::Failed, None));
@@ -702,6 +707,7 @@ pub struct MergeLines {
     connection: Entity<Connection>,
     io: Io,
     bootstrap: Entity<Query<(), BootstrapResult>>,
+    supported: bool,
     queries: HashMap<String, LineQuerySlot>,
     #[cfg(feature = "test-support")]
     test_state: Option<TestMergeState>,
@@ -840,10 +846,12 @@ impl MergeLines {
                 cx.notify();
             }),
         ];
+        let supported = connection.read(cx).merge_line_supported();
         let mut this = Self {
             connection,
             io,
             bootstrap,
+            supported,
             queries: HashMap::new(),
             #[cfg(feature = "test-support")]
             test_state: None,
@@ -853,31 +861,37 @@ impl MergeLines {
         this
     }
 
-    pub fn enabled(&self, cx: &App) -> bool {
+    pub fn enabled(&self, _cx: &App) -> bool {
         #[cfg(feature = "test-support")]
         if let Some(test) = &self.test_state {
             return test.enabled;
         }
-        self.connection.read(cx).merge_line_supported()
+        self.supported
+    }
+
+    pub fn connected(&self, cx: &App) -> bool {
+        self.connection.read(cx).client().is_some()
     }
 
     fn sync_projects(&mut self, cx: &mut Context<Self>) {
-        if !self.connection.read(cx).merge_line_supported() {
-            self.queries.clear();
+        if let Some(client) = self.connection.read(cx).client() {
+            self.supported = client.server_features().merge_line;
+            if !self.supported {
+                self.queries.clear();
+                return;
+            }
+        } else if !self.supported {
             return;
         }
-        let wanted: Vec<String> = self
-            .bootstrap
-            .read(cx)
-            .last()
-            .map(|b| {
-                b.projects
-                    .iter()
-                    .filter(|p| p.source != ProjectSource::Folder)
-                    .map(|p| p.path.clone())
-                    .collect()
-            })
-            .unwrap_or_default();
+        let Some(bootstrap) = self.bootstrap.read(cx).last() else {
+            return;
+        };
+        let wanted: Vec<String> = bootstrap
+            .projects
+            .iter()
+            .filter(|p| p.source != ProjectSource::Folder)
+            .map(|p| p.path.clone())
+            .collect();
         self.queries.retain(|path, _| wanted.contains(path));
         for path in wanted {
             if self.queries.contains_key(&path) {
@@ -903,7 +917,7 @@ impl MergeLines {
             }
             return test.lines.get(project).map_or(&[][..], Vec::as_slice);
         }
-        if !self.connection.read(cx).merge_line_supported() {
+        if !self.supported {
             return &[];
         }
         self.queries

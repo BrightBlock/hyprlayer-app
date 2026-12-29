@@ -55,6 +55,23 @@
         }
       ],
       "step": "with main merged in and its own side kept, it goes on from its place"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "heard": true,
+            "keepsOtherChanges": true,
+            "mentionsLanded": true,
+            "namesBelow": true,
+            "noBlanketOurs": true,
+            "scopesOwnSide": true
+          },
+          "guard": "agent note names the landed PR below, limits keeping this branch's side to its lines, and preserves main's other changes",
+          "ok": true
+        }
+      ],
+      "step": "a stacked conflict after another change on main warns the agent to keep main's other changes"
     }
   ]
 }

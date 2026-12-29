@@ -258,6 +258,7 @@ enum Layer {
     Overlay,
     /// A title-bar popover: quick settings, open-in or the account menu.
     Popover,
+    DetailPopover,
 }
 
 pub enum Overlay {
@@ -443,6 +444,7 @@ pub struct Navigation {
     /// Whether a title-bar popover was open last time one of them changed, and when it opened.
     popover: bool,
     popover_at: u32,
+    detail_popover_at: u32,
     /// Counts up as each shell layer opens, so Escape can take the newest.
     layer_seq: u32,
     pub status_open: bool,
@@ -843,6 +845,7 @@ impl Navigation {
             overlay_at: 0,
             popover: false,
             popover_at: 0,
+            detail_popover_at: 0,
             layer_seq: 0,
             status_open: false,
             tab_scroll: HashMap::new(),
@@ -1911,10 +1914,6 @@ impl Navigation {
         cx.notify();
     }
 
-    pub(crate) fn has_overlay(&self) -> bool {
-        self.overlay.is_some()
-    }
-
     fn close_popovers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.status_open = false;
         self.board.update(cx, |b, cx| {
@@ -2202,11 +2201,23 @@ impl Navigation {
         self.overlay = overlay;
     }
 
-    fn newest_layer(&self) -> Option<Layer> {
+    pub(crate) fn note_detail_popover_opened(&mut self, cx: &App) {
+        self.follow_popovers(cx);
+        self.layer_seq += 1;
+        self.detail_popover_at = self.layer_seq;
+    }
+
+    pub(crate) fn detail_popover_is_topmost(&mut self, cx: &App) -> bool {
+        self.follow_popovers(cx);
+        self.newest_layer(true) == Some(Layer::DetailPopover)
+    }
+
+    fn newest_layer(&self, detail_open: bool) -> Option<Layer> {
         [
             (self.drawer.is_some()).then_some((self.drawer_at, Layer::Drawer)),
             (self.overlay.is_some()).then_some((self.overlay_at, Layer::Overlay)),
             self.popover.then_some((self.popover_at, Layer::Popover)),
+            detail_open.then_some((self.detail_popover_at, Layer::DetailPopover)),
         ]
         .into_iter()
         .flatten()
@@ -2230,7 +2241,8 @@ impl Navigation {
 
     pub(crate) fn layered(&mut self, cx: &App) -> bool {
         self.follow_popovers(cx);
-        self.newest_layer().is_some()
+        self.newest_layer(self.board.read(cx).has_detail_popover())
+            .is_some()
     }
 
     /// `useEscape`: the layer opened last closes first, so an overlay raised over a drawer takes
@@ -2245,7 +2257,11 @@ impl Navigation {
         }
         // A popover closed from inside its own render notifies nothing, so re-read before judging.
         self.follow_popovers(cx);
-        match self.newest_layer() {
+        match self.newest_layer(self.board.read(cx).has_detail_popover()) {
+            Some(Layer::DetailPopover) => {
+                self.board.update(cx, |b, cx| b.close_detail_popover(cx));
+                return;
+            }
             Some(Layer::Drawer) => {
                 self.set_drawer(None);
                 return cx.notify();
@@ -2260,10 +2276,6 @@ impl Navigation {
                 return cx.notify();
             }
             _ => {}
-        }
-        if self.overlay.is_none() && self.board.read(cx).has_detail_popover() {
-            self.board.update(cx, |b, cx| b.close_detail_popover(cx));
-            return;
         }
         if let Some(page) = &self.library.page {
             page.update(cx, |p, cx| p.close(cx));
@@ -2519,10 +2531,20 @@ impl Render for Navigation {
             // WHY: the popover holds focus, so a drawer opened over it must capture Escape first.
             .capture_action(cx.listener(|this, _: &Dismiss, _, cx| {
                 this.follow_popovers(cx);
-                if this.popover && this.newest_layer() == Some(Layer::Drawer) {
-                    this.set_drawer(None);
-                    cx.stop_propagation();
-                    cx.notify();
+                if !this.popover {
+                    return;
+                }
+                match this.newest_layer(this.board.read(cx).has_detail_popover()) {
+                    Some(Layer::DetailPopover) => {
+                        this.board.update(cx, |b, cx| b.close_detail_popover(cx));
+                        cx.stop_propagation();
+                    }
+                    Some(Layer::Drawer) => {
+                        this.set_drawer(None);
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                    _ => {}
                 }
             }))
             // `useKeybindings` takes bare Escape before the focused field does, so a drawer
@@ -2534,10 +2556,17 @@ impl Render for Navigation {
                         return cx.stop_propagation();
                     }
                     this.follow_popovers(cx);
-                    if this.newest_layer() == Some(Layer::Drawer) {
-                        this.set_drawer(None);
-                        cx.stop_propagation();
-                        cx.notify();
+                    match this.newest_layer(this.board.read(cx).has_detail_popover()) {
+                        Some(Layer::DetailPopover) => {
+                            this.board.update(cx, |b, cx| b.close_detail_popover(cx));
+                            cx.stop_propagation();
+                        }
+                        Some(Layer::Drawer) => {
+                            this.set_drawer(None);
+                            cx.stop_propagation();
+                            cx.notify();
+                        }
+                        _ => {}
                     }
                 }),
             )

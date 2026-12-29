@@ -19,6 +19,7 @@ fn merge_code(refusal: MergeRefusal) -> &'static str {
     match refusal {
         MergeRefusal::NoPr => "merge_no_pr",
         MergeRefusal::NotOpen => "merge_not_open",
+        MergeRefusal::Draft => "merge_draft",
         MergeRefusal::NotInLine => "merge_not_in_line",
         MergeRefusal::BaseNotInLine => "merge_base_not_in_line",
         MergeRefusal::AboveBase => "merge_above_base",
@@ -34,6 +35,7 @@ fn merge_code(refusal: MergeRefusal) -> &'static str {
 fn merge_remedy(refusal: MergeRefusal) -> Option<String> {
     match refusal {
         MergeRefusal::BaseNotInLine => Some("Put the pull request it sits on in the queue first."),
+        MergeRefusal::Draft => Some("Mark it ready for review on GitHub."),
         MergeRefusal::ApprovalOutdated => Some("Look at the queue again."),
         MergeRefusal::GithubQueue => Some("Merge it through GitHub's merge queue."),
         MergeRefusal::UserOnly => Some("Ask the user to put it in the queue."),
