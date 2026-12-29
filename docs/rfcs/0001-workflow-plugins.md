@@ -2,7 +2,7 @@
 
 - **Status:** Draft
 - **Date:** 2026-12-17, revised 2026-12-29 after two outside reviews
-- **Structure:** [`0001-structure.md`](0001-structure.md) covers the folder, the flow file, how changes layer, and what the app shows
+- **Structure:** [`0001-structure.md`](0001-structure.md) covers the folder, the flow file, how changes layer, and what the app shows. [`0001-structure-examples.md`](0001-structure-examples.md) has five complete plugins
 - **Styled page:** https://claude.ai/artifact/K5B2cz2hQxxpUbCdyK4Cd6 (private until its owner shares it; this file is the version of record)
 
 This draft sets out what workflow plugins are, who decides what, and the order to build them in. It holds no implementation plan.
@@ -39,7 +39,7 @@ The [review of the first draft](0001-review.md) is a separate, older record.
 
 ## Background for readers new to Hyprlayer
 
-Hyprlayer is a desktop app for running coding agents on a project: Claude Code, Codex, OpenCode and Antigravity, in its own chat or in a terminal. This file calls those programs **engines**.
+Hyprlayer is a desktop app for running coding agents on a project: Claude Code, Codex, OpenCode and Antigravity, in its own chat or in a terminal. This file calls those programs **engines**. The flow file's key for one is `agent`.
 
 - **Server and desktop.** All logic runs in `hyprlayer-server`, which may be on another machine. The desktop shows it. One server serves one user.
 - **Workstream.** One piece of work: a branch, usually in its own git worktree, with the agents working on it.
@@ -66,7 +66,7 @@ Take one rule: *code merges only after an agent that did not write it has checke
 1. A team can express its flow as one versioned package, with no change to Hyprlayer's code. Our own workflow is written the same way.
 2. The user sees what each stage may do, and nothing gets more access than the user accepted.
 3. The app never claims more than it can hold. Where an engine or a check is weaker, it says so.
-4. Different projects can use different plugins, because a work repo and a scratch project need different care. Wide-open permissions that are fine in one would be reckless in the other. The rules are in [the structure](0001-structure.md#a-different-plugin-for-each-project).
+4. Different projects can use different plugins, because a work repo and a scratch project need different care. Wide-open permissions that are fine in one would be reckless in the other. The rules are in [the structure](0001-structure.md#5-a-plugin-for-each-project).
 5. A user who changes nothing sees no difference beyond the fixes listed under Phases.
 
 **Not goals:** running a plugin's code inside Hyprlayer, adding panels or commands to the app, deciding how much access is too much, deploying, a marketplace, and a gate on every step.
@@ -79,7 +79,7 @@ Take one rule: *code merges only after an agent that did not write it has checke
 
 A plugin is a versioned folder of skills plus one file that describes the flow. Hyprlayer reads the file and never executes it. A plugin starts from nothing unless it extends one other plugin. A company can extend pstack, add its own review and keep getting pstack's updates. A repo and a user can change single things on top. The formats and the rules for layers are in [the structure](0001-structure.md).
 
-**Our own plugin** is built in, always installed, the default and the fallback. The skills it names stay with the `hyprlayer` command-line tool, because people use them without the app. The plugin states the oldest skill release it works with. A few behaviours stay in Hyprlayer's code for our own skills only, and the last list under Phases names them.
+**Our own plugin** is built in, always installed, the default and the fallback. The skills it names stay with the `hyprlayer` command-line tool, because people use them without the app. The plugin states the oldest skill release it works with. A Commit or Ship prompt the user has edited is kept, as their own change in every project. A few behaviours stay in Hyprlayer's code for our own skills only, and the last list under Phases names them.
 
 **Naming skills.** The Lead uses a skill only when the user or the project's rules name it. Accepting a plugin counts as naming the skills on its stages. Other skills in the same package still need naming.
 
@@ -110,14 +110,14 @@ The place in the flow comes from these records. They are stored by the server an
 | A review says yes, but could not run some checks | **Yes, 2 checks not run**. It does not pass by itself. A person decides, or the Lead when it runs in full access, and the reason is recorded |
 | Two reviews in one flow | Both need a yes on the current code |
 | A second no while work is already sent back | It joins the open one. Implement gets both lists |
-| A person skips a stage, or accepts a no | **Skipped** and **accepted anyway** are their own records. Neither reads as passed |
+| A stage is skipped, or a no is accepted | **Skipped** and **accepted anyway** are their own records. Neither reads as passed. The Lead may skip, with a reason, but only a person can accept a no |
 | The branch had commits or a pull request before the stage ran | **Already there**, not passed. A person can count it |
 
 **Send to Implement** goes on in the last Implement chat, as it does today, because that agent knows the work. If that chat is archived or its engine is unavailable, a new one starts with the findings. The user can always choose a new one.
 
 ### How a stage reports its result
 
-Each stage names the result it must leave, from the short list in [the structure](0001-structure.md#2-a-stage). Hyprlayer checks what it can see for itself, such as commits, a document or a pull request.
+Each stage names the result it must leave, from the `makes` list in [the structure](0001-structure.md#1-what-a-stage-leaves-behind). Hyprlayer checks what it can see for itself, such as commits, a document or a pull request.
 
 A review's answer is an opinion, so the agent has to give it. It calls a Hyprlayer tool, `report_result`, with a yes or no, its findings, the checks it could not run and the checks left for a person. No small model decides a pass. An open finding makes a yes a no.
 
@@ -142,7 +142,7 @@ Hyprlayer marks a plan implemented when every review in the flow has said yes on
 
 ### Permissions
 
-A stage's permissions are single answers of yes, ask or no: edit, run commands, use the network, commit, push, and so on. "Everything" means full access. The list and what overlaps are in [the structure](0001-structure.md#2-a-stage).
+A stage's permissions are single answers of yes, ask or no: edit, run commands, use the network, commit, push, and open pull requests. "Everything" means full access. The keys and how they overlap are in [the structure](0001-structure.md#6-permissions-honestly).
 
 `launch_policy`, the one function that turns a stage into engine settings today, translates them. The engines differ in what they can hold:
 
@@ -181,10 +181,10 @@ A stage with full access will do what its task says, and the Lead writes the tas
 
 Skills go to an agent for one launch, never into the user's global folders. Two plugins may both have a skill called `review`, and they must not mix:
 
-- **Claude** separates plugins by name (`pstack:review`). It accepts several plugin folders in one launch. Hyprlayer passes one today and needs to pass more.
-- **Codex** gets a flat list of skill folders, which already includes the user's own. Hyprlayer adds only the plugins this stage uses, and names the skill's file by its full path in the first message. Folders are not renamed, because skills read the files beside them.
-- **Antigravity** gets one fixed skill today. Hyprlayer writes each plugin into a folder of its own, and names the file by path as well.
-- **OpenCode chat** cannot receive a skill for one session. The stage says so and offers the engines that can.
+- **Claude** separates them by plugin name. Hyprlayer passes it one plugin folder today and needs to pass several.
+- **Codex and Antigravity** don't. Codex gets one flat list of skill folders, the user's own included, and Antigravity gets one fixed skill. Hyprlayer will add only the plugins a stage uses and point to the skill's file by its path.
+
+How a skill is written and started on each is in [the structure](0001-structure.md#7-skills).
 
 ## Trust: the user's choice, made knowingly
 
@@ -200,11 +200,11 @@ A plugin is someone else's instructions running on your code. Hyprlayer does not
 
 ### Whose yes, and where it counts
 
-A yes belongs to one user, on one server, for one repo in one project folder. Hyprlayer knows a repo by its main remote's address, or by its first commit if it has no remote.
+A yes belongs to one user, on one server, for one repo in one project folder. The exception is a plugin you make your default: that yes covers all your projects on that server. Hyprlayer knows a repo by its main remote's address, or by its first commit if it has no remote.
 
 | Case | Answer |
 |---|---|
-| Another repo appears at the same path | Asks again. Nothing carries over |
+| Another repo appears at the same path | It starts on your default. The old repo's choices and yes don't carry over |
 | The folder is moved or renamed | The app recognises the repo and offers to bring its settings along |
 | A product spread over several repos | Each repo is its own project, with its own plugin and yes |
 | A monorepo | One flow for the whole repo, for now |
@@ -214,7 +214,7 @@ A yes belongs to one user, on one server, for one repo in one project folder. Hy
 
 ### The lock file
 
-`.hyprlayer/workflow.lock` sits beside the repo's flow file and is committed. For each plugin the repo's file uses, or takes a skill from, it holds the name, the git address, the version, the exact commit and a hash of the content. It holds no yes and no secrets.
+`.hyprlayer/workflow.lock` sits beside the repo's flow file and is committed. For each plugin the repo's file uses or takes a skill from, and any plugin those extend or require, it holds the name, the git address, the version, the exact commit and a hash of the content. It holds no yes and no secrets.
 
 Plugins are fetched with the user's own git login. A teammate without access to a private plugin sees "This repo suggests `acme-flow`. You don't have access to it", with the address. The project runs on their own choice. A stage that needs a skill from it does not start, and says why. Nothing is replaced silently.
 
@@ -222,7 +222,7 @@ Plugins are fetched with the user's own git login. A teammate without access to 
 
 Until Phase 4, a plugin's rules are **advisory**: they guide people and agents, and the app shows when they are not met.
 
-**One early exception, from Phase 2.** We recommend that Hyprlayer's own **Merge** button and merge queue hold a pull request until the flow's reviews have said yes on its current code. A person can go ahead anyway with one click, which is recorded. The Lead cannot go past a no or a missing review. This limits only Hyprlayer's own doors:
+**One early exception, from Phase 2.** We recommend that Hyprlayer's own **Merge** button and merge queue hold a pull request until the flow's reviews have said yes on its current code. A person can go ahead anyway with one click, which is recorded. The Lead cannot go past a no or a missing review. A review the Lead skipped still counts as missing. This limits only Hyprlayer's own doors:
 
 - The Lead can also merge from its shell. A guard already reads the Lead's `gh` commands and can refuse `gh pr merge` while a review is missing. It stops mistakes: `gh api` can still merge.
 - With the auto-merge setting on, GitHub does the merge later and may take newer commits. The hold has to turn auto-merge off for that pull request, or say it no longer covers it.
@@ -257,8 +257,9 @@ Commands from a gate run as the user today. Before a plugin can bring its own, H
 
 **Phase 1 in two steps.** First our workflow moves into the file and nothing changes for the user. The proof is that each stage, on each engine, starts with the same settings, first message and follow-up turn as before. We record those before the move, because today's end-to-end results may not cover every pairing. Then come the editor and these fixes, which do change behaviour:
 
-- Validate on Codex can build and run tests. Today it is read-only in every mode, full access included.
-- Full access on Codex and Antigravity means full access in Validate and Commit too. Today those stages override it.
+- Validate on Codex can build and run tests. Today it is read-only in every mode, full access included. A build writes files, so Codex gets a writable worktree there, and "documents only" shows as not held.
+- Our Validate refuses source edits, pushes and pull requests. Today Claude asks.
+- The mode a user picks for Validate or Commit on Codex and Antigravity decides when the agent asks. Today those stages override it. A "no" still stays, with its label.
 - Goals use the reported result instead of a small model's reading of the report.
 - A plan waits for its manual checks.
 
@@ -268,22 +269,21 @@ Commands from a gate run as the user today. Before a plugin can bring its own, H
 - **Plan** on Claude is refused Claude's own planning mode.
 - **Ship** runs as its own Claude agent, may not start skills, and gets a second turn that writes the description.
 - **Codex** runs Research, Plan and Commit as two turns: ask first, then act. Commit's wording also differs by engine.
-- **Research on Codex** has the network on and asks only to leave the sandbox. "Ask before using the network" does not exist there.
-- **Validate on Claude** may edit plan documents, and asks before editing source.
+- **Research on Codex** asks only to leave the sandbox, not before every command.
 - **Implement** gets instructions for review notes in our own format.
 - **A goal's review is report-only.** It may not edit anything. We keep that for our own Validate. A swapped-in review such as `interrogate` needs to write, so it runs with the permissions its stage was given. If it changes the code, its yes is for older code and does not count.
 
 ## Worked examples
 
-**pstack** 0.15.46 has 58 skills: an entry skill with 22 playbooks, 24 principles and the rest. It ships no flow file. [The structure](0001-structure.md#example-3-pstack-as-a-plugin) shows one. Its review skill works on our Validate in Phase 1, and its own flow in Phase 2. Assigned reviewers and its model choices need Phase 4, and its hourly audit needs Phase 5.
+**pstack** 0.15.46 has 58 skills: an entry skill with 22 playbooks, 24 principles and the rest. It ships no flow file. [Example 3](0001-structure-examples.md#3-pstack) shows one. Its review skill works on our Validate in Phase 1, and its own flow in Phase 2. Assigned reviewers and its model choices need Phase 4, and its hourly audit needs Phase 5.
 
-**This repo** uses pstack's skills with rules of its own. In Phase 3 its file adds instructions such as "never force-push" without replacing pstack's. In Phase 4 its lint, its TLA+ checks and its merge rule become gates.
+**This repo** uses pstack's skills with rules of its own. In Phase 3 its file uses `also` to add instructions such as "never force-push" without replacing pstack's. In Phase 4 its lint, its TLA+ checks and its merge rule become gates.
 
 ## Relation to existing decisions
 
 | ADR | What changes |
 |---|---|
-| 0004 Vocabulary | The eight kinds stay fixed. A session also stores its stage's name |
+| 0004 Vocabulary | The eight kinds stay fixed, and a session also stores its stage's name. One of our own stage names keeps its kind. Any other stage gets its kind from what it `makes` |
 | 0007 Harness capability layer | The largest change. `launch_policy` still does all translation, but reads the permissions from the flow in use, and returns how well the engine holds each. The Lead's exception is added |
 | 0009 Server | Plugins and run records live in the server. New events go only to desktops that understand them |
 | 0010 Skill installs | Plugins reuse preview, lock and restore, and add the yes and any git source |
