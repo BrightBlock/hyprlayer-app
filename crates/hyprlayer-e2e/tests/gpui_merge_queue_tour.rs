@@ -98,6 +98,7 @@ const ALLOWED_PAUSED_READ_RPCS: &[&str] = &[
     "list_lead_threads",
     "list_running_scripts",
     "list_skill_files",
+    "list_workstream_docs",
     "list_workstream_sessions",
     "preview_merge_join",
     "query_docs",
