@@ -6,7 +6,9 @@ use gpui::{
     AppContext as _, Bounds, Focusable as _, Modifiers, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, point, px,
 };
+use gpui_component::WindowExt as _;
 use hyprlayer_client::hosts::HostsFile;
+use hyprlayer_client::setup::{SetupStart, SetupStep};
 use hyprlayer_core::models::{
     AgentControlLevel, MergeApproval, MergeEntry, MergeEntryState, MergeGroup, MergeLine,
     MergeLineState, MergePlace, MergePlaces,
@@ -17,7 +19,9 @@ use hyprlayer_core::{Harness, Stage};
 use hyprlayer_desktop::features::session::tab::SessionTab;
 use hyprlayer_desktop::features::tour::place::{MARGIN, RING_MARGIN};
 use hyprlayer_desktop::features::tour::practice::{DARK_MODE_ID, EXPORT_CSV_ID, FASTER_SEARCH_ID};
+use hyprlayer_desktop::features::tour::steps::TourPath;
 use hyprlayer_desktop::io::Io;
+use hyprlayer_desktop::navigation::Route;
 use hyprlayer_desktop::state::merge_line::TestMergeState;
 use hyprlayer_e2e::agent_stub::{McpDriver, env_var, set_level, tool_text, wait_agent_env};
 use hyprlayer_e2e::desktop::{Shell, page, painted, release_split};
@@ -1302,6 +1306,458 @@ fn gpui_merge_queue_tour() {
         "Lead card aligns pixel-for-pixel with NeedsOk queue card in Waiting without the tour",
         lead_card_shown && both_waiting && aligned,
         json!({ "leadX": lead_x, "queueX": queue_x }),
+    );
+
+    j.step("Every way out of practice and the tours keeps real keyboard shortcuts alive");
+    let repo2 = sandbox.fixture_repo("warehouse", &[("README.md", "# warehouse\n")]);
+    let imported2 = io
+        .handle()
+        .block_on(j.call(
+            &client,
+            Request::ImportProject {
+                path: sandbox.as_given(&repo2).display().to_string(),
+                branch: None,
+                directory_name: None,
+                thoughts_dir: None,
+                profile: None,
+                bootstrap_user: None,
+            },
+        ))
+        .expect("import second project");
+    let project2 = text(&imported2, "/path");
+    j.alias(&project2, "$PROJECT_2");
+    let ws2 = io.handle().block_on(create_workstream(
+        &mut j,
+        &client,
+        &project,
+        "Second workstream",
+    ));
+    let ws2_id = text(&ws2, "/item/id");
+    j.alias(&ws2_id, "$WS_2");
+    let ws3 = io.handle().block_on(create_workstream(
+        &mut j,
+        &client,
+        &project,
+        "Archived during practice",
+    ));
+    let ws3_id = text(&ws3, "/item/id");
+    j.alias(&ws3_id, "$WS_3");
+    let tile2 = format!("projects:{project2}");
+    shell.wait(SETTLE, |d| {
+        painted(d, &tile2)
+            && painted(d, &format!("workstreams:{ws2_id}"))
+            && painted(d, &format!("workstreams:{ws3_id}"))
+    });
+    shell.click(&format!("workstreams:{ws2_id}"));
+    shell.wait(SETTLE, |d| {
+        page(d) == "workstream" && d["shell"]["route"]["workstream"] == json!(ws2_id)
+    });
+
+    let shortcut_works = |shell: &mut Shell| -> bool {
+        shell.next_frames(2);
+        shell.chord("search.open");
+        let (opened, _) = shell.wait(Duration::from_secs(2), |d| {
+            d["shell"]["overlay"].is_object() && painted(d, "overlay")
+        });
+        if !opened {
+            return false;
+        }
+        shell.key("escape");
+        let (closed, _) = shell.wait(Duration::from_secs(2), |d| {
+            d["shell"]["overlay"].is_null() && !painted(d, "overlay")
+        });
+        closed
+    };
+
+    let enter_practice_from_composer = |shell: &mut Shell, proj: &str, ws_id: &str| {
+        let proj = proj.to_string();
+        let ws = ws_id.to_string();
+        shell.nav(move |n, _, cx| n.go(Route::workstream(&proj, &ws), cx));
+        shell.wait(SETTLE, |d| {
+            page(d) == "workstream" && d["shell"]["route"]["workstream"] == json!(ws_id)
+        });
+        shell.nav(|n, window, cx| {
+            if let Some(tab) = n.active_view().and_then(|v| SessionTab::of(&v))
+                && let Some(c) = tab.read(cx).composer(cx)
+            {
+                c.update(cx, |c, cx| c.focus(window, cx));
+            }
+        });
+        shell.next_frames(2);
+        let desktop = shell.desktop.clone();
+        let win = shell.window;
+        let _ = shell.cx.update_window(win.into(), |_, _, cx| {
+            desktop.update(cx, |d, cx| {
+                d.tour.update(cx, |t, cx| t.take_merge_queue_tour(cx));
+            });
+        });
+        shell.wait(SETTLE, |d| {
+            at(d, "mq.intro") && tour(d)["practice"] == json!(true)
+        });
+    };
+
+    let enter_step6 = |shell: &mut Shell, from_whats_new: bool| {
+        if from_whats_new {
+            let proj = project.clone();
+            let ws = real_ws_id.clone();
+            shell.nav(move |n, _, cx| n.go(Route::workstream(&proj, &ws), cx));
+            shell.wait(SETTLE, |d| {
+                page(d) == "workstream" && d["shell"]["route"]["workstream"] == json!(real_ws_id)
+            });
+            let desktop = shell.desktop.clone();
+            let win = shell.window;
+            let _ = shell.cx.update_window(win.into(), |_, _, cx| {
+                desktop.update(cx, |d, cx| {
+                    d.tour.update(cx, |t, cx| t.show_whats_new(cx));
+                });
+            });
+            shell.wait(SETTLE, |d| painted(d, "release-notes"));
+            shell.click("release-notes");
+            shell.click("release-notes-tours");
+            shell.wait(SETTLE, |d| {
+                at(d, "mq.intro") && tour(d)["practice"] == json!(true)
+            });
+        } else {
+            enter_practice_from_composer(shell, &project, &real_ws_id);
+        }
+        shell.click("tour-next");
+        shell.wait(SETTLE, |d| at(d, "mq.add"));
+        shell.click("tour-try-skip");
+        shell.wait(SETTLE, |d| at(d, "mq.order"));
+        shell.click("tour-try-skip");
+        shell.wait(SETTLE, |d| at(d, "mq.check"));
+        shell.click("tour-try-skip");
+        shell.wait(SETTLE, |d| at(d, "mq.ok"));
+        shell.click("tour-try-skip");
+        shell.wait(SETTLE, |d| {
+            at(d, "mq.settings") && painted(d, "psettings-check-section")
+        });
+    };
+
+    enter_practice_from_composer(&mut shell, &project, &real_ws_id);
+    shell.click(&format!("workstreams:{ws2_id}"));
+    shell.wait(SETTLE, |d| {
+        tour(d)["practice"] == json!(false) && d["shell"]["route"]["workstream"] == json!(ws2_id)
+    });
+    let out_other_ws = shortcut_works(&mut shell);
+
+    enter_practice_from_composer(&mut shell, &project, &real_ws_id);
+    shell.click(&format!("projects-lead:{project}"));
+    shell.wait(SETTLE, |d| {
+        tour(d)["practice"] == json!(false) && page(d) == "board"
+    });
+    let out_board_row = shortcut_works(&mut shell);
+
+    enter_practice_from_composer(&mut shell, &project, &real_ws_id);
+    shell.click("rail-home");
+    shell.wait(SETTLE, |d| {
+        tour(d)["practice"] == json!(false) && page(d) == "home"
+    });
+    let out_home = shortcut_works(&mut shell);
+
+    enter_practice_from_composer(&mut shell, &project, &real_ws_id);
+    shell.click("rail-library");
+    shell.wait(SETTLE, |d| {
+        tour(d)["practice"] == json!(false) && page(d) == "library"
+    });
+    let out_library = shortcut_works(&mut shell);
+
+    enter_practice_from_composer(&mut shell, &project, &real_ws_id);
+    shell.click(&tile2);
+    shell.wait(SETTLE, |d| {
+        tour(d)["practice"] == json!(false) && d["shell"]["route"]["project"] == json!(project2)
+    });
+    let out_other_project = shortcut_works(&mut shell);
+
+    {
+        let proj = project.clone();
+        let ws = real_ws_id.clone();
+        shell.nav(move |n, _, cx| n.go(Route::workstream(&proj, &ws), cx));
+        shell.wait(SETTLE, |d| {
+            page(d) == "workstream" && d["shell"]["route"]["workstream"] == json!(real_ws_id)
+        });
+        let desktop = shell.desktop.clone();
+        let win = shell.window;
+        let _ = shell.cx.update_window(win.into(), |_, _, cx| {
+            desktop.update(cx, |d, cx| {
+                d.tour.update(cx, |t, cx| t.show_whats_new(cx));
+            });
+        });
+        shell.wait(SETTLE, |d| painted(d, "release-notes"));
+        shell.click("release-notes");
+        shell.click("release-notes-tours");
+        shell.wait(SETTLE, |d| {
+            at(d, "mq.intro") && tour(d)["practice"] == json!(true)
+        });
+        shell.key("escape");
+        shell.wait(SETTLE, |d| tour(d)["practice"] == json!(false));
+    }
+    let out_whats_new_escape = shortcut_works(&mut shell);
+
+    enter_practice_from_composer(&mut shell, &project, &real_ws_id);
+    shell.click("practice-leave");
+    shell.wait(SETTLE, |d| tour(d)["practice"] == json!(false));
+    let out_leave_practice = shortcut_works(&mut shell);
+
+    shell.click(&format!("projects-lead:{project}"));
+    shell.wait(SETTLE, |d| page(d) == "board");
+    {
+        let desktop = shell.desktop.clone();
+        let win = shell.window;
+        let _ = shell.cx.update_window(win.into(), |_, _, cx| {
+            desktop.update(cx, |d, cx| {
+                d.tour.update(cx, |t, cx| t.take_merge_queue_tour(cx));
+            });
+        });
+    }
+    shell.wait(SETTLE, |d| {
+        at(d, "mq.intro") && painted(d, "practice-leave")
+    });
+    let leave_pos = shell
+        .bounds_of("practice-leave")
+        .expect("practice-leave bounds")
+        .center();
+    shell.click_at(leave_pos);
+    shell.wait(SETTLE, |d| {
+        tour(d)["practice"] == json!(false) && painted(d, "board-new")
+    });
+    let win = shell.window;
+    let _ = shell.cx.update_window(win.into(), |_, window, cx| {
+        window.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: leave_pos,
+                modifiers: Modifiers::default(),
+                click_count: 2,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position: leave_pos,
+                modifiers: Modifiers::default(),
+                click_count: 2,
+            }),
+            cx,
+        );
+    });
+    shell.next_frames(3);
+    let no_new_ws_dialog = shell
+        .cx
+        .update_window(shell.window.into(), |_, window, cx| {
+            !window.has_active_dialog(cx)
+        })
+        .unwrap_or(false);
+    let out_double_click_leave = no_new_ws_dialog && shortcut_works(&mut shell);
+
+    enter_practice_from_composer(&mut shell, &project, &real_ws_id);
+    shell.click("tour-skip-tour");
+    shell.wait(SETTLE, |d| tour(d)["practice"] == json!(false));
+    let out_skip_practice = shortcut_works(&mut shell);
+
+    enter_practice_from_composer(&mut shell, &project, &real_ws_id);
+    shell.click("tour-pause");
+    shell.wait(SETTLE, |d| tour(d)["practice"] == json!(false));
+    let out_close_practice = shortcut_works(&mut shell);
+
+    enter_practice_from_composer(&mut shell, &project, &real_ws_id);
+    shell.key("escape");
+    shell.wait(SETTLE, |d| tour(d)["practice"] == json!(false));
+    let out_escape_practice = shortcut_works(&mut shell);
+
+    enter_practice_from_composer(&mut shell, &project, &real_ws_id);
+    shell.click("tour-next");
+    shell.wait(SETTLE, |d| at(d, "mq.add") && painted(d, "tour-try-skip"));
+    for _ in 0..6 {
+        shell.key("tab");
+    }
+    shell.key("escape");
+    let (six_tabs_escaped, _) = shell.wait(Duration::from_secs(2), |d| {
+        tour(d)["practice"] == json!(false)
+    });
+    let out_six_tabs_escape = six_tabs_escaped && shortcut_works(&mut shell);
+
+    enter_practice_from_composer(&mut shell, &project, &real_ws_id);
+    shell.nav(|n, _, cx| {
+        n.hosts.update(cx, |h, cx| {
+            let file = HostsFile {
+                active: Some("remote-switch".to_string()),
+                ..Default::default()
+            };
+            h.request_switch(file, cx);
+        });
+    });
+    shell.wait(SETTLE, |d| {
+        tour(d)["practice"] == json!(false)
+            && d["hosts"]["model"]["confirm"]["kind"] == json!("switch")
+    });
+    shell.key("escape");
+    shell.wait(SETTLE, |d| d["hosts"]["model"]["confirm"].is_null());
+    let out_server_switch = shortcut_works(&mut shell);
+
+    enter_practice_from_composer(&mut shell, &project, &ws3_id);
+    io.handle()
+        .block_on(j.call(
+            &client,
+            Request::ArchiveWorkstream {
+                id: ws3_id.clone(),
+                skip_scripts: false,
+            },
+        ))
+        .expect("archive ws3 during practice");
+    shell.wait(SETTLE, |d| d["shell"]["route"]["workstream"].is_null());
+    shell.key("escape");
+    shell.wait(SETTLE, |d| tour(d)["practice"] == json!(false));
+    let out_archived_ws = shortcut_works(&mut shell);
+
+    enter_practice_from_composer(&mut shell, &project, &real_ws_id);
+    {
+        let desktop = shell.desktop.clone();
+        let win = shell.window;
+        let _ = shell.cx.update_window(win.into(), |_, _, cx| {
+            desktop.update(cx, |d, cx| {
+                d.tour
+                    .update(cx, |t, cx| t.open_tour(TourPath::FirstRun, cx));
+            });
+        });
+    }
+    shell.wait(SETTLE, |d| {
+        tour(d)["practice"] == json!(false) && at(d, "fr.intro")
+    });
+    let out_other_tour_live = shortcut_works(&mut shell);
+    shell.click("tour-pause");
+    shell.wait(SETTLE, |d| tour(d)["active"].is_null());
+    let out_lead_close = shortcut_works(&mut shell);
+
+    {
+        let desktop = shell.desktop.clone();
+        let win = shell.window;
+        let _ = shell.cx.update_window(win.into(), |_, _, cx| {
+            desktop.update(cx, |d, cx| {
+                d.tour.update(cx, |t, cx| t.resume(cx));
+            });
+        });
+    }
+    shell.wait(SETTLE, |d| at(d, "fr.intro"));
+    shell.key("escape");
+    shell.wait(SETTLE, |d| tour(d)["active"].is_null());
+    let out_lead_escape = shortcut_works(&mut shell);
+
+    {
+        let desktop = shell.desktop.clone();
+        let win = shell.window;
+        let _ = shell.cx.update_window(win.into(), |_, _, cx| {
+            desktop.update(cx, |d, cx| {
+                d.tour.update(cx, |t, cx| t.resume(cx));
+            });
+        });
+    }
+    shell.wait(SETTLE, |d| at(d, "fr.intro"));
+    shell.click("tour-skip-tour");
+    shell.wait(SETTLE, |d| tour(d)["active"].is_null());
+    let out_lead_skip = shortcut_works(&mut shell);
+
+    enter_step6(&mut shell, true);
+    shell.click("tour-next");
+    shell.wait(SETTLE, |d| {
+        tour(d)["active"].is_null() && d["shell"]["projectSettings"].is_null()
+    });
+    let out_step6_finish = shortcut_works(&mut shell);
+
+    enter_step6(&mut shell, true);
+    shell.click("tour-skip-tour");
+    shell.wait(SETTLE, |d| {
+        tour(d)["active"].is_null() && d["shell"]["projectSettings"].is_null()
+    });
+    let out_step6_skip = shortcut_works(&mut shell);
+
+    enter_step6(&mut shell, true);
+    shell.click("tour-pause");
+    shell.wait(SETTLE, |d| {
+        tour(d)["active"].is_null() && d["shell"]["projectSettings"].is_null()
+    });
+    let out_step6_close = shortcut_works(&mut shell);
+
+    enter_step6(&mut shell, true);
+    shell.key("escape");
+    shell.wait(SETTLE, |d| {
+        tour(d)["active"].is_null() && d["shell"]["projectSettings"].is_null()
+    });
+    let out_step6_escape = shortcut_works(&mut shell);
+
+    enter_practice_from_composer(&mut shell, &project, &real_ws_id);
+    {
+        let desktop = shell.desktop.clone();
+        let win = shell.window;
+        let _ = shell.cx.update_window(win.into(), |_, window, cx| {
+            desktop.update(cx, |d, cx| {
+                d.open_setup(SetupStart::At(SetupStep::Thoughts), window, cx);
+            });
+        });
+    }
+    shell.wait(SETTLE, |d| {
+        !d["setup"].is_null() && painted(d, "setup-skip")
+    });
+    shell.click("setup-skip");
+    shell.wait(SETTLE, |d| d["setup"].is_null());
+    shell.key("escape");
+    shell.wait(SETTLE, |d| tour(d)["practice"] == json!(false));
+    let out_setup = shortcut_works(&mut shell);
+
+    j.guard(
+        "every way out of practice, Step 6, setup, and Lead tour keeps real shortcuts alive without clicking first",
+        out_other_ws
+            && out_board_row
+            && out_home
+            && out_library
+            && out_other_project
+            && out_whats_new_escape
+            && out_leave_practice
+            && out_double_click_leave
+            && out_skip_practice
+            && out_close_practice
+            && out_escape_practice
+            && out_six_tabs_escape
+            && out_server_switch
+            && out_archived_ws
+            && out_other_tour_live
+            && out_lead_close
+            && out_lead_escape
+            && out_lead_skip
+            && out_step6_finish
+            && out_step6_skip
+            && out_step6_close
+            && out_step6_escape
+            && out_setup,
+        json!({
+            "otherWorkstream": out_other_ws,
+            "boardRow": out_board_row,
+            "home": out_home,
+            "library": out_library,
+            "otherProject": out_other_project,
+            "whatsNewEscape": out_whats_new_escape,
+            "leavePractice": out_leave_practice,
+            "doubleClickLeave": out_double_click_leave,
+            "noNewWsDialog": no_new_ws_dialog,
+            "skipPractice": out_skip_practice,
+            "closePractice": out_close_practice,
+            "escapePractice": out_escape_practice,
+            "sixTabsEscaped": six_tabs_escaped,
+            "sixTabsEscape": out_six_tabs_escape,
+            "serverSwitch": out_server_switch,
+            "archivedWorkstream": out_archived_ws,
+            "otherTourLive": out_other_tour_live,
+            "leadClose": out_lead_close,
+            "leadEscape": out_lead_escape,
+            "leadSkip": out_lead_skip,
+            "step6Finish": out_step6_finish,
+            "step6Skip": out_step6_skip,
+            "step6Close": out_step6_close,
+            "step6Escape": out_step6_escape,
+            "setup": out_setup,
+        }),
     );
 
     shell.quit();

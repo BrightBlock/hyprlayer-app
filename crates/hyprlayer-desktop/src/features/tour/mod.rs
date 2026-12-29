@@ -161,6 +161,11 @@ struct Frame {
     finished: bool,
 }
 
+struct SavedFocus {
+    handle: FocusHandle,
+    route: Route,
+}
+
 pub struct Tour {
     store: TourStore,
     release: Release,
@@ -178,8 +183,9 @@ pub struct Tour {
     resume_open: bool,
     card_focus: FocusHandle,
     skip_step_focus: FocusHandle,
-    restore_focus: Option<FocusHandle>,
+    restore_focus: Option<SavedFocus>,
     was_practice: bool,
+    was_active: bool,
     focused_step: Option<(TourPath, &'static str)>,
     shown: Option<view::Shown>,
     nav_observe: Option<Subscription>,
@@ -238,6 +244,7 @@ impl Tour {
             skip_step_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             restore_focus: None,
             was_practice: false,
+            was_active: false,
             focused_step: None,
             shown: None,
             nav_observe: None,
@@ -267,6 +274,9 @@ impl Tour {
     pub fn set_suspended(&mut self, suspended: bool, cx: &mut Context<Self>) {
         if self.suspended != suspended {
             self.suspended = suspended;
+            if suspended {
+                self.focused_step = None;
+            }
             self.sync_nav_observe(cx);
             self.launch(cx);
             cx.notify();
@@ -565,15 +575,16 @@ impl Tour {
         cx.notify();
     }
 
-    fn restore_saved_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(prev) = self.restore_focus.take() else {
-            return;
-        };
+    fn restore_focus_on_exit(
+        &mut self,
+        force_shell: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let saved = self.restore_focus.take();
         let nav = self.nav.clone();
         window.defer(cx, move |window, cx| {
-            if !nav.read(cx).refocus && !window.has_active_dialog(cx) {
-                prev.focus(window, cx);
-            }
+            restore_focus_after_tour(nav, saved, force_shell, window, cx);
         });
     }
 
@@ -590,14 +601,16 @@ impl Tour {
         self.closing_settings = true;
         let this = cx.entity().downgrade();
         let nav = self.nav.clone();
-        let prev = self.restore_focus.take();
+        let in_practice = self.practice_board().is_some();
+        let saved = (!in_practice).then(|| self.restore_focus.take()).flatten();
         window.defer(cx, move |window, cx| {
             if window.has_active_dialog(cx) {
                 window.close_dialog(cx);
             }
-            if !nav.read(cx).refocus {
-                let target = prev.unwrap_or_else(|| nav.read(cx).focus_handle(cx));
-                target.focus(window, cx);
+            if in_practice {
+                focus_shell_or_practice(&nav, window, cx);
+            } else {
+                restore_focus_after_tour(nav, saved, true, window, cx);
             }
             let _ = this.update(cx, |this, _| {
                 this.closing_settings = false;
@@ -655,20 +668,27 @@ impl Tour {
     fn frame(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Frame> {
         self.close_settings_if_needed(window, cx);
         let tour = self.store.active().filter(|_| !self.suspended);
+        let was_active = self.was_active;
+        self.was_active = tour.is_some();
         let in_practice = tour
             .as_ref()
             .is_some_and(|t| t.step.reveal == Reveal::PracticeBoard);
-        if self.was_practice && !in_practice {
+        let left_practice = self.was_practice && !in_practice;
+        if left_practice {
             self.was_practice = false;
             self.focused_step = None;
-            if tour.is_none() {
-                self.restore_saved_focus(window, cx);
+            if !self.over_dialog() && !self.closing_settings {
+                self.restore_focus_on_exit(false, window, cx);
             }
         }
         let Some(tour) = tour else {
             self.run = None;
-            if self.settings_dialog.is_none() {
-                self.restore_saved_focus(window, cx);
+            if !left_practice
+                && !self.closing_settings
+                && self.settings_dialog.is_none()
+                && (was_active || self.restore_focus.is_some())
+            {
+                self.restore_focus_on_exit(false, window, cx);
             }
             return None;
         };
@@ -678,10 +698,18 @@ impl Tour {
             if entering {
                 self.was_practice = true;
                 if self.restore_focus.is_none() {
-                    let board_focus = self.nav.read(cx).board.read(cx).focus.clone();
-                    self.restore_focus = window.focused(cx).filter(|f| {
-                        *f != board_focus && *f != self.card_focus && *f != self.skip_step_focus
-                    });
+                    let nav = self.nav.read(cx);
+                    let board_focus = nav.board.read(cx).focus.clone();
+                    let route = nav.route.clone();
+                    self.restore_focus = window
+                        .focused(cx)
+                        .filter(|f| {
+                            *f != board_focus
+                                && *f != self.card_focus
+                                && *f != self.skip_step_focus
+                                && f.is_rendered(window)
+                        })
+                        .map(|handle| SavedFocus { handle, route });
                 }
                 let nav = self.nav.clone();
                 window.defer(cx, move |window, cx| {
@@ -1022,6 +1050,50 @@ impl Tour {
             "decided": self.decided,
             "suspended": self.suspended,
         })
+    }
+}
+
+pub(super) fn focus_shell_or_practice(nav: &Entity<Navigation>, window: &mut Window, cx: &mut App) {
+    let nav_ref = nav.read(cx);
+    let target = if nav_ref.in_practice(cx) {
+        nav_ref.board.read(cx).focus.clone()
+    } else {
+        crate::features::review::focus(nav_ref, cx).unwrap_or_else(|| nav_ref.focus_handle(cx))
+    };
+    target.focus(window, cx);
+}
+
+fn restore_focus_after_tour(
+    nav: Entity<Navigation>,
+    saved: Option<SavedFocus>,
+    force_shell: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if window.has_active_dialog(cx) {
+        return;
+    }
+    let hosts_modal = {
+        let hosts = nav.read(cx).hosts.read(cx);
+        hosts.dialog_visible(cx) || hosts.confirm.is_some() || hosts.prompt().is_some()
+    };
+    if hosts_modal {
+        return;
+    }
+    let nav_ref = nav.read(cx);
+    if nav_ref.in_practice(cx) {
+        return;
+    }
+    if let Some(saved) = saved
+        && saved.route == nav_ref.route
+        && saved.handle.is_rendered(window)
+    {
+        saved.handle.focus(window, cx);
+        return;
+    }
+    let live_focus = window.focused(cx).is_some_and(|f| f.is_rendered(window));
+    if force_shell || !live_focus {
+        focus_shell_or_practice(&nav, window, cx);
     }
 }
 

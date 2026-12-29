@@ -1167,7 +1167,7 @@ impl Navigation {
         self.go(Route::Settings, cx);
     }
 
-    fn zoom(&mut self, step: Option<bool>, cx: &mut Context<Self>) {
+    pub(crate) fn zoom(&mut self, step: Option<bool>, cx: &mut Context<Self>) {
         self.set_appearance(|a| a.zoom = step.map_or(0, |up| a.zoom_step(up)), cx);
     }
 
@@ -2303,6 +2303,13 @@ impl Navigation {
     }
 
     pub(crate) fn layered(&mut self, cx: &App) -> bool {
+        self.follow_popovers(cx);
+        let detail = self.board.read(cx).has_detail_popover();
+        let practice = self.in_practice(cx);
+        self.newest_layer(detail, practice, practice).is_some()
+    }
+
+    pub(crate) fn layered_for_escape(&mut self, cx: &App) -> bool {
         self.follow_popovers(cx);
         let detail = self.board.read(cx).has_detail_popover();
         let tour = self.tour_active(cx);

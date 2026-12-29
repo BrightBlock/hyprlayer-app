@@ -2277,7 +2277,10 @@ impl Render for BoardView {
                     .font_weight(FontWeight::MEDIUM)
                     .on_click({
                         let nav = self.nav.clone();
-                        move |_, window, cx| {
+                        move |e, window, cx| {
+                            if e.click_count() > 1 {
+                                return;
+                            }
                             let _ = nav.update(cx, |n, cx| n.new_workstream(window, cx));
                         }
                     }),

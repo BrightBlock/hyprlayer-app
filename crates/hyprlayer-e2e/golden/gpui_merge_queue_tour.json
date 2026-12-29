@@ -167,6 +167,42 @@
         }
       ],
       "step": "Real board without the tour aligns Lead question card with NeedsOk queue card in Waiting"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "archivedWorkstream": true,
+            "boardRow": true,
+            "closePractice": true,
+            "doubleClickLeave": true,
+            "escapePractice": true,
+            "home": true,
+            "leadClose": true,
+            "leadEscape": true,
+            "leadSkip": true,
+            "leavePractice": true,
+            "library": true,
+            "noNewWsDialog": true,
+            "otherProject": true,
+            "otherTourLive": true,
+            "otherWorkstream": true,
+            "serverSwitch": true,
+            "setup": true,
+            "sixTabsEscape": true,
+            "sixTabsEscaped": true,
+            "skipPractice": true,
+            "step6Close": true,
+            "step6Escape": true,
+            "step6Finish": true,
+            "step6Skip": true,
+            "whatsNewEscape": true
+          },
+          "guard": "every way out of practice, Step 6, setup, and Lead tour keeps real shortcuts alive without clicking first",
+          "ok": true
+        }
+      ],
+      "step": "Every way out of practice and the tours keeps real keyboard shortcuts alive"
     }
   ]
 }

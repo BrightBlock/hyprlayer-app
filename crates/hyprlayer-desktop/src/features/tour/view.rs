@@ -2,10 +2,10 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, Bounds, Context, Div, ElementId, Entity, Focusable as _, FontWeight,
-    HighlightStyle, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels,
-    Render, Size, Stateful, StatefulInteractiveElement as _, Styled as _, StyledText, Window,
-    canvas, div, relative, svg,
+    AnyElement, App, Bounds, Context, Div, ElementId, Entity, FontWeight, HighlightStyle,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels, Render, Size,
+    Stateful, StatefulInteractiveElement as _, Styled as _, StyledText, Window, canvas, div,
+    relative, svg,
 };
 use hyprlayer_ui::art;
 use hyprlayer_ui::elevation;
@@ -20,7 +20,8 @@ use serde_json::{Value, json};
 use super::place::{MARGIN, Placement, is_visible, place_coach, ring_bounds};
 use super::release_notes::SHOWN_NOTES;
 use super::steps::{self, Need, Side, Step, TourPath, TryIt};
-use super::{Frame, Search, Tour, Unmet, step_body};
+use super::{Frame, Search, Tour, Unmet, focus_shell_or_practice, step_body};
+use crate::keymap::{ZoomIn, ZoomOut, ZoomReset};
 use crate::navigation::AddProjectMode as AddMode;
 use crate::navigation::SettingsSection as Section;
 
@@ -1235,18 +1236,49 @@ impl Render for Tour {
             return root;
         }
         let card = self.render_release_card(cx);
-        // A closed card can't keep focus, or the shell's chords stop reaching it.
-        if card.is_none() && self.card_focus.is_focused(window) {
-            let shell = self.nav.read(cx).focus_handle(cx);
-            window.defer(cx, move |window, cx| shell.focus(window, cx));
-        }
         let step = self
             .frame(window, cx)
             .and_then(|frame| self.render_step(frame, window, cx));
         if step.is_none() {
             self.shown = None;
         }
-        root.children(card).children(step)
+        let practice = self.practice_board().is_some();
+        if card.is_none() && self.card_focus.is_focused(window) && !practice {
+            let nav = self.nav.clone();
+            window.defer(cx, move |window, cx| {
+                focus_shell_or_practice(&nav, window, cx);
+            });
+        }
+        if self.skip_step_focus.is_focused(window) {
+            let skip = self.skip_step_focus.clone();
+            let nav = self.nav.clone();
+            window.defer(cx, move |window, cx| {
+                if skip.is_focused(window) && !skip.is_rendered(window) {
+                    focus_shell_or_practice(&nav, window, cx);
+                }
+            });
+        }
+        let scope = if practice {
+            Some("Practice")
+        } else if step.is_some() {
+            Some("Desktop")
+        } else {
+            None
+        };
+        root.when_some(scope, |el, scope| el.key_context(scope))
+            .when(step.is_some(), |el| {
+                el.on_action(cx.listener(|this, _: &ZoomIn, _, cx| {
+                    this.nav.update(cx, |n, cx| n.zoom(Some(true), cx));
+                }))
+                .on_action(cx.listener(|this, _: &ZoomOut, _, cx| {
+                    this.nav.update(cx, |n, cx| n.zoom(Some(false), cx));
+                }))
+                .on_action(cx.listener(|this, _: &ZoomReset, _, cx| {
+                    this.nav.update(cx, |n, cx| n.zoom(None, cx));
+                }))
+            })
+            .children(card)
+            .children(step)
     }
 }
 
