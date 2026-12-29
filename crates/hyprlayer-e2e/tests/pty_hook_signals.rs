@@ -1859,6 +1859,8 @@ async fn codex_auto_review_asks() {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn codex_remote_auto_review_asks() {
+    // WHY: only macOS sets a variable on it, below.
+    #[cfg_attr(not(target_os = "macos"), expect(unused_mut))]
     let mut sandbox = Sandbox::new();
     #[cfg(target_os = "macos")]
     let _short_tmp = {

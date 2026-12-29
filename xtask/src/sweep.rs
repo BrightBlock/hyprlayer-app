@@ -20,7 +20,7 @@ const CARGO_FILES: [&str; 11] = [
     "", "d", "rlib", "rmeta", "dylib", "so", "a", "dll", "lib", "exe", "pdb",
 ];
 const RUN_COPIES: [&str; 3] = ["server", "linux", "linux-amd64"];
-const CRATES: [&str; 8] = [
+const CRATES: [&str; 9] = [
     "hyprlayer-models",
     "hyprlayer-core",
     "hyprlayer-proto",
@@ -29,6 +29,7 @@ const CRATES: [&str; 8] = [
     "hyprlayer-ui",
     "hyprlayer-desktop",
     "hyprlayer-e2e",
+    "hyprlayer-verify",
 ];
 
 #[derive(Clone, Copy, PartialEq)]

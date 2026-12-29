@@ -2,6 +2,7 @@ PASS unix TypeOK
 PASS unix ForeignUntouched
 PASS unix AppEntriesOwned
 PASS unix FinishedOpsConsistent
+PASS unix RemoveLeavesNothing
 PASS unix LeftoversSwept
 PASS unix StubKept
 PASS unix EditsKept
@@ -13,6 +14,7 @@ PASS windows TypeOK
 PASS windows ForeignUntouched
 PASS windows AppEntriesOwned
 PASS windows FinishedOpsConsistent
+FAIL windows RemoveLeavesNothing
 PASS windows LeftoversSwept
 PASS windows StubKept
 PASS windows EditsKept
@@ -20,3 +22,4 @@ PASS windows DeletionsKept
 PASS windows LookalikesKept
 PASS windows LaunchesRepaired
 PASS windows RepairRecorded
+FAIL by_name LookalikesKept

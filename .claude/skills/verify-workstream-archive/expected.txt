@@ -6,6 +6,10 @@ PASS v0_9_0 TypeOK
 FAIL v0_9_0 NoAppHolderAtMove
 FAIL v0_9_0 NeverRolledBack
 PASS v0_9_0 RollbackRearms
+PASS fixed_refused TypeOK
+PASS fixed_refused NoAppHolderAtMove
+PASS fixed_refused RollbackRearms
+FAIL fixed_unwatchable RollbackRearms
 PASS app_deletes TypeOK
 PASS app_deletes OutsideFilesStay
 PASS app_deletes GitMeetsNoLink
