@@ -304,20 +304,23 @@ fn points(step: &Step, t: Tokens) -> Option<Div> {
 
 impl Tour {
     fn fix(&mut self, fix: Fix, window: &mut Window, cx: &mut Context<Self>) {
+        let nav = self.nav.clone();
         match fix {
-            Fix::OpenProject => self
-                .nav
-                .update(cx, |n, cx| n.add_project(AddMode::Disk, None, window, cx)),
-            Fix::Binaries => self
-                .nav
-                .update(cx, |n, cx| n.open_settings(Section::Binaries, None, cx)),
-            Fix::Lead => self
-                .nav
-                .update(cx, |n, cx| n.open_settings(Section::Lead, None, cx)),
-            Fix::ShowPanel => self.nav.update(cx, |n, cx| {
-                n.state.lead_panel_hidden = false;
-                n.save();
-                cx.notify();
+            Fix::OpenProject => window.defer(cx, move |window, cx| {
+                nav.update(cx, |n, cx| n.add_project(AddMode::Disk, None, window, cx));
+            }),
+            Fix::Binaries => cx.defer(move |cx| {
+                nav.update(cx, |n, cx| n.open_settings(Section::Binaries, None, cx));
+            }),
+            Fix::Lead => cx.defer(move |cx| {
+                nav.update(cx, |n, cx| n.open_settings(Section::Lead, None, cx));
+            }),
+            Fix::ShowPanel => cx.defer(move |cx| {
+                nav.update(cx, |n, cx| {
+                    n.state.lead_panel_hidden = false;
+                    n.save();
+                    cx.notify();
+                });
             }),
             Fix::SendJob => self.update_store(cx, |s| s.go_to(steps::SEND_STEP)),
             Fix::TryAgain | Fix::TakeMeThere => self.retry(cx),
@@ -1024,7 +1027,10 @@ impl Tour {
                 text_button("release-notes-all", 28.0, t)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.see_all_release_notes(cx);
-                        nav.update(cx, |n, cx| n.open_settings(Section::About, None, cx));
+                        let nav = nav.clone();
+                        cx.defer(move |cx| {
+                            nav.update(cx, |n, cx| n.open_settings(Section::About, None, cx));
+                        });
                     }))
                     .child("See all changes"),
             )
