@@ -4855,6 +4855,8 @@ fn gpui_merge_line() {
     );
 
     std::fs::write(&hold_file, "hold").expect("create hold-check");
+    let unapproved_check = "exit 1";
+    gh.settings(Some(unapproved_check));
     io.handle().block_on(async {
         client
             .join_merge_line(d_q1.id.clone(), MergePlace::Back, None)
@@ -4865,6 +4867,15 @@ fn gpui_merge_line() {
             .await
             .expect("join d_conf");
     });
+    let (stopped_with_both, _) = shell.wait(SETTLE, |d| {
+        d["shell"]["board"]["mergeLine"]["inLine"] == json!([d_q1.id, d_conf.id])
+            && d["shell"]["board"]["mergeLine"]["stopDetail"] == json!(unapproved_check)
+    });
+    assert!(stopped_with_both, "the queue tests nothing until both joined");
+    gh.settings(Some(LIVE_CHECK));
+    io.handle()
+        .block_on(client.resume_merge_line(project.clone(), "main".to_string(), None))
+        .expect("resume with both in the queue");
     let (conf_went_out, _) = shell.wait(Duration::from_secs(60), |d| {
         d["shell"]["board"]["mergeLine"]["inLine"] == json!([d_q1.id])
             && painted(d, &format!("card-merge-detail:{}", d_conf.id))
