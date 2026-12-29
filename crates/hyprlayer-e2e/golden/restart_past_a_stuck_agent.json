@@ -1,0 +1,25 @@
+{
+  "scenario": "restart_past_a_stuck_agent",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "firstStillWaits": true,
+            "otherBack": true
+          },
+          "guard": "the other agent comes back meanwhile",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "back": true
+          },
+          "guard": "the first comes back once the archive has failed",
+          "ok": true
+        }
+      ],
+      "step": "a restarted server brings its agents back while an archive holds the first one up"
+    }
+  ]
+}

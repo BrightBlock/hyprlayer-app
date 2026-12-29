@@ -1,0 +1,40 @@
+{
+  "scenario": "restart_crosses_a_relaunch",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "archive": true,
+            "relaunch": true,
+            "restart": true
+          },
+          "guard": "the archive, the relaunch and the Restart all answer",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "agents": 1,
+            "restart": "agent control refused this: that agent keeps no conversation to restart"
+          },
+          "guard": "the relaunch has the conversation, and the Restart of the agent it replaced is refused",
+          "ok": true
+        }
+      ],
+      "step": "a tab's relaunch and a Restart of one agent both wait on an archive, whose script fails"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "agents": 1,
+            "launched": 2
+          },
+          "guard": "both answer, and one agent runs on the conversation",
+          "ok": true
+        }
+      ],
+      "step": "two tabs relaunch the agent at once"
+    }
+  ]
+}
