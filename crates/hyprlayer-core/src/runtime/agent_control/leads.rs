@@ -1,5 +1,7 @@
 use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use hyprlayer_models::{AgentCaller, ClientRef, Harness, LeadView, RuntimeEvent, WorktreeMode};
 use tokio::sync::OwnedMutexGuard;
@@ -24,6 +26,47 @@ pub(super) struct LeadMessage<'a> {
     pub(super) prompt: Option<&'a str>,
     pub(super) nonce: Option<&'a str>,
     pub(super) context: SendContext,
+    pub(super) written_in: Option<Session>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ClaimedSeats(Arc<Mutex<HashSet<String>>>);
+
+impl ClaimedSeats {
+    pub(super) fn contains(&self, lead: &str) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(lead)
+    }
+}
+
+// WHY: nothing moves for a send that is turned down, so the seat is claimed before and taken at acceptance.
+#[derive(Debug, Clone)]
+pub struct SeatClaim(Arc<Claim>);
+
+#[derive(Debug)]
+struct Claim {
+    project: String,
+    lead: String,
+    changed: AtomicBool,
+    claimed: ClaimedSeats,
+}
+
+impl SeatClaim {
+    fn changed(&self) -> bool {
+        self.0.changed.load(Ordering::Acquire)
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        self.claimed
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.lead);
+    }
 }
 
 pub(super) const LEAD_TITLE: &str = "Lead Engineer";
@@ -268,10 +311,6 @@ impl AgentControlService<'_> {
             let switching = leading
                 && row.archived_at.is_none()
                 && row.harness != settings.harness(&main.project_path);
-            let took_seat = leading && self.take_seat(&main.project_path, session_id).await?;
-            if leading {
-                self.stop_other_leads(&main.project_path, session_id).await;
-            }
             if replaced || switching {
                 // The reply names the successor only once it has the message, so this session
                 // is held as busy meanwhile. A replaced one takes nothing, so its base is moot.
@@ -295,7 +334,10 @@ impl AgentControlService<'_> {
                     let (db, id) = (self.runtime.db.clone(), session_id.to_string());
                     blocking(move || db.retire_lead(&id)).await?;
                 }
-                let previous = if replaced { sitting } else { Some(row) };
+                let (previous, written_in) = match sits || replaced {
+                    true => (sitting, None),
+                    false => (sitting, Some(row)),
+                };
                 let main_id = main.id.clone();
                 let result = self
                     .deliver_lead(
@@ -311,6 +353,7 @@ impl AgentControlService<'_> {
                                 base_rev: None,
                                 ..context
                             },
+                            written_in,
                         },
                     )
                     .await;
@@ -324,23 +367,25 @@ impl AgentControlService<'_> {
                 // whether or not the Lead that sits took the message. Taking back a handoff that
                 // never launched can seat it again.
                 let seated = self.sitting_lead(&main_id).await?.map(|lead| lead.id);
-                if replaced
+                if !sits
                     && seated.as_deref() != Some(session_id)
                     && sessions.is_live(session_id).await
                     && let Err(error) = sessions.kill(session_id).await
                 {
-                    tracing::warn!(session = %session_id, %error, "failed to stop a replaced Lead");
-                }
-                if took_seat && result.is_err() {
-                    self.deliver_held_notices(session_id).await;
+                    tracing::warn!(session = %session_id, %error, "failed to stop a Lead that does not sit");
                 }
                 return result.map(Some);
             }
             self.note_human_turn(session_id);
+            let seat = leading.then(|| self.claim_seat(&main.project_path, session_id));
+            let context = SendContext {
+                seat: seat.clone(),
+                ..context
+            };
             let sent = sessions
                 .send(session_id, text, docs, prompt, nonce, context)
                 .await;
-            if took_seat {
+            if seat.is_some_and(|seat| seat.changed()) {
                 self.deliver_held_notices(session_id).await;
                 // WHY: it was running before it sat, so its launch retried no other Lead's message.
                 if !self.runtime.lead_post.posting(&main.project_path) {
@@ -369,6 +414,7 @@ impl AgentControlService<'_> {
             prompt,
             nonce,
             context,
+            written_in,
         } = message;
         let project_path = main.project_path.clone();
         let mode = settings.permission_mode();
@@ -376,9 +422,9 @@ impl AgentControlService<'_> {
         let sessions = self.runtime.sessions();
         let mut previous = previous;
         // A Lead that never ran is no handoff source: the seat goes back to the Lead before it.
-        while let Some(never_ran) =
-            previous.take_if(|p| p.harness != harness && p.provider_session_id.is_none())
-        {
+        while let Some(never_ran) = previous.take_if(|p| {
+            written_in.is_none() && p.harness != harness && p.provider_session_id.is_none()
+        }) {
             if sessions.is_live(&never_ran.id).await {
                 previous = Some(never_ran);
                 break;
@@ -386,22 +432,25 @@ impl AgentControlService<'_> {
             self.retire(&project_path, &never_ran.id).await?;
             previous = self.sitting_lead(&main.id).await?;
         }
-        let took_seat = match &previous {
-            Some(previous) => self.take_seat(&project_path, &previous.id).await?,
-            None => false,
-        };
-        if let Some(session) = previous.clone().filter(|s| s.harness == harness) {
+        if let Some(session) = previous
+            .clone()
+            .filter(|s| written_in.is_none() && s.harness == harness)
+        {
             let id = session.id.clone();
+            let seat = self.claim_seat(&project_path, &id);
             {
                 let op = sessions.op_lock(&id).await;
                 let _resuming = op.lock().await;
                 self.resume_exited_lead(session, main.project_path, mode)
                     .await?;
             }
-            self.stop_other_leads(&project_path, &id).await;
             self.note_turn_by(context.author.as_ref(), &id);
+            let context = SendContext {
+                seat: Some(seat.clone()),
+                ..context
+            };
             let sent = sessions.send(&id, text, docs, prompt, nonce, context).await;
-            if took_seat {
+            if seat.changed() {
                 self.deliver_held_notices(&id).await;
             }
             return sent.map(|()| id);
@@ -411,6 +460,10 @@ impl AgentControlService<'_> {
         let from = match &previous {
             Some(previous) => Some(previous.id.clone()),
             None => self.archived_lead(&main.id).await?,
+        };
+        let background = match written_in.as_ref().or(previous.as_ref()) {
+            Some(chat) => Some(self.predecessor_context(chat).await?),
+            None => None,
         };
         let chosen = settings.launch_model(harness, &self.runtime.settings.get().await.providers);
         let mut started = sessions
@@ -433,14 +486,15 @@ impl AgentControlService<'_> {
             .await?;
         let id = started.session.id.clone();
         let handoff = started.handoff.take();
+        let _seat = self.claim_seat(&project_path, &id);
         // Before the launch, so a codex sandbox opens the worktrees it takes over.
         if let Some(handoff) = &handoff {
             self.relink(&project_path, std::slice::from_ref(&handoff.from), &id);
         }
-        if let Some(previous) = &previous {
+        if let Some(background) = &background {
             started.launch.frame_prompt(
                 "You take over as this project's Lead Engineer from your predecessor on another engine. The agents it started and the worktrees it owned are now yours.",
-                &self.predecessor_context(previous).await?,
+                background,
             );
         }
         let launched = sessions
@@ -450,14 +504,40 @@ impl AgentControlService<'_> {
             // So the next message switches again, from the Lead that still works.
             (Err(_), Some(_)) => self.retire(&project_path, &id).await?,
             (Ok(()), handoff) => {
+                let changed = self.take_seat(&project_path, &id).await.unwrap_or_else(|error| {
+                    tracing::warn!(session = %id, %error, "failed to gather what earlier Leads held");
+                    false
+                });
                 self.stop_other_leads(&project_path, &id).await;
-                if handoff.is_some() {
+                if handoff.is_some() || changed {
                     self.deliver_held_notices(&id).await;
                 }
             }
             (Err(_), None) => {}
         }
         launched.map(|()| id)
+    }
+
+    fn claim_seat(&self, project: &str, lead: &str) -> SeatClaim {
+        let claimed = self.runtime.claimed_seats.clone();
+        claimed
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(lead.to_string());
+        SeatClaim(Arc::new(Claim {
+            project: project.to_string(),
+            lead: lead.to_string(),
+            changed: AtomicBool::new(false),
+            claimed,
+        }))
+    }
+
+    pub(crate) async fn take_claimed_seat(&self, SeatClaim(claim): &SeatClaim) -> Result<()> {
+        let changed = self.take_seat(&claim.project, &claim.lead).await?;
+        claim.changed.store(changed, Ordering::Release);
+        self.stop_other_leads(&claim.project, &claim.lead).await;
+        Ok(())
     }
 
     async fn take_seat(&self, project: &str, lead: &str) -> Result<bool> {

@@ -858,6 +858,26 @@ impl Db {
         Ok(())
     }
 
+    // WHY: an archived Lead that came back to the list would sit in place of the one that leads.
+    pub fn relist_session(&self, id: &str) -> Result<()> {
+        self.with(|conn| {
+            conn.execute(
+                "UPDATE sessions SET archived_at = NULL
+                  WHERE id = ?1 AND (origin != 'lead' OR NOT EXISTS(
+                        SELECT 1 FROM sessions s
+                         WHERE s.workstream_id = sessions.workstream_id AND s.id != ?1
+                           AND s.origin = 'lead' AND s.archived_at IS NULL
+                           AND NOT (s.person_stopped_at IS NOT NULL AND EXISTS(
+                               SELECT 1 FROM lead_handoffs h
+                                WHERE h.from_session = s.id AND h.reverted = 0))))",
+                [id],
+            )?;
+            Ok(())
+        })?;
+        self.bump_session_events_rev();
+        Ok(())
+    }
+
     pub fn delete_session(&self, id: &str) -> Result<()> {
         self.with(|conn| {
             let tx = conn.unchecked_transaction()?;

@@ -109,7 +109,8 @@ impl AgentControlService<'_> {
         project_path: &str,
         mode: PermissionMode,
     ) -> Result<Vec<PathBuf>> {
-        let scope = self.write_scope_of(session_id, project_path).await?;
+        let claimed = self.runtime.claimed_seats.contains(session_id);
+        let scope = self.scope_of(session_id, project_path, claimed).await?;
         Ok(match crate::capability::codex_lead_edits(mode) {
             true => scope.writable,
             false => vec![scope.scratch],
@@ -129,6 +130,15 @@ impl AgentControlService<'_> {
         session_id: &str,
         project_path: &str,
     ) -> Result<LeadWriteScope> {
+        self.scope_of(session_id, project_path, false).await
+    }
+
+    async fn scope_of(
+        &self,
+        session_id: &str,
+        project_path: &str,
+        claims_seat: bool,
+    ) -> Result<LeadWriteScope> {
         let caller = AgentCaller::Session {
             session_id: session_id.to_string(),
         };
@@ -144,9 +154,10 @@ impl AgentControlService<'_> {
             let checkout = dunce::canonicalize(&project)?;
             std::fs::create_dir_all(&scratch)?;
             let scratch = dunce::canonicalize(scratch)?;
-            let owned = match sits {
-                true => db.lead_worktree_ids(&owner)?,
-                false => Vec::new(),
+            let owned = match (claims_seat, sits) {
+                (true, _) => db.seat_worktree_ids(&owner)?,
+                (false, true) => db.lead_worktree_ids(&owner)?,
+                (false, false) => Vec::new(),
             };
             let (mine, others): (Vec<_>, Vec<_>) = db
                 .list_workstreams(&project, true)?

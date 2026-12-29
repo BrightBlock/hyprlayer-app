@@ -173,6 +173,7 @@ pub struct HyprlayerRuntime {
     agent_spawn_locks: SpawnLocks,
     lead_post: agent_control::lead_post::LeadPost,
     lead_clearance: Arc<tokio::sync::RwLock<()>>,
+    claimed_seats: agent_control::leads::ClaimedSeats,
     /// One resume, close or supersede of a PTY agent at a time, by terminal id.
     pty_resume_locks: SpawnLocks,
     agent_links: Arc<AgentLinks>,
@@ -403,6 +404,7 @@ impl HyprlayerRuntime {
                 agent_spawn_locks: SpawnLocks::default(),
                 lead_post: agent_control::lead_post::LeadPost::default(),
                 lead_clearance: Arc::default(),
+                claimed_seats: agent_control::leads::ClaimedSeats::default(),
                 pty_resume_locks: SpawnLocks::default(),
                 agent_links,
                 pty_agents,

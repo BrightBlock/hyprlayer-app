@@ -143,6 +143,20 @@ impl Db {
         })
     }
 
+    pub fn seat_worktree_ids(&self, session_id: &str) -> Result<Vec<String>> {
+        self.with(|conn| {
+            let mut statement = conn.prepare(
+                "SELECT o.workstream_id FROM lead_worktree_owners o
+                   JOIN sessions s ON s.id = o.session_id
+                   JOIN sessions me ON me.workstream_id = s.workstream_id
+                  WHERE me.id = ?1 AND s.origin = 'lead' AND o.revoked = 0
+                  ORDER BY o.workstream_id",
+            )?;
+            let rows = statement.query_map([session_id], |row| row.get(0))?;
+            rows.collect()
+        })
+    }
+
     /// Ends the Lead's ownership, naming the Lead that held it.
     pub fn revoke_lead_worktree(&self, workstream_id: &str) -> Result<Option<String>> {
         self.with(|conn| {

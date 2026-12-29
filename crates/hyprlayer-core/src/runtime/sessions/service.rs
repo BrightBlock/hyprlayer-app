@@ -37,6 +37,7 @@ use crate::process::{Identity, orphan};
 use crate::review::sidecar;
 use crate::runtime::HyprlayerRuntime;
 use crate::runtime::agent_control::lead_post::ClearedLetter;
+use crate::runtime::agent_control::leads::SeatClaim;
 use crate::runtime::agent_control::spawn::session_label;
 use crate::runtime::agent_control::{AgentIdentity, TokenGuard, inject, notices};
 use crate::runtime::doc_status;
@@ -278,6 +279,7 @@ pub struct SendContext {
     pub sender: Option<super::held::MessageSender>,
     pub now: bool,
     pub letter: bool,
+    pub seat: Option<SeatClaim>,
 }
 
 impl SendContext {
@@ -478,7 +480,11 @@ impl SessionService<'_> {
             .await?;
         // A session someone is still talking to belongs back in the list.
         let (db, id) = (self.runtime.db.clone(), session_id.to_string());
-        if let Err(e) = blocking(move || db.set_session_archived(&id, false)).await {
+        let listed = match &ctx.seat {
+            Some(seat) => self.runtime.agent_control().take_claimed_seat(seat).await,
+            None => blocking(move || db.relist_session(&id)).await,
+        };
+        if let Err(e) = listed {
             // The driver never ran, so no UserMessage will release it.
             if let Some(nonce) = &nonce {
                 self.runtime
@@ -710,7 +716,7 @@ impl SessionService<'_> {
             .reserve_user_turn(session_id, turn.nonce.clone(), None, turn.author, shown)
             .await?;
         let (db, id) = (self.runtime.db.clone(), session_id.to_string());
-        if let Err(e) = blocking(move || db.set_session_archived(&id, false)).await {
+        if let Err(e) = blocking(move || db.relist_session(&id)).await {
             // The driver never ran, so no UserMessage will release it.
             self.runtime
                 .session_actors
