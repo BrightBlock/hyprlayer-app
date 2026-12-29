@@ -1,11 +1,11 @@
 ---
 name: verify-native-chat
-description: Model-check the native chat (composer) session protocol in TLA+ per provider (claude, codex app-server, OpenCode, antigravity acp): messages reaching the harness exactly once, asks clearing, turns ending, interrupts, restart wakes, and a desktop converging on the event log. Use before merging a change to the desktop's session store in hyprlayer-desktop/src/features/session (store/: dispatch.rs's dispatch, apply_event; delivery.rs's hand_back, confirm, reask, settle_unconfirmed, settle_taken_back, settle_lost_rewind, awaits_answer, deliver_message, hand_over, send_into_turn, send_waiting_now; restore.rs's attached, restore, resync; controls.rs's stop_session, rewound; sync.rs's pull_page, revised; mod.rs's unsent; sync.rs's route; model/; tab.rs's SessionTabs::close and SessionTab::build; kept.rs), and hyprlayer-client's session/transcript.rs, sync.rs (merge_entries); to an AgentDriver's send_user_turn, send_next_step, send_now, send_waiting_now, waiting, unread_on_show or rewind_to_ordinal; claude/driver.rs (Inbox and its shown_unread, Stop, stay_stopped, write_loop, read_and_wait) or claude/protocol.rs's control lines; codex/driver.rs or codex/protocol.rs's Translator (active_turn, requested_turn, steering, restarts, pending_approvals); opencode/driver.rs (Core's send/take/stop/cut/recall/resync, its Stop, spawn_posts, send_post, note_stop, note_again, read_back) or opencode/runtime.rs (spawn_sse, watch_exit); antigravity/driver.rs or antigravity/protocol.rs's Translator (active_prompts, PromptSlot::stopped, held_back, owed, pending_permissions, pending_questions) or antigravity/stop_note.rs; runtime/sessions/ service.rs (send, rewind, launch_driver, spawn_relay, list_turns), forwarder.rs, held.rs, delivery.rs, wake.rs (stop_stands), mod.rs (stops_landed); runtime/agent_control/ wake.rs (keep_notice, last_try, deliver) or spawn.rs (send_past_exit, past_exit, revive, revive_for_held); slash.rs's instructs or pipeline.rs's from_hyprlayer; runtime/sessions/registry.rs's remove or service.rs's kill_and_await_exit, end_harness, end_leftover or leftover; runtime/mod.rs's reap_orphans or process/orphan.rs's force_kill_group; store/sessions.rs's settle_stale_sessions, fail_unlaunched_sessions, append_failed_start, record_session_stops or knows_message; WorkstreamService::archive; or forward_session; and whenever a message or a child's report is lost, never read or sent twice, an ask won't clear, a session stays working, or a restart wakes one it should not.
+description: Model-check the native chat (composer) session protocol in TLA+ per provider (claude, codex app-server, OpenCode, antigravity acp): messages reaching the harness exactly once, asks clearing, turns ending, interrupts, restart wakes, and a desktop converging on the event log. Use before merging a change to the desktop's session store in hyprlayer-desktop/src/features/session (store/: dispatch.rs's dispatch, apply_event; delivery.rs's hand_back, confirm, reask, settle_unconfirmed, settle_taken_back, settle_lost_rewind, awaits_answer, deliver_message, hand_over, send_into_turn, send_waiting_now; restore.rs's attached, restore, resync; controls.rs's stop_session, rewound; sync.rs's pull_page, revised; mod.rs's unsent; sync.rs's route; model/; tab.rs's SessionTabs::close and SessionTab::build; kept.rs), and hyprlayer-client's session/transcript.rs, sync.rs (merge_entries); to an AgentDriver's send_user_turn, send_next_step, send_now, send_waiting_now, waiting, unread_on_show or rewind_to_ordinal; claude/history.rs, the launch cuts in codex/driver.rs (cut_point, fork_before), antigravity/driver.rs (fork_after) and opencode/driver.rs (revert); claude/driver.rs (Inbox and its shown_unread, Stop, stay_stopped, write_loop, read_and_wait) or claude/protocol.rs's control lines; codex/driver.rs or codex/protocol.rs's Translator (active_turn, requested_turn, steering, restarts, pending_approvals); opencode/driver.rs (Core's send/take/stop/cut/recall/resync, its Stop, spawn_posts, send_post, note_stop, note_again, read_back) or opencode/runtime.rs (spawn_sse, watch_exit); antigravity/driver.rs or antigravity/protocol.rs's Translator (active_prompts, PromptSlot::stopped, held_back, owed, pending_permissions, pending_questions) or antigravity/stop_note.rs; runtime/sessions/ service.rs (send, rewind, launch_driver, claude_start, spawn_relay, list_turns), forwarder.rs, held.rs, delivery.rs, wake.rs (stop_stands), mod.rs (stops_landed); runtime/agent_control/ wake.rs (keep_notice, last_try, deliver) or spawn.rs (send_past_exit, past_exit, revive, revive_for_held); slash.rs's instructs or pipeline.rs's from_hyprlayer; runtime/sessions/registry.rs's remove or service.rs's kill_and_await_exit, end_harness, end_leftover or leftover; runtime/mod.rs's reap_orphans or process/orphan.rs's force_kill_group; store/sessions.rs's settle_stale_sessions, fail_unlaunched_sessions, append_failed_start, record_session_stops, session_rewinds, ask_rewind or knows_message; WorkstreamService::archive; or forward_session; and whenever a message or a child's report is lost, never read or sent twice, an ask won't clear, a session stays working, or a restart wakes one it should not.
 ---
 
 # Verify the native chat
 
-Fifteen TLA+ models, each checked by TLC over every order of its steps, up to the
+Sixteen TLA+ models, each checked by TLC over every order of its steps, up to the
 bounds in its `.cfg`. The session turn protocol has one model per provider:
 claude's stream-json over stdin with lifecycle frames, codex's JSON-RPC with
 turn ids, OpenCode 2's HTTP requests plus SSE events from one shared server,
@@ -251,6 +251,18 @@ names, so each rule is checked per provider.
   whether or not the old one ended, `-own` also removes the entry by session id alone (the
   code before the fix), `-lock` leaves the lock out, and `-who` force-kills by pid alone, after
   the pid may have gone to another program. 260 distinct states.
+- `RewindOwed.tla` covers what a rewind leaves the log and the harness holding: one taken in
+  place, refused at once or halfway, or never answered; the log's cut, whose `Rewound.owed`
+  remembers what the harness still held; the launch that carries the cut out, or fails, and its
+  `Init`, logged later; a Restart that read the session before that `Init`; a message the harness
+  had read, logged between the ask and the cut; that cut failing while the server goes on; the server killed at any step, and its next start finishing a rewind it died in (`asked_rewinds`). `kind` is
+  claude, codex, a harness cut into a fork (older codex threads, antigravity) or OpenCode. `-main`
+  remembers nothing, `-half` cuts nothing when claude refuses halfway, `-gap` stores no rewind
+  before it asks the harness, `-again` and `-first` store one count over a cut still owed,
+  `-undo` puts the log back after half a rewind, `-revert` lets an OpenCode launch fail once it
+  has reverted, `-echo` drops a stored rewind once any message was logged after it, `-early`
+  lets a Restart launch from the session it read before its turn, and `-uncut` lets the harness go on
+  once the log's cut failed. 242 k distinct states, a few seconds.
 
 ## The rules
 
@@ -322,6 +334,8 @@ harness" is claude, codex, OpenCode or agy.
 | `OldHarness.OneHarness` | One session never has two harnesses running. | Two agents work in one worktree. |
 | `OldHarness.Reachable` | A harness that runs, and was not told to end, is the one the registry holds. | You press Restart, and every send fails with "No live session". |
 | `OldHarness.StrangersLive` | Hyprlayer force-kills only the process it told to end. | The old agent ended, its pid went to your editor, and hyprlayer kills your editor. |
+| `RewindOwed.AgentForgets` | An agent that can take a message knows no turn a rewind removed. | You rewind a mistake away in a chat that was closed, and the agent still acts on it. |
+| `RewindOwed.AgentKeeps` | Nor has it lost a turn the chat still shows. | The agent refuses halfway through a rewind, and has forgotten a message you still see. |
 | `RestartWake.WakeBounded` | A session cut off mid-turn is woken at most `MAX_RESTART_RESUMES` (3) times before it finishes a turn. | A crash loop: every restart wakes the session again. |
 | `RestartWake.NoWakeWhenArchived` | No restart wake starts a harness in an archived workstream. | An archived workstream's agent comes back and works in a worktree the user put away. |
 | `RestartWake.NoWakeWhenPersonStopped` | No restart wake starts a harness a person stopped (`sessions.person_stopped_at`). | An agent you stopped comes back after a server restart and carries on. |
@@ -504,7 +518,7 @@ a pass of a large model it only reruns TLC on one worker and draws nothing. Give
 `CodexTurns-view.ts`, `OpenCodeTurns-view.ts`, `AgyTurns-view.ts`,
 `RestartWake-view.ts`, `PtyResume-view.ts`, `SessionSync-view.ts`,
 `StartCrashes-view.ts`, `FailedStart-view.ts`, `StopMark-view.ts`, `HeldReads-view.ts`,
-`CutReply-view.ts`, `KeptSends-view.ts`, `OldHarness-view.ts`), which labels the states and
+`CutReply-view.ts`, `KeptSends-view.ts`, `OldHarness-view.ts`, `RewindOwed-view.ts`), which labels the states and
 steps in the user's words. Add a label there for any new action. It prints each broken
 rule as its shortest path in plain words. Use it for the report, not as the
 verdict: past the first break it bounds each run at 100,000 states and lists
@@ -1116,6 +1130,19 @@ When one of these is fixed in the code, change the model to match, run
     A message taken back counts as `away` now, so `-early`, `-held` and `-newid` no longer break `ReadIsShown`;
     `ReadOnce` still catches each.
 
+49. **Fixed (reproduced by `rewind_reaches_agent`): `RewindOwed.AgentForgets`, `AgentKeeps`: a rewind the harness did not take in place never reached it.**
+    The log was cut and the same conversation resumed, so the agent still knew the removed turns:
+    with no process running, back to claude's first message, on OpenCode, antigravity and older codex threads,
+    and after a crash behind claude's own rewind, which it keeps in memory alone (`-main`). Refused halfway
+    with a message waiting, claude had lost turns the chat kept (`-half`), and a crash between codex's cut and
+    the log's did the same (`-gap`). The model found two more in the fix: a second rewind before any launch
+    needs every length the harness can have (`-again`, `-first`), and a launch that fails after OpenCode reverted
+    must not put the log back (`-revert`). A review found two more, which the model could not see while a
+    launch, its id and its debt were one step: the next start took a steer's late echo for an older server's new
+    turn and dropped the stored rewind (`-echo`), and a Restart waiting behind the fork's launch went back
+    to the old thread (`-early`). A second review found one more: after a cut the log refused, the chat went on
+    with the rewind still stored, and the next start cut the new messages too (`-uncut`).
+
 ## The GPUI client's desktop side
 
 The GPUI client implements the models' desktop steps in
@@ -1177,7 +1204,7 @@ against the models at that commit:
   keep. A dropped stream (`stream_lost`, then `resync` on reconnect) keeps the
   entry and reads past its cursor, as `Reopen` does.
 - Rewind ("Rewind to here": `SessionModel::rewind`, then store/controls.rs's
-  `rewind` and `rewound`) is outside every model. It
+  `rewind` and `rewound`) is outside every model (`RewindOwed` has the server's side). It
   detaches the old stream and holds the link `Resuming` until `RewindSession`
   answers, so a send meanwhile waits as it does on a resume. It then cuts the
   view before the rewound message and gives what waited back to the composer; when the reply is
@@ -1258,7 +1285,8 @@ ask, or what reports the server's death, and, for antigravity, when a prompt
 slot is echoed, promoted, requeued behind an ask or failed, what withdraws
 open asks or settles `held_back`, when a stop ends a turn, or what owes, sends,
 settles or reads back the stop note. For `CutReply`: when a reply's text is saved, what
-drops it, what a rewind does with a harness that runs (`has_silent_turn`), or what a start does with it. For `StopMark`: what registers claude's prompt hook,
+drops it, what a rewind does with a harness that runs (`has_silent_turn`), or what a start does with it. For `RewindOwed`: what
+`rewind_to_ordinal` answers, what the cut stores, how a launch finds and makes the cut it owes, or when a failed one puts the log back. For `StopMark`: what registers claude's prompt hook,
 sets or clears `Stop.stands`, or counts as a new instruction.
 
 `StopMark.tla`:
@@ -1285,7 +1313,7 @@ sets or clears `Stop.stands`, or counts as a new instruction.
 | `LinkDrops` | a disconnect, or a quit, after which `kept.rs` gives the chips back with their ids |
 | `ServerStops`, `LeftoverReads`, `ServerStarts` | a kill or a clean stop; claude reading on; `reap_orphans`, then `held::settle_read`: a held message claude's own conversation has goes into the log if it was not shown, and its row goes |
 | `Wake` (`Launch`) | `launch_driver` → `held::resend`: drops a person's row the log does not show (the desktop still has the message), and gives the rest again |
-| `Rewind` | `SessionService::rewind`: `waiting`, `cancel_queued_message` for each, then `ActorState::rewind` asks the driver. Refused with something waiting: `RewindRefused`, nothing cut. Refused with nothing waiting: the log is cut and the harness relaunched on the conversation it had. `rewind_session_events` cuts, stores `Rewound` (`removed`, `declined`, `taken_back`) and deletes the rows in one transaction; the declines after it are for older apps |
+| `Rewind` | `SessionService::rewind`: `waiting`, `cancel_queued_message` for each, then `ActorState::rewind` asks the driver. Refused with something waiting: `RewindRefused`, nothing cut. Refused with nothing waiting, or halfway: the log is cut and the harness relaunched without the removed turns (`RewindOwed`). `rewind_session_events` cuts, stores `Rewound` (`removed`, `declined`, `taken_back`) and deletes the rows in one transaction; the declines after it are for older apps |
 | `RewindTorn` | only in `-twostep`: the cut and the boundary were two commits |
 | `Stop` | `stop_session` and `ClaudeDriver::interrupt`. `cancel_queued_message` logs `withdrawn`, whose transaction deletes the row. `record_stop` deletes the cut rows (`unread_on_show`) with the stop marks, before the harness hears of it. `"force"` is `kill_session`: `set_session_person_stopped` sets the mark and deletes the rows in one transaction, and `relaunch_held` drops what a session still marked had on show (a replaced Lead keeps its rows until then, since a switch can be taken back). `"lost"` drops the link before the desktop hears of the withdrawal |
 | `Releases` | only in `-late` and `-mark`: the rows went when claude's own answer to the Stop came back, or when the killed harness's exit was handled |
@@ -1403,6 +1431,23 @@ sets or clears `Stop.stands`, or counts as a new instruction.
 | `Logged`, `CutOff` | `stop_note::debt_after`, stop_note.rs:43, over `session_turn_log` and `session_stops`, as `SessionService::owed_stop_note` reads it before a relaunch |
 | `DriverStepEnds` | `begin_chunk`, protocol.rs:1004 (a chunk under another `messageId`) and a new call in `handle_tool_update`, 1049, through `flush_buffers` |
 | `ClientResume` | `session/load` in a fresh `agy acp` process and driver (reapplying model, effort and mode, and starting from the debt the log shows), then `held::resend` |
+
+`RewindOwed.tla`:
+
+| Model action | Code |
+|---|---|
+| `Rewind` | `SessionService::rewind`, then `ActorState::rewind`: `Db::ask_rewind` stores it before a running harness is asked |
+| `Peel`, `Reverts`, `Refuses` | `rewind_to_ordinal`: claude's `rewind_conversation` per turn, codex's `thread/revert`. `LiveRewind::Partly` is a refusal after the first turn, or no answer. claude is not asked for its first message or one before its summary |
+| `CutLog`, `Cut` | `cut_log`, forwarder.rs → `rewind_session_events`: the rows, `Rewound` (`removed`, `owed` from `owed_in`) and the stored rewind's row in one transaction |
+| `RevertsAtRest` | `revert`, opencode/driver.rs: `revert/stage`, then `revert/commit`. Nothing after it fails `OpenCodeDriver::spawn` |
+| `Echoes` | `settle_arrivals` in `ActorState::rewind`, between the harness's cut and the log's. `Db::asked_rewinds` drops a stored rewind only for a later `relaunched` or `rewound` row, which another server wrote |
+| `CutFails` | `cut_log` is an error: `SessionService::rewind` sees the stored rewind and stops the harness (`end_uncut`) |
+| `FinishesCut` | `finish_asked_rewind`: in `on_current_row`, before another rewind, and before a message goes to a harness that would not stop, which it tries to stop again |
+| `Launches` | `spawn_driver` reads `Db::session_rewinds`. claude: `history::start`, over the branch its file ends on, gives `--resume-session-at`, or a fresh start with the file set aside. codex: `cut_point`, `fork_before`. antigravity: `fork_after`. A claude that exits rather than answer a control request, or does not answer in 20 s and is stopped (`took_resume_point`), is started again with its whole conversation, and the reply says so |
+| `Inits` | the `Init` row, which sets `provider_session_id`; one after `Rewound` is what says that nothing is owed |
+| `Reads`, `Restarts` | `RestartSession` in streams.rs reads the session, waits for the op lock and stops the harness. `on_current_row` settles what is still on its way to the log and reads the session again, for every launch that resumes |
+| `LaunchFails` | `rewind`'s `launched` is an error: `restore_after_failed_relaunch`, but not after `LiveRewind::Partly` |
+| `Starts` | `finish_rewinds`, before the sessions a stopped server left are settled |
 
 `CutReply.tla`:
 
@@ -1722,10 +1767,14 @@ attachment together).
   link up, a force stop while a message claude has read is not yet in the chat (its row goes with the mark, so a
   crash in that instant leaves it out of the chat), agents' messages
   (`HeldReads`), and a rewind with nothing waiting that the harness refuses: the log alone is
-  cut, the agent still knows the turns, and the chat says so.
-  Rewinding claude is one step here. In the code it is one request per turn, newest first, so
-  one refused halfway with a message waiting leaves claude without the newest turns while
-  the log keeps them, until the harness is relaunched.
+  cut, and the relaunch carries it out (`RewindOwed`).
+  Rewinding claude is one step here. In the code it is one request per turn, newest first;
+  `RewindOwed` has one refused halfway.
+- `RewindOwed`: four turns, three rewinds, two deaths of the server and two failed launches. Left out: a launch that finds
+  the conversation at none of the lengths it can have, a claude rewind to before its own summary, and a codex cut at a message
+  that joined a running turn. In each the agent keeps its turns, and the reply says so. Also a message that waits
+  as the rewind is asked (`KeptSends`), an older server going on with a chat whose rewind it does not know was
+  asked for (its turns stay), and a rewind of a claude that has started but logged no `Init` yet.
 - `OldHarness`: a grandchild that keeps the harness's stdout open, so its exit is never heard.
   Every Restart is then refused until the server restarts.
 - Left out of `StopMark` and `RestartWake`: a clean shutdown waiting up to `STOP_LANDS`

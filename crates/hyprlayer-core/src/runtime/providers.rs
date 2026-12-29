@@ -739,6 +739,7 @@ impl ProviderService<'_> {
             codex_bin: bin,
             cwd: std::env::temp_dir(),
             prior_turns: Default::default(),
+            owed_cut: None,
             posture: CodexPosture::from_permission_mode(claude::PermissionMode::Plan),
             add_dirs: Vec::new(),
             skill_roots: Vec::new(),
@@ -825,6 +826,7 @@ impl ProviderService<'_> {
             add_dirs,
             mcp_servers: Vec::new(),
             resume: None,
+            owed_cut: None,
             model: (!model.is_empty()).then(|| model.to_string()),
             effort: None,
             append_system_prompt: (!system.is_empty()).then(|| system.to_string()),
@@ -877,9 +879,10 @@ impl ProviderService<'_> {
         ensure_running(self.runtime)?;
         let server = self.opencode_server().await?;
         let cwd = std::env::temp_dir().to_string_lossy().into_owned();
-        let (driver, mut rx) = OpenCodeDriver::spawn(server, &cwd, Some(model.to_string()), None)
-            .await
-            .map_err(|detail| CoreError::Opencode { detail })?;
+        let (driver, mut rx) =
+            OpenCodeDriver::spawn(server, &cwd, Some(model.to_string()), None, None)
+                .await
+                .map_err(|detail| CoreError::Opencode { detail })?;
 
         let turn = if system.is_empty() {
             prompt.to_string()

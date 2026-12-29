@@ -289,6 +289,11 @@ impl HyprlayerRuntime {
             }
         }
 
+        match sessions::forwarder::finish_rewinds(&db) {
+            Ok(0) => {}
+            Ok(n) => tracing::info!("{n} rewind(s) a previous run was cut off in are finished"),
+            Err(e) => tracing::warn!("could not finish a previous run's rewinds: {e}"),
+        }
         match db.fail_unlaunched_sessions(
             "The server stopped before the agent reported that it had started.",
         ) {

@@ -784,3 +784,36 @@ PASS OldHarness-who.TypeOK
 PASS OldHarness-who.OneHarness
 PASS OldHarness-who.Reachable
 FAIL OldHarness-who.StrangersLive  # the code before the fix: the old one ended, and its pid is by now another program's
+PASS RewindOwed.TypeOK
+PASS RewindOwed.AgentForgets
+PASS RewindOwed.AgentKeeps
+PASS RewindOwed-again.TypeOK
+FAIL RewindOwed-again.AgentForgets  # a second rewind before any launch stores only its own count, and the harness still holds the older one
+PASS RewindOwed-again.AgentKeeps
+PASS RewindOwed-early.TypeOK
+FAIL RewindOwed-early.AgentForgets  # a Restart launches from the session it read before the fork's Init, and the debt is settled
+FAIL RewindOwed-early.AgentKeeps  # the same: the old conversation has no turn sent since
+PASS RewindOwed-echo.TypeOK
+FAIL RewindOwed-echo.AgentForgets  # as in -gap: the stored rewind is dropped for a message the harness had read before its cut
+FAIL RewindOwed-echo.AgentKeeps  # the same
+PASS RewindOwed-first.TypeOK
+FAIL RewindOwed-first.AgentForgets  # the same, storing only the oldest: a cut nobody heard of left the harness between the two
+PASS RewindOwed-first.AgentKeeps
+PASS RewindOwed-gap.TypeOK
+FAIL RewindOwed-gap.AgentForgets  # the code before the fix: the server dies after codex cut its thread, and a later rewind stores a count it no longer has
+FAIL RewindOwed-gap.AgentKeeps  # the code before the fix: the server dies after codex cut its thread, before the log is cut
+PASS RewindOwed-half.TypeOK
+PASS RewindOwed-half.AgentForgets
+FAIL RewindOwed-half.AgentKeeps  # the code before the fix: claude refuses the second turn of a rewind, and the log keeps the first
+PASS RewindOwed-main.TypeOK
+FAIL RewindOwed-main.AgentForgets  # the code before the fix: only the log is cut, and the relaunch brings the turns back
+FAIL RewindOwed-main.AgentKeeps  # the same: codex counts turns from the log, and a later rewind takes one the chat keeps
+PASS RewindOwed-revert.TypeOK
+FAIL RewindOwed-revert.AgentForgets  # OpenCode reverted, its launch failed, and the log put back does not say so
+FAIL RewindOwed-revert.AgentKeeps  # the same: the chat shows a turn OpenCode dropped
+PASS RewindOwed-uncut.TypeOK
+FAIL RewindOwed-uncut.AgentForgets  # the log's cut fails, codex goes on without the turns, and a later rewind counts them
+FAIL RewindOwed-uncut.AgentKeeps  # the same: the chat still shows the turns codex cut
+PASS RewindOwed-undo.TypeOK
+FAIL RewindOwed-undo.AgentForgets  # as in -revert, for a codex that cut its thread and never answered
+FAIL RewindOwed-undo.AgentKeeps  # the same: the log is put back over it

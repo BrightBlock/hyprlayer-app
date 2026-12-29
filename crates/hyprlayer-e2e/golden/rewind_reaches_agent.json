@@ -1,0 +1,593 @@
+{
+  "scenario": "rewind_reaches_agent",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "answered": {
+              "agentRewound": true,
+              "inPlace": false,
+              "refused": null
+            },
+            "remembers": [
+              "ALPHA"
+            ]
+          },
+          "guard": "claude forgets the removed turns and keeps the one before",
+          "ok": true
+        }
+      ],
+      "step": "claude: a rewind with no live process"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "answered": {
+              "agentRewound": true,
+              "inPlace": true,
+              "refused": null
+            },
+            "remembers": [
+              "ALPHA",
+              "DELTA"
+            ]
+          },
+          "guard": "claude forgets only what that rewind removed",
+          "ok": true
+        }
+      ],
+      "step": "claude: a second rewind, while it runs"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "after": [
+              "GOLF"
+            ],
+            "answered": {
+              "agentRewound": true,
+              "inPlace": false,
+              "refused": null
+            },
+            "remembers": []
+          },
+          "guard": "claude starts over",
+          "ok": true
+        }
+      ],
+      "step": "claude: a rewind to the first message"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "answered": {
+              "agentRewound": true,
+              "inPlace": false,
+              "refused": null
+            },
+            "remembers": [
+              "ALPHA"
+            ]
+          },
+          "guard": "codex forgets the removed turns and keeps the one before",
+          "ok": true
+        }
+      ],
+      "step": "codex: a rewind with no live process"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "answered": {
+              "agentRewound": true,
+              "inPlace": false,
+              "refused": null
+            },
+            "remembers": [
+              "ALPHA",
+              "DELTA"
+            ]
+          },
+          "guard": "codex forgets only what that rewind removed",
+          "ok": true
+        }
+      ],
+      "step": "codex: a second rewind, while it runs"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "after": [
+              "GOLF"
+            ],
+            "answered": {
+              "agentRewound": true,
+              "inPlace": false,
+              "refused": null
+            },
+            "remembers": []
+          },
+          "guard": "codex starts over",
+          "ok": true
+        }
+      ],
+      "step": "codex: a rewind to the first message"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "answered": {
+              "agentRewound": true,
+              "inPlace": false,
+              "refused": null
+            },
+            "remembers": [
+              "ALPHA"
+            ]
+          },
+          "guard": "opencode forgets the removed turns and keeps the one before",
+          "ok": true
+        }
+      ],
+      "step": "opencode: a rewind with no live process"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "answered": {
+              "agentRewound": true,
+              "inPlace": false,
+              "refused": null
+            },
+            "remembers": [
+              "ALPHA",
+              "DELTA"
+            ]
+          },
+          "guard": "opencode forgets only what that rewind removed",
+          "ok": true
+        }
+      ],
+      "step": "opencode: a second rewind, while it runs"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "after": [
+              "GOLF"
+            ],
+            "answered": {
+              "agentRewound": true,
+              "inPlace": false,
+              "refused": null
+            },
+            "remembers": []
+          },
+          "guard": "opencode starts over",
+          "ok": true
+        }
+      ],
+      "step": "opencode: a rewind to the first message"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "answered": {
+              "agentRewound": true,
+              "inPlace": false,
+              "refused": null
+            },
+            "remembers": [
+              "ALPHA"
+            ]
+          },
+          "guard": "antigravity forgets the removed turns and keeps the one before",
+          "ok": true
+        }
+      ],
+      "step": "antigravity: a rewind with no live process"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "answered": {
+              "agentRewound": true,
+              "inPlace": false,
+              "refused": null
+            },
+            "remembers": [
+              "ALPHA",
+              "DELTA"
+            ]
+          },
+          "guard": "antigravity forgets only what that rewind removed",
+          "ok": true
+        }
+      ],
+      "step": "antigravity: a second rewind, while it runs"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "after": [
+              "GOLF"
+            ],
+            "answered": {
+              "agentRewound": true,
+              "inPlace": false,
+              "refused": null
+            },
+            "remembers": []
+          },
+          "guard": "antigravity starts over",
+          "ok": true
+        }
+      ],
+      "step": "antigravity: a rewind to the first message"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "first": {
+              "agentRewound": true,
+              "inPlace": true,
+              "refused": null
+            },
+            "remembers": [
+              "ALPHA"
+            ],
+            "second": {
+              "agentRewound": true,
+              "inPlace": false,
+              "refused": null
+            }
+          },
+          "guard": "it forgets what both removed",
+          "ok": true
+        }
+      ],
+      "step": "claude is rewound twice with nothing said between"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "answered": {
+              "agentRewound": true,
+              "inPlace": false,
+              "refused": null
+            },
+            "remembers": [
+              "ALPHA"
+            ],
+            "shown": [
+              "ALPHA"
+            ]
+          },
+          "guard": "the chat and claude both end at the turn before",
+          "ok": true
+        }
+      ],
+      "step": "claude refuses halfway through a rewind of several turns, with a message waiting"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "answered": {
+              "agentRewound": false,
+              "inPlace": false,
+              "refused": null
+            },
+            "remembers": [
+              "CHARLIE"
+            ],
+            "shown": [
+              "ALPHA"
+            ]
+          },
+          "guard": "the chat is cut, and the answer says claude still remembers",
+          "ok": true
+        }
+      ],
+      "step": "a rewind to before claude's own summary, which claude cannot resume at"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "answered": {
+              "agentRewound": false,
+              "inPlace": false,
+              "refused": null
+            },
+            "remembers": [
+              "BRAVO",
+              "CHARLIE"
+            ],
+            "shown": [
+              "ALPHA"
+            ]
+          },
+          "guard": "claude goes on with all it has, and the answer says so",
+          "ok": true
+        }
+      ],
+      "step": "claude's history has a gap where the rewind would cut it: NO_PARENT"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "answered": {
+              "agentRewound": false,
+              "inPlace": false,
+              "refused": null
+            },
+            "remembers": [
+              "BRAVO",
+              "CHARLIE"
+            ],
+            "shown": [
+              "ALPHA"
+            ]
+          },
+          "guard": "claude goes on with all it has, and the answer says so",
+          "ok": true
+        }
+      ],
+      "step": "claude's history has a gap where the rewind would cut it: LOST_PARENT"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "alone": true,
+            "answered": {
+              "agentRewound": false,
+              "inPlace": false,
+              "refused": null
+            },
+            "remembers": [
+              "ALPHA",
+              "BRAVO"
+            ],
+            "told": 1
+          },
+          "guard": "it goes on with all it has at once, and the answer and the chat say so",
+          "ok": true
+        }
+      ],
+      "step": "claude refuses to resume at the row before the cut"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "alone": true,
+            "answered": {
+              "agentRewound": false,
+              "inPlace": false,
+              "refused": null
+            },
+            "remembers": [
+              "ALPHA",
+              "BRAVO"
+            ],
+            "told": 1
+          },
+          "guard": "it goes on with all it has at once, and the answer and the chat say so",
+          "ok": true
+        }
+      ],
+      "step": "claude says nothing when told to resume there, and exits later"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "alone": true,
+            "answered": {
+              "agentRewound": false,
+              "inPlace": false,
+              "refused": null
+            },
+            "remembers": [
+              "ALPHA",
+              "BRAVO"
+            ],
+            "told": 1
+          },
+          "guard": "it goes on with all it has at once, and the answer and the chat say so",
+          "ok": true
+        }
+      ],
+      "step": "claude closes its output when told to resume there, and exits later"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "answered": {
+              "agentRewound": true,
+              "inPlace": false,
+              "refused": null
+            },
+            "held": true,
+            "remembers": [
+              "ALPHA"
+            ],
+            "restarted": true,
+            "waited": true
+          },
+          "guard": "the restart goes on from the fork",
+          "ok": true
+        }
+      ],
+      "step": "codex is restarted while a rewind still forks its thread"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "live": true,
+            "remembers": [
+              "ALPHA"
+            ],
+            "shown": [
+              "ALPHA"
+            ]
+          },
+          "guard": "claude's next launch leaves the removed turns out",
+          "ok": true
+        }
+      ],
+      "step": "the server dies after claude rewound in place, before the next message"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "answered": {
+              "agentRewound": true,
+              "inPlace": false,
+              "refused": null
+            },
+            "remembers": [
+              "ALPHA"
+            ],
+            "shown": [
+              "ALPHA",
+              "BRAVO"
+            ]
+          },
+          "guard": "one launch carries out both cuts",
+          "ok": true
+        }
+      ],
+      "step": "the server died between the chat's cut and codex's, and the person rewinds again"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "held": 2,
+            "remembers": [
+              "ALPHA"
+            ],
+            "shown": [
+              "ALPHA"
+            ]
+          },
+          "guard": "the next start finishes the rewind",
+          "ok": true
+        }
+      ],
+      "step": "the server died after codex cut its thread, before the chat was cut"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "echoed": true,
+            "joined": true,
+            "remembers": [
+              "ALPHA"
+            ],
+            "shown": [
+              "ALPHA"
+            ],
+            "uncut": true
+          },
+          "guard": "the next start finishes that rewind too",
+          "ok": true
+        }
+      ],
+      "step": "the server died after codex cut its thread and a message it had read was logged"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "heard": [
+              "ALPHA"
+            ],
+            "refused": "db",
+            "remembers": [
+              "ALPHA",
+              "DELTA"
+            ],
+            "shown": [
+              "ALPHA",
+              "DELTA"
+            ],
+            "waitsForTheCut": true
+          },
+          "guard": "the message stays, and the chat and the agent agree",
+          "ok": true
+        }
+      ],
+      "step": "claude cut its turns, the chat's cut failed, and the server died after the next message"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "heard": [
+              "ALPHA"
+            ],
+            "refused": "db",
+            "remembers": [
+              "ALPHA",
+              "DELTA"
+            ],
+            "shown": [
+              "ALPHA",
+              "DELTA"
+            ],
+            "waitsForTheCut": true
+          },
+          "guard": "the message stays, and the chat and the agent agree",
+          "ok": true
+        }
+      ],
+      "step": "codex cut its turns, the chat's cut failed, and the server died after the next message"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "remembers": [
+              "ALPHA",
+              "BRAVO",
+              "CHARLIE",
+              "DELTA"
+            ],
+            "shown": [
+              "ALPHA",
+              "BRAVO",
+              "CHARLIE",
+              "DELTA"
+            ]
+          },
+          "guard": "its turns stay",
+          "ok": true
+        }
+      ],
+      "step": "an older server went on with a chat whose rewind it never finished"
+    }
+  ]
+}

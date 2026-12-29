@@ -21,6 +21,8 @@ async fn drives_a_real_no_tool_turn_to_completion() {
         disallowed_tools: vec![],
         add_dirs: vec![],
         resume: None,
+        resume_at: None,
+        rewound: true,
         fork: false,
         max_budget_usd: Some(1.0),
         model: None,

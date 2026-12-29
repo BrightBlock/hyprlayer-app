@@ -14,7 +14,7 @@ use hyprlayer_client::session::replay::snapshot;
 use hyprlayer_client::session::transcript::{ItemKind, TranscriptItem};
 use hyprlayer_core::models::{ClientRef, LeadCodexSignIn, LogCursor, Session, SessionTurns};
 use hyprlayer_core::{Harness, PermissionMode, SessionState};
-use hyprlayer_models::SessionContext;
+use hyprlayer_models::{RewindReach, SessionContext};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::streams::{SessionEvents, SessionFrame};
 use serde_json::{Value, json};
@@ -182,7 +182,7 @@ pub(super) enum Msg {
     Attached(u8, Result<Attach, WireError>),
     Restarted(Option<QueuedMessage>, Result<Attach, WireError>),
     /// The user turn rewound to, and whether the harness's own memory was cut too.
-    Rewound(u32, Result<Answered<bool>, WireError>),
+    Rewound(u32, Result<Answered<RewindReach>, WireError>),
     Frame(u64, SessionFrame),
     /// The stream ended with no `Exited`: the connection dropped.
     Ended(u64),

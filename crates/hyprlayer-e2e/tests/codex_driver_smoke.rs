@@ -30,6 +30,7 @@ async fn spawn_config(bin: std::path::PathBuf, permission_mode: PermissionMode) 
         cwd: std::env::temp_dir(),
         posture: CodexPosture::from_permission_mode(permission_mode),
         prior_turns: Default::default(),
+        owed_cut: None,
         add_dirs: vec![],
         skill_roots: vec![],
         resume: None,

@@ -1,7 +1,7 @@
 mod context;
 pub mod delivery;
 mod followup;
-mod forwarder;
+pub(crate) mod forwarder;
 pub(crate) mod glance;
 pub(crate) mod goal_loop;
 pub(crate) mod held;

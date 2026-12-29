@@ -24,7 +24,7 @@ use hyprlayer_core::{
     CoreError, Harness, HyprlayerRuntime, LogCursor, PermissionMode, ScriptKind, Session,
     SessionEvent, SessionLogEntry, Stage,
 };
-use hyprlayer_models::{ClientRef, PtyLaunchSession, PtyLaunched, SessionStreamItem};
+use hyprlayer_models::{ClientRef, PtyLaunchSession, PtyLaunched, RewindReach, SessionStreamItem};
 use hyprlayer_proto::{STREAM_WINDOW, WireError, frame};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
@@ -210,6 +210,8 @@ pub enum StreamResponse {
     RewindSession {
         session: Session,
         live_rewound: bool,
+        #[serde(default)]
+        agent_rewound: bool,
         stream_id: u64,
     },
     AttachSession {
@@ -1207,7 +1209,8 @@ pub(crate) async fn prepare_stream(
             Ok((
                 StreamResponse::RewindSession {
                     session: outcome.session,
-                    live_rewound: outcome.live_rewound,
+                    live_rewound: outcome.reach == RewindReach::InPlace,
+                    agent_rewound: outcome.reach != RewindReach::LogOnly,
                     stream_id,
                 },
                 Some(StreamSource::Session {
@@ -2152,6 +2155,7 @@ impl RpcClient {
                 session,
                 live_rewound,
                 stream_id,
+                ..
             } => Ok((
                 session,
                 live_rewound,

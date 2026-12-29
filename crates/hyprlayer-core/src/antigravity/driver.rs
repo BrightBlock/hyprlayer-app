@@ -14,7 +14,7 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 use super::guard::{AgyGuardPolicy, AgyPosture};
 use super::protocol::{Incoming, RpcError, Translator, TranslatorConfig, decode_line};
 use super::stop_note::Debt;
-use crate::agent::{AskReply, AskTaken, KillFlag, OpenPrompt, UsageSoFar, echoed_id};
+use crate::agent::{AskReply, AskTaken, KillFlag, OpenPrompt, OwedCut, UsageSoFar, echoed_id};
 use crate::error::{CoreError, Result};
 
 const STDERR_RING_LINES: usize = 200;
@@ -37,6 +37,7 @@ pub struct SpawnConfig {
     pub add_dirs: Vec<PathBuf>,
     pub mcp_servers: Vec<Value>,
     pub resume: Option<String>,
+    pub owed_cut: Option<OwedCut>,
     pub model: Option<String>,
     pub effort: Option<String>,
     pub append_system_prompt: Option<String>,
@@ -55,6 +56,13 @@ pub struct AgyDriver {
     pending: PendingReplies,
     state: Arc<StdMutex<Translator>>,
     killer: crate::process::TreeKiller,
+    rewound: bool,
+}
+
+struct Opened {
+    session_id: String,
+    model: Option<String>,
+    rewound: bool,
 }
 
 impl AgyDriver {
@@ -146,9 +154,14 @@ impl AgyDriver {
             pending,
             state,
             killer,
+            rewound: true,
         };
 
-        let (session_id, model) = match driver.handshake(&config).await {
+        let Opened {
+            session_id,
+            model,
+            rewound,
+        } = match driver.handshake(&config).await {
             Ok(started) => started,
             Err(e) => {
                 driver.kill();
@@ -167,6 +180,7 @@ impl AgyDriver {
 
         let driver = Self {
             session_id,
+            rewound,
             ..driver
         };
 
@@ -186,7 +200,7 @@ impl AgyDriver {
         Ok((driver, primary_rx))
     }
 
-    async fn handshake(&self, config: &SpawnConfig) -> Result<(String, Option<String>)> {
+    async fn handshake(&self, config: &SpawnConfig) -> Result<Opened> {
         self.request("initialize", initialize_params()).await?;
 
         let (method, params, resuming) = match &config.resume {
@@ -220,12 +234,18 @@ impl AgyDriver {
             let id = state.alloc_rpc_id();
             state.init_rpc_id = Some(id);
             if resuming {
-                state.replaying = true;
-                state.load_rpc_id = Some(id);
+                state.replay(id);
             }
             id
         };
-        let result = self.request_with_id(init_id, method, params).await?;
+        let opened = self.request_with_id(init_id, method, params).await?;
+        let cut = config.owed_cut.as_ref().filter(|_| resuming);
+        let forked = match cut {
+            Some(cut) => self.fork_after(config, cut).await,
+            None => None,
+        };
+        let rewound = cut.is_none() || forked.is_some();
+        let result = forked.unwrap_or(opened);
         let session_id = result
             .get("sessionId")
             .and_then(Value::as_str)
@@ -307,7 +327,59 @@ impl AgyDriver {
         }
 
         lock(&self.state).initialized = true;
-        Ok((session_id, active_model))
+        Ok(Opened {
+            session_id,
+            model: active_model,
+            rewound,
+        })
+    }
+
+    // WHY: agy forks the whole conversation when it doesn't know the message id, so the fork is counted.
+    async fn fork_after(&self, config: &SpawnConfig, cut: &OwedCut) -> Option<Value> {
+        let after = {
+            let state = lock(&self.state);
+            if !cut.held_messages(state.replayed.len()) {
+                tracing::info!(
+                    "antigravity holds {} turns, not as the chat had: {:?}; it keeps them",
+                    state.replayed.len(),
+                    cut.held
+                );
+                return None;
+            }
+            let last = cut.kept.checked_sub(1)?;
+            state.replayed.get(last)?.last_message.clone()?
+        };
+        let params = |session_id: &str| {
+            json!({
+                "sessionId": session_id,
+                "cwd": config.cwd.to_string_lossy(),
+                "mcpServers": config.mcp_servers,
+            })
+        };
+        let mut fork = params(config.resume.as_deref()?);
+        fork["_meta"] = json!({ "jetbrains": { "air": { "fork": { "messageId": after } } } });
+        let forked = self
+            .request("session/fork", fork)
+            .await
+            .inspect_err(|e| tracing::warn!("antigravity could not fork after {after}: {e}"))
+            .ok()?;
+        let session_id = forked.get("sessionId").and_then(Value::as_str)?;
+        let id = {
+            let mut state = lock(&self.state);
+            let id = state.alloc_rpc_id();
+            state.replay(id);
+            id
+        };
+        let mut loaded = self
+            .request_with_id(id, "session/load", params(session_id))
+            .await
+            .ok()?;
+        loaded["sessionId"] = json!(session_id);
+        (lock(&self.state).replayed.len() == cut.kept).then_some(loaded)
+    }
+
+    pub(crate) fn rewound(&self) -> bool {
+        self.rewound
     }
 
     pub fn provider_session_id(&self) -> &str {

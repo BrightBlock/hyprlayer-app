@@ -7,17 +7,18 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 
 use hyprlayer_models::{
     ClientRef, ContextBreakdown, CutBy, GoalStatus, RevisedTurn, RuntimeEvent, SessionOrigin,
-    SessionTurns, UiRequest, session::WITHDRAWN,
+    SessionTurns, UiRequest,
+    session::{PriorTurns, WITHDRAWN},
 };
 
-use crate::agent::AgentDriver;
+use crate::agent::{AgentDriver, LiveRewind};
 use crate::claude::{ExitOutcome, SessionEvent, SessionState, TurnStatus};
 use crate::error::{CoreError, Result};
 use crate::runtime::attribution::{self, DocAttribution};
 use crate::store::session_event_codec::{decode_raw_event, encode_raw_event};
 use crate::store::{
-    ApplySessionEventOutcome, Db, FieldOp, LogCursor, MeasuredContext, PageFrom, Rewind,
-    SessionLogEntry, SessionRowMutation, SessionStop, StoredEvent,
+    ApplySessionEventOutcome, AskedRewind, Db, FieldOp, LogCursor, MeasuredContext, PageFrom,
+    Rewind, SessionLogEntry, SessionRowMutation, SessionStop, StoredEvent,
 };
 
 use super::context::{ContextMeter, LaunchId};
@@ -28,7 +29,7 @@ use super::service::blocking;
 use super::workflow_bridge::{self, WorkflowChannel};
 
 pub(crate) struct RewindOutcome {
-    pub live_rewound: bool,
+    pub live: Option<LiveRewind>,
     pub epoch: u64,
     pub restart_seq: i64,
     pub removed: Vec<StoredEvent>,
@@ -1022,19 +1023,33 @@ impl ActorState {
         waiting: Vec<String>,
         arrivals: &mut mpsc::Receiver<Arrival>,
     ) -> Result<RewindOutcome> {
-        let mut live_rewound = false;
+        let mut reached = None;
         if let Some((driver, ordinal)) = &live {
+            // WHY: `asked_rewinds` takes a later relaunch row for another server's.
+            self.settle_arrivals(arrivals).await;
+            // WHY: a crash between the harness's cut and the log's is finished at the next start.
+            let (db, sid, unread) = (self.db.clone(), self.session_id.clone(), waiting.clone());
+            blocking(move || db.ask_rewind(&sid, cutoff, &unread)).await?;
             match driver.rewind_to_ordinal(*ordinal).await {
-                Ok(()) => live_rewound = true,
-                Err(e) if !waiting.is_empty() => return Err(e),
+                Ok(rewound) => reached = Some(rewound),
+                Err(e) if !waiting.is_empty() => {
+                    let (db, sid) = (self.db.clone(), self.session_id.clone());
+                    blocking(move || db.drop_asked_rewind(&sid)).await?;
+                    return Err(e);
+                }
                 Err(e) => {
                     tracing::info!(
-                        "session {}: model-level rewind unavailable ({e}); truncating the app log only",
+                        "session {}: not rewound in place ({e}); its next launch cuts it",
                         self.session_id
                     );
                 }
             }
         }
+        let live_rewound = reached == Some(LiveRewind::Done);
+        let state = match &live {
+            Some(_) => SessionState::Running,
+            None => SessionState::Idle,
+        };
 
         self.settle_arrivals(arrivals).await;
         // WHY: a harness that did not rewind is killed next, and what it says until then is of the old chat.
@@ -1050,15 +1065,7 @@ impl ActorState {
             stops,
             boundary,
             applied,
-        } = blocking(move || {
-            let mutation = SessionRowMutation {
-                state: FieldOp::Set(SessionState::Running),
-                ..Default::default()
-            };
-            let boundary = |removed: &[StoredEvent]| boundary_of(removed, &waiting);
-            db.rewind_session_events(&sid, cutoff, &waiting, boundary, mutation)
-        })
-        .await?;
+        } = blocking(move || cut_log(&db, &sid, cutoff, &waiting, live_rewound, state)).await?;
         let taken_back = match &boundary {
             SessionEvent::Rewound { taken_back, .. } => taken_back.clone(),
             _ => Vec::new(),
@@ -1100,7 +1107,7 @@ impl ActorState {
         self.context.rewound(before, live_rewound, self.seq - 1);
         self.reseed_glance().await;
         Ok(RewindOutcome {
-            live_rewound,
+            live: reached,
             epoch: self.epoch,
             restart_seq: self.seq,
             removed_stops: stops,
@@ -2187,13 +2194,60 @@ fn taken_back_in(stored: &StoredEvent) -> Vec<String> {
     }
 }
 
-fn boundary_of(cut: &[StoredEvent], waiting: &[String]) -> SessionEvent {
+// WHY: a rewind whose launch never came leaves the harness with the turns it held before that one.
+fn owed_in(cut: &[StoredEvent]) -> Vec<PriorTurns> {
+    let last = (cut.iter().rev()).find(|row| ["init", "rewound"].contains(&row.kind.as_str()));
+    match last.map(|row| decode_raw_event(&row.payload)) {
+        Some(Ok(SessionEvent::Rewound { owed, .. })) => owed,
+        _ => Vec::new(),
+    }
+}
+
+fn cut_log(
+    db: &Db,
+    session_id: &str,
+    cutoff: i64,
+    waiting: &[String],
+    live_rewound: bool,
+    state: SessionState,
+) -> Result<Rewind> {
+    let mutation = SessionRowMutation {
+        state: FieldOp::Set(state),
+        ..Default::default()
+    };
+    let held = db.prior_turns(session_id)?;
+    let boundary = |removed: &[StoredEvent]| {
+        let owed = match live_rewound {
+            true => Vec::new(),
+            false => owed_in(removed).into_iter().chain([held]).collect(),
+        };
+        boundary_of(removed, waiting, owed)
+    };
+    db.rewind_session_events(session_id, cutoff, waiting, boundary, mutation)
+}
+
+pub(crate) fn finish_rewinds(db: &Db) -> Result<usize> {
+    let asked = db.asked_rewinds()?;
+    for AskedRewind {
+        session_id,
+        cutoff,
+        waiting,
+    } in &asked
+    {
+        cut_log(db, session_id, *cutoff, waiting, false, SessionState::Idle)?;
+        db.delete_pending_wake(session_id)?;
+    }
+    Ok(asked.len())
+}
+
+fn boundary_of(cut: &[StoredEvent], waiting: &[String], owed: Vec<PriorTurns>) -> SessionEvent {
     let removed: Vec<String> = cut.iter().flat_map(messages_of).collect();
     let unread = || waiting.iter().filter(|id| !removed.contains(id)).cloned();
     SessionEvent::Rewound {
         declined: cut.iter().flat_map(declined_in).chain(unread()).collect(),
         taken_back: cut.iter().flat_map(taken_back_in).chain(unread()).collect(),
         removed,
+        owed,
     }
 }
 

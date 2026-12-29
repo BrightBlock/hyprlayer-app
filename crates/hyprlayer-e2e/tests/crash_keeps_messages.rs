@@ -74,6 +74,7 @@ work() {
           continue
         fi
         sed '$d' "$stub/$sid.memory" > "$stub/$sid.kept" && mv "$stub/$sid.kept" "$stub/$sid.memory"
+        tip="$before"
         answer "$next" '{"rewound":true}'
         return
         ;;
@@ -81,7 +82,11 @@ work() {
     esac
   done
 }
-if [ "$how" = "resume" ]; then cp "$transcript" "$stub/$sid.memory"; fi
+tip=""
+if [ "$how" = "resume" ]; then
+  cp "$transcript" "$stub/$sid.memory"
+  tip="$(sed -n '$s/.*"uuid":"\([^"]*\)".*/\1/p' "$transcript")"
+fi
 while IFS= read -r line; do
   case "$line" in
     *'"subtype":"initialize"'*) printf 'hook\n' >> "$stub/$sid.hooks"; continue ;;
@@ -97,7 +102,9 @@ while IFS= read -r line; do
       ;;
   esac
   printf '%s\n' "$line" >> "$stub/$sid.reads"
-  printf '%s\n' "$line" >> "$transcript"
+  printf '{"parentUuid":"%s",%s\n' "$tip" "${line#?}" >> "$transcript"
+  before="$tip"
+  tip="$uuid"
   printf '%s\n' "$line" >> "$stub/$sid.memory"
   case "$line" in
     *DIES_WORKING*) trap '' TERM; linger ;;

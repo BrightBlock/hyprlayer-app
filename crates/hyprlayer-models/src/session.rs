@@ -208,6 +208,36 @@ pub enum RelaunchReason {
     ProviderSettings,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PriorTurns {
+    pub messages: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub joined: Vec<usize>,
+}
+
+impl PriorTurns {
+    pub fn turns(&self) -> usize {
+        self.messages.saturating_sub(self.joined.len())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RewindReach {
+    InPlace,
+    Relaunched,
+    LogOnly,
+}
+
+impl RewindReach {
+    pub fn answered(live_rewound: bool, agent_rewound: bool) -> Self {
+        match (live_rewound, agent_rewound) {
+            (true, _) => Self::InPlace,
+            (false, true) => Self::Relaunched,
+            (false, false) => Self::LogOnly,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
@@ -360,6 +390,9 @@ pub enum SessionEvent {
         declined: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         taken_back: Vec<String>,
+        // WHY: a cut a harness made and never told of leaves it at any of these.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        owed: Vec<PriorTurns>,
     },
     ProtocolError {
         detail: String,

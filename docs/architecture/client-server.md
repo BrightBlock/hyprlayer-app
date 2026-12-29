@@ -438,6 +438,11 @@ over `crates/hyprlayer-client/src/session/`.
 - **Revisions.** `sessions.rev` advances in the same transaction as each committed
   `userMessage`, `assistantText`, `toolResult` or `rewound` row; `reset_rev` is the
   rev of the last rewind or restore. Neither ever decreases.
+- **Rewinds.** `rewind_session` answers `live_rewound` (the running agent dropped the
+  turns) and `agent_rewound` (it, or the one relaunched in its place, no longer knows
+  them). The desktop warns only when both are false. A server without `agent_rewound`
+  reads as false. The rewind is stored before the agent is asked, and a server that
+  died in one finishes it at its next start. ADR-0007 has how each harness makes the cut.
 - **Events.** `SessionRevised` (each commit, each turn end, each released
   reservation), `SessionReset` and `SessionViewers` reach only announced
   connections watching that session (Part 6). A full outbound queue drops them;

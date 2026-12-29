@@ -159,19 +159,13 @@ Two related, harness-aware seams sit alongside it:
     which drops that turn and every later one. The driver records each root turn
     id from `turn/started` and, on resume, seeds them from `thread.turns` and
     `thread/turns/list`; ordinal *n* reverts before the *n*th. When the seeded
-    count disagrees with the session's logged user turns (a rewind that never
-    reached the model, say), no id can be trusted and the rewind stays app-side.
+    count disagrees with the session's logged user turns, no id can be trusted and
+    the rewind stays app-side.
   - **Legacy** threads, from older codex or with no `historyMode`, keep
     `thread/rollback`'s turn count. 0.156 removes the method, and its "unknown
-    variant" error maps to the harness's "rewind is not supported", so the app log
-    is truncated and the session relaunched without a model-level rewind.
-    0.174 still lacks it, while 0.155.1 through 0.174 all start a thread as
-    paginated when `thread/start` names no `historyMode`, so every thread the app
-    creates rewinds with `thread/revert`. Only a legacy thread from codex before
-    0.151, resumed on a newer codex, gets the app-log-only rewind. If that ever
-    matters, `thread/fork {threadId, beforeTurnId}` rewinds a legacy thread on
-    0.174, but it mints a new thread id: the driver would have to re-root on the
-    fork and rebind the session's stored harness id.
+    variant" error leaves the cut to the relaunch, which rewinds with
+    `thread/fork {threadId, beforeTurnId}`. The fork is a new thread: the relaunch's
+    `Init` binds the session to it, and the old thread stays as it was.
 
   The planning tool is opt-in since 0.152, so `APP_SERVER_ARGS` also carries
   `-c tools.update_plan.enabled=true`; without it `turn/plan/updated` never fires
@@ -181,6 +175,22 @@ Two related, harness-aware seams sit alongside it:
   that reports a version below it. `codex/probe.rs`'s argv is deliberately *not*
   given the `-c` flags — it needs no tool and is not the floor check. Named here so
   nobody "fixes" that inconsistency.
+
+- **A rewind reaches the agent, in place or at the next launch.** When a harness did
+  not cut its running conversation, `Rewound.owed` remembers how many messages it
+  could still hold, and the next launch makes the cut before its `Init`. The
+  harness's own files are never edited or deleted:
+
+  | Harness | In place | At a launch |
+  |---|---|---|
+  | claude | `rewind_conversation`, newest turn first, in memory only | `--resume-session-at` the row before the first removed one; the first message starts over, with the old file set aside. A claude that exits, or says nothing for 20 s, rather than resume there is started again with its whole conversation |
+  | codex | `thread/revert` | `thread/fork` with `beforeTurnId` |
+  | OpenCode | none | `revert/stage` and `revert/commit`, before the driver reads the session |
+  | antigravity | none | `session/fork` after the last kept reply |
+
+  A launch cuts only a conversation of a length it remembers. Otherwise, and for a
+  claude target before its own `/compact` or a codex message that joined a running
+  turn, the agent keeps its turns and the reply says so (`agent_rewound: false`).
 
 - **The Prompt Library is harness-unaware.** `PromptDefaults::commit`
   shows Claude's wording to every harness, and

@@ -60,7 +60,7 @@ pub use script::{RunPhase, ScriptKind, ScriptRuntime, ScriptStatus};
 pub use session::{
     ClientRef, CommandCause, ContextBreakdown, ContextItem, ContextKind, ContextRow, CutBy,
     ExitOutcome, LeadCodexSignIn, LogCursor, Question, QuestionAnswers, QuestionOption,
-    RelaunchReason, RevisedTurn, Session, SessionContext, SessionEvent, SessionGlance,
+    RelaunchReason, RevisedTurn, RewindReach, Session, SessionContext, SessionEvent, SessionGlance,
     SessionLogEntry, SessionOrigin, SessionRev, SessionState, SessionStreamItem, SessionTurns,
     TaskProgress, TurnKind, TurnStatus,
 };
