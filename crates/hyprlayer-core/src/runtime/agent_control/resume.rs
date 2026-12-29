@@ -1,6 +1,7 @@
 //! PTY agents a server stop cut off, resumed in place: the same terminal id, workstream, title,
 //! spawner and launch settings, on `--resume` of their own conversation.
 
+use std::collections::HashMap;
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
@@ -10,6 +11,7 @@ use hyprlayer_models::{
     AgentTask, PermissionMode, PtyAgent, PtyAgentState, PtyAgentStatus, PtyLaunchSession,
     RuntimeEvent, UiRequest, WorkstreamStatus,
 };
+use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 use super::antigravity;
@@ -26,8 +28,10 @@ use crate::claude::driver::permission_mode_flag;
 use crate::error::{CoreError, Result};
 use crate::runtime::HyprlayerRuntime;
 use crate::runtime::goals::OVERLAY_WAIT;
+use crate::runtime::operation_locks::TerminalLock;
 use crate::runtime::terminals::{
-    LaunchAgentRequest, PtyLineage, SessionExistsRequest, claude_session_path, codex_rollout_path,
+    LaunchAgentRequest, PtyLineage, ResumeInPlace, SessionExistsRequest, claude_session_path,
+    codex_rollout_path,
 };
 use crate::store::{Db, PtyAgentRow, PtyAgentSync};
 use crate::terminal::{PtySession, engines, text};
@@ -164,7 +168,11 @@ impl AgentControlService<'_> {
         terminal_id: &str,
         cause: ResumeCause,
     ) -> Result<Resumed> {
-        let _resume = self.runtime.pty_resume_locks.acquire(terminal_id).await;
+        let terminal = self
+            .runtime
+            .workstream_locks
+            .lock_terminal(terminal_id)
+            .await;
         if self.runtime.pty_agents.snapshot(terminal_id).is_some() {
             return Ok(Resumed::Live);
         }
@@ -183,34 +191,40 @@ impl AgentControlService<'_> {
                 ))),
             };
         }
-        self.relaunch(row, cause).await
+        self.relaunch(&terminal, row, cause).await
     }
 
     /// A person's Restart: relaunches the agent in place, under the same id and spawner.
     pub async fn restart_pty_agent(&self, terminal_id: &str) -> Result<()> {
-        let _resume = self.runtime.pty_resume_locks.acquire(terminal_id).await;
+        let terminal = self
+            .runtime
+            .workstream_locks
+            .lock_terminal(terminal_id)
+            .await;
         let row = self
             .row(terminal_id)
             .await?
             .ok_or_else(|| denied("that agent keeps no conversation to restart"))?;
         // A stopped agent's tab only says it exited, so a refusal says why on the desktops.
         let stopped = self.runtime.pty_agents.snapshot(terminal_id).is_none();
-        let restarted = self.restart(terminal_id, row.clone()).await;
+        let restarted = self.restart(&terminal, row.clone()).await;
         if let Some(e) = restarted.as_ref().err().filter(|_| stopped) {
             notify_not_resumed(self.runtime, &row, &e.to_string(), None);
         }
         restarted
     }
 
-    async fn restart(&self, terminal_id: &str, row: PtyAgentRow) -> Result<()> {
+    async fn restart(&self, terminal: &TerminalLock, row: PtyAgentRow) -> Result<()> {
         if let Some(skip) = self.skip(&row, &ResumeCause::User).await? {
             return Err(denied(&format!(
                 "that agent cannot restart: {}",
                 skip.reason()
             )));
         }
-        self.end_running(terminal_id).await?;
-        self.relaunch(row, ResumeCause::User).await.map(|_| ())
+        self.end_running(terminal.terminal_id()).await?;
+        self.relaunch(terminal, row, ResumeCause::User)
+            .await
+            .map(|_| ())
     }
 
     /// Kills it and waits out its exit watcher, which would release a relaunch under the same id.
@@ -272,7 +286,13 @@ impl AgentControlService<'_> {
     }
 
     /// Launches a stored agent under its own id; the caller holds its resume lock.
-    async fn relaunch(&self, row: PtyAgentRow, cause: ResumeCause) -> Result<Resumed> {
+    async fn relaunch(
+        &self,
+        terminal: &TerminalLock,
+        row: PtyAgentRow,
+        cause: ResumeCause,
+    ) -> Result<Resumed> {
+        let terminal_id = terminal.terminal_id();
         let user = matches!(cause, ResumeCause::User | ResumeCause::Reopen);
         let _slot = match &row.spawned_by {
             Some(parent) => Some(
@@ -281,6 +301,15 @@ impl AgentControlService<'_> {
             ),
             None => None,
         };
+        let held = self
+            .runtime
+            .workstreams()
+            .hold_unarchived(&row.workstream_id)
+            .await?;
+        // WHY: an archive that failed while this waited has ended the agent and dropped its row.
+        let row = self.row(terminal_id).await?.ok_or_else(|| {
+            denied("an archive of its workstream ended it, so there is nothing to resume")
+        })?;
         let resume = self.resumable(&row).await?;
         if !resume && !user {
             self.runtime.pty_agents.forget(&row.terminal_id);
@@ -315,7 +344,6 @@ impl AgentControlService<'_> {
             tasks: row.tasks.clone().filter(|_| resume),
             ..row
         };
-        let terminal_id = row.terminal_id.as_str();
         if !user {
             let (db, id) = (self.runtime.db.clone(), terminal_id.to_string());
             blocking(move || db.record_pty_resume(&id)).await?;
@@ -365,17 +393,20 @@ impl AgentControlService<'_> {
                 cols,
                 rows,
                 lineage,
-                resume_of: Some(match user {
-                    true => PtyAgentRow {
-                        resumes: 0,
-                        working: false,
-                        pending_tasks: Vec::new(),
-                        ..row.clone()
+                resume_of: Some(ResumeInPlace {
+                    row: match user {
+                        true => PtyAgentRow {
+                            resumes: 0,
+                            working: false,
+                            pending_tasks: Vec::new(),
+                            ..row.clone()
+                        },
+                        false => PtyAgentRow {
+                            resumes: row.resumes + 1,
+                            ..row.clone()
+                        },
                     },
-                    false => PtyAgentRow {
-                        resumes: row.resumes + 1,
-                        ..row.clone()
-                    },
+                    held,
                 }),
             })
             .await?;
@@ -797,8 +828,33 @@ pub(crate) async fn resume_after_restart(runtime: &Weak<HyprlayerRuntime>) {
     let Some(rt) = runtime.upgrade() else {
         return;
     };
-    let control = rt.agent_control();
     let max_depth = rt.settings.get().await.agent_control.max_depth;
+    // WHY: one workstream's agents take turns on its lock anyway; one stuck there must not hold up the rest.
+    let mut workstreams: HashMap<String, Vec<PtyAgentRow>> = HashMap::new();
+    for row in rows {
+        workstreams
+            .entry(row.workstream_id.clone())
+            .or_default()
+            .push(row);
+    }
+    let passes: JoinSet<(u32, u32)> = workstreams
+        .into_values()
+        .map(|rows| resume_in_turn(rt.clone(), rows, max_depth))
+        .collect();
+    let (due, resumed) = passes
+        .join_all()
+        .await
+        .into_iter()
+        .fold((0, 0), |(due, resumed), (d, r)| (due + d, resumed + r));
+    tracing::info!("brought back {resumed} of {due} PTY agent(s) the last server left");
+}
+
+async fn resume_in_turn(
+    rt: Arc<HyprlayerRuntime>,
+    rows: Vec<PtyAgentRow>,
+    max_depth: u32,
+) -> (u32, u32) {
+    let control = rt.agent_control();
     let (mut due, mut resumed) = (0, 0);
     for row in rows {
         let archived = match rt.workstreams().find(&row.workstream_id).await {
@@ -835,5 +891,5 @@ pub(crate) async fn resume_after_restart(runtime: &Weak<HyprlayerRuntime>) {
             Err(e) => report_not_resumed(&rt, &row, &format!("its resume failed: {e}"), None).await,
         }
     }
-    tracing::info!("brought back {resumed} of {due} PTY agent(s) the last server left");
+    (due, resumed)
 }
