@@ -397,8 +397,7 @@ The stages are opened one by one on purpose: a stage we add later does not becom
 7. **pstack needs a second plugin** for clean-up and UI checks. `requires` can name it, but it is written for another editor.
 8. **A repo's text can't be checked for contradictions** with a plugin's. The app can only show both.
 9. **A borrowed stage doesn't get updates.** Only one plugin's stages are in the layers.
-10. **Examples 3 and 4 need `flow`, `after` and new stage names in Phase 3.** The main RFC has them in Phase 5.
-11. **Gates, roles and triggers have no keys yet.** Only where they attach is settled:
+10. **Gates, roles and triggers have no keys yet.** Only where they attach is settled:
 
 | Part | Attaches to | Note |
 |---|---|---|
@@ -430,7 +429,4 @@ A fourth option, a skill in prose that runs the whole flow, is what people do to
 
 ## 12. Choices for the owner
 
-1. **Who wins in one project?** *Recommended:* you in this project, then the repo, then your general settings.
-2. **One flow per project, or one per workstream?** *Recommended:* per project.
-3. **Does accepting a plugin count for one project or everywhere?** *Recommended:* one project, unless you make it your default.
-4. **Is the order advice or a lock?** *Recommended:* advice for people; the Lead must give a reason to skip. Locks come with gates.
+The main RFC lists them all, for both files: [Open questions](0001-workflow-plugins.md#open-questions).
