@@ -157,7 +157,6 @@
         {
           "evidence": {
             "events": [
-              "commandLifecycle",
               "toolResult",
               "assistantText:E2E_HEARD_NOTHING",
               "turnDone"
@@ -169,10 +168,12 @@
         {
           "evidence": {
             "events": [
-              "commandLifecycle",
               "toolResult",
               "assistantText:E2E_HEARD_NOTHING",
               "turnDone"
+            ],
+            "withdrawn": [
+              "withdrawn"
             ]
           },
           "guard": "a withdrawal the user asked for is not handed back to resend",
@@ -515,7 +516,6 @@
               "userMessage:withdraw-turn",
               "init",
               "toolUse",
-              "commandLifecycle",
               "toolResult",
               "assistantText:E2E_HEARD_NOTHING",
               "turnDone",
