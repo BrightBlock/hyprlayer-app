@@ -142,12 +142,14 @@ struct SkillsShStub {
     addr: std::net::SocketAddr,
     requests: Arc<Mutex<Vec<String>>>,
     release: Arc<Notify>,
+    release_search: Arc<Notify>,
 }
 
 async fn skills_sh_stub() -> SkillsShStub {
     const PAGE_0: &str = r#"{"skills":[{"source":"code/skill-src","skillId":"demo","name":"demo","installs":3700000},{"source":"code/skill-src","skillId":"other","name":"other","installs":1200}],"total":3,"hasMore":true,"page":0}"#;
     const PAGE_1: &str = r#"{"skills":[{"source":"code/skill-src","skillId":"third","name":"third","installs":40}],"total":3,"hasMore":false,"page":1}"#;
     const SEARCH: &str = r#"{"skills":[{"id":"code/skill-src/other","source":"code/skill-src","skillId":"other","name":"other","installs":1200}]}"#;
+    const EMPTY: &str = r#"{"skills":[]}"#;
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind the stub");
@@ -155,10 +157,21 @@ async fn skills_sh_stub() -> SkillsShStub {
     let requests = Arc::new(Mutex::new(Vec::new()));
     let hold_first = Arc::new(AtomicBool::new(true));
     let release = Arc::new(Notify::new());
-    let (log, gate, notify) = (requests.clone(), hold_first.clone(), release.clone());
+    let release_search = Arc::new(Notify::new());
+    let (log, gate, notify, notify_search) = (
+        requests.clone(),
+        hold_first.clone(),
+        release.clone(),
+        release_search.clone(),
+    );
     tokio::spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
-            let (log, gate, notify) = (log.clone(), gate.clone(), notify.clone());
+            let (log, gate, notify, notify_search) = (
+                log.clone(),
+                gate.clone(),
+                notify.clone(),
+                notify_search.clone(),
+            );
             tokio::spawn(async move {
                 let mut head = Vec::new();
                 let mut buf = [0u8; 1024];
@@ -182,6 +195,9 @@ async fn skills_sh_stub() -> SkillsShStub {
                     ("200 OK", PAGE_1)
                 } else if first.starts_with("GET /api/skills/") {
                     ("400 Bad Request", r#"{"error":"Invalid view"}"#)
+                } else if first.starts_with("GET /api/search?q=otht&") {
+                    notify_search.notified().await;
+                    ("200 OK", EMPTY)
                 } else {
                     ("200 OK", SEARCH)
                 };
@@ -197,6 +213,7 @@ async fn skills_sh_stub() -> SkillsShStub {
         addr,
         requests,
         release,
+        release_search,
     }
 }
 
@@ -863,6 +880,19 @@ fn gpui_skills() {
         view(d)["browse"]["searching"] == true
             && view(d)["browse"]["rows"] == json!(["code/skill-src/other"])
     });
+    shell.type_text("t");
+    let (second_loading, _) = shell.wait(SETTLE, |d| {
+        view(d)["browse"]["query"] == "otht" && view(d)["browse"]["loading"] == true
+    });
+    shell.key("backspace");
+    let (reverted, _) = shell.wait(SETTLE, |d| {
+        view(d)["browse"]["query"] == "oth" && view(d)["browse"]["loading"] == false
+    });
+    stub.release_search.notify_one();
+    let (_, after_late) = shell.wait(Duration::from_millis(400), |_| false);
+    let kept_rows = view(&after_late)["browse"]["query"] == "oth"
+        && view(&after_late)["browse"]["rows"] == json!(["code/skill-src/other"])
+        && view(&after_late)["browse"]["error"].is_null();
     let found = view(&d)["browse"]["rows"].clone();
     shell.click("skills-sh-row:code/skill-src/other");
     let (picked, _) = shell.wait(SETTLE, |d| view(d)["browse"]["pick"]["preview"] == "ready");
@@ -909,6 +939,9 @@ fn gpui_skills() {
             && paged
             && settled_spinners == 0
             && searched
+            && second_loading
+            && reverted
+            && kept_rows
             && picked
             && offered_once
             && cancelled
@@ -927,6 +960,7 @@ fn gpui_skills() {
             "leaderboard": leaderboard,
             "afterMore": after_more,
             "search": found,
+            "staleSearchDropped": kept_rows,
             "scope": scope,
             "locks": mine,
             "pick": view(&d)["browse"]["pick"],

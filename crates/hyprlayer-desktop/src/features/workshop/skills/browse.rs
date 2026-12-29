@@ -178,6 +178,8 @@ impl SkillSourceBrowse {
 
     fn run_search(&mut self, force: bool, cx: &mut Context<Self>) {
         let query = self.debounced.clone();
+        self.search.seq += 1;
+        let seq = self.search.seq;
         if !force
             && self.search.answered.as_deref() == Some(query.as_str())
             && self.search.error.is_none()
@@ -185,8 +187,6 @@ impl SkillSourceBrowse {
             self.search.loading = None;
             return;
         }
-        self.search.seq += 1;
-        let seq = self.search.seq;
         self.search.loading = Some(query.clone());
         self.search.error = None;
         let asked = query.clone();
