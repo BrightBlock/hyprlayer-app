@@ -59,6 +59,6 @@ Drop what goes against a decision already made:
 - Render captures leave out the window's own buttons and title bar (ADR-0013).
 
 End with this list, each finding in one place:
-- **Fix:** obvious, and inside this change. Fix it, take the picture again and run a new critic on it.
+- **Fix:** obvious, and inside this change. Fix it and take the picture again.
 - **Ask the owner:** taste, new UI, or outside this change. One short question each.
 - **Drop:** against a decision above, or wrong. Say which.
