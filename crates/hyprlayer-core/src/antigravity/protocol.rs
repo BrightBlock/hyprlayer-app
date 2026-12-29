@@ -163,6 +163,11 @@ pub struct TranslatorConfig {
     pub owed: Debt,
 }
 
+#[derive(Debug, Default)]
+pub struct ReplayedTurn {
+    pub last_message: Option<String>,
+}
+
 pub struct Translator {
     pub session_id: String,
     next_rpc_id: u64,
@@ -177,6 +182,8 @@ pub struct Translator {
     pub pending_deny_reasons: VecDeque<String>,
     pub ended: bool,
     pub replaying: bool,
+    pub replayed: Vec<ReplayedTurn>,
+    replayed_reply: bool,
     suppressed_tool_calls: HashSet<String>,
     emitted_tool_calls: HashSet<String>,
     completed_tool_calls: HashSet<String>,
@@ -218,6 +225,8 @@ impl Translator {
             pending_deny_reasons: VecDeque::new(),
             ended: false,
             replaying: false,
+            replayed: Vec::new(),
+            replayed_reply: true,
             suppressed_tool_calls: HashSet::new(),
             emitted_tool_calls: HashSet::new(),
             completed_tool_calls: HashSet::new(),
@@ -462,6 +471,9 @@ impl Translator {
         let Some(kind) = update.get("sessionUpdate").and_then(Value::as_str) else {
             return out;
         };
+        if self.replaying {
+            self.note_replayed(kind, update);
+        }
         match kind {
             "user_message_chunk" => {}
             "agent_thought_chunk" => {
@@ -999,6 +1011,32 @@ impl Translator {
                 events.extend(echo);
             }
         }
+    }
+
+    // WHY: agy replays each block of one message as its own chunk.
+    fn note_replayed(&mut self, kind: &str, update: &Value) {
+        match kind {
+            "user_message_chunk" => {
+                if std::mem::take(&mut self.replayed_reply) {
+                    self.replayed.push(ReplayedTurn::default());
+                }
+            }
+            "agent_message_chunk" | "agent_thought_chunk" | "tool_call" => {
+                self.replayed_reply = true;
+                let id = update.get("messageId").and_then(Value::as_str);
+                if let (Some(turn), Some(id)) = (self.replayed.last_mut(), id) {
+                    turn.last_message = Some(id.to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn replay(&mut self, rpc_id: u64) {
+        self.replaying = true;
+        self.load_rpc_id = Some(rpc_id);
+        self.replayed.clear();
+        self.replayed_reply = true;
     }
 
     fn begin_chunk(&mut self, update: &Value, events: &mut Vec<SessionEvent>) {

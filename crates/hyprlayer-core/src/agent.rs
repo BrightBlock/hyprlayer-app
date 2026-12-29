@@ -5,7 +5,7 @@ use tokio::sync::broadcast;
 
 use hyprlayer_models::ContextBreakdown;
 pub use hyprlayer_models::agent::Harness;
-use hyprlayer_models::session::{ClientRef, QuestionAnswers, WITHDRAWN};
+use hyprlayer_models::session::{ClientRef, PriorTurns, QuestionAnswers, WITHDRAWN};
 
 use crate::antigravity::AgyDriver;
 use crate::claude::{ClaudeDriver, ExitOutcome, PermissionMode, SessionEvent};
@@ -64,6 +64,25 @@ impl KillFlag {
         self.0
             .compare_exchange(KILL_NONE, kind, Ordering::SeqCst, Ordering::SeqCst)
             .is_ok()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LiveRewind {
+    Done,
+    // WHY: a harness that lost some of the turns, or never answered, is settled only by a relaunch.
+    Partly,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct OwedCut {
+    pub held: Vec<PriorTurns>,
+    pub kept: usize,
+}
+
+impl OwedCut {
+    pub(crate) fn held_messages(&self, messages: usize) -> bool {
+        self.held.iter().any(|held| held.messages == messages)
     }
 }
 
@@ -256,10 +275,15 @@ pub trait AgentDriver: Send + Sync {
         None
     }
 
+    // WHY: a launch can owe the harness a cut that it turns out it cannot make.
+    fn rewound(&self) -> bool {
+        true
+    }
+
     fn rewind_to_ordinal<'a>(
         &'a self,
         _ordinal: usize,
-    ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = Result<LiveRewind>> + Send + 'a>> {
         Box::pin(async { Err(rewind_unsupported()) })
     }
 
@@ -310,6 +334,9 @@ pub struct Message<'a> {
 }
 
 impl AgentDriver for ClaudeDriver {
+    fn rewound(&self) -> bool {
+        self.rewound()
+    }
     fn subscribe(&self) -> broadcast::Receiver<SessionEvent> {
         self.subscribe()
     }
@@ -393,7 +420,7 @@ impl AgentDriver for ClaudeDriver {
     fn rewind_to_ordinal<'a>(
         &'a self,
         ordinal: usize,
-    ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = Result<LiveRewind>> + Send + 'a>> {
         Box::pin(self.rewind_to_ordinal(ordinal))
     }
     fn set_remote_control<'a>(
@@ -415,6 +442,9 @@ impl AgentDriver for ClaudeDriver {
 }
 
 impl AgentDriver for CodexDriver {
+    fn rewound(&self) -> bool {
+        self.rewound()
+    }
     fn waiting(&self) -> Vec<String> {
         self.waiting()
     }
@@ -489,7 +519,7 @@ impl AgentDriver for CodexDriver {
     fn rewind_to_ordinal<'a>(
         &'a self,
         ordinal: usize,
-    ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = Result<LiveRewind>> + Send + 'a>> {
         Box::pin(self.rewind_to_ordinal(ordinal))
     }
     fn kill(&self) {
@@ -504,6 +534,9 @@ impl AgentDriver for CodexDriver {
 }
 
 impl AgentDriver for AgyDriver {
+    fn rewound(&self) -> bool {
+        self.rewound()
+    }
     fn waiting(&self) -> Vec<String> {
         self.waiting()
     }

@@ -11,7 +11,7 @@ use hyprlayer_models::{
 use tokio::sync::{broadcast, mpsc};
 
 use crate::AgentControlEndpoint;
-use crate::agent::{self, AgentDriver, Harness, Message};
+use crate::agent::{self, AgentDriver, Harness, LiveRewind, Message, OwedCut};
 use crate::agents;
 use crate::antigravity::{
     AgyDriver, AgyGuardPolicy, Debt, SpawnConfig as AgySpawnConfig, guard as agy_guard,
@@ -19,6 +19,7 @@ use crate::antigravity::{
 };
 use crate::capability::{LaunchPolicy, launch_policy};
 use crate::claude::driver::{self as claude_driver, Leftover};
+use crate::claude::history::{self, Aside, Start};
 use crate::claude::{
     ClaudeDriver, ExitOutcome, PermissionMode, SessionEvent, SessionState, SpawnConfig, memory,
 };
@@ -43,10 +44,10 @@ use crate::runtime::lead_dirs;
 use crate::runtime::reap_orphans;
 use crate::skills;
 use crate::store::{
-    FirstTurnRecord, HeldMessage, LeadHandoff, LogCursor, NewSession, Session, SessionLogEntry,
-    SessionStart, Workstream,
+    FirstTurnRecord, HeldMessage, LeadHandoff, LogCursor, NewSession, Rewinds, Session,
+    SessionLogEntry, SessionStart, Workstream,
 };
-use hyprlayer_models::{ClientRef, CutBy, RuntimeEvent, SessionRev, SessionTurns};
+use hyprlayer_models::{ClientRef, CutBy, RewindReach, RuntimeEvent, SessionRev, SessionTurns};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -254,7 +255,7 @@ pub struct RewindSessionRequest {
 
 pub struct RewindSessionOutcome {
     pub session: Session,
-    pub live_rewound: bool,
+    pub reach: RewindReach,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2274,7 +2275,7 @@ impl SessionService<'_> {
     }
 
     /// A client's relaunch; only it records the mode asked for, so a server-started one never rewrites it.
-    pub async fn launch(&self, params: LaunchSessionParams) -> Result<()> {
+    pub async fn launch(&self, params: LaunchSessionParams) -> Result<Arc<dyn AgentDriver>> {
         let unsent = if params.resume && params.session.provider_session_id.is_none() {
             self.unsent_first_turn(&params.session).await
         } else {
@@ -2314,6 +2315,7 @@ impl SessionService<'_> {
         if let Some((first, replay)) = first {
             // Callers hold the op lock across the launch, and the first send takes it.
             let runtime = self.runtime.handle.clone();
+            let driver = driver.clone();
             tokio::spawn(async move {
                 let Some(runtime) = runtime.upgrade() else {
                     return;
@@ -2330,7 +2332,7 @@ impl SessionService<'_> {
                 }
             });
         }
-        Ok(())
+        Ok(driver)
     }
 
     async fn end_leftover(&self, session: &Session) -> Result<()> {
@@ -2784,6 +2786,23 @@ impl SessionService<'_> {
             ..
         } = params;
         let (model, effort, resume) = (params.model.clone(), params.effort.clone(), *resume);
+        let rewinds = match resume {
+            true => {
+                let (db, sid) = (self.runtime.db.clone(), session.id.clone());
+                blocking(move || db.session_rewinds(&sid)).await?
+            }
+            false => Rewinds::default(),
+        };
+        let owed_cut = (!rewinds.owed.is_empty()).then(|| OwedCut {
+            held: rewinds.owed.clone(),
+            kept: rewinds.kept.messages,
+        });
+        // WHY: with no message left there is nothing to go on from, and a new conversation holds none.
+        let starts_over = owed_cut.as_ref().is_some_and(|cut| cut.kept == 0);
+        let resumed_id = session
+            .provider_session_id
+            .clone()
+            .filter(|_| resume && !starts_over);
         // Empty at `off`: no identity, so no MCP server either.
         let endpoint = self
             .runtime
@@ -2806,19 +2825,21 @@ impl SessionService<'_> {
                         model: model.to_string(),
                     });
                 }
-                let resume_session = resume
-                    .then_some(session.provider_session_id.as_deref())
-                    .flatten();
-                if resume && resume_session.is_none() {
+                if resume && !starts_over && resumed_id.is_none() {
                     tracing::warn!(
                         "opencode session {} has no recorded OpenCode session; starting a new one",
                         session.id
                     );
                 }
-                let (driver, rx) =
-                    OpenCodeDriver::spawn(server, &session.cwd, model, resume_session)
-                        .await
-                        .map_err(|detail| CoreError::Opencode { detail })?;
+                let (driver, rx) = OpenCodeDriver::spawn(
+                    server,
+                    &session.cwd,
+                    model,
+                    resumed_id.as_deref(),
+                    owed_cut.as_ref(),
+                )
+                .await
+                .map_err(|detail| CoreError::Opencode { detail })?;
                 let driver: Arc<dyn AgentDriver> = driver;
                 Ok((driver, rx, None, None))
             }
@@ -2878,10 +2899,8 @@ impl SessionService<'_> {
                     None => self.codex_developer_instructions(session).await,
                 };
 
-                let resume_thread = resume
-                    .then(|| session.provider_session_id.clone())
-                    .flatten();
-                if resume && resume_thread.is_none() {
+                let resume_thread = resumed_id;
+                if resume && !starts_over && resume_thread.is_none() {
                     tracing::warn!(
                         "codex session {} has no recorded thread id; starting a new thread \
                          (the model will not have the replayed history)",
@@ -2892,9 +2911,7 @@ impl SessionService<'_> {
                 let resumed = resume_thread.is_some();
                 let instructions = developer_instructions.clone();
                 let prior_turns = if resume_thread.is_some() {
-                    let db = self.runtime.db.clone();
-                    let sid = session.id.clone();
-                    blocking(move || db.prior_turns(&sid)).await?
+                    rewinds.kept
                 } else {
                     PriorTurns::default()
                 };
@@ -2908,6 +2925,7 @@ impl SessionService<'_> {
                     skill_roots,
                     resume: resume_thread,
                     prior_turns,
+                    owed_cut,
                     model,
                     effort,
                     ephemeral: false,
@@ -3023,12 +3041,29 @@ impl SessionService<'_> {
                     Leftover::Read => true,
                     Leftover::None => session.provider_session_id.is_some(),
                     Leftover::Unread(file) => {
-                        claude_driver::set_aside(&file)?;
+                        history::set_aside(&file, "unread")?;
                         false
                     }
                 };
+                let start = match resume {
+                    true => self.claude_start(session, rewinds).await,
+                    false => Start::Whole { agrees: true },
+                };
+                let aside = match start {
+                    Start::Fresh => Some(history::set_all_aside(
+                        &session.id,
+                        &self.runtime.paths.claude_config_dir,
+                        Path::new(&session.cwd),
+                    )?),
+                    _ => None,
+                };
+                let (known, resume_at, rewound) = match start {
+                    Start::Whole { agrees } => (known, None, agrees),
+                    Start::At(row) => (true, Some(row), true),
+                    Start::Fresh => (false, None, true),
+                };
 
-                let (driver, rx) = ClaudeDriver::spawn(SpawnConfig {
+                let spawned = ClaudeDriver::spawn(SpawnConfig {
                     claude_bin: claude,
                     cwd: PathBuf::from(&session.cwd),
                     session_id: session.id.clone(),
@@ -3037,6 +3072,8 @@ impl SessionService<'_> {
                     disallowed_tools,
                     add_dirs,
                     resume: (resume && known).then(|| session.id.clone()),
+                    resume_at,
+                    rewound,
                     fork: false,
                     max_budget_usd: *max_budget_usd,
                     model,
@@ -3054,7 +3091,14 @@ impl SessionService<'_> {
                     plugin_dir: endpoint.and_then(|endpoint| endpoint.plugin_dir.clone()),
                     launch_dir: self.runtime.pty_agents.chat_launch_dir(),
                     claude_version,
-                })?;
+                });
+                let (driver, rx) = match spawned {
+                    Ok(spawned) => spawned,
+                    Err(e) => {
+                        aside.into_iter().for_each(Aside::put_back);
+                        return Err(e);
+                    }
+                };
                 let driver: Arc<dyn AgentDriver> = Arc::new(driver);
                 Ok((driver, rx, Some(permission_mode), None))
             }
@@ -3143,10 +3187,8 @@ impl SessionService<'_> {
                 let mut env = self.runtime.child_env().await;
                 env.extend(identity_env);
 
-                let resume_session = resume
-                    .then(|| session.provider_session_id.clone())
-                    .flatten();
-                if resume && resume_session.is_none() {
+                let resume_session = resumed_id;
+                if resume && !starts_over && resume_session.is_none() {
                     tracing::warn!(
                         "antigravity session {} has no recorded conversation id; starting a new one",
                         session.id
@@ -3207,6 +3249,7 @@ impl SessionService<'_> {
                     add_dirs,
                     mcp_servers,
                     resume: resume_session,
+                    owed_cut,
                     model,
                     effort,
                     append_system_prompt: review_notes
@@ -3221,6 +3264,29 @@ impl SessionService<'_> {
                 Ok((driver, rx, Some(permission_mode), None))
             }
         }
+    }
+
+    async fn claude_start(&self, session: &Session, rewinds: Rewinds) -> Start {
+        let config = self.runtime.paths.claude_config_dir.clone();
+        let (id, cwd) = (session.id.clone(), PathBuf::from(&session.cwd));
+        let start =
+            tokio::task::spawn_blocking(move || claude_driver::start(&id, &config, &cwd, &rewinds))
+                .await
+                .unwrap_or(Start::Whole { agrees: false });
+        let crashes = self.runtime.session_registry.start_crashes(&session.id);
+        // WHY: claude exits at once when it cannot find the row to resume at, and a chat that keeps
+        // all its turns is better than one that never starts again.
+        let gives_up = matches!(start, Start::At(_))
+            && (crashes.await).is_some_and(|crashes| crashes.count + 1 >= START_CRASH_LIMIT);
+        if !gives_up {
+            return start;
+        }
+        let told = SessionEvent::ProtocolError {
+            detail: "Claude could not drop the removed turns, so it still remembers them".into(),
+            raw: format!("{start:?}"),
+        };
+        self.runtime.session_actors.log(&session.id, told).await;
+        Start::Whole { agrees: false }
     }
 
     async fn stay_stopped(&self, session: &Session, driver: &dyn AgentDriver) {
@@ -3382,13 +3448,13 @@ impl SessionService<'_> {
             session_id = %session_id,
             epoch = outcome.epoch,
             restart_seq = outcome.restart_seq,
-            live_rewound = outcome.live_rewound,
+            live = ?outcome.live,
             "session rewound"
         );
-        if outcome.live_rewound {
+        if outcome.live == Some(LiveRewind::Done) {
             return Ok(RewindSessionOutcome {
                 session,
-                live_rewound: true,
+                reach: RewindReach::InPlace,
             });
         }
 
@@ -3410,23 +3476,33 @@ impl SessionService<'_> {
             Err(e) => Err(e),
         };
 
-        if let Err(e) = launched {
-            let _ = self
-                .runtime
-                .session_actors
-                .restore_after_failed_relaunch(
-                    &session_id,
-                    cutoff,
-                    outcome.removed,
-                    outcome.removed_stops,
-                )
-                .await;
-            return Err(e);
-        }
+        let driver = match launched {
+            Ok(driver) => driver,
+            Err(e) => {
+                // WHY: a harness that lost some of the turns no longer matches the chat as it was, so
+                // the cut stays and the next launch carries it out.
+                if outcome.live != Some(LiveRewind::Partly) {
+                    let _ = self
+                        .runtime
+                        .session_actors
+                        .restore_after_failed_relaunch(
+                            &session_id,
+                            cutoff,
+                            outcome.removed,
+                            outcome.removed_stops,
+                        )
+                        .await;
+                }
+                return Err(e);
+            }
+        };
 
         Ok(RewindSessionOutcome {
             session,
-            live_rewound: false,
+            reach: match driver.rewound() {
+                true => RewindReach::Relaunched,
+                false => RewindReach::LogOnly,
+            },
         })
     }
 }

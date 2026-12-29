@@ -62,6 +62,7 @@ mod remote_slow_start;
 mod restart_window;
 mod resume_keeps_model;
 mod review_lifecycle;
+mod rewind_reaches_agent;
 mod script_lifecycle;
 mod server_memory;
 mod session_lifecycle;

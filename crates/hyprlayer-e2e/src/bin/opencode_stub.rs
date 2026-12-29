@@ -342,9 +342,46 @@ impl Stub {
                 if param(&request.query, "order") == Some("desc") {
                     messages.reverse();
                 }
-                let limit = param(&request.query, "limit").and_then(|n| n.parse().ok());
-                messages.truncate(limit.unwrap_or(messages.len()));
-                respond(stream, 200, &json!({ "data": messages, "cursor": {} }))
+                let number = |key| param(&request.query, key).and_then(|n| n.parse().ok());
+                let from = number("cursor").unwrap_or(0).min(messages.len());
+                let mut page = messages.split_off(from);
+                let limit = number("limit").unwrap_or(page.len());
+                let next = (page.len() > limit).then(|| (from + limit).to_string());
+                page.truncate(limit);
+                respond(
+                    stream,
+                    200,
+                    &json!({ "data": page, "cursor": { "next": next } }),
+                )
+            }
+            ("POST", ["session", id, "revert", "stage"]) => {
+                let first = request.body["messageID"].clone();
+                let staged = self.edit(id, |session| {
+                    let known = list(session, "messages").iter().any(|m| m["id"] == first);
+                    if known {
+                        session["revert"] = first;
+                    }
+                    known
+                });
+                match staged {
+                    Some(true) => respond(stream, 200, &json!({ "data": {} })),
+                    _ => not_found(stream, id),
+                }
+            }
+            ("POST", ["session", id, "revert", "commit"]) => {
+                self.edit(id, |session| {
+                    let first = session["revert"].take();
+                    let messages = list(session, "messages");
+                    let kept = messages.iter().position(|m| m["id"] == first);
+                    messages.truncate(kept.unwrap_or(messages.len()));
+                    let said = messages.iter().filter(|m| m["type"] == "user").count();
+                    list(session, "prompts").truncate(said);
+                });
+                respond_empty(stream)
+            }
+            ("DELETE", ["session", id, "revert"]) => {
+                self.edit(id, |session| session["revert"] = Value::Null);
+                respond_empty(stream)
             }
             ("POST", ["session", id, "prompt"]) => {
                 if self.load(id).is_none() {
@@ -632,7 +669,8 @@ impl Stub {
                     if read["type"] == COMPACTION {
                         session["stopped"] = json!(false);
                         list(session, "messages").push(json!({ "id": read["id"],
-                            "type": COMPACTION, "time": { "created": now() } }));
+                            "type": COMPACTION, "reason": "manual",
+                            "time": { "created": now() } }));
                         let delivered = json!({ "sessionID": id, "inboxID": read["id"] });
                         return Some((delivered, (Value::Null, Vec::new(), COMPACTION.into())));
                     }

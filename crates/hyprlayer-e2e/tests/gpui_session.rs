@@ -2827,8 +2827,33 @@ fn gpui_session() {
         json!({ "live": kinds(&live), "log": kinds(&folded), "replies": replies_and_streaming(&live) }),
     );
 
-    j.step("Clear keeps the model for an adopted OpenCode session opened from the sessions list");
     std::fs::write(stub.join("control.json"), "{}").expect("reset opencode stub control");
+    j.step("a rewind that relaunches the agent without the removed turns gives no warning");
+    let target = live
+        .iter()
+        .find(|it| matches!(&it.kind, ItemKind::User { text, .. } if text == "E2E_INTERLEAVED"))
+        .map(|it| it.id.clone())
+        .unwrap_or_default();
+    run.act(|m, cx| m.rewind(&target, "E2E_INTERLEAVED", cx));
+    let (cut, _) = run.until(|items| replies_and_streaming(items) == [(plain, false)]);
+    let (rested, dump) = run.wait(SETTLE, |d| {
+        at_rest(&d["session"]) && d["session"]["phase"] == "inSync"
+    });
+    let toast = dump["shell"]["toast"]["message"].clone();
+    run.act(|m, cx| {
+        m.send_message("E2E_AFTER_REWIND".into(), vec![], None, cx);
+    });
+    let recalls = "model=stub-free earlier=[E2E_PLAIN]";
+    let (forgot, _) =
+        run.until(|items| replies_and_streaming(items) == [(plain, false), (recalls, false)]);
+    run.wait(SETTLE, |d| at_rest(&d["session"]));
+    j.guard(
+        "the chat ends before that message, no toast says the agent remembers, and it doesn't",
+        cut && rested && toast.is_null() && forgot,
+        json!({ "cut": cut, "toast": toast, "replies": replies_and_streaming(&run.items()) }),
+    );
+
+    j.step("Clear keeps the model for an adopted OpenCode session opened from the sessions list");
     let (oc_ws, oc_worktree) = run.workstream(&mut j, &project, "Adopted opencode");
     let s13 = run.start_on(
         &mut j,

@@ -11,13 +11,15 @@ use tokio::process::Command;
 use tokio::sync::{broadcast, mpsc, oneshot};
 
 use super::protocol::{
-    CodexPosture, CollabMode, Incoming, PriorTurns, Steer, Translator, approval_reply, decode_line,
+    CodexPosture, CollabMode, Incoming, Steer, Translator, approval_reply, decode_line,
     question_reply,
 };
 use crate::agent::{
-    AskReply, AskTaken, KillFlag, Message, Pace, UsageSoFar, declined_message, rewind_unsupported,
+    AskReply, AskTaken, KillFlag, LiveRewind, Message, OwedCut, Pace, UsageSoFar, declined_message,
+    rewind_unsupported,
 };
 use crate::claude::events::{ExitOutcome, SessionEvent};
+use crate::codex::PriorTurns;
 use crate::error::{CoreError, Result};
 use crate::slash::{self, Protocol};
 use hyprlayer_models::Harness;
@@ -83,6 +85,7 @@ pub struct SpawnConfig {
     pub skill_roots: Vec<PathBuf>,
     pub resume: Option<String>,
     pub prior_turns: PriorTurns,
+    pub owed_cut: Option<OwedCut>,
     pub model: Option<String>,
     pub effort: Option<String>,
     pub ephemeral: bool,
@@ -120,7 +123,21 @@ pub struct CodexDriver {
     kill_flag: Arc<KillFlag>,
     killer: crate::process::TreeKiller,
     paginated: bool,
+    rewound: bool,
     lead_write_roots: Option<Vec<PathBuf>>,
+}
+
+struct Opened {
+    thread_id: String,
+    model: Option<String>,
+    paginated: bool,
+    rewound: bool,
+}
+
+enum CutPoint {
+    Before { turn: String, kept: usize },
+    Past,
+    Unknown,
 }
 
 impl CodexDriver {
@@ -202,12 +219,18 @@ impl CodexDriver {
             kill_flag,
             killer,
             paginated: false,
+            rewound: true,
             lead_write_roots: config.lead.as_ref().map(|lead| lead.writable.clone()),
         };
 
         let started = driver.handshake(&config).await;
         drop(startup);
-        let (thread_id, model, paginated) = match started {
+        let Opened {
+            thread_id,
+            model,
+            paginated,
+            rewound,
+        } = match started {
             Ok(v) => v,
             Err(e) => {
                 driver.kill();
@@ -219,6 +242,7 @@ impl CodexDriver {
         let driver = Self {
             thread_id,
             paginated,
+            rewound,
             ..driver
         };
 
@@ -249,6 +273,10 @@ impl CodexDriver {
         )
         .await
         .map(drop)
+    }
+
+    pub(crate) fn rewound(&self) -> bool {
+        self.rewound
     }
 
     pub(crate) fn lead_write_roots(&self) -> Option<&[PathBuf]> {
@@ -297,7 +325,7 @@ impl CodexDriver {
         }
     }
 
-    async fn handshake(&self, config: &SpawnConfig) -> Result<(String, Option<String>, bool)> {
+    async fn handshake(&self, config: &SpawnConfig) -> Result<Opened> {
         self.request("initialize", initialize_params()).await?;
         self.notify("initialized", json!({}))?;
 
@@ -317,9 +345,19 @@ impl CodexDriver {
             params["config"] = self.trust_lead_guard(lead, &config.cwd).await?;
         }
 
-        let rpc_id = self.link.next_rpc_id();
-        self.link.state().expect_root_thread_from(rpc_id);
-        let result = self.request_with_id(rpc_id, method, params).await?;
+        let cut = match (&config.resume, &config.owed_cut) {
+            (Some(thread_id), Some(cut)) => self.cut_point(thread_id, cut).await,
+            _ => CutPoint::Past,
+        };
+        let forked = match &cut {
+            CutPoint::Before { turn, kept } => self.fork_before(&params, turn, *kept).await,
+            _ => None,
+        };
+        let rewound = forked.is_some() || matches!(cut, CutPoint::Past);
+        let result = match forked {
+            Some(result) => result,
+            None => self.open_thread(method, params).await?,
+        };
         let thread_id = result
             .get("thread")
             .and_then(|t| t.get("id"))
@@ -345,7 +383,12 @@ impl CodexDriver {
                 .await;
             self.link.state().turn_ids = turn_ids;
         }
-        Ok((thread_id, model, paginated))
+        Ok(Opened {
+            thread_id,
+            model,
+            paginated,
+            rewound,
+        })
     }
 
     /// The thread's turn ids, oldest first, or `None` when they do not match the
@@ -357,39 +400,17 @@ impl CodexDriver {
         prior: &PriorTurns,
     ) -> Option<Vec<String>> {
         let window = turn_ids_in(response.get("thread").and_then(|t| t.get("turns")));
-        let mut seen: HashSet<String> = window.iter().cloned().collect();
-        let mut older = Vec::new();
-        let mut cursor = response
+        let cursor = response
             .get("turnsBackwardsCursor")
             .and_then(Value::as_str)
             .map(str::to_string);
-        while let Some(current) = cursor.take() {
-            let params = json!({
-                "threadId": thread_id,
-                "cursor": current,
-                "sortDirection": "desc",
-                "itemsView": "notLoaded",
-            });
-            let page = match self.request("thread/turns/list", params).await {
-                Ok(page) => page,
-                Err(e) => {
-                    tracing::warn!("codex thread {thread_id}: its turns could not be listed: {e}");
-                    return None;
-                }
-            };
-            older.extend(
-                turn_ids_in(page.get("data"))
-                    .into_iter()
-                    .filter(|id| seen.insert(id.clone())),
-            );
-            cursor = page
-                .get("nextCursor")
-                .and_then(Value::as_str)
-                .filter(|next| *next != current)
-                .map(str::to_string);
-        }
-        older.reverse();
-        older.extend(window);
+        let older = match cursor {
+            Some(cursor) => {
+                self.listed_turn_ids(thread_id, Some(cursor), window)
+                    .await?
+            }
+            None => window,
+        };
         if older.len() == prior.turns() {
             return Some(older);
         }
@@ -404,6 +425,96 @@ impl CodexDriver {
             prior.turns()
         );
         None
+    }
+
+    async fn listed_turn_ids(
+        &self,
+        thread_id: &str,
+        from: Option<String>,
+        window: Vec<String>,
+    ) -> Option<Vec<String>> {
+        let mut seen: HashSet<String> = window.iter().cloned().collect();
+        let mut older = Vec::new();
+        let mut page_from = Some(from);
+        while let Some(current) = page_from.take() {
+            let mut params = json!({
+                "threadId": thread_id,
+                "sortDirection": "desc",
+                "itemsView": "notLoaded",
+            });
+            if let Some(cursor) = &current {
+                params["cursor"] = json!(cursor);
+            }
+            let page = match self.request("thread/turns/list", params).await {
+                Ok(page) => page,
+                Err(e) => {
+                    tracing::warn!("codex thread {thread_id}: its turns could not be listed: {e}");
+                    return None;
+                }
+            };
+            older.extend(
+                turn_ids_in(page.get("data"))
+                    .into_iter()
+                    .filter(|id| seen.insert(id.clone())),
+            );
+            page_from = page
+                .get("nextCursor")
+                .and_then(Value::as_str)
+                .filter(|next| current.as_deref() != Some(*next))
+                .map(|next| Some(next.to_string()));
+        }
+        older.reverse();
+        older.extend(window);
+        Some(older)
+    }
+
+    async fn cut_point(&self, thread_id: &str, cut: &OwedCut) -> CutPoint {
+        let Some(ids) = self.listed_turn_ids(thread_id, None, Vec::new()).await else {
+            return CutPoint::Unknown;
+        };
+        // WHY: a revert codex carried out and never answered leaves nothing to cut.
+        let turns = ids.len();
+        let joined = cut.held.iter().flat_map(|held| &held.joined);
+        let joined: HashSet<usize> = joined.copied().collect();
+        let kept = cut.kept - joined.iter().filter(|&&at| at <= cut.kept).count();
+        if turns == kept {
+            return CutPoint::Past;
+        }
+        // WHY: codex forks whole turns, so a message that joined one has no turn to cut at.
+        if joined.contains(&(cut.kept + 1)) {
+            return CutPoint::Unknown;
+        }
+        let at = match cut.held.iter().any(|held| held.turns() == turns) {
+            true => kept,
+            false if cut.held_messages(turns) => cut.kept,
+            false => return CutPoint::Unknown,
+        };
+        ids.into_iter()
+            .nth(at)
+            .map_or(CutPoint::Unknown, |turn| CutPoint::Before {
+                turn,
+                kept: at,
+            })
+    }
+
+    async fn open_thread(&self, method: &str, params: Value) -> Result<Value> {
+        let rpc_id = self.link.next_rpc_id();
+        self.link.state().expect_root_thread_from(rpc_id);
+        self.request_with_id(rpc_id, method, params).await
+    }
+
+    // WHY: a codex that doesn't know `beforeTurnId` forks the whole thread, so the fork is counted.
+    async fn fork_before(&self, params: &Value, turn: &str, kept: usize) -> Option<Value> {
+        let mut params = params.clone();
+        params["beforeTurnId"] = json!(turn);
+        let forked = self
+            .open_thread("thread/fork", params)
+            .await
+            .inspect_err(|e| tracing::warn!("codex could not fork before turn {turn}: {e}"))
+            .ok()?;
+        let thread_id = forked.pointer("/thread/id").and_then(Value::as_str)?;
+        let held = self.listed_turn_ids(thread_id, None, Vec::new()).await?;
+        (held.len() == kept).then_some(forked)
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<SessionEvent> {
@@ -681,25 +792,30 @@ impl CodexDriver {
         Ok(())
     }
 
-    pub async fn rewind_to_ordinal(&self, ordinal: usize) -> Result<()> {
+    pub async fn rewind_to_ordinal(&self, ordinal: usize) -> Result<LiveRewind> {
         let (method, params) = {
             let state = self.link.state();
             rewind_request(&self.thread_id, self.paginated, ordinal, &state)?
         };
-        match self.request(method, params).await {
-            // codex 0.156 removed thread/rollback, which leaves legacy threads
-            // with no model-level rewind.
-            Err(CoreError::OutputParse { detail, .. })
-                if detail.contains("unknown variant `thread/rollback`") =>
-            {
+        let answer = self.open_request(self.link.next_rpc_id(), method, params)?;
+        match tokio::time::timeout(STARTUP_TIMEOUT, answer).await {
+            Ok(Ok(Ok(_))) => {}
+            // WHY: codex 0.156 removed thread/rollback; a legacy thread is forked at its next launch.
+            Ok(Ok(Err(e))) if e.contains("unknown variant `thread/rollback`") => {
                 return Err(rewind_unsupported());
             }
-            result => result?,
-        };
+            Ok(Ok(Err(e))) => {
+                return Err(CoreError::OutputParse {
+                    program: "codex".into(),
+                    detail: format!("{method}: {e}"),
+                });
+            }
+            Ok(Err(_)) | Err(_) => return Ok(LiveRewind::Partly),
+        }
         let mut state = self.link.state();
         state.rewound_to(ordinal);
         state.forget_steers();
-        Ok(())
+        Ok(LiveRewind::Done)
     }
 
     pub async fn skills(&self) -> Result<Vec<String>> {

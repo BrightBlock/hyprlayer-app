@@ -12,13 +12,15 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 
 use super::context::{self, Places};
 use super::events::{ExitOutcome, SessionEvent};
+use super::history::{self, Start, UserRow};
 use super::protocol::{self, Block, Origin, ParsedLine};
 use crate::agent::{
-    AskReply, AskTaken, ContextReply, KillFlag, Message, Pace, UsageSoFar, declined_message,
-    echoed_id, read_message,
+    AskReply, AskTaken, ContextReply, KillFlag, LiveRewind, Message, Pace, UsageSoFar,
+    declined_message, echoed_id, read_message,
 };
 use crate::error::{CoreError, Result};
 use crate::pipeline::from_hyprlayer;
+use crate::store::Rewinds;
 use crate::store::session_event_codec::questions_from_value;
 use hyprlayer_models::session::{ClientRef, CommandCause, QuestionAnswers, QuestionSubject};
 
@@ -37,6 +39,8 @@ pub struct SpawnConfig {
     pub disallowed_tools: Vec<String>,
     pub add_dirs: Vec<PathBuf>,
     pub resume: Option<String>,
+    pub resume_at: Option<String>,
+    pub rewound: bool,
     pub fork: bool,
     pub max_budget_usd: Option<f64>,
     pub model: Option<String>,
@@ -476,6 +480,7 @@ pub struct ClaudeDriver {
     /// The process's cumulative `total_cost_usd` as of its last `result`.
     cost_so_far: Arc<StdMutex<Option<f64>>>,
     budget_cap: Option<f64>,
+    rewound: bool,
     killer: crate::process::TreeKiller,
     claude_config_dir: Option<PathBuf>,
     home_dir: Option<PathBuf>,
@@ -536,6 +541,9 @@ impl ClaudeDriver {
 
         if let Some(resume) = &config.resume {
             cmd.args(["--resume", resume]);
+            if let Some(at) = &config.resume_at {
+                cmd.args(["--resume-session-at", at]);
+            }
             if config.fork {
                 cmd.arg("--fork-session");
             }
@@ -702,6 +710,7 @@ impl ClaudeDriver {
                 inbox,
                 cost_so_far,
                 budget_cap: config.max_budget_usd,
+                rewound: config.rewound,
                 killer,
                 claude_config_dir: config.claude_config_dir,
                 home_dir: config.home_dir,
@@ -1096,36 +1105,50 @@ impl ClaudeDriver {
         Ok(url)
     }
 
-    pub async fn rewind_to_ordinal(&self, ordinal: usize) -> Result<()> {
-        let uuids = self.transcript_user_uuids().await;
-        let start =
-            rewind_local_start(ordinal, uuids.len()).map_err(|detail| CoreError::OutputParse {
-                program: "claude".into(),
-                detail,
+    pub async fn rewind_to_ordinal(&self, ordinal: usize) -> Result<LiveRewind> {
+        let refused = |detail: String| CoreError::OutputParse {
+            program: "claude".into(),
+            detail,
+        };
+        let branch = self.branch().await;
+        // WHY: claude takes back only its newest turn, and none from before its last summary, so a
+        // target it would refuse is told before the turns after it are gone.
+        let removed = ordinal
+            .checked_sub(1)
+            .filter(|kept| *kept > 0)
+            .and_then(|kept| branch.get(kept..))
+            .filter(|removed| removed.first().is_some_and(|row| !row.summarized))
+            .ok_or_else(|| {
+                refused(format!(
+                    "user turn {ordinal} of {} cannot be rewound in place",
+                    branch.len()
+                ))
             })?;
-        for uuid in uuids[start..].iter().rev() {
-            let outcome = self.rewind_conversation(uuid).await?;
+        for (at, row) in removed.iter().rev().enumerate() {
+            let Ok(outcome) = self.rewind_conversation(&row.uuid).await else {
+                return Ok(LiveRewind::Partly);
+            };
             if !outcome.rewound {
-                return Err(CoreError::OutputParse {
-                    program: "claude".into(),
-                    detail: format!(
-                        "claude refused rewind_conversation: {}",
-                        outcome.error.as_deref().unwrap_or("unknown")
-                    ),
-                });
+                let why = outcome.error.as_deref().unwrap_or("unknown");
+                if at > 0 {
+                    tracing::info!("claude rewound {at} turns, then refused: {why}");
+                    return Ok(LiveRewind::Partly);
+                }
+                return Err(refused(format!(
+                    "claude refused rewind_conversation: {why}"
+                )));
             }
         }
-        Ok(())
+        Ok(LiveRewind::Done)
     }
 
-    async fn transcript_user_uuids(&self) -> Vec<String> {
+    async fn branch(&self) -> Vec<UserRow> {
         let session_id = self.session_id.clone();
         let claude_config_dir = self.claude_config_dir.clone();
         let cwd = self.cwd.clone();
         tokio::task::spawn_blocking(move || {
             transcript_path(&session_id, claude_config_dir.as_deref(), Some(&cwd))
-                .and_then(|p| std::fs::read_to_string(p).ok())
-                .map(|c| parse_transcript_user_uuids(&c))
+                .map(|file| read_branch(&file))
                 .unwrap_or_default()
         })
         .await
@@ -1175,6 +1198,10 @@ impl ClaudeDriver {
             cost_usd: self.cost_so_far.lock().ok().and_then(|cost| *cost),
             thread_tokens: None,
         }
+    }
+
+    pub(crate) fn rewound(&self) -> bool {
+        self.rewound
     }
 
     pub fn budget_cap(&self) -> Option<f64> {
@@ -1876,19 +1903,6 @@ pub(crate) fn block_to_event(block: Block, parent_id: Option<&str>) -> Option<Se
     }
 }
 
-fn rewind_local_start(ordinal: usize, len: usize) -> std::result::Result<usize, String> {
-    if ordinal < 2 {
-        return Err("rewind_conversation cannot target the first user turn".into());
-    }
-    let idx = ordinal - 1;
-    if idx >= len {
-        return Err(format!(
-            "no uuid for user turn {ordinal} (transcript has {len} turns)"
-        ));
-    }
-    Ok(idx)
-}
-
 /// Prefers the copy under `cwd`'s project key: claude appends there, and a
 /// restore to a new path leaves a stale copy under the old key.
 pub(crate) fn transcript_path(
@@ -1913,6 +1927,23 @@ pub(crate) fn transcript_path(
     None
 }
 
+fn read_branch(file: &Path) -> Vec<UserRow> {
+    let kept = std::fs::read(file).unwrap_or_default();
+    history::branch(&String::from_utf8_lossy(&kept))
+}
+
+pub(crate) fn start(
+    session_id: &str,
+    claude_config_dir: &Path,
+    cwd: &Path,
+    rewinds: &Rewinds,
+) -> Start {
+    let branch = transcript_path(session_id, Some(claude_config_dir), Some(cwd))
+        .map(|file| read_branch(&file))
+        .unwrap_or_default();
+    history::start(&branch, rewinds)
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Leftover {
     None,
@@ -1925,16 +1956,10 @@ pub(crate) fn leftover(session_id: &str, claude_config_dir: &Path, cwd: &Path) -
         return Leftover::None;
     };
     let kept = std::fs::read(&file).unwrap_or_default();
-    match parse_transcript_user_uuids(&String::from_utf8_lossy(&kept)).is_empty() {
+    match history::user_rows(&String::from_utf8_lossy(&kept)).is_empty() {
         true => Leftover::Unread(file),
         false => Leftover::Read,
     }
-}
-
-pub(crate) fn set_aside(file: &Path) -> std::io::Result<()> {
-    let aside = file.with_extension(format!("{}.unread", uuid::Uuid::new_v4()));
-    tracing::info!("{} moved to {}", file.display(), aside.display());
-    std::fs::rename(file, aside)
 }
 
 fn keyed_transcript(projects: &Path, cwd: &Path, filename: &str) -> PathBuf {
@@ -1989,55 +2014,3 @@ pub(crate) fn messages_read(
         .filter(|id| ids.contains(id))
         .collect()
 }
-
-/// The uuids of the app's user turns, in order: what a rewind ordinal indexes.
-fn parse_transcript_user_uuids(jsonl: &str) -> Vec<String> {
-    jsonl
-        .lines()
-        .filter_map(|line| {
-            let v: Value = serde_json::from_str(line.trim()).ok()?;
-            let flag = |k| v.get(k).and_then(Value::as_bool).unwrap_or(false);
-            if flag("isMeta")
-                || flag("isCompactSummary")
-                || flag("isVisibleInTranscriptOnly")
-                || flag("isSidechain")
-            {
-                return None;
-            }
-            let human = |origin: Option<&Value>| {
-                origin
-                    .and_then(|o| o.get("kind"))
-                    .and_then(Value::as_str)
-                    .is_none_or(|kind| kind == "human")
-            };
-            match v.get("type").and_then(Value::as_str)? {
-                "user" => {
-                    let content = v.get("message").and_then(|m| m.get("content"));
-                    let first = content.and_then(Value::as_array).and_then(|a| a.first());
-                    let block = |key| first.and_then(|b| b.get(key)).and_then(Value::as_str);
-                    let text = content.and_then(Value::as_str).or_else(|| block("text"));
-                    // The interrupt marker reaches the app as assistant text, not a user turn.
-                    let marker = text.is_some_and(|t| t.starts_with(INTERRUPT_MARKER));
-                    if block("type") == Some("tool_result") || marker || !human(v.get("origin")) {
-                        return None;
-                    }
-                }
-                // A message sent mid-turn joins the turn as an attachment, not a user line.
-                "attachment" => {
-                    let queued = v.get("attachment")?;
-                    let field = |key| queued.get(key).and_then(Value::as_str);
-                    if field("type") != Some("queued_command")
-                        || field("commandMode") != Some("prompt")
-                        || !human(queued.get("origin"))
-                    {
-                        return None;
-                    }
-                }
-                _ => return None,
-            }
-            v.get("uuid").and_then(Value::as_str).map(str::to_string)
-        })
-        .collect()
-}
-
-const INTERRUPT_MARKER: &str = "[Request interrupted by user";

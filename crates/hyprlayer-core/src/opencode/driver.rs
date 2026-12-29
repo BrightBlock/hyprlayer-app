@@ -14,7 +14,8 @@ use serde_json::{Value, json};
 use tokio::sync::{Mutex, Notify, broadcast, mpsc, watch};
 
 use crate::agent::{
-    AgentDriver, AskReply, AskTaken, KillFlag, Message, UsageSoFar, declined_message, echoed_id,
+    AgentDriver, AskReply, AskTaken, KillFlag, Message, OwedCut, UsageSoFar, declined_message,
+    echoed_id,
 };
 use crate::claude::{ExitOutcome, SessionEvent};
 use crate::error::Result as CoreResult;
@@ -28,6 +29,7 @@ use crate::slash::{self, Protocol};
 
 const EVENT_CAP: usize = 1024;
 const RESYNC_MESSAGES: usize = 50;
+const REVERT_PAGE: usize = 100;
 const RESYNC_WAIT: Duration = Duration::from_secs(5);
 // WHY: events wait behind a read-back, so a late answer costs a delay, and giving up costs what the gap held.
 const READ_BACK_WAIT: Duration = Duration::from_secs(30);
@@ -1108,6 +1110,7 @@ pub struct OpenCodeDriver {
     kill_flag: Arc<KillFlag>,
     filter_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     core: Shared,
+    rewound: bool,
 }
 
 impl OpenCodeDriver {
@@ -1116,6 +1119,7 @@ impl OpenCodeDriver {
         cwd: &str,
         model: Option<String>,
         resume: Option<&str>,
+        owed_cut: Option<&OwedCut>,
     ) -> Result<(Arc<Self>, broadcast::Receiver<SessionEvent>), String> {
         let model = model.as_deref().and_then(parse_model);
         let (session_id, lost) = match resume {
@@ -1129,15 +1133,32 @@ impl OpenCodeDriver {
             None => (server.create_session(cwd, model.as_ref()).await?, None),
         };
         let resumed = lost.is_none() && resume.is_some();
-        let settled = if resumed {
-            stored_messages(&server, &session_id, 1)
-                .await?
-                .iter()
-                .map(|message| stored_id(message).to_string())
-                .collect()
-        } else {
-            HashSet::new()
+        let rewound = match owed_cut.filter(|_| resumed) {
+            Some(cut) => {
+                stopped_there(&server, &session_id).await;
+                revert(&server, &session_id, cut).await.unwrap_or_else(|e| {
+                    tracing::warn!("opencode session {session_id} was not reverted: {e}");
+                    false
+                })
+            }
+            None => true,
         };
+        let newest = match resumed {
+            true => stored_messages(&server, &session_id, 1).await,
+            false => Ok(Vec::new()),
+        };
+        // WHY: a launch that fails puts the removed rows back, which a session reverted by now has lost.
+        let newest = match newest {
+            Err(e) if owed_cut.is_some() && rewound => {
+                tracing::warn!("opencode session {session_id}: newest message not read: {e}");
+                Vec::new()
+            }
+            newest => newest?,
+        };
+        let settled = newest
+            .iter()
+            .map(|message| stored_id(message).to_string())
+            .collect();
 
         // OpenCode's prompt route does not parse slash commands: a typed `/name` runs through
         // its command route, or as a prompt carrying the skill. The local skill index only
@@ -1227,6 +1248,7 @@ impl OpenCodeDriver {
             kill_flag: Arc::new(KillFlag::default()),
             filter_task: Mutex::new(Some(task)),
             core,
+            rewound,
         });
         Ok((driver, primary_rx))
     }
@@ -1389,9 +1411,7 @@ fn spawn_posts(
     // server, alive after the driver is gone.
     let core = Arc::downgrade(core);
     tasks.spawn(async move {
-        if let Some(mut stopped) = server.stop_in_flight(&session) {
-            let _ = tokio::time::timeout(STOP_WAIT * 2, stopped.wait_for(|done| *done)).await;
-        }
+        stopped_there(&server, &session).await;
         while let Some(post) = queued.recv().await {
             send_post(&server, &session, &core, &stop_missed, post).await;
         }
@@ -1851,6 +1871,71 @@ async fn stored_messages(
     list(server, &path).await
 }
 
+async fn stopped_there(server: &OpenCodeServer, session: &str) {
+    if let Some(mut stopped) = server.stop_in_flight(session) {
+        let _ = tokio::time::timeout(STOP_WAIT * 2, stopped.wait_for(|done| *done)).await;
+    }
+}
+
+// WHY: the chat counts a typed `/compact` as a message, and OpenCode keeps it as a compaction.
+async fn sent_ids(server: &OpenCodeServer, session: &str) -> Result<Vec<String>, String> {
+    let route = format!("/session/{session}/message?limit={REVERT_PAGE}");
+    let mut path = format!("{route}&order=asc");
+    let mut ids = Vec::new();
+    loop {
+        let page = server.get_page(&path).await?;
+        let messages = page.get("data").and_then(Value::as_array);
+        let messages = messages.ok_or_else(|| format!("OpenCode listed no messages at {path}"))?;
+        let sent = messages.iter().filter(|message| {
+            let is =
+                |key: &str, value: &str| message.get(key).and_then(Value::as_str) == Some(value);
+            is("type", "user") || (is("type", "compaction") && is("reason", "manual"))
+        });
+        ids.extend(sent.map(|message| stored_id(message).to_string()));
+        match page.pointer("/cursor/next").and_then(Value::as_str) {
+            Some(next) if messages.len() == REVERT_PAGE => path = format!("{route}&cursor={next}"),
+            _ => return Ok(ids),
+        }
+    }
+}
+
+async fn revert(server: &OpenCodeServer, session: &str, cut: &OwedCut) -> Result<bool, String> {
+    let sent = sent_ids(server, session).await?;
+    if sent.len() == cut.kept {
+        return Ok(true);
+    }
+    let Some(first) = sent.get(cut.kept).filter(|_| cut.held_messages(sent.len())) else {
+        tracing::info!(
+            "opencode session {session} holds {} messages, not as the chat had: {:?}; it keeps them",
+            sent.len(),
+            cut.held
+        );
+        return Ok(false);
+    };
+    let route = format!("/session/{session}/revert");
+    let answered = |request: reqwest::RequestBuilder| async {
+        request
+            .timeout(RESYNC_WAIT)
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map(drop)
+            .map_err(|e| e.without_url().to_string())
+    };
+    let stage = server.request(reqwest::Method::POST, &format!("{route}/stage"));
+    let staged = answered(stage.json(&json!({ "messageID": first, "files": false }))).await;
+    let reverted = match staged {
+        Ok(()) => answered(server.request(reqwest::Method::POST, &format!("{route}/commit"))).await,
+        refused => refused,
+    };
+    let Err(e) = reverted else {
+        return Ok(true);
+    };
+    tracing::warn!("opencode session {session} did not confirm a revert: {e}");
+    let _ = answered(server.request(reqwest::Method::DELETE, &route)).await;
+    Ok(sent_ids(server, session).await?.len() == cut.kept)
+}
+
 async fn log_end(server: &OpenCodeServer, session: &str) -> Option<u64> {
     let path = format!("/experimental/session/{session}/log?after={LOG_END}");
     let answered = async {
@@ -1873,6 +1958,9 @@ async fn log_end(server: &OpenCodeServer, session: &str) -> Option<u64> {
 }
 
 impl AgentDriver for OpenCodeDriver {
+    fn rewound(&self) -> bool {
+        self.rewound
+    }
     fn subscribe(&self) -> broadcast::Receiver<SessionEvent> {
         self.events.subscribe()
     }

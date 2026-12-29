@@ -1186,6 +1186,7 @@ fn reduce_inner(view: &mut SessionView, event: &SessionEvent, seq: Option<i64>) 
             removed,
             declined,
             taken_back,
+            ..
         } => {
             view.taken_back.extend(taken_back.iter().cloned());
             view.removed.extend(removed.iter().cloned());

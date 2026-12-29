@@ -2400,6 +2400,29 @@
       "guards": [
         {
           "evidence": {
+            "cut": true,
+            "replies": [
+              [
+                "model=stub-free earlier=[]",
+                false
+              ],
+              [
+                "model=stub-free earlier=[E2E_PLAIN]",
+                false
+              ]
+            ],
+            "toast": null
+          },
+          "guard": "the chat ends before that message, no toast says the agent remembers, and it doesn't",
+          "ok": true
+        }
+      ],
+      "step": "a rewind that relaunches the agent without the removed turns gives no warning"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "after": {
               "harness": "opencode",
               "model": "opencode/stub-other-free"

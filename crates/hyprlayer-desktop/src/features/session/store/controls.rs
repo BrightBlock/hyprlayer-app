@@ -4,7 +4,7 @@ use hyprlayer_client::session::transcript::{
     ItemKind, PermissionDecision, SessionView, TranscriptItem, cancel_pending_prompts, is_terminal,
     parked_state, reduce_event, resolve_permission, resolve_question,
 };
-use hyprlayer_core::models::{ExitOutcome, QuestionAnswers, SessionStreamItem};
+use hyprlayer_core::models::{ExitOutcome, QuestionAnswers, RewindReach, SessionStreamItem};
 use hyprlayer_core::{Harness, PermissionMode, SessionEvent, SessionState};
 use hyprlayer_server::streams::SessionFrame;
 
@@ -489,7 +489,7 @@ pub fn rewind(entry: &mut SessionEntry, user_turn: u32, ctx: &Ctx) -> Vec<Effect
 pub fn rewound(
     entry: &mut SessionEntry,
     user_turn: u32,
-    live_rewound: bool,
+    reach: RewindReach,
     replayed: Vec<SessionFrame>,
     ctx: &Ctx,
 ) -> Vec<Effect> {
@@ -502,7 +502,7 @@ pub fn rewound(
         .find_map(|it| it.seq)
         .unwrap_or(-1);
     // Only a live rewind keeps the harness its session grants were for.
-    if !live_rewound {
+    if reach != RewindReach::InPlace {
         entry.auto_allow.clear();
     }
     entry.held.clear();

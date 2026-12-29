@@ -465,6 +465,7 @@ impl AgentControlService<'_> {
                 report_only: false,
             })
             .await
+            .map(drop)
     }
 
     /// A person's Restart: the Lead that sits relaunches on the current rules, resuming its own

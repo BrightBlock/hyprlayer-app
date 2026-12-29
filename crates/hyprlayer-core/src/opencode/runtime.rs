@@ -475,8 +475,12 @@ impl OpenCodeServer {
 
     /// The `data` of an authenticated `GET /api{path}`.
     pub async fn get_data(&self, path: &str) -> Result<Value, String> {
-        let mut body: Value = self
-            .request(reqwest::Method::GET, path)
+        let mut body = self.get_page(path).await?;
+        Ok(body.get_mut("data").map(Value::take).unwrap_or(Value::Null))
+    }
+
+    pub(crate) async fn get_page(&self, path: &str) -> Result<Value, String> {
+        self.request(reqwest::Method::GET, path)
             .timeout(Duration::from_secs(5))
             .send()
             .await
@@ -484,8 +488,7 @@ impl OpenCodeServer {
             .map_err(|e| e.to_string())?
             .json()
             .await
-            .map_err(|e| e.to_string())?;
-        Ok(body.get_mut("data").map(Value::take).unwrap_or(Value::Null))
+            .map_err(|e| e.to_string())
     }
 
     /// The server's credentials made to match the app's records: an API key from `auth.json` is

@@ -4,7 +4,7 @@ use std::task::Poll;
 use gpui::Context;
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::SessionEvent;
-use hyprlayer_core::models::{QuestionAnswers, SessionRev};
+use hyprlayer_core::models::{QuestionAnswers, RewindReach, SessionRev};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::rpc::WatchedSession;
 use hyprlayer_server::streams::{SessionEvents, SessionFrame, StreamRequest, StreamResponse};
@@ -372,7 +372,11 @@ impl SessionModel {
             all_partials: false,
         };
         let answer = |response: StreamResponse| match response {
-            StreamResponse::RewindSession { live_rewound, .. } => Some(live_rewound),
+            StreamResponse::RewindSession {
+                live_rewound,
+                agent_rewound,
+                ..
+            } => Some(RewindReach::answered(live_rewound, agent_rewound)),
             _ => None,
         };
         let done = move |result| Msg::Rewound(user_turn, result);

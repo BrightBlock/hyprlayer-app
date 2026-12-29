@@ -498,6 +498,14 @@ const MIGRATIONS: &[&str] = &[
     );
     ",
     "ALTER TABLE held_messages ADD COLUMN from_person INTEGER NOT NULL DEFAULT 0;",
+    "
+    CREATE TABLE asked_rewinds (
+        session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+        cutoff     INTEGER NOT NULL,
+        waiting    TEXT NOT NULL,
+        asked_at   REAL NOT NULL
+    );
+    ",
 ];
 
 pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {

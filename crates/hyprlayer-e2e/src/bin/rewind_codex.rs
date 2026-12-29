@@ -1,0 +1,144 @@
+use std::io::{BufRead, Write};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+// WHY: measured on codex 0.174: `thread/rollback` is gone, a legacy thread is listed without a resume,
+// and `beforeTurnId` forks it into a new thread that leaves the first as it was.
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("--version") => println!("codex-cli 0.174.0"),
+        Some("app-server") => {
+            std::fs::create_dir_all(dir()).expect("the threads dir");
+            std::io::stdin()
+                .lock()
+                .lines()
+                .map_while(Result::ok)
+                .filter_map(|line| serde_json::from_str(&line).ok())
+                .for_each(|request| serve(&request));
+        }
+        _ => {}
+    }
+}
+
+fn dir() -> PathBuf {
+    let exe = std::env::current_exe().expect("the stub's own path");
+    let root = exe.parent().and_then(Path::parent);
+    root.expect("the sandbox root").join("rewind-codex")
+}
+
+fn thread_file(id: &str) -> PathBuf {
+    dir().join(format!("{id}.json"))
+}
+
+fn turns_of(id: &str) -> Option<Vec<Value>> {
+    let kept = std::fs::read_to_string(thread_file(id)).ok()?;
+    serde_json::from_str(&kept).ok()
+}
+
+fn keep(id: &str, turns: &[Value]) {
+    std::fs::write(thread_file(id), json!(turns).to_string()).expect("keep the thread");
+}
+
+fn open(turns: &[Value]) -> Value {
+    let threads = std::fs::read_dir(dir()).expect("the threads").flatten();
+    let kind = match dir().with_extension("paginated").exists() {
+        true => "paginated",
+        false => "legacy",
+    };
+    let id = format!("{kind}-{}", threads.count() + 1);
+    keep(&id, turns);
+    opened(&id, turns)
+}
+
+fn opened(id: &str, turns: &[Value]) -> Value {
+    let kind = id.split('-').next();
+    json!({ "thread": { "id": id, "historyMode": kind, "turns": turns }, "model": "stub-model" })
+}
+
+fn hold() {
+    let held = || dir().with_extension("hold").exists();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    if held() {
+        let _ = std::fs::write(dir().with_extension("holding"), "");
+    }
+    while held() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn serve(request: &Value) {
+    let (Some(id), Some(method)) = (request.get("id"), request["method"].as_str()) else {
+        return;
+    };
+    let params = &request["params"];
+    let thread = params["threadId"].as_str().unwrap_or_default();
+    let answer = match (method, turns_of(thread)) {
+        ("account/read", _) => json!({ "account": { "type": "chatgpt", "email": "e2e@example.com",
+            "planType": "pro" }, "requiresOpenaiAuth": true }),
+        ("thread/start", _) => open(&[]),
+        ("thread/resume", Some(turns)) => opened(thread, &turns),
+        ("thread/turns/list", Some(turns)) => {
+            json!({ "data": turns.iter().rev().collect::<Vec<_>>(), "nextCursor": null })
+        }
+        ("thread/fork", Some(turns)) => {
+            hold();
+            let at = (turns.iter()).position(|turn| turn["id"] == params["beforeTurnId"]);
+            open(&turns[..at.unwrap_or(turns.len())])
+        }
+        ("thread/revert", Some(turns)) => {
+            let at = (turns.iter()).position(|turn| turn["id"] == params["beforeTurnId"]);
+            keep(thread, &turns[..at.expect("a turn it holds")]);
+            hold();
+            json!({})
+        }
+        ("turn/start", Some(turns)) => return turn(id, thread, turns, params),
+        ("thread/resume" | "thread/turns/list" | "thread/fork" | "turn/start", None) => {
+            return refuse(id, &format!("no rollout found for thread id {thread}"));
+        }
+        ("thread/rollback", _) => {
+            return refuse(id, "Invalid request: unknown variant `thread/rollback`");
+        }
+        _ => json!({}),
+    };
+    emit(&json!({ "id": id, "result": answer }));
+}
+
+fn turn(request: &Value, thread: &str, mut turns: Vec<Value>, params: &Value) {
+    let threads = std::fs::read_dir(dir()).expect("the threads").count();
+    let id = format!("turn-{threads}-{}", turns.len() + 1);
+    let text = |turn: &Value| turn["said"].as_str().unwrap_or_default().to_string();
+    let earlier: Vec<String> = turns.iter().map(text).collect();
+    turns.push(json!({ "id": id, "said": params["input"][0]["text"] }));
+    keep(thread, &turns);
+    emit(&json!({ "id": request, "result": { "turn": { "id": id } } }));
+    let notify = |method: &str, key: &str, value: Value| {
+        let mut params = json!({ "threadId": thread, "turnId": id });
+        params[key] = value;
+        emit(&json!({ "method": method, "params": params }));
+    };
+    notify("turn/started", "turn", json!({ "id": id }));
+    let read = json!({ "type": "userMessage", "id": format!("user-{id}"),
+        "clientId": params["clientUserMessageId"], "content": params["input"] });
+    notify("item/completed", "item", read);
+    let reply = json!({ "type": "agentMessage", "id": format!("reply-{id}"),
+        "text": format!("earlier=[{}]", earlier.join(" | ")) });
+    notify("item/completed", "item", reply);
+    notify(
+        "turn/completed",
+        "turn",
+        json!({ "id": id, "status": "completed" }),
+    );
+}
+
+fn refuse(id: &Value, why: &str) {
+    emit(&json!({ "id": id, "error": { "code": -32600, "message": why } }));
+}
+
+fn emit(value: &Value) {
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "{value}");
+    let _ = out.flush();
+}

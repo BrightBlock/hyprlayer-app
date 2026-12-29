@@ -368,6 +368,7 @@ impl AcpState {
                 "initialize" => self.handle_initialize(id),
                 "session/new" => self.handle_session_new(id, &params),
                 "session/load" => self.handle_session_load(id, &params),
+                "session/fork" => self.handle_session_fork(id, &params),
                 "session/set_mode" => self.handle_set_mode(id, &params),
                 "session/set_model" => self.handle_set_model(id, &params),
                 "session/set_config_option" => self.handle_set_config_option(id, &params),
@@ -492,7 +493,7 @@ impl AcpState {
             .and_then(|open| serde_json::from_value(open.clone()).ok())
             .unwrap_or_default();
 
-        for (user, assistant) in &self.turns {
+        for (step, (user, assistant)) in self.turns.iter().enumerate() {
             self.emit_update(json!({
                 "sessionUpdate": "user_message_chunk",
                 "content": { "type": "text", "text": user },
@@ -500,6 +501,7 @@ impl AcpState {
             if !assistant.is_empty() {
                 self.emit_update(json!({
                     "sessionUpdate": "agent_message_chunk",
+                    "messageId": format!("step-{step}"),
                     "content": { "type": "text", "text": assistant },
                 }));
             }
@@ -514,6 +516,29 @@ impl AcpState {
         };
         self.save_session();
         reply_ok(&id, self.session_descriptor());
+    }
+
+    // WHY: as 1.6.5, a fork whose message id it does not find at this path keeps the whole conversation.
+    fn handle_session_fork(&mut self, id: Option<Value>, params: &Value) {
+        let Some(id) = id else { return };
+        let sid = params["sessionId"].as_str().unwrap_or_default();
+        let saved = fs::read_to_string(self.session_file(sid)).ok();
+        let Some(mut fork) = saved.and_then(|raw| serde_json::from_str::<Value>(&raw).ok()) else {
+            reply_err(&id, -32001, "session not found");
+            return;
+        };
+        let after = params
+            .pointer("/_meta/jetbrains/air/fork/messageId")
+            .and_then(Value::as_str)
+            .and_then(|step| step.strip_prefix("step-")?.parse::<usize>().ok());
+        if let (Some(after), Some(turns)) = (after, fork["turns"].as_array_mut()) {
+            turns.truncate(after + 1);
+            fork["unfinished"] = json!([]);
+        }
+        let forked = mint_session_id(&self.control);
+        fork["sessionId"] = json!(forked);
+        let _ = fs::write(self.session_file(&forked), fork.to_string());
+        reply_ok(&id, json!({ "sessionId": forked }));
     }
 
     fn handle_set_mode(&mut self, id: Option<Value>, params: &Value) {
@@ -757,6 +782,14 @@ impl AcpState {
         if text.contains("E2E_REFUSE_MODE") {
             self.refuse_next_mode = true;
             let reply = "refuse-mode-armed".to_string();
+            let msg_id = self.alloc_msg_id();
+            self.emit_message_chunk(&msg_id, &reply);
+            self.finish_simple_turn(&id, text, reply, 40, 10);
+            return;
+        }
+        if text.contains("E2E_RECALL") {
+            let said: Vec<&str> = self.turns.iter().map(|(said, _)| said.as_str()).collect();
+            let reply = format!("earlier=[{}]", said.join(" | "));
             let msg_id = self.alloc_msg_id();
             self.emit_message_chunk(&msg_id, &reply);
             self.finish_simple_turn(&id, text, reply, 40, 10);

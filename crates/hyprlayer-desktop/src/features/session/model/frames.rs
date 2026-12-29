@@ -3,7 +3,7 @@ use std::time::Instant;
 use gpui::Context;
 use hyprlayer_client::session::transcript::is_terminal;
 use hyprlayer_core::{RuntimeEvent, SessionEvent, SessionState};
-use hyprlayer_models::{SessionContext, ThoughtsIndexUpdateKind};
+use hyprlayer_models::{RewindReach, SessionContext, ThoughtsIndexUpdateKind};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::streams::SessionFrame;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -315,12 +315,12 @@ impl SessionModel {
                 }
                 self.step(cx, |e, ctx| store::attach_failed(e, error, 0, ctx))
             }
-            Msg::Rewound(user_turn, Ok((live_rewound, stream_id, mut events, client))) => {
+            Msg::Rewound(user_turn, Ok((reach, stream_id, mut events, client))) => {
                 if self.entry.is_none() {
                     return;
                 }
                 self.clear_error(cx);
-                if !live_rewound {
+                if reach == RewindReach::LogOnly {
                     cx.emit(SessionNotice::Toast {
                         title: "Rewound the transcript only",
                         body: "The agent still remembers the removed turns. Its memory couldn't be truncated in place.".into(),
@@ -330,7 +330,7 @@ impl SessionModel {
                 let (replayed, drained) = received(&mut events);
                 self.pump(client, stream_id, events, drained);
                 self.step(cx, |e, ctx| {
-                    store::rewound(e, user_turn, live_rewound, replayed, ctx)
+                    store::rewound(e, user_turn, reach, replayed, ctx)
                 });
             }
             Msg::Frame(epoch, frame) if epoch == self.epoch => {

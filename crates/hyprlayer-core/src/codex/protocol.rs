@@ -5,6 +5,7 @@ use serde_json::{Map, Value, json};
 use crate::agent::{Pace, declined_message};
 use crate::claude::driver::PermissionMode;
 use crate::claude::events::SessionEvent;
+use crate::codex::PriorTurns;
 use crate::store::session_event_codec::questions_from_value;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -130,18 +131,6 @@ struct ChildAgent {
     /// The spawn call's id, which the sub-agent's own tool calls sit under.
     call: String,
     running: bool,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct PriorTurns {
-    pub messages: usize,
-    pub joined: Vec<usize>,
-}
-
-impl PriorTurns {
-    pub fn turns(&self) -> usize {
-        self.messages.saturating_sub(self.joined.len())
-    }
 }
 
 #[derive(Debug, Clone)]

@@ -135,6 +135,20 @@ pub(crate) struct SessionRowMutation {
     pub reads: Option<String>,
 }
 
+#[derive(Debug, Default)]
+pub(crate) struct Rewinds {
+    pub any: bool,
+    pub kept: PriorTurns,
+    pub removed: HashSet<String>,
+    pub owed: Vec<PriorTurns>,
+}
+
+pub(crate) struct AskedRewind {
+    pub session_id: String,
+    pub cutoff: i64,
+    pub waiting: Vec<String>,
+}
+
 pub(crate) struct Rewind {
     pub removed: Vec<StoredEvent>,
     pub stops: Vec<SessionStop>,
@@ -1436,6 +1450,37 @@ impl Db {
         Ok(prior)
     }
 
+    pub(crate) fn session_rewinds(&self, session_id: &str) -> Result<Rewinds> {
+        let kept = self.prior_turns(session_id)?;
+        let marks: Vec<(String, String)> = self.with(|conn| {
+            conn.prepare(
+                "SELECT kind, payload FROM session_events
+                 WHERE session_id = ?1 AND kind IN ('init', 'rewound')
+                 ORDER BY seq",
+            )?
+            .query_map(params![session_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect()
+        })?;
+        Ok(marks.into_iter().fold(
+            Rewinds {
+                kept,
+                ..Rewinds::default()
+            },
+            |mut rewinds, (kind, payload)| {
+                rewinds.owed.clear();
+                if kind == "rewound"
+                    && let Ok(SessionEvent::Rewound { removed, owed, .. }) =
+                        decode_raw_event(&payload)
+                {
+                    rewinds.any = true;
+                    rewinds.removed.extend(removed);
+                    rewinds.owed = owed;
+                }
+                rewinds
+            },
+        ))
+    }
+
     pub fn session_turn_log(&self, id: &str) -> Result<Vec<SessionLogEntry>> {
         let rows = self.with(|conn| {
             conn.prepare(
@@ -1525,6 +1570,50 @@ impl Db {
         })
     }
 
+    pub(crate) fn ask_rewind(
+        &self,
+        session_id: &str,
+        cutoff: i64,
+        waiting: &[String],
+    ) -> Result<()> {
+        let waiting = serde_json::json!(waiting).to_string();
+        self.with(|conn| {
+            conn.execute(
+                "INSERT OR REPLACE INTO asked_rewinds (session_id, cutoff, waiting, asked_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![session_id, cutoff, waiting, now_ms()],
+            )
+            .map(drop)
+        })
+    }
+
+    pub(crate) fn drop_asked_rewind(&self, session_id: &str) -> Result<()> {
+        self.with(|conn| drop_asked_rewind(conn, session_id))
+    }
+
+    // WHY: a server from before this table can have gone on with the chat, whose new turns stay.
+    pub(crate) fn asked_rewinds(&self) -> Result<Vec<AskedRewind>> {
+        self.with(|conn| {
+            conn.execute(
+                "DELETE FROM asked_rewinds WHERE EXISTS (
+                   SELECT 1 FROM session_events e
+                    WHERE e.session_id = asked_rewinds.session_id
+                      AND e.kind = 'userMessage' AND e.created_at > asked_at)",
+                [],
+            )?;
+            conn.prepare("SELECT session_id, cutoff, waiting FROM asked_rewinds")?
+                .query_map([], |row| {
+                    let waiting: String = row.get("waiting")?;
+                    Ok(AskedRewind {
+                        session_id: row.get("session_id")?,
+                        cutoff: row.get("cutoff")?,
+                        waiting: serde_json::from_str(&waiting).unwrap_or_default(),
+                    })
+                })?
+                .collect()
+        })
+    }
+
     pub(crate) fn rewind_session_events(
         &self,
         session_id: &str,
@@ -1536,6 +1625,7 @@ impl Db {
         self.with_core(|conn| {
             let tx = conn.unchecked_transaction()?;
             let (removed, stops) = cut_from(&tx, session_id, cutoff)?;
+            drop_asked_rewind(&tx, session_id)?;
             let boundary = boundary_of(&removed);
             let applied = apply_event(
                 &tx,
@@ -2084,6 +2174,14 @@ fn cut_from(
     }
     drop_reply_pieces(tx, session_id)?;
     Ok((removed, stops))
+}
+
+fn drop_asked_rewind(conn: &Connection, session_id: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        "DELETE FROM asked_rewinds WHERE session_id = ?1",
+        params![session_id],
+    )
+    .map(drop)
 }
 
 fn release_held(conn: &Connection, session_id: &str, nonce: &str) -> rusqlite::Result<()> {

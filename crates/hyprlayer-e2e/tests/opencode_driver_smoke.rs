@@ -116,7 +116,7 @@ impl Live {
         let model = free_model(&server).await;
         println!("model: {model}");
         let cwd = cwd.to_string_lossy().into_owned();
-        let (driver, events) = OpenCodeDriver::spawn(server, &cwd, Some(model), None)
+        let (driver, events) = OpenCodeDriver::spawn(server, &cwd, Some(model), None, None)
             .await
             .expect("open an opencode session");
         Self {
