@@ -8,7 +8,7 @@ EXTENDS Integers, Sequences, FiniteSets
 CONSTANTS MaxDrops, MaxCrashes, MaxRewinds, MaxStops, MaxTurns,
           Old   \* rules left out: "row", "stop", "gate", "ask", "newid", "removed",
                 \* "early", "ahead", "spent", "unshown", "held", "unstored", "late", "cutonly",
-                \* "forgets"
+                \* "forgets", "reply", "unlogged", "twostep", "mark"
 
 Msgs == {1, 2}
 
@@ -33,6 +33,7 @@ VARIABLES
   taken,      \* the id each message was last taken in under
   spent,      \* the ids of sends the log shows as declined
   removed,    \* what the log's rewinds say they removed
+  takenBack,  \* the ids the log says a rewind or a Stop took back unread
   resets,
   rows,       \* held_messages
   transcript, \* the messages claude's own history holds
@@ -44,7 +45,7 @@ VARIABLES
   drops, crashes, rewinds, stops, turns
 
 deskVars == <<desk, busy, seen, try, chip, late>>
-serverVars == <<up, harness, leftover, inbox, turn, took, unstored, releasing, log, taken, spent, removed, resets, rows>>
+serverVars == <<up, harness, leftover, inbox, turn, took, unstored, releasing, log, taken, spent, removed, takenBack, resets, rows>>
 truth == <<transcript, given, away, revived, remembers, doubled>>
 counts == <<drops, crashes, rewinds, stops, turns>>
 vars == <<deskVars, net, ev, serverVars, truth, counts>>
@@ -58,7 +59,7 @@ Init ==
   /\ try = [m \in Msgs |-> 0] /\ taken = [m \in Msgs |-> 0] /\ spent = {} /\ late = {} /\ net = <<>> /\ ev = <<>>
   /\ up = TRUE /\ harness = "up" /\ leftover = <<>> /\ inbox = <<>> /\ turn = TRUE /\ took = {}
   /\ unstored = <<>> /\ releasing = {} /\ remembers = FALSE
-  /\ log = <<>> /\ removed = {} /\ resets = 0 /\ rows = {}
+  /\ log = <<>> /\ removed = {} /\ takenBack = {} /\ resets = 0 /\ rows = {}
   /\ transcript = {} /\ given = <<>> /\ away = {} /\ revived = FALSE /\ doubled = FALSE
   /\ drops = 0 /\ crashes = 0 /\ rewinds = 0 /\ stops = 0 /\ turns = 0
 
@@ -90,14 +91,14 @@ Launch ==
   /\ turn' = (again /= {}) /\ leftover' = <<>>
 
 Wake ==
-  /\ up /\ harness = "none" /\ Launch
-  /\ UNCHANGED <<deskVars, net, ev, up, unstored, releasing, log, taken, spent, removed, resets, truth, counts>>
+  /\ up /\ harness = "none" /\ releasing = {} /\ Launch
+  /\ UNCHANGED <<deskVars, net, ev, up, unstored, releasing, log, taken, spent, removed, takenBack, resets, truth, counts>>
 
 \* A reservation lapses, or the actor that kept it retires: only the row still says it is there.
 LosesTrack(m) ==
   /\ m \in took \cap In(inbox) /\ took' = took \ {m}
   /\ UNCHANGED <<deskVars, net, ev, up, harness, leftover, inbox, turn, unstored, releasing, log, taken,
-                 spent, removed, resets, rows, truth, counts>>
+                 spent, removed, takenBack, resets, rows, truth, counts>>
 
 \* SessionService::send. A message for an idle claude is echoed, and stored, as it is written.
 Serve ==
@@ -119,7 +120,7 @@ Serve ==
             /\ log' = IF idle /\ m \notin In(log) THEN Append(log, m) ELSE log
             /\ ev' = ev \o (IF idle THEN <<Reply("echo", m, taken')>> ELSE <<>>) \o <<<<"ok", m, id>>>>
             /\ turn' = TRUE
-            /\ UNCHANGED <<up, harness, leftover, unstored, releasing, spent, removed, resets>>
+            /\ UNCHANGED <<up, harness, leftover, unstored, releasing, spent, removed, takenBack, resets>>
   /\ UNCHANGED <<deskVars, transcript, given, away, revived, remembers, counts>>
 
 Reads(m) ==
@@ -135,14 +136,14 @@ ClaudeReads ==
      /\ inbox' = Tail(inbox) /\ turn' = TRUE /\ Reads(m)
      /\ rows' = IF m \in In(log) \/ "unstored" \in Old THEN rows \ {m} ELSE rows
      /\ unstored' = IF m \in In(log) THEN unstored ELSE Append(unstored, m)
-  /\ UNCHANGED <<deskVars, net, ev, up, harness, leftover, took, releasing, log, taken, spent, removed, resets, counts>>
+  /\ UNCHANGED <<deskVars, net, ev, up, harness, leftover, took, releasing, log, taken, spent, removed, takenBack, resets, counts>>
 
 \* The actor stores the echo; held::read then drops the row.
 Stores ==
   /\ unstored /= <<>> /\ unstored' = Tail(unstored)
   /\ LET m == Head(unstored) IN
      /\ log' = Append(log, m) /\ rows' = rows \ {m} /\ ev' = Tell(<<Reply("echo", m, taken)>>)
-  /\ UNCHANGED <<deskVars, net, up, harness, leftover, inbox, turn, took, releasing, taken, spent, removed, resets,
+  /\ UNCHANGED <<deskVars, net, up, harness, leftover, inbox, turn, took, releasing, taken, spent, removed, takenBack, resets,
                  truth, counts>>
 
 \* What waits is taken in next, or given back, which the desktop can hear after the turn's end. A
@@ -159,7 +160,7 @@ TurnEnds(declines) ==
      /\ rows' = IF declines THEN rows \ waits ELSE rows
   /\ In(inbox) \cap In(log) = {}
   /\ turn' = FALSE /\ turns' = turns + 1
-  /\ UNCHANGED <<deskVars, net, up, harness, leftover, unstored, releasing, log, taken, removed, resets, truth, drops,
+  /\ UNCHANGED <<deskVars, net, up, harness, leftover, unstored, releasing, log, taken, removed, takenBack, resets, truth, drops,
                  crashes, rewinds, stops>>
 
 Ask(S, tries, at) ==
@@ -172,14 +173,15 @@ Refused(S, chips) ==
 
 \* The log read again: settle_folded, then settle_unconfirmed, which asks again under the same id. A
 \* send whose own reply is still to come is asked about after it (send_receipts, reask).
-Reload(over, unanswered) ==
-  LET sent == {m \in Msgs : chip[m] = "sent"}
+Reload(over, unanswered, backs) ==
+  LET sent == {m \in Msgs : chip[m] = "sent" /\ <<m, try[m]>> \notin backs}
       shown == {m \in sent \cap In(log) : taken[m] = try[m]}
       cut == IF "removed" \in Old THEN {} ELSE {m \in sent \cap removed : taken[m] = try[m]}
       back == {m \in sent \ (shown \cup cut) : <<m, try[m]>> \in spent}
       ask == IF "ask" \in Old THEN {} ELSE sent \ (shown \cup cut \cup back)
       waits == IF "early" \in Old THEN {} ELSE ask \cap unanswered
-      held == [m \in Msgs |-> IF m \in shown \cup cut THEN "gone" ELSE IF m \in back THEN "queued" ELSE chip[m]]
+      held == [m \in Msgs |-> IF chip[m] = "sent" /\ m \notin sent THEN "back"
+                               ELSE IF m \in shown \cup cut THEN "gone" ELSE IF m \in back THEN "queued" ELSE chip[m]]
       first == Refused(ask \ waits, held)
   IN
   /\ chip' = [m \in Msgs |-> IF m \in first THEN "sent" ELSE held[m]] /\ try' = Anew(first)
@@ -196,7 +198,7 @@ DeskReads ==
      IN
      IF kind = "rewound"
        THEN Reload(net, {net[i].m : i \in 1..Len(net)}
-                        \cup {e[2] : e \in {f \in In(Tail(ev)) : f[1] \in {"ok", "refused"}}})
+                        \cup {e[2] : e \in {f \in In(Tail(ev)) : f[1] \in {"ok", "refused"}}}, takenBack)
      ELSE
        /\ chip' = CASE m = 0 \/ ~mine \/ chip[m] /= "sent" \/ kind = "ok" ->
                            [n \in Msgs |-> IF n \in first THEN "sent" ELSE chip[n]]
@@ -219,7 +221,7 @@ LinkDrops ==
 \* A resume launches a harness when none runs.
 Reconnects ==
   /\ desk = "off" /\ up /\ harness = "up"
-  /\ desk' = "on" /\ Reload(<<>>, {})
+  /\ desk' = "on" /\ Reload(<<>>, {}, IF "reply" \in Old THEN {} ELSE takenBack)
   /\ UNCHANGED <<ev, serverVars, truth, counts>>
 
 \* A clean stop ends claude. One that outlives a crash reads on until the next server ends it.
@@ -229,26 +231,26 @@ ServerStops(clean) ==
   /\ harness' = "none" /\ leftover' = IF clean THEN <<>> ELSE inbox
   /\ inbox' = <<>> /\ turn' = FALSE /\ took' = {} /\ net' = <<>> /\ ev' = <<>>
   /\ unstored' = <<>> /\ releasing' = {}
-  /\ UNCHANGED <<busy, seen, chip, late, try, log, taken, spent, removed, resets, rows, truth, drops, rewinds, stops, turns>>
+  /\ UNCHANGED <<busy, seen, chip, late, try, log, taken, spent, removed, takenBack, resets, rows, truth, drops, rewinds, stops, turns>>
 
 LeftoverReads ==
   /\ leftover /= <<>> /\ leftover' = Tail(leftover) /\ Reads(Head(leftover))
   /\ UNCHANGED <<deskVars, net, ev, up, harness, inbox, turn, took, unstored, releasing, log, taken, spent,
-                 removed, resets, rows, counts>>
+                 removed, takenBack, resets, rows, counts>>
 
 \* reap_orphans, then settle_read: what a leftover read goes into the log, as if this server had heard.
 ServerStarts ==
   /\ ~up /\ up' = TRUE /\ leftover' = <<>>
   /\ LET read == IF "unshown" \in Old THEN {} ELSE rows \cap transcript IN
      /\ rows' = rows \ read /\ log' = log \o InOrder(read \ In(log))
-  /\ UNCHANGED <<deskVars, net, ev, harness, inbox, turn, took, unstored, releasing, taken, spent, removed, resets,
+  /\ UNCHANGED <<deskVars, net, ev, harness, inbox, turn, took, unstored, releasing, taken, spent, removed, takenBack, resets,
                  truth, counts>>
 
 \* Another device rewinds to before the log's k+1st message. What waits is taken back from claude and
 \* declined, then claude rewinds in place, or refuses and nothing is cut. With nothing waiting, one
 \* that refuses is relaunched on the conversation it had, and the desktop says so. What a leftover
 \* read unshown came later, so it is cut too. "cutonly" cuts the log all the same, and relaunches.
-\* The boundary carries on the declines it cuts ("forgets" drops them).
+\* The boundary carries on what an earlier one it cuts says was declined or taken back ("forgets" drops it).
 Rewind(k, takes) ==
   /\ up /\ harness = "up" /\ unstored = <<>> /\ rewinds < MaxRewinds
   /\ rewinds' = rewinds + 1
@@ -265,7 +267,9 @@ Rewind(k, takes) ==
      /\ resets' = IF cuts THEN resets + 1 ELSE resets
      /\ log' = IF cuts THEN kept ELSE log
      /\ removed' = IF cuts THEN removed \cup past ELSE removed
-     /\ away' = IF cuts THEN away \cup past ELSE away
+     /\ away' = IF cuts THEN away \cup past \cup back ELSE away
+     /\ takenBack' = IF cuts THEN (IF "forgets" \in Old THEN {} ELSE takenBack) \cup {<<m, taken[m]>> : m \in back}
+                      ELSE takenBack
      /\ given' = IF cuts /\ ~relaunch THEN Keep(given, In(kept)) ELSE given
      /\ transcript' = IF cuts /\ ~relaunch THEN transcript \cap In(kept) ELSE transcript
      /\ remembers' = (remembers \/ (relaunch /\ waits /= {} /\ In(given) \cap past /= {}))
@@ -282,24 +286,51 @@ Rewind(k, takes) ==
   /\ UNCHANGED <<deskVars, net, up, harness, leftover, unstored, releasing, taken, revived, doubled, drops, crashes,
                  stops, turns>>
 
-\* What waits comes back to the composer, and a message on show is the turn the Stop cuts.
-Stop ==
+\* Before the cut's record was one write with the cut ("twostep"): a crash between them.
+RewindTorn(k) ==
+  /\ "twostep" \in Old /\ up /\ harness = "up" /\ unstored = <<>> /\ rewinds < MaxRewinds /\ crashes < MaxCrashes
+  /\ In(inbox) \ In(log) = {}
+  /\ rewinds' = rewinds + 1 /\ crashes' = crashes + 1
+  /\ log' = SubSeq(log, 1, k) /\ away' = away \cup In(SubSeq(log, k + 1, Len(log)))
+  /\ spent' = {} /\ removed' = {} /\ takenBack' = {}
+  /\ up' = FALSE /\ desk' = "off" /\ harness' = "none" /\ leftover' = <<>> /\ inbox' = <<>> /\ turn' = FALSE
+  /\ took' = {} /\ net' = <<>> /\ ev' = <<>> /\ releasing' = {}
+  /\ UNCHANGED <<busy, seen, chip, late, try, unstored, taken, resets, rows, transcript, given, revived, remembers,
+                 doubled, drops, stops, turns>>
+
+\* What waits comes back to the composer, and a message on show is the turn the Stop cuts. "lost": the
+\* link drops before the desktop hears what was taken back, so it does not interrupt the turn. "force"
+\* ends the harness, whose exit puts what waited in the desktop's queue.
+Stop(how) ==
   /\ desk = "on" /\ up /\ harness = "up" /\ stops < MaxStops /\ net = <<>> /\ ev = <<>>
-  /\ stops' = stops + 1
+  /\ how = "lost" => drops < MaxDrops
+  /\ how = "force" => unstored = <<>>
+  /\ stops' = stops + 1 /\ drops' = IF how = "lost" THEN drops + 1 ELSE drops
+  /\ desk' = IF how = "lost" THEN "off" ELSE desk
   /\ LET waits == In(inbox) \ In(log)
-         cut == In(inbox) \cap In(log)
+         cut == IF how = "lost" THEN {} ELSE In(inbox) \cap In(log)
+         kept == "late" \in Old \/ (how = "force" /\ "mark" \in Old)
+         all == IF how = "force" THEN rows ELSE waits \cup cut
      IN
-     /\ chip' = [m \in Msgs |-> IF chip[m] = "queued" \/ (chip[m] = "sent" /\ m \in waits) THEN "back" ELSE chip[m]]
-     /\ rows' = CASE "late" \in Old -> rows [] "stop" \in Old -> rows \ waits [] OTHER -> rows \ In(inbox)
-     /\ releasing' = IF "late" \in Old THEN In(inbox) ELSE {}
-     /\ away' = away \cup cut /\ took' = took \ waits
-  /\ inbox' = <<>> /\ turn' = FALSE /\ busy' = FALSE
-  /\ UNCHANGED <<desk, seen, late, try, net, ev, up, harness, leftover, unstored, log, taken, spent, removed, resets,
-                 transcript, given, revived, remembers, doubled, drops, crashes, rewinds, turns>>
+     /\ chip' = [m \in Msgs |-> CASE chip[m] = "sent" /\ m \in waits /\ how = "stop" -> "back"
+                                  [] chip[m] = "sent" /\ m \in waits /\ how = "force" -> "queued"
+                                  [] chip[m] = "queued" /\ how /= "force" -> "back"
+                                  [] OTHER -> chip[m]]
+     /\ rows' = CASE kept -> rows [] "stop" \in Old -> rows \ waits [] OTHER -> rows \ all
+     /\ releasing' = IF kept THEN all ELSE {}
+     /\ away' = away \cup cut \cup (IF how = "force" THEN {} ELSE waits) /\ took' = took \ waits
+     /\ takenBack' = IF how = "force" \/ "unlogged" \in Old THEN takenBack
+                      ELSE takenBack \cup {<<m, taken[m]>> : m \in waits}
+     /\ spent' = IF how = "force" \/ "unlogged" \in Old THEN spent ELSE spent \cup {<<m, taken[m]>> : m \in waits}
+     /\ inbox' = IF how = "lost" THEN Keep(inbox, In(log)) ELSE <<>>
+  /\ harness' = IF how = "force" THEN "none" ELSE harness
+  /\ turn' = (how = "lost" /\ turn) /\ busy' = (how = "lost" /\ busy)
+  /\ UNCHANGED <<seen, late, try, net, ev, up, leftover, unstored, log, taken, removed, resets,
+                 transcript, given, revived, remembers, doubled, crashes, rewinds, turns>>
 
 Releases ==
   /\ releasing /= {} /\ rows' = rows \ releasing /\ releasing' = {}
-  /\ UNCHANGED <<deskVars, net, ev, up, harness, leftover, inbox, turn, took, unstored, log, taken, spent, removed,
+  /\ UNCHANGED <<deskVars, net, ev, up, harness, leftover, inbox, turn, took, unstored, log, taken, spent, removed, takenBack,
                  resets, truth, counts>>
 
 Quiet ==
@@ -313,7 +344,9 @@ Next ==
   \/ \E d \in BOOLEAN : TurnEnds(d) \/ ServerStops(d)
   \/ \E k \in 0..Len(log), takes \in BOOLEAN : Rewind(k, takes)
   \/ Wake \/ Serve \/ ClaudeReads \/ Stores \/ Releases \/ DeskReads \/ LinkDrops \/ Reconnects \/ LeftoverReads
-  \/ ServerStarts \/ Stop \/ Done
+  \/ \E k \in 0..Len(log) : RewindTorn(k)
+  \/ \E how \in {"stop", "lost", "force"} : Stop(how)
+  \/ ServerStarts \/ Done
 
 Spec == Init /\ [][Next]_vars
 
@@ -338,6 +371,6 @@ RewindReachesClaude == ~remembers
 TypeOK ==
   /\ desk \in {"on", "off"} /\ harness \in {"none", "up"} /\ {busy, up, turn, revived, remembers, doubled} \subseteq BOOLEAN
   /\ chip \in [Msgs -> {"new", "queued", "sent", "gone", "back"}]
-  /\ took \subseteq Msgs /\ rows \subseteq Msgs /\ removed \subseteq Msgs /\ late \subseteq Msgs /\ away \subseteq Msgs
+  /\ took \subseteq Msgs /\ rows \subseteq Msgs /\ removed \subseteq Msgs /\ takenBack \subseteq Msgs \X Nat /\ late \subseteq Msgs /\ away \subseteq Msgs
   /\ transcript \subseteq Msgs /\ In(log) \subseteq Msgs /\ In(inbox) \subseteq Msgs
 =============================================================================

@@ -1078,7 +1078,6 @@ impl ActorState {
         let created_at = applied.created_at();
         let rev = match applied {
             ApplySessionEventOutcome::Applied { rev: Some(rev), .. } => rev,
-            // Already applied, or the session row was missing: bump directly.
             _ => self.bump_reset_rev().await,
         };
         let delivery = SessionDelivery {

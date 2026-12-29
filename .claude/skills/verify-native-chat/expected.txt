@@ -642,15 +642,15 @@ FAIL KeptSends-early.NothingStuck  # a send is asked about while its own reply i
 FAIL KeptSends-early.ReadOnce  # the first is refused and sent anew, the second is taken in
 FAIL KeptSends-early.InTypedOrder  # the same message, after a later one
 FAIL KeptSends-early.TakenBackStays  # the same, with a rewind
-FAIL KeptSends-early.ReadIsShown  # the same: the log shows it once, and a rewind takes that one
+PASS KeptSends-early.ReadIsShown
 PASS KeptSends-early.RewindReachesClaude
 PASS KeptSends-forgets.TypeOK
 PASS KeptSends-forgets.NothingLost
 FAIL KeptSends-forgets.NothingStuck  # a second rewind cuts the first one's decline, and the old id is taken in again
 FAIL KeptSends-forgets.ReadOnce  # the same message, sent anew by its desktop too
 FAIL KeptSends-forgets.InTypedOrder  # the same
-PASS KeptSends-forgets.TakenBackStays
-FAIL KeptSends-forgets.ReadIsShown  # the same
+FAIL KeptSends-forgets.TakenBackStays  # a taken-back message is asked about again under its old id, and taken in
+PASS KeptSends-forgets.ReadIsShown
 PASS KeptSends-forgets.RewindReachesClaude
 PASS KeptSends-gate.TypeOK
 PASS KeptSends-gate.NothingLost
@@ -666,7 +666,7 @@ PASS KeptSends-held.NothingStuck
 FAIL KeptSends-held.ReadOnce  # the code before the fix: the server forgot the id, and gives claude the message it still holds a row for again
 FAIL KeptSends-held.InTypedOrder  # the same
 PASS KeptSends-held.TakenBackStays
-FAIL KeptSends-held.ReadIsShown  # the same: the first read drops the row of the second
+PASS KeptSends-held.ReadIsShown
 PASS KeptSends-held.RewindReachesClaude
 PASS KeptSends-late.TypeOK
 PASS KeptSends-late.NothingLost
@@ -676,13 +676,21 @@ FAIL KeptSends-late.InTypedOrder  # the message below, after a later one
 FAIL KeptSends-late.TakenBackStays  # the code before the fix: a crash right after a Stop leaves the row, and the next launch gives the message again
 PASS KeptSends-late.ReadIsShown
 PASS KeptSends-late.RewindReachesClaude
+PASS KeptSends-mark.TypeOK
+PASS KeptSends-mark.NothingLost
+PASS KeptSends-mark.NothingStuck
+PASS KeptSends-mark.ReadOnce
+PASS KeptSends-mark.InTypedOrder
+FAIL KeptSends-mark.TakenBackStays  # the code before the fix: a crash right after a force stop's mark leaves the row, and the next launch gives the message again
+PASS KeptSends-mark.ReadIsShown
+PASS KeptSends-mark.RewindReachesClaude
 PASS KeptSends-newid.TypeOK
 PASS KeptSends-newid.NothingLost
 FAIL KeptSends-newid.NothingStuck  # the server takes in a message it has
 FAIL KeptSends-newid.ReadOnce  # the same message, given again
 FAIL KeptSends-newid.InTypedOrder  # the same
 FAIL KeptSends-newid.TakenBackStays  # the same, after a Stop or a rewind
-FAIL KeptSends-newid.ReadIsShown  # the same
+PASS KeptSends-newid.ReadIsShown
 PASS KeptSends-newid.RewindReachesClaude
 PASS KeptSends-removed.TypeOK
 PASS KeptSends-removed.NothingLost
@@ -692,6 +700,14 @@ FAIL KeptSends-removed.InTypedOrder  # the same
 FAIL KeptSends-removed.TakenBackStays  # the code before the fix: an away desktop sends again what a rewind removed
 PASS KeptSends-removed.ReadIsShown
 PASS KeptSends-removed.RewindReachesClaude
+PASS KeptSends-reply.TypeOK
+PASS KeptSends-reply.NothingLost
+PASS KeptSends-reply.NothingStuck
+PASS KeptSends-reply.ReadOnce
+PASS KeptSends-reply.InTypedOrder
+FAIL KeptSends-reply.TakenBackStays  # the code before the fix: the link drops before the reply, and the app sends a rewound message on its own
+PASS KeptSends-reply.ReadIsShown
+PASS KeptSends-reply.RewindReachesClaude
 PASS KeptSends-row.TypeOK
 FAIL KeptSends-row.NothingLost  # the code before the fix: the desktop lets go on the echo, and nobody keeps the message until claude reads it
 PASS KeptSends-row.NothingStuck
@@ -705,7 +721,7 @@ PASS KeptSends-spent.NothingLost
 FAIL KeptSends-spent.NothingStuck  # a declined message is taken in again under its old id
 FAIL KeptSends-spent.ReadOnce  # the same message, sent anew by its desktop too
 PASS KeptSends-spent.InTypedOrder
-PASS KeptSends-spent.TakenBackStays
+FAIL KeptSends-spent.TakenBackStays  # the same, after a rewind
 PASS KeptSends-spent.ReadIsShown
 PASS KeptSends-spent.RewindReachesClaude
 PASS KeptSends-stop.TypeOK
@@ -716,6 +732,22 @@ FAIL KeptSends-stop.InTypedOrder  # the message below, after a later one
 FAIL KeptSends-stop.TakenBackStays  # a Stop leaves the row, and the next launch gives the message again
 PASS KeptSends-stop.ReadIsShown
 PASS KeptSends-stop.RewindReachesClaude
+PASS KeptSends-twostep.TypeOK
+PASS KeptSends-twostep.NothingLost
+PASS KeptSends-twostep.NothingStuck
+FAIL KeptSends-twostep.ReadOnce  # what the cut removed is nowhere in the log, and its desktop sends it again
+FAIL KeptSends-twostep.InTypedOrder  # the same
+FAIL KeptSends-twostep.TakenBackStays  # the code before the fix: a crash between a second rewind's cut and its boundary loses what the first took back
+PASS KeptSends-twostep.ReadIsShown
+PASS KeptSends-twostep.RewindReachesClaude
+PASS KeptSends-unlogged.TypeOK
+PASS KeptSends-unlogged.NothingLost
+PASS KeptSends-unlogged.NothingStuck
+PASS KeptSends-unlogged.ReadOnce
+PASS KeptSends-unlogged.InTypedOrder
+FAIL KeptSends-unlogged.TakenBackStays  # the code before the fix: the link drops before a Stop's answer, and the app sends the message it took back
+PASS KeptSends-unlogged.ReadIsShown
+PASS KeptSends-unlogged.RewindReachesClaude
 PASS KeptSends-unshown.TypeOK
 PASS KeptSends-unshown.NothingLost
 PASS KeptSends-unshown.NothingStuck

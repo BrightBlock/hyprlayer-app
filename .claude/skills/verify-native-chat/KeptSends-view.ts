@@ -9,6 +9,7 @@ interface Vars {
   rows: number[];
   unstored: number[];
   releasing: number[];
+  takenBack: [number, number][];
   remembers: boolean;
   given: number[];
 }
@@ -29,7 +30,7 @@ const list = (about: string, messages: number[]) =>
 export const state = (v: Vars) => {
   const mine = v.chip.map((chip, at) => `${at + 1} ${chips[chip] ?? chip}`).join(", ");
   const server = v.up ? `server up, claude ${v.harness === "up" ? "runs" : "is not running"}` : "server down";
-  return `app ${v.desk === "on" ? "connected" : "away"}: ${mine}; ${server}${list("kept", [...v.rows])}${list("claude has yet to read", v.inbox)}${list("a leftover has yet to read", v.leftover)}${list("shown", v.log)}${list("read", v.given)}${list("read, and not yet in the chat", v.unstored)}${list("stopped, and still kept", [...v.releasing])}${v.remembers ? ", claude still knows what a rewind cut" : ""}`;
+  return `app ${v.desk === "on" ? "connected" : "away"}: ${mine}; ${server}${list("kept", [...v.rows])}${list("claude has yet to read", v.inbox)}${list("a leftover has yet to read", v.leftover)}${list("shown", v.log)}${list("read", v.given)}${list("read, and not yet in the chat", v.unstored)}${list("stopped, and still kept", [...v.releasing])}${list("taken back", [...v.takenBack].map(([message]) => message))}${v.remembers ? ", claude still knows what a rewind cut" : ""}`;
 };
 
 export const group = (v: Vars) => (!v.up ? "down" : v.desk === "on" ? "connected" : "away");
@@ -53,7 +54,8 @@ const labels: Record<string, string> = {
   LeftoverReads: "the claude that outlived the server reads a message",
   ServerStarts: "the next server starts",
   Rewind: "another device rewinds",
-  Stop: "you press stop",
+  RewindTorn: "another device rewinds, and the server crashes halfway",
+  Stop: "you press stop or force stop",
 };
 
 export const step = (action: string) => labels[action] ?? action;
