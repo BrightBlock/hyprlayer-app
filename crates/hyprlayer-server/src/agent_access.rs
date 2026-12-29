@@ -152,6 +152,9 @@ pub(crate) fn access(request: &Request) -> Access {
         | Request::TakeOutMergeEntry { workstream_id } => {
             Access::Full(Scope::LeadsWorkstream(workstream_id.clone()))
         }
+        Request::ResumeMergeLineForLead { project_path, .. } => {
+            Access::Full(Scope::Project(project_path.clone()))
+        }
         Request::MergeWorkstreamPr { .. }
         | Request::SetMergeMethod { .. }
         | Request::ApproveMergeGroup { .. }
