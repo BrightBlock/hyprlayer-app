@@ -318,7 +318,7 @@ impl LeadDockView {
             .map(|w| {
                 (
                     w.item.id.clone(),
-                    json!(panel::running_step(w, &sessions, &ptys)),
+                    json!(panel::running_step(&lead, w, &sessions, &ptys)),
                 )
             })
             .collect();

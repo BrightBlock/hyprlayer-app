@@ -586,10 +586,11 @@ impl SessionService<'_> {
             && let Err(e) = self
                 .runtime
                 .workstreams()
-                .resume_building(
+                .resume_building_from_message(
                     &session.workstream_id,
                     session.stage,
                     session.spawn_parent(),
+                    text,
                 )
                 .await
         {

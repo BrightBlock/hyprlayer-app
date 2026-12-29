@@ -1532,6 +1532,19 @@ impl WorkstreamService<'_> {
         Ok(())
     }
 
+    pub async fn resume_building_from_message(
+        &self,
+        id: &str,
+        stage: Stage,
+        parent_session_id: Option<&str>,
+        text: &str,
+    ) -> Result<()> {
+        if crate::pipeline::is_non_building_command(text) {
+            return Ok(());
+        }
+        self.resume_building(id, stage, parent_session_id).await
+    }
+
     pub async fn record_stage(
         &self,
         id: &str,

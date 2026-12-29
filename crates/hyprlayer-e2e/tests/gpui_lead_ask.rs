@@ -11,6 +11,7 @@ use gpui::{
     point, px,
 };
 use hyprlayer_core::models::{AgentControlLevel, PtyAgentState};
+use hyprlayer_core::{Harness, Stage};
 use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::navigation::{Navigation, Route};
 use hyprlayer_desktop::tabs::tree::{SESSION, TabSpec};
@@ -22,6 +23,7 @@ use hyprlayer_e2e::desktop::{Shell, notified, notified_since, painted};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub;
 use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, eventually, json, text};
+use hyprlayer_server::streams::StreamStartOpts;
 
 const SETTLE: Duration = Duration::from_secs(30);
 const PAINT: Duration = Duration::from_secs(10);
@@ -559,6 +561,40 @@ fn gpui_lead_ask() {
     let (val_working, d_val) = shell.wait(SETTLE, |d| step_of(d) == json!("validate"));
     goal_stub::clear(&sandbox, "hold");
 
+    let user_gen_id = io.handle().block_on(async {
+        let (sess, _, stream, events) = client
+            .start_stage_session_stream(
+                step_ws.clone(),
+                Stage::General,
+                "E2E_PERSON_GENERAL".into(),
+                vec![],
+                StreamStartOpts {
+                    harness: Some(Harness::Claude),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("start user general session");
+        goal_stub::control_for(&sandbox, &sess.id, "slow", "");
+        client
+            .launch_and_converse(sess.id.clone())
+            .await
+            .expect("launch user general session");
+        let _ = client.cancel_stream(stream).await;
+        drop(events);
+        sess.id
+    });
+    j.alias(&user_gen_id, "$STRIP_USER_GEN");
+    let user_gen_working =
+        sessions_state(&mut shell, &[(&validator_id, true), (&user_gen_id, true)]);
+    shell.next_frames(2);
+    let user_gen_step = step_of(&shell.dump());
+    goal_stub::clear(&sandbox, &format!("{user_gen_id}/slow"));
+    let _ = io
+        .handle()
+        .block_on(client.interrupt_session(user_gen_id.clone()));
+    let _ = sessions_state(&mut shell, &[(&validator_id, true), (&user_gen_id, false)]);
+
     goal_stub::control_for(&sandbox, &builder_id, "slow", "");
     let _ = io.handle().block_on(step_mcp.call(
         "message_agent",
@@ -624,9 +660,11 @@ fn gpui_lead_ask() {
     ));
 
     j.guard(
-        "Running shows validate for a working validator, build when building overlaps or resumes after validation, and validate (not build) for a working commit agent",
+        "Running shows validate for a working validator even while a person's General chat works, build when Lead building overlaps or resumes after validation, and validate (not build) for a working commit agent",
         val_seen_working
             && val_working
+            && user_gen_working
+            && user_gen_step == json!("validate")
             && both_seen_working
             && both_working
             && only_val_working
@@ -637,6 +675,7 @@ fn gpui_lead_ask() {
             && commit_step_ok,
         json!({
             "valWorking": step_of(&d_val),
+            "userGeneralStep": user_gen_step,
             "bothWorking": step_of(&d_both),
             "backToVal": step_of(&d_back_val),
             "revertedBuild": step_of(&d_reverted),

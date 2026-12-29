@@ -541,6 +541,37 @@ pub fn recover_input(stage: Stage, prompt: &str) -> Option<String> {
     (!input.is_empty()).then(|| input.to_string())
 }
 
+const ROOT_DIRS: &[&str] = &[
+    "tmp",
+    "var",
+    "etc",
+    "usr",
+    "opt",
+    "bin",
+    "sbin",
+    "proc",
+    "sys",
+    "mnt",
+    "srv",
+    "boot",
+    "Users",
+    "Applications",
+    "Library",
+    "System",
+    "Volumes",
+    "private",
+];
+
+pub fn is_non_building_command(text: &str) -> bool {
+    let Some((line, _)) = leading_command(text.trim()) else {
+        return false;
+    };
+    matches!(
+        line.split(' ').next().unwrap_or_default(),
+        "/validate_plan" | "/commit" | "/describe_pr" | "/create_plan" | "/research_codebase"
+    )
+}
+
 /// A first line a CLI's prompt runs as a command (`/name` and arguments), and the text after it.
 /// A trailing `\` is left out: Enter after it is a newline in claude's input, not a submit.
 pub fn leading_command(text: &str) -> Option<(&str, &str)> {
@@ -548,6 +579,7 @@ pub fn leading_command(text: &str) -> Option<(&str, &str)> {
     let line = line.trim_end();
     let name = line.strip_prefix('/')?.split(' ').next()?;
     let named = !name.is_empty()
+        && !ROOT_DIRS.contains(&name)
         && name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':'));

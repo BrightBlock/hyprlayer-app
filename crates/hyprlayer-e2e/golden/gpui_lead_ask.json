@@ -193,9 +193,10 @@
             "commitWorking": true,
             "revertedBuild": "build",
             "storedStage": "implement",
+            "userGeneralStep": "validate",
             "valWorking": "validate"
           },
-          "guard": "Running shows validate for a working validator, build when building overlaps or resumes after validation, and validate (not build) for a working commit agent",
+          "guard": "Running shows validate for a working validator even while a person's General chat works, build when Lead building overlaps or resumes after validation, and validate (not build) for a working commit agent",
           "ok": true
         }
       ],

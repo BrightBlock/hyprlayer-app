@@ -8,7 +8,7 @@ use gpui::{
 use hyprlayer_core::Stage;
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_models::workstream::PrState;
-use hyprlayer_models::{LeadView, PtyAgent, PtyAgentState, SessionState};
+use hyprlayer_models::{AgentCaller, LeadView, PtyAgent, PtyAgentState, SessionState};
 use hyprlayer_server::rpc::WorkstreamView;
 use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
@@ -23,22 +23,39 @@ use crate::navigation::{BoardColumn as Column, column_of};
 
 const STEPS: [&str; 4] = ["plan", "build", "validate", "merged"];
 
+fn lead_spawned(lead: &LeadView, parent: Option<&str>) -> bool {
+    parent.is_some_and(|parent| {
+        lead.session_id.as_deref() == Some(parent) || lead.replaced.iter().any(|id| id == parent)
+    })
+}
+
 pub(super) fn running_step(
+    lead: &LeadView,
     view: &WorkstreamView,
     sessions: &[ActiveSession],
     ptys: &[PtyAgent],
 ) -> &'static str {
     STEPS
-        .get(reached_step(view, sessions, ptys))
+        .get(reached_step(lead, view, sessions, ptys))
         .copied()
         .unwrap_or("merged")
 }
 
 /// `reachedStep`: a working session names the step; an open PR alone is still build.
-fn reached_step(view: &WorkstreamView, sessions: &[ActiveSession], ptys: &[PtyAgent]) -> usize {
+fn reached_step(
+    lead: &LeadView,
+    view: &WorkstreamView,
+    sessions: &[ActiveSession],
+    ptys: &[PtyAgent],
+) -> usize {
     let working: Vec<Stage> = sessions
         .iter()
-        .filter(|a| a.session.workstream_id == view.item.id && a.session.working)
+        .filter(|a| {
+            a.session.workstream_id == view.item.id
+                && a.session.working
+                && (a.session.stage != Stage::General
+                    || lead_spawned(lead, a.session.spawn_parent()))
+        })
         .map(|a| a.session.stage)
         .chain(
             ptys.iter()
@@ -52,7 +69,15 @@ fn reached_step(view: &WorkstreamView, sessions: &[ActiveSession], ptys: &[PtyAg
                                 | PtyAgentState::AwaitingQuestion
                         )
                 })
-                .map(|p| p.stage.unwrap_or(Stage::General)),
+                .filter_map(|p| {
+                    let stage = p.stage.unwrap_or(Stage::General);
+                    (stage != Stage::General
+                        || lead_spawned(
+                            lead,
+                            p.spawned_by.as_ref().and_then(AgentCaller::session_id),
+                        ))
+                    .then_some(stage)
+                }),
         )
         .collect();
     let building = working
@@ -133,12 +158,13 @@ fn stat_list(rows: Vec<(&'static str, String)>, t: Tokens) -> impl IntoElement {
 
 /// `DrivingRow`: the title, its PR, and the four-step progress strip.
 fn driving_row(
+    lead: &LeadView,
     view: &WorkstreamView,
     sessions: &[ActiveSession],
     ptys: &[PtyAgent],
     t: Tokens,
 ) -> AnyElement {
-    let reached = reached_step(view, sessions, ptys);
+    let reached = reached_step(lead, view, sessions, ptys);
     let id = format!("lead-running:{}", view.item.id);
     tracked(
         id,
@@ -460,7 +486,11 @@ impl LeadDockView {
             empty("No workstreams running", t).into_any_element()
         } else {
             div()
-                .children(driving.iter().map(|w| driving_row(w, &sessions, &ptys, t)))
+                .children(
+                    driving
+                        .iter()
+                        .map(|w| driving_row(lead, w, &sessions, &ptys, t)),
+                )
                 .into_any_element()
         };
         let host_section = host.map(|stats| {

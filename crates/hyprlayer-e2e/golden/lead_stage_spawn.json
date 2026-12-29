@@ -235,10 +235,11 @@
             "recoveredCustom": "/custom:review\n\nCheck this",
             "recoveredPlain": "Check this",
             "retriedText": "/custom:review\n\nRetry check",
+            "rootPathComposed": "/validate_plan /tmp is full, check the cleanup",
             "sessionFirstLine": "/custom:review",
             "sessionStage": "validate"
           },
-          "guard": "validate keeps a leading slash command in sessions, PTYs, recover_input, recompose_first_turn and retries while staying stage validate, and still prepends /validate_plan before an absolute path",
+          "guard": "validate keeps a leading slash command in sessions, PTYs, recover_input, recompose_first_turn and retries while staying stage validate, and still prepends /validate_plan before an absolute path or root folder",
           "ok": true
         }
       ],
@@ -263,6 +264,8 @@
         {
           "evidence": {
             "afterCommitMessage": "commit",
+            "afterImplCommitCmd": "validate",
+            "afterLeadValidateCmd": "validate",
             "afterPrMessage": "validate",
             "afterResumeBuild": "implement",
             "afterUserGeneralMessage": "validate",
@@ -270,7 +273,7 @@
             "afterUserImplement": "implement",
             "afterValidate": "validate"
           },
-          "guard": "a person's General chat leaves validate alone, while the Lead's General builder or any Implement session reverts validate to implement unless a PR is open or commit/ship started",
+          "guard": "a person's General chat or non-building slash commands leave validate alone, while the Lead's General builder or any Implement session reverts validate to implement unless a PR is open or commit/ship started",
           "ok": true
         }
       ],

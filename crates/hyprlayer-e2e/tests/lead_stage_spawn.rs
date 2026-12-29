@@ -373,9 +373,16 @@ async fn lead_stage_spawn() {
     let path_id = text(&parsed(&path_spawn), "/sessionId");
     j.alias(&path_id, "$PATH_VALIDATE");
     let path_turn = first_turn(&c, &path_id).await;
+    let root_path_composed = pipeline::compose_prompt(
+        Stage::Validate,
+        "/tmp is full, check the cleanup",
+        "main",
+        &ActionPromptBodies::default(),
+        Harness::Claude,
+    );
 
     j.guard(
-        "validate keeps a leading slash command in sessions, PTYs, recover_input, recompose_first_turn and retries while staying stage validate, and still prepends /validate_plan before an absolute path",
+        "validate keeps a leading slash command in sessions, PTYs, recover_input, recompose_first_turn and retries while staying stage validate, and still prepends /validate_plan before an absolute path or root folder",
         refusal(&custom_spawn) == "ok"
             && parsed(&custom_spawn)["stage"] == json!("validate")
             && custom_turn.starts_with("/custom:review")
@@ -397,7 +404,8 @@ async fn lead_stage_spawn() {
             && recomposed == "/custom:review\n\nCheck this work\n\nRelevant documents:\n- /doc.md"
             && retried_text == "/custom:review\n\nRetry check"
             && refusal(&path_spawn) == "ok"
-            && path_turn.starts_with("/validate_plan /opt/example/plan.md please check"),
+            && path_turn.starts_with("/validate_plan /opt/example/plan.md please check")
+            && root_path_composed == "/validate_plan /tmp is full, check the cleanup",
         json!({
             "sessionStage": parsed(&custom_spawn)["stage"],
             "sessionFirstLine": custom_turn.lines().next().unwrap_or_default(),
@@ -409,6 +417,7 @@ async fn lead_stage_spawn() {
             "recomposed": recomposed,
             "retriedText": retried_text,
             "pathFirstLine": path_turn.lines().next().unwrap_or_default(),
+            "rootPathComposed": root_path_composed,
         }),
     );
 
@@ -595,6 +604,26 @@ async fn lead_stage_spawn() {
     let val3_id = text(&parsed(&val3_spawn), "/sessionId");
     j.alias(&val3_id, "$VAL3_BACK");
     first_turn_done(&c, &val3_id).await;
+    let _ = mcp
+        .call(
+            "message_agent",
+            json!({ "session_id": builder_id, "text": "/validate_plan Check again" }),
+        )
+        .await;
+    let after_lead_validate_cmd = read_stage(&ws_back).await;
+    first_turn_done(&c, &user_impl.id).await;
+    c.send_user_message(
+        user_impl.id.clone(),
+        "/commit".into(),
+        vec![],
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("send /commit to implement session");
+    let after_impl_commit_cmd = read_stage(&ws_back).await;
+
     hyprlayer_core::store::Db::open(&sandbox.app_data.join("hyprlayer.db"))
         .expect("open db")
         .set_workstream_pr(&ws_back, Some(42))
@@ -675,12 +704,14 @@ async fn lead_stage_spawn() {
     let after_commit_message = read_stage(&ws_ship).await;
 
     j.guard(
-        "a person's General chat leaves validate alone, while the Lead's General builder or any Implement session reverts validate to implement unless a PR is open or commit/ship started",
+        "a person's General chat or non-building slash commands leave validate alone, while the Lead's General builder or any Implement session reverts validate to implement unless a PR is open or commit/ship started",
         after_validate == "validate"
             && after_user_general_start == "validate"
             && after_user_general_message == "validate"
             && after_resume_build == "implement"
             && after_user_implement == "implement"
+            && after_lead_validate_cmd == "validate"
+            && after_impl_commit_cmd == "validate"
             && after_pr_message == "validate"
             && after_commit_message == "commit",
         json!({
@@ -689,6 +720,8 @@ async fn lead_stage_spawn() {
             "afterUserGeneralMessage": after_user_general_message,
             "afterResumeBuild": after_resume_build,
             "afterUserImplement": after_user_implement,
+            "afterLeadValidateCmd": after_lead_validate_cmd,
+            "afterImplCommitCmd": after_impl_commit_cmd,
             "afterPrMessage": after_pr_message,
             "afterCommitMessage": after_commit_message,
         }),
