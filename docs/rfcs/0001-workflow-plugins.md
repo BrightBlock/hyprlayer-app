@@ -32,6 +32,7 @@ Every engineering team has its own way of taking a change from idea to productio
 | Borrow one stage from another plugin by reference | Later. Extending a plugin covers a company's case |
 | Permission profiles instead of single permissions | We keep single permissions, one "everything", and honest labels |
 | A flow per workstream, or per folder of a monorepo | Later. The record per workstream leaves room |
+| Only a person, never the Lead, may count a yes with checks not run (Antigravity) | A Lead in full access already merges by itself, and its reason is recorded |
 | Arrows between stages | We keep the list. Both reviewers called it easier to read |
 
 The [review of the first draft](0001-review.md) is a separate, older record.
@@ -76,7 +77,7 @@ Take one rule: *code merges only after an agent that did not write it has checke
 
 ### Plugins
 
-A plugin is a versioned folder of skills plus one file that describes the flow. Hyprlayer reads the file and never executes it. A plugin starts from nothing unless it extends one other plugin. A company can extend pstack, add its own review and keep getting pstack's updates. A repo and a user can change single things on top. The formats and the rules for layers are in [the structure](0001-structure.md).
+A plugin is a versioned folder of skills plus one file that describes the flow. Hyprlayer reads the file and never executes it. A plugin starts from nothing unless it extends one other plugin. A company can extend pstack, add its own review and keep getting pstack's updates. A repo and a user can change single things on top. Extra instructions (`also`) never drop anyone's permissions. Only a new `skill` or `prompt` does. The formats and the rules for layers are in [the structure](0001-structure.md).
 
 **Our own plugin** is built in, always installed, the default and the fallback. The skills it names stay with the `hyprlayer` command-line tool, because people use them without the app. The plugin states the oldest skill release it works with. A Commit or Ship prompt the user has edited carries over as that stage's `prompt`, in every project. It replaces the skill, as it does today. A few behaviours stay in Hyprlayer's code for our own skills only, and the last list under Phases names them.
 
@@ -95,24 +96,25 @@ Hyprlayer keeps a record for every run of a stage in a workstream. It holds:
 "The code" means the branch's own changes against its base, committed or not. Any change to them cancels a yes. Two things do not:
 
 - **Committing** what was reviewed.
-- **Bringing in the base branch**, when git does it without a conflict. Hyprlayer repeats the merge from the reviewed code and checks that the result is the same. A conflict resolved by hand cancels the yes.
+- **Bringing in the base branch**, by merge or rebase, when git does it without a conflict. Hyprlayer repeats it from the reviewed code and checks that the result is the same. A conflict resolved by hand cancels the yes.
 
-A yes therefore does not cover how the branch works with newer code in the base. The merge queue tests that combination. The plain **Merge** button does not.
+Plans and reports that a stage writes are not "the code". A yes does not cover how the branch works with newer code in the base. The merge queue tests that combination. The plain **Merge** button does not.
 
 The place in the flow comes from these records. They are stored by the server and survive a restart.
 
 | What happens | What the record says |
 |---|---|
-| A review says no | The findings go to the stage it names, usually Implement, which now **needs work**. Only a new run that changes the code clears that |
+| A review says no | The findings go to the stage it names, usually Implement, which now **needs work**. A new run that changes the code clears that. So does a new review of the same code that says yes, for example once a missing check has been run |
 | The code changes after a yes | The yes is cancelled and stays in history. The review lights up again |
+| You change what a review runs, or a **Move** does | Its earlier yes stops counting |
 | A review finishes on older code | It goes to history and never counts |
 | A review says yes, but could not run some checks | **Yes, 2 checks not run**. It does not pass by itself. A person decides, or the Lead when it runs in full access, and the reason is recorded |
-| Two reviews in one flow | Both need a yes on the current code |
+| Two reviews in one flow | Both need a yes on the current code. A review in `anytime`, or turned `off`, holds neither a merge nor a plan |
 | A second no while work is already sent back | It joins the open one. Implement gets both lists |
 | A stage is skipped, or a no is accepted | **Skipped** and **accepted anyway** are their own records. Neither reads as passed. The Lead may skip, with a reason, but only a person can accept a no |
 | The branch had commits or a pull request before the stage ran | **Already there**, not passed. A person can count it |
 
-**Send to Implement** goes on in the last Implement chat, as it does today, because that agent knows the work. If that chat is archived or its engine is unavailable, a new one starts with the findings. The user can always choose a new one.
+**Send to Implement** goes on in the last Implement chat, as it does today, because that agent knows the work. A new chat starts instead if that one is archived, its engine is unavailable, or its skill, instructions or permissions are no longer the stage's. The user can always choose a new one.
 
 ### How a stage reports its result
 
@@ -129,7 +131,7 @@ The tool writes only to the caller's own run. It must therefore work where other
 | OpenCode | In a terminal. Not in chat, where all sessions share one server process |
 | Any engine, with agent tools set to off | No |
 
-**Where the tool is missing**, the agent ends its last reply with a short fixed block instead. Hyprlayer reads only the end of the final reply of that run, so a quoted or older report never counts.
+**Where the tool is missing**, the agent ends its last reply with a short fixed block instead. Hyprlayer reads only the end of the final reply of that run, and the block must carry a short code given to that run, so a quoted or older one can't match.
 
 **When no result comes**, the stage shows "Validate hasn't reported yet", with buttons to ask for it, decide yourself, run it again or skip. It is not shown as a failure, because the agent may have ended its turn on a question. A goal asks once by itself, then records an error. When a yes has checks that were not run, a goal pauses until someone decides.
 
@@ -141,7 +143,7 @@ Hyprlayer marks a plan implemented when every review in the flow has said yes on
 
 ### Permissions
 
-A stage's permissions are single answers of yes, ask or no: edit, run commands, use the network, commit, push, and open pull requests. "Everything" means full access. The keys and how they overlap are in [the structure](0001-structure.md#6-permissions-honestly).
+A stage's permissions are single answers of yes, ask or no: edit, run commands, use the network, commit, push, and open pull requests. "Everything" is shorthand for all six keys and merges key by key, so questions stop only while no key says `ask`. The keys and how they overlap are in [the structure](0001-structure.md#6-permissions-honestly).
 
 `launch_policy`, the one function that turns a stage into engine settings today, translates them. The engines differ in what they can hold:
 
@@ -171,7 +173,7 @@ Today an agent cannot start another in a higher mode than its own. We recommend 
 
 - It covers that stage, in that project, on the engine shown when the user accepted it.
 - The Lead writes the task. It cannot change the skill, the instructions or the permissions.
-- It cannot move the stage to an engine that holds the permissions less well.
+- It cannot move the stage to an engine that holds the permissions less well. If the accepted engine now holds them less well, for example because its own settings changed, a person confirms first.
 - The accept screen says "The Lead may start this without asking you".
 
 A stage with full access will do what its task says, and the Lead writes the task. That is the risk being accepted.
@@ -189,7 +191,7 @@ How a skill is written and started on each is in [the structure](0001-structure.
 
 A plugin is someone else's instructions running on your code. Hyprlayer does not limit its access. Its job is to make sure you chose it. These are **proposals** for the owner to confirm (choice 4):
 
-1. **Accepting shows the whole result.** The screen lists every stage with its permissions in plain words, full access first, what each layer changed, and any scripts, hooks and tool servers. Hooks and tool servers need their own yes.
+1. **Accepting shows the whole result.** The screen lists every stage with its permissions in plain words, full access first, what each layer changed, added instructions included, and any scripts, hooks and tool servers. Hooks and tool servers need their own yes.
 2. **A yes is to one exact version.** No update applies by itself. Taking one shows what changed and is a new yes, also when only the instructions changed: under "everything", new instructions are new powers.
 3. **A repo can suggest a plugin or changes, and nothing more.** Cloning or switching branches never counts as accepting. The repo's file is read from the base branch, never from a worktree an agent can edit.
 4. **An agent can never accept for the user, the Lead included.** The yes comes from the desktop. No agent tool offers it or can change a stage. The merge queue already refuses its OK to the Lead.
@@ -238,7 +240,7 @@ How strong a gate is depends on where it is checked:
 | A required check that runs elsewhere, such as a build server that repeats the work itself | An agent on the user's machine too, if its login cannot bypass branch protection |
 | Rules in prose | Nothing by force |
 
-So whoever can **publish** a pass decides what it is worth. A check that only repeats what the user's machine told it is still the user's machine talking. Each pass and each waiver names one exact commit. After a clean merge of the base, Hyprlayer posts them again for the new commit. Only a person can **waive** a gate, in the desktop, with a reason shown on the pull request. A waiver ends when the branch's own changes do. The code host's own rules can only be waived there.
+So whoever can **publish** a pass decides what it is worth. A check that only repeats what the user's machine told it is still the user's machine talking. Each pass and each waiver names one exact commit. After a clean merge of the base, Hyprlayer carries over only its own passes and the waivers. A check that runs elsewhere runs again on the new commit. Only a person can **waive** a gate, in the desktop, with a reason shown on the pull request. A waiver ends when the branch's own changes do. The code host's own rules can only be waived there.
 
 Commands from a gate run as the user today. Before a plugin can bring its own, Hyprlayer needs a runner with a separate checkout, a clean environment, no logins and no network by default. The code under test runs in there too.
 
@@ -266,7 +268,7 @@ Commands from a gate run as the user today. Before a plugin can bring its own, H
 
 - **Starting mode.** Plan and Implement accept edits without asking, and the rest ask. On Codex the same difference decides whether commands ask at all.
 - **Plan** on Claude is refused Claude's own planning mode.
-- **Ship** runs as its own Claude agent, may not start skills, and gets a second turn that writes the description.
+- **Ship** runs as its own Claude agent, may not start skills, and gets a second turn that writes the description. That turn belongs to our Ship stage, so an edited Ship prompt keeps it, unless the prompt already writes the description. Today only terminals make that exception, and a chat always runs the turn.
 - **Codex** runs Research, Plan and Commit as two turns: ask first, then act. Commit's wording also differs by engine.
 - **Research on Codex** asks only to leave the sandbox, not before every command.
 - **Implement** gets instructions for review notes in our own format.
