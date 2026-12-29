@@ -8,7 +8,8 @@ on, and a skipped phase two leaves plan mode; Claude's Commit never denied `git 
 · amended 2026-10-16 (goals: the follow-up send path gains a second, persisted arm; codex
 native goals off) · amended 2026-11-11 (mcp__hyprlayer__ read tools are allowed in every
 stage; mutating agent-control verbs are refused for report-only sessions server-side) · amended
-2026-11-30 (a Lead's spawned children get their stage's own tool lists)
+2026-11-30 (a Lead's spawned children get their stage's own tool lists) · amended 2026-12-29
+(Antigravity's stage guard, and bypass in Validate and Commit)
 
 ## Decision
 
@@ -29,6 +30,7 @@ straight to the driver.
 | **claude** | per-command `allowed`/`disallowed` tool lists + a `--agent` | `pipeline::policy_for` (the lists) + `pipeline::agent_for` (Ship) |
 | **codex** | a sandbox + approval `CodexPosture` (no per-command gate) | `capability::codex_posture(stage, mode)` |
 | **opencode** | its own HTTP permission model | none injected — `permission_mode` is informational |
+| **antigravity** | its session modes, a PreToolUse hook, and the asks it sends the driver | `AgyPosture::for_stage(stage, mode)` |
 
 Two related, harness-aware seams sit alongside it:
 
@@ -308,6 +310,19 @@ Two related, harness-aware seams sit alongside it:
   in to it once through `codex login`. A Lead that starts there stays there, since codex keeps
   its thread in that home, so turning on Developer Mode later signs nobody out. That home never holds
   a link: `codex login` logs out whatever its home already reaches, and through a link that is the user.
+- *(Amended 2026-12-29 —)* **Antigravity keeps a stage's limits through a guard.** Only Validate and
+  Commit have one (`antigravity/guard.rs`). Validate refuses file writes, edits outside thoughts,
+  `git commit`, `git push` and workflows, and `thoughts sync` when report-only. Commit refuses `gh`
+  and workflows. The guard's own folder is refused in both.
+  - The guard's hook refuses such a call, and makes agy ask about every shell command.
+  - Outside bypass, a person answers those asks, as before.
+  - In bypass, the driver answers them: it runs the guard's checks again, shell commands included,
+    then allows. The second run is needed because agy lets a call through when a hook crashes or times out.
+  - So these stages never get `--dangerously-skip-permissions`. With it, agy sends no asks, and
+    nothing would stand behind a failed hook. Every other stage in bypass still gets the flag.
+  - The guard reads shell text, as Claude's deny list does. It follows compound commands, `sh -c`,
+    `env`, `eval`, `xargs` and pipes into a shell. It does not follow git aliases, variables,
+    `find -exec`, scripts, `make` or other interpreters, and a shell redirect can still write a file.
 
 ## Rationale
 

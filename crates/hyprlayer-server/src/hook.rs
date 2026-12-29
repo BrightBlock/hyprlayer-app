@@ -6,7 +6,7 @@ use std::path::{Component, Path, PathBuf, Prefix};
 use std::time::Duration;
 
 use hyprlayer_core::antigravity::guard::{
-    AgyGuardPolicy, AgyStageGuard, GuardVerdict, command_base_name, denied_command,
+    AgyGuardPolicy, AgyStageGuard, GuardVerdict, command_base_name, command_line, denied_command,
     evaluate_non_shell_tool,
 };
 use hyprlayer_core::lead::LEAD_SCRATCH_ENV;
@@ -1067,10 +1067,7 @@ pub fn run_stage_guard(policy_path: &Path) -> i32 {
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
 
     let verdict = if tool_name == "run_command" {
-        match args
-            .and_then(|a| a.get("CommandLine").or_else(|| a.get("command")))
-            .and_then(Value::as_str)
-        {
+        match command_line(args) {
             Some(command) => stage_guard_command(&policy, command),
             None => GuardVerdict::Deny("Stage guard could not read the shell command".into()),
         }
@@ -1096,7 +1093,7 @@ fn emit_stage_guard_verdict(verdict: &GuardVerdict) -> i32 {
 
 fn stage_guard_command(policy: &AgyGuardPolicy, command: &str) -> GuardVerdict {
     if policy.stage_guard != AgyStageGuard::None {
-        if let Some(reason) = stage_guard_raw_shell(policy, command, 0) {
+        if let Some(reason) = denied_shell(policy, command) {
             return GuardVerdict::Deny(reason);
         }
         let reason = match policy.stage_guard {
@@ -1114,6 +1111,10 @@ fn stage_guard_command(policy: &AgyGuardPolicy, command: &str) -> GuardVerdict {
         );
     }
     GuardVerdict::Allow
+}
+
+pub fn denied_shell(policy: &AgyGuardPolicy, command: &str) -> Option<String> {
+    stage_guard_raw_shell(policy, command, 0)
 }
 
 fn stage_guard_raw_shell(policy: &AgyGuardPolicy, command: &str, depth: usize) -> Option<String> {

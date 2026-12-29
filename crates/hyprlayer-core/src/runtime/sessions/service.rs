@@ -3344,6 +3344,8 @@ impl SessionService<'_> {
                     permission_mode,
                     posture,
                     policy: guard_policy,
+                    shell_check: (self.runtime.agent_control_endpoint.as_ref())
+                        .map(|endpoint| endpoint.stage_shell_check),
                     prior_thread_tokens,
                     owed,
                     add_dirs,

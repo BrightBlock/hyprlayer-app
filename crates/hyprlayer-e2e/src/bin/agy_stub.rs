@@ -869,6 +869,14 @@ impl AcpState {
             );
             return;
         }
+        if text.contains("E2E_MODE_FLIP") {
+            for mode in ["plan", self.mode.as_str()] {
+                self.emit_update(json!({
+                    "sessionUpdate": "current_mode_update",
+                    "currentModeId": mode,
+                }));
+            }
+        }
         if text.contains("E2E_STATE") {
             let reply = format!(
                 "model={} effort={} mode={} bypass={} sys={} mcp={}",
@@ -1684,6 +1692,8 @@ fn hook_tool_args(tool: &str, arg: &str) -> Value {
         "edit_file" => json!({ "Path": arg, "Target": "old", "Replacement": "new" }),
         "read_file" => json!({ "Path": arg }),
         "run_command" => json!({ "CommandLine": arg }),
+        "notebook_edit" => json!({ "NotebookPath": arg, "NewSource": "test" }),
+        "manage_task" => json!({ "Action": "send_input", "TaskId": "1", "Input": arg }),
         "call_mcp_tool" => {
             let (server, name) = arg.split_once('/').unwrap_or(("other", arg));
             json!({ "ServerName": server, "ToolName": name, "Arguments": {} })

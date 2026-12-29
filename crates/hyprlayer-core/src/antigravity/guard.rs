@@ -75,7 +75,7 @@ impl AgyPosture {
                 } else {
                     "default"
                 },
-                bypass: false,
+                bypass: mode == PermissionMode::BypassPermissions,
                 dont_ask: mode == PermissionMode::DontAsk,
                 stage_guard: AgyStageGuard::Validate,
             },
@@ -87,12 +87,21 @@ impl AgyPosture {
                     | PermissionMode::BypassPermissions => "accept-edits",
                     PermissionMode::Default | PermissionMode::DontAsk => "default",
                 },
-                bypass: false,
+                bypass: mode == PermissionMode::BypassPermissions,
                 dont_ask: mode == PermissionMode::DontAsk,
                 stage_guard: AgyStageGuard::Commit,
             },
             _ => Self::from_permission_mode(mode),
         }
+    }
+
+    // WHY: agy lets a call through when its hook fails, so a guarded stage's asks must reach the driver.
+    pub fn skips_permissions(&self) -> bool {
+        self.bypass && self.stage_guard == AgyStageGuard::None
+    }
+
+    pub fn answers_asks(&self) -> bool {
+        self.bypass && !self.skips_permissions()
     }
 
     pub fn needs_hook(&self) -> bool {
@@ -131,6 +140,8 @@ pub enum AskAction {
     AutoDeny(String),
     AskUser,
 }
+
+pub type ShellCheck = fn(&AgyGuardPolicy, &str) -> Option<String>;
 
 const HOOK_TIMEOUT_SECS: u32 = 30;
 
@@ -246,6 +257,7 @@ pub fn evaluate_non_shell_tool(
 
 pub fn evaluate_permission_ask(
     policy: &AgyGuardPolicy,
+    bypass: Option<ShellCheck>,
     tool_name: &str,
     args: Option<&Value>,
     cwd: &Path,
@@ -261,7 +273,51 @@ pub fn evaluate_permission_ask(
     if policy.dont_ask {
         return AskAction::AutoDeny("Permission denied in dontAsk mode".into());
     }
-    AskAction::AskUser
+    bypass.map_or(AskAction::AskUser, |check| {
+        answer_in_bypass(policy, check, tool_name, args)
+    })
+}
+
+fn answer_in_bypass(
+    policy: &AgyGuardPolicy,
+    check: ShellCheck,
+    tool_name: &str,
+    args: Option<&Value>,
+) -> AskAction {
+    let shell = match tool_name {
+        "" => return AskAction::AskUser,
+        "notebook_edit" if policy.stage_guard == AgyStageGuard::Validate => {
+            return AskAction::AutoDeny("Validate cannot edit notebooks".into());
+        }
+        "run_command" => match command_line(args) {
+            None => return AskAction::AutoDeny("Could not read the shell command".into()),
+            command => command,
+        },
+        "manage_task" => args
+            .and_then(|args| args.get("Input"))
+            .and_then(Value::as_str),
+        _ => None,
+    };
+    shell
+        .and_then(|command| names_guard_folder(policy, command).or_else(|| check(policy, command)))
+        .map_or(AskAction::AutoAllow, AskAction::AutoDeny)
+}
+
+fn names_guard_folder(policy: &AgyGuardPolicy, command: &str) -> Option<String> {
+    let command = command.to_ascii_lowercase();
+    policy
+        .protected_roots
+        .iter()
+        .filter_map(|root| root.file_name()?.to_str())
+        .any(|name| command.contains(&name.to_ascii_lowercase()))
+        .then(|| "Cannot touch Hyprlayer's guard configuration".into())
+}
+
+pub fn command_line(args: Option<&Value>) -> Option<&str> {
+    let args = args?;
+    args.get("CommandLine")
+        .or_else(|| args.get("command"))
+        .and_then(Value::as_str)
 }
 
 pub fn denied_command(policy: &AgyGuardPolicy, program: &str, args: &[&str]) -> Option<String> {

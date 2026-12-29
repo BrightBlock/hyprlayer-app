@@ -270,7 +270,7 @@
             "state": "model=gemini-4-neon effort=high mode=default bypass=false sys=false mcp=hyprlayer",
             "worktreeHasSpace": true
           },
-          "guard": "Validate never passes bypass, uses 30s hook timeout, fails safe on unknown tools, prompts on default-mode allow, and surfaces fail-open shell asks",
+          "guard": "Validate in Default never passes bypass, uses 30s hook timeout, fails safe on unknown tools, prompts on default-mode allow, and surfaces fail-open shell asks",
           "ok": true
         },
         {
@@ -299,11 +299,183 @@
             },
             "state": "model=gemini-4-neon effort=high mode=accept-edits bypass=false sys=false mcp=hyprlayer"
           },
-          "guard": "Commit never passes bypass, denies gh and guard-folder edits, applies accept-edits mode on allow, and surfaces fail-open shell asks",
+          "guard": "Commit in AcceptEdits never passes bypass, denies gh and guard-folder edits, applies accept-edits mode on allow, and surfaces fail-open shell asks",
           "ok": true
         }
       ],
       "step": "stage limits enforce Validate and Commit via PreToolUse hook and driver defense-in-depth with spaces in paths"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "ran": {
+              "compoundShell": {
+                "asks": 0,
+                "reply": "ask-result: allow"
+              },
+              "messagesItsLead": {
+                "asks": 0,
+                "reply": "ask-result: allow"
+              },
+              "read": {
+                "asks": 0,
+                "reply": "hook-allowed"
+              },
+              "shell": {
+                "asks": 0,
+                "reply": "ask-result: allow"
+              },
+              "shellAfterHookCrash": {
+                "asks": 0,
+                "reply": "ask-result: allow"
+              },
+              "thoughtsEdit": {
+                "asks": 0,
+                "reply": "ask-result: allow"
+              },
+              "unknownTool": {
+                "asks": 0,
+                "reply": "ask-result: allow"
+              }
+            },
+            "refused": {
+              "commit": {
+                "asks": 0,
+                "reply": "hook-denied: git commit is disabled in Validate"
+              },
+              "commitAfterHookCrash": {
+                "asks": 0,
+                "reply": "ask-result: deny"
+              },
+              "compoundPush": {
+                "asks": 0,
+                "reply": "hook-denied: git push is disabled in Validate"
+              },
+              "envPush": {
+                "asks": 0,
+                "reply": "hook-denied: git push is disabled in Validate"
+              },
+              "nestedCommit": {
+                "asks": 0,
+                "reply": "hook-denied: git commit is disabled in Validate"
+              },
+              "notebookEdit": {
+                "asks": 0,
+                "reply": "ask-result: deny"
+              },
+              "push": {
+                "asks": 0,
+                "reply": "hook-denied: git push is disabled in Validate"
+              },
+              "pushTypedIntoTask": {
+                "asks": 0,
+                "reply": "ask-result: deny"
+              },
+              "pushWithoutHook": {
+                "asks": 0,
+                "reply": "ask-result: deny"
+              },
+              "shellOnGuardFolder": {
+                "asks": 0,
+                "reply": "ask-result: deny"
+              },
+              "workflow": {
+                "asks": 0,
+                "reply": "hook-denied: Workflows are disabled in Validate"
+              },
+              "worktreeEdit": {
+                "asks": 0,
+                "reply": "hook-denied: Validate can only edit thoughts documents, not files in the worktree"
+              },
+              "write": {
+                "asks": 0,
+                "reply": "hook-denied: Validate is read-only and cannot create or overwrite files"
+              },
+              "writeWithoutHook": {
+                "asks": 0,
+                "reply": "ask-result: deny"
+              }
+            },
+            "shownMode": "bypassPermissions",
+            "skipFlag": false
+          },
+          "guard": "Validate in bypass runs shell commands, reads and other tools with no ask, refuses what the stage denies with or without its hook, and still shows bypass",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "liveError": "failed to parse output of `antigravity`: changing this permission mode requires restarting Antigravity",
+            "switched": [
+              [
+                "default",
+                "default",
+                1
+              ],
+              [
+                "bypassPermissions",
+                "bypassPermissions",
+                0
+              ]
+            ]
+          },
+          "guard": "leaving bypass in Validate asks again and returning to it stops the asks, each through a restart as in other stages",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "ran": {
+              "commit": {
+                "asks": 0,
+                "reply": "ask-result: allow"
+              },
+              "editAfterHookCrash": {
+                "asks": 0,
+                "reply": "ask-result: allow"
+              },
+              "mcpTool": {
+                "asks": 0,
+                "reply": "ask-result: allow"
+              },
+              "push": {
+                "asks": 0,
+                "reply": "ask-result: allow"
+              },
+              "worktreeEdit": {
+                "asks": 0,
+                "reply": "hook-allowed"
+              }
+            },
+            "refused": {
+              "gh": {
+                "asks": 0,
+                "reply": "hook-denied: gh is disabled in Commit"
+              },
+              "ghWithoutHook": {
+                "asks": 0,
+                "reply": "ask-result: deny"
+              },
+              "guardEdit": {
+                "asks": 0,
+                "reply": "hook-denied: Cannot modify Hyprlayer's guard configuration"
+              },
+              "nestedGh": {
+                "asks": 0,
+                "reply": "hook-denied: gh is disabled in Commit"
+              },
+              "workflow": {
+                "asks": 0,
+                "reply": "hook-denied: Workflows are disabled in Commit"
+              }
+            },
+            "shownMode": "bypassPermissions",
+            "skipFlag": false
+          },
+          "guard": "Commit in bypass commits, pushes and edits with no ask, refuses gh, workflows and the guard's own files, and still shows bypass",
+          "ok": true
+        }
+      ],
+      "step": "an agent started in bypass keeps it in Validate and Commit, and each stage's limits hold"
     },
     {
       "guards": [
@@ -402,12 +574,12 @@
               "sessionsAgy": 0
             },
             "modern": {
-              "activeAgy": 4,
+              "activeAgy": 6,
               "binariesHasAgy": true,
               "bootstrapHasAgy": true,
               "bootstrapHasAgyPath": true,
               "bootstrapOverrideHasAgy": false,
-              "sessionsAgy": 5
+              "sessionsAgy": 7
             }
           },
           "guard": "pre-0.11 wire client sees zero Antigravity entries while modern client sees all of them",

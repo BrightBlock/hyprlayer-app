@@ -7,7 +7,7 @@ use hyprlayer_models::session::{
 };
 use serde_json::{Map, Value, json};
 
-use super::guard::{self, AgyGuardPolicy, AgyPosture, AskAction};
+use super::guard::{self, AgyGuardPolicy, AgyPosture, AskAction, ShellCheck};
 use super::stop_note::{Debt, STOP_NOTE, is_own_command};
 use crate::agent::{AskReply, AskTaken, OpenPrompt, declined_message};
 
@@ -153,6 +153,7 @@ pub struct TranslatorOut {
 
 pub struct TranslatorConfig {
     pub policy: AgyGuardPolicy,
+    pub shell_check: Option<ShellCheck>,
     pub posture: AgyPosture,
     pub permission_mode: PermissionMode,
     pub stage: Stage,
@@ -198,6 +199,7 @@ pub struct Translator {
     pub available_variant_ids: HashSet<String>,
     pub available_base_models: HashSet<String>,
     pub policy: AgyGuardPolicy,
+    pub shell_check: Option<ShellCheck>,
     pub posture: AgyPosture,
     pub confirmed_posture: AgyPosture,
     pub requested_mode: PermissionMode,
@@ -241,6 +243,7 @@ impl Translator {
             available_variant_ids: HashSet::new(),
             available_base_models: HashSet::new(),
             policy: config.policy,
+            shell_check: config.shell_check,
             posture: config.posture,
             confirmed_posture: config.posture,
             requested_mode: config.permission_mode,
@@ -1216,6 +1219,7 @@ impl Translator {
 
         match guard::evaluate_permission_ask(
             &self.policy,
+            self.shell_check.filter(|_| self.posture.answers_asks()),
             raw_name,
             merged.raw_input.as_ref(),
             &self.cwd,
