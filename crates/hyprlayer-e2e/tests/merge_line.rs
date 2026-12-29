@@ -458,6 +458,33 @@ async fn merge_line_order() {
         json!({ "taken": titles(&taken, "inLine"), "out": titles(&line[0], "out"),
             "waitsFor": line[0].pointer("/out/0/state/base/title") }),
     );
+
+    j.step("a draft pull request preview is refused as draft");
+    gh.push(&sandbox, "draft", "main", &[("draft", "work\n")]);
+    open_pr(
+        &gh.state,
+        "draft",
+        FakePr {
+            is_draft: true,
+            ..ready(5)
+        },
+    );
+    let draft = workstream(&mut j, &c, &project, "draft").await;
+    let draft_preview = j
+        .call(
+            &c,
+            Request::PreviewMergeJoin {
+                workstream_id: draft.clone(),
+            },
+        )
+        .await
+        .expect("preview_merge_join for draft");
+    let draft_join = join(&mut j, &c, &draft, MergePlace::Back).await;
+    j.guard(
+        "preview and join distinguish draft pull requests from closed ones",
+        draft_preview["refusal"] == json!("draft") && text(&draft_join, "/code") == "merge_draft",
+        json!({ "preview": draft_preview["refusal"], "join": draft_join["code"] }),
+    );
     server.shutdown(&c).await;
     j.finish();
 }
@@ -474,6 +501,8 @@ async fn merge_line_clean_group() {
     }
     let server = Server::start(&sandbox).await;
     let c = server.client();
+    let mut events = c.take_events().expect("the client's runtime events");
+    announce(&mut j, &c).await;
     let project = onboard_and_import(&mut j, &c, &sandbox, &gh.repo).await;
     set_check(&mut j, &c, &project, Some(CHECK)).await;
 
@@ -524,16 +553,46 @@ async fn merge_line_clean_group() {
     );
 
     j.step("one OK merges the group in order, each its own way");
+    let before_merge = c
+        .workstream_pr_status(ids[0].clone())
+        .await
+        .expect("workstream_pr_status before merge");
+    c.set_foreground(false).await.expect("set_foreground false");
     approve(&c, &project, &token(&line)).await.expect("approve");
     let line = until(&c, &project, |line| {
         branches.iter().all(|b| kind(line, b) == "merged")
     })
     .await;
+    let merged_event = events_until(&mut events, IO, |e| {
+        matches!(e, RuntimeEvent::PrStatusChanged { workstream_id, .. } if *workstream_id == ids[0])
+    })
+    .await
+    .last()
+    .is_some_and(|e| {
+        matches!(e, RuntimeEvent::PrStatusChanged { workstream_id, .. } if *workstream_id == ids[0])
+    });
+    let calls_before_read = std::fs::read_to_string(gh.state.join("calls.log"))
+        .unwrap_or_default()
+        .lines()
+        .count();
+    let after_merge = c
+        .workstream_pr_status(ids[0].clone())
+        .await
+        .expect("workstream_pr_status after merge");
+    let calls_after_read = std::fs::read_to_string(gh.state.join("calls.log"))
+        .unwrap_or_default()
+        .lines()
+        .count();
     let log = std::fs::read_to_string(gh.state.join("calls.log")).expect("read the gh calls");
     let asked: Vec<&str> = log.lines().filter(|l| l.starts_with("pr merge")).collect();
     let pinned = asked.iter().all(|l| {
         l.contains("--match-head-commit") && !l.contains("--auto") && !l.contains("--admin")
     });
+    let after_merged = matches!(
+        after_merge,
+        hyprlayer_core::pr::PrLookup::Found { ref pr }
+            if pr.state == hyprlayer_core::pr::PrState::Merged
+    );
     j.guard(
         "GitHub was asked once for each, pinned to its commit, and the target holds all three",
         fake_gh::merges(&gh.state) == ["#1 --squash main", "#2 --merge main", "#3 --rebase main"]
@@ -542,6 +601,21 @@ async fn merge_line_clean_group() {
             && titles(&line, "inLine").is_empty()
             && branches.iter().all(|b| gh.on_main(&sandbox).contains(&b.to_string())),
         json!({ "merges": fake_gh::merges(&gh.state), "pinned": pinned, "main": gh.on_main(&sandbox) }),
+    );
+    j.guard(
+        "while unfocused, the queue passes Merged to the PR cache and notifies without extra GitHub calls",
+        matches!(
+            before_merge,
+            hyprlayer_core::pr::PrLookup::Found { ref pr }
+                if pr.state == hyprlayer_core::pr::PrState::Open
+        ) && merged_event
+            && after_merged
+            && calls_after_read == calls_before_read,
+        json!({
+            "mergedEvent": merged_event,
+            "afterMerged": after_merged,
+            "extraCalls": calls_after_read.saturating_sub(calls_before_read),
+        }),
     );
     j.guard(
         "the last tree was the one checked, so the target needs no run of its own",
@@ -559,6 +633,36 @@ async fn merge_line_clean_group() {
         cleaned,
         json!({ "cleaned": cleaned }),
     );
+
+    j.step("when the PR watcher sees checks finish on a waiting PR, the queue wakes well before 60s");
+    gh.push(&sandbox, "woke", "main", &[("woke", "work\n")]);
+    open_pr(&gh.state, "woke", not_yet(4));
+    let woke = workstream(&mut j, &c, &project, "woke").await;
+    join(&mut j, &c, &woke, MergePlace::Back).await;
+    let waiting = until(&c, &project, |line| {
+        entry(line, "woke")["githubChecksPending"] == json!(true)
+    })
+    .await;
+    c.watch_worktree(Some(woke.clone()))
+        .await
+        .expect("watch_worktree");
+    c.set_foreground(true).await.expect("set_foreground true");
+    let _ = events_until(&mut events, IO, |e| {
+        matches!(e, RuntimeEvent::PrStatusChanged { workstream_id, .. } if *workstream_id == woke)
+    })
+    .await;
+    let started_wait = std::time::Instant::now();
+    open_pr(&gh.state, "woke", ready(4));
+    let woken = until(&c, &project, |line| !token(line).is_empty()).await;
+    let woke_secs = started_wait.elapsed().as_secs_f64();
+    j.guard(
+        "PR watcher wakes the queue on checks passing without waiting for the 60s timer",
+        entry(&waiting, "woke")["githubChecksPending"] == json!(true)
+            && kind(&woken, "woke") == "needs_ok"
+            && woke_secs < 25.0,
+        json!({ "woke": kind(&woken, "woke"), "under25s": woke_secs < 25.0 }),
+    );
+    drop(events);
     server.shutdown(&c).await;
     j.finish();
 }
@@ -646,6 +750,44 @@ async fn merge_line_bad_ones_go_out() {
             && kind(&line, "half2") == "failed",
         json!({ "merges": fake_gh::merges(&gh.state) }),
     );
+
+    j.step("a late conflict at merge time reports Conflict instead of Blocked at GitHub");
+    gh.push(&sandbox, "late", "main", &[("late_shared", "late\n")]);
+    open_pr(&gh.state, "late", ready(7));
+    let late = workstream(&mut j, &c, &project, "late").await;
+    join(&mut j, &c, &late, MergePlace::Back).await;
+    let line = until(&c, &project, |line| !token(line).is_empty()).await;
+    let surprise = gh.aside(&sandbox, &[("late_shared", "surprise\n")]);
+    std::fs::write(gh.state.join(fake_gh::PUSH_FIRST), surprise).expect("push conflicting commit");
+    let mut events = c.take_events().expect("events for late conflict");
+    announce(&mut j, &c).await;
+    approve(&c, &project, &token(&line)).await.expect("approve");
+    let mut saw_blocked = false;
+    let deadline = tokio::time::Instant::now() + MERGES;
+    let late_line = loop {
+        let lines = c
+            .list_merge_lines(project.clone())
+            .await
+            .expect("list_merge_lines");
+        let current = serde_json::to_value(lines.first()).expect("encode line");
+        let k = kind(&current, "late");
+        if k == "blocked" {
+            saw_blocked = true;
+        }
+        if k == "conflict" || tokio::time::Instant::now() > deadline {
+            break current;
+        }
+        let _ = tokio::time::timeout(Duration::from_millis(200), events.recv()).await;
+    };
+    let late_state = entry(&late_line, "late")["state"].clone();
+    j.guard(
+        "a surprise conflicting push on main classifies directly as conflict with its file, never blocked",
+        !saw_blocked
+            && late_state["kind"] == json!("conflict")
+            && late_state["files"] == json!(["late_shared"]),
+        json!({ "sawBlocked": saw_blocked, "state": late_state["kind"], "files": late_state["files"] }),
+    );
+    drop(events);
     server.shutdown(&c).await;
     j.finish();
 }

@@ -108,6 +108,19 @@
         }
       ],
       "step": "taking a base out takes out what sits on it; an archived base leaves it waiting"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "join": "merge_draft",
+            "preview": "draft"
+          },
+          "guard": "preview and join distinguish draft pull requests from closed ones",
+          "ok": true
+        }
+      ],
+      "step": "a draft pull request preview is refused as draft"
     }
   ]
 }
