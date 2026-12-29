@@ -706,6 +706,36 @@
           },
           "guard": "the archived Lead answers, and the one that sits still leads",
           "ok": true
+        }
+      ],
+      "step": "Lead is switched off, and you send to the archived Lead's old chat"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "restored": {
+              "listed": true,
+              "saysReplaced": false,
+              "second": {
+                "child": "ok",
+                "commit": "ok",
+                "runs": true,
+                "sits": true
+              }
+            },
+            "sent": {
+              "movedOn": false,
+              "third": {
+                "child": "ok",
+                "commit": "ok",
+                "runs": true,
+                "sits": true
+              }
+            }
+          },
+          "guard": "the Lead that sits keeps the seat until the restored one gets a message",
+          "ok": true
         },
         {
           "evidence": true,
@@ -713,7 +743,7 @@
           "ok": true
         }
       ],
-      "step": "Lead is switched off, and you send to the archived Lead's old chat"
+      "step": "you restore the archived Lead's chat, then send to it"
     }
   ]
 }

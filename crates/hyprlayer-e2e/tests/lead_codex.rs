@@ -735,7 +735,6 @@ async fn reopened_leads(
         &mcp.call("create_workstream", json!({ "title": "led after off" }))
             .await,
     );
-    drop(mcp);
     let kept = json!({
         "answered": took.is_none(),
         "secondSits": lead_view(j, c).await["sessionId"] == json!(second),
@@ -745,6 +744,53 @@ async fn reopened_leads(
         "the archived Lead answers, and the one that sits still leads",
         kept == json!({ "answered": true, "secondSits": true, "secondCreates": "ok" }),
         kept.clone(),
+    );
+
+    j.step("you restore the archived Lead's chat, then send to it");
+    set_harness(j, c, project, Harness::Claude).await;
+    j.call(
+        c,
+        Request::SetSessionArchived {
+            session_id: third.clone(),
+            archived: false,
+        },
+    )
+    .await
+    .expect("restore the archived Lead");
+    let listed = c
+        .list_sessions(
+            lead_view(j, c).await["workstreamId"]
+                .as_str()
+                .expect("the Lead's workstream")
+                .into(),
+        )
+        .await
+        .expect("sessions")
+        .iter()
+        .any(|s| s.id == *third && s.archived_at.is_none());
+    let replaced = lead_view(j, c).await["replaced"]
+        .as_array()
+        .is_some_and(|ids| ids.contains(&json!(third)));
+    let restored = json!({
+        "listed": listed,
+        "saysReplaced": replaced,
+        "second": leads_on(j, c, &mut mcp, second, child, owned, "restored.txt").await,
+    });
+    drop(mcp);
+    let took = say(c, third, "E2E_AFTER_RESTORE").await;
+    stopped(c, second).await;
+    let mut mcp = lead_mcp(j, sandbox, third, "$THIRD_SEATED_TOKEN").await;
+    let sent = json!({
+        "movedOn": took.is_some(),
+        "third": leads_on(j, c, &mut mcp, third, child, owned, "sent.txt").await,
+    });
+    drop(mcp);
+    let leads = json!({ "sits": true, "runs": true, "child": "ok", "commit": "ok" });
+    j.guard(
+        "the Lead that sits keeps the seat until the restored one gets a message",
+        restored == json!({ "listed": true, "saysReplaced": false, "second": leads })
+            && sent == json!({ "movedOn": false, "third": leads }),
+        json!({ "restored": restored, "sent": sent }),
     );
 }
 
