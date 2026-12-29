@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use hyprlayer_models::{AgentCaller, ClientRef};
 use rusqlite::{Connection, OptionalExtension, params};
 
+use super::sessions::mark_person_stopped;
 use super::{Db, now_ms};
 use crate::error::Result;
 
@@ -149,11 +150,7 @@ pub fn notice_author_id() -> String {
 
 /// One write with the caller's: `to` holds everything once it commits, `from` nothing.
 pub(super) fn take_over(conn: &Connection, from: &str, to: &str) -> rusqlite::Result<LeadHandoff> {
-    let stopped = conn.execute(
-        "UPDATE sessions SET person_stopped_at = ?2 WHERE id = ?1",
-        params![from, now_ms()],
-    )?;
-    if stopped != 1 {
+    if mark_person_stopped(conn, from)? != 1 {
         return Err(rusqlite::Error::QueryReturnedNoRows);
     }
     let moved = move_holdings(conn, from, to)?;

@@ -11,7 +11,7 @@ use super::super::sync::{
 use super::controls::respond_permission;
 use super::delivery::{
     drop_removed, flush_queued_message, hand_back, hand_over, handed_back_by, settle_delivered,
-    settle_unechoed,
+    settle_taken_back, settle_unechoed,
 };
 use super::sync::{pull_now, sync_input};
 use super::{Ctx, Effect, Hold, Link, Pull, SessionEntry, is_awaiting, stamp};
@@ -39,15 +39,22 @@ pub(super) fn receive(entry: &mut SessionEntry, frame: SessionFrame, ctx: &Ctx) 
     );
     match routed {
         Route::Reset => {
-            if let SessionEvent::Rewound { removed, .. } = &item.event {
+            let mut effects = Vec::new();
+            if let SessionEvent::Rewound {
+                removed,
+                taken_back,
+                ..
+            } = &item.event
+            {
                 drop_removed(entry, removed);
+                entry.view.taken_back.extend(taken_back.iter().cloned());
+                effects.extend(settle_taken_back(entry));
             }
             let reset_rev = entry.sync.as_ref().map_or(0, |s| s.reset_rev);
             if item.rev > reset_rev {
-                sync_input(entry, SyncInput::Reset, ctx)
-            } else {
-                Vec::new()
+                effects.extend(sync_input(entry, SyncInput::Reset, ctx));
             }
+            effects
         }
         Route::Apply => apply_synced(entry, &item, ctx),
         Route::Hold => hold_item(
@@ -185,7 +192,7 @@ pub fn apply_event(
         settle_delivered(entry, id, ctx.now);
         settle_unechoed(entry, &HashSet::from([id.as_str()]));
     }
-    let mut effects = Vec::new();
+    let mut effects = settle_taken_back(entry);
     let handed = handed_back_by(event);
     if let Some(which) = &handed {
         let (returned, back) = hand_back(entry, which, true);

@@ -389,6 +389,21 @@ async fn crash_keeps_messages() {
         .await
         .expect("send");
 
+    let (regretted, events) = start(&mut j, &client, &ws, "hello").await;
+    j.alias(&regretted, "$REGRETTED");
+    done(events).await;
+    send(&client, &regretted, "WORKS_ON the build")
+        .await
+        .expect("send");
+    eventually(IO, || stub.reads_of(&regretted, "WORKS_ON") == 1).await;
+    let withdrawn = uuid::Uuid::new_v4().to_string();
+    send_as(&client, &regretted, "TAKEN_BACK by its writer", &withdrawn)
+        .await
+        .expect("send");
+    let taken = client
+        .cancel_queued_message(regretted.clone(), withdrawn.clone())
+        .await;
+
     let crashed = server.crash().await;
     std::fs::write(stub.dir.join("crashed"), "").expect("tell the leftovers");
     eventually(IO, || stub.reads_of(&joined, "READ_UNSAID") == 1).await;
@@ -439,6 +454,18 @@ async fn crash_keeps_messages() {
             "read": stub.reads_of(&joined, "READ_UNSAID"),
             "shown": rows,
         }),
+    );
+
+    j.step("a message its writer took back before the crash stays taken back");
+    eventually(IO, || stub.reads_of(&regretted, "[from hyprlayer]") == 1).await;
+    let asked = send_as(&client, &regretted, "TAKEN_BACK by its writer", &withdrawn).await;
+    tokio::time::sleep(QUIET).await;
+    let given = stub.reads_of(&regretted, "TAKEN_BACK");
+    let rows = user_rows(&mut j, &client, &regretted, "TAKEN_BACK").await;
+    j.guard(
+        "claude is not given it, even when a desktop that missed the answer asks about it",
+        matches!(taken, Ok(true)) && asked.is_ok() && given == 0 && rows == 0,
+        json!({ "taken": taken.ok(), "asked": asked.is_ok(), "read": given, "shown": rows }),
     );
 
     j.step("Retry after a crash during the first message");
@@ -533,7 +560,7 @@ async fn crash_keeps_messages() {
         }),
     );
 
-    j.step("the server crashes right after a Stop");
+    j.step("the server crashes right after a Stop or a Force Stop");
     let mut cut = Vec::new();
     for n in 0..4 {
         let (id, events) = start(&mut j, &client, &ws, "GO_DEAF").await;
@@ -547,7 +574,10 @@ async fn crash_keeps_messages() {
         }
         cut.push(id);
     }
-    let stop = |n: usize| client.interrupt_session(cut[n].clone());
+    let stop = async |n: usize| match n % 2 {
+        0 => client.interrupt_session(cut[n].clone()).await,
+        _ => client.kill_session(cut[n].clone()).await,
+    };
     let stopped = <[_; 4]>::from(tokio::join!(stop(0), stop(1), stop(2), stop(3)));
     let crashed = server.crash().await;
     let (server, client) = boot(&mut j, &sandbox).await;

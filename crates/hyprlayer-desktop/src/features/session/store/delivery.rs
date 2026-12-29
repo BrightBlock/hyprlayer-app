@@ -130,6 +130,9 @@ pub(super) fn confirm(entry: &mut SessionEntry, lost: impl Fn(&QueuedMessage) ->
 }
 
 pub fn reask(entry: &mut SessionEntry, id: &str, ctx: &Ctx) -> Vec<Effect> {
+    if entry.view.taken_back.contains(id) {
+        return settle_taken_back(entry);
+    }
     if !ctx.asks_again || entry.stopped || entry.view.declined.contains(id) {
         return hand_back(entry, &HandBack::Declined(id.to_string()), true).1;
     }
@@ -149,6 +152,32 @@ pub(super) fn drop_removed<'a>(
         |m: &QueuedMessage| (m.client_message_id.as_deref()).is_none_or(|id| !removed.contains(id));
     entry.queued.retain(kept);
     entry.unechoed.retain(kept);
+}
+
+pub(super) fn settle_taken_back(entry: &mut SessionEntry) -> Vec<Effect> {
+    let ids = &entry.view.taken_back;
+    let receipts = &mut entry.send_receipts;
+    let mut mine = |m: &QueuedMessage| {
+        (m.client_message_id.as_ref()).is_some_and(|id| ids.contains(id))
+            && !defer_hand_back(receipts, m)
+    };
+    let (unechoed, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut entry.unechoed)
+        .into_iter()
+        .partition(&mut mine);
+    entry.unechoed = kept;
+    let (queued, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut entry.queued)
+        .into_iter()
+        .partition(mine);
+    entry.queued = kept;
+    drop_rows(entry, &unechoed);
+    let back: Vec<QueuedMessage> = (unechoed.iter().chain(&queued))
+        .filter(|m| !m.cancelling)
+        .map(QueuedMessage::unsent)
+        .collect();
+    (!back.is_empty())
+        .then_some(Effect::Returned(back))
+        .into_iter()
+        .collect()
 }
 
 /// A successor Lead took the message: this session never will. No turn end is coming for what
@@ -199,8 +228,9 @@ pub(super) fn settle_unechoed(entry: &mut SessionEntry, echoed: &HashSet<&str>) 
 }
 
 pub fn settle_folded(entry: &mut SessionEntry, attaching: bool, ctx: &Ctx) -> Vec<Effect> {
+    let mut effects = settle_lost_rewind(entry);
     if !entry.queued.iter().any(QueuedMessage::delivered) && entry.unechoed.is_empty() {
-        return Vec::new();
+        return effects;
     }
     let mut echoed = HashSet::new();
     let mut stored = HashSet::new();
@@ -236,6 +266,7 @@ pub fn settle_folded(entry: &mut SessionEntry, attaching: bool, ctx: &Ctx) -> Ve
     }
     settle_unechoed(entry, &stored.iter().map(String::as_str).collect());
     drop_removed(entry, &entry.view.removed.clone());
+    effects.extend(settle_taken_back(entry));
     // WHY: one sent as its harness was relaunched may be with the new harness, which the server knows.
     if ctx.asks_again && !entry.stopped && (attaching || entry.link == Link::Attached) {
         confirm(entry, |m| m.held_after_seq.is_some_and(|seq| seq < ended));
@@ -245,7 +276,8 @@ pub fn settle_folded(entry: &mut SessionEntry, attaching: bool, ctx: &Ctx) -> Ve
         declined: entry.view.declined.clone(),
         ended,
     };
-    let (returned, mut effects) = hand_back(entry, &which, true);
+    let (returned, back) = hand_back(entry, &which, true);
+    effects.extend(back);
     if returned {
         if entry.view.streaming {
             entry.hold = Hold::HandedBack;
@@ -253,6 +285,26 @@ pub fn settle_folded(entry: &mut SessionEntry, attaching: bool, ctx: &Ctx) -> Ve
         effects.extend(flush_unless_ended(entry, ctx));
     }
     effects
+}
+
+// WHY: a rewind empties this queue into the composer once it is done, and its reply can be lost.
+fn settle_lost_rewind(entry: &mut SessionEntry) -> Vec<Effect> {
+    let reset_rev = entry.sync.as_ref().map(|s| s.reset_rev);
+    if entry
+        .rewinding
+        .take()
+        .is_none_or(|at| reset_rev <= Some(at))
+    {
+        return Vec::new();
+    }
+    let (sent, unsent): (Vec<_>, Vec<_>) = std::mem::take(&mut entry.queued)
+        .into_iter()
+        .partition(QueuedMessage::delivered);
+    entry.queued = sent;
+    (!unsent.is_empty())
+        .then_some(Effect::Returned(unsent))
+        .into_iter()
+        .collect()
 }
 
 // Another device's turn would refuse it as stale, and a starting session may have no harness yet.

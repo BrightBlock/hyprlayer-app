@@ -562,7 +562,145 @@ fn gpui_mid_turn() {
         asked && returned && sent().len() == turns - 1 && given("tenth note") == 1,
         json!({ "chat": brief(&d), "given": given("tenth note") }),
     );
+
+    let told = |state: &str| {
+        let rows = io.handle().block_on(client.get_session_log(id.clone()));
+        let rows = rows.expect("get_session_log");
+        let cut = (rows.iter()).rposition(|r| matches!(r.event, SessionEvent::Rewound { .. }));
+        rows[cut.unwrap_or(0)..]
+            .iter()
+            .filter(|row| matches!(&row.event, SessionEvent::CommandLifecycle { state: s, .. } if s == state))
+            .count()
+    };
+    let times = |d: &Value, note: &str| text(d, "/session/composer/text").matches(note).count();
+    let come_back = |shell: &mut Shell| {
+        shell.link().cut(true);
+        shell.link().stalled.store(false, Ordering::Relaxed);
+        let away = shell.wait(SETTLE, |d| d["session"]["link"] == "detached").0;
+        shell.link().cut(false);
+        away && shell.wait(SETTLE, |d| d["session"]["link"] == "attached").0
+    };
+
+    j.step("this desktop rewinds and the link drops before it hears that it worked");
+    shell.click("composer:input");
+    shell.clear_field();
+    shell.type_text("E2E_SLOW run it");
+    shell.key("enter");
+    let (working, _) = shell.wait(SETTLE, |d| last_kind(d) == Some("tool"));
+    shell.type_text("eleventh note");
+    shell.key("enter");
+    let (waiting, _) = shell.wait(SETTLE, |d| queued(d) == ["eleventh note"]);
+    let reached = shell.wait(SETTLE, |_| given("eleventh note") == 1).0;
+    let turns = sent().len();
+    shell.link().stalled.store(true, Ordering::Relaxed);
+    let asked = rewind_last(&mut shell);
+    let (rewound, _) = shell.wait(SETTLE, |_| {
+        sent().len() == turns - 1 && told("cancelled") == 1
+    });
+    let back = come_back(&mut shell);
+    shell.wait(SETTLE, |d| idle(d) && queued(d).is_empty());
+    shell.wait(QUIET, |_| false);
+    let d = shell.dump();
+    j.guard(
+        "the message is in the composer once and is not sent on its own",
+        working
+            && waiting
+            && reached
+            && asked
+            && rewound
+            && back
+            && queued(&d).is_empty()
+            && times(&d, "eleventh note") == 1
+            && given("eleventh note") == 1
+            && !sent().iter().any(|t| t == "eleventh note"),
+        json!({ "chat": brief(&d), "given": given("eleventh note") }),
+    );
+
+    j.step("another device rewinds while messages of both wait");
+    shell.click("composer:input");
+    shell.clear_field();
+    shell.type_text("E2E_SLOW run it");
+    shell.key("enter");
+    let (working, _) = shell.wait(SETTLE, |d| last_kind(d) == Some("tool"));
+    shell.type_text("twelfth note");
+    shell.key("enter");
+    let (waiting, _) = shell.wait(SETTLE, |d| queued(d) == ["twelfth note"]);
+    io.handle()
+        .block_on(client.send_user_message(
+            id.clone(),
+            "their note".into(),
+            Vec::new(),
+            None,
+            Some("their-note".into()),
+            None,
+        ))
+        .expect("send_user_message");
+    let (reached, _) = shell.wait(SETTLE, |_| {
+        given("twelfth note") == 1 && given("their note") == 1
+    });
+    let events = rewind_to("E2E_SLOW run it");
+    let rewound = events.is_ok();
+    let (returned, _) = shell.wait(SETTLE, |d| {
+        idle(d) && queued(d).is_empty() && times(d, "twelfth note") == 1
+    });
+    shell.wait(QUIET, |_| false);
+    let d = shell.dump();
+    j.guard(
+        "this desktop gets its own back in the composer, once, and nothing of the other's",
+        working
+            && waiting
+            && reached
+            && rewound
+            && returned
+            && queued(&d).is_empty()
+            && times(&d, "twelfth note") == 1
+            && times(&d, "their note") == 0
+            && given("twelfth note") == 1
+            && given("their note") == 1,
+        json!({ "chat": brief(&d), "given": given("twelfth note") }),
+    );
+    drop(events);
     codex_lead_stub::clear_control(&sandbox, "rewind");
+
+    j.step("the link drops after Stop takes a message back and before this desktop hears it");
+    shell.click("composer:input");
+    shell.clear_field();
+    shell.type_text("E2E_WRITES at length");
+    shell.key("enter");
+    let (writing, _) = shell.wait(SETTLE, |d| {
+        d["session"]["streaming"] == true && last_kind(d) == Some("assistant")
+    });
+    shell.type_text("thirteenth note");
+    shell.key("enter");
+    let (waiting, _) = shell.wait(SETTLE, |d| queued(d) == ["thirteenth note"]);
+    shell.wait(QUIET, |_| false);
+    let before = told("withdrawn");
+    shell.link().stalled.store(true, Ordering::Relaxed);
+    let stop = shell.click("composer:stop");
+    let (withdrawn, _) = shell.wait(SETTLE, |_| told("withdrawn") == before + 1);
+    let back = come_back(&mut shell);
+    let (returned, _) = shell.wait(SETTLE, |d| {
+        queued(d).is_empty() && times(d, "thirteenth note") == 1
+    });
+    io.handle()
+        .block_on(client.interrupt_session(id.clone()))
+        .expect("interrupt_session");
+    let (settled, _) = shell.wait(SETTLE, idle);
+    shell.wait(QUIET, |_| false);
+    let d = shell.dump();
+    j.guard(
+        "it is in the composer once, and codex is never given it",
+        writing
+            && waiting
+            && stop
+            && withdrawn
+            && back
+            && returned
+            && settled
+            && times(&d, "thirteenth note") == 1
+            && given("thirteenth note") == 0,
+        json!({ "chat": brief(&d), "given": given("thirteenth note") }),
+    );
 
     shell.quit();
     j.finish();

@@ -11,7 +11,7 @@ use hyprlayer_models::{
 use tokio::sync::{broadcast, mpsc};
 
 use crate::AgentControlEndpoint;
-use crate::agent::{AgentDriver, Harness, Message};
+use crate::agent::{self, AgentDriver, Harness, Message};
 use crate::agents;
 use crate::antigravity::{
     AgyDriver, AgyGuardPolicy, Debt, SpawnConfig as AgySpawnConfig, guard as agy_guard,
@@ -52,7 +52,7 @@ use sha2::{Digest, Sha256};
 
 use super::SessionAttachment;
 use super::followup::{self, Followup, FollowupTurn};
-use super::forwarder::{Answers, Halt, Ingress, messages_of};
+use super::forwarder::{Answers, Halt, Ingress};
 use super::goal_loop::is_idle;
 use super::lead_codex_home::{CodexLeadAuth, LeadCodexHome, auth_mtime, record_last_launch};
 use super::recap;
@@ -800,9 +800,8 @@ impl SessionService<'_> {
         if withdrawn {
             self.runtime
                 .session_actors
-                .release_user_turn(session_id, client_message_id.to_string())
+                .log(session_id, agent::withdrawn(client_message_id))
                 .await;
-            super::held::release(self.runtime, session_id, client_message_id).await;
         }
         Ok(withdrawn)
     }
@@ -3353,22 +3352,30 @@ impl SessionService<'_> {
             }
         }
         let in_place = !waiting.is_empty();
+        let (binary, actors) = (session.harness.as_str(), &self.runtime.session_actors);
         let rewound = self
             .runtime
             .session_actors
-            .rewind(&session_id, cutoff, live, in_place)
+            .rewind(&session_id, cutoff, live, waiting.clone())
             .await;
-        for id in &taken_back {
-            self.runtime.session_actors.decline(&session_id, id).await;
+        // WHY: an app that doesn't know `Rewound.taken_back` learns from this that they went unread.
+        let unread = match &rewound {
+            Ok(outcome) => (waiting.into_iter())
+                .filter(|id| outcome.taken_back.contains(id))
+                .collect(),
+            Err(_) => taken_back,
+        };
+        for id in &unread {
+            actors.log(&session_id, agent::declined(id)).await;
         }
-        super::held::send_dropped(self.runtime, &session_id, taken_back).await;
+        super::held::send_dropped(self.runtime, &session_id, unread).await;
         let outcome = rewound.map_err(|e| {
             if !in_place {
                 return e;
             }
             tracing::info!("session {session_id}: not rewound, with messages waiting: {e}");
             CoreError::RewindRefused {
-                binary: session.harness.as_str().into(),
+                binary: binary.into(),
             }
         })?;
         tracing::debug!(
@@ -3378,10 +3385,6 @@ impl SessionService<'_> {
             live_rewound = outcome.live_rewound,
             "session rewound"
         );
-        for id in outcome.removed.iter().flat_map(messages_of) {
-            super::held::release(self.runtime, &session_id, &id).await;
-        }
-
         if outcome.live_rewound {
             return Ok(RewindSessionOutcome {
                 session,

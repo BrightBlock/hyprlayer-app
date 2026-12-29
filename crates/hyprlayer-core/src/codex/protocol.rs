@@ -325,6 +325,10 @@ impl Translator {
         (cut && !unread.is_empty()).then_some(unread)
     }
 
+    pub fn forget_steers(&mut self) {
+        self.steering.clear();
+    }
+
     pub fn decline_steers(&mut self) -> Vec<SessionEvent> {
         self.steering
             .drain(..)

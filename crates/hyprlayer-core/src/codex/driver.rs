@@ -696,14 +696,9 @@ impl CodexDriver {
             }
             result => result?,
         };
-        let declined = {
-            let mut state = self.link.state();
-            state.rewound_to(ordinal);
-            state.decline_steers()
-        };
-        for event in declined {
-            let _ = self.link.events.send(event);
-        }
+        let mut state = self.link.state();
+        state.rewound_to(ordinal);
+        state.forget_steers();
         Ok(())
     }
 

@@ -113,6 +113,21 @@
       "guards": [
         {
           "evidence": {
+            "asked": true,
+            "read": 0,
+            "shown": 0,
+            "taken": true
+          },
+          "guard": "claude is not given it, even when a desktop that missed the answer asks about it",
+          "ok": true
+        }
+      ],
+      "step": "a message its writer took back before the crash stays taken back"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "carryOn": true,
             "launches": [
               "new alone",
@@ -181,7 +196,7 @@
           "ok": true
         }
       ],
-      "step": "the server crashes right after a Stop"
+      "step": "the server crashes right after a Stop or a Force Stop"
     }
   ]
 }

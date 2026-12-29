@@ -5,7 +5,7 @@ use tokio::sync::broadcast;
 
 use hyprlayer_models::ContextBreakdown;
 pub use hyprlayer_models::agent::Harness;
-use hyprlayer_models::session::{ClientRef, QuestionAnswers};
+use hyprlayer_models::session::{ClientRef, QuestionAnswers, WITHDRAWN};
 
 use crate::antigravity::AgyDriver;
 use crate::claude::{ClaudeDriver, ExitOutcome, PermissionMode, SessionEvent};
@@ -99,6 +99,14 @@ pub(crate) fn declined(client_message_id: &str) -> SessionEvent {
     SessionEvent::CommandLifecycle {
         command_uuid: client_message_id.to_string(),
         state: "cancelled".into(),
+        cause: None,
+    }
+}
+
+pub(crate) fn withdrawn(client_message_id: &str) -> SessionEvent {
+    SessionEvent::CommandLifecycle {
+        command_uuid: client_message_id.to_string(),
+        state: WITHDRAWN.into(),
         cause: None,
     }
 }

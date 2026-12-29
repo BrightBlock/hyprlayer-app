@@ -9,7 +9,7 @@ use hyprlayer_core::{Harness, PermissionMode, SessionEvent, SessionState};
 use hyprlayer_server::streams::SessionFrame;
 
 use super::super::rows::{GOAL_PROMPT, is_auth_exit};
-use super::delivery::{drop_removed, hand_back, resolve};
+use super::delivery::{drop_removed, hand_back, resolve, settle_taken_back};
 use super::dispatch::dispatch;
 use super::restore::{Attached, attached, resume};
 use super::{
@@ -477,6 +477,7 @@ pub fn rewind(entry: &mut SessionEntry, user_turn: u32, ctx: &Ctx) -> Vec<Effect
         .collect();
     entry.link = Link::Resuming;
     entry.reloading = true;
+    entry.rewinding = entry.sync.as_ref().map(|s| s.reset_rev);
     entry.live = false;
     entry.view.state = SessionState::Starting;
     stamp(entry, ctx.now);
@@ -506,6 +507,7 @@ pub fn rewound(
     }
     entry.held.clear();
     entry.reloading = false;
+    entry.rewinding = None;
     entry.link = Link::Attached;
     entry.live = true;
     entry.view.streaming = false;
@@ -516,11 +518,17 @@ pub fn rewound(
     for frame in &replayed {
         if let SessionFrame::Bare(event) | SessionFrame::Item(SessionStreamItem { event, .. }) =
             frame
-            && let SessionEvent::Rewound { removed, .. } = event
+            && let SessionEvent::Rewound {
+                removed,
+                taken_back,
+                ..
+            } = event
         {
             drop_removed(entry, removed);
+            entry.view.taken_back.extend(taken_back.iter().cloned());
         }
     }
+    let mut effects = settle_taken_back(entry);
     let waiting: Vec<QueuedMessage> = entry.queued.drain(..).map(|m| m.unsent()).collect();
     // An unechoed send whose row the cut took would be handed back and sent again.
     let kept: HashSet<String> = (entry.view.items.iter())
@@ -538,10 +546,9 @@ pub fn rewound(
             .is_some_and(|id| kept.contains(id))
     });
     stamp(entry, ctx.now);
-    let mut effects: Vec<Effect> = replayed
-        .into_iter()
-        .flat_map(|frame| dispatch(entry, frame, ctx))
-        .collect();
+    for frame in replayed {
+        effects.extend(dispatch(entry, frame, ctx));
+    }
     if !waiting.is_empty() {
         effects.push(Effect::Returned(waiting));
     }

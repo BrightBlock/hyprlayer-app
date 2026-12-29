@@ -293,7 +293,14 @@ impl SessionModel {
                 }
             }
             // Not attempt 1: a failed restart or rewind leaves the session idle rather than resuming it.
-            Msg::Restarted(_, Err(error)) | Msg::Rewound(_, Err(error)) => {
+            Msg::Restarted(resend, Err(error)) => {
+                self.step(cx, |e, ctx| {
+                    let mut effects = store::attach_failed(e, error, 0, ctx);
+                    effects.extend(resend.map(|unsent| store::Effect::Returned(vec![unsent])));
+                    effects
+                });
+            }
+            Msg::Rewound(_, Err(error)) => {
                 // WHY: the session runs on, so the reattach that follows clears the composer's error.
                 if error.code == "rewind_refused" {
                     let said = std::iter::once(&error.message).chain(&error.remedy);

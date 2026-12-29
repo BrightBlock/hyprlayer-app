@@ -249,6 +249,7 @@ pub struct SessionEntry {
     pub pull: Pull,
     /// TS's `reloads`: a whole re-read after a rewind is running.
     pub reloading: bool,
+    pub rewinding: Option<u64>,
     /// TS's `flushing`: one queued message is on its way.
     pub flushing: bool,
     pub deferred: Vec<Deferred>,

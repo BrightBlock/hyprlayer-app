@@ -135,6 +135,13 @@ pub(crate) struct SessionRowMutation {
     pub reads: Option<String>,
 }
 
+pub(crate) struct Rewind {
+    pub removed: Vec<StoredEvent>,
+    pub stops: Vec<SessionStop>,
+    pub boundary: SessionEvent,
+    pub applied: ApplySessionEventOutcome,
+}
+
 /// Kinds whose commit advances `sessions.rev`. Migration 11 backfilled all but `exited`, which a
 /// viewer with no stream would otherwise never be told of.
 pub(crate) const REV_KINDS: [&str; 5] = [
@@ -795,11 +802,17 @@ impl Db {
     /// A person's kill; agent revives respect it until the session launches again.
     pub fn set_session_person_stopped(&self, id: &str, stopped: bool) -> Result<()> {
         self.with(|conn| {
-            conn.execute(
-                "UPDATE sessions SET person_stopped_at = CASE WHEN ?2 THEN ?3 END WHERE id = ?1",
-                params![id, stopped, now_ms()],
-            )?;
-            Ok(())
+            if !stopped {
+                return conn
+                    .execute(
+                        "UPDATE sessions SET person_stopped_at = NULL WHERE id = ?1",
+                        params![id],
+                    )
+                    .map(drop);
+            }
+            let tx = conn.unchecked_transaction()?;
+            mark_person_stopped(&tx, id)?;
+            tx.commit()
         })
     }
 
@@ -1159,16 +1172,7 @@ impl Db {
     /// Bumps `rev` and sets `reset_rev` to match, for a rewind boundary that
     /// failed to persist or a restore. Both right-hand `rev`s read the old value.
     pub(crate) fn bump_session_reset(&self, session_id: &str) -> Result<u64> {
-        self.with(|conn| {
-            let rev = conn
-                .query_row(
-                    "UPDATE sessions SET rev = rev + 1, reset_rev = rev + 1 WHERE id = ?1 RETURNING rev",
-                    params![session_id],
-                    |row| row.get::<_, i64>(0),
-                )
-                .optional()?;
-            Ok(rev.unwrap_or(0) as u64)
-        })
+        self.with(|conn| bump_reset(conn, session_id))
     }
 
     /// A page of raw rows in seq order, decoded as `session_log_after` does; a backward page
@@ -1388,7 +1392,7 @@ impl Db {
             conn.query_row(
                 "SELECT EXISTS(SELECT 1 FROM session_events
                                 WHERE session_id = ?1 AND kind = 'commandLifecycle'
-                                  AND json_extract(payload, '$.state') = 'cancelled'
+                                  AND json_extract(payload, '$.state') IN ('cancelled', 'withdrawn')
                                   AND json_extract(payload, '$.commandUuid') = ?2)
                      OR EXISTS(SELECT 1 FROM session_events, json_each(payload, '$.declined')
                                 WHERE session_id = ?1 AND kind = 'rewound' AND value = ?2)",
@@ -1523,90 +1527,81 @@ impl Db {
         })
     }
 
-    pub fn cut_session_events_from(
+    pub(crate) fn rewind_session_events(
         &self,
         session_id: &str,
         cutoff: i64,
-    ) -> Result<(Vec<StoredEvent>, Vec<SessionStop>)> {
-        self.with(|conn| {
+        taken_back: &[String],
+        boundary_of: impl FnOnce(&[StoredEvent]) -> SessionEvent,
+        mutation: SessionRowMutation,
+    ) -> Result<Rewind> {
+        self.with_core(|conn| {
             let tx = conn.unchecked_transaction()?;
-            let removed = {
-                let mut stmt = tx.prepare(
-                    "SELECT seq, kind, payload, created_at FROM session_events
-                     WHERE session_id = ?1 AND seq >= ?2 ORDER BY seq",
-                )?;
-                let rows = stmt.query_map(params![session_id, cutoff], |row| {
-                    Ok(StoredEvent {
-                        seq: row.get::<_, i64>("seq")? as f64,
-                        kind: row.get("kind")?,
-                        payload: row.get("payload")?,
-                        created_at: row.get("created_at")?,
-                    })
-                })?;
-                rows.collect::<rusqlite::Result<Vec<_>>>()?
-            };
-            let stops = {
-                let mut stmt = tx.prepare(
-                    "SELECT seq, client_message_id FROM session_stops
-                     WHERE session_id = ?1 AND seq >= ?2 ORDER BY seq, rowid",
-                )?;
-                let rows = stmt.query_map(params![session_id, cutoff], |row| {
-                    Ok(SessionStop {
-                        seq: row.get("seq")?,
-                        client_message_id: row.get("client_message_id")?,
-                    })
-                })?;
-                rows.collect::<rusqlite::Result<Vec<_>>>()?
-            };
-            tx.execute(
-                "DELETE FROM session_events WHERE session_id = ?1 AND seq >= ?2",
-                params![session_id, cutoff],
+            let (removed, stops) = cut_from(&tx, session_id, cutoff)?;
+            let boundary = boundary_of(&removed);
+            let applied = apply_event(
+                &tx,
+                session_id,
+                cutoff,
+                boundary.kind(),
+                &encode_raw_event(&boundary)?,
+                mutation,
+                now_ms(),
             )?;
-            tx.execute(
-                "DELETE FROM session_stops WHERE session_id = ?1 AND seq >= ?2",
-                params![session_id, cutoff],
-            )?;
-            drop_reply_pieces(&tx, session_id)?;
+            if let SessionEvent::Rewound { removed, .. } = &boundary {
+                for nonce in removed {
+                    release_held(&tx, session_id, nonce)?;
+                }
+            }
+            for nonce in taken_back {
+                tx.execute(
+                    "DELETE FROM held_messages
+                      WHERE session_id = ?1 AND nonce = ?2 AND from_person = 1",
+                    params![session_id, nonce],
+                )?;
+            }
             tx.commit()?;
-            Ok((removed, stops))
+            Ok(Rewind {
+                removed,
+                stops,
+                boundary,
+                applied,
+            })
         })
         .inspect(|_| self.bump_session_events_rev())
     }
 
-    pub fn restore_session_events(
+    pub(crate) fn undo_rewind(
         &self,
         session_id: &str,
+        cutoff: i64,
         events: &[StoredEvent],
         stops: &[SessionStop],
-    ) -> Result<()> {
+    ) -> Result<u64> {
         self.with(|conn| {
             let tx = conn.unchecked_transaction()?;
-            {
-                let mut insert = tx.prepare(
+            cut_from(&tx, session_id, cutoff)?;
+            for e in events {
+                tx.execute(
                     "INSERT INTO session_events (session_id, seq, kind, payload, created_at)
                      VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![session_id, e.seq as i64, e.kind, e.payload, e.created_at],
                 )?;
-                for e in events {
-                    insert.execute(params![
-                        session_id,
-                        e.seq as i64,
-                        e.kind,
-                        e.payload,
-                        e.created_at
-                    ])?;
-                }
             }
-            {
-                let mut insert = tx.prepare(
+            for stop in stops {
+                tx.execute(
                     "INSERT INTO session_stops (session_id, seq, client_message_id)
                      VALUES (?1, ?2, ?3)",
+                    params![session_id, stop.seq, stop.client_message_id],
                 )?;
-                for stop in stops {
-                    insert.execute(params![session_id, stop.seq, stop.client_message_id])?;
-                }
             }
+            tx.execute(
+                "UPDATE sessions SET state = ?2 WHERE id = ?1",
+                params![session_id, SessionState::Idle.as_str()],
+            )?;
+            let rev = bump_reset(&tx, session_id)?;
             tx.commit()?;
-            Ok(())
+            Ok(rev)
         })
         .inspect(|_| self.bump_session_events_rev())
     }
@@ -2038,6 +2033,58 @@ pub struct HeldMessage {
     pub from_person: bool,
 }
 
+fn bump_reset(conn: &Connection, session_id: &str) -> rusqlite::Result<u64> {
+    let rev: Option<i64> = conn
+        .query_row(
+            "UPDATE sessions SET rev = rev + 1, reset_rev = rev + 1 WHERE id = ?1 RETURNING rev",
+            params![session_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(rev.unwrap_or(0) as u64)
+}
+
+fn cut_from(
+    tx: &Transaction<'_>,
+    session_id: &str,
+    cutoff: i64,
+) -> rusqlite::Result<(Vec<StoredEvent>, Vec<SessionStop>)> {
+    let removed = tx
+        .prepare(
+            "SELECT seq, kind, payload, created_at FROM session_events
+              WHERE session_id = ?1 AND seq >= ?2 ORDER BY seq",
+        )?
+        .query_map(params![session_id, cutoff], |row| {
+            Ok(StoredEvent {
+                seq: row.get::<_, i64>("seq")? as f64,
+                kind: row.get("kind")?,
+                payload: row.get("payload")?,
+                created_at: row.get("created_at")?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let stops = tx
+        .prepare(
+            "SELECT seq, client_message_id FROM session_stops
+              WHERE session_id = ?1 AND seq >= ?2 ORDER BY seq, rowid",
+        )?
+        .query_map(params![session_id, cutoff], |row| {
+            Ok(SessionStop {
+                seq: row.get("seq")?,
+                client_message_id: row.get("client_message_id")?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    for table in ["session_events", "session_stops"] {
+        tx.execute(
+            &format!("DELETE FROM {table} WHERE session_id = ?1 AND seq >= ?2"),
+            params![session_id, cutoff],
+        )?;
+    }
+    drop_reply_pieces(tx, session_id)?;
+    Ok((removed, stops))
+}
+
 fn release_held(conn: &Connection, session_id: &str, nonce: &str) -> rusqlite::Result<()> {
     conn.execute(
         "DELETE FROM held_messages
@@ -2045,6 +2092,23 @@ fn release_held(conn: &Connection, session_id: &str, nonce: &str) -> rusqlite::R
         params![session_id, nonce],
     )
     .map(drop)
+}
+
+// WHY: a crash between the mark and the rows would have a later resume give again what the person stopped.
+pub(super) fn mark_person_stopped(tx: &Connection, id: &str) -> rusqlite::Result<usize> {
+    let marked = tx.execute(
+        "UPDATE sessions SET person_stopped_at = ?2 WHERE id = ?1",
+        params![id, now_ms()],
+    )?;
+    drop_persons_held(tx, id)?;
+    tx.execute(
+        "DELETE FROM held_messages
+          WHERE session_id = ?1 AND author_id IS NOT ?2
+            AND nonce IN (SELECT json_extract(payload, '$.clientMessageId') FROM session_events
+                           WHERE session_id = ?1 AND kind = 'userMessage')",
+        params![id, lead_handoffs::notice_author_id()],
+    )?;
+    Ok(marked)
 }
 
 fn drop_persons_held(conn: &Connection, session_id: &str) -> rusqlite::Result<()> {
