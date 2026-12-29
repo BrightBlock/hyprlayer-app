@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::{CoreError, Result};
 use crate::pr::Repository;
 
-pub use run::{Asked, Landing, Ready, Seen, red_checks, status_fingerprint};
+pub use run::{Asked, Landing, Ready, Seen, SeenChecks, red_checks, status_fingerprint};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Line {
@@ -45,6 +45,17 @@ pub enum Owe {
     },
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Awaits {
+    #[default]
+    Nothing,
+    Checks,
+    FirstCheck {
+        since: f64,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Entry {
     pub workstream_id: String,
@@ -66,6 +77,8 @@ pub struct Entry {
     pub refusals: u8,
     #[serde(default)]
     pub checks_pending: bool,
+    #[serde(default)]
+    pub awaits: Awaits,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -418,6 +431,7 @@ impl Line {
         if let Some(known) = known {
             entry.note.told.clone_from(&known.note.told);
             entry.was_on.clone_from(&known.was_on);
+            entry.awaits = known.awaits;
         }
         self.out.retain(|e| e.workstream_id != entry.workstream_id);
         self.entries

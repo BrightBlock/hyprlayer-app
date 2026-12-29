@@ -32,7 +32,7 @@ Designs == {"current", "no_look", "no_pin", "no_retarget", "no_settle", "blind_o
             "free_order", "no_lock", "no_verify", "blame_last", "save_blind",
             "void_named", "any_push", "no_last_run", "no_unblock",
             "late_method", "begin_blind", "keep_group", "trust_file", "old_check", "resume_any",
-            "lead_approves", "stuck_test", "stale_target", "check_apart", "trust_name", "pass_red", "stay_red"}
+            "lead_approves", "stuck_test", "stale_target", "check_apart", "trust_name", "pass_red", "stay_red", "early_back"}
 ASSUME Design \in Designs
 
 Flat(p) == 0
@@ -131,8 +131,9 @@ RightRemote == Fetched = target \/ Design = "trust_name"
 
 Stranger(pl) == \E i \in 1..Len(pl.es) : <<pl.es[i], pl.vs[i]>> \in strange
 Go == plan.ok \/ (mode = "bypass" /\ (Design = "any_push" \/ ~Stranger(plan)))
-(* One of p's own checks at GitHub fails. A push starts them over, and they pass. *)
-Red(p) == flaw.k = "red" /\ flaw.p = p /\ head[p] = 1
+(* One of p's own checks at GitHub fails, or none does and one still runs. *)
+Red(p) == flaw.k = "red" /\ flaw.p = p
+Running(p) == flaw.k = "running" /\ flaw.p = p
 InLine == {"wait", "fix", "red"}
 Out == {"out", "block", "held"}
 Merging(p) == intent.p = p
@@ -475,13 +476,14 @@ Crash ==
 -----------------------------------------------------------------------------
 (* The watcher. What is out rejoins at the back: a failed or conflicting entry once its head has
    changed, one GitHub refused also once the reason is gone, a held one once the entry below is
-   back. One that kept its place waits there again once its head has changed, or its checks pass. *)
+   back. One that kept its place waits there again once its head has changed, or its checks have all ended and
+   none failed; early_back doesn't wait for one that runs again. *)
 Refused(p) == flaw.k = "refused" /\ flaw.p = p
 Moved(p) == head[p] # outHead[p]
 Rejoins(p) == gh[p] = "open" /\ CASE st[p] \in {"out", "fix"} -> Moved(p)
                                     [] st[p] = "block" -> Moved(p) \/ ~Refused(p)
                                     [] st[p] = "held" -> BaseFine(p)
-                                    [] st[p] = "red" -> ~Red(p)
+                                    [] st[p] = "red" -> ~Red(p) /\ (~Running(p) \/ Design = "early_back")
                                     [] OTHER -> FALSE
 WatchBack(p) ==
   /\ Rejoins(p) /\ (Design = "no_unblock" /\ st[p] = "block" => Moved(p))
@@ -552,13 +554,15 @@ Close(p) ==
   /\ gh' = [gh EXCEPT ![p] = "closed"]
   /\ UNCHANGED <<rule, draft, meth, target, head, onTarget, landTree, flight, rows, plan, intent, stopped, owe, drivers, pc,
                  local, kick, people, flaw, acts, pushes, crashes, lost, ghosts>>
+(* A push starts the pull request's own checks over. *)
 PushHead(p) ==
   /\ pushes < MaxPushes /\ gh[p] = "open"
   /\ pushes' = pushes + 1 /\ head' = [head EXCEPT ![p] = @ + 1]
   /\ \/ UNCHANGED strange
      \/ Strangers /\ strange' = strange \cup {<<p, head[p] + 1>>}
+  /\ flaw' = IF "red" \in Flaws /\ (flaw.k = "none" \/ Red(p)) THEN [k |-> "running", p |-> p, q |-> 0] ELSE flaw
   /\ UNCHANGED <<rule, draft, meth, target, gh, onTarget, landTree, flight, rows, plan, intent, stopped, owe, drivers, pc,
-                 local, kick, mode, seen, removed, flaw, acts, outside, crashes, lost, ghosts>>
+                 local, kick, mode, seen, removed, acts, outside, crashes, lost, ghosts>>
 
 (* A pull request's own check fails after all. Nothing pins the checks, as nothing pins the target. *)
 TurnsRed(p) ==
@@ -566,9 +570,20 @@ TurnsRed(p) ==
   /\ flaw' = [k |-> "red", p |-> p, q |-> 0]
   /\ UNCHANGED <<rule, draft, meth, github, flight, rows, plan, intent, stopped, owe, drivers, pc, local, kick, people,
                  acts, pushes, crashes, lost, ghosts>>
-(* The review came in, the branch's rule changed, the checks pass, or a remote leads to the repository again. *)
+Rerun(p) ==
+  /\ Outside /\ Red(p) /\ gh[p] = "open" /\ flaw' = [flaw EXCEPT !.k = "running"]
+  /\ UNCHANGED <<rule, draft, meth, github, flight, rows, plan, intent, stopped, owe, drivers, pc, local, kick, people,
+                 acts, pushes, crashes, lost, ghosts>>
+(* They end, or run for ever. *)
+ChecksEnd(p) ==
+  /\ Running(p)
+  /\ \/ flaw' = [k |-> "none", p |-> 0, q |-> 0]
+     \/ ~Window /\ flaw' = [flaw EXCEPT !.k = "red"]
+  /\ UNCHANGED <<rule, draft, meth, github, flight, rows, plan, intent, stopped, owe, drivers, pc, local, kick, people,
+                 acts, outside, pushes, crashes, lost, ghosts>>
+(* The review came in, the branch's rule changed, or a remote leads to the repository again. *)
 ReasonGone ==
-  /\ Outside /\ flaw.k \in {"refused", "remote", "red"} /\ flaw' = [k |-> "none", p |-> 0, q |-> 0]
+  /\ Outside /\ flaw.k \in {"refused", "remote"} /\ flaw' = [k |-> "none", p |-> 0, q |-> 0]
   /\ UNCHANGED <<rule, draft, meth, github, flight, rows, plan, intent, stopped, owe, drivers, pc, local, kick, people,
                  acts, pushes, crashes, lost, ghosts>>
 
@@ -671,7 +686,7 @@ Approve ==
 
 World ==
   \/ PushTarget \/ ReasonGone \/ EditCheck \/ SaveCheck \/ ChangeMode \/ StartAgain \/ LeadStarts \/ RemoveProject \/ See \/ Approve \/ Crash \/ SecondServer
-  \/ \E p \in PRs : TurnsRed(p) \/ MergeByHand(p) \/ Close(p) \/ PushHead(p) \/ TakeOut(p) \/ Archive(p) \/ ChangeMethod(p)
+  \/ \E p \in PRs : TurnsRed(p) \/ Rerun(p) \/ ChecksEnd(p) \/ MergeByHand(p) \/ Close(p) \/ PushHead(p) \/ TakeOut(p) \/ Archive(p) \/ ChangeMethod(p)
                     \/ \E i \in 1..N : Move(p, i) \/ Join(p, i)
 
 Next == Start \/ Runner \/ GitHub \/ World \/ \E p \in PRs : Watch(p)
@@ -714,6 +729,8 @@ Settled ==
   /\ ~AnyRed
   /\ \A p \in PRs : ~Rejoins(p) /\ ~(st[p] \in Out \cup {"fix", "red"} /\ gh[p] # "open")
 NeverStuck == []<>Settled
-(* One held for its checks goes on once they pass. *)
-HeldGoesOn == \A p \in PRs : (st[p] = "red" /\ ~Red(p)) ~> (st[p] # "red" \/ Red(p))
+(* One held for its checks goes on once they have ended and none failed, and not before. *)
+Checked(p) == ~Red(p) /\ ~Running(p)
+HeldGoesOn == \A p \in PRs : (st[p] = "red" /\ Checked(p)) ~> (st[p] # "red" \/ ~Checked(p))
+HeldUntilDone == [][\A p \in PRs : st[p] = "red" /\ st'[p] = "wait" => Checked(p)]_vars
 =============================================================================

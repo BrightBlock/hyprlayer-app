@@ -76,6 +76,12 @@ fn ran(name: &str, conclusion: &str, second: u32) -> Value {
         "detailsUrl": "https://github.com/e2e/demo/actions/runs/1/job/1" })
 }
 
+fn running(name: &str, second: u32) -> Value {
+    json!({ "__typename": "CheckRun", "name": name, "status": "IN_PROGRESS", "conclusion": null,
+        "startedAt": format!("2026-12-29T10:00:{second:02}Z"),
+        "detailsUrl": "https://github.com/e2e/demo/actions/runs/1/job/1" })
+}
+
 fn with_checks(number: u32, checks: Vec<Value>) -> FakePr {
     FakePr {
         merge_state: "UNSTABLE",
@@ -1798,7 +1804,66 @@ async fn merge_line_blocked() {
         json!({ "quiet": quiet <= 2 * queue.len() }),
     );
 
+    j.step("the failed checks run again, and one pull request gets a new push");
+    let again = |name: &str| vec![ran(name, "FAILURE", 2), running(name, 3)];
+    let waits = |line: &Value, title: &str| {
+        kind(line, title) == "waiting" && entry(line, title)["githubChecksPending"] == json!(true)
+    };
+    gh.push(&sandbox, "later", "main", &[("later", "fixed\n")]);
+    open_pr(&gh.state, "later", with_checks(5, Vec::new()));
+    open_pr(&gh.state, "apart", with_checks(4, again("deploy")));
+    open_pr(&gh.state, "red", with_checks(2, again("lint")));
+    look_again(&c, &project).await;
+    let held = ["red", "apart", "later"];
+    let first = until(&c, &project, |line| held.iter().all(|b| waits(line, b))).await;
+    open_pr(
+        &gh.state,
+        "later",
+        with_checks(5, vec![running("deploy", 3)]),
+    );
+    look_again(&c, &project).await;
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    let line = until(&c, &project, |_| true).await;
+    j.guard(
+        "each waits for its checks from its place, also before the new commit has any",
+        held.iter().all(|b| waits(&first, b) && waits(&line, b))
+            && titles(&line, "inLine") == queue
+            && line["groups"] == json!([]),
+        json!({ "first": held.map(|b| waits(&first, b)), "then": held.map(|b| waits(&line, b)),
+            "inLine": titles(&line, "inLine"), "groups": line["groups"].as_array().map(Vec::len) }),
+    );
+
+    j.step("after a restart one check fails again, and another never ends");
+    server.shutdown(&c).await;
+    let server = Server::start(&sandbox).await;
+    let c = server.client();
+    announce(&mut j, &c).await;
+    c.set_env_overlay(std::collections::BTreeMap::new())
+        .await
+        .expect("set_env_overlay");
+    open_pr(
+        &gh.state,
+        "red",
+        with_checks(2, vec![ran("lint", "FAILURE", 4)]),
+    );
+    open_pr(&gh.state, "later", with_checks(5, green()));
+    look_again(&c, &project).await;
+    let line = until(&c, &project, |line| {
+        kind(line, "red") == "blocked" && !token(line).is_empty()
+    })
+    .await;
+    j.guard(
+        "the one that failed is named again, and the one whose check still runs holds only itself",
+        entry(&line, "red")["state"]["detail"] == json!("lint")
+            && waits(&line, "apart")
+            && line["groups"][0]["workstreamIds"] == json!([ids[3]])
+            && fake_gh::merges(&gh.state).len() == 1,
+        json!({ "red": entry(&line, "red")["state"]["detail"], "apart": waits(&line, "apart"),
+            "group": line["groups"][0]["workstreamIds"] }),
+    );
+
     j.step("the checks pass, beside older failed and cancelled runs and skipped and neutral ones");
+    gh.push(&sandbox, "later", "main", &[("later", "last\n")]);
     open_pr(&gh.state, "red", with_checks(2, green()));
     open_pr(&gh.state, "apart", with_checks(4, green()));
     open_pr(&gh.state, "later", with_checks(5, green()));

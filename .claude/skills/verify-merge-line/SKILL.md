@@ -34,11 +34,12 @@ git diff c8a25a8f0ab15417f437c640ce4e4f8c90ea86d5..HEAD -- crates/hyprlayer-core
 | `OnlyApprovedRuns` | A check command runs only after the user approved it. | A merged pull request or an agent decides what runs on the machine. |
 | `CheckedAsApproved` | A merge is asked for only if its group was tested with the command the user approves now, and the file still holds it. The same goes for the check a target is owed. | Work merges on a check that was swapped or taken away. |
 | `NoneRed` | A merge is asked for only while none of the pull request's own checks fail. | Work merges that GitHub says is broken. |
-| `HeldGoesOn` | An entry held for its checks goes on once they pass. | It waits for ever. |
+| `HeldGoesOn` | An entry held for its checks goes on once they have all ended and none failed. | It waits for ever. |
+| `HeldUntilDone` | An entry held for its checks doesn't go on while one of them runs. | Running a failed check again lets the entry merge before the result is in. |
 | `NeverStuck` | Again and again the line reaches a point where nothing is left for the server to do. | An entry waits for ever. |
 | `TypeOK` | The variables stay in their domains, and a group is always the front of the line. | None, it only guards the model. |
 
-`NeverStuck` and `HeldGoesOn` are liveness rules, checked under fairness: the runner, GitHub and the watcher each
+`NeverStuck` and `HeldGoesOn` are liveness rules, checked under fairness (a check at GitHub may run for ever): the runner, GitHub and the watcher each
 get their turn. A stopped line, a group that needs the OK and an entry waiting for its fix all count
 as waiting for a person or an agent. Pushes, crashes and lost requests are limited, so it doesn't
 cover a GitHub that never answers.
@@ -71,7 +72,7 @@ one exception: the first finding below.
 | `current-check` | two entries; the settings file changed twice, never approved or approved before, with two acts and a crash |
 | `current-target` | two entries; the target moves at the last moment and is owed a check, while the check command is changed or saved |
 | `current-remote` | two entries, while the project's remote leads to another repository, until somebody mends it |
-| `current-red`, `current-red_stack` | three entries, flat or stacked; one's own check fails from the start or later, and may pass again; with a push in the stack |
+| `current-red`, `current-red_stack` | three entries, flat or stacked; one's own check fails from the start or later, and may run again and pass or fail; with a push in the stack |
 | `current-red_people` | two entries, the same, with a push and one act |
 | `current-live_*` | `NeverStuck`, with two entries, or three in a stack |
 
@@ -106,6 +107,7 @@ Every other design breaks one step, and must keep failing its rule:
 | `stuck_test` | leaves the group as being tested when a full disk ends the test | `NeverStuck` |
 | `pass_red` | goes on as if a failing check of the pull request passed | `NoneRed` |
 | `stay_red` | keeps holding an entry whose checks pass | `HeldGoesOn`, `NeverStuck` |
+| `early_back` | lets a held entry go on while its check runs again | `HeldUntilDone` |
 | `lost_wake` | lets go of an empty line without asking whether somebody joined | `NeverStuck` |
 
 ## Known finding: the target can move at the last moment
@@ -147,7 +149,7 @@ GitHub, or a section under the registry's lock.
 | `Save` | one transaction: read the group, the go and the check again, then save the merge about to be asked for, with the tree it must give |
 | `Ask`, `Land`, `Refuse`, `Lose` | `gh pr merge <number> --<method> --match-head-commit <head> --repo <repository>` |
 | `Settle` | waits until no request of ours can land, then reads the pull request and its merge commit's tree; gh's own answer never counts as merged |
-| `WatchBack` | puts a fixed entry back at the end, a refused one when GitHub's reason is gone, and a held one once its base is back; an entry that kept its place waits there again |
+| `WatchBack` | puts a fixed entry back at the end, a refused one when GitHub's reason is gone, one held for its checks when they have ended and none failed, and a held one once its base is back; an entry that kept its place waits there again |
 | `Join`, `Move`, `ChangeMethod`, `TakeOut`, `Approve`, `StartAgain` | the RPCs, one transaction each |
 | `LeadStarts` | the Lead's own RPC: in bypass, and only while the file holds the approved command |
 | `Archive` | archiving, and changing or detaching the pull request |
@@ -206,8 +208,10 @@ GitHub, or a section under the registry's lock.
 - An entry whose base was closed stays held until a person takes it out or merges the base.
 - Whose commits a push carries is a plain fact here. The engine reads it from GitHub's record of who
   pushed, and asks for the OK when it can't tell.
-- Checks that still run. Without a check command the engine passes such an entry over; with one it doesn't
-  wait for them, so a failed check that runs again no longer holds its entry.
+- An entry that was never held and whose checks still run. Without a check command the engine passes it over;
+  with one it goes on, as in the model.
+- A new commit has no checks for a moment. The engine keeps a held entry held for a minute before it takes that
+  for a commit without checks. The model starts the checks with the push.
 - An entry in conflict that kept its place stays in conflict when its checks fail too; a push starts both over.
 - `OneRunner` holds here because only `SecondServer` could break it. The `merge_line_crash` scenario
   shows that the lock file keeps a second server out.

@@ -63,6 +63,8 @@ const labels: Record<string, string> = {
   WatchGone: "the server forgets a pull request that is no longer open",
   PushTarget: "somebody pushes to the target branch",
   TurnsRed: "a GitHub check of a pull request fails",
+  Rerun: "somebody runs a failed GitHub check again",
+  ChecksEnd: "a GitHub check passes or fails",
   MergeByHand: "somebody merges a pull request by hand",
   Close: "somebody closes a pull request",
   PushHead: "an agent or a stranger pushes to a pull request",

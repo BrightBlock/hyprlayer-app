@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use hyprlayer_models::{MergeApproval, MergeBlock, MergeMethod, MergeRefusal, MergeStop};
 
 use super::{
-    Ask, Check, Entry, Group, Line, Note, Owe, Phase, Shown, Status, Stop, WentOut, refused,
+    Ask, Awaits, Check, Entry, Group, Line, Note, Owe, Phase, Shown, Status, Stop, WentOut, refused,
 };
 use crate::error::{CoreError, Result};
 use crate::pr::{
@@ -11,6 +11,8 @@ use crate::pr::{
 };
 
 const REFUSED_RETRY_MS: f64 = 60.0 * 60.0 * 1000.0;
+// WHY: GitHub lists no checks for a new commit until they are created.
+const FIRST_CHECK_MS: f64 = 60.0 * 1000.0;
 const KEEP_MERGED_MS: f64 = 24.0 * 60.0 * 60.0 * 1000.0;
 
 pub fn red_checks(s: &PrStatus) -> Vec<&str> {
@@ -36,6 +38,25 @@ pub enum Ready {
     Blocked(MergeBlock, String),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SeenChecks {
+    Red,
+    Running,
+    Missing,
+    Ended,
+}
+
+impl SeenChecks {
+    pub fn of(s: &PrStatus) -> Self {
+        match s.checks.state {
+            _ if !red_checks(s).is_empty() => SeenChecks::Red,
+            ChecksState::Pending => SeenChecks::Running,
+            ChecksState::None => SeenChecks::Missing,
+            ChecksState::Passing | ChecksState::Failing => SeenChecks::Ended,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Seen {
     pub head: String,
@@ -44,7 +65,7 @@ pub struct Seen {
     pub url: String,
     pub title: String,
     pub ready: Ready,
-    pub checks_pending: bool,
+    pub checks: SeenChecks,
     pub facts: String,
     pub own: bool,
 }
@@ -99,6 +120,29 @@ impl Entry {
             }
             Status::Blocked { .. } => !matches!(seen.ready, Ready::Blocked(..)),
             Status::Held { .. } | Status::Waiting | Status::Merged { .. } => false,
+        }
+    }
+
+    fn still_awaits(&self, checks: SeenChecks, now: f64) -> Awaits {
+        let held = self.awaits != Awaits::Nothing
+            || matches!(
+                self.status,
+                Status::Blocked {
+                    block: MergeBlock::ChecksFailing,
+                    ..
+                }
+            );
+        match (checks, self.awaits) {
+            _ if !held => Awaits::Nothing,
+            (SeenChecks::Red | SeenChecks::Running, _) => Awaits::Checks,
+            (SeenChecks::Ended, _) => Awaits::Nothing,
+            (SeenChecks::Missing, Awaits::FirstCheck { since })
+                if now >= since + FIRST_CHECK_MS =>
+            {
+                Awaits::Nothing
+            }
+            (SeenChecks::Missing, first @ Awaits::FirstCheck { .. }) => first,
+            (SeenChecks::Missing, _) => Awaits::FirstCheck { since: now },
         }
     }
 
@@ -160,7 +204,8 @@ impl Line {
                 e.base_ref.clone_from(&s.base_ref);
                 e.url.clone_from(&s.url);
                 e.title.clone_from(&s.title);
-                e.checks_pending = s.checks_pending;
+                e.awaits = e.still_awaits(s.checks, now);
+                e.checks_pending = s.checks == SeenChecks::Running || e.awaits != Awaits::Nothing;
                 if s.own {
                     e.trusted = Some(s.head.clone());
                 }
@@ -231,7 +276,7 @@ impl Line {
                 since,
             };
             match keeps_place {
-                true => self.hold_in_place(&id, status, at, false),
+                true => self.hold_for_checks(&id, status, at),
                 false => self.send_out(&id, status, at, false, now),
             }
         }
@@ -330,6 +375,13 @@ impl Line {
         self.hold_in_place(id, status, at, true);
     }
 
+    fn hold_for_checks(&mut self, id: &str, status: Status, at: WentOut) {
+        self.hold_in_place(id, status, at, false);
+        if let Some(e) = self.entries.iter_mut().find(|e| e.workstream_id == id) {
+            e.awaits = Awaits::Checks;
+        }
+    }
+
     fn hold_in_place(&mut self, id: &str, status: Status, at: WentOut, tell: bool) {
         self.void_group_of(&[id.to_string()]);
         if let Some(e) = self.entries.iter_mut().find(|e| e.workstream_id == id) {
@@ -346,7 +398,8 @@ impl Line {
                     Some(below) => ready.iter().any(|r| r.workstream_id == below.workstream_id),
                     None => e.base_ref == self.target,
                 };
-                if e.status == Status::Waiting && settled && base {
+                let free = e.status == Status::Waiting && e.awaits == Awaits::Nothing;
+                if free && settled && base {
                     ready.push(e);
                 }
                 ready

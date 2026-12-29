@@ -15,8 +15,8 @@ use super::blocking;
 use super::combine::{Combined, Git, Made, Pick};
 use crate::error::{CoreError, Result};
 use crate::merge_line::{
-    Ask, Asked, Entry, Group, Hold, Landing, Line, Owe, Phase, Ready, Seen, Status, Step, WentOut,
-    red_checks, status_fingerprint,
+    Ask, Asked, Entry, Group, Hold, Landing, Line, Owe, Phase, Ready, Seen, SeenChecks, Status,
+    Step, WentOut, red_checks, status_fingerprint,
 };
 use crate::pr::{
     self, ChecksState, MergeFacts, MergeState, PrLookupFailure, PrState, Repository, ReviewDecision,
@@ -1197,7 +1197,7 @@ fn saw(facts: &MergeFacts, own: bool, checks: bool) -> Seen {
         url: s.url.clone(),
         title: s.title.clone(),
         ready: ready(facts, checks),
-        checks_pending: s.checks.state == ChecksState::Pending,
+        checks: SeenChecks::of(s),
         facts: fingerprint(facts),
         own,
     }

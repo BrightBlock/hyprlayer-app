@@ -100,6 +100,50 @@
       "guards": [
         {
           "evidence": {
+            "first": [
+              true,
+              true,
+              true
+            ],
+            "groups": 0,
+            "inLine": [
+              "red",
+              "above",
+              "apart",
+              "later"
+            ],
+            "then": [
+              true,
+              true,
+              true
+            ]
+          },
+          "guard": "each waits for its checks from its place, also before the new commit has any",
+          "ok": true
+        }
+      ],
+      "step": "the failed checks run again, and one pull request gets a new push"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "apart": true,
+            "group": [
+              "$WS_LATER"
+            ],
+            "red": "lint"
+          },
+          "guard": "the one that failed is named again, and the one whose check still runs holds only itself",
+          "ok": true
+        }
+      ],
+      "step": "after a restart one check fails again, and another never ends"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "inLine": [
               "red",
               "above",

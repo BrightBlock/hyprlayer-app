@@ -71,6 +71,7 @@ PASS current-live_race NeverStuck
 PASS current-live_red TypeOK
 PASS current-live_red NeverStuck
 PASS current-live_red HeldGoesOn
+PASS current-live_red HeldUntilDone
 PASS current-live_remote TypeOK
 PASS current-live_remote NeverStuck
 PASS current-live_stack TypeOK
@@ -205,6 +206,8 @@ PASS current-target TestsTheFront
 PASS current-target MergesAsChosen
 PASS current-target OnlyApprovedRuns
 PASS current-target CheckedAsApproved
+PASS early_back-red TypeOK
+FAIL early_back-red HeldUntilDone
 FAIL free_order-people BaseFirst
 FAIL keep_group-people MergesAsChosen
 FAIL late_method-people TestedAsMerged
