@@ -178,6 +178,11 @@ impl Connection {
             .is_some_and(|client| client.server_features().merge_line)
     }
 
+    pub fn skills_sh_filters_supported(&self) -> bool {
+        self.client()
+            .is_none_or(|client| client.server_features().skills_sh_filters)
+    }
+
     /// The generation reads must match to count as current; `None` unless connected.
     pub fn live_generation(&self) -> Option<u64> {
         self.client.as_ref().map(|_| self.generation)

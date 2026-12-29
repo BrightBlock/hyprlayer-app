@@ -27,6 +27,7 @@ use super::ports::ProviderHttpRequest;
 const SEARCH_TIMEOUT: Duration = Duration::from_secs(18);
 const SEARCH_MAX_BYTES: usize = 512 * 1024;
 const SEARCH_LIMIT: u32 = 20;
+const OWNER_SEARCH_LIMIT: u32 = 200;
 const SEARCH_MIN_CHARS: usize = 2;
 
 fn ensure_running(runtime: &HyprlayerRuntime) -> Result<()> {
@@ -767,6 +768,38 @@ impl SkillService<'_> {
             });
         }
         skills_sh::parse_leaderboard(&response.body)
+    }
+
+    pub async fn search_owner(
+        &self,
+        owner: String,
+        query: String,
+    ) -> Result<Vec<SkillSearchResult>> {
+        ensure_running(self.runtime)?;
+        let owner = skills_sh::valid_owner(&owner).ok_or(CoreError::SkillOwnerInvalid)?;
+        let trimmed = query.trim();
+        let q = if trimmed.is_empty() { owner } else { trimmed };
+        let base = skills_sh::api_base(&self.runtime.environment);
+        let request = ProviderHttpRequest::new(skills_sh::search_owner_url(
+            &base,
+            q,
+            owner,
+            OWNER_SEARCH_LIMIT,
+        )?)
+        .timeout(SEARCH_TIMEOUT)
+        .max_bytes(SEARCH_MAX_BYTES);
+        let response = self.runtime.provider_http.get(request).await.map_err(|e| {
+            CoreError::SkillFetchFailed {
+                detail: e.to_string(),
+            }
+        })?;
+        if !(200..300).contains(&response.status) {
+            return Err(CoreError::SkillSourceRefused {
+                status: response.status,
+                detail: format!("skills.sh answered {}", response.status),
+            });
+        }
+        skills_sh::parse_owner_search(&response.body, owner)
     }
 
     pub async fn install(

@@ -3639,6 +3639,18 @@ impl Dispatch for Server {
         self.runtime.skills().leaderboard(view, page).await.wire()
     }
 
+    async fn skill_owner_search(
+        &self,
+        owner: String,
+        query: String,
+    ) -> Result<Vec<SkillSearchResult>, WireError> {
+        self.runtime
+            .skills()
+            .search_owner(owner, query)
+            .await
+            .wire()
+    }
+
     async fn list_skill_locks(
         &self,
         project_path: Option<String>,

@@ -470,6 +470,7 @@ pub(crate) fn access(request: &Request) -> Access {
         | Request::PreviewSkillInstall { .. }
         | Request::SearchSkillSource { .. }
         | Request::SkillLeaderboard { .. }
+        | Request::SkillOwnerSearch { .. }
         | Request::ListSkillLocks { .. }
         | Request::CheckSkillUpdates { .. }
         | Request::PreviewSkillUpdate { .. }

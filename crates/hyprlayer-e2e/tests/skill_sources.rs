@@ -24,8 +24,25 @@ use tokio::net::TcpListener;
 const LINK_BASE: &str = "https://github.com/code/skill-src";
 const BOTH: [SkillTarget; 2] = [SkillTarget::Claude, SkillTarget::Agents];
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn skill_sources() {
+#[test]
+fn skill_sources() {
+    std::thread::Builder::new()
+        .name("skill_sources".into())
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .expect("tokio runtime")
+                .block_on(skill_sources_run());
+        })
+        .expect("spawn skill_sources thread")
+        .join()
+        .unwrap_or_else(|e| std::panic::resume_unwind(e));
+}
+
+async fn skill_sources_run() {
     let mut sandbox = Sandbox::new();
     let claude_config = sandbox.root.join("claude-config");
     sandbox.set_env("CLAUDE_CONFIG_DIR", claude_config.clone());
@@ -1014,185 +1031,17 @@ async fn skill_sources() {
         },
     );
 
-    j.step("skills.sh");
-    let searched = j
-        .call(
-            &client,
-            Request::SearchSkillSource {
-                query: "demo tools".into(),
-            },
-        )
-        .await
-        .expect("search skills.sh");
-    let requests_after_search = api_requests.lock().expect("request log").clone();
-    j.guard(
-        "search maps results",
-        searched
-            == json!([
-                { "name": "demo", "source": "code/skill-src", "skillId": "demo", "installs": 42.0 },
-                { "name": "tools", "source": "code/skill-src", "skillId": "tools", "installs": 1.0 },
-            ])
-            && requests_after_search == ["GET /api/search?q=demo+tools&limit=20 HTTP/1.1"],
-        json!({ "results": searched, "requests": requests_after_search }),
-    );
-    let short = j
-        .call(
-            &client,
-            Request::SearchSkillSource {
-                query: " d ".into(),
-            },
-        )
-        .await
-        .expect("search with a short query");
-    let requests_after_short = api_requests.lock().expect("request log").len();
-    j.guard(
-        "a short query never calls out",
-        short == json!([]) && requests_after_short == requests_after_search.len(),
-        json!({ "results": short, "requests": requests_after_short }),
-    );
-    let board = j
-        .call(
-            &client,
-            Request::SkillLeaderboard {
-                view: SkillsShView::AllTime,
-                page: 1,
-            },
-        )
-        .await
-        .expect("load a leaderboard page");
-    let board_request = api_requests
-        .lock()
-        .expect("request log")
-        .last()
-        .cloned()
-        .unwrap_or_default();
-    j.guard(
-        "a leaderboard page maps rows and paging",
-        board
-            == json!({
-                "skills": [{ "name": "demo", "source": "code/skill-src", "skillId": "demo", "installs": 3700000.0 }],
-                "hasMore": true,
-            })
-            && board_request == "GET /api/skills/all-time/1 HTTP/1.1",
-        json!({ "page": board, "request": board_request }),
-    );
-    Box::pin(check_skills_sh_refusal(&mut j, &client)).await;
-
-    let picked = j
-        .call(
-            &client,
-            skills_sh_request(&project, "code/skill-src", "demo"),
-        )
-        .await
-        .expect("preview a skills.sh pick");
-    j.alias(text(&picked, "/token"), "$TOKEN_SH_DEMO");
-    let traversal = j
-        .call(&client, skills_sh_request(&project, "../etc", "demo"))
-        .await
-        .err()
-        .map(|e| e.code);
-    j.guard(
-        "a pick previews the folder it names",
-        text(&picked, "/path") == "skills/demo"
-            && text(&picked, "/hash") == demo_hash
-            && text(&picked, "/source") == "skills.sh"
-            && traversal.as_deref() == Some("skill_source_invalid"),
-        json!({
-            "path": text(&picked, "/path"),
-            "same_hash": text(&picked, "/hash") == demo_hash,
-            "source": text(&picked, "/source"),
-            "traversal": traversal,
-        }),
-    );
-
-    let tools = j
-        .call(
-            &client,
-            skills_sh_request(&project, "code/skill-src", "tools"),
-        )
-        .await
-        .expect("preview a frontmatter-named pick");
-    j.alias(text(&tools, "/token"), "$TOKEN_SH_TOOLS");
-    let tools_install = install_with(
+    Box::pin(check_skills_sh_step(
+        &mut j,
         &client,
+        &sandbox,
         &project,
-        &text(&tools, "/token"),
-        SkillScope::Global,
-        &BOTH,
-    )
+        &demo_hash,
+        &global_lock,
+        &skill_store,
+        &api_requests,
+    ))
     .await;
-    let tools_entry = sandbox
-        .read_json(&global_lock)
-        .pointer("/skills/tools")
-        .cloned();
-    let tools_stored = skill_store.join("tools/SKILL.md").is_file();
-    j.guard(
-        "a frontmatter name resolves",
-        text(&tools, "/path") == "skills/tools-v2"
-            && text(&tools, "/name") == "tools"
-            && tools_install.is_ok()
-            && tools_stored
-            && tools_entry
-                .as_ref()
-                .is_some_and(|e| text(e, "/source") == "skills.sh"),
-        json!({
-            "path": text(&tools, "/path"),
-            "name": text(&tools, "/name"),
-            "install_ok": tools_install.is_ok(),
-            "store_folder_tools": tools_stored,
-            "lock_source": tools_entry.as_ref().map(|e| text(e, "/source")),
-        }),
-    );
-    j.call(
-        &client,
-        Request::RemoveSkill {
-            project_path: None,
-            scope: SkillScope::Global,
-            name: "tools".into(),
-        },
-    )
-    .await
-    .expect("remove tools");
-
-    let solo = sandbox.fixture_repo(
-        "solo",
-        &[(
-            "SKILL.md",
-            "---\nname: solo\ndescription: A repo that is one skill.\n---\n\nSolo body.\n",
-        )],
-    );
-    sandbox.git(&solo, &["config", "uploadpack.allowFilter", "true"]);
-    let root_pick = j
-        .call(&client, skills_sh_request(&project, "code/solo", "solo"))
-        .await;
-    if let Ok(got) = &root_pick {
-        j.alias(text(got, "/token"), "$TOKEN_SH_SOLO");
-    }
-    j.guard(
-        "a pick whose skill is the repo root falls back to the root SKILL.md",
-        root_pick
-            .as_ref()
-            .is_ok_and(|got| text(got, "/path").is_empty() && text(got, "/name") == "solo"),
-        json!({
-            "path": root_pick.as_ref().ok().map(|got| text(got, "/path")),
-            "name": root_pick.as_ref().ok().map(|got| text(got, "/name")),
-            "error": root_pick.as_ref().err().map(|e| e.code.clone()),
-        }),
-    );
-
-    let unknown = j
-        .call(
-            &client,
-            skills_sh_request(&project, "code/skill-src", "nope"),
-        )
-        .await
-        .err()
-        .map(|e| e.code);
-    j.guard(
-        "an unknown id is refused",
-        unknown.as_deref() == Some("skill_not_found_in_source"),
-        json!({ "code": unknown }),
-    );
 
     j.step("updates");
     let other = preview(&mut j, &client, &project, "tree/v1/skills/other")
@@ -3671,8 +3520,9 @@ fn skill_source(sandbox: &Sandbox) -> std::path::PathBuf {
 
 /// Answers `/api/skills/...` with a leaderboard page, anything else with a search body, and logs each request line.
 async fn skills_sh_stub() -> (std::net::SocketAddr, Arc<Mutex<Vec<String>>>) {
-    const BOARD: &str = r#"{"skills":[{"source":"code/skill-src","skillId":"demo","name":"demo","installs":3700000,"weeklyInstalls":[1,2],"isOfficial":true},{"source":"uizze.sh","skillId":"ui","name":"ui","installs":9}],"total":2,"hasMore":true,"page":1}"#;
+    const BOARD: &str = r#"{"skills":[{"source":"code/skill-src","skillId":"demo","name":"demo","installs":3700000,"weeklyInstalls":[1,2],"isOfficial":true},{"source":"code/skill-src","skillId":"other","name":"other","installs":1200,"isOfficial":false},{"source":"uizze.sh","skillId":"ui","name":"ui","installs":9}],"total":3,"hasMore":true,"page":1}"#;
     const BODY: &str = r#"{"skills":[{"id":"code/skill-src/demo","source":"code/skill-src","skillId":"demo","name":"demo","installs":42},{"id":"code/skill-src/tools","source":"code/skill-src","skillId":"tools","name":"tools","installs":1},{"id":"x","source":"not-a-repo","skillId":"y","name":"y","installs":0}]}"#;
+    const OWNER_BODY: &str = r#"{"skills":[{"id":"code/skill-src/demo","source":"code/skill-src","skillId":"demo","name":"demo","installs":42},{"id":"code/skill-src/tools","source":"code/skill-src","skillId":"tools","name":"tools","installs":1},{"id":"other/repo/leak","source":"other/repo","skillId":"leak","name":"leak","installs":99},{"id":"x","source":"not-a-repo","skillId":"y","name":"y","installs":0}]}"#;
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind the stub");
@@ -3693,18 +3543,29 @@ async fn skills_sh_stub() -> (std::net::SocketAddr, Arc<Mutex<Vec<String>>>) {
                 }
                 let line = String::from_utf8_lossy(&head);
                 let first = line.lines().next().unwrap_or_default().to_string();
-                let (status, body) = if first.starts_with("GET /api/skills/all-time/") {
-                    ("200 OK", BOARD)
-                } else if first.starts_with("GET /api/skills/") {
-                    ("400 Bad Request", r#"{"error":"Invalid view"}"#)
-                } else if first.starts_with("GET /api/search?q=refuse") {
-                    ("503 Service Unavailable", r#"{"error":"Unavailable"}"#)
-                } else {
-                    ("200 OK", BODY)
-                };
-                log.lock().expect("request log").push(first);
+                log.lock().expect("request log").push(first.clone());
+                let (status, content_type, body): (&str, &str, &str) =
+                    if first.starts_with("GET /api/skills/all-time/") {
+                        ("200 OK", "application/json", BOARD)
+                    } else if first.starts_with("GET /api/skills/") {
+                        (
+                            "400 Bad Request",
+                            "application/json",
+                            r#"{"error":"Invalid view"}"#,
+                        )
+                    } else if first.starts_with("GET /api/search?q=refuse") {
+                        (
+                            "503 Service Unavailable",
+                            "application/json",
+                            r#"{"error":"Unavailable"}"#,
+                        )
+                    } else if first.starts_with("GET /api/search?") && first.contains("&owner=") {
+                        ("200 OK", "application/json", OWNER_BODY)
+                    } else {
+                        ("200 OK", "application/json", BODY)
+                    };
                 let response = format!(
-                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 );
                 let _ = stream.write_all(response.as_bytes()).await;
@@ -3724,7 +3585,288 @@ fn skills_sh_request(project: &str, source: &str, skill_id: &str) -> Request {
     }
 }
 
-async fn check_skills_sh_refusal(j: &mut Journey, client: &RpcClient) {
+#[allow(clippy::too_many_arguments)]
+async fn check_skills_sh_step(
+    j: &mut Journey,
+    client: &RpcClient,
+    sandbox: &Sandbox,
+    project: &str,
+    demo_hash: &str,
+    global_lock: &Path,
+    skill_store: &Path,
+    api_requests: &Arc<Mutex<Vec<String>>>,
+) {
+    j.step("skills.sh");
+    let searched = j
+        .call(
+            client,
+            Request::SearchSkillSource {
+                query: "demo tools".into(),
+            },
+        )
+        .await
+        .expect("search skills.sh");
+    let requests_after_search = api_requests.lock().expect("request log").clone();
+    j.guard(
+        "search maps results",
+        searched
+            == json!([
+                { "name": "demo", "source": "code/skill-src", "skillId": "demo", "installs": 42.0 },
+                { "name": "tools", "source": "code/skill-src", "skillId": "tools", "installs": 1.0 },
+            ])
+            && requests_after_search == ["GET /api/search?q=demo+tools&limit=20 HTTP/1.1"],
+        json!({ "results": searched, "requests": requests_after_search }),
+    );
+    let short = j
+        .call(
+            client,
+            Request::SearchSkillSource {
+                query: " d ".into(),
+            },
+        )
+        .await
+        .expect("search with a short query");
+    let requests_after_short = api_requests.lock().expect("request log").len();
+    j.guard(
+        "a short query never calls out",
+        short == json!([]) && requests_after_short == requests_after_search.len(),
+        json!({ "results": short, "requests": requests_after_short }),
+    );
+    let board = j
+        .call(
+            client,
+            Request::SkillLeaderboard {
+                view: SkillsShView::AllTime,
+                page: 1,
+            },
+        )
+        .await
+        .expect("load a leaderboard page");
+    let board_request = api_requests
+        .lock()
+        .expect("request log")
+        .last()
+        .cloned()
+        .unwrap_or_default();
+    j.guard(
+        "a leaderboard page maps rows and paging",
+        board
+            == json!({
+                "skills": [
+                    { "name": "demo", "source": "code/skill-src", "skillId": "demo", "installs": 3700000.0, "isOfficial": true },
+                    { "name": "other", "source": "code/skill-src", "skillId": "other", "installs": 1200.0 },
+                ],
+                "hasMore": true,
+            })
+            && board_request == "GET /api/skills/all-time/1 HTTP/1.1",
+        json!({ "page": board, "request": board_request }),
+    );
+    Box::pin(check_skills_sh_refusal(j, client, api_requests)).await;
+
+    let picked = j
+        .call(client, skills_sh_request(project, "code/skill-src", "demo"))
+        .await
+        .expect("preview a skills.sh pick");
+    j.alias(text(&picked, "/token"), "$TOKEN_SH_DEMO");
+    let traversal = j
+        .call(client, skills_sh_request(project, "../etc", "demo"))
+        .await
+        .err()
+        .map(|e| e.code);
+    j.guard(
+        "a pick previews the folder it names",
+        text(&picked, "/path") == "skills/demo"
+            && text(&picked, "/hash") == demo_hash
+            && text(&picked, "/source") == "skills.sh"
+            && traversal.as_deref() == Some("skill_source_invalid"),
+        json!({
+            "path": text(&picked, "/path"),
+            "same_hash": text(&picked, "/hash") == demo_hash,
+            "source": text(&picked, "/source"),
+            "traversal": traversal,
+        }),
+    );
+
+    let tools = j
+        .call(
+            client,
+            skills_sh_request(project, "code/skill-src", "tools"),
+        )
+        .await
+        .expect("preview a frontmatter-named pick");
+    j.alias(text(&tools, "/token"), "$TOKEN_SH_TOOLS");
+    let tools_install = install_with(
+        client,
+        project,
+        &text(&tools, "/token"),
+        SkillScope::Global,
+        &BOTH,
+    )
+    .await;
+    let tools_entry = sandbox
+        .read_json(global_lock)
+        .pointer("/skills/tools")
+        .cloned();
+    let tools_stored = skill_store.join("tools/SKILL.md").is_file();
+    j.guard(
+        "a frontmatter name resolves",
+        text(&tools, "/path") == "skills/tools-v2"
+            && text(&tools, "/name") == "tools"
+            && tools_install.is_ok()
+            && tools_stored
+            && tools_entry
+                .as_ref()
+                .is_some_and(|e| text(e, "/source") == "skills.sh"),
+        json!({
+            "path": text(&tools, "/path"),
+            "name": text(&tools, "/name"),
+            "install_ok": tools_install.is_ok(),
+            "store_folder_tools": tools_stored,
+            "lock_source": tools_entry.as_ref().map(|e| text(e, "/source")),
+        }),
+    );
+    j.call(
+        client,
+        Request::RemoveSkill {
+            project_path: None,
+            scope: SkillScope::Global,
+            name: "tools".into(),
+        },
+    )
+    .await
+    .expect("remove tools");
+
+    let solo = sandbox.fixture_repo(
+        "solo",
+        &[(
+            "SKILL.md",
+            "---\nname: solo\ndescription: A repo that is one skill.\n---\n\nSolo body.\n",
+        )],
+    );
+    sandbox.git(&solo, &["config", "uploadpack.allowFilter", "true"]);
+    let root_pick = j
+        .call(client, skills_sh_request(project, "code/solo", "solo"))
+        .await;
+    if let Ok(got) = &root_pick {
+        j.alias(text(got, "/token"), "$TOKEN_SH_SOLO");
+    }
+    j.guard(
+        "a pick whose skill is the repo root falls back to the root SKILL.md",
+        root_pick
+            .as_ref()
+            .is_ok_and(|got| text(got, "/path").is_empty() && text(got, "/name") == "solo"),
+        json!({
+            "path": root_pick.as_ref().ok().map(|got| text(got, "/path")),
+            "name": root_pick.as_ref().ok().map(|got| text(got, "/name")),
+            "error": root_pick.as_ref().err().map(|e| e.code.clone()),
+        }),
+    );
+
+    let unknown = j
+        .call(client, skills_sh_request(project, "code/skill-src", "nope"))
+        .await
+        .err()
+        .map(|e| e.code);
+    j.guard(
+        "an unknown id is refused",
+        unknown.as_deref() == Some("skill_not_found_in_source"),
+        json!({ "code": unknown }),
+    );
+}
+
+async fn check_skills_sh_filters(
+    j: &mut Journey,
+    client: &RpcClient,
+    api_requests: &Arc<Mutex<Vec<String>>>,
+) {
+    let owner_all = j
+        .call(
+            client,
+            Request::SkillOwnerSearch {
+                owner: "code".into(),
+                query: String::new(),
+            },
+        )
+        .await
+        .expect("list skills by owner");
+    let owner_all_request = api_requests
+        .lock()
+        .expect("request log")
+        .last()
+        .cloned()
+        .unwrap_or_default();
+    let owner_filtered = j
+        .call(
+            client,
+            Request::SkillOwnerSearch {
+                owner: "code".into(),
+                query: "demo & tools".into(),
+            },
+        )
+        .await
+        .expect("search within owner");
+    let owner_filtered_request = api_requests
+        .lock()
+        .expect("request log")
+        .last()
+        .cloned()
+        .unwrap_or_default();
+    let requests_before_bad_owner = api_requests.lock().expect("request log").len();
+    let mut bad_owner_codes = Vec::new();
+    for bad in [
+        "bad/owner",
+        "-bad",
+        "bad-",
+        "a--b",
+        "a b",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    ] {
+        let err = j
+            .call(
+                client,
+                Request::SkillOwnerSearch {
+                    owner: bad.into(),
+                    query: String::new(),
+                },
+            )
+            .await
+            .expect_err("invalid GitHub owner is refused");
+        bad_owner_codes.push(err.code);
+    }
+    let requests_after_bad_owner = api_requests.lock().expect("request log").len();
+    j.guard(
+        "owner search defaults empty query to owner, encodes parameters, drops other owners, and rejects invalid owners",
+        owner_all
+            == json!([
+                { "name": "demo", "source": "code/skill-src", "skillId": "demo", "installs": 42.0 },
+                { "name": "tools", "source": "code/skill-src", "skillId": "tools", "installs": 1.0 },
+            ])
+            && owner_all_request == "GET /api/search?q=code&owner=code&limit=200 HTTP/1.1"
+            && owner_filtered
+                == json!([
+                    { "name": "demo", "source": "code/skill-src", "skillId": "demo", "installs": 42.0 },
+                    { "name": "tools", "source": "code/skill-src", "skillId": "tools", "installs": 1.0 },
+                ])
+            && owner_filtered_request
+                == "GET /api/search?q=demo+%26+tools&owner=code&limit=200 HTTP/1.1"
+            && bad_owner_codes.iter().all(|c| c == "skill_owner_invalid")
+            && requests_after_bad_owner == requests_before_bad_owner,
+        json!({
+            "ownerAll": owner_all,
+            "ownerAllRequest": owner_all_request,
+            "ownerFilteredRequest": owner_filtered_request,
+            "badOwnerCodes": bad_owner_codes,
+            "extraRequests": requests_after_bad_owner - requests_before_bad_owner,
+        }),
+    );
+}
+
+async fn check_skills_sh_refusal(
+    j: &mut Journey,
+    client: &RpcClient,
+    api_requests: &Arc<Mutex<Vec<String>>>,
+) {
+    Box::pin(check_skills_sh_filters(j, client, api_requests)).await;
     let refused_trending = j
         .call(
             client,

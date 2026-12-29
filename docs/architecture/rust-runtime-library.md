@@ -467,7 +467,7 @@ fails with `AgentFilesNeedReinstall`: call `repair_bundle()` first.
 `preview_install(Option<String>, SkillSourceInput)`,
 `install(Option<String>, String, SkillScope, Vec<SkillTarget>)`,
 `remove(Option<String>, SkillScope, String)`, `search(String)`,
-`leaderboard(SkillsShView, u32)`,
+`leaderboard(SkillsShView, u32)`, `search_owner(String, String)`,
 `lock_status(Option<String>)`, `check_updates(Option<String>)`,
 `preview_update(Option<String>, SkillScope, String)`,
 `restore(Option<String>, SkillScope)`, `list_skillfish_candidates(Option<String>)`.
@@ -479,7 +479,7 @@ fails with `AgentFilesNeedReinstall`: call `repair_bundle()` first.
 `SKILL.md`, with `invalid_path`. `read_asset` reads a file inside a listed skill's folder
 and refuses anything whose canonical path leaves it; a binary or over-1 MiB file comes back
 with `text: None`. `install` with no targets refuses with `skill_targets_empty`. `leaderboard` reads one 200-row page of the
-skills.sh All time list from `/api/skills/{view}/{page}` (`trending` and `hot` stay on `SkillsShView` for older clients and surface skills.sh's refusal as `skill_source_refused`); rows whose source isn't `owner/repo` drop out, as in `search`. `preview_install` stages a GitHub skill
+skills.sh All time list from `/api/skills/{view}/{page}` (`trending` and `hot` stay on `SkillsShView` for older clients and surface skills.sh's refusal as `skill_source_refused`); rows carry `isOfficial` when set and rows whose source isn't `owner/repo` drop out, as in `search`. `search_owner` validates the GitHub owner name (`skill_owner_invalid` if malformed) and queries `/api/search?q=...&owner=...&limit=200` (using the owner name as `q` when `query` is empty), keeping only rows for that owner. `preview_install` stages a GitHub skill
 and returns its files, trust flags and conflicts; `install` commits the staged files
 after re-verifying their hash, and consumes the token. `name` on `remove` is the folder
 name. `search` queries skills.sh (a query under 2 characters returns `[]` with no request);
