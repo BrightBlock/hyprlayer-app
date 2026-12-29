@@ -1507,11 +1507,22 @@ impl WorkstreamService<'_> {
         Ok(())
     }
 
-    pub async fn resume_building(&self, id: &str) -> Result<()> {
+    pub async fn resume_building(
+        &self,
+        id: &str,
+        stage: Stage,
+        parent_session_id: Option<&str>,
+    ) -> Result<()> {
+        if !matches!(stage, Stage::General | Stage::Implement) {
+            return Ok(());
+        }
         let item = self.find(id).await?;
         let project_path = item.project_path.clone();
         let db = self.runtime.db.clone();
-        let changed = blocking(move || db.resume_workstream_building(&item.id)).await?;
+        let parent = parent_session_id.map(str::to_string);
+        let changed =
+            blocking(move || db.resume_workstream_building(&item.id, stage, parent.as_deref()))
+                .await?;
         if changed {
             let _ = self
                 .runtime
@@ -1521,14 +1532,16 @@ impl WorkstreamService<'_> {
         Ok(())
     }
 
-    pub async fn record_stage(&self, id: &str, stage: Stage, input: &str) -> Result<()> {
+    pub async fn record_stage(
+        &self,
+        id: &str,
+        stage: Stage,
+        parent_session_id: Option<&str>,
+    ) -> Result<()> {
         match stage {
-            Stage::General if !crate::pipeline::is_non_building_command(input) => {
-                self.resume_building(id).await
-            }
-            Stage::General => Ok(()),
+            Stage::General => self.resume_building(id, stage, parent_session_id).await,
             Stage::Implement => {
-                self.resume_building(id).await?;
+                self.resume_building(id, stage, parent_session_id).await?;
                 self.advance_stage(id, Stage::Implement).await
             }
             other => self.advance_stage(id, other).await,

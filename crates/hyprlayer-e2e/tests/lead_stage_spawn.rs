@@ -358,8 +358,24 @@ async fn lead_stage_spawn() {
         .find_map(|msg| msg["message"]["content"].as_str().map(str::to_string))
         .unwrap_or_default();
 
+    let path_spawn = mcp
+        .call(
+            "spawn_agent",
+            json!({
+                "prompt": "/opt/example/plan.md please check",
+                "title": "path validate",
+                "stage": "validate",
+                "harness": "claude",
+                "workstream_id": ws,
+            }),
+        )
+        .await;
+    let path_id = text(&parsed(&path_spawn), "/sessionId");
+    j.alias(&path_id, "$PATH_VALIDATE");
+    let path_turn = first_turn(&c, &path_id).await;
+
     j.guard(
-        "validate keeps a leading slash command in sessions, PTYs, recover_input, recompose_first_turn and retries while staying stage validate",
+        "validate keeps a leading slash command in sessions, PTYs, recover_input, recompose_first_turn and retries while staying stage validate, and still prepends /validate_plan before an absolute path",
         refusal(&custom_spawn) == "ok"
             && parsed(&custom_spawn)["stage"] == json!("validate")
             && custom_turn.starts_with("/custom:review")
@@ -379,7 +395,9 @@ async fn lead_stage_spawn() {
             && recovered_plain.as_deref() == Some("Check this")
             && recovered_bare.is_none()
             && recomposed == "/custom:review\n\nCheck this work\n\nRelevant documents:\n- /doc.md"
-            && retried_text == "/custom:review\n\nRetry check",
+            && retried_text == "/custom:review\n\nRetry check"
+            && refusal(&path_spawn) == "ok"
+            && path_turn.starts_with("/validate_plan /opt/example/plan.md please check"),
         json!({
             "sessionStage": parsed(&custom_spawn)["stage"],
             "sessionFirstLine": custom_turn.lines().next().unwrap_or_default(),
@@ -390,6 +408,7 @@ async fn lead_stage_spawn() {
             "recoveredBare": recovered_bare,
             "recomposed": recomposed,
             "retriedText": retried_text,
+            "pathFirstLine": path_turn.lines().next().unwrap_or_default(),
         }),
     );
 
@@ -484,6 +503,39 @@ async fn lead_stage_spawn() {
         stage_of(&vals, id)
     };
     let after_validate = read_stage(&ws_back).await;
+    let (user_gen, _, user_gen_stream, user_gen_events) = c
+        .start_stage_session_stream(
+            ws_back.clone(),
+            Stage::General,
+            "Ask about the reviewed diff".into(),
+            vec![],
+            StreamStartOpts {
+                harness: Some(Harness::Claude),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("start user general session");
+    j.alias(&user_gen.id, "$USER_GEN_BACK");
+    c.launch_and_converse(user_gen.id.clone())
+        .await
+        .expect("launch user general session");
+    let _ = c.cancel_stream(user_gen_stream).await;
+    drop(user_gen_events);
+    first_turn_done(&c, &user_gen.id).await;
+    let after_user_general_start = read_stage(&ws_back).await;
+    c.send_user_message(
+        user_gen.id.clone(),
+        "Follow-up question on the review".into(),
+        vec![],
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("message user general session");
+    let after_user_general_message = read_stage(&ws_back).await;
+
     let _ = mcp
         .call(
             "message_agent",
@@ -507,6 +559,42 @@ async fn lead_stage_spawn() {
     let val2_id = text(&parsed(&val2_spawn), "/sessionId");
     j.alias(&val2_id, "$VAL2_BACK");
     first_turn_done(&c, &val2_id).await;
+    let (user_impl, _, user_impl_stream, user_impl_events) = c
+        .start_stage_session_stream(
+            ws_back.clone(),
+            Stage::Implement,
+            "Person resumes implement".into(),
+            vec![],
+            StreamStartOpts {
+                harness: Some(Harness::Claude),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("start user implement session");
+    j.alias(&user_impl.id, "$USER_IMPL_BACK");
+    c.launch_and_converse(user_impl.id.clone())
+        .await
+        .expect("launch user implement session");
+    let _ = c.cancel_stream(user_impl_stream).await;
+    drop(user_impl_events);
+    let after_user_implement = read_stage(&ws_back).await;
+
+    let val3_spawn = mcp
+        .call(
+            "spawn_agent",
+            json!({
+                "prompt": "/custom:review\n\nThird check ws_back",
+                "title": "validator 3",
+                "stage": "validate",
+                "harness": "claude",
+                "workstream_id": ws_back,
+            }),
+        )
+        .await;
+    let val3_id = text(&parsed(&val3_spawn), "/sessionId");
+    j.alias(&val3_id, "$VAL3_BACK");
+    first_turn_done(&c, &val3_id).await;
     hyprlayer_core::store::Db::open(&sandbox.app_data.join("hyprlayer.db"))
         .expect("open db")
         .set_workstream_pr(&ws_back, Some(42))
@@ -587,14 +675,20 @@ async fn lead_stage_spawn() {
     let after_commit_message = read_stage(&ws_ship).await;
 
     j.guard(
-        "messaging a general builder reverts validate to implement when no PR is attached, and leaves open-PR and commit workstreams alone",
+        "a person's General chat leaves validate alone, while the Lead's General builder or any Implement session reverts validate to implement unless a PR is open or commit/ship started",
         after_validate == "validate"
+            && after_user_general_start == "validate"
+            && after_user_general_message == "validate"
             && after_resume_build == "implement"
+            && after_user_implement == "implement"
             && after_pr_message == "validate"
             && after_commit_message == "commit",
         json!({
             "afterValidate": after_validate,
+            "afterUserGeneralStart": after_user_general_start,
+            "afterUserGeneralMessage": after_user_general_message,
             "afterResumeBuild": after_resume_build,
+            "afterUserImplement": after_user_implement,
             "afterPrMessage": after_pr_message,
             "afterCommitMessage": after_commit_message,
         }),

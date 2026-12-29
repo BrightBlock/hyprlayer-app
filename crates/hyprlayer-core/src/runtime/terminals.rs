@@ -931,7 +931,7 @@ impl TerminalService<'_> {
             let text = self
                 .runtime
                 .sessions()
-                .pty_first_prompt(&ws, engines::harness_of(&engine.id), fp)
+                .pty_first_prompt(&ws, engines::harness_of(&engine.id), fp, None)
                 .await;
             spawn::send_first_prompt(self.runtime.pty_agents.clone(), &terminal_id, text);
         }

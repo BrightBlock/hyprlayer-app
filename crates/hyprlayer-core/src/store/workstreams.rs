@@ -404,19 +404,53 @@ impl Db {
         })
     }
 
-    pub fn resume_workstream_building(&self, id: &str) -> Result<bool> {
+    pub fn resume_workstream_building(
+        &self,
+        id: &str,
+        stage: Stage,
+        parent_session_id: Option<&str>,
+    ) -> Result<bool> {
+        let lead_parent = match stage {
+            Stage::Implement => None,
+            Stage::General => match parent_session_id {
+                Some(parent) => Some(parent),
+                None => return Ok(false),
+            },
+            _ => return Ok(false),
+        };
         self.with(|conn| {
-            let changed = conn.execute(
-                "UPDATE workstreams SET stage = ?2, updated_at = ?3
-                 WHERE id = ?1 AND lead = 0 AND stage = ?4
-                   AND pr_number IS NULL AND observed_pr_state IS NULL",
-                params![
-                    id,
-                    Stage::Implement.as_str(),
-                    now_ms(),
-                    Stage::Validate.as_str(),
-                ],
-            )?;
+            let changed = match lead_parent {
+                None => conn.execute(
+                    "UPDATE workstreams SET stage = ?2, updated_at = ?3
+                     WHERE id = ?1 AND lead = 0 AND stage = ?4
+                       AND pr_number IS NULL AND observed_pr_state IS NULL",
+                    params![
+                        id,
+                        Stage::Implement.as_str(),
+                        now_ms(),
+                        Stage::Validate.as_str(),
+                    ],
+                )?,
+                Some(parent) => conn.execute(
+                    "UPDATE workstreams SET stage = ?2, updated_at = ?3
+                     WHERE id = ?1 AND lead = 0 AND stage = ?4
+                       AND pr_number IS NULL AND observed_pr_state IS NULL
+                       AND EXISTS (
+                           SELECT 1 FROM sessions p
+                           JOIN workstreams pw ON pw.id = p.workstream_id
+                           WHERE p.id = ?5 AND p.origin = ?6
+                             AND pw.project_path = workstreams.project_path
+                       )",
+                    params![
+                        id,
+                        Stage::Implement.as_str(),
+                        now_ms(),
+                        Stage::Validate.as_str(),
+                        parent,
+                        super::sessions::LEAD_ORIGIN,
+                    ],
+                )?,
+            };
             Ok(changed > 0)
         })
     }

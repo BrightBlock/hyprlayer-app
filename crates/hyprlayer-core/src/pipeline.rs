@@ -541,16 +541,6 @@ pub fn recover_input(stage: Stage, prompt: &str) -> Option<String> {
     (!input.is_empty()).then(|| input.to_string())
 }
 
-pub fn is_non_building_command(text: &str) -> bool {
-    let Some((line, _)) = leading_command(text.trim()) else {
-        return false;
-    };
-    matches!(
-        line.split(' ').next().unwrap_or_default(),
-        "/validate_plan" | "/commit" | "/describe_pr" | "/create_plan" | "/research_codebase"
-    )
-}
-
 /// A first line a CLI's prompt runs as a command (`/name` and arguments), and the text after it.
 /// A trailing `\` is left out: Enter after it is a newline in claude's input, not a submit.
 pub fn leading_command(text: &str) -> Option<(&str, &str)> {

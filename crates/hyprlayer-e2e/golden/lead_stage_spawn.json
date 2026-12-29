@@ -227,6 +227,7 @@
       "guards": [
         {
           "evidence": {
+            "pathFirstLine": "/validate_plan /opt/example/plan.md please check",
             "ptyOpened": true,
             "ptyStage": "validate",
             "recomposed": "/custom:review\n\nCheck this work\n\nRelevant documents:\n- /doc.md",
@@ -237,7 +238,7 @@
             "sessionFirstLine": "/custom:review",
             "sessionStage": "validate"
           },
-          "guard": "validate keeps a leading slash command in sessions, PTYs, recover_input, recompose_first_turn and retries while staying stage validate",
+          "guard": "validate keeps a leading slash command in sessions, PTYs, recover_input, recompose_first_turn and retries while staying stage validate, and still prepends /validate_plan before an absolute path",
           "ok": true
         }
       ],
@@ -264,9 +265,12 @@
             "afterCommitMessage": "commit",
             "afterPrMessage": "validate",
             "afterResumeBuild": "implement",
+            "afterUserGeneralMessage": "validate",
+            "afterUserGeneralStart": "validate",
+            "afterUserImplement": "implement",
             "afterValidate": "validate"
           },
-          "guard": "messaging a general builder reverts validate to implement when no PR is attached, and leaves open-PR and commit workstreams alone",
+          "guard": "a person's General chat leaves validate alone, while the Lead's General builder or any Implement session reverts validate to implement unless a PR is open or commit/ship started",
           "ok": true
         }
       ],

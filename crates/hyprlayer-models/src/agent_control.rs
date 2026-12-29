@@ -145,6 +145,13 @@ impl AgentCaller {
             AgentCaller::Terminal { terminal_id } => terminal_id,
         }
     }
+
+    pub fn session_id(&self) -> Option<&str> {
+        match self {
+            AgentCaller::Session { session_id } => Some(session_id),
+            AgentCaller::Terminal { .. } => None,
+        }
+    }
 }
 
 /// A hooked PTY agent's state, folded from its hook signals.

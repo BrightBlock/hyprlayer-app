@@ -582,13 +582,15 @@ impl SessionService<'_> {
             && !ctx.letter
             && !prompt_name.is_some_and(pipeline::is_system_prompt)
             && !pipeline::from_hyprlayer(text)
-            && !pipeline::is_non_building_command(text)
             && let Ok(Some(session)) = self.get(session_id).await
-            && matches!(session.stage, Stage::General | Stage::Implement)
             && let Err(e) = self
                 .runtime
                 .workstreams()
-                .resume_building(&session.workstream_id)
+                .resume_building(
+                    &session.workstream_id,
+                    session.stage,
+                    session.spawn_parent(),
+                )
                 .await
         {
             tracing::warn!(
@@ -1863,6 +1865,7 @@ impl SessionService<'_> {
         ws: &Workstream,
         harness: Option<Harness>,
         req: hyprlayer_models::PtyFirstPrompt,
+        spawned_by: Option<&AgentCaller>,
     ) -> String {
         let bodies = self.action_prompt_bodies(req.stage, ws).await;
         let prompt = pipeline::pty_prompt(
@@ -1878,7 +1881,11 @@ impl SessionService<'_> {
         if let Err(e) = self
             .runtime
             .workstreams()
-            .record_stage(&ws.id, req.stage, &req.input)
+            .record_stage(
+                &ws.id,
+                req.stage,
+                spawned_by.and_then(AgentCaller::session_id),
+            )
             .await
         {
             tracing::warn!("workstream {}: stage not recorded: {e}", ws.id);
@@ -2032,7 +2039,7 @@ impl SessionService<'_> {
         if let Err(e) = self
             .runtime
             .workstreams()
-            .record_stage(&workstream.id, stage, &input)
+            .record_stage(&workstream.id, stage, session.spawn_parent())
             .await
         {
             tracing::warn!("workstream {}: stage not recorded: {e}", workstream.id);
