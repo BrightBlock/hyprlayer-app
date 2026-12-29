@@ -67,27 +67,40 @@ impl ReviewTab {
             cx.notify();
             return Did::Acted;
         }
+        let submit = self.make_submit(verdict, String::new(), window, cx);
+        submit.summary.update(cx, |s, cx| s.focus(window, cx));
+        self.submit = Some(submit);
+        cx.notify();
+        Did::Acted
+    }
+
+    pub(super) fn make_submit(
+        &self,
+        verdict: ReviewVerdict,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Submit {
         let summary = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(2, 8)
                 .placeholder("Summary (optional)")
+                .default_value(text)
         });
-        let events = cx.subscribe(&summary, |_, _, event: &InputEvent, cx| {
+        let events = cx.subscribe(&summary, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
+                this.save_drafts(cx);
                 cx.notify();
             }
         });
-        summary.update(cx, |s, cx| s.focus(window, cx));
-        self.submit = Some(Submit {
+        Submit {
             verdict,
             chosen: false,
             summary,
             sending: false,
             error: None,
             _events: events,
-        });
-        cx.notify();
-        Did::Acted
+        }
     }
 
     pub(super) fn close_submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -97,6 +110,7 @@ impl ReviewTab {
                 .submit
                 .take()
                 .filter(|s| !s.summary.read(cx).value().trim().is_empty());
+            self.save_drafts(cx);
             cx.notify();
         }
     }
@@ -161,6 +175,8 @@ impl ReviewTab {
                 match result {
                     Ok(result) => {
                         this.submit = None;
+                        this.kept = None;
+                        this.save_drafts_now(cx);
                         match (verdict, result.message) {
                             (ReviewVerdict::RequestChanges, Some(message)) => {
                                 this.deliver(&result.round, message, false, cx)

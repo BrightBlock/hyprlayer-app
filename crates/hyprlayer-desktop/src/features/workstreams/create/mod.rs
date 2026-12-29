@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use gpui::Focusable as _;
 use gpui::{
-    App, AppContext as _, Context, Entity, FocusHandle, ParentElement as _, Styled as _,
+    App, AppContext as _, Context, Entity, EntityId, FocusHandle, ParentElement as _, Styled as _,
     Subscription, WeakEntity, Window,
 };
 use gpui_component::WindowExt as _;
@@ -647,15 +647,26 @@ impl CreateWorkstream {
         self.follow_current(cx);
     }
 
+    fn dismiss(&self, window: &mut Window, cx: &mut Context<Self>) {
+        clear_create_form(&self.nav, cx.entity_id(), cx);
+        window.close_dialog(cx);
+    }
+
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.create.busy {
-            window.close_dialog(cx);
+            self.dismiss(window, cx);
         }
     }
 
     /// `onCreated`, then the dialog closes.
-    fn opened(&mut self, view: WorkstreamView, created: bool, window: &mut Window, cx: &mut App) {
-        window.close_dialog(cx);
+    fn opened(
+        &mut self,
+        view: WorkstreamView,
+        created: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.dismiss(window, cx);
         let _ = self
             .nav
             .update(cx, |n, cx| n.open_created(&view, created, cx));
@@ -666,7 +677,7 @@ impl CreateWorkstream {
         let Some(id) = form.owner().map(|w| w.id.clone()) else {
             return;
         };
-        window.close_dialog(cx);
+        self.dismiss(window, cx);
         let _ = self.nav.update(cx, |n, cx| n.open_workstream(&id, cx));
     }
 
@@ -837,11 +848,13 @@ impl Navigation {
             r.refresh(cx);
         }
         let weak = cx.weak_entity();
-        let form =
-            cx.new(|cx| CreateWorkstream::new(self, weak, project, folder, reads, window, cx));
+        let form = cx.new(|cx| {
+            CreateWorkstream::new(self, weak.clone(), project, folder, reads, window, cx)
+        });
         if !folder {
             form.update(cx, |f, cx| f.fetch_remote(window, cx));
         }
+        let form_id = form.entity_id();
         self.create_form = Some(form.downgrade());
         let first = Rc::new(Cell::new(true));
         hyprlayer_ui::dialog::open(window, cx, move |dialog, window, cx| {
@@ -850,6 +863,7 @@ impl Navigation {
                 input.read(cx).focus_handle(cx).focus(window, cx);
             }
             let busy = form.read(cx).create.busy;
+            let close_nav = weak.clone();
             // `Dialog`'s header is `py-3` over a `p-4` body.
             sized(dialog, Size::Md, window)
                 .centered()
@@ -858,6 +872,7 @@ impl Navigation {
                 .rounded(zpx(5.0))
                 .keyboard(!busy)
                 .overlay_closable(!busy)
+                .on_close(move |_, _, cx| clear_create_form(&close_nav, form_id, cx))
                 .pt(zpx(12.0))
                 .title(tracked(
                     "create-heading",
@@ -882,4 +897,12 @@ impl Navigation {
             cx,
         );
     }
+}
+
+fn clear_create_form(nav: &WeakEntity<Navigation>, id: EntityId, cx: &mut App) {
+    let _ = nav.update(cx, |n, _| {
+        if n.create_form.as_ref().is_some_and(|w| w.entity_id() == id) {
+            n.create_form = None;
+        }
+    });
 }

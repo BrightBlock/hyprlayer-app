@@ -274,6 +274,7 @@ a push git would send to the upstream main is refused unless it names its destin
     mistaken_forms(&mut j, &guard, &env, &repo, (&owned.1, branch.trim())).await;
     relative_forms(&mut j, &guard, &env, &repo, (&owned.1, &delegated.1)).await;
     unowned_git_forms(&mut j, &guard, &env, &repo, &owned.1).await;
+    shared_budget_forms(&mut j, &guard, &env, &repo, (&owned.1, &delegated.1)).await;
 
     j.step("it commits in the worktree it took over, and manages the agent it inherited");
     let mut mcp = lead_mcp(&mut j, &sandbox, &codex, "$CODEX_TOKEN").await;
@@ -2037,10 +2038,14 @@ async fn mistaken_forms(
         verdicts,
     );
 
-    let forms: [(&str, String); 43] = [
+    let forms: [(&str, String); 44] = [
         (
             "removeInScratch",
             "rm -rf \"$HYPRLAYER_LEAD_SCRATCH/a b\"".into(),
+        ),
+        (
+            "copyFolderToScratch",
+            format!("cp -R '{checkout}/docs' \"$HYPRLAYER_LEAD_SCRATCH/a b\""),
         ),
         (
             "removeChecked",
@@ -2350,6 +2355,125 @@ async fn unowned_git_forms(
             true => json!(true),
             false => json!({ "verdicts": verdicts, "ran": ran.exists() }),
         },
+    );
+}
+
+async fn shared_budget_forms(
+    j: &mut Journey,
+    guard: &str,
+    env: &[(String, String)],
+    repo: &Path,
+    (own, theirs): (&Path, &Path),
+) {
+    j.step("slow git config reads share one hook deadline and refuse with a reason instead of timing out");
+    let guard = guard.replace(" --codex", "");
+    let tools = repo.join("slow-git");
+    std::fs::create_dir_all(&tools).expect("slow git dir");
+    let real_git = which::which("git").expect("real git");
+    let (name, body) = match cfg!(windows) {
+        true => (
+            "git.cmd",
+            format!(
+                "@powershell -NoLogo -NoProfile -Command \"Start-Sleep -Milliseconds 1500\" >nul 2>nul\r\n@\"{}\" %*\r\n",
+                real_git.display()
+            ),
+        ),
+        false => (
+            "git",
+            format!(
+                "#!/bin/sh\nsleep 1.6\nexec '{}' \"$@\"\n",
+                real_git.display()
+            ),
+        ),
+    };
+    program_file(&tools.join(name), &body);
+    let normal: Vec<PathBuf> = std::env::split_paths(&env_var(env, "PATH")).collect();
+    let path =
+        std::env::join_paths(std::iter::once(tools.clone()).chain(normal.clone())).expect("PATH");
+    let slow_env: Vec<(String, String)> = (env.iter().filter(|(k, _)| k != "PATH").cloned())
+        .chain([("PATH".into(), path.to_string_lossy().into_owned())])
+        .collect();
+    let cmd = format!(
+        "git -C '{}' status --short && git -C '{}' status --short && git -C '{}' status --short",
+        repo.display().to_string().replace('\\', "/"),
+        own.display().to_string().replace('\\', "/"),
+        theirs.display().to_string().replace('\\', "/"),
+    );
+    let answer = hook_answer(&guard, &slow_env, repo, "Bash", &cmd).await;
+    let _ = std::fs::remove_dir_all(&tools);
+    let decision = answer["hookSpecificOutput"]["permissionDecision"]
+        .as_str()
+        .unwrap_or("allow");
+    let reason = text(&answer, "/hookSpecificOutput/permissionDecisionReason");
+    let refused_for_config = decision == "deny" && reason.contains("config");
+    j.guard(
+        "three slow git config reads hit the shared 4 s hook deadline and refuse with a config reason",
+        refused_for_config,
+        json!({ "decision": decision, "mentionsConfig": reason.contains("config") }),
+    );
+
+    let slow_opt = repo.join("slow-optional-git");
+    std::fs::create_dir_all(&slow_opt).expect("slow optional git dir");
+    let opt_body = match cfg!(windows) {
+        true => format!(
+            "@powershell -NoLogo -NoProfile -Command \"Start-Sleep -Milliseconds 2500\" >nul 2>nul\r\n@\"{}\" %*\r\n",
+            real_git.display()
+        ),
+        false => format!(
+            "#!/bin/sh\nsleep 2.5\nexec '{}' \"$@\"\n",
+            real_git.display()
+        ),
+    };
+    let slow_opt_bin = slow_opt.join(name);
+    program_file(&slow_opt_bin, &opt_body);
+    let slow_opt_shown = std::fs::canonicalize(&slow_opt_bin)
+        .unwrap_or_else(|_| slow_opt_bin.clone())
+        .display()
+        .to_string();
+    let opt_path =
+        std::env::join_paths(std::iter::once(slow_opt.clone()).chain(normal)).expect("PATH");
+    let opt_env: Vec<(String, String)> = (env.iter().filter(|(k, _)| k != "PATH").cloned())
+        .chain([("PATH".into(), opt_path.to_string_lossy().into_owned())])
+        .collect();
+    let single = format!(
+        "git -C '{}' status --short",
+        repo.display().to_string().replace('\\', "/"),
+    );
+    let opt_answer = hook_answer(&guard, &opt_env, repo, "Bash", &single).await;
+    let file_cmd = format!(
+        "touch '{}'",
+        own.join("note.txt")
+            .display()
+            .to_string()
+            .replace('\\', "/"),
+    );
+    let file_answer = hook_answer(&guard, &opt_env, repo, "Bash", &file_cmd).await;
+    let _ = std::fs::remove_dir_all(&slow_opt);
+    let opt_decision = opt_answer["hookSpecificOutput"]["permissionDecision"]
+        .as_str()
+        .unwrap_or("allow");
+    let opt_reason = text(&opt_answer, "/hookSpecificOutput/permissionDecisionReason");
+    let file_decision = file_answer["hookSpecificOutput"]["permissionDecision"]
+        .as_str()
+        .unwrap_or("allow");
+    let file_reason = text(&file_answer, "/hookSpecificOutput/permissionDecisionReason");
+    let names_path = |text: &str| {
+        text.contains(&slow_opt_shown) || text.contains(&slow_opt_bin.display().to_string())
+    };
+    j.guard(
+        "an optional git wrapper that runs out of time is refused, never skipped, and its path is named",
+        opt_decision == "deny"
+            && opt_reason.contains("config")
+            && names_path(&opt_reason)
+            && file_decision == "deny"
+            && names_path(&file_reason),
+        json!({
+            "decision": opt_decision,
+            "mentionsConfig": opt_reason.contains("config"),
+            "gitNamesPath": names_path(&opt_reason),
+            "fileDecision": file_decision,
+            "fileNamesPath": names_path(&file_reason),
+        }),
     );
 }
 

@@ -11,6 +11,7 @@ pub mod orphan;
 mod sessions;
 pub(crate) use sessions::Identity;
 
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -685,7 +686,7 @@ impl Run {
                 read?;
                 Ok(ExecOutput {
                     stdout: String::from_utf8_lossy(&out).into_owned(),
-                    stderr: String::from_utf8_lossy(&err).into_owned(),
+                    stderr: strip_msys_tmp_warning(&String::from_utf8_lossy(&err)).into_owned(),
                     exit_code: status.code(),
                 })
             };
@@ -1167,6 +1168,19 @@ fn program_name(path: &str) -> String {
         .and_then(|s| s.to_str())
         .unwrap_or(path)
         .to_string()
+}
+
+const MSYS_TMP_WARNING: &str = "warning: could not find /tmp, please create!";
+
+pub fn strip_msys_tmp_warning(text: &str) -> Cow<'_, str> {
+    if !text.contains(MSYS_TMP_WARNING) {
+        return Cow::Borrowed(text);
+    }
+    let kept: Vec<&str> = text
+        .lines()
+        .filter(|line| !line.trim().ends_with(MSYS_TMP_WARNING))
+        .collect();
+    Cow::Owned(kept.join("\n").trim().to_string())
 }
 
 fn tail(s: &str, max_chars: usize) -> String {

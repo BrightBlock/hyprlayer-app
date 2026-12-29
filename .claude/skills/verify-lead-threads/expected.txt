@@ -2,7 +2,17 @@ FAIL accept_waiting-handover NoEarlyStart
 FAIL any_order-talk InOrder
 FAIL any_reader-seat DeliveredWasRead
 FAIL any_seat-seat OnlyWhatMayGo
+FAIL busy_gives_up-busy NeverLost
 FAIL check_apart-talk OnlyWhatMayGo
+PASS current-busy TypeOK
+PASS current-busy ReadOnce
+PASS current-busy InOrder
+PASS current-busy DeliveredWasRead
+PASS current-busy OnlyWhatMayGo
+PASS current-busy WaitsUnread
+PASS current-busy NoEarlyStart
+PASS current-busy Bounded
+PASS current-busy NeverLost
 PASS current-crash TypeOK
 PASS current-crash ReadOnce
 PASS current-crash InOrder

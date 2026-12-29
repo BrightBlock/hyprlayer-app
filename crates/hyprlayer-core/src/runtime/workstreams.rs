@@ -2432,6 +2432,9 @@ impl WorkstreamService<'_> {
             let rid = id.clone();
             blocking(move || db.unarchive_workstream(&rid)).await?;
             let item = self.find(&id).await?;
+            let _ = self.runtime.events.send(RuntimeEvent::WorkstreamsChanged {
+                project_path: item.project_path.clone(),
+            });
             return Ok(RestoreWorkstreamResult { item, link });
         }
 
@@ -2488,6 +2491,9 @@ impl WorkstreamService<'_> {
         }
 
         let item = self.find(&id).await?;
+        let _ = self.runtime.events.send(RuntimeEvent::WorkstreamsChanged {
+            project_path: item.project_path.clone(),
+        });
         Ok(RestoreWorkstreamResult { item, link })
     }
 

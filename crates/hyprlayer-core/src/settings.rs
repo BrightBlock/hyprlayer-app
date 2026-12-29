@@ -756,6 +756,15 @@ impl MultiplexerSettings {
             .or_else(|| engines.first())
             .map(|e| e.id.clone())
     }
+
+    pub fn engine_enabled(&self, id: &str) -> bool {
+        let builtins = Engine::builtins();
+        self.engines
+            .iter()
+            .find(|e| e.id == id)
+            .or_else(|| builtins.iter().find(|b| b.id == id))
+            .is_some_and(|e| e.enabled)
+    }
 }
 
 pub const DEFAULT_ENGINE_ID: &str = "claude-code";

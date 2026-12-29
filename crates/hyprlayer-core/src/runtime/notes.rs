@@ -4,11 +4,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use tokio::sync::Notify;
 
-use crate::config::EffectiveConfig;
+use crate::config::{BackendConfig, EffectiveConfig};
 use crate::error::{CoreError, Result};
 use crate::hyprcli::HyprCli;
 use crate::process::binaries::BinaryKind;
 use crate::store::Db;
+use crate::thoughts_repo;
 use crate::worktree::notes_guard::Git;
 use crate::worktree::thoughts_links::{self, LinkStatus, Upkeep};
 
@@ -93,8 +94,25 @@ impl HyprlayerRuntime {
             checkout.to_path_buf(),
         );
         let layout = blocking(move || {
-            thoughts_links::refuse_missing_notes(&at, &home)?;
-            thoughts_links::inspect_thoughts(&dir, &at, &home)
+            let layout = thoughts_links::inspect_thoughts(&dir, &at, &home)?;
+            if !matches!(layout, thoughts_links::ThoughtsLayout::Normal) {
+                return Ok(layout);
+            }
+            let check = thoughts_links::refuse_missing_notes(&at, &home).and_then(|()| {
+                if let BackendConfig::Git(git) = &at.backend
+                    && let Some(notes) = at.backend.thoughts_root(&home)
+                {
+                    thoughts_repo::refuse_foreign(&notes, &git.repos_dir, &git.global_dir, false)?;
+                }
+                Ok(())
+            });
+            match check {
+                Ok(()) => Ok(thoughts_links::ThoughtsLayout::Normal),
+                Err(_) if thoughts_links::has_foreign_thoughts_entries(&dir) => {
+                    Ok(thoughts_links::ThoughtsLayout::OwnLink)
+                }
+                Err(e) => Err(e),
+            }
         })
         .await?;
         match layout {
