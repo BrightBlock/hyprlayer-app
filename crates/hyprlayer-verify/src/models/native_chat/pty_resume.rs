@@ -4,7 +4,7 @@ use crate::check::{Check, Config, Model, Rule};
 enum Design {
     Current,
     LaunchesOverAnEndedProcess,
-    LocksInOneOrderAndReadsTheRowUnderBoth,
+    CrossesItsLocksAndTrustsItsFirstRead,
 }
 
 #[derive(Debug)]
@@ -14,6 +14,16 @@ pub struct Consts {
     max_acts: u8,
     archive_can_roll_back: bool,
     design: Design,
+}
+
+impl Consts {
+    fn takes_the_terminal_first(&self) -> bool {
+        self.design != Design::CrossesItsLocksAndTrustsItsFirstRead
+    }
+
+    fn reads_the_row_under_both_locks(&self) -> bool {
+        self.design != Design::CrossesItsLocksAndTrustsItsFirstRead
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -310,8 +320,7 @@ impl PtyResume {
 
     fn hold_for_the_row(&mut self, consts: &Consts, who: Lock) -> Option<bool> {
         let unarchived = self.hold_unarchived(who)?;
-        let refused =
-            consts.design == Design::LocksInOneOrderAndReadsTheRowUnderBoth && self.its_row_went;
+        let refused = consts.reads_the_row_under_both_locks() && self.its_row_went;
         if unarchived && refused {
             self.let_go_of_both();
         }
@@ -506,11 +515,7 @@ impl PtyResume {
                 let next = match self.desk {
                     Desk::WantsTheWorkstream => Desk::Locked,
                     Desk::Want if !self.stored() => Desk::Launch,
-                    Desk::Want
-                        if consts.design != Design::LocksInOneOrderAndReadsTheRowUnderBoth =>
-                    {
-                        Desk::WantsTheTerminal
-                    }
+                    Desk::Want if !consts.takes_the_terminal_first() => Desk::WantsTheTerminal,
                     _ => return None,
                 };
                 self.desk_takes = SupersededNudge::None;
@@ -522,10 +527,7 @@ impl PtyResume {
             Action::DeskLock => {
                 let next = match self.desk {
                     Desk::WantsTheTerminal => Desk::Locked,
-                    Desk::Want
-                        if self.stored()
-                            && consts.design == Design::LocksInOneOrderAndReadsTheRowUnderBoth =>
-                    {
+                    Desk::Want if self.stored() && consts.takes_the_terminal_first() => {
                         Desk::WantsTheWorkstream
                     }
                     _ => return None,
@@ -712,8 +714,7 @@ impl Model for PtyResume {
 
     fn without_dead_values(&self, consts: &Consts) -> Self {
         Self {
-            its_row_went: self.its_row_went
-                && consts.design == Design::LocksInOneOrderAndReadsTheRowUnderBoth,
+            its_row_went: self.its_row_went && consts.reads_the_row_under_both_locks(),
             ..*self
         }
     }
@@ -843,8 +844,8 @@ pub fn checks() -> Vec<Box<dyn Check>> {
         ),
         config("PtyResume-rolledback", Design::Current, true),
         config(
-            "PtyResume-fixed",
-            Design::LocksInOneOrderAndReadsTheRowUnderBoth,
+            "PtyResume-crossed",
+            Design::CrossesItsLocksAndTrustsItsFirstRead,
             true,
         ),
     ]
