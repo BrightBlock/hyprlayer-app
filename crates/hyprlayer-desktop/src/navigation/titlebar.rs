@@ -225,6 +225,9 @@ impl Navigation {
     }
 
     fn render_breadcrumb(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        if self.in_practice(cx) {
+            return div().into_any_element();
+        }
         let library = (self.route == Route::Library)
             .then(|| crate::features::library::breadcrumb(self, cx))
             .flatten();
@@ -297,6 +300,18 @@ impl Navigation {
     }
 
     fn render_title_actions(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        if self.in_practice(cx) {
+            let left = self.title_room.actions_left.clone();
+            let measure = canvas(
+                move |actions, _, _| left.set(actions.left()),
+                |_, _, _, _| {},
+            );
+            return div()
+                .relative()
+                .flex_none()
+                .child(measure.absolute().inset_0())
+                .into_any_element();
+        }
         let t = tokens(cx);
         let shown = self.route.item().and_then(|id| self.workstream(id, cx));
         let ahead_behind = shown

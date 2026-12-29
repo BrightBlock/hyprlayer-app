@@ -829,6 +829,9 @@ impl Navigation {
 
     /// `ws.new`: `CreateWorkstreamDialog` for the shown project.
     pub fn new_workstream(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.in_practice(cx) {
+            return;
+        }
         let Some(project) = self.route.project_path().map(str::to_string) else {
             return;
         };

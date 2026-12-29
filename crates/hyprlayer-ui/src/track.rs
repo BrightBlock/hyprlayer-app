@@ -29,12 +29,18 @@ use crate::type_scale::{Type, Typed};
 /// Whether drive-bridge tracking is compiled into this build.
 pub const ENABLED: bool = cfg!(any(debug_assertions, feature = "drive-bridge"));
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AnchorRect {
+    pub visible: Bounds<Pixels>,
+    pub clip: Bounds<Pixels>,
+}
+
 /// Runtime bounds for the few production targets a tour step can point at. Inactive frames attach
 /// no canvases and leave the map empty.
 #[derive(Default)]
 pub struct Anchors {
     active: bool,
-    bounds: BTreeMap<SharedString, Bounds<Pixels>>,
+    bounds: BTreeMap<SharedString, AnchorRect>,
 }
 
 impl Global for Anchors {}
@@ -58,6 +64,10 @@ impl Anchors {
     }
 
     pub fn find(cx: &App, id: &str) -> Option<Bounds<Pixels>> {
+        cx.try_global::<Self>()?.bounds.get(id).map(|r| r.visible)
+    }
+
+    pub fn find_rect(cx: &App, id: &str) -> Option<AnchorRect> {
         cx.try_global::<Self>()?.bounds.get(id).copied()
     }
 }
@@ -72,9 +82,12 @@ pub fn anchor<E: ParentElement + Styled>(id: impl Into<SharedString>, el: E, cx:
     el.child(
         canvas(
             move |bounds, window, cx| {
-                let visible = bounds.intersect(&window.content_mask().bounds);
+                let clip = window.content_mask().bounds;
+                let visible = bounds.intersect(&clip);
                 if !visible.is_empty() {
-                    cx.default_global::<Anchors>().bounds.insert(id, visible);
+                    cx.default_global::<Anchors>()
+                        .bounds
+                        .insert(id, AnchorRect { visible, clip });
                 }
             },
             |_, _, _, _| {},

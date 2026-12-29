@@ -16,7 +16,7 @@ use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::input::{Input, InputState};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{Ground, tokens};
-use hyprlayer_ui::track::{tracked, tracked_with};
+use hyprlayer_ui::track::{anchor, tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use super::{ProjectSettings, ScriptSlot, script};
@@ -339,10 +339,10 @@ impl ProjectSettings {
             .children(self.pages(cx).into_iter().map(|page| {
                 let key: SharedString = format!("psettings-nav:{}", page.id()).into();
                 let selected = page == current;
-                tracked(
+                let row_el = tracked(
                     key.clone(),
                     div()
-                        .id(ElementId::Name(key))
+                        .id(ElementId::Name(key.clone()))
                         .relative()
                         .overflow_hidden()
                         .pl(zpx(16.0))
@@ -350,7 +350,7 @@ impl ProjectSettings {
                         .py(zpx(6.0))
                         .rounded(zpx(4.0))
                         .typed(Type::Body)
-                        .cursor_pointer()
+                        .when(!self.read_only, |el| el.cursor_pointer())
                         .when(selected, |el| {
                             el.child(spine(t))
                                 .bg(t.accent_soft)
@@ -358,17 +358,23 @@ impl ProjectSettings {
                                 .font_weight(FontWeight::SEMIBOLD)
                         })
                         .when(!selected, |el| {
-                            el.text_color(t.ink_2)
-                                .hover(move |s| s.bg(t.edge.opacity(0.5)).text_color(t.ink))
+                            el.text_color(t.ink_2).when(!self.read_only, |el| {
+                                el.hover(move |s| s.bg(t.edge.opacity(0.5)).text_color(t.ink))
+                            })
                         })
                         .child(page.label())
-                        .on_click({
+                        .when(!self.read_only, |el| {
                             let this = self.this.clone();
-                            move |_, window, cx| {
+                            el.on_click(move |_, window, cx| {
                                 let _ = this.update(cx, |this, cx| this.select(page, window, cx));
-                            }
+                            })
                         }),
-                )
+                );
+                if page == Page::Merge {
+                    anchor(key, row_el, cx)
+                } else {
+                    row_el
+                }
             }))
     }
 
@@ -632,6 +638,99 @@ impl ProjectSettings {
             .iter()
             .find(|(k, _)| *k == kind)
             .map(|(_, s)| s)?;
+        let block = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .mb(zpx(8.0))
+                    .flex()
+                    .items_center()
+                    .gap(zpx(12.0))
+                    .child(
+                        div()
+                            .flex_none()
+                            .size(zpx(26.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(zpx(8.0))
+                            .border_1()
+                            .border_color(t.edge)
+                            .bg(t.panel_2)
+                            .text_color(t.accent)
+                            .child(icon(row.icon, Size::Sm)),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex()
+                            .flex_wrap()
+                            .gap_x(zpx(8.0))
+                            .items_baseline()
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .typed(Type::Body)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(t.ink)
+                                    .child(row.name),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .typed(Type::Ui)
+                                    .text_color(t.ink_dim.opacity(0.7))
+                                    .child(row.trigger),
+                            ),
+                    )
+                    .child(div().ml_auto().flex_none().child(pill(
+                        row.pill,
+                        row.pill_icon,
+                        row.tone,
+                        cx,
+                    ))),
+            )
+            .child(script::editor(
+                format!("psettings-script:{}", kind.as_str()),
+                state,
+                self.read_only,
+                cx,
+            ))
+            .child(
+                div()
+                    .mt(zpx(8.0))
+                    .flex()
+                    .items_center()
+                    .gap(zpx(6.0))
+                    .typed(Type::Ui)
+                    .text_color(t.ink_dim.opacity(0.7))
+                    .child(icon(Key::Terminal, Size::Xs))
+                    .child(row.runs_in)
+                    .when(kind != ScriptSlot::Check, |el| {
+                        el.child(
+                            div()
+                                .ml_auto()
+                                .flex()
+                                .font_family(fonts::MONO)
+                                .child("working dir: ")
+                                .child(div().text_color(t.ink_dim).child("./")),
+                        )
+                    }),
+            );
+        let block = if kind == ScriptSlot::Check {
+            anchor(
+                "psettings-check-section",
+                tracked(
+                    "psettings-check-section",
+                    block.mx(zpx(-6.0)).px(zpx(6.0)).py(zpx(4.0)),
+                ),
+                cx,
+            )
+        } else {
+            block
+        };
         Some(
             div()
                 .flex()
@@ -642,82 +741,7 @@ impl ProjectSettings {
                         .border_t_1()
                         .border_color(t.edge)
                 })
-                .child(
-                    div()
-                        .mb(zpx(8.0))
-                        .flex()
-                        .items_center()
-                        .gap(zpx(12.0))
-                        .child(
-                            div()
-                                .flex_none()
-                                .size(zpx(26.0))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded(zpx(8.0))
-                                .border_1()
-                                .border_color(t.edge)
-                                .bg(t.panel_2)
-                                .text_color(t.accent)
-                                .child(icon(row.icon, Size::Sm)),
-                        )
-                        .child(
-                            div()
-                                .min_w_0()
-                                .flex()
-                                .flex_wrap()
-                                .gap_x(zpx(8.0))
-                                .items_baseline()
-                                .child(
-                                    div()
-                                        .flex_none()
-                                        .typed(Type::Body)
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(t.ink)
-                                        .child(row.name),
-                                )
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .typed(Type::Ui)
-                                        .text_color(t.ink_dim.opacity(0.7))
-                                        .child(row.trigger),
-                                ),
-                        )
-                        .child(div().ml_auto().flex_none().child(pill(
-                            row.pill,
-                            row.pill_icon,
-                            row.tone,
-                            cx,
-                        ))),
-                )
-                .child(script::editor(
-                    format!("psettings-script:{}", kind.as_str()),
-                    state,
-                    cx,
-                ))
-                .child(
-                    div()
-                        .mt(zpx(8.0))
-                        .flex()
-                        .items_center()
-                        .gap(zpx(6.0))
-                        .typed(Type::Ui)
-                        .text_color(t.ink_dim.opacity(0.7))
-                        .child(icon(Key::Terminal, Size::Xs))
-                        .child(row.runs_in)
-                        .when(kind != ScriptSlot::Check, |el| {
-                            el.child(
-                                div()
-                                    .ml_auto()
-                                    .flex()
-                                    .font_family(fonts::MONO)
-                                    .child("working dir: ")
-                                    .child(div().text_color(t.ink_dim).child("./")),
-                            )
-                        }),
-                ),
+                .child(block),
         )
     }
 
@@ -1033,6 +1057,9 @@ impl ProjectSettings {
 
 impl ProjectSettings {
     fn owns(&self, focus: &FocusHandle, cx: &App) -> bool {
+        if self.read_only {
+            return false;
+        }
         let fields = self
             .files
             .iter()
@@ -1053,6 +1080,24 @@ impl ProjectSettings {
 
 impl Render for ProjectSettings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.read_only && !self.scripts.editors.is_empty() {
+            let current_view = (window.viewport_size(), window.rem_size());
+            if self.last_view != Some(current_view) {
+                self.last_view = Some(current_view);
+                self.scroll_check_passes = 2;
+            }
+            if self.scroll_check_passes > 0 {
+                self.scroll_check_passes -= 1;
+                self.body.scroll_to_bottom();
+                let this = cx.entity().downgrade();
+                window.defer(cx, move |_, cx| {
+                    let _ = this.update(cx, |this, cx| {
+                        this.body.scroll_to_bottom();
+                        cx.notify();
+                    });
+                });
+            }
+        }
         // A field that goes away leaves focus on its dropped handle, so Escape would reach nothing.
         // Once closing, focus is back where it was before the dialog, and stays there.
         if window.has_active_dialog(cx)

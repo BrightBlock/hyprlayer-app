@@ -2,7 +2,7 @@
 
 use std::cmp::Ordering;
 
-use super::steps::{self, PRE_TOUR_VERSION, Step, TourPath};
+use super::steps::{self, Step, TourPath};
 use super::store::Status;
 
 /// Semver precedence, so `0.10.0-rc.1 < 0.10.0-rc.2 < 0.10.0`; build metadata never orders.
@@ -31,25 +31,8 @@ fn compare_dotted(a: &str, b: &str) -> Ordering {
         .unwrap_or(Ordering::Equal)
 }
 
-pub fn max_version<'a>(versions: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
-    versions.into_iter().fold(None, |m, v| match m {
-        Some(m) if compare_versions(v, m).is_le() => Some(m),
-        _ => Some(v),
-    })
-}
-
 pub fn path_steps(path: TourPath) -> Vec<&'static Step> {
     steps::built().filter(|s| s.path == path).collect()
-}
-
-/// What's new since `last_seen`: steps that shipped after it, minus features already seen.
-pub fn whats_new_steps(last_seen: &str, seen: &[String]) -> Vec<&'static Step> {
-    path_steps(TourPath::WhatsNew)
-        .into_iter()
-        .filter(|s| {
-            compare_versions(s.since, last_seen).is_gt() && !seen.iter().any(|f| f == s.feature)
-        })
-        .collect()
 }
 
 /// A new install with no projects owes first run; what's new is the release notes card.
@@ -60,42 +43,4 @@ pub fn owes_first_run(stored: bool, has_projects: bool) -> bool {
 /// An owed first run starts once a project exists, unless Help already ran the tour.
 pub fn starts_owed_first_run(owed: bool, has_projects: bool, status: Status) -> bool {
     owed && has_projects && status == Status::New
-}
-
-/// The version a finished what's-new run records, so the same steps don't come back.
-pub fn seen_through(current: &str, shown: &[&Step]) -> String {
-    max_version(std::iter::once(current).chain(shown.iter().map(|s| s.since)))
-        .unwrap_or(current)
-        .to_string()
-}
-
-pub struct CardContent {
-    pub steps: Vec<&'static Step>,
-    pub since: String,
-    pub replay: bool,
-}
-
-pub fn card_content(last_seen: Option<&str>, seen: &[String]) -> CardContent {
-    let since = last_seen.unwrap_or(PRE_TOUR_VERSION);
-    let fresh = whats_new_steps(since, seen);
-    if fresh.is_empty() {
-        let all = path_steps(TourPath::WhatsNew);
-        let latest = max_version(all.iter().map(|s| s.since))
-            .unwrap_or(since)
-            .to_string();
-        CardContent {
-            steps: all
-                .into_iter()
-                .filter(|s| compare_versions(s.since, &latest).is_eq())
-                .collect(),
-            since: latest,
-            replay: true,
-        }
-    } else {
-        CardContent {
-            steps: fresh,
-            since: since.to_string(),
-            replay: false,
-        }
-    }
 }

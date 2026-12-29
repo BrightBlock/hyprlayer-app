@@ -141,7 +141,7 @@ pub const PLAN_SESSION_TITLE: &str = "Plan session";
 const BETWEEN_KEYS: Duration = Duration::from_millis(50);
 
 /// Every tour seen through a version far ahead, so no scenario but the tour's own meets it.
-const SETTLED_TOUR: &str = r#"{"lastSeenVersion":"999.0.0","seen":[],"firstRun":{"status":"done","stepIds":[],"index":0},"whatsNew":{"status":"done","stepIds":[],"index":0},"projectPath":null}"#;
+const SETTLED_TOUR: &str = r#"{"lastSeenVersion":"999.0.0","seen":[],"firstRun":{"status":"done","stepIds":[],"index":0},"mergeQueue":{"status":"done","stepIds":[],"index":0},"projectPath":null}"#;
 
 /// Notes seen through the same far-ahead version: a settled tour store reads as an upgrade.
 const SETTLED_RELEASE_NOTES: &str = r#"{"seenVersion":"999.0.0"}"#;

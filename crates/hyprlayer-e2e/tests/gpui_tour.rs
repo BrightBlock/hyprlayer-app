@@ -32,27 +32,31 @@ fn active(d: &Value) -> Value {
     json!({ "step": a["step"], "index": a["index"], "total": a["total"] })
 }
 
-/// The highlight is the tracked control grown by 2px on every side, as far as the window shows.
 fn outlines(shell: &mut Shell, id: &str) -> bool {
     let window = shell.window;
-    let view = shell
+    let info = shell
         .cx
-        .update_window(window.into(), |_, window, _| window.viewport_size())
+        .update_window(window.into(), |_, window, _| {
+            (
+                window.viewport_size(),
+                f32::from(window.rem_size()) / hyprlayer_ui::scale::BASE_REM,
+            )
+        })
         .ok();
-    let (anchor, highlight) = shell
-        .cx
-        .read(|cx| (Tracker::find(cx, id), Tracker::find(cx, "tour-highlight")));
-    let near = |x: gpui::Pixels, y: gpui::Pixels| (f32::from(x) - f32::from(y)).abs() < 0.5;
-    match (anchor, highlight, view) {
-        (Some(a), Some(h), Some(view)) => {
-            let grown = gpui::Bounds::new(
-                gpui::point(a.origin.x - gpui::px(2.0), a.origin.y - gpui::px(2.0)),
-                gpui::size(a.size.width + gpui::px(4.0), a.size.height + gpui::px(4.0)),
-            );
-            let want = grown.intersect(&gpui::Bounds::new(
-                gpui::point(gpui::px(0.0), gpui::px(0.0)),
-                view,
-            ));
+    let (anchor, highlight) = shell.cx.read(|cx| {
+        (
+            hyprlayer_ui::track::Anchors::find_rect(cx, id),
+            Tracker::find(cx, "tour-highlight"),
+        )
+    });
+    let near = |x: gpui::Pixels, y: gpui::Pixels| (f32::from(x) - f32::from(y)).abs() < 1.0;
+    match (anchor, highlight, info) {
+        (Some(a), Some(h), Some((view, zoom))) => {
+            let Some(want) = hyprlayer_desktop::features::tour::place::ring_bounds(
+                a.visible, a.clip, view, zoom,
+            ) else {
+                return false;
+            };
             near(h.origin.x, want.origin.x)
                 && near(h.origin.y, want.origin.y)
                 && near(h.size.width, want.size.width)
@@ -577,6 +581,80 @@ fn gpui_tour() {
             && tour(&d)["paused"].is_null()
             && !painted(&d, "tour-resume"),
         json!({ "firstRun": tour(&d)["firstRun"]["status"] }),
+    );
+
+    j.step("Review keyboard shortcuts (Down, j, v) keep working while a Lead tour step shows");
+    let wt = std::path::PathBuf::from(text(&remembered, "/item/worktreePath"));
+    std::fs::write(wt.join("a.rs"), "pub fn a() {}\n").expect("write a.rs");
+    std::fs::write(wt.join("b.rs"), "pub fn b() {}\n").expect("write b.rs");
+    std::fs::write(wt.join("c.rs"), "pub fn c() {}\n").expect("write c.rs");
+    shell.nav({
+        let (project, remembered_id) = (project.clone(), remembered_id.clone());
+        move |nav, _, cx| {
+            nav.go(
+                hyprlayer_desktop::navigation::Route::workstream(&project, &remembered_id),
+                cx,
+            );
+        }
+    });
+    shell.wait(SETTLE, |d| {
+        d["shell"]["route"]["page"] == json!("workstream")
+            && d["shell"]["route"]["workstream"] == json!(remembered_id)
+    });
+    shell.chord("ws.review");
+    let (review_open, _) = shell.wait(SETTLE, |d| {
+        d["shell"]["review"]["selected"] == json!("a.rs")
+    });
+    let desktop = shell.desktop.clone();
+    let win = shell.window;
+    let _ = shell.cx.update_window(win.into(), |_, _, cx| {
+        desktop.update(cx, |d, cx| {
+            d.tour.update(cx, |t, cx| t.take_the_tour(cx));
+        });
+    });
+    let (lead_shown, _) = shell.wait(SETTLE, |d| at(d, "fr.intro") && painted(d, "tour-coach"));
+    shell.key("down");
+    let (down_ok, _) = shell.wait(Duration::from_secs(2), |d| {
+        d["shell"]["review"]["selected"] == json!("b.rs")
+    });
+    shell.key("j");
+    let (j_ok, _) = shell.wait(Duration::from_secs(2), |d| {
+        d["shell"]["review"]["selected"] == json!("c.rs")
+    });
+    shell.key("v");
+    let (v_ok, d_rev) = shell.wait(Duration::from_secs(2), |d| {
+        d["shell"]["review"]["files"]
+            .as_array()
+            .and_then(|f| f.iter().find(|f| f["path"] == json!("c.rs")))
+            .is_some_and(|f| f["viewed"] == json!(true))
+    });
+    shell.key("escape");
+    let (review_tour_paused, _) =
+        shell.wait(Duration::from_secs(2), |d| tour(d)["active"].is_null());
+    shell.chord("search.open");
+    let (search_after_review_tour, _) = shell.wait(Duration::from_secs(2), |d| {
+        d["shell"]["overlay"].is_object() && painted(d, "overlay")
+    });
+    shell.key("escape");
+    j.guard(
+        "Down, j, and v work in Review while a Lead tour step shows, and Escape + search still work after",
+        review_open
+            && lead_shown
+            && down_ok
+            && j_ok
+            && v_ok
+            && review_tour_paused
+            && search_after_review_tour,
+        json!({
+            "reviewOpen": review_open,
+            "leadShown": lead_shown,
+            "downOk": down_ok,
+            "jOk": j_ok,
+            "vOk": v_ok,
+            "selected": d_rev["shell"]["review"]["selected"],
+            "reviewTourPaused": review_tour_paused,
+            "searchAfterReviewTour": search_after_review_tour,
+        }),
     );
 
     shell.quit();

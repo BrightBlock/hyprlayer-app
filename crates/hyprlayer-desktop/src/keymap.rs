@@ -305,6 +305,8 @@ fn overlap(a: &Command, b: &Command) -> bool {
 /// `hasPrimaryModifier`: a chord of shift alone is left to a focused text field.
 /// Transcript scroll commands also match `Composer > Input` so they outrank gpui-component's
 /// `Input` bindings while staying out of other inputs (dialogs, search, questions).
+const PRACTICE_COMMANDS: &[&str] = &["view.zoomIn", "view.zoomOut", "view.zoomReset"];
+
 fn context(cmd: &Command, chord: &str) -> String {
     let primary =
         has_primary_modifier(chord) || (cmd.when == When::Review && is_function_key(chord));
@@ -318,6 +320,13 @@ fn context(cmd: &Command, chord: &str) -> String {
     // WHY: the composer's `Input` binds shift-tab to outdent, so the stage cycle must match inside it.
     if cmd.id == "ws.cycleStage" {
         return format!("({scope} && !Input) || (Composer > Input)");
+    }
+    if PRACTICE_COMMANDS.contains(&cmd.id) {
+        return if primary {
+            format!("{scope} || Practice")
+        } else {
+            format!("({scope} || Practice) && !Input")
+        };
     }
     if primary {
         scope.to_string()
@@ -622,6 +631,7 @@ pub fn bind(cx: &mut App) {
     let dismiss = [
         KeyBinding::new("escape", Dismiss, Some("Overlay")),
         KeyBinding::new("escape", Dismiss, Some("Desktop")),
+        KeyBinding::new("escape", Dismiss, Some("Practice")),
     ];
     cx.bind_keys(dismiss.into_iter().chain(commands));
     cx.set_global(Applied::default());

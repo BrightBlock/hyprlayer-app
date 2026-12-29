@@ -68,7 +68,7 @@ pub const PLACES: [Link; 3] = [
 ];
 
 pub const HELP: [Link; 3] = [
-    link(Destination::Tour, Some(Key::Run), "Take the tour", false),
+    link(Destination::Tour, Some(Key::Run), "Take the tour", true),
     link(
         Destination::WhatsNew,
         Some(Key::Queued),
