@@ -1,6 +1,6 @@
 ---
 name: design-critic
-description: Have a fresh agent that sees only the screenshots look for obvious design mistakes in a UI change, then sort what it finds into fix, ask or drop. Use for any change a user can see, once its captures exist and before the owner sees them.
+description: Have a fresh agent that sees only the screenshots look for obvious design mistakes in a UI change, check by hand what a picture can't show, then sort the findings into fix, ask or drop. Use for any change a user can see, once its captures exist and before the owner sees them.
 ---
 
 # Design critic
@@ -32,10 +32,12 @@ and change nothing.
 
 For each picture, first say in one line what state the screen is in and what you would want to do next.
 Then go over the whole screen:
-- Every control: what would it do right now, in this state? Does something else on screen already do that? Would you
-  miss it if it were gone?
+- Every control: what would it do right now, in this state? Does its label say that, and what it does it to? Does
+  something else on screen already do that? Would you miss it if it were gone?
 - Every line of text and every number: is it about your situation, or about how the app works inside? What would you
   take it to mean? Does it agree with the rest of the screen?
+- The screen as a whole: is what you came for the first thing you see, and the next step easy to find? Is anything cut
+  off, crowded or out of line?
 
 Report only what you would trip over or ask about, worst first, at most 8 per picture. None is a fine answer. For each:
 - Element: what and where
@@ -44,9 +46,19 @@ Report only what you would trip over or ask about, worst first, at most 8 per pi
 - Certainty: high if the picture alone proves it, medium if it depends on something you can't see, low if it is taste
 ```
 
-## 3. Sort the findings
+## 3. Check what a picture can't show
 
-Check each one against the picture, then the code. "It is there because…" explains a finding, it doesn't answer it.
+Do this pass yourself, once the critic is done; you may read the code. Hold the change against the Design review checklist
+at the end of the [gpui-kit design guide](https://gpui-kit.com/docs/design-guides). ADR-0006 and ADR-0013 win where they
+differ. In the running app, look at:
+- **Keyboard:** every action can be reached and pressed without the mouse, in the order the screen reads.
+- **Focus:** it is always visible, and closing a dialog or menu puts it back where it was.
+- **Smallest window** (`MIN_W` and `MIN_H` in the desktop crate): nothing is lost or out of reach.
+- **Worst real data:** long names, missing fields, none, one, thousands. Cut text can still be read in full somewhere.
+
+## 4. Sort the findings
+
+Take both passes together. Check each of the critic's against the picture, then the code. "It is there because…" explains a finding, it doesn't answer it.
 
 Drop what goes against a decision already made:
 - No explanatory subtext: titles stand alone. A card gets one short line.
