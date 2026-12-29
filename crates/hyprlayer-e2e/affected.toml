@@ -196,6 +196,7 @@
 "scripts/remote-host-prune.py" = []
 "scripts/vendor-zig-pkg.sh" = []
 "xtask/*" = []
+"crates/hyprlayer-verify/*" = []
 "vendor/zig-pkg/*" = []
 "crates/hyprlayer-e2e/affected.toml" = []
 "docs/*" = []

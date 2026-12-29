@@ -720,6 +720,7 @@ async fn agent_control_read() {
                 permission_mode: None,
                 effort: None,
                 first_prompt: None,
+                stage: None,
             },
             80,
             24,

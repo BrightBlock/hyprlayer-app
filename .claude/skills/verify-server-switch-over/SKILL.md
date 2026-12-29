@@ -1,6 +1,6 @@
 ---
 name: verify-server-switch-over
-description: Model-check, with TLA+, how a desktop updates, restarts and replaces a hyprlayer server on this machine or on a remote host over ssh, so that a swap never ends an agent nobody agreed to end, never loops, and always leaves one server running that the desktop really talks to. Use before merging any change to the GPUI desktop's features/hosts (mod.rs's swap_server, set_autostart, apply_autostart, stop_if_idle, stop_server, stop_local, shut_down, Swap::landed, settled, reconnected; update.rs's tick, update_when_idle, hold_agents), hyprlayer-models' swap.rs (idle_for_swap), hyprlayer-client's swap_record.rs (start, may_update), kept_server.rs (keep, find, versions), autostart/ (mod.rs's point, installed, apply, remove, the rendered unit, plist, scheduled task and launchers, Restart/KeepAlive; remote.rs's script and its off branch, point_before_stop, RESTORE_LAUNCHER, POINT_AT_REPLACED), supervisor.rs (point_autostart, point_local_autostart, autostart_target, connect, connect_own, keep_own_server, own_update_failed, connect_or_spawn, spawn_and_connect, start_own, spawn_server, server_to_start, record_local_swap, record_swap, preflight_local_swap, ssh_relay_connect, replace_own_server, evict_and_respawn, own_server, is_outdated, outdated_host_activity) or provision.rs (update, stop_script, mark_failed, mark_failed_script, inspect, usable_version), server_version.rs's fit, the server's relay.rs, admission.rs, dispatch.rs's shutdown_when_idle, or lib.rs's Shutdown and StopIfIdle handling, handshake and SocketServer::run, and hyprlayer-core's process/finish.rs (begin_stop, finish_runs), process/holds.rs (hold, outwait_older, repo_turn), Exec::in_repo or writing_while, worktree/manager.rs's git_in, runtime/scripts.rs's run_lifecycle, projects.rs's sync_thoughts, thoughts_sync.rs (SyncGuard, writing), or Runtime::release_profile. Also use whenever a server update ends an agent, a server keeps updating itself, a desktop says "Server updated" over an old server, no server comes back after an update, or a reboot brings back an older server.
+description: Model-check, with klaw, how a desktop updates, restarts and replaces a hyprlayer server on this machine or on a remote host over ssh, so that a swap never ends an agent nobody agreed to end, never loops, and always leaves one server running that the desktop really talks to. Use before merging any change to the GPUI desktop's features/hosts (mod.rs's swap_server, set_autostart, apply_autostart, stop_if_idle, stop_server, stop_local, shut_down, Swap::landed, settled, reconnected; update.rs's tick, update_when_idle, hold_agents), hyprlayer-models' swap.rs (idle_for_swap), hyprlayer-client's swap_record.rs (start, may_update), kept_server.rs (keep, find, versions), autostart/ (mod.rs's point, installed, apply, remove, the rendered unit, plist, scheduled task and launchers, Restart/KeepAlive; remote.rs's script and its off branch, point_before_stop, RESTORE_LAUNCHER, POINT_AT_REPLACED), supervisor.rs (point_autostart, point_local_autostart, autostart_target, connect, connect_own, keep_own_server, own_update_failed, connect_or_spawn, spawn_and_connect, start_own, spawn_server, server_to_start, record_local_swap, record_swap, preflight_local_swap, ssh_relay_connect, replace_own_server, evict_and_respawn, own_server, is_outdated, outdated_host_activity) or provision.rs (update, stop_script, mark_failed, mark_failed_script, inspect, usable_version), server_version.rs's fit, the server's relay.rs, admission.rs, dispatch.rs's shutdown_when_idle, or lib.rs's Shutdown and StopIfIdle handling, handshake and SocketServer::run, and hyprlayer-core's process/finish.rs (begin_stop, finish_runs), process/holds.rs (hold, outwait_older, repo_turn), Exec::in_repo or writing_while, worktree/manager.rs's git_in, runtime/scripts.rs's run_lifecycle, projects.rs's sync_thoughts, thoughts_sync.rs (SyncGuard, writing), or Runtime::release_profile. Also use whenever a server update ends an agent, a server keeps updating itself, a desktop says "Server updated" over an old server, no server comes back after an update, or a reboot brings back an older server.
 ---
 
 # Verify server switch-over
@@ -13,65 +13,68 @@ this app cannot use (`hyprlayer-client/src/supervisor.rs`). Stopping a server dr
 every connection, and whichever desktop reconnects first starts the next server:
 `spawn_and_connect` on this machine, the relay's `spawn_detached` on a host.
 
-`ServerSwap.tla` models one host, its server and up to two desktops that ship
+[`server_switch_over.rs`](../../../crates/hyprlayer-verify/src/models/server_switch_over.rs) models one host, its server and up to two desktops that ship
 different server versions. Agents and shells start and end whenever the server is up.
-Where a service starts the server at login (`autostart/`), the host can also reboot,
-its server can crash, and the person can switch the service off.
-Each `ServerSwap-<config>.cfg` sets where the host is and which design runs:
+The host can reboot and its server can crash. Where a service starts the server at login (`autostart/`),
+the person can also switch that service off.
+klaw checks every order of these steps, up to the bounds in `within_bounds`. Each config in `checks()` sets where the
+host is and which design runs, as what differs from `FIXED`, `FIXED_WITH_SERVICE` or `SHIPPED`:
 
 | Config | What it is |
 |---|---|
 | `shipped-local`, `shipped-remote` | The code before the fixes (`70f3bc0e`), on this machine's own profile and on a host over ssh: a v2 desktop and a v1 desktop, a v1 server. They stay as the proof that each rule can fail. |
 | `shipped-badnew` | The same code with one v2 desktop whose server binary cannot start. |
-| `shipped-tooold` | The connect path on a server below `MIN_SERVER_VERSION`, with the auto-update's race fixed so only the connect path shows. |
-| `fixed-local`, `fixed-remote` | The code at the sync commit. Every rule passes but `NoSwapUnderPtys`, which the user chose to leave failing (finding 5). |
-| `fixed-badnew`, `fixed-badremote` | The code at the sync commit with one v2 desktop whose server cannot start, on this machine and on a host. |
+| `shipped-tooold`, `shipped-toooldbad` | The connect path on a server below `MIN_SERVER_VERSION`, with the auto-update's race fixed so only the connect path shows; and the same when this app's server cannot serve, which leaves none (`NoDeadSwap`). |
+| `fixed-tooold`, `fixed-toooldbad` | The same two on the code at the sync commit. A replacement that cannot serve brings the too-old server back, and the app says it can't use it. `NoSwapUnderWork` and `NoSwapUnderPtys` fail by design (finding 6). |
+| `fixed-local`, `fixed-remote` | The code at the sync commit. Every rule passes but `NoSwapUnderPtys`, which the user chose to leave failing (finding 5). The other `fixed-*` configs also fail the rules findings 6 and 10–12 name. |
+| `fixed-badnew`, `fixed-badremote` | The code at the sync commit with one v2 desktop whose server cannot start, on this machine and on a host. `NoDeadRestart` and `AlwaysComesBack` fail here and in the other `fixed-*` configs with one v2 desktop whose server cannot serve (findings 10 and 11). |
 | `fixed-badserve` | The code at the sync commit on this machine, with one v2 desktop whose server answers `--version` and then fails to serve, so the preflight passes it. |
-| `mut-nolock`, `mut-relay` | `fixed` with the profile lock or the relay's hang-up removed, so `OneServer` and `AttachedIsLive`, which the code keeps, are shown able to fail. |
-| `mut-nokeep` | `fixed-badserve` with no kept copy of the replaced server (`KeepReplaced = FALSE`), the code before it: `NoDeadSwap` fails (finding 7). |
-| `fixed-svclocal`, `fixed-svcremote`, `fixed-svcbadserve`, `fixed-svcbadremote` | The matching `fixed-*` config with the autostart service installed: one reboot, one crash and one switch-off, anywhere, including mid-swap. The switch-off stops the service's server only through its idle check, as on Linux and macOS (`SvcOffStops`, `OffStopsIfIdle`). |
+| `mut-nolock`, `mut-relay` | `fixed` with the profile lock or the relay's hang-up removed, so `OneServer` and `AttachedIsLive`, which the code keeps, are shown able to fail. Without the hang-up the desktops also never notice that the server went, so `AlwaysComesBack` fails. |
+| `mut-nokeep` | `fixed-badserve` with no kept copy of the replaced server (`keeps_replaced: false`), the code before it: `NoDeadSwap` fails (finding 7). |
+| `fixed-svclocal`, `fixed-svcremote`, `fixed-svcbadserve`, `fixed-svcbadremote` | The matching `fixed-*` config with the autostart service installed: one reboot, one crash and one switch-off, anywhere, including mid-swap. The switch-off stops the service's server only through its idle check, as on Linux and macOS (`service_off_stops`, `service_off_only_when_idle`). |
 | `mut-svcrace` | `fixed-svclocal` with a service that restarts every exit (`Restart=always`, `KeepAlive` true) and points at the server it last saw kept: `NoRevert` fails (finding 8). |
 | `mut-svcpinned` | The same with the shipped restart policy, so only a reboot or a crash during a swap brings the old server back: `NoRevert` fails (finding 8). |
-| `mut-svcoffnow` | `fixed-svclocal` with `OffStopsIfIdle = FALSE`: the switch-off stops the service's server outright, as #480 and #493 did. `NoSwapUnderWork` fails (finding 9). |
+| `mut-svcoffnow` | `fixed-svclocal` with `service_off_only_when_idle: false`: the switch-off stops the service's server outright, as #480 and #493 did. `NoSwapUnderWork` fails (finding 9). |
+| `mut-nowait` | `fixed-local` with `waits_for_older_runs: false`: a new server's run starts in a repo where a stopped server's git or Setup still runs. `NoGitClash` fails. |
 
-| `mut-nowait` | `fixed-local` with `WaitsForOlderRuns = FALSE`: a new server's run starts in a repo where a stopped server's git or Setup still runs. `NoGitClash` fails. |
+`mut-svcrace` and `mut-svcpinned` set `service_off_stops: false`, so their `NoSwapUnderWork` line shows only their own mutation.
 
-`mut-svcrace` and `mut-svcpinned` set `SvcOffStops = FALSE`, so their `NoSwapUnderWork` line shows only their own mutation.
+The design constants. `shipped-*` sets the first six `false`; `fixed-*` sets all but
+`idle_counts_shells` `true`, as the code now is; both set the last two `true`. Two more
+describe the host rather than the design: `first_release`, the server that runs at the start, and `newer_binary`,
+whether desktop A's server works, cannot run at all, or answers `--version` and then cannot serve. A `Release` is
+too old for these apps, older (desktop B's) or newer (desktop A's); "none" is always an `Option`, so no release
+stands for it:
 
-The design constants. `shipped-*` sets the first six `FALSE`; `fixed-*` sets all but
-`IdleCountsShells` `TRUE`, as the code now is; both set the last two `TRUE`. Two more
-describe the host rather than the design: `BadVer`, a version whose binary cannot serve,
-and `BadPassesVersion`, whether that binary still answers `--version`:
-
-| Constant | When `TRUE` | Where the code does it |
+| Constant | When `true` | Where the code does it |
 |---|---|---|
-| `AtomicIdleStop` | The server refuses an update's stop while an agent is in progress. | `shutdown_when_idle` (dispatch.rs:2760) closes the request gate (`Admission::close`, admission.rs:55), reads `idle_for_swap` (models swap.rs:24) and stops only if idle; the auto-update calls it (`shut_down`, hosts mod.rs:1136; a host's `stop --if-idle`, provision.rs:167). A server without `idle_shutdown` is stopped as before. |
-| `IdleCountsShells` | A running script or plain shell holds an update too. | Not done: the user's call (finding 5). |
-| `SpawnNewest` | An update records the version it installs before it stops the server, and a desktop that finds no server starts the recorded target when it is newer than its own. | `record_local_swap` (supervisor.rs:1289) or `stop_script`'s record (provision.rs:158); `swap_record::start` (swap_record.rs:91) from `server_to_start` (supervisor.rs:1231) and `ssh_relay_connect` (supervisor.rs:669). |
-| `Rollback` | A target that cannot start brings back the version it replaced and is not tried again. On this machine the update also runs its own server with `--version` first and stops nothing when that fails. | `mark_failed` in `start_own` (supervisor.rs:1648) and `provision::mark_failed` (supervisor.rs:807); `swap_record::may_update` (swap_record.rs:106) in `update_when_idle` (update.rs:223); `preflight_local_swap` (supervisor.rs:1401). |
-| `KeepReplaced` | This machine keeps a copy of its server, so a target that fails to serve, even one that passed `--version`, rolls back to it; the connect path records its swap and does not replace a server again for a target that failed. | `keep_own_server` (supervisor.rs:1319) from `connect_own` (supervisor.rs:259) copies the binary into `kept_server::keep` (kept_server.rs:53) when the attached server's build is this app's, dropping any other kept version; `server_to_start` (supervisor.rs:1231) reaches it through `kept_server::find`; `start_own` (supervisor.rs:1631) starts it once its target fails; `replace_own_server` and `evict_and_respawn` write the record (`record_swap`, supervisor.rs:1295) and `replacement` (from `connect_own`) refuses a second replacement of a too-old server once `own_update_failed`; an older server that still fits is used, flagged outdated. |
-| `ToastChecksVersion` | "Server updated" is shown only when the server that answers is the version the update installed. | `Swap::landed` (hosts mod.rs:89) from `reconnected` (mod.rs:397). |
-| `SpawnTakesLock` | A new server cannot start while a stopping one still holds the profile lock (`runtime_in_use`). The desktop's `spawn_server` retries it (supervisor.rs:1741) and so does the relay's `start_server`, which starts the server again until one listens. |
-| `ConnClosesOnStop` | A stopped server hangs up its connections (`SocketServer::run`, server lib.rs:640) and the relay ends when either side does (relay.rs:65). |
+| `stops_only_when_idle` | The server refuses an update's stop while an agent is in progress. | `shutdown_when_idle` (dispatch.rs:2760) closes the request gate (`Admission::close`, admission.rs:55), reads `idle_for_swap` (models swap.rs:24) and stops only if idle; the auto-update calls it (`shut_down`, hosts mod.rs:1136; a host's `stop --if-idle`, provision.rs:167). A server without `idle_shutdown` is stopped as before. |
+| `idle_counts_shells` | A running script or plain shell holds an update too. | Not done: the user's call (finding 5). |
+| `spawns_newest` | An update records the version it installs before it stops the server, and a desktop that finds no server starts the recorded target when it is newer than its own. | `record_local_swap` (supervisor.rs:1289) or `stop_script`'s record (provision.rs:158); `swap_record::start` (swap_record.rs:91) from `server_to_start` (supervisor.rs:1231) and `ssh_relay_connect` (supervisor.rs:669). |
+| `rolls_back` | A target that cannot start brings back the version it replaced and is not tried again. On this machine the update also runs its own server with `--version` first and stops nothing when that fails. | `mark_failed` in `start_own` (supervisor.rs:1648) and `provision::mark_failed` (supervisor.rs:807); `swap_record::may_update` (swap_record.rs:106) in `update_when_idle` (update.rs:223); `preflight_local_swap` (supervisor.rs:1401). |
+| `keeps_replaced` | This machine keeps a copy of its server, so a target that fails to serve, even one that passed `--version`, rolls back to it; the connect path records its swap and does not replace a server again for a target that failed. | `keep_own_server` (supervisor.rs:1319) from `connect_own` (supervisor.rs:259) copies the binary into `kept_server::keep` (kept_server.rs:53) when the attached server's build is this app's, dropping any other kept version; `server_to_start` (supervisor.rs:1231) reaches it through `kept_server::find`; `start_own` (supervisor.rs:1631) starts it once its target fails; `replace_own_server` and `evict_and_respawn` write the record (`record_swap`, supervisor.rs:1295) and `replacement` (from `connect_own`) refuses a second replacement of a too-old server once `own_update_failed`; an older server that still fits is used, flagged outdated. |
+| `toast_checks_version` | "Server updated" is shown only when the server that answers is the version the update installed. | `Swap::landed` (hosts mod.rs:89) from `reconnected` (mod.rs:397). |
+| `spawn_takes_lock` | A new server cannot start while a stopping one still holds the profile lock (`runtime_in_use`). The desktop's `spawn_server` retries it (supervisor.rs:1741) and so does the relay's `start_server`, which starts the server again until one listens. |
+| `stop_hangs_up` | A stopped server hangs up its connections (`SocketServer::run`, server lib.rs:640) and the relay ends when either side does (relay.rs:65). |
 
-Four more describe the service manager. Configs without a service set `Service = FALSE`,
-and `Reboot`, `Crash` and `ServiceStart` never run there:
+Four more describe the service manager. Configs without a service set `service: false`.
+The host reboots and its server crashes there too, but only a desktop starts the next one:
 
-| Constant | When `TRUE` | Where the code does it |
+| Constant | When `true` | Where the code does it |
 |---|---|---|
-| `Service` | The host starts its server at login, and restarts one it started that died on a signal. | `Hosts::apply_autostart` on each connect. This machine: `Autostart::apply` (autostart/mod.rs), a systemd user unit (`WantedBy=default.target`, `Restart=on-abnormal`), a LaunchAgent (`RunAtLoad`, `KeepAlive` `SuccessfulExit` false, its launcher exiting non-zero only when the server died on a signal) or a Task Scheduler logon task whose `start.cmd` restarts the server itself (Task Scheduler restarts only a failed launch), each running `<app data>/server-autostart/start`. A host: `autostart::remote::apply` over ssh, the same unit with lingering or a LaunchAgent, running `~/.hyprlayer/server/autostart/start`. |
-| `SvcRestartsCleanExit` | Mutation only: the service also restarts a server that exited 0, as a swap's stop does. | Not done: `on-abnormal` and the macOS launcher's exit mapping leave a clean exit, and a start that exits 1 on `runtime_in_use`, alone. |
-| `SvcOffStops` | Switching "Start servers at login" off stops the server the service started; with `OffStopsIfIdle` only when it is idle. The desktop then finds no server and spawns its own. | `Hosts::set_autostart` → `apply_autostart` → `Autostart::apply(false)` → `remove` (autostart/mod.rs), then `stop_if_idle` (hosts mod.rs:1147). A host: `autostart::remote::script`'s off branch, then the same `stop_if_idle` over the relay. Before the fix `remove` ran `systemctl --user disable --now` (#493) or `launchctl bootout` (#480), here and on a host. Task Scheduler's `/Delete` leaves a running server alone (`FALSE`). |
-| `OffStopsIfIdle` | The switch-off's stop goes through the server's idle check, so a server with an agent in progress keeps running, and nothing starts it again once it exits. | `Autostart::remove` (autostart/mod.rs) runs `systemctl --user disable` without `--now`, and `launchctl bootout` only for a job with no pid; a host's off branch (`remote::script`) does the same and prints `@autostart off left` while the service's server runs. Both give `Status::Off { server_left }`, and `Hosts::set_autostart` then calls `stop_if_idle` (hosts mod.rs:1147), which sends `shutdown_when_idle` over the connection; a server without `idle_shutdown` is left running. A later connect's `remove` unloads a launchd job whose server has exited. Connected to a host, this machine's service is no longer touched. |
-| `SvcFollowsSwap` | The launcher starts whatever `server_to_start` would: the target from the moment the record is written, the kept server once that target failed. | `point_autostart` (supervisor.rs) from `record_swap`, `restore_local_swap`, `preflight_local_swap`, `start_own` after `mark_failed`, and `keep_own_server`; `autostart_target` takes the kept copy of the chosen version over the app's own path. On a host, `stop_script` (`point_before_stop`, `RESTORE_LAUNCHER`) and `mark_failed_script` (`POINT_AT_REPLACED`). |
+| `service` | The host starts its server at login, and restarts one it started that died on a signal. | `Hosts::apply_autostart` on each connect. This machine: `Autostart::apply` (autostart/mod.rs), a systemd user unit (`WantedBy=default.target`, `Restart=on-abnormal`), a LaunchAgent (`RunAtLoad`, `KeepAlive` `SuccessfulExit` false, its launcher exiting non-zero only when the server died on a signal) or a Task Scheduler logon task whose `start.cmd` restarts the server itself (Task Scheduler restarts only a failed launch), each running `<app data>/server-autostart/start`. A host: `autostart::remote::apply` over ssh, the same unit with lingering or a LaunchAgent, running `~/.hyprlayer/server/autostart/start`. |
+| `service_restarts_clean_exit` | Mutation only: the service also restarts a server that exited 0, as a swap's stop does. | Not done: `on-abnormal` and the macOS launcher's exit mapping leave a clean exit, and a start that exits 1 on `runtime_in_use`, alone. |
+| `service_off_stops` | Switching "Start servers at login" off stops the server the service started; with `service_off_only_when_idle` only when it is idle. The desktop then finds no server and spawns its own. | `Hosts::set_autostart` → `apply_autostart` → `Autostart::apply(false)` → `remove` (autostart/mod.rs), then `stop_if_idle` (hosts mod.rs:1147). A host: `autostart::remote::script`'s off branch, then the same `stop_if_idle` over the relay. Before the fix `remove` ran `systemctl --user disable --now` (#493) or `launchctl bootout` (#480), here and on a host. Task Scheduler's `/Delete` leaves a running server alone (`false`). |
+| `service_off_only_when_idle` | The switch-off's stop goes through the server's idle check, so a server with an agent in progress keeps running, and nothing starts it again once it exits. | `Autostart::remove` (autostart/mod.rs) runs `systemctl --user disable` without `--now`, and `launchctl bootout` only for a job with no pid; a host's off branch (`remote::script`) does the same and prints `@autostart off left` while the service's server runs. Both give `Status::Off { server_left }`, and `Hosts::set_autostart` then calls `stop_if_idle` (hosts mod.rs:1147), which sends `shutdown_when_idle` over the connection; a server without `idle_shutdown` is left running. A later connect's `remove` unloads a launchd job whose server has exited. Connected to a host, this machine's service is no longer touched. |
+| `service_follows_swap` | The launcher starts whatever `server_to_start` would: the target from the moment the record is written, the kept server once that target failed. | `point_autostart` (supervisor.rs) from `record_swap`, `restore_local_swap`, `preflight_local_swap`, `start_own` after `mark_failed`, and `keep_own_server`; `autostart_target` takes the kept copy of the chosen version over the app's own path. On a host, `stop_script` (`point_before_stop`, `RESTORE_LAUNCHER`) and `mark_failed_script` (`POINT_AT_REPLACED`). |
 
-Two more describe the runs a stopped server lets go on. `shipped-*` sets both `FALSE`, where a stop's git ends before
-the profile lock frees; every other config sets both `TRUE`:
+Two more describe the runs a stopped server lets go on. `shipped-*` sets both `false`, where a stop's git ends before
+the profile lock frees; every other config sets both `true`:
 
-| Constant | When `TRUE` | Where the code does it |
+| Constant | When `true` | Where the code does it |
 |---|---|---|
-| `FreesLockFirst` | A stopped server frees the profile lock while a git it started in a worktree still runs, so the next server can serve before that git ends. | `Runtime::release_profile`, then `process::finish_runs` (server lib.rs `serve`); `git_in` keeps local writes to their own timeout. |
-| `WaitsForOlderRuns` | A run in a repo (a local git write or fetch, a Setup or Archive script, a thoughts sync) waits before it starts while an older server holds a run there, up to 30 min per older holder, longer than any run's timeout. | `Exec::in_repo` (`git_in`, `run_lifecycle`, the sync), which holds `<app data>/.runs/<repo>/<server start seq>-<pid>.lock` for the run's life (`process/holds.rs`; the seq comes from `.runs/starts`, not the clock); a waiting run is dropped with its request at a stop. A thoughts sync also holds `<thoughts git dir>/hyprlayer-sync.lock` from its state check to its CLI's end, which orders installs with their own app data; the model leaves that lock out. |
+| `frees_lock_first` | A stopped server frees the profile lock while a git it started in a worktree still runs, so the next server can serve before that git ends. | `Runtime::release_profile`, then `process::finish_runs` (server lib.rs `serve`); `git_in` keeps local writes to their own timeout. |
+| `waits_for_older_runs` | A run in a repo (a local git write or fetch, a Setup or Archive script, a thoughts sync) waits before it starts while an older server holds a run there, up to 30 min per older holder, longer than any run's timeout. | `Exec::in_repo` (`git_in`, `run_lifecycle`, the sync), which holds `<app data>/.runs/<repo>/<server start seq>-<pid>.lock` for the run's life (`process/holds.rs`; the seq comes from `.runs/starts`, not the clock); a waiting run is dropped with its request at a stop. A thoughts sync also holds `<thoughts git dir>/hyprlayer-sync.lock` from its state check to its CLI's end, which orders installs with their own app data; the model leaves that lock out. |
 
 ## The rules
 
@@ -81,12 +84,19 @@ the profile lock frees; every other config sets both `TRUE`:
 | `NoSwapUnderPtys` | The same, counting running scripts and plain shells. | A build or test run in a terminal dies with the update. |
 | `NoEvictLoop` | Each auto-update moves the host to a newer server, so with two versions there is at most one. | The server, and every agent on it, is restarted every 30 minutes for as long as two desktops disagree. |
 | `OneServer` | Never two servers for one profile, at any crash or stop point. | Two runtimes write one database. |
-| `NoDeadSwap` | A swap whose replacement cannot start still leaves a server running. | The host has no server until someone repairs it by hand. |
+| `NoDeadSwap` | An update whose replacement cannot start still leaves a server running. | The host has no server until someone repairs it by hand. |
+| `NoDeadRestart` | A restart the person asked for still leaves a server running when this app's own cannot start. | You restart the server for a setting and it never comes back. |
+| `AlwaysComesBack` | Again and again a server runs with every desktop connected to it, or one too old for this app. | The app waits for a server nobody starts. |
 | `AttachedIsLive` | A desktop that shows itself connected is connected to the server that runs, at the version it shows. | The desktop shows a dead server as live and its actions go nowhere. |
-| `HonestToast` | "Server updated" is said only over a server at least as new as this desktop's. | The toast says the update worked while the outdated server still runs. |
+| `HonestToast` | "Server updated" is said only over the server this desktop ships. | The toast says the update worked while the outdated server still runs. |
 | `NoRevert` | No start, by a desktop or a service, brings back a version older than the update's target unless that target failed. | A reboot undoes an update, and `may_update` then never replaces the old server again. |
 | `NoGitClash` | The running server's run in a repo never overlaps a stopped server's run there. | An update from base or a sync fails with "index.lock: File exists" after a restart, or the new server's git ends the stopped server's Setup. |
-| `TypeOK` | The variables stay in their domains. | None. It only guards the model. |
+| `TypeOK` | Agents, shells and repo runs exist only in a server that runs, and only one that runs is the service's. | None. It only guards the model. |
+
+`AlwaysComesBack` is a liveness rule. It assumes only that a stopped server exits, that the service and each desktop
+get their turn to start a server, and that a desktop reads its hang-up and connects. States beyond the bounds count
+as back, since nothing is explored there. `HonestToast` cannot fail once `toast_checks_version` is `true`: the check in
+`Swap::landed` is the rule itself, so `shipped-*` is what shows it can.
 
 ## Run it
 
@@ -94,26 +104,24 @@ the profile lock frees; every other config sets both `TRUE`:
 .claude/skills/verify-server-switch-over/check.sh
 ```
 
-It runs TLC through [`tlc.sh`](../tlc.sh) on the Linux test host (`HL_LINUX_HOST`) by
-default. `TLC_HOST=local` runs it on this machine, and `TLC_HOST=<host>` runs it elsewhere. On a shared
-host, pass smaller `TLC_WORKERS` and `TLC_HEAP`; 8 workers and 4g are plenty. Run only one TLC job per
-host: check `pgrep -af tla2tools` there first. It checks each rule of each config
-separately, prints `<PASS|FAIL> <config> <rule>`, compares the result with `expected.txt`
-and exits non-zero on any difference. The whole run takes about 40 s. Logs go to a fresh
-directory under `~/.cache/hyprlayer/`, never `/tmp`; `OUT=dir` picks it.
+It builds `hyprlayer-verify` and checks the model on this machine, on half of its threads
+(`HYPRLAYER_VERIFY_THREADS` sets another number). It prints `<PASS|FAIL> <config> <rule>`, compares the result with
+`expected.txt` and exits non-zero on any difference. All 23 configs take a few seconds on 4 threads.
+`check.sh --only fixed-` checks only the configs whose name contains that text and
+compares nothing. `check.sh --configs` prints each config's constants.
 
-Read every result that fails, or that differs from `expected.txt`, with the pstack
-`/statechart` skill and `statechart-view.ts`: it turns the trace into the shortest
-path in plain words.
+The path to each broken rule goes to `target/verify/server-switch-over/<config>.<rule>.txt` (`--out DIR` moves it):
+the shortest one, step by step in plain words, with the whole state after each step. A path `expected.txt` doesn't
+expect is printed too.
 
-`expected.txt` has the findings below as `FAIL shipped-*` lines, and the code as
-`fixed-*` lines: every one passes but `NoSwapUnderPtys`. A change that moves a `fixed-*`
+`expected.txt` has findings 1–4 as `FAIL shipped-*` lines, and the code as `fixed-*` lines. Those that fail are
+`NoSwapUnderPtys` (finding 5), the too-old replacement (finding 6) and the open bugs in findings 10–12. A change that moves a `fixed-*`
 or `mut-*` line is a regression unless it meant to change the design; then update the
 `fixed-*` constants, the tables here and `expected.txt` together.
 
 ## Findings at `70f3bc0e`, and their fixes
 
-Each is a counterexample TLC found, replayed against the code before the fixes. Line
+Each is a counterexample the model found, replayed against the code before the fixes. Line
 numbers in findings 1–4 are at `70f3bc0e`.
 
 1. **Bug: the auto-update's idle read and its stop are two steps** (`NoSwapUnderWork`,
@@ -127,7 +135,7 @@ numbers in findings 1–4 are at `70f3bc0e`.
    once (server lib.rs:1026). The agent is cut off. On a host the gap is at least two
    ssh round trips (update.rs:237, provision.rs:169). The server's own
    `stop --when-idle` (lib.rs:469) polls and then stops as well, so it has the same gap.
-   **Fixed:** the server checks idle and stops in one step (`AtomicIdleStop`). Agent
+   **Fixed:** the server checks idle and stops in one step (`stops_only_when_idle`). Agent
    requests that arrive while it checks wait at the gate, and any that knocked keep it
    running.
 2. **Bug: an older desktop restarts its own server, and the newer one evicts it again,
@@ -142,19 +150,19 @@ numbers in findings 1–4 are at `70f3bc0e`.
    versions. Two desktops at different versions on one profile (e.g. a dev build beside a
    release build) or on one host (two machines) are enough. An old desktop against a newer
    server settles: it reads `Fit::Current` (server_version.rs:72) and never updates.
-   **Fixed:** the swap record (`SpawnNewest`), and `may_update` declines to replace a
+   **Fixed:** the swap record (`spawns_newest`), and `may_update` declines to replace a
    version the record says was already replaced.
 3. **Bug: "Server updated" is toasted on any reconnect** (`HonestToast`). `announce` is
    set when the swap starts (mod.rs:756) and emitted on the next `Notice::Connected`
    (`reconnected`, mod.rs:327), whatever version answered. In finding 2's path, A says
-   "Server updated" over the v1 server that B restarted. **Fixed:** `ToastChecksVersion`;
+   "Server updated" over the v1 server that B restarted. **Fixed:** `toast_checks_version`;
    any other version gets "Server update didn't take".
 4. **Bug (design gap): nothing rolls back a replacement that cannot start**
    (`NoDeadSwap`, `shipped-badnew`). Once the old server is stopped, a new binary that
    exits at start leaves the host with no server: locally `spawn_and_connect` reports
    `Blocked` (supervisor.rs:1300) and the pacer retries the same binary. On a host the
    relay fails (relay.rs:53). No path starts the replaced version again. **Fixed:**
-   `Rollback`.
+   `rolls_back`.
 5. **Expected, by the user's decision: scripts and plain shells do not hold an
    update** (`NoSwapUnderPtys`, which still fails in `fixed-*`). `idle_for_swap` leaves
    them out on purpose, though they end with the server's PTYs. The user chose to keep
@@ -175,7 +183,7 @@ numbers in findings 1–4 are at `70f3bc0e`.
    desktop's own build and the target: the app update had already replaced the v1 binary,
    so no desktop here can start it. The connect path (`replace_own_server`,
    `evict_and_respawn`) wrote no swap record at all, so its failed target was not even
-   marked. **Fixed:** `KeepReplaced`.
+   marked. **Fixed:** `keeps_replaced`.
 
 8. **Guarded against: a service that brings back the server a swap replaced** (`NoRevert`,
    `mut-svcrace`, `mut-svcpinned`). Path (`mut-svcrace`): the service started v1 at boot.
@@ -185,13 +193,11 @@ numbers in findings 1–4 are at `70f3bc0e`.
    `may_update` declines to replace it, since the record says v2 already replaced v1. The
    update is undone for good. `mut-svcpinned` gets the same result from a reboot or a crash
    between the stop and the keep of v2, with a launcher that moves only when a desktop
-   keeps its server. **Guarded by:** `SvcFollowsSwap`, so the launcher is the record's
+   keeps its server. **Guarded by:** `service_follows_swap`, so the launcher is the record's
    choice before the stop and the kept server once a target fails, and a restart policy
    that leaves a clean exit alone.
-   Both mutations also fail `NoEvictLoop`, through a path the code doesn't have: a confirmed
-   restart sets the model's `replaced` to the running version, so the second Check after
-   the revert isn't declined. The code writes no swap record on a restart, and `may_update`
-   declines that update, which leaves the host stuck on v1 (`NoRevert`).
+   `NoEvictLoop` holds in both: the record still says v2 replaced v1, so `may_update` declines, which leaves the host
+   stuck on v1.
 
 9. **Bug: switching autostart off ends the agents on the server the service
    started** (`NoSwapUnderWork`, `fixed-svclocal`, `fixed-svcremote`, at `b1e24dfde`).
@@ -206,26 +212,54 @@ numbers in findings 1–4 are at `70f3bc0e`.
    ending agents was meant: #418 (84e4e2731), which added the service, said switching it
    off leaves the running server alone. Brought in by a7f2de1c4 (#480, `launchctl bootout`
    here and on a host) and 8cbeec89d (#493, `systemctl --user disable --now` here and on a
-   host). TLC's trace (`fixed-svclocal`): `Reboot`, `ServiceStart` (the service's server is
-   up), `StartWork` (an agent mid-turn), `ServiceOff` (the server is down, `killedWork`).
-   With `SvcOffStops = FALSE` the rule passes again, and guarding the stop with `~work`
-   puts every verdict back where `expected.txt` had it before. **Fixed:** `OffStopsIfIdle`.
+   host). The path (`fixed-svclocal`): `Reboot`, `ServiceStart` (the service's server is
+   up), `StartWork` (an agent mid-turn), `ServiceOff` (the server is down, `killed_work`).
+   With `service_off_stops: false` the rule passes again, and guarding the stop with `!work`
+   puts every verdict back where `expected.txt` had it before. **Fixed:** `service_off_only_when_idle`.
    Removing the service never stops its server; the person's switch then asks it to stop
    through `shutdown_when_idle`, which refuses while an agent is in progress. Connected to a
    host, this machine's service is no longer touched. `mut-svcoffnow` keeps the old stop.
+
+10. **Open bug: Restart server can leave no server** (`NoDeadRestart`, `fixed-badnew`, `fixed-badremote`,
+    `fixed-badserve`, `fixed-svcbadserve`, `fixed-svcbadremote`). Path: desktop A is connected to the older server, no update has written a swap record yet, and the
+    person restarts it from Settings. `StopFor::Restart` runs no preflight and writes no record (hosts mod.rs:1271,
+    provision.rs:264). `start_own` then starts A's own build, which does not serve. `mark_failed` does nothing without
+    a record (swap_record.rs:71), so the fallback is the version that just failed and nothing else starts
+    (supervisor.rs:1649–1653), though the older server is kept here. On a host the relay marks a target failed only
+    when a record names it (supervisor.rs:807), with the older version still installed.
+11. **Open bug: the same after a reboot or a crash** (`AlwaysComesBack`, the same configs and `fixed-toooldbad`). The older server goes with
+    no record written, A starts only its own build, and every retry does the same.
+12. **Open bug: a host update recorded without the version it replaces** (`NoDeadSwap`, `fixed-svcbadremote`). Path:
+    the auto-update finds the host idle (update.rs:223); the server dies and its service starts it again; A sees the
+    connection end before the check returns. `swap_server` goes on without a live connection, and `link.release` is
+    then empty (hosts mod.rs:334, 1061), so `provision::update` stops the server with a record whose `replaced` is
+    empty (provision.rs:264–273). The target does not serve and `swap_record::start` has nothing to go back to. On
+    this machine the stop needs the connection, and `record_swap` falls back to the kept version (supervisor.rs:1298).
+
+With three changes to the model, every rule findings 10–12 name passes in every `fixed-*` config: a restart of an
+outdated server writes the record an update would, a start with no record falls back to the kept server, and an update
+that lost its connection records the server that runs. The code has none of them yet. Line numbers in findings 10–12
+are later than the sync commit.
 
 `OneServer` and `AttachedIsLive` hold in the code; `mut-nolock` and `mut-relay` show each
 failing without the mechanism that keeps it.
 
 ## How the model maps to the code
 
+The names are the variants of `Action` and `DesktopStep`; `(c)` marks a step of one desktop. A stop is `stop_for`.
+`record` is the swap record (`SwapRecord`), and `launcher` the version the service starts.
+
 | Model action | Code |
 |---|---|
 | `Check(c)` | the poll's `tick` (update.rs:187) and `update_when_idle`'s probe (update.rs:223): `connected_idle` (update.rs:87), `idle_for_swap` (models swap.rs:24), outdated per `is_outdated`; `may_update` declines (update.rs:239, 251) |
 | `Swap(c)` | `swap_server` (mod.rs:873) → `stop_server` (mod.rs:1003): `stop_local` (mod.rs:1116) runs the preflight, writes the record and calls `shutdown_when_idle`; or `provision::update` (provision.rs:248), whose `stop_script` (provision.rs:158) writes the record and runs `stop --if-idle`. A refused stop restores the record and retries after `BUSY_RETRY` |
-| `Confirmed(c)` | the dialog's or bar's update after its confirm (layer.rs:595), or Settings' Restart server under its warning (storage.rs:380) |
-| `StopServer` | `Control::Shutdown` (server lib.rs:1095) or `hyprlayer-server stop`: `SocketServer::run` ends and drops every connection (lib.rs:640–668); the runtime then shuts down holding the profile lock |
+| `ConfirmedUpdate(c)` | the dialog's or bar's update after its confirm (layer.rs:595), offered only over an outdated server (menu.rs:30). It runs the preflight and writes the record like `Swap`, and stops whatever runs |
+| `Restart(c)` | Settings' Restart server under its warning (storage.rs:415): `StopFor::Restart`, which runs no preflight and writes no record |
+| `stop_for` | `Control::Shutdown` (server lib.rs:1095) or `hyprlayer-server stop`: `SocketServer::run` ends and drops every connection (lib.rs:640–668); the runtime then shuts down holding the profile lock |
 | `ServerExits` | that process freeing the profile lock: `Runtime::release_profile` after `HyprlayerRuntime::shutdown`, whose teardown is held to `TEARDOWN_BUDGET` (runtime/shutdown.rs), before it finishes the runs its stop let go on |
+| `LingerEnds` | a stopped server's run in a repo ending: it finished, or met its own timeout. A thoughts sync that is only waiting on its remote ends at the stop's window, one mid-write runs to its timeout (`Exec::writing_while`) |
+| `StartGit`, `GitResumes`, `EndGit` | the running server's run in one repo: `Exec::in_repo`, which waits first while an older server holds a run there. That wait outlasts any of their timeouts, so it ends only once they have. A run still waiting belongs to a request the stop ends, so it never starts |
+| `StartWork`, `EndWork`, `StartShell`, `EndShell` | agents start and finish on their own: another desktop's message, a goal's next turn, a hook. Scripts and plain shells run in a PTY |
 | `Ended(c)` | `Msg::Ended` (connection.rs:452) |
 | `RetryElapses(c)` | `auto.retry_after` passing (`RETRY`, update.rs:27) |
 | `Attach(c)` | `supervisor::connect` onto a listening server; `reconnected` (mod.rs:397) toasts per `Swap::landed` (mod.rs:89); on this machine `keep_own_server` (supervisor.rs:1319) keeps a server of the desktop's own build |
@@ -250,7 +284,7 @@ failing without the mechanism that keeps it.
   (`connect_local`), which the model's one-step `Attach` already assumes.
 - `ServiceOff` runs once and the service never comes back on. On Windows the deleted task's
   `start.cmd` keeps running, so it can still restart a crashed server; the model keeps
-  `Crash`'s restart for that case (`SvcOffStops = FALSE`).
+  `Crash`'s restart for that case (`service_off_stops: false`).
 - The idle read is modeled as one snapshot. It is really three RPCs joined
   (update.rs:90), which adds another, smaller gap of the same kind as finding 1.
 - The terminal agents an update resumes (`hold_agents`, `resume_swapped_agents`,
@@ -291,35 +325,22 @@ failing without the mechanism that keeps it.
   server logs the time
   from unbinding to the release, with a warning past 4 s. A relay older than this server can still lose
   a restart; `relay_restart_while_lock_held` shows the current relay does not.
-- Bounds: two versions, at most two desktops, two auto-update stops, one confirmed
-  stop, one reboot and one crash.
+- Bounds: two versions the apps ship and one too old, at most two desktops, two auto-update stops, one confirmed
+  update or restart, one reboot and one crash.
 
 ## Staying in sync
 
 A change to any of these files since the sync commit may move the model:
 
 ```sh
-git diff --stat 49f66af266b42c1e08985eb88a2994e3e8208c75 -- \
-  crates/hyprlayer-desktop/src/features/hosts/mod.rs \
-  crates/hyprlayer-desktop/src/features/hosts/update.rs \
-  crates/hyprlayer-models/src/swap.rs \
-  crates/hyprlayer-client/src/swap_record.rs \
-  crates/hyprlayer-client/src/kept_server.rs \
-  crates/hyprlayer-client/src/autostart \
-  crates/hyprlayer-client/src/supervisor.rs \
-  crates/hyprlayer-client/src/provision.rs \
-  crates/hyprlayer-client/src/server_version.rs \
-  crates/hyprlayer-server/src/relay.rs \
-  crates/hyprlayer-server/src/admission.rs \
-  crates/hyprlayer-server/src/dispatch.rs \
-  crates/hyprlayer-server/src/lib.rs
+cargo xtask verify diff server-switch-over 49f66af266b42c1e08985eb88a2994e3e8208c75
 ```
 
 ## When a change is intended
 
 1. Change the matching action and the tables above.
-2. Break the fixed design on purpose: for example, set `SpawnTakesLock = FALSE` in a
-   `fixed-*` config or drop the `Idle` guard from `Check`. Then check that `check.sh`
+2. Break the fixed design on purpose: for example, set `spawn_takes_lock: false` in a
+   `fixed-*` config or drop the `is_idle` guard from `check`. Then check that `check.sh`
    reports the break, and undo it.
 3. Run `check.sh`, and update `expected.txt` only for verdicts the change meant to move.
 4. Move the sync commit forward only after confirming the model still describes the code

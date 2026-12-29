@@ -9,6 +9,7 @@ members = [
     "crates/hyprlayer-proto",
     "crates/hyprlayer-server",
     "crates/hyprlayer-e2e",
+    "crates/hyprlayer-verify",
     "crates/ghostty-vt",
     "xtask",
 ]
@@ -41,6 +42,13 @@ strip = true
 
 [patch.crates-io]
 portable-pty = { path = "vendor/portable-pty" }
+
+[profile.verify]
+inherits = "release"
+codegen-units = 256
+lto = false
+incremental = true
+overflow-checks = true
 
 [profile.test]
 debug = "line-tables-only"

@@ -884,6 +884,7 @@ async fn pty_status_bar() {
                 permission_mode: Some("plan".into()),
                 effort: Some("high".into()),
                 first_prompt: None,
+                stage: None,
             },
             80,
             24,

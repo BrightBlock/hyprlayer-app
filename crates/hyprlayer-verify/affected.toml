@@ -1,0 +1,185 @@
+# Each klaw area and the code its model describes: files, or directories with everything in them.
+# `cargo xtask verify affected` runs the areas a branch touches, and `cargo xtask lint` fails when a
+# branch changes an area's code but neither its model nor a commit message says the model was read
+# against it (.claude/rules/formal-verification.md).
+
+[child-notices]
+code = [
+    "crates/hyprlayer-core/src/claude/driver.rs",
+    "crates/hyprlayer-core/src/opencode/driver.rs",
+    "crates/hyprlayer-core/src/runtime/agent_control/leads.rs",
+    "crates/hyprlayer-core/src/runtime/agent_control/notices.rs",
+    "crates/hyprlayer-core/src/runtime/agent_control/prompts.rs",
+    "crates/hyprlayer-core/src/runtime/agent_control/spawn.rs",
+    "crates/hyprlayer-core/src/runtime/agent_control/wake.rs",
+    "crates/hyprlayer-core/src/runtime/mod.rs",
+    "crates/hyprlayer-core/src/runtime/sessions/followup.rs",
+    "crates/hyprlayer-core/src/runtime/sessions/forwarder.rs",
+    "crates/hyprlayer-core/src/runtime/sessions/goal_loop.rs",
+    "crates/hyprlayer-core/src/runtime/sessions/mod.rs",
+    "crates/hyprlayer-core/src/runtime/sessions/service.rs",
+    "crates/hyprlayer-models/src/session.rs",
+    "crates/hyprlayer-server/src/dispatch.rs",
+]
+
+[goal-runners]
+code = [
+    "crates/hyprlayer-core/src/runtime/goals/mod.rs",
+    "crates/hyprlayer-core/src/runtime/sessions/goal_loop.rs",
+    "crates/hyprlayer-core/src/runtime/sessions/wake.rs",
+]
+
+[lead-handoff]
+code = [
+    "crates/hyprlayer-core/src/runtime/agent_control/leads.rs",
+    "crates/hyprlayer-core/src/runtime/agent_control/notices.rs",
+    "crates/hyprlayer-core/src/runtime/agent_control/spawn.rs",
+    "crates/hyprlayer-core/src/runtime/agent_control/wake.rs",
+    "crates/hyprlayer-core/src/runtime/sessions/held.rs",
+    "crates/hyprlayer-core/src/runtime/sessions/service.rs",
+    "crates/hyprlayer-core/src/runtime/sessions/wake.rs",
+    "crates/hyprlayer-core/src/store/lead_handoffs.rs",
+    "crates/hyprlayer-core/src/store/sessions.rs",
+    "crates/hyprlayer-server/src/dispatch.rs",
+    "crates/hyprlayer-server/src/streams.rs",
+]
+
+[lead-threads]
+code = [
+    "crates/hyprlayer-core/src/runtime/agent_control/lead_post.rs",
+    "crates/hyprlayer-core/src/runtime/agent_control/lead_threads.rs",
+    "crates/hyprlayer-core/src/runtime/agent_control/leads.rs",
+    "crates/hyprlayer-core/src/runtime/sessions/held.rs",
+    "crates/hyprlayer-core/src/runtime/sessions/registry.rs",
+    "crates/hyprlayer-core/src/runtime/sessions/service.rs",
+    "crates/hyprlayer-core/src/store/lead_threads.rs",
+    "crates/hyprlayer-core/src/store/sessions.rs",
+    "crates/hyprlayer-server/src/agent_access.rs",
+]
+
+[merge-line]
+code = [
+    "crates/hyprlayer-core/src/merge_line",
+    "crates/hyprlayer-core/src/runtime/merge_line",
+    "crates/hyprlayer-core/src/store/merge_lines.rs",
+]
+
+[native-chat]
+code = [
+    "crates/hyprlayer-client/src/session/sync.rs",
+    "crates/hyprlayer-client/src/session/transcript.rs",
+    "crates/hyprlayer-core/src/agent.rs",
+    "crates/hyprlayer-core/src/antigravity/driver.rs",
+    "crates/hyprlayer-core/src/antigravity/protocol.rs",
+    "crates/hyprlayer-core/src/antigravity/stop_note.rs",
+    "crates/hyprlayer-core/src/claude/driver.rs",
+    "crates/hyprlayer-core/src/claude/protocol.rs",
+    "crates/hyprlayer-core/src/codex/driver.rs",
+    "crates/hyprlayer-core/src/codex/protocol.rs",
+    "crates/hyprlayer-core/src/opencode/driver.rs",
+    "crates/hyprlayer-core/src/opencode/runtime.rs",
+    "crates/hyprlayer-core/src/pipeline.rs",
+    "crates/hyprlayer-core/src/runtime/agent_control/leads.rs",
+    "crates/hyprlayer-core/src/runtime/agent_control/notices.rs",
+    "crates/hyprlayer-core/src/runtime/agent_control/prompts.rs",
+    "crates/hyprlayer-core/src/runtime/agent_control/pty_agents.rs",
+    "crates/hyprlayer-core/src/runtime/agent_control/resume.rs",
+    "crates/hyprlayer-core/src/runtime/agent_control/spawn.rs",
+    "crates/hyprlayer-core/src/runtime/agent_control/wake.rs",
+    "crates/hyprlayer-core/src/runtime/sessions/delivery.rs",
+    "crates/hyprlayer-core/src/runtime/sessions/forwarder.rs",
+    "crates/hyprlayer-core/src/runtime/sessions/held.rs",
+    "crates/hyprlayer-core/src/runtime/sessions/mod.rs",
+    "crates/hyprlayer-core/src/runtime/sessions/registry.rs",
+    "crates/hyprlayer-core/src/runtime/sessions/sent_docs.rs",
+    "crates/hyprlayer-core/src/runtime/sessions/service.rs",
+    "crates/hyprlayer-core/src/runtime/sessions/wake.rs",
+    "crates/hyprlayer-core/src/runtime/terminals.rs",
+    "crates/hyprlayer-core/src/runtime/workstreams.rs",
+    "crates/hyprlayer-core/src/slash.rs",
+    "crates/hyprlayer-core/src/store/lead_handoffs.rs",
+    "crates/hyprlayer-core/src/store/partial_replies.rs",
+    "crates/hyprlayer-core/src/store/pty_agents.rs",
+    "crates/hyprlayer-core/src/store/sessions.rs",
+    "crates/hyprlayer-desktop/src/features/session/composer",
+    "crates/hyprlayer-desktop/src/features/session/kept.rs",
+    "crates/hyprlayer-desktop/src/features/session/model",
+    "crates/hyprlayer-desktop/src/features/session/store",
+    "crates/hyprlayer-desktop/src/features/session/sync.rs",
+    "crates/hyprlayer-desktop/src/features/session/tab.rs",
+    "crates/hyprlayer-server/src/streams.rs",
+]
+
+[pty-hook-fold]
+code = [
+    "crates/hyprlayer-core/src/runtime/agent_control/claude_tasks.rs",
+    "crates/hyprlayer-core/src/runtime/agent_control/codex_remote.rs",
+    "crates/hyprlayer-core/src/runtime/agent_control/inject.rs",
+    "crates/hyprlayer-core/src/runtime/agent_control/mod.rs",
+    "crates/hyprlayer-core/src/runtime/agent_control/opencode_plugin.js",
+    "crates/hyprlayer-core/src/runtime/agent_control/opencode_store.rs",
+    "crates/hyprlayer-core/src/runtime/agent_control/permission_holds.rs",
+    "crates/hyprlayer-core/src/runtime/agent_control/prompts.rs",
+    "crates/hyprlayer-core/src/runtime/agent_control/pty_agents.rs",
+    "crates/hyprlayer-core/src/runtime/agent_control/resume.rs",
+    "crates/hyprlayer-core/src/runtime/agent_control/rollout.rs",
+    "crates/hyprlayer-core/src/runtime/agent_control/spawn.rs",
+    "crates/hyprlayer-core/src/runtime/terminals.rs",
+    "crates/hyprlayer-core/src/store/pty_agents.rs",
+    "crates/hyprlayer-desktop/src/features/session_extras/pty.rs",
+    "crates/hyprlayer-desktop/src/features/terminal/view/agent.rs",
+    "crates/hyprlayer-desktop/src/features/terminal/view/mod.rs",
+    "crates/hyprlayer-desktop/src/features/terminal/view/stream.rs",
+    "crates/hyprlayer-server/src/hook.rs",
+]
+
+[server-switch-over]
+code = [
+    "crates/hyprlayer-client/src/autostart",
+    "crates/hyprlayer-client/src/kept_server.rs",
+    "crates/hyprlayer-client/src/provision.rs",
+    "crates/hyprlayer-client/src/server_version.rs",
+    "crates/hyprlayer-client/src/supervisor.rs",
+    "crates/hyprlayer-client/src/swap_record.rs",
+    "crates/hyprlayer-desktop/src/features/hosts/mod.rs",
+    "crates/hyprlayer-desktop/src/features/hosts/update.rs",
+    "crates/hyprlayer-models/src/swap.rs",
+    "crates/hyprlayer-server/src/admission.rs",
+    "crates/hyprlayer-server/src/dispatch.rs",
+    "crates/hyprlayer-server/src/lib.rs",
+    "crates/hyprlayer-server/src/relay.rs",
+]
+
+[skill-installs]
+code = [
+    "crates/hyprlayer-core/src/runtime/skills.rs",
+    "crates/hyprlayer-core/src/skill_sources/install.rs",
+    "crates/hyprlayer-core/src/skill_sources/layout.rs",
+    "crates/hyprlayer-core/src/skill_sources/lock.rs",
+    "crates/hyprlayer-core/src/skill_sources/repair.rs",
+    "crates/hyprlayer-core/src/skill_sources/swaps.rs",
+]
+
+[wire-protocol]
+code = [
+    "crates/hyprlayer-proto/src/frame.rs",
+    "crates/hyprlayer-proto/src/lib.rs",
+    "crates/hyprlayer-server/src/client.rs",
+    "crates/hyprlayer-server/src/events.rs",
+    "crates/hyprlayer-server/src/lib.rs",
+    "crates/hyprlayer-server/src/outbound.rs",
+    "crates/hyprlayer-server/src/streams.rs",
+]
+
+[workstream-archive]
+code = [
+    "crates/hyprlayer-core/src/index/watcher.rs",
+    "crates/hyprlayer-core/src/process/job.rs",
+    "crates/hyprlayer-core/src/process/mod.rs",
+    "crates/hyprlayer-core/src/runtime/script_registry.rs",
+    "crates/hyprlayer-core/src/runtime/terminal_registry.rs",
+    "crates/hyprlayer-core/src/runtime/workstreams.rs",
+    "crates/hyprlayer-core/src/terminal/mod.rs",
+    "crates/hyprlayer-core/src/worktree/manager.rs",
+    "crates/hyprlayer-server/src/hook.rs",
+]

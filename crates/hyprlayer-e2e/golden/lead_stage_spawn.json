@@ -227,6 +227,62 @@
       "guards": [
         {
           "evidence": {
+            "pathFirstLine": "/validate_plan /opt/example/plan.md please check",
+            "ptyOpened": true,
+            "ptyStage": "validate",
+            "recomposed": "/custom:review\n\nCheck this work\n\nRelevant documents:\n- /doc.md",
+            "recoveredBare": null,
+            "recoveredCustom": "/custom:review\n\nCheck this",
+            "recoveredPlain": "Check this",
+            "retriedText": "/custom:review\n\nRetry check",
+            "rootPathComposed": "/validate_plan /tmp is full, check the cleanup",
+            "sessionFirstLine": "/custom:review",
+            "sessionStage": "validate"
+          },
+          "guard": "validate keeps a leading slash command in sessions, PTYs, recover_input, recompose_first_turn and retries while staying stage validate, and still prepends /validate_plan before an absolute path or root folder",
+          "ok": true
+        }
+      ],
+      "step": "a validate prompt opening with its own slash command keeps that command, in sessions, retries and PTYs"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "promptMentionsValidate": true,
+            "spawnDescMentionsValidate": true,
+            "stageDescMentionsValidate": true
+          },
+          "guard": "instructions and spawn_agent name stage validate for checks, also when a named skill runs it",
+          "ok": true
+        }
+      ],
+      "step": "instructions and spawn_agent description direct validation to stage validate"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "afterCommitMessage": "commit",
+            "afterImplCommitCmd": "validate",
+            "afterLeadValidateCmd": "validate",
+            "afterPrMessage": "validate",
+            "afterResumeBuild": "implement",
+            "afterUserGeneralMessage": "validate",
+            "afterUserGeneralStart": "validate",
+            "afterUserImplement": "implement",
+            "afterValidate": "validate"
+          },
+          "guard": "a person's General chat or non-building slash commands leave validate alone, while the Lead's General builder or any Implement session reverts validate to implement unless a PR is open or commit/ship started",
+          "ok": true
+        }
+      ],
+      "step": "resuming building after validation reverts stored stage unless a PR is open or commit/ship started"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "refusal": "agent_control_denied: agent control refused this: a child cannot run in bypass mode, above this agent's own auto"
           },
           "guard": "a bypass plan child is agent_control_denied, above the Lead's own auto",
@@ -290,6 +346,19 @@
         }
       ],
       "step": "a Lead the user turned off loses the exemption"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "keptCustom": true,
+            "refreshed": true
+          },
+          "guard": "an untouched retired default upgrades to the new validate text, and a user-edited rule stays untouched",
+          "ok": true
+        }
+      ],
+      "step": "retired named-skills-only default refreshes while an edited guardrail stays untouched"
     }
   ]
 }

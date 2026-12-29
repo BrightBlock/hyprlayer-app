@@ -1,19 +1,19 @@
 ---
 name: verify-skill-installs
-description: Model-check skill install, update (replace), remove, restore and the text-file link repair against crashes, failed steps and other people's files with TLA+ (ADR-0010). Use before merging any change to skill_sources/install.rs (commit, replace, remove, adopt_into_store, the undo structs), skill_sources/layout.rs (link_state, owned, link_skill, relink, sweep_swaps, swaps_dir, sweep_store, lock_state), skill_sources/lock.rs's write, skill_sources/repair.rs (find, link_stubs, symlink_over, Committed), skill_sources/swaps.rs (begin, settle, sweep), or SkillService::restore, restore_locked, restore_entry, install, remove, repair_links, EndRepair or repair_now, and whenever a skill is reported stuck installed, impossible to remove, or out of step with its lock.
+description: Model-check skill install, update (replace), remove, restore and the text-file link repair against crashes, failed steps and other people's files with klaw (ADR-0010). Use before merging any change to skill_sources/install.rs (commit, replace, remove, adopt_into_store, the undo structs), skill_sources/layout.rs (link_state, owned, link_skill, relink, sweep_swaps, swaps_dir, sweep_store, lock_state), skill_sources/lock.rs's write, skill_sources/repair.rs (find, link_stubs, symlink_over, Committed), skill_sources/swaps.rs (begin, settle, sweep), or SkillService::restore, restore_locked, restore_entry, install, remove, repair_links, EndRepair or repair_now, and whenever a skill is reported stuck installed, impossible to remove, or out of step with its lock.
 ---
 
 # Verify skill installs
 
-`SkillInstalls.tla` is a model of one skill folder in one scope: its store dir,
+`SkillInstalls` (`crates/hyprlayer-verify/src/models/skill_installs.rs`) is a model of one skill folder in one scope: its store dir,
 its two link paths (`.claude/skills/<f>` and `.agents/skills/<f>`) and its lock
 entry, as install, update, remove and restore change them. Every filesystem step
 can fail, which runs that operation's undo, or be cut off by a crash, after which
 nothing runs. Between operations, someone else may delete the store or a link, or
 put their own entry at a free link path. Operations never overlap, because each
 holds the per-scope mutex (`skill_locks.lock(&key)` in `runtime/skills.rs`).
-TLC checks every order of those steps up to the bounds in the two configs:
-`SkillInstalls-unix.cfg` (links are always symlinks) and `SkillInstalls-windows.cfg`
+klaw checks every order of those steps up to the bounds in the two configs of `checks()`:
+`unix` (links are always symlinks) and `windows`
 (a link may fall back to a copy of the store).
 
 ## The rules
@@ -22,10 +22,11 @@ TLC checks every order of those steps up to the bounds in the two configs:
 |---|---|---|
 | `ForeignUntouched` | An entry someone else put at a link path is never deleted or replaced. | The app deletes a person's own skill. |
 | `AppEntriesOwned` | Between operations, every entry the app made at a link path is one the ownership predicate still claims. | A skill the harness still loads that the app can no longer remove, update or restore. |
-| `FinishedOpsConsistent` | A finished install, update or restore leaves the store's content equal to the lock's and every link resolving to it (a committed link may stay as the person left it, a text file where Windows refused the symlink, or still set aside where a held file stopped the sweep); a finished remove leaves only other people's entries. | The lock (committed, in project scope) says one version while the checkout runs another, or a remove leaves the skill behind. |
-| `LeftoversSwept` | A finished operation leaves no `.tmp-` or `.old-` dirs from earlier crashes, and a finished update or restore no stub set aside, unless a held file stopped its sweep (the records stay for the next one) or the journal couldn't record the swaps (they stay where they are). | Disk leak; in project scope, untracked dirs inside the checkout that can get committed. |
+| `FinishedOpsConsistent` | A finished install, update or restore leaves the store's content equal to the lock's and every link resolving to it (a committed link may stay as the person left it, a text file where Windows refused the symlink, or still set aside where a held file stopped the sweep). | The lock (committed, in project scope) says one version while the checkout runs another. |
+| `RemoveLeavesNothing` | A finished remove leaves no store, no lock entry and only other people's entries at the link paths. | A remove leaves the skill behind. |
+| `LeftoversSwept` | An operation, finished or failed, leaves no `.tmp-` or `.old-` dirs from earlier crashes and no stub set aside, and a launch's repair leaves none beside the links, unless a held file stopped its sweep (the records stay for the next one) or the journal couldn't record the swaps (they stay where they are). | Disk leak; in project scope, untracked dirs inside the checkout that can get committed. |
 | `LookalikesKept` | A file of the person's beside the links, named like a swap's leftover, is never removed. | The app deletes the person's own file. |
-| `LaunchesRepaired` | A launch that skipped its repair because an operation held the mutex is covered by the repair that operation runs when it ends. | An agent launched during Remove (or another operation) keeps loading text stubs. |
+| `LaunchesRepaired` | A launch that skipped its repair because an operation held the mutex is covered by the repair that operation runs when it ends, also when it fails or had nothing to do. On unix, a repair that reports no failure leaves no stub. | An agent launched during Remove (or another operation) keeps loading text stubs. |
 | `RepairRecorded` | A repair cannot start moving or replacing a stub without a published manifest. | A crash can leave an unrecorded repair swap. |
 | `StubKept` | Between operations, a committed link path is empty only because the person or Remove deleted it, or while a crash's set-aside stub waits for the next sweep. | A committed skill vanishes from a checkout and `git status` shows it deleted. |
 | `EditsKept` | A committed stub the person edited is never replaced. | The app overwrites the person's change to a tracked file. |
@@ -40,24 +41,32 @@ From the repo root:
 .claude/skills/verify-skill-installs/check.sh
 ```
 
-It runs TLC on the Linux test host (`HL_LINUX_HOST`) through [`tlc.sh`](../tlc.sh) (16 workers, a 24g heap; `TLC_HOST=local` runs it on this machine, `TLC_HOST=<host>` elsewhere) and fetches the logs back. That host needs `java` (11+) and `mise`. It installs TLC 1.7.4 through mise, pinned by
-checksum (set `TLA2TOOLS=/path/tla2tools.jar` to skip mise). It runs TLC once per
-rule per config and compares `<PASS|FAIL> <platform> <rule>` lines with
-`expected.txt`, exiting non-zero when they differ. It takes about 13 s on 16 cores.
-`OUT=dir` keeps the logs: `$OUT/<platform>/<Rule>/tlc.out`.
+It builds `crates/hyprlayer-verify` and checks the area `skill-installs` with klaw, a
+model checker in Rust, on this machine; it needs only cargo. It prints `PASS` or
+`FAIL` per rule and the distinct states of each config, compares the lines with
+`expected.txt`, and exits non-zero when they differ. Once built it
+takes about 0.5 s on 4 threads: 457,153 distinct states for `unix` and 1,589,304 for `windows`.
+A third config, `by_name`, sweeps every file named like a leftover, as the code did before
+finding 4. It must keep failing `LookalikesKept`: it proves that rule still catches the bug.
+`HYPRLAYER_VERIFY_THREADS` sets the threads (default: half of the machine's).
 
-**Run the pstack `/statechart` skill only when a rule fails or the output differs
-from `expected.txt`,** after `check.sh` finishes and as the host's one heavy job: on
-a pass of a large model it only reruns TLC on one worker and draws nothing. Give it this spec, one
-of the two configs, and the view module `statechart-view.ts` beside it. It prints
-each broken rule as its shortest path in plain words. Add a label in the view for
-any new action. `check.sh` gives the verdict; `/statechart` explains the path.
+The shortest path to each broken rule goes to `target/verify/skill-installs/<platform>.<Rule>.txt`
+(`--out DIR` puts it elsewhere), in plain words with the full state under each step.
+A break `expected.txt` doesn't list is printed too. `--only TEXT` checks only the
+configs whose name contains TEXT and compares nothing; `--configs` prints each
+config's constants and rules. For a new action, add its words to `say` in the model.
+
+Those counts leave out values nothing reads again (`without_dead_values`: the last
+operation's locals once it is over). `--every-value` keeps them: 87,929,140 states for
+`windows`, about 40 s. After changing `without_dead_values`, or letting a step read a value at
+a new point, run with `--audit 2000000`: it proves on that many states that the dropped values
+change nothing (about 90 s).
 
 ## Known findings (the baseline in `expected.txt`)
 
-Every rule in `expected.txt` passes on the code at the sync commit. The findings
-below were product bugs, not modeling errors, kept here for the record. Each path
-was walked against the code; none was replayed on a real filesystem.
+`RemoveLeavesNothing` fails on Windows (finding 6), and `by_name` fails on purpose. Every other
+rule passes. The findings below are product bugs, not modeling errors; the fixed ones are kept
+for the record. Each path was walked against the code; none was replayed on a real filesystem.
 
 1. **Fixed: a crash mid-update left new content under the old lock, and restore called it fine.**
    `replace` moves the new store in before it writes the lock, so a crash in between
@@ -107,8 +116,8 @@ was walked against the code; none was replayed on a real filesystem.
    first (`swaps::begin`), and `Layout::sweep_swaps` acts only on recorded ids (`LookalikesKept`).
    The repair's sweep dropped a record even when its put-back failed, leaving the committed link
    path empty for good, and removed the tmp link first so a retry could no longer tell a stub to put
-   back; a record now stays, with its tmp link, until nothing it names is left (`Sweep`'s stuck
-   branch; with the record dropped, `StubKept` fails on Windows). Remove ran no repair at its end, so
+   back; a record now stays, with its tmp link, until nothing it names is left (`sweep`'s two
+   `Held` cases; with the record dropped, `StubKept` fails on Windows). Remove ran no repair at its end, so
    a launch it made skip went unrepaired; it now runs one (`LaunchesRepaired`).
 
 5. **Fixed: the journal could sit in the working tree, and an unwritable one failed updates.**
@@ -119,8 +128,20 @@ was walked against the code; none was replayed on a real filesystem.
    `.tmp-<id>`/`.old-<id>` paths, recovering a record that doesn't parse by its id. Records are
    written to `<id>.part`, synced and renamed in, so a crash leaves a whole record or none. An update
    whose journal can't be written goes ahead unrecorded, and a repair that can't record its swap leaves
-   the stub and reports the failure (`journal` = FALSE: `Sweep`'s no-journal branch and
-   `RepairUnrecorded`; without the `~journal` case, `LeftoversSwept` fails on Windows).
+   the stub and reports the failure (`journal: false`: `Sweep::Unrecorded` and
+   `RepairUnrecorded`; without the `!self.journal` case in `leftovers_are_swept`, that rule fails on Windows).
+
+6. **Open: a remove can put a committed stub back (Windows).**
+   A crash in the middle of a repair's swap leaves a committed stub set aside, with its link path empty.
+   The person then removes the skill. `remove`'s own `sweep_swaps` (runtime/skills.rs:814) can't put the
+   stub back because another process holds the file, so `Swap::clear` returns and the record stays
+   (swaps.rs:331). `install::remove` sees no link there, so nothing to remove (install.rs:434), and deletes
+   the store and the lock entry. The remove then ends in `repair_now`, whose `sweep_swaps`
+   (runtime/skills.rs:884) finds the file free and renames the stub back. Remove reports success, but a text
+   file that points at a store that is gone sits at the link path. `link_state` takes it for the app's, so
+   an install of that name is refused as already installed until a second remove takes it. The model finds
+   this since the repair that ends an operation sweeps again, as the code does. It is the only path: with
+   `RemoveStart` never starting on a held stub, the rule passes.
 
 When one is fixed in the code, change the model to match, run `check.sh`, and flip
 that rule's lines in `expected.txt` to `PASS`.
@@ -130,12 +151,7 @@ that rule's lines in `expected.txt` to `PASS`.
 Run this from the repo root:
 
 ```sh
-git diff --stat f3de2861d23e1671af4b5c23021049bd8b4fe085 -- \
-  crates/hyprlayer-core/src/skill_sources/install.rs \
-  crates/hyprlayer-core/src/skill_sources/layout.rs \
-  crates/hyprlayer-core/src/skill_sources/lock.rs \
-  crates/hyprlayer-core/src/skill_sources/repair.rs \
-  crates/hyprlayer-core/src/runtime/skills.rs
+cargo xtask verify diff skill-installs f3de2861d23e1671af4b5c23021049bd8b4fe085
 ```
 
 Anything listed means: read the diff against the table. Some changes do not move
@@ -146,21 +162,22 @@ gets swept, and which calls hold the scope mutex.
 
 | Model action | Code (line numbers at `e74a55c8a`) |
 |---|---|
-| `Owned`, `State` (a copy is `healthy` or `stale`, never `foreign`) | `layout::owned` / `link_state`, layout.rs:56/86; the marker check, `COPY_MARKER` / `mark_copy`, layout.rs:79/81 |
-| `Linked` | `Layout::link_skill`, layout.rs:471 (symlink; on Windows junction or copy; the copy is `Layout::copy_dir`, layout.rs:503: tmp beside, `mark_copy`, rename) |
-| sweep at each start (`storeJunk' = 0`, then `Sweep`) | `Layout::sweep_store` in `SkillService::restore`/`install`/`remove` under the mutex; `Layout::sweep_swaps` (`swaps::sweep` over the scope's journal: `<gitdir>/hyprlayer-links/` for a project git2 opens, none for one it can't, `<store>/.hyprlayer-swaps/` for the global scope) there and in `repair_now` |
-| `InstallStart` … `InstallLock`, then the repair (`repairOf = "install"`) | `install::commit`: the precheck, `remove_dir_all(store_dir)`, tmp copy, rename, links, `lock::write`; then `EndRepair` in `SkillService::install` |
-| `InstallUndo` | `Undo::run`, install.rs:220 |
+| `is_owned`, `state` (a copy is `Healthy` or `Stale`, never `Foreign`) | `layout::owned` / `link_state`, layout.rs:56/86; the marker check, `COPY_MARKER` / `mark_copy`, layout.rs:79/81 |
+| `Making` | `Layout::link_skill`, layout.rs:471 (symlink; on Windows junction or copy; the copy is `Layout::copy_dir`, layout.rs:503: tmp beside, `mark_copy`, rename) |
+| sweep at each start (`begin` clears `store_junk`, `sweep` the link side), and `RepairSweep` | `Layout::sweep_store` in `SkillService::restore`/`install`/`remove` under the mutex; `Layout::sweep_swaps` (`swaps::sweep` over the scope's journal: `<gitdir>/hyprlayer-links/` for a project git2 opens, none for one it can't, `<store>/.hyprlayer-swaps/` for the global scope) there and in `repair_now` |
+| `InstallStart` … `InstallLock`, then the repair (`Ending::Installed`) | `install::commit`: the precheck, `remove_dir_all(store_dir)`, tmp copy, rename, links, `lock::write`; then `EndRepair` in `SkillService::install` |
+| `InstallUndo`, then the repair (`Ending::Failed`) | `Undo::run`, install.rs:220; then `EndRepair` |
+| `RepairSweep`: every operation ends in the repair, whether it finished, failed, or had nothing to do | `EndRepair::finish` in `SkillService::restore`/`install`/`remove` (runtime/skills.rs:526/791/819), or its `Drop` (929) when the caller goes away; both run `repair_now` (883), which sweeps the journal first |
 | `ReplaceStart` … `ReplaceClean` | `install::replace` (after `SkillService::install`'s `sweep_swaps`): set the store aside, tmp copy and rename, per-link `refresh_copy` (a recorded copy swap: tmp copy, `mark_copy`, set aside, rename)/`set_aside` (a recorded copy swap)/`Layout::link_skill`, a tracked absent or text-file link reported `skipped` with its hint, `lock::write`, `remove_any` and `Swap::settle` |
-| `ReplaceUndo` (each set-aside link comes back as it was, recorded in `swapped`) | `ReplaceUndo::run`, install.rs:466 |
-| `RemoveStart` … `RemoveLock`, then the repair (`repairOf = "remove"`; `RemoveFails` too) | `install::remove` (links, store, lock; no undo), then `EndRepair` in `SkillService::remove` |
+| `ReplaceUndo`, then the repair (`Ending::Failed`; each set-aside link comes back as it was, recorded in `swapped`) | `ReplaceUndo::run`, install.rs:466 |
+| `RemoveStart` … `RemoveLock`, then the repair (`Ending::Removed`; `RemoveFails` runs it too, as `Ending::Failed`) | `install::remove` (links, store, lock; no undo), then `EndRepair` in `SkillService::remove` |
 | `LaunchSkipped` | `SkillService::repair_links`' `try_lock` failing while an operation holds the scope mutex |
-| `Init`'s `text` links, `committed` | a committed skill checked out with `core.symlinks=false`: its store and lock arrive with it, each link a text file the index tracks (`repair::committed`) |
-| `Damage`'s `mine`, `purged` | the person edits a committed stub, deletes a committed link, or puts their own entry there |
-| `Sweep` (`Unaside` / `Unpurged`, or stuck on a held file) | `swaps::sweep`: for each recorded link swap, its `.<f>.old-<id>` stub goes back only while its `.<f>.tmp-<id>` link is there and the link path is free, else is removed, and the tmp link goes only once the stub is back; a copy swap's tmp and old go; `Swap::settle` drops the record only once neither is left, so a failed step is retried by the next sweep; a record that doesn't parse is recovered by its id. Called by every repair and at the start of install, update, remove and restore; nothing unrecorded is touched, and with no journal (`journal` = FALSE) nothing at all |
-| `RepairStart`, `RepairPublish`, `RepairUnrecorded`, then the per-stub steps | `repair_now` sweeps the journal and finds untouched stubs. `swaps::begin_links` publishes the complete manifest before `repair::symlink_over` makes any temp link. A failure publishing the manifest leaves each stub in place. On Windows, the stub goes beside the temp link and returns if the move fails. `LinkBatch::settle` and the sweep keep the manifest while any recorded stub or temp link remains. The launch uses `try_lock`, and `EndRepair` runs after each skill operation. |
-| `RestoreStart` … `RestoreRelink`, then the repair (`repairOf = "restore"`) | `SkillService::restore`: `sweep_swaps`, `sweep_store`, then per entry `restore_entry`: `Layout::store_matches` → `adopt_into_store` (install.rs: tmp copy, set a stale store aside, rename, `remove_any`) → `Layout::relink`, which leaves a tracked link path that is absent or a text file (`Committed::holds`); then `EndRepair`, whose refused folders are reported `Skipped` |
-| `ReplaceLink`'s committed guard, `ReplaceClean` then the repair (`repairOf = "replace"`) | `install::replace` leaves a tracked absent or text-file link (`Committed::holds`); `EndRepair` in `SkillService::install` runs the repair after a project-scope one |
+| `init`'s `Link::Text`, `committed` | a committed skill checked out with `core.symlinks=false`: its store and lock arrive with it, each link a text file the index tracks (`repair::committed`) |
+| `Damage`'s `EditStub`, `DeleteLink`, `PutOwnEntry` | the person edits a committed stub, deletes a committed link, or puts their own entry there |
+| `Sweep` (`put_stubs_back`, or `stuck` on a held file) | `swaps::sweep`: for each recorded link swap, its `.<f>.old-<id>` stub goes back only while its `.<f>.tmp-<id>` link is there and the link path is free, else is removed, and the tmp link goes only once the stub is back; a copy swap's tmp and old go; `Swap::settle` drops the record only once neither is left, so a failed step is retried by the next sweep; a record that doesn't parse is recovered by its id. Called by every repair and at the start of install, update, remove and restore; nothing unrecorded is touched, and with no journal (`journal: false`) nothing at all |
+| `RepairStart`, `RepairPublish`, `RepairUnrecorded`, then the per-stub steps (`RepairTmp`, or `RepairRefused` where Windows refuses the symlink, `RepairAside`, `RepairIn`, `RepairDrop`) | `repair_now` sweeps the journal and finds untouched stubs. `swaps::begin_links` publishes the complete manifest before `repair::symlink_over` makes any temp link. A failure publishing the manifest leaves each stub in place. On Windows, the stub goes beside the temp link and returns if the move fails. `LinkBatch::settle` and the sweep keep the manifest while any recorded stub or temp link remains. The launch uses `try_lock`, and `EndRepair` runs after each skill operation. |
+| `RestoreStart` … `RestoreRelink`, then the repair (`Ending::Restored`) | `SkillService::restore`: `sweep_swaps`, `sweep_store`, then per entry `restore_entry`: `Layout::store_matches` → `adopt_into_store` (install.rs: tmp copy, set a stale store aside, rename, `remove_any`) → `Layout::relink`, which leaves a tracked link path that is absent or a text file (`Committed::holds`); then `EndRepair`, whose refused folders are reported `Skipped` |
+| `ReplaceLink`'s committed guard, `ReplaceClean` then the repair (`Ending::Replaced`) | `install::replace` leaves a tracked absent or text-file link (`Committed::holds`); `EndRepair` in `SkillService::install` runs the repair after a project-scope one |
 | atomic lock write | `lock::write`, lock.rs:83 (tmp + rename) |
 | one operation at a time | `skill_locks.lock(&key)` in `restore`/`install`/`remove`, and `skill_locks.try_lock(&key)` in `repair_links` (runtime/skills.rs) |
 
@@ -169,13 +186,29 @@ a fresh tmp, a `remove_dir_all`, the lock's tmp-and-rename) or a read-only check
 An undo is one action. That is coarser than the code, where each undo step is a
 separate `let _ =` call; see the next section.
 
+What the values mean, where the names don't say it:
+
+- `committed`: link paths the index tracks. `aside`: Windows stubs set aside by a swap
+  recorded in the git dir. `purged`: committed links the person or Remove deleted.
+  `edited`: committed stubs the person changed.
+- `stuck`: this operation's sweep met a held file and kept its records. `owed`: a launch
+  skipped its repair while an operation held the mutex. `lookalike`: a file of the person's
+  beside the links, named like a swap's leftover. `journal`: the scope's swaps can be
+  recorded. A record is written whole and renamed in, so a crash leaves a complete one or none.
+- `repair_ends` is what the running repair ends (`Ending::Launched`: a launch's own). It is `None` once a
+  repair step has failed, which the operation reports, so nothing counts as ended well.
+- `owed` is cleared when a repair starts, which then looks at every stub. A crash clears it too: nothing
+  runs after a kill, and the next launch or operation repairs first.
+- `Crash`: no undo runs. A committed link path an update left empty reads as the person's
+  deletion from then on, because nothing can tell the two apart.
 ## Bounds and what the model leaves out
 
-- One folder, two versions (`A`, `B`), both link targets, at most 1 crash, 1 failed
-  step and 2 outside changes per behavior.
+- One folder, two versions (`A`, `B`), both link targets, at most 1 crash, 2 failed
+  steps and 2 outside changes per behavior, so the repair can fail after the operation it ends did.
+- The model is of a project's skills. In the global scope `EndRepair` has no checkout, and repairs nothing.
 - Left out: two link targets that share one physical dir (`link_paths` dedup);
-  which text files repair takes (`find`'s index, blob and path checks: here every `text` link
-  is an untouched committed stub, and every `mine` one is rejected); a text file that isn't
+  which text files repair takes (`find`'s index, blob and path checks: here every `Link::Text`
+  is an untouched committed stub, and every `EditedText` one is rejected); a text file that isn't
   committed; an edit racing the repair's last read (a window of microseconds); a split index
   (repair and Restore then leave every text link, with a warning);
   the junction step (it behaves like a symlink here); the copy fallback's tmp,
@@ -191,7 +224,7 @@ separate `let _ =` call; see the next section.
 
 ## Real bug or modeling error?
 
-Walk the trace (from `/statechart`, or `$OUT/<platform>/<Rule>/tlc.out`) through
+Walk the path (`target/verify/skill-installs/<platform>.<Rule>.txt`) through
 the code, one action at a time. If every step can happen, it is a bug: report it
 in the code's words, and do not weaken the rule or the model. If a step cannot
 happen, the model is wrong. For example, an operation must start with fresh locals,
@@ -202,12 +235,13 @@ the way a new call does. Fix the action, re-run, and say what you changed.
 1. Change the actions that mirror the changed code, keeping one action per
    filesystem call, and update the table.
 2. Prove the rule you touched can still fail. Break that path in the model on
-   purpose (for `ForeignUntouched`, have `RemoveStart` take every non-empty link
-   path instead of the owned ones) and see `check.sh` report it, then undo the
+   purpose (for `ForeignUntouched`, have `remove_start` take every non-empty link
+   path instead of the owned ones; for `LaunchesRepaired`, have an undo go straight to `Pc::Idle`; for
+   `LookalikesKept`, have `clear_beside_links` take the lookalike) and see `check.sh` report it, then undo the
    break.
 3. Run `check.sh`. Update `expected.txt` only for verdicts the change was meant to
    move, and say so in the PR.
-4. Move the sync commit (in the `git diff` above and the line below) forward only
+4. Move the sync commit (in the `verify diff` above and the line below) forward only
    after you have read the covered code at the new commit and confirmed the model
    describes it.
 

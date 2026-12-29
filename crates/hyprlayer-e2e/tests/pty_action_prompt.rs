@@ -156,6 +156,50 @@ async fn pty_action_prompt() {
         json!({ "matchesThePaste": typed, "firstLine": first_line(&prose) }),
     );
 
+    j.step("validate with its own plugin command turns to prose on non-Claude engines and stays raw on Claude");
+    let plugin_body = "/pstack:interrogate\n\nCheck the branch";
+    let log = launch(
+        &sandbox,
+        &c,
+        &ws,
+        "gemini",
+        Stage::Validate,
+        plugin_body,
+        &[],
+    )
+    .await;
+    let expected_gemini = "Use the `pstack:interrogate` skill.\n\nCheck the branch";
+    let gemini_typed = typed_once(&log, &delivered(expected_gemini)).await;
+    let bodies = pipeline::ActionPromptBodies::default();
+    let plugin_args = "/pstack:interrogate PR #702\n\nCheck the diff";
+    let codex_args = pipeline::pty_prompt(
+        Stage::Validate,
+        plugin_args,
+        &base,
+        &bodies,
+        Some(hyprlayer_core::Harness::Codex),
+        &ws,
+    );
+    let claude_args = pipeline::pty_prompt(
+        Stage::Validate,
+        plugin_args,
+        &base,
+        &bodies,
+        Some(hyprlayer_core::Harness::Claude),
+        &ws,
+    );
+    j.guard(
+        "non-Claude PTY engines rewrite a validate brief's leading plugin command into prose while Claude keeps it raw",
+        gemini_typed
+            && codex_args == "Use the `pstack:interrogate` skill on: PR #702\n\nCheck the diff"
+            && claude_args == plugin_args,
+        json!({
+            "geminiMatchesProse": gemini_typed,
+            "codexFirstLine": first_line(&codex_args),
+            "claudeFirstLine": first_line(&claude_args),
+        }),
+    );
+
     j.finish();
 }
 

@@ -65,6 +65,8 @@ pub struct PtyLaunchSession {
     /// An app action's first turn; the server composes it and types it in once the TUI is ready.
     #[serde(default)]
     pub first_prompt: Option<PtyFirstPrompt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<Stage>,
 }
 
 /// The stage prompt a native session would open with, for a PTY agent to run instead.

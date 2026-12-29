@@ -6,7 +6,7 @@
 |---|---|
 | `cargo fmt --all` | Format the Rust workspace — **run before every push** |
 | `cargo clippy --workspace --all-targets --features hyprlayer-e2e/gpui -- -D warnings` | Must be warning-free |
-| `cargo xtask lint` | No unit tests, no private names/signing values/key files in tracked files, no unmarked comments added since origin/main, `affected.toml` validation, a specific `// windows:` blocker on every E2E platform gate, and the server compat check |
+| `cargo xtask lint` | No unit tests, no private names/signing values/key files in tracked files, no unmarked comments added since origin/main, `affected.toml` validation, that each klaw model whose code changed was changed or reviewed, a specific `// windows:` blocker on every E2E platform gate, and the server compat check |
 | `cargo nextest run -p hyprlayer-e2e` | The E2E scenarios, one process each, in parallel; the only Rust tests the repo keeps |
 | `cargo build -p hyprlayer-desktop -p hyprlayer-server` | Build the GPUI desktop (`hyprlayer-native`) and server binaries |
 
@@ -38,7 +38,7 @@ containers or on the Windows hosts, listed in `docs/RELEASING-desktop.md`.
 **Lean testing** (the Mac and the test hosts are shared). Implementers run `cargo xtask e2e affected`: it runs only
 the E2E and gpui scenarios the branch's own changes reach, per `crates/hyprlayer-e2e/affected.toml`, and any
 change outside that map runs the full tier. Where a change needs a validator, it runs the same per PR or stack: `affected`, the compile gate and
-any triggered TLA+. `cargo xtask e2e full` runs once on main after a batch of stacks merges, not per stack (the release
+any triggered klaw model. `cargo xtask e2e full` runs once on main after a batch of stacks merges, not per stack (the release
 gate still runs its own): on macOS it runs three legs at once, the full suite with the GPUI and container tiers on the
 Linux test host, the scenarios that build on Windows with the GPUI tier on the Windows test host (`HL_WINDOWS_HOST`,
 compiled natively there, and only while that host runs neither Hyprlayer nor its server), and the full non-container
@@ -50,7 +50,7 @@ skipped, never passed; an unreachable host, or reports that did not all come bac
 commit in `${XDG_CACHE_HOME:-~/.cache}/hyprlayer-e2e/server/` unless the branch changes the server's crates.
 After merging main into a branch, rerun only the compile gate and the scenarios the conflicts touched. Live checks
 (verify-hyprlayer) drive only what the builder didn't capture; validators reuse the builder's parity captures.
-Only one heavy job (full E2E, the container tier, TLC) runs at a time per host, across all agents.
+Only one heavy job (full E2E, the container tier) runs at a time per host, across all agents.
 A new scenario, or one that starts covering a new area, adds its lines to `affected.toml`.
 The scenarios build into two test binaries, `e2e` and `e2e_gpui` (GPUI feature): each `tests/<scenario>.rs` is a
 `mod <scenario>;` line in `tests/e2e.rs` or `tests/e2e_gpui.rs` (`cargo xtask lint` checks each is in exactly one), so
@@ -105,8 +105,10 @@ here). The test host's codex login is a free plan, so `HYPRLAYER_CODEX_MODEL` de
 `prompts` never uses your own logins: claude and codex run on that host's test logins (verify-hyprlayer's `real-login.sh`, which
 prints the steps when one is missing), opencode runs logged out and only when named, and agy is refused.
 
-TLA+ runs only when its skill's trigger files are touched, and each `verify-*/check.sh` runs TLC on the Linux test host
-(`.claude/skills/tlc.sh`; `TLC_HOST=local` runs it on the Mac). nextest defaults to 8 threads (`-j` overrides), and the Windows leg of `e2e full` and the gate to 4, since its gpui scenarios miss timing guards on the VM at 8 (`HYPRLAYER_E2E_WINDOWS_THREADS` or `--test-threads` overrides): nextest's
+The klaw models live in `crates/hyprlayer-verify`, one module per protocol. `cargo xtask verify affected` runs those
+whose code this branch changes (`crates/hyprlayer-verify/affected.toml`), on the machine you are on. Lint then wants each such
+model changed, or a `Model-Reviewed: <area>: <why it still matches>` line in a commit message. Every new model is a klaw one, whatever a pstack skill suggests: `.claude/rules/formal-verification.md`
+has the steps. nextest defaults to 8 threads (`-j` overrides), and the Windows leg of `e2e full` and the gate to 4, since its gpui scenarios miss timing guards on the VM at 8 (`HYPRLAYER_E2E_WINDOWS_THREADS` or `--test-threads` overrides): nextest's
 `-j` is test threads, not build jobs, which are `--build-jobs` or `CARGO_BUILD_JOBS`; the gate sets
 `CARGO_BUILD_JOBS` to half the cores unless it is set.
 
@@ -129,7 +131,8 @@ hyprlayer-client → hyprlayer-ui → hyprlayer-desktop (hyprlayer-native)
  logic & RPC        primitives      desktop integrations
 ```
 
-`hyprlayer-proto` holds the wire protocol; `hyprlayer-e2e` drives the real server and GPUI client.
+`hyprlayer-proto` holds the wire protocol; `hyprlayer-e2e` drives the real server and GPUI client;
+`hyprlayer-verify` holds models of the server's concurrent protocols and depends on none of them.
 `hyprlayer-client` holds the desktop's UI-free client logic (supervisor, provisioning, hosts, ssh
 sign-in, updater, paths); `hyprlayer-ui` holds the shared GPUI theme, primitives, icons, and terminal grid;
 `hyprlayer-desktop` wires views, queries, and OS integrations. Cargo enforces one-way layering
@@ -176,10 +179,12 @@ append-only, applied by `PRAGMA user_version`. Add a step; never edit a shipped 
 invalidated via `events::topics_for` on each `RuntimeEvent`. One-shot imperative calls (PTY attach, resize)
 call `RpcClient` directly.
 
+**A change users can see.** Run `.claude/skills/design-critic/SKILL.md` on its captures before the owner sees them.
+
 **Tests.** Automated proof is the needed E2E scenarios, the live verify skills that drive the app
-(`verify-hyprlayer`) and the TLA+ models (`.claude/skills/verify-*`); there are no unit or crate tests, and
+(`verify-hyprlayer`) and the klaw models (`crates/hyprlayer-verify`, run by `.claude/skills/verify-*`); there are no unit or crate tests, and
 `cargo xtask lint` fails on any `#[test]`, `cfg(test)`, or `tests/` dir outside `crates/hyprlayer-e2e`.
-A fix's proof is a scenario that fails without it, a TLA+ rule, or a live verify-hyprlayer check. A scenario
+A fix's proof is a scenario that fails without it, a klaw rule, or a live verify-hyprlayer check. A scenario
 is needed when it is a user-facing surface's one smoke or guards a bug that shipped; add one only on those
 terms. `crates/hyprlayer-e2e` runs the real `hyprlayer-server`
 in a sandboxed profile (needs `git`; each sandbox runs the CLI release pinned by `CLI_VERSION` in
@@ -203,9 +208,9 @@ verification against a container server, follow `.claude/skills/verify-hyprlayer
 
 ### Merging
 
-A stack whose triggered TLA+ check passed at its tip, with the implementer's checks green, needs no
-validator: the passing run is the validation. A small PR with no TLA+ trigger (a UI fix, a one-liner, a test
-or docs cleanup) may merge once the Lead has read the diff and checked its logic. A larger change no TLA+
+A stack whose triggered klaw check passed at its tip, with the implementer's checks green, needs no
+validator: the passing run is the validation. A small PR with no klaw trigger (a UI fix, a one-liner, a test
+or docs cleanup) may merge once the Lead has read the diff and checked its logic. A larger change no klaw
 check covers, or any PR the owner asks to have validated, needs a validator's `verdict: promote` for its
 head. Once validated, no further approval is needed. `main` needs a PR and the `CLAAssistant` check
 but no approving review, so squash with plain `gh pr merge`, pinned to the validated head:
