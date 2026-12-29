@@ -382,6 +382,7 @@ async fn serve() -> i32 {
                 runtime_dir: socket::runtime_dir(&app_data_dir),
                 #[cfg(not(unix))]
                 runtime_dir: None,
+                stage_shell_check: hook::denied_shell,
             });
         }
         Err(e) => tracing::warn!("agents get no control endpoint: cannot resolve this binary: {e}"),

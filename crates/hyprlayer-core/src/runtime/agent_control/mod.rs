@@ -41,6 +41,7 @@ use hyprlayer_models::{
 use super::HyprlayerRuntime;
 use super::attribution::DocWriter;
 use super::scripts::StartedBy;
+use crate::antigravity::ShellCheck;
 use crate::error::{CoreError, Result};
 use crate::settings::AgentControlSettings;
 pub use lead_sandbox::Unconfined;
@@ -73,6 +74,7 @@ pub struct AgentControlEndpoint {
     pub plugin_dir: Option<PathBuf>,
     /// A private dir short enough for a PTY codex's app-server socket; `None` keeps codex embedded.
     pub runtime_dir: Option<PathBuf>,
+    pub stage_shell_check: ShellCheck,
 }
 
 pub fn effective_level(
