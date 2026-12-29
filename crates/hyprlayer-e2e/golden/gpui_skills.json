@@ -373,6 +373,7 @@
               "code/skill-src/other"
             ],
             "spinRedraws": 0,
+            "staleSearchDropped": true,
             "turning": true
           },
           "guard": "the stub's rows show, the wheel turns without redraws, refusal retries, Load more pages, and a pick installs",

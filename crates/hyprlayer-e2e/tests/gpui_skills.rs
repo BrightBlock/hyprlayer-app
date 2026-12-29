@@ -145,6 +145,7 @@ struct SkillsShStub {
     official_skip_mode: Arc<AtomicBool>,
     hold_nextjs: Arc<AtomicBool>,
     release_nextjs: Arc<Notify>,
+    release_search: Arc<Notify>,
 }
 
 async fn skills_sh_stub() -> SkillsShStub {
@@ -159,6 +160,7 @@ async fn skills_sh_stub() -> SkillsShStub {
     const OWNER_ALL: &str = r#"{"skills":[{"id":"vercel-labs/agent-skills/deploy-to-vercel","source":"vercel-labs/agent-skills","skillId":"deploy-to-vercel","name":"deploy-to-vercel","installs":241000},{"id":"vercel-labs/agent-skills/vercel-optimize","source":"vercel-labs/agent-skills","skillId":"vercel-optimize","name":"vercel-optimize","installs":174000}]}"#;
     const OWNER_DEPLOY: &str = r#"{"skills":[{"id":"vercel-labs/agent-skills/deploy-to-vercel","source":"vercel-labs/agent-skills","skillId":"deploy-to-vercel","name":"deploy-to-vercel","installs":241000}]}"#;
     const OWNER_EMPTY: &str = r#"{"skills":[]}"#;
+    const EMPTY: &str = r#"{"skills":[]}"#;
     const TOPIC_REACT: &str = r#"<!doctype html><html><body><a href="/vercel-labs/agent-skills/vercel-react-best-practices">r</a><a href="/shadcn/ui/shadcn">s</a></body></html>"#;
     const TOPIC_NEXTJS: &str = r#"<!doctype html><html><body><a href="/vercel-labs/next-skills/next-best-practices">n</a></body></html>"#;
     const TOPIC_EMPTY: &str = r#"<!doctype html><html><body><a href="/topic/react">none</a></body></html>"#;
@@ -172,23 +174,26 @@ async fn skills_sh_stub() -> SkillsShStub {
     let official_skip_mode = Arc::new(AtomicBool::new(false));
     let hold_nextjs = Arc::new(AtomicBool::new(false));
     let release_nextjs = Arc::new(Notify::new());
-    let (log, gate, notify, skip_mode, next_gate, next_notify) = (
+    let release_search = Arc::new(Notify::new());
+    let (log, gate, notify, skip_mode, next_gate, next_notify, notify_search) = (
         requests.clone(),
         hold_first.clone(),
         release.clone(),
         official_skip_mode.clone(),
         hold_nextjs.clone(),
         release_nextjs.clone(),
+        release_search.clone(),
     );
     tokio::spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
-            let (log, gate, notify, skip_mode, next_gate, next_notify) = (
+            let (log, gate, notify, skip_mode, next_gate, next_notify, notify_search) = (
                 log.clone(),
                 gate.clone(),
                 notify.clone(),
                 skip_mode.clone(),
                 next_gate.clone(),
                 next_notify.clone(),
+                notify_search.clone(),
             );
             tokio::spawn(async move {
                 let mut head = Vec::new();
@@ -252,6 +257,9 @@ async fn skills_sh_stub() -> SkillsShStub {
                     } else {
                         ("200 OK", "application/json", OWNER_ALL)
                     }
+                } else if first.starts_with("GET /api/search?q=otht&") {
+                    notify_search.notified().await;
+                    ("200 OK", "application/json", EMPTY)
                 } else if first.starts_with("GET /api/search?q=kubernetes") {
                     ("200 OK", "application/json", SEARCH_KUBE)
                 } else {
@@ -272,6 +280,7 @@ async fn skills_sh_stub() -> SkillsShStub {
         official_skip_mode,
         hold_nextjs,
         release_nextjs,
+        release_search,
     }
 }
 
@@ -943,6 +952,19 @@ fn gpui_skills() {
         view(d)["browse"]["searching"] == true
             && view(d)["browse"]["rows"] == json!(["code/skill-src/other"])
     });
+    shell.type_text("t");
+    let (second_loading, _) = shell.wait(SETTLE, |d| {
+        view(d)["browse"]["query"] == "otht" && view(d)["browse"]["loading"] == true
+    });
+    shell.key("backspace");
+    let (reverted, _) = shell.wait(SETTLE, |d| {
+        view(d)["browse"]["query"] == "oth" && view(d)["browse"]["loading"] == false
+    });
+    stub.release_search.notify_one();
+    let (_, after_late) = shell.wait(Duration::from_millis(400), |_| false);
+    let kept_rows = view(&after_late)["browse"]["query"] == "oth"
+        && view(&after_late)["browse"]["rows"] == json!(["code/skill-src/other"])
+        && view(&after_late)["browse"]["error"].is_null();
     let found = view(&d)["browse"]["rows"].clone();
     shell.click("skills-sh-row:code/skill-src/other");
     let (picked, _) = shell.wait(SETTLE, |d| view(d)["browse"]["pick"]["preview"] == "ready");
@@ -989,6 +1011,9 @@ fn gpui_skills() {
             && paged
             && settled_spinners == 0
             && searched
+            && second_loading
+            && reverted
+            && kept_rows
             && picked
             && offered_once
             && cancelled
@@ -1007,6 +1032,7 @@ fn gpui_skills() {
             "leaderboard": leaderboard,
             "afterMore": after_more,
             "search": found,
+            "staleSearchDropped": kept_rows,
             "scope": scope,
             "locks": mine,
             "pick": view(&d)["browse"]["pick"],

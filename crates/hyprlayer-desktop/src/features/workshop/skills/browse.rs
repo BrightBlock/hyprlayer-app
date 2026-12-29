@@ -311,6 +311,8 @@ impl SkillSourceBrowse {
     }
 
     fn fetch_remote(&mut self, key: RemoteKey, force: bool, cx: &mut Context<Self>) {
+        self.remote.seq += 1;
+        let seq = self.remote.seq;
         if !force
             && self.remote.answered.as_ref() == Some(&key)
             && self.remote.error.is_none()
@@ -327,8 +329,6 @@ impl SkillSourceBrowse {
             self.remote.shown.clear();
             self.remote.answered = None;
         }
-        self.remote.seq += 1;
-        let seq = self.remote.seq;
         self.remote.loading = Some(key.clone());
         self.remote.error = None;
         let asked = key.clone();

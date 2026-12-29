@@ -179,6 +179,9 @@ fn change_summary(changes: &SkillChanges, cx: &App) -> AnyElement {
             )
             .child(
                 div()
+                    .id("skill-install-change-list")
+                    .max_h(zpx(160.0))
+                    .overflow_y_scroll()
                     .flex()
                     .flex_col()
                     .gap(zpx(2.0))
@@ -507,8 +510,14 @@ impl InstallFlow {
                 .child(Btn::new(done_id, "Done").primary().render(on_done, cx))
                 .into_any_element();
         }
+        let trust =
+            trust_line(&state.preview).map(|trust| callout(Tone::Warn, Key::Warning, trust, cx));
+        let failed_note = match &state.run {
+            Run::Failed(e) => Some(error_note("skill-install-error", e, None, cx)),
+            _ => None,
+        };
         let busy = state.busy();
-        let failed = matches!(state.run, Run::Failed(_));
+        let failed = failed_note.is_some();
         let scope = state.scope();
         let blocked = scope.is_none() || (state.mode == Mode::Add && state.targets.is_empty());
         let label = match state.mode {
@@ -541,7 +550,15 @@ impl InstallFlow {
                     cx,
                 )
         };
-        dialog_footer(cancel, action).into_any_element()
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(zpx(12.0))
+            .children(trust)
+            .children(failed_note)
+            .child(dialog_footer(cancel, action))
+            .into_any_element()
     }
 
     fn render_files(&self, cx: &App) -> AnyElement {
@@ -669,12 +686,6 @@ impl Render for InstallFlow {
         let options = self.render_options(cx);
         let changes = self.preview.changes.as_ref().map(|c| change_summary(c, cx));
         let files = self.render_files(cx);
-        let trust =
-            trust_line(&self.preview).map(|trust| callout(Tone::Warn, Key::Warning, trust, cx));
-        let failed = match &self.run {
-            Run::Failed(e) => Some(error_note("skill-install-error", e, None, cx)),
-            _ => None,
-        };
         tracked(
             "skill-install",
             div()
@@ -685,9 +696,7 @@ impl Render for InstallFlow {
                 .child(header)
                 .children(options)
                 .children(changes)
-                .child(files)
-                .children(trust)
-                .children(failed),
+                .child(files),
         )
     }
 }
