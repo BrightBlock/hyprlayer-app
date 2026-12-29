@@ -1233,7 +1233,7 @@ impl TerminalService<'_> {
             }
             let Some(hooks) = inject::codex_hook_args(ctl) else {
                 tracing::info!(
-                    "codex launches unhooked: {} cannot run unquoted in a hook command",
+                    "codex launches unhooked: {} cannot be encoded in a hook command",
                     ctl.display()
                 );
                 return None;
