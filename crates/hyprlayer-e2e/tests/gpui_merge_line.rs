@@ -4871,7 +4871,10 @@ fn gpui_merge_line() {
         d["shell"]["board"]["mergeLine"]["inLine"] == json!([d_q1.id, d_conf.id])
             && d["shell"]["board"]["mergeLine"]["stopDetail"] == json!(unapproved_check)
     });
-    assert!(stopped_with_both, "the queue tests nothing until both joined");
+    assert!(
+        stopped_with_both,
+        "the queue tests nothing until both joined"
+    );
     gh.settings(Some(LIVE_CHECK));
     io.handle()
         .block_on(client.resume_merge_line(project.clone(), "main".to_string(), None))
