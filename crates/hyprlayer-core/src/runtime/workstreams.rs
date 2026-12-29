@@ -1849,80 +1849,125 @@ impl WorkstreamService<'_> {
                 None,
             )
         } else {
-            let cli_init = self
-                .runtime
-                .init_notes(&worktree_path, &effective, &mapped)
-                .await;
-            let provision = match cli_init {
-                Ok(_) => self
-                    .runtime
-                    .look_after_notes(&worktree_path, &effective)
-                    .await
-                    .map(|()| {
+            let (wt_layout, eff_layout, home_layout) = (
+                worktree_path.clone(),
+                effective.clone(),
+                self.runtime.environment.home_dir.clone(),
+            );
+            let layout = blocking(move || {
+                thoughts_links::inspect_thoughts(&wt_layout, &eff_layout, &home_layout)
+            })
+            .await;
+            let (link, notes_error) = match layout {
+                Ok(thoughts_links::ThoughtsLayout::OwnLink) => {
+                    let _ = thoughts_links::add_worktree_mapping(
+                        self.runtime.config.path(),
+                        &worktree_path,
+                        &mapped,
+                        effective.profile_name.as_deref(),
+                    );
+                    (
                         thoughts_links::check_thoughts(
                             &worktree_path,
                             &effective,
                             &self.runtime.environment.home_dir,
-                        )
-                    }),
-                Err(init_err) => {
-                    tracing::warn!(
-                        "thoughts init in worktree failed ({init_err}); provisioning manually"
-                    );
-                    self.runtime
-                        .link_notes(&worktree_path, &effective)
-                        .await
-                        .or_else(|e| match e {
-                            CoreError::NotesMissing { .. }
-                            | CoreError::NotesUnreadable { .. }
-                            | CoreError::NotesSparseIndex { .. }
-                            | CoreError::NotAThoughtsRepo { .. }
-                            | CoreError::NotAGitRepo { .. }
-                            | CoreError::RepoUnreadable { .. } => Ok(LinkStatus::Broken),
-                            e => Err(e),
-                        })
-                        .and_then(|link| {
-                            thoughts_links::add_worktree_mapping(
-                                self.runtime.config.path(),
-                                &worktree_path,
-                                &mapped,
-                                effective.profile_name.as_deref(),
-                            )
-                            .map(|()| link)
-                        })
+                        ),
+                        None,
+                    )
                 }
-            };
-            let link = match provision {
-                Ok(link) => link,
-                Err(e) => {
-                    tracing::warn!("rolling back {} after: {e}", worktree_path.display());
-                    if let Err(rollback) = self
+                Ok(thoughts_links::ThoughtsLayout::Blocked(reason)) => {
+                    let _ = thoughts_links::add_worktree_mapping(
+                        self.runtime.config.path(),
+                        &worktree_path,
+                        &mapped,
+                        effective.profile_name.as_deref(),
+                    );
+                    (
+                        LinkStatus::Broken,
+                        Some(worktree::seed::SeedError {
+                            entry: worktree::THOUGHTS_DIR.into(),
+                            message: reason,
+                        }),
+                    )
+                }
+                Ok(thoughts_links::ThoughtsLayout::Normal) | Err(_) => {
+                    let cli_init = self
                         .runtime
-                        .worktrees
-                        .remove(
-                            &git,
-                            Path::new(&project_path),
-                            &worktree_path,
-                            &created.branch,
-                            &created.base_branch,
-                            RemovePolicy::ForceDiscard,
-                            mode == WorktreeMode::Isolated || branch_is_ours,
-                        )
-                        .await
-                    {
-                        tracing::warn!(
-                            "rollback left {} in place: {rollback}",
-                            worktree_path.display()
-                        );
-                    }
-                    return Err(e);
+                        .init_notes(&worktree_path, &effective, &mapped)
+                        .await;
+                    let provision = match cli_init {
+                        Ok(_) => self
+                            .runtime
+                            .look_after_notes(&worktree_path, &effective)
+                            .await
+                            .map(|()| {
+                                thoughts_links::check_thoughts(
+                                    &worktree_path,
+                                    &effective,
+                                    &self.runtime.environment.home_dir,
+                                )
+                            }),
+                        Err(init_err) => {
+                            tracing::warn!(
+                                "thoughts init in worktree failed ({init_err}); provisioning manually"
+                            );
+                            self.runtime
+                                .link_notes(&worktree_path, &effective)
+                                .await
+                                .or_else(|e| match e {
+                                    CoreError::NotesMissing { .. }
+                                    | CoreError::NotesUnreadable { .. }
+                                    | CoreError::NotesSparseIndex { .. }
+                                    | CoreError::NotAThoughtsRepo { .. }
+                                    | CoreError::NotAGitRepo { .. }
+                                    | CoreError::RepoUnreadable { .. } => Ok(LinkStatus::Broken),
+                                    e => Err(e),
+                                })
+                                .and_then(|link| {
+                                    thoughts_links::add_worktree_mapping(
+                                        self.runtime.config.path(),
+                                        &worktree_path,
+                                        &mapped,
+                                        effective.profile_name.as_deref(),
+                                    )
+                                    .map(|()| link)
+                                })
+                        }
+                    };
+                    let link = match provision {
+                        Ok(link) => link,
+                        Err(e) => {
+                            tracing::warn!("rolling back {} after: {e}", worktree_path.display());
+                            if let Err(rollback) = self
+                                .runtime
+                                .worktrees
+                                .remove(
+                                    &git,
+                                    Path::new(&project_path),
+                                    &worktree_path,
+                                    &created.branch,
+                                    &created.base_branch,
+                                    RemovePolicy::ForceDiscard,
+                                    mode == WorktreeMode::Isolated || branch_is_ours,
+                                )
+                                .await
+                            {
+                                tracing::warn!(
+                                    "rollback left {} in place: {rollback}",
+                                    worktree_path.display()
+                                );
+                            }
+                            return Err(e);
+                        }
+                    };
+                    (link, None)
                 }
             };
             self.runtime.config.invalidate().await;
 
             let repo = PathBuf::from(&project_path);
             let wt = worktree_path.clone();
-            let seed = blocking(move || {
+            let mut seed = blocking(move || {
                 let patterns = repo_settings::read(&repo)
                     .map(|s| s.worktree.copy)
                     .unwrap_or_else(|e| {
@@ -1933,6 +1978,9 @@ impl WorkstreamService<'_> {
             })
             .await
             .unwrap_or_default();
+            if let Some(err) = notes_error {
+                seed.errors.push(err);
+            }
             if !seed.errors.is_empty() || !seed.missing.is_empty() {
                 tracing::warn!(
                     "worktree seed: copied {}, missing {:?}, errors {:?}",
