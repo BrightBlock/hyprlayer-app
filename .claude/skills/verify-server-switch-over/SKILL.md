@@ -27,8 +27,8 @@ host is and which design runs, as what differs from `FIXED`, `FIXED_WITH_SERVICE
 | `shipped-tooold`, `shipped-toooldbad` | The connect path on a server below `MIN_SERVER_VERSION`, with the auto-update's race fixed so only the connect path shows; and the same when this app's server cannot serve, which leaves none (`NoDeadSwap`). |
 | `fixed-tooold`, `fixed-toooldbad` | The same two on the code at the sync commit. A replacement that cannot serve — or a start with no record after a reboot or crash — brings the kept too-old server back, and the app says it can't use it (`own_update_failed_outcome`). `NoSwapUnderWork` and `NoSwapUnderPtys` fail by design (finding 6). |
 | `fixed-remotetoooldbad` | A remote host running a server below `MIN_SERVER_VERSION` with one v2 desktop whose server cannot serve. Unlike this machine's `fixed-toooldbad`, a remote start with no record never falls back below `MIN_SERVER_VERSION` (`newest_older_usable`), so `AlwaysComesBack` fails after a reboot or crash. |
-| `fixed-local`, `fixed-remote` | The code at the sync commit. Every rule passes but `NoSwapUnderPtys`, which the user chose to leave failing (finding 5). The other `fixed-*` configs also fail the rules findings 6 and 12 name. |
-| `fixed-badnew`, `fixed-badremote` | The code at the sync commit with one v2 desktop whose server cannot start, on this machine and on a host. `fixed-badnew` passes every rule. In `fixed-badremote`, `NoDeadRestart` passes; `NoDeadSwap` and `AlwaysComesBack` still fail on finding 12 (#732), which is now reachable without a service because `Spawn` brings `Older` back after a reboot. |
+| `fixed-local`, `fixed-remote` | The code at the sync commit. Every rule passes but `NoSwapUnderPtys`, which the user chose to leave failing (finding 5). The other `fixed-*` configs also fail the rules finding 6 names (and `fixed-remotetoooldbad` fails `AlwaysComesBack` because remote never falls back below `MIN_SERVER_VERSION`). |
+| `fixed-badnew`, `fixed-badremote` | The code at the sync commit with one v2 desktop whose server cannot start, on this machine and on a host. Both pass every rule. |
 | `fixed-badserve` | The code at the sync commit on this machine, with one v2 desktop whose server answers `--version` and then fails to serve, so the preflight passes it. |
 | `mut-nolock`, `mut-relay` | `fixed` with the profile lock or the relay's hang-up removed, so `OneServer` and `AttachedIsLive`, which the code keeps, are shown able to fail. Without the hang-up the desktops also never notice that the server went, so `AlwaysComesBack` fails. |
 | `mut-nokeep` | `fixed-badserve` with no kept copy of the replaced server (`keeps_replaced: false`), the code before it: `NoDeadSwap` fails (finding 7). |
@@ -116,7 +116,7 @@ the shortest one, step by step in plain words, with the whole state after each s
 expect is printed too.
 
 `expected.txt` has findings 1–4 as `FAIL shipped-*` lines, and the code as `fixed-*` lines. Those that fail are
-`NoSwapUnderPtys` (finding 5), the too-old replacement (finding 6) and the open bugs in findings 10–12. A change that moves a `fixed-*`
+`NoSwapUnderPtys` (finding 5), the too-old replacement (finding 6), and `fixed-remotetoooldbad AlwaysComesBack` (remote never falls back below `MIN_SERVER_VERSION`). A change that moves a `fixed-*`
 or `mut-*` line is a regression unless it meant to change the design; then update the
 `fixed-*` constants, the tables here and `expected.txt` together.
 
@@ -224,18 +224,18 @@ numbers in findings 1–4 are at `70f3bc0e`.
 10. **Bug: Restart server can leave no server** (`NoDeadRestart`, `fixed-badnew`, `fixed-badremote`,
     `fixed-badserve`, `fixed-svcbadserve`, `fixed-svcbadremote`). Path: desktop A is connected to the older server, no update has written a swap record yet, and the
     person restarts it from Settings. `StopFor::Restart` ran no preflight and wrote no record.
-    **Fixed (#727):** restarting an outdated server whose version is known and differs from `SERVER_VERSION` runs preflight (locally) and writes the same swap record an update writes (`Hosts::swap_server`).
+    **Fixed (#727):** restarting an outdated server (except a same-version dev rebuild where `release == SERVER_VERSION`) runs preflight (locally) and writes the same swap record an update writes (`Hosts::swap_server`).
 11. **Bug: the same after a reboot or a crash** (`AlwaysComesBack`, the same configs and `fixed-toooldbad`). The older server went with
     no record written, A started only its own build, and every retry did the same.
     **Fixed (#727):** when `own` fails to serve with no record naming it (and no failed record already on disk), `start_own` writes a failed swap record naming the kept older server (including a kept `TooOld` server locally, before starting it so `connect_own` refuses it without looping) and points autostart at it; `ssh_relay_connect` writes the same remotely for `newest_older_usable` (`>= MIN_SERVER_VERSION` only, so `fixed-remotetoooldbad` does not fall back to `TooOld`), points remote autostart at it, and retries once. If the fallback also fails to serve, the synthesized record is removed (if still ours) and autostart points back.
-12. **Open bug (#732): a host update recorded without the version it replaces** (`NoDeadSwap` and `AlwaysComesBack`, `fixed-badremote`, `fixed-svcbadremote`). Path:
-    the auto-update finds the host idle (update.rs:223); the host reboots or the server dies and comes back (via `ServiceStart` in `fixed-svcbadremote`, or via `Spawn`'s #727 fallback in `fixed-badremote`); A sees the
+12. **Bug: a host update recorded without the version it replaces** (`NoDeadSwap` and `AlwaysComesBack`, `fixed-badremote`, `fixed-svcbadremote`). Path:
+    the auto-update finds the host idle (update.rs:223); the host reboots or the server dies and comes back; A sees the
     connection end before the check returns. `swap_server` goes on without a live connection, and `link.release` is
     then empty (hosts mod.rs:334, 1061), so `provision::update` stops the server with a record whose `replaced` is
-    empty (provision.rs:264–273). The target does not serve and `swap_record::start` has nothing to go back to. On
-    this machine the stop needs the connection, and `record_swap` falls back to the kept version (supervisor.rs:1298).
+    empty (provision.rs:264–273). The target does not serve and `swap_record::start` has nothing to go back to.
+    **Fixed (#732):** `hyprlayer-server status` prints the running server's `version` from `Control::Hello`, and `provision::stop_script` reads that live version on the host before writing `$r/swap` (falling back to the caller's version or `newest_older_usable` when `status` reports none, and never setting `replaced == target`). `ssh_relay_connect` also falls back to `newest_older_usable` if an existing record names `target == own` with no usable `replaced`.
 
-Findings 10 and 11 are fixed; finding 12 (#732) stays open.
+Findings 10–12 are all fixed.
 
 `OneServer` and `AttachedIsLive` hold in the code; `mut-nolock` and `mut-relay` show each
 failing without the mechanism that keeps it.
@@ -248,9 +248,9 @@ The names are the variants of `Action` and `DesktopStep`; `(c)` marks a step of 
 | Model action | Code |
 |---|---|
 | `Check(c)` | the poll's `tick` (update.rs:187) and `update_when_idle`'s probe (update.rs:223): `connected_idle` (update.rs:87), `idle_for_swap` (models swap.rs:24), outdated per `is_outdated`; `may_update` declines (update.rs:239, 251) |
-| `Swap(c)` | `swap_server` (mod.rs:873) → `stop_server` (mod.rs:1003): `stop_local` (mod.rs:1116) runs the preflight, writes the record and calls `shutdown_when_idle`; or `provision::update` (provision.rs:248), whose `stop_script` (provision.rs:158) writes the record and runs `stop --if-idle`. A refused stop restores the record and retries after `BUSY_RETRY` |
+| `Swap(c)` | `swap_server` (mod.rs:873) → `stop_server` (mod.rs:1003): `stop_local` (mod.rs:1116) runs the preflight, writes the record and calls `shutdown_when_idle`; or `provision::update` (provision.rs:248), whose `stop_script` (provision.rs:158) reads the running server's version from `status` (falling back to caller/installed `newest_older_usable`), writes the record and runs `stop --if-idle`. A refused stop restores the record and retries after `BUSY_RETRY` |
 | `ConfirmedUpdate(c)` | the dialog's or bar's update after its confirm (layer.rs:595), offered only over an outdated server (menu.rs:30). It runs the preflight and writes the record like `Swap`, and stops whatever runs |
-| `Restart(c)` | Settings' Restart server under its warning (storage.rs:415): on an outdated server whose version is known and differs from `SERVER_VERSION`, runs preflight (locally) and writes the same swap record as an update (`StopFor::Update { when_idle: false, running }`); otherwise plain `StopFor::Restart` with no record |
+| `Restart(c)` | Settings' Restart server under its warning (storage.rs:415): on an outdated server (except a same-version dev rebuild where `release == SERVER_VERSION`), runs preflight (locally) and writes the same swap record as an update (`StopFor::Update { when_idle: false, running }`); otherwise plain `StopFor::Restart` with no record |
 | `stop_for` | `Control::Shutdown` (server lib.rs:1095) or `hyprlayer-server stop`: `SocketServer::run` ends and drops every connection (lib.rs:640–668); the runtime then shuts down holding the profile lock |
 | `ServerExits` | that process freeing the profile lock: `Runtime::release_profile` after `HyprlayerRuntime::shutdown`, whose teardown is held to `TEARDOWN_BUDGET` (runtime/shutdown.rs), before it finishes the runs its stop let go on |
 | `LingerEnds` | a stopped server's run in a repo ending: it finished, or met its own timeout. A thoughts sync that is only waiting on its remote ends at the stop's window, one mid-write runs to its timeout (`Exec::writing_while`) |

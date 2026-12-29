@@ -623,6 +623,7 @@ fn bounded_wait_on_mapped_shm() {
 #[test]
 fn remote_fallback_without_record() {
     use hyprlayer_client::hosts::Host;
+    use hyprlayer_client::provision::{self, StopFor};
     use hyprlayer_client::ssh::{PROMPT_TIMEOUT, Ssh, SshSetup};
 
     let _ = server_binary();
@@ -835,5 +836,220 @@ fn remote_fallback_without_record() {
                 );
             }
         }
+
+        let stage_stop_only = |reported_version: Option<&str>| {
+            let dir = slots.join(SERVER_VERSION);
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("create version dir");
+            let status_cmd = match reported_version {
+                Some(v) => format!(
+                    "out=\"$('{}' status)\" || exit $?; \
+                     printf '%s\\n' \"$out\" | sed 's/^version .*/version {v}/'; exit 0",
+                    server_binary().display()
+                ),
+                None => format!(
+                    "out=\"$('{}' status)\" || exit $?; \
+                     printf '%s\\n' \"$out\" | grep -v '^version '; exit 0",
+                    server_binary().display()
+                ),
+            };
+            let script = format!(
+                "#!/bin/sh\n\
+                 case \"$1\" in\n\
+                 status) {status_cmd};;\n\
+                 stop) exec '{}' \"$@\";;\n\
+                 *) echo '{}: broken build' >&2; exit 1;;\n\
+                 esac\n",
+                server_binary().display(),
+                hyprlayer_server::RELAY_FAILED
+            );
+            hyprlayer_core::process::write_executable(&dir.join("hyprlayer-server"), &script)
+                .expect("write stop-only remote server");
+        };
+        let start_remote_older = || {
+            let bin = slots.join(OLDER_VERSION).join("hyprlayer-server");
+            let data = remote_data.clone();
+            let config = remote_config.clone();
+            let logs = remote_logs.clone();
+            async move {
+                let mut cmd = std::process::Command::new(&bin);
+                cmd.arg("serve")
+                    .env("HYPRLAYER_APP_CONFIG_DIR", &config)
+                    .env("HYPRLAYER_APP_DATA_DIR", &data)
+                    .env("HYPRLAYER_LOG_DIR", &logs)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null());
+                for key in hyprlayer_core::runtime::agent_control::AGENT_ENV {
+                    cmd.env_remove(key);
+                }
+                let mut child = cmd.spawn().expect("spawn remote older server");
+                let socket = hyprlayer_server::socket::socket_path(&data);
+                let started = Instant::now();
+                while started.elapsed() < SHUTDOWN {
+                    if let Ok(client) = RpcClient::connect_socket(&socket).await {
+                        drop(client);
+                        return child;
+                    }
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("remote older server did not start listening");
+            }
+        };
+
+        stage_working(OLDER_VERSION);
+        let mut older_child = start_remote_older().await;
+        let status_out = std::process::Command::new(server_binary())
+            .arg("status")
+            .env("HYPRLAYER_APP_CONFIG_DIR", &remote_config)
+            .env("HYPRLAYER_APP_DATA_DIR", &remote_data)
+            .env("HYPRLAYER_LOG_DIR", &remote_logs)
+            .output()
+            .expect("run real status");
+        assert!(status_out.status.success(), "real status exits 0");
+        assert!(
+            String::from_utf8_lossy(&status_out.stdout)
+                .lines()
+                .any(|line| line.trim() == format!("version {SERVER_VERSION}")),
+            "real status prints running server version: {}",
+            String::from_utf8_lossy(&status_out.stdout)
+        );
+
+        stage_stop_only(None);
+        let _ = std::fs::remove_file(&swap_path);
+        std::fs::write(autostart_dir.join("target"), OLDER_VERSION).expect("seed target");
+        provision::update(
+            &host,
+            &sandbox.app_data,
+            |_| {},
+            &ssh,
+            StopFor::Update {
+                when_idle: false,
+                running: None,
+            },
+        )
+        .await
+        .expect("update with unknown running version stops server");
+        let _ = older_child.wait();
+        let parsed = SwapRecord::parse(
+            &std::fs::read_to_string(&swap_path).expect("swap written by update"),
+        )
+        .expect("valid swap record");
+        assert_eq!(parsed.target, SERVER_VERSION);
+        assert_eq!(parsed.replaced.as_deref(), Some(OLDER_VERSION));
+        assert!(!parsed.failed);
+        assert_eq!(
+            std::fs::read_to_string(autostart_dir.join("target")).expect("read autostart target"),
+            SERVER_VERSION
+        );
+        match supervisor::connect_remote(&host, &sandbox.app_data, &ssh).await {
+            Outcome::Connected { client, .. } => {
+                assert!(
+                    client.call(Request::ListAllWorkstreams {}).await.is_ok(),
+                    "rollback after unknown-running update serves"
+                );
+                shutdown_remote(client).await;
+            }
+            Outcome::Blocked { title, error } => {
+                panic!(
+                    "expected rollback to {OLDER_VERSION} after unknown-running update, got {title}: {}: {}",
+                    error.code, error.message
+                );
+            }
+        }
+        let parsed = SwapRecord::parse(
+            &std::fs::read_to_string(&swap_path).expect("swap after rollback"),
+        )
+        .expect("valid swap record");
+        assert!(parsed.failed);
+        assert_eq!(parsed.replaced.as_deref(), Some(OLDER_VERSION));
+        assert_eq!(
+            std::fs::read_to_string(autostart_dir.join("target")).expect("read autostart target"),
+            OLDER_VERSION
+        );
+
+        let mut older_child = start_remote_older().await;
+        stage_stop_only(Some(OLDER_VERSION));
+        let _ = std::fs::remove_file(&swap_path);
+        provision::update(
+            &host,
+            &sandbox.app_data,
+            |_| {},
+            &ssh,
+            StopFor::Update {
+                when_idle: false,
+                running: Some(REPLACED_VERSION.to_string()),
+            },
+        )
+        .await
+        .expect("update reads live version from status");
+        let _ = older_child.wait();
+        let parsed = SwapRecord::parse(
+            &std::fs::read_to_string(&swap_path).expect("swap written with live version"),
+        )
+        .expect("valid swap record");
+        assert_eq!(
+            parsed.replaced.as_deref(),
+            Some(OLDER_VERSION),
+            "stop_script prefers live running version over stale caller version"
+        );
+
+        let mut older_child = start_remote_older().await;
+        stage_stop_only(Some("0.10.2"));
+        let _ = std::fs::remove_file(&swap_path);
+        provision::update(
+            &host,
+            &sandbox.app_data,
+            |_| {},
+            &ssh,
+            StopFor::Update {
+                when_idle: false,
+                running: None,
+            },
+        )
+        .await
+        .expect("update reads below-minimum live version for refused host");
+        let _ = older_child.wait();
+        let parsed = SwapRecord::parse(
+            &std::fs::read_to_string(&swap_path).expect("swap written for refused host"),
+        )
+        .expect("valid swap record");
+        assert_eq!(
+            parsed.replaced.as_deref(),
+            Some("0.10.2"),
+            "stop_script records the live too-old version when running is None"
+        );
+
+        stage_broken(SERVER_VERSION);
+        std::fs::write(&swap_path, format!("target={SERVER_VERSION}\n"))
+            .expect("seed swap without replaced");
+        std::fs::write(autostart_dir.join("target"), SERVER_VERSION).expect("seed target");
+        match supervisor::connect_remote(&host, &sandbox.app_data, &ssh).await {
+            Outcome::Connected { client, .. } => {
+                assert!(
+                    client.call(Request::ListAllWorkstreams {}).await.is_ok(),
+                    "legacy swap record without replaced still recovers via newest_older_usable"
+                );
+                shutdown_remote(client).await;
+            }
+            Outcome::Blocked { title, error } => {
+                panic!(
+                    "expected recovery from swap record without replaced, got {title}: {}: {}",
+                    error.code, error.message
+                );
+            }
+        }
+        let parsed = SwapRecord::parse(
+            &std::fs::read_to_string(&swap_path).expect("swap after recovery"),
+        )
+        .expect("valid swap record");
+        assert!(parsed.failed);
+        assert_eq!(parsed.replaced.as_deref(), Some(OLDER_VERSION));
+        assert_eq!(
+            std::fs::read_to_string(autostart_dir.join("target")).expect("read autostart target"),
+            OLDER_VERSION
+        );
     });
 }

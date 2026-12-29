@@ -303,14 +303,19 @@ impl ServerSwitchOver {
     }
 
     fn mark_failed(&mut self, consts: &Consts, who: Who, release: Release) {
+        let fallback = (release == who.ships())
+            .then(|| self.fallback_without_record(consts, release))
+            .flatten();
         if let Some(record) = &mut self.record
             && record.target == release
         {
             record.failed = true;
+            if record.replaced.is_none() {
+                record.replaced = fallback;
+            }
             self.point_launcher(consts, who);
-        } else if release == who.ships()
-            && !self.record.is_some_and(|record| record.failed)
-            && let Some(fallback) = self.fallback_without_record(consts, release)
+        } else if !self.record.is_some_and(|record| record.failed)
+            && let Some(fallback) = fallback
         {
             self.write_record(consts, who, Some(fallback), true);
         }
@@ -365,7 +370,17 @@ impl ServerSwitchOver {
     }
 
     fn stop_for_update(&mut self, consts: &Consts, who: Who, confirmed: bool) {
-        let replaced = self.desktop(who).connection.release();
+        let own = who.ships();
+        let running = match consts.rolls_back && consts.remote {
+            true => self.server,
+            false => self.desktop(who).connection.release(),
+        };
+        let replaced = running.filter(|r| *r != own).or_else(|| {
+            consts
+                .rolls_back
+                .then(|| self.fallback_without_record(consts, own))
+                .flatten()
+        });
         self.write_record(consts, who, replaced, false);
         self.stop_for(consts, StoppedFor::Update, confirmed);
     }

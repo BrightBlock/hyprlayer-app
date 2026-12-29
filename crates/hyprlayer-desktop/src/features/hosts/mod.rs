@@ -1055,19 +1055,18 @@ impl Hosts {
         }
         cx.notify();
         let stop = match swap {
-            Swap::Restart => match link.release.as_deref() {
-                Some(running)
-                    if link.outdated
-                        && !running.trim().is_empty()
-                        && running.trim() != SERVER_VERSION =>
-                {
-                    StopFor::Update {
-                        when_idle: false,
-                        running: Some(running.to_string()),
-                    }
-                }
-                _ => StopFor::Restart,
+            Swap::Restart if link.outdated => match link.release.as_deref().map(str::trim) {
+                Some(running) if running == SERVER_VERSION => StopFor::Restart,
+                Some(running) if !running.is_empty() => StopFor::Update {
+                    when_idle: false,
+                    running: Some(running.to_string()),
+                },
+                _ => StopFor::Update {
+                    when_idle: false,
+                    running: None,
+                },
             },
+            Swap::Restart => StopFor::Restart,
             Swap::Update => StopFor::Update {
                 when_idle: agents.is_some(),
                 running: link.release.clone(),

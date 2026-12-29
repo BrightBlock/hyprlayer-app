@@ -155,7 +155,12 @@ pub fn logs_command(version: &str) -> String {
 /// `IF_IDLE_BUSY` and leaves it running. Before the stop it records `record` as the host's
 /// swap record, and puts the previous one back if the server keeps running. An installed
 /// autostart launcher moves with the record (`autostart::remote`).
-fn stop_script(version: &str, when_idle: bool, record: Option<&SwapRecord>) -> String {
+enum StopRecord<'a> {
+    None,
+    Update { fallback_replaced: Option<&'a str> },
+}
+
+fn stop_script(version: &str, when_idle: bool, record: StopRecord<'_>) -> String {
     let bin = remote_binary(version);
     let restore = format!(
         "{{ if [ -f \"$r/swap.prev\" ]; then mv \"$r/swap.prev\" \"$r/swap\"; \
@@ -171,19 +176,26 @@ fn stop_script(version: &str, when_idle: bool, record: Option<&SwapRecord>) -> S
         format!("{bin} stop >&2 || {{ {restore}; exit 1; }}")
     };
     let write = match record {
-        Some(record) => format!(
-            "if [ -f \"$r/swap\" ]; then cp \"$r/swap\" \"$r/swap.prev\"; \
-             else rm -f \"$r/swap.prev\"; fi; printf '%s' '{}' > \"$r/swap\"; {}",
-            record.render(),
-            autostart::remote::point_before_stop(&record.target)
-        ),
-        // Nothing to put back either.
-        None => "rm -f \"$r/swap.prev\" \"$r/autostart/target.prev\"; \
+        StopRecord::Update { fallback_replaced } => {
+            let fallback = fallback_replaced.unwrap_or("");
+            format!(
+                "cur=\"$(printf '%s\\n' \"$st\" | sed -n 's/^version //p' | head -n 1)\"; \
+                 case \"$cur\" in ''|*[!A-Za-z0-9.+-]*|'{version}') cur='';; esac; \
+                 rep=\"$cur\"; [ -n \"$rep\" ] || rep='{fallback}'; \
+                 if [ -f \"$r/swap\" ]; then cp \"$r/swap\" \"$r/swap.prev\"; \
+                 else rm -f \"$r/swap.prev\"; fi; \
+                 if [ -n \"$rep\" ]; then \
+                 printf 'target=%s\\nreplaced=%s\\n' '{version}' \"$rep\" > \"$r/swap\"; \
+                 else printf 'target=%s\\n' '{version}' > \"$r/swap\"; fi; {}",
+                autostart::remote::point_before_stop(version)
+            )
+        }
+        StopRecord::None => "rm -f \"$r/swap.prev\" \"$r/autostart/target.prev\"; \
                  [ -f \"$r/swap\" ] && cp \"$r/swap\" \"$r/swap.prev\"; "
             .into(),
     };
     format!(
-        "r=\"$HOME/.hyprlayer/server\"; {bin} status >/dev/null 2>&1 || exit 0; \
+        "r=\"$HOME/.hyprlayer/server\"; st=\"$({bin} status 2>/dev/null)\" || exit 0; \
          {write}{stop}; i=0; \
          while {bin} status >/dev/null 2>&1; do \
          [ $i -ge 50 ] && {{ echo 'the server did not stop within 10s' >&2; exit 1; }}; \
@@ -366,19 +378,35 @@ pub async fn update(
         "stopping the server on {} to start {SERVER_VERSION}; its sessions and terminals end",
         host.destination
     );
-    let (when_idle, record) = match stop {
-        StopFor::Restart => (false, None),
-        StopFor::Update { when_idle, running } => (
-            when_idle,
-            Some(SwapRecord {
-                target: SERVER_VERSION.to_string(),
-                replaced: running.filter(|v| shell_safe(v)),
-                path: None,
-                failed: false,
-            }),
-        ),
+    let (when_idle, fallback_replaced, record) = match stop {
+        StopFor::Restart => (false, None, false),
+        StopFor::Update { when_idle, running } => {
+            let fallback = running
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| shell_safe(v) && *v != SERVER_VERSION)
+                .map(str::to_string)
+                .or_else(|| {
+                    server_version::newest_older_usable(
+                        SERVER_VERSION,
+                        ready
+                            .installed_versions
+                            .iter()
+                            .map(String::as_str)
+                            .filter(|v| shell_safe(v)),
+                    )
+                    .map(str::to_string)
+                });
+            (when_idle, fallback, true)
+        }
     };
-    let script = stop_script(SERVER_VERSION, when_idle, record.as_ref());
+    let stop_record = match record {
+        true => StopRecord::Update {
+            fallback_replaced: fallback_replaced.as_deref(),
+        },
+        false => StopRecord::None,
+    };
+    let script = stop_script(SERVER_VERSION, when_idle, stop_record);
     stopped(&supervisor::ssh_capture(host, &RemoteScript::sh(&script), ssh).await?)?;
     on_step(ProvisionStep::Done);
     Ok(())

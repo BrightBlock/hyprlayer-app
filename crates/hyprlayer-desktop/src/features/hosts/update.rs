@@ -69,9 +69,13 @@ enum Probe {
 impl Probe {
     /// The server's terminal agents if it is idle. A read that fails says nothing about what
     /// runs, so it counts as busy.
-    async fn idle(&self, data: &Path, ssh: &Ssh) -> Option<Vec<PtyAgent>> {
+    async fn idle(&self, data: &Path, ssh: &Ssh) -> Option<(Vec<PtyAgent>, Option<String>)> {
         match self {
-            Probe::Connected(client) => connected_idle(client).await.ok().flatten(),
+            Probe::Connected(client) => connected_idle(client)
+                .await
+                .ok()
+                .flatten()
+                .map(|agents| (agents, client.server_semver().map(str::to_string))),
             Probe::Refused(host) => supervisor::outdated_host_activity(host, data, ssh)
                 .await
                 .ok()
@@ -79,7 +83,7 @@ impl Probe {
                     is_release_pair(a.server_release.as_deref())
                         && idle_for_swap(&a.sessions, &a.pty_agents, &a.goals)
                 })
-                .map(|a| a.pty_agents),
+                .map(|a| (a.pty_agents, a.server_release)),
         }
     }
 }
@@ -239,23 +243,32 @@ impl Hosts {
                 if running.is_some_and(|r| !supervisor::may_update_local(&data, &r)) {
                     return Ok(Checked::Declined);
                 }
-                return Ok(Checked::from(probe.idle(&data, &batch).await));
+                return Ok(Checked::from(
+                    probe.idle(&data, &batch).await.map(|(agents, _)| agents),
+                ));
             };
-            let Some(agents) = probe.idle(&data, &batch).await else {
+            let Some((agents, probed_release)) = probe.idle(&data, &batch).await else {
                 return Ok(Checked::Busy);
             };
             let Ok(found) = provision::inspect(&host, &data, &batch).await else {
                 return Ok(Checked::Busy);
             };
             let swap = found.swap.as_ref();
-            if running.is_some_and(|r| !swap_record::may_update(SERVER_VERSION, &r, swap)) {
+            let current = probed_release.or(running);
+            let declined = swap.is_some_and(|r| r.target == SERVER_VERSION && r.failed)
+                || current
+                    .as_deref()
+                    .is_some_and(|r| !swap_record::may_update(SERVER_VERSION, r, swap));
+            if declined {
                 return Ok(Checked::Declined);
             }
             if found.provisioning.state == HostServerState::Ready {
                 return Ok(Checked::Idle(agents));
             }
             provision::provision(&host, &data, |_| {}, &ssh).await?;
-            Ok::<_, AppError>(Checked::from(probe.idle(&data, &batch).await))
+            Ok::<_, AppError>(Checked::from(
+                probe.idle(&data, &batch).await.map(|(agents, _)| agents),
+            ))
         });
         cx.spawn(async move |this, cx| {
             let checked = check.await;

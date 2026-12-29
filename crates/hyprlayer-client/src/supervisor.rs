@@ -715,62 +715,130 @@ async fn ssh_relay_connect(
         } => error,
     };
 
-    let (fallback, synthesized) =
-        if let Some(record) = swap.as_ref().filter(|r| r.target == version) {
-            provision::mark_failed(host, &version, ssh).await;
-            let marked = SwapRecord {
-                failed: true,
-                ..record.clone()
-            };
-            let next = swap_record::start(&own, Some(&marked), installed);
-            ((next != version).then_some(next), None)
-        } else if version == own && !swap.as_ref().is_some_and(|r| r.failed) {
-            let candidate = server_version::newest_older_usable(
-                &version,
-                provisioning
-                    .installed_versions
+    let Some(fallback) = plan_remote_fallback(
+        host,
+        &own,
+        &version,
+        swap.as_ref(),
+        &provisioning.installed_versions,
+        ssh,
+    )
+    .await
+    else {
+        return Err(first_error);
+    };
+    log::warn!(
+        "server {version} on {} did not serve; trying {} in its place",
+        host_name(host),
+        fallback.version
+    );
+    match relay_once(host, &fallback.version, allow_too_old, ssh).await {
+        RelayOutcome::Connected { client, relay } => {
+            Ok((client, relay, host_sha_for(&fallback.version)))
+        }
+        RelayOutcome::Answered(error) => Err(error),
+        RelayOutcome::Failed { error, .. } => {
+            if let Some((written, revert_to)) = fallback.synthesized {
+                provision::revert_failed_fallback(host, &written, revert_to.as_ref(), ssh).await;
+            }
+            Err(error)
+        }
+    }
+}
+
+struct RemoteFallback {
+    version: String,
+    synthesized: Option<(SwapRecord, Option<SwapRecord>)>,
+}
+
+fn remote_fallback_candidate(version: &str, installed: &[String]) -> Option<String> {
+    provision::shell_safe(version)
+        .then(|| {
+            server_version::newest_older_usable(
+                version,
+                installed
                     .iter()
                     .map(String::as_str)
                     .filter(|v| provision::shell_safe(v)),
             )
-            .filter(|_| provision::shell_safe(&version))
-            .map(str::to_string);
-            match candidate {
-                Some(next) => {
-                    let written = SwapRecord {
-                        target: version.clone(),
-                        replaced: Some(next.clone()),
-                        path: None,
-                        failed: true,
-                    };
-                    if provision::record_failed_fallback(host, &written, swap.as_ref(), ssh).await {
-                        (Some(next), Some(written))
-                    } else {
-                        (None, None)
-                    }
-                }
-                None => (None, None),
-            }
-        } else {
-            (None, None)
-        };
+        })
+        .flatten()
+        .map(str::to_string)
+}
 
-    let Some(fallback) = fallback else {
-        return Err(first_error);
+async fn synthesize_remote_fallback(
+    host: &Host,
+    version: &str,
+    installed: &[String],
+    expected: Option<&SwapRecord>,
+    revert_to: Option<SwapRecord>,
+    ssh: &Ssh,
+) -> Option<RemoteFallback> {
+    let next = remote_fallback_candidate(version, installed)?;
+    let written = SwapRecord {
+        target: version.to_string(),
+        replaced: Some(next.clone()),
+        path: None,
+        failed: true,
     };
-    log::warn!(
-        "server {version} on {} did not serve; trying {fallback} in its place",
-        host_name(host)
-    );
-    match relay_once(host, &fallback, allow_too_old, ssh).await {
-        RelayOutcome::Connected { client, relay } => Ok((client, relay, host_sha_for(&fallback))),
-        RelayOutcome::Answered(error) => Err(error),
-        RelayOutcome::Failed { error, .. } => {
-            if let Some(written) = synthesized {
-                provision::revert_failed_fallback(host, &written, swap.as_ref(), ssh).await;
-            }
-            Err(error)
+    provision::record_failed_fallback(host, &written, expected, ssh)
+        .await
+        .then_some(RemoteFallback {
+            version: next,
+            synthesized: Some((written, revert_to)),
+        })
+}
+
+async fn mark_remote_record_failed(
+    host: &Host,
+    own: &str,
+    version: &str,
+    record: &SwapRecord,
+    installed: &[String],
+    ssh: &Ssh,
+) -> Option<RemoteFallback> {
+    let marked = SwapRecord {
+        failed: true,
+        ..record.clone()
+    };
+    let next = swap_record::start(own, Some(&marked), |v| installed.iter().any(|i| i == v));
+    if next != version {
+        provision::mark_failed(host, version, ssh).await;
+        return Some(RemoteFallback {
+            version: next,
+            synthesized: None,
+        });
+    }
+    let synthesized = match version == own && !record.failed {
+        true => {
+            synthesize_remote_fallback(host, version, installed, Some(record), Some(marked), ssh)
+                .await
         }
+        false => None,
+    };
+    if synthesized.is_none() {
+        provision::mark_failed(host, version, ssh).await;
+    }
+    synthesized
+}
+
+async fn plan_remote_fallback(
+    host: &Host,
+    own: &str,
+    version: &str,
+    swap: Option<&SwapRecord>,
+    installed: &[String],
+    ssh: &Ssh,
+) -> Option<RemoteFallback> {
+    match swap {
+        Some(record) if record.target == version => {
+            mark_remote_record_failed(host, own, version, record, installed, ssh).await
+        }
+        previous if version == own && !previous.is_some_and(|r| r.failed) => {
+            synthesize_remote_fallback(host, version, installed, previous, previous.cloned(), ssh)
+                .await
+        }
+        _ => None,
     }
 }
 
@@ -1376,17 +1444,19 @@ pub fn record_local_swap(app_data_dir: &Path, running: Option<&str>) -> Option<S
     record_swap(app_data_dir, own_server(), running)
 }
 
+fn local_replaced(own: &OwnServer, running: Option<&str>, app_data_dir: &Path) -> Option<String> {
+    running
+        .map(str::trim)
+        .filter(|v| !v.is_empty() && *v != own.version)
+        .map(str::to_string)
+        .or_else(|| kept_fallback(&own.version, app_data_dir))
+}
+
 /// A `running` version nobody read is taken to be the one kept here: it is the last server
 /// of this app's own build the desktop attached to.
 fn record_swap(app_data_dir: &Path, own: OwnServer, running: Option<&str>) -> Option<SwapRecord> {
     let previous = SwapRecord::read(app_data_dir);
-    let replaced = running.map(str::to_string).or_else(|| {
-        let kept = kept_server::versions(app_data_dir);
-        match kept.as_slice() {
-            [only] if *only != own.version => Some(only.clone()),
-            _ => None,
-        }
-    });
+    let replaced = local_replaced(&own, running, app_data_dir);
     let record = SwapRecord {
         target: own.version.clone(),
         replaced,
@@ -1492,7 +1562,7 @@ pub async fn preflight_local_swap(
     preflight(&own).await.inspect_err(|_| {
         let record = SwapRecord {
             target: own.version.clone(),
-            replaced: running.map(str::to_string),
+            replaced: local_replaced(&own, running, app_data_dir),
             path: Some(own.path.clone()),
             failed: true,
         };
@@ -1776,6 +1846,46 @@ fn revert_local_fallback(own: &OwnServer, record: LocalFallbackRecord, app_data_
     }
 }
 
+struct LocalFallback {
+    server: OwnServer,
+    synthesized: Option<LocalFallbackRecord>,
+}
+
+fn plan_local_fallback(
+    own: &OwnServer,
+    chosen: &OwnServer,
+    app_data_dir: &Path,
+) -> Option<LocalFallback> {
+    let synthesized = match SwapRecord::read(app_data_dir) {
+        Some(record) if record.target == chosen.version => {
+            SwapRecord::mark_failed(app_data_dir, &chosen.version);
+            point_autostart(own, app_data_dir);
+            None
+        }
+        previous
+            if chosen.version == own.version && !previous.as_ref().is_some_and(|r| r.failed) =>
+        {
+            record_local_fallback(own, previous, app_data_dir)
+        }
+        _ => None,
+    };
+    let server = server_to_start(
+        own.clone(),
+        SwapRecord::read(app_data_dir).as_ref(),
+        app_data_dir,
+    );
+    if server.version == chosen.version {
+        if let Some(record) = synthesized {
+            revert_local_fallback(own, record, app_data_dir);
+        }
+        return None;
+    }
+    Some(LocalFallback {
+        server,
+        synthesized,
+    })
+}
+
 async fn start_own(
     own: OwnServer,
     app_config_dir: &Path,
@@ -1794,48 +1904,25 @@ async fn start_own(
         Spawned::Refused { outcome, child } => (outcome, Some(child)),
         Spawned::Failed { outcome, child } => (outcome, child),
     };
-    let current = SwapRecord::read(app_data_dir);
-    let synthesized = if current.as_ref().is_some_and(|r| r.target == chosen.version) {
-        SwapRecord::mark_failed(app_data_dir, &chosen.version);
-        point_autostart(&own, app_data_dir);
-        None
-    } else if chosen.version == own.version && !current.as_ref().is_some_and(|r| r.failed) {
-        record_local_fallback(&own, current, app_data_dir)
-    } else {
-        None
-    };
-    let fallback = server_to_start(
-        own.clone(),
-        SwapRecord::read(app_data_dir).as_ref(),
-        app_data_dir,
-    );
-    if fallback.version == chosen.version {
-        if let Some(record) = synthesized {
-            revert_local_fallback(&own, record, app_data_dir);
-        }
+    let Some(fallback) = plan_local_fallback(&own, &chosen, app_data_dir) else {
         return outcome;
-    }
+    };
     log::warn!(
         "server {} did not serve; starting {} ({}) in its place",
         chosen.version,
-        fallback.version,
-        fallback.path.display()
+        fallback.server.version,
+        fallback.server.path.display()
     );
     // It still holds the profile lock: a server that refused us, or never listened.
     if let Some(mut child) = child {
         let _ = child.kill().await;
     }
-    match spawn_server(&fallback.path, dirs).await {
+    match spawn_server(&fallback.server.path, dirs).await {
         Spawned::Served(client) => Outcome::connected(client),
-        Spawned::Refused { outcome, .. } => {
-            if fallback.version == own.version {
-                outcome
-            } else {
-                own_update_failed_outcome(&own)
-            }
-        }
+        Spawned::Refused { outcome, .. } if fallback.server.version == own.version => outcome,
+        Spawned::Refused { .. } => own_update_failed_outcome(&own),
         Spawned::Busy(outcome) | Spawned::Failed { outcome, .. } => {
-            if let Some(record) = synthesized {
+            if let Some(record) = fallback.synthesized {
                 revert_local_fallback(&own, record, app_data_dir);
             }
             outcome

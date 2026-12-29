@@ -572,6 +572,9 @@ async fn status() -> i32 {
                 path.display(),
                 client.server_version()
             );
+            if let Some(version) = client.server_semver() {
+                println!("version {version}");
+            }
             println!("logs in {}", logging::log_dir(&data_dir).display());
             0
         }
