@@ -17,7 +17,7 @@ use crate::runtime::sessions::{
 };
 use crate::runtime::workstreams::{CreateWorkstreamRequest, ListWorkstreamsRequest};
 use crate::settings::LeadSettings;
-use crate::store::{Session, Workstream};
+use crate::store::{Db, Session, Workstream};
 
 #[derive(Default)]
 pub(super) struct LeadMessage<'a> {
@@ -125,7 +125,7 @@ impl AgentControlService<'_> {
         let lead = self.runtime.settings.get().await.agent_control.lead();
         let replaced = lead_links
             .iter()
-            .filter(|l| lead.enabled && Some(&l.id) != session_id.as_ref())
+            .filter(|l| lead.enabled && sitting.is_none_or(|sits| l.started_at < sits.started_at))
             .map(|l| l.id.clone())
             .collect::<BTreeSet<_>>()
             .into_iter()
@@ -540,10 +540,30 @@ impl AgentControlService<'_> {
         Ok(())
     }
 
+    pub(crate) async fn restore_lead(&self, lead: &Session) -> Result<()> {
+        let main = (self.runtime.workstreams().find(&lead.workstream_id)).await?;
+        let changed = self
+            .change_seat(&main.project_path, &lead.id, Db::restore_lead)
+            .await?;
+        if changed && self.runtime.sessions().is_live(&lead.id).await {
+            self.deliver_held_notices(&lead.id).await;
+        }
+        Ok(())
+    }
+
     async fn take_seat(&self, project: &str, lead: &str) -> Result<bool> {
+        self.change_seat(project, lead, Db::seat_lead).await
+    }
+
+    async fn change_seat(
+        &self,
+        project: &str,
+        lead: &str,
+        change: fn(&Db, &str) -> Result<Option<Vec<String>>>,
+    ) -> Result<bool> {
         let (db, id) = (self.runtime.db.clone(), lead.to_string());
         let changing = self.runtime.lead_clearance.write().await;
-        let from = blocking(move || db.seat_lead(&id)).await?;
+        let from = blocking(move || change(&db, &id)).await?;
         drop(changing);
         if let Some(from) = &from {
             self.relink(project, from, lead);
@@ -657,7 +677,7 @@ impl AgentControlService<'_> {
         Ok(held)
     }
 
-    pub(super) async fn hold_lead_of(
+    pub(crate) async fn hold_lead_of(
         &self,
         caller: &AgentCaller,
     ) -> Result<Option<OwnedMutexGuard<()>>> {

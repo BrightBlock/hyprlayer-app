@@ -1052,6 +1052,16 @@ impl SessionService<'_> {
 
     /// Only an idle or exited session can be archived; unarchiving always works.
     pub async fn set_archived(&self, session_id: &str, archived: bool) -> Result<()> {
+        let _one_lead = match archived {
+            true => None,
+            false => {
+                let session_id = session_id.to_string();
+                self.runtime
+                    .agent_control()
+                    .hold_lead_of(&AgentCaller::Session { session_id })
+                    .await?
+            }
+        };
         let op = self.op_lock(session_id).await;
         let _op_guard = op.lock().await;
         let session = self.require_row(session_id).await?;
@@ -1065,7 +1075,10 @@ impl SessionService<'_> {
             });
         }
         let (db, id) = (self.runtime.db.clone(), session_id.to_string());
-        blocking(move || db.set_session_archived(&id, archived)).await?;
+        match session.lead && !archived {
+            true => self.runtime.agent_control().restore_lead(&session).await?,
+            false => blocking(move || db.set_session_archived(&id, archived)).await?,
+        }
         if archived {
             self.runtime
                 .session_actors
