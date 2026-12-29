@@ -1242,6 +1242,11 @@ impl ClaudeDriver {
         let id = self.next_control_id();
         let (tx, reply) = oneshot::channel::<Value>();
         lock(&self.pending_controls).insert(id.clone(), tx);
+        // WHY: a claude that has exited stays registered a moment longer, and answers nothing.
+        if lock(&self.inbox).ended {
+            lock(&self.pending_controls).remove(&id);
+            return Err(stdin_closed());
+        }
         let line = protocol::control_request_json(&id, subtype, extra);
         let reply = ControlReply {
             id,
