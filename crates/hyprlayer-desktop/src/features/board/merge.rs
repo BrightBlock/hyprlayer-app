@@ -448,9 +448,20 @@ pub(super) struct ActiveDrag {
     pub slots: Vec<DragSlot>,
     pub queue_end: usize,
     pub hover: DropHover,
+    pub drawn_slot: Option<DragSlot>,
+    pub drawn_hover: bool,
     pub original_index: Option<usize>,
     pub started_in_line: bool,
     pub last_scroll_y: Pixels,
+}
+
+impl ActiveDrag {
+    pub(super) fn hovered_slot(&self) -> Option<DragSlot> {
+        match self.hover {
+            DropHover::Legal(i) => self.slots.get(i).cloned(),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Default)]

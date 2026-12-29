@@ -511,7 +511,9 @@ pub fn can_drag_card(
 ) -> bool {
     match find_entry(lines, workstream_id) {
         Some(m) if m.in_line => {
-            !entry_under_test(m.entry) && (m.entry.places.next || !m.entry.places.after.is_empty())
+            !entry_under_test(m.entry)
+                && !entry_needs_ok(m.entry)
+                && (m.entry.places.next || !m.entry.places.after.is_empty())
         }
         _ => preview
             .is_some_and(|p| p.refusal.is_none() && (p.places.next || !p.places.after.is_empty())),
@@ -526,7 +528,7 @@ pub fn legal_drop_slots(
 ) -> Vec<DragSlot> {
     let (target, places) = match find_entry(lines, dragged_id) {
         Some(m) if m.in_line => {
-            if entry_under_test(m.entry) {
+            if entry_under_test(m.entry) || entry_needs_ok(m.entry) {
                 return Vec::new();
             }
             (m.line.target.as_str(), &m.entry.places)

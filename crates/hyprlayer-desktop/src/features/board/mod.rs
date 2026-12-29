@@ -47,9 +47,9 @@ use crate::navigation::Navigation;
 use crate::query::Query;
 use crate::services::{Services, agent_title};
 use crate::state::merge_line::{
-    EntryMatch, LineRole, LineSegment, entry_needs_ok, entry_role, entry_takes_bar,
-    entry_under_test, find_entry, gap_segment, legal_drop_slots, line_segments, queue_number,
-    review_sort_key, waiting_sort_key,
+    DragSlot, EntryMatch, LineRole, LineSegment, entry_needs_ok, entry_role, entry_takes_bar,
+    entry_under_test, find_entry, gap_segment, legal_drop_slots, line_segments, merge_foot,
+    queue_number, review_sort_key, waiting_sort_key,
 };
 use crate::state::{BoardView as BoardMode, TableRows};
 use crate::tabs::tree::SESSION;
@@ -918,6 +918,122 @@ impl BoardView {
         }
     }
 
+    fn current_board_frame(&self, project: &str, cx: &App) -> BoardFrame {
+        let nav_entity = self.nav.upgrade();
+        let nav = nav_entity.as_ref().map(|n| n.read(cx));
+        self.board_frame(project, nav, cx)
+    }
+
+    fn review_ids_from(columns: &BTreeMap<Column, Vec<Placed>>) -> Vec<String> {
+        columns
+            .get(&Column::Review)
+            .map_or(&[][..], Vec::as_slice)
+            .iter()
+            .map(|p| p.view.item.id.clone())
+            .collect()
+    }
+
+    fn compute_drag_slots(
+        &self,
+        lines: &[MergeLine],
+        review_order: &[String],
+        workstream_id: &str,
+        started_in_line: bool,
+        cx: &App,
+    ) -> Option<(Option<usize>, Vec<DragSlot>, usize)> {
+        let original_index = review_order.iter().position(|id| id == workstream_id)?;
+        let matched = find_entry(lines, workstream_id);
+        let now_in_line = matched.is_some_and(|m| m.in_line);
+        if now_in_line != started_in_line
+            || (now_in_line
+                && matched.is_some_and(|m| entry_under_test(m.entry) || entry_needs_ok(m.entry)))
+        {
+            return None;
+        }
+        let remaining: Vec<String> = review_order
+            .iter()
+            .filter(|id| id.as_str() != workstream_id)
+            .cloned()
+            .collect();
+        let preview = self.join_preview_for(workstream_id, cx);
+        let slots = legal_drop_slots(&remaining, lines, workstream_id, preview.as_ref());
+        let target = slots.first()?.target.as_str();
+        let queue_end = remaining
+            .iter()
+            .rposition(|id| {
+                find_entry(lines, id)
+                    .is_some_and(|m| m.line.target == target && entry_takes_bar(m.entry, m.in_line))
+            })
+            .map_or(0, |last| last + 1);
+        Some((Some(original_index), slots, queue_end))
+    }
+
+    fn reconcile_drag(
+        &mut self,
+        frame: &BoardFrame,
+        review_order: &[String],
+        record_drawn: bool,
+        window: &Window,
+        cx: &App,
+    ) -> bool {
+        let order_changed = *self.geometry.review_order.borrow() != review_order;
+        *self.geometry.review_order.borrow_mut() = review_order.to_vec();
+        let board_active = frame.merge_enabled && self.props.view == BoardMode::Board;
+        match &self.drag {
+            merge::BoardDrag::Idle => return false,
+            merge::BoardDrag::Pending(cand) => {
+                if !board_active || !review_order.iter().any(|id| id == &cand.workstream_id) {
+                    self.drag = merge::BoardDrag::Idle;
+                }
+                return false;
+            }
+            merge::BoardDrag::Active(_) => {}
+        }
+        if !board_active {
+            self.drag = merge::BoardDrag::Idle;
+            return false;
+        }
+        let (ws_id, started_in_line) = match &self.drag {
+            merge::BoardDrag::Active(d) => (d.workstream_id.clone(), d.started_in_line),
+            _ => return false,
+        };
+        let Some((original_index, slots, queue_end)) = self.compute_drag_slots(
+            &frame.merge_lines,
+            review_order,
+            &ws_id,
+            started_in_line,
+            cx,
+        ) else {
+            self.drag = merge::BoardDrag::Idle;
+            return false;
+        };
+        let matched = find_entry(&frame.merge_lines, &ws_id);
+        let foot = matched.map(|m| merge_foot(m, now_ms()));
+        let has_bar = matched.is_some_and(|m| entry_takes_bar(m.entry, m.in_line));
+        if let merge::BoardDrag::Active(drag) = &mut self.drag {
+            drag.slots = slots;
+            drag.queue_end = queue_end;
+            drag.original_index = original_index;
+            drag.foot = foot;
+            drag.has_bar = has_bar;
+            drag.hover = self.geometry.resolve_drop(
+                drag.pointer,
+                drag.origin,
+                &drag.workstream_id,
+                &drag.slots,
+                drag.queue_end,
+                drag.started_in_line,
+                drag.original_index,
+                window,
+            );
+            if record_drawn {
+                drag.drawn_slot = drag.hovered_slot();
+                drag.drawn_hover = true;
+            }
+        }
+        order_changed
+    }
+
     fn on_board_mouse_move(
         &mut self,
         event: &MouseMoveEvent,
@@ -944,31 +1060,25 @@ impl BoardView {
                     self.drag = merge::BoardDrag::Idle;
                     return;
                 };
-                let lines = self
-                    .services
-                    .merge_lines
-                    .read(cx)
-                    .lines_for(&project, cx)
-                    .to_vec();
-                let started_in_line = find_entry(&lines, &ws_id).is_some_and(|m| m.in_line);
-                let preview = self.join_preview_for(&ws_id, cx);
-                let order = self.geometry.review_order.borrow().clone();
-                let original_index = order.iter().position(|id| id == &ws_id);
-                let remaining: Vec<String> = order.into_iter().filter(|id| id != &ws_id).collect();
-                let slots = legal_drop_slots(&remaining, &lines, &ws_id, preview.as_ref());
-                if slots.is_empty() {
+                let frame = self.current_board_frame(&project, cx);
+                if !frame.merge_enabled || self.props.view != BoardMode::Board {
                     self.drag = merge::BoardDrag::Idle;
                     return;
                 }
-                let target = slots[0].target.as_str();
-                let queue_end = remaining
-                    .iter()
-                    .rposition(|id| {
-                        find_entry(&lines, id).is_some_and(|m| {
-                            m.line.target == target && entry_takes_bar(m.entry, m.in_line)
-                        })
-                    })
-                    .map_or(0, |last| last + 1);
+                let review_order = Self::review_ids_from(&frame.columns());
+                *self.geometry.review_order.borrow_mut() = review_order.clone();
+                let started_in_line =
+                    find_entry(&frame.merge_lines, &ws_id).is_some_and(|m| m.in_line);
+                let Some((original_index, slots, queue_end)) = self.compute_drag_slots(
+                    &frame.merge_lines,
+                    &review_order,
+                    &ws_id,
+                    started_in_line,
+                    cx,
+                ) else {
+                    self.drag = merge::BoardDrag::Idle;
+                    return;
+                };
                 let hover = self.geometry.resolve_drop(
                     event.position,
                     origin,
@@ -1004,6 +1114,8 @@ impl BoardView {
                     slots,
                     queue_end,
                     hover,
+                    drawn_slot: None,
+                    drawn_hover: false,
                     original_index,
                     started_in_line,
                     last_scroll_y,
@@ -1011,17 +1123,15 @@ impl BoardView {
                 cx.notify();
             }
             merge::BoardDrag::Active(drag) => {
-                drag.pointer = event.position;
-                drag.hover = self.geometry.resolve_drop(
-                    event.position,
-                    drag.origin,
-                    &drag.workstream_id,
-                    &drag.slots,
-                    drag.queue_end,
-                    drag.started_in_line,
-                    drag.original_index,
-                    window,
-                );
+                if drag.pointer != event.position {
+                    drag.pointer = event.position;
+                    drag.drawn_hover = false;
+                }
+                if let Some(project) = self.props.project.clone() {
+                    let frame = self.current_board_frame(&project, cx);
+                    let review_order = Self::review_ids_from(&frame.columns());
+                    self.reconcile_drag(&frame, &review_order, false, window, cx);
+                }
                 cx.notify();
             }
         }
@@ -1043,43 +1153,55 @@ impl BoardView {
         cx.defer(move |cx| {
             let _ = weak.update(cx, |this, _| this.suppress_click = false);
         });
-        let merge::DropHover::Legal(slot_idx) = self.geometry.resolve_drop(
-            event.position,
-            drag.origin,
-            &drag.workstream_id,
-            &drag.slots,
-            drag.queue_end,
-            drag.started_in_line,
-            drag.original_index,
-            window,
-        ) else {
-            cx.notify();
-            return;
-        };
-        let Some(slot) = drag.slots.get(slot_idx).cloned() else {
-            cx.notify();
-            return;
-        };
         let Some(project) = self.props.project.clone() else {
             cx.notify();
             return;
         };
-        let lines = self
-            .services
-            .merge_lines
-            .read(cx)
-            .lines_for(&project, cx)
-            .to_vec();
-        let matched = find_entry(&lines, &drag.workstream_id);
-        let now_in_line = matched.is_some_and(|m| m.in_line);
-        if now_in_line != drag.started_in_line
-            || (now_in_line && matched.is_some_and(|m| entry_under_test(m.entry)))
-        {
+        let frame = self.current_board_frame(&project, cx);
+        if !frame.merge_enabled || self.props.view != BoardMode::Board {
             cx.notify();
             return;
         }
+        let review_order = Self::review_ids_from(&frame.columns());
+        *self.geometry.review_order.borrow_mut() = review_order.clone();
+        let Some((original_index, slots, queue_end)) = self.compute_drag_slots(
+            &frame.merge_lines,
+            &review_order,
+            &drag.workstream_id,
+            drag.started_in_line,
+            cx,
+        ) else {
+            cx.notify();
+            return;
+        };
+        let slot = if drag.drawn_hover && event.position == drag.pointer {
+            drag.drawn_slot.and_then(|drawn| {
+                slots
+                    .iter()
+                    .find(|s| s.target == drawn.target && s.place == drawn.place)
+                    .cloned()
+            })
+        } else {
+            match self.geometry.resolve_drop(
+                event.position,
+                drag.origin,
+                &drag.workstream_id,
+                &slots,
+                queue_end,
+                drag.started_in_line,
+                original_index,
+                window,
+            ) {
+                merge::DropHover::Legal(idx) => slots.get(idx).cloned(),
+                _ => None,
+            }
+        };
+        let Some(slot) = slot else {
+            cx.notify();
+            return;
+        };
         self.pending_move = Some(merge::optimistic_apply_move(
-            &lines,
+            &frame.merge_lines,
             &project,
             &drag.workstream_id,
             &slot.target,
@@ -1087,7 +1209,7 @@ impl BoardView {
             &drag.title,
             drag.pr_number,
         ));
-        if now_in_line {
+        if drag.started_in_line {
             self.queue_move(drag.workstream_id, slot.place, cx);
         } else {
             self.queue_join(
@@ -1331,10 +1453,10 @@ impl BoardView {
         &mut self,
         project: &str,
         frame: &BoardFrame,
+        columns: BTreeMap<Column, Vec<Placed>>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = tokens(cx);
-        let columns = frame.columns();
         let merged = self
             .archived
             .read(cx)
@@ -1343,15 +1465,6 @@ impl BoardView {
             .unwrap_or_default();
         let lead = self.lead_wait(project, frame, cx);
         let ask = frame.ask.as_ref();
-        if !self.drag.is_active() {
-            let review_order: Vec<String> = columns
-                .get(&Column::Review)
-                .map_or(&[][..], Vec::as_slice)
-                .iter()
-                .map(|p| p.view.item.id.clone())
-                .collect();
-            *self.geometry.review_order.borrow_mut() = review_order;
-        }
         self.geometry.clear_cards();
         div()
             .id("board")
@@ -1734,35 +1847,22 @@ impl Render for BoardView {
         let Some(project) = self.props.project.clone() else {
             return div().into_any_element();
         };
-        let frame = {
-            let nav_entity = self.nav.upgrade();
-            let nav = nav_entity.as_ref().map(|n| n.read(cx));
-            self.board_frame(&project, nav, cx)
-        };
-        self.sync_drag_scroll();
-        if let merge::BoardDrag::Active(drag) = &mut self.drag {
-            let matched = find_entry(&frame.merge_lines, &drag.workstream_id);
-            let now_in_line = matched.is_some_and(|m| m.in_line);
-            if now_in_line != drag.started_in_line
-                || (now_in_line && matched.is_some_and(|m| entry_under_test(m.entry)))
-            {
-                self.drag = merge::BoardDrag::Idle;
-            } else {
-                drag.hover = self.geometry.resolve_drop(
-                    drag.pointer,
-                    drag.origin,
-                    &drag.workstream_id,
-                    &drag.slots,
-                    drag.queue_end,
-                    drag.started_in_line,
-                    drag.original_index,
-                    window,
-                );
-            }
-        }
+        let frame = self.current_board_frame(&project, cx);
         if frame.all.is_empty() {
+            self.drag = merge::BoardDrag::Idle;
             self.detail_popover = None;
             return self.render_blank(&project, window, cx);
+        }
+        let columns = frame.columns();
+        let review_order = Self::review_ids_from(&columns);
+        self.sync_drag_scroll();
+        let order_changed = self.reconcile_drag(&frame, &review_order, true, window, cx);
+        if order_changed && self.drag.is_active() {
+            cx.on_next_frame(window, |this, _, cx| {
+                if this.drag.is_active() {
+                    cx.notify();
+                }
+            });
         }
         let detail_anchor = self
             .detail_popover
@@ -1907,7 +2007,7 @@ impl Render for BoardView {
                     }),
             ));
         let body = match view {
-            BoardMode::Board => self.render_columns(&project, &frame, cx),
+            BoardMode::Board => self.render_columns(&project, &frame, columns, cx),
             BoardMode::Triage => self.render_triage(&frame, cx),
             BoardMode::Table => self.render_table(&project, &frame, cx),
         };
