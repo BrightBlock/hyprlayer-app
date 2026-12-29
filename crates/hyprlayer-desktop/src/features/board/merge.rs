@@ -1146,7 +1146,7 @@ pub(super) fn resolve_failure_detail(
                 (
                     format!("Conflicts with {}", line.target),
                     Some(format!(
-                        "Merge {} into this branch and keep this branch's side of each conflict. It keeps its place in the queue.",
+                        "Merge {} into this branch and resolve each conflict.",
                         line.target
                     )),
                 )

@@ -722,10 +722,16 @@ fn note(entry: &Entry, target: &str) -> Option<String> {
         Status::Failed { check, tail, .. } => format!(
             "Pull request #{pr} went out of the merge queue for {target}: the check `{check}` passes without it and fails with it. The end of its output:\n\n{tail}\n\nThe check ran on {target} with the pull requests ahead of this one merged in, so merge {target} into this branch before you look for the cause. {then}"
         ),
-        Status::Conflict { files, .. } if entry.was_on.is_some() => format!(
-            "Pull request #{pr} can't merge into {target} yet. The pull request it was stacked on was squashed there, and this branch still carries its original commits. Merge {target} into this branch and keep this branch's own side of each conflict. Files: {}. It keeps its place in the queue and is checked again once you push.",
-            files.join(", ")
-        ),
+        Status::Conflict { files, .. } if let Some(below) = &entry.was_on => {
+            let below = match below.title.is_empty() {
+                true => format!("pull request #{}", below.pr),
+                false => format!("pull request #{} \"{}\"", below.pr, below.title),
+            };
+            format!(
+                "Pull request #{pr} can't merge into {target} yet. It was stacked on {below}, which already landed on {target}, and this branch still carries those original commits. Merge {target} into this branch. For lines that came from {below}, keep this branch's side; keep every other change {target} has, and check the result before pushing. Files: {}. It keeps its place in the queue and is checked again once you push.",
+                files.join(", ")
+            )
+        }
         Status::Conflict { with, files, .. } => {
             let with = with.as_ref().map_or_else(
                 || target.to_string(),
