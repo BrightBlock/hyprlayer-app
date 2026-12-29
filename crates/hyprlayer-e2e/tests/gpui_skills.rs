@@ -675,6 +675,16 @@ fn gpui_skills() {
 
     j.step("when the branch tip moves, Check for updates finds both and Update all applies them");
     std::fs::write(src.join("skills/demo/SKILL.md"), DEMO_V2).expect("change demo");
+    let notes_dir = src.join("skills/demo/notes");
+    std::fs::create_dir_all(&notes_dir).expect("create demo notes dir");
+    for n in 1..=30 {
+        std::fs::write(
+            notes_dir.join(format!("change-{n:02}.md")),
+            format!("# Change {n:02}\n"),
+        )
+        .expect("write changed file");
+    }
+    sandbox.git(&src, &["add", "-A"]);
     sandbox.git(
         &src,
         &["commit", "--quiet", "--all", "--message", "Demo v2"],
@@ -689,10 +699,40 @@ fn gpui_skills() {
     });
     let outdated = view(&d)["updates"]["outdated"].clone();
     shell.click("skills-update-all");
+    let mut changes_scroll = Value::Null;
     let reviews: Vec<Value> = (0..2)
-        .map(|_| {
+        .map(|i| {
             let (asked, d) = shell.wait(SETTLE, |d| view(d)["review"]["state"] == "ready");
             let review = view(&d)["review"].clone();
+            if i == 0 {
+                let first_h = shell
+                    .bounds_of("skill-install-change:SKILL.md")
+                    .map(|b| f32::from(b.size.height));
+                let last_hidden = shell
+                    .bounds_of("skill-install-change:notes/change-30.md")
+                    .is_none();
+                let list_box = shell.bounds_of("skill-install-changes");
+                if let Some(b) = list_box {
+                    let at = gpui::point(b.center().x, b.origin.y + b.size.height * 0.7);
+                    shell.scroll(at, -1200.0);
+                }
+                let (scrolled, _) = shell.wait(SETTLE, |d| {
+                    painted(d, "skill-install-change:notes/change-30.md")
+                });
+                let last_h = shell
+                    .bounds_of("skill-install-change:notes/change-30.md")
+                    .map(|b| f32::from(b.size.height));
+                let submit_in_view = shell
+                    .bounds_of("skill-install-submit")
+                    .is_some_and(|b| f32::from(b.bottom()) <= 900.0);
+                changes_scroll = json!({
+                    "firstRowTall": first_h.is_some_and(|h| h >= 12.0),
+                    "lastStartsHidden": last_hidden,
+                    "scrolledToLast": scrolled,
+                    "lastRowTall": last_h.is_some_and(|h| h >= 12.0),
+                    "submitInView": submit_in_view,
+                });
+            }
             shell.click("skill-install-submit");
             let (done, _) = shell.wait(SETTLE, |d| view(d)["review"]["state"] == "done");
             shell.click("skill-review-done");
@@ -718,9 +758,15 @@ fn gpui_skills() {
             .ok()
             .as_deref()
             == Some(DEMO_V2);
+    let changes_ok = changes_scroll["firstRowTall"] == true
+        && changes_scroll["lastStartsHidden"] == true
+        && changes_scroll["scrolledToLast"] == true
+        && changes_scroll["lastRowTall"] == true
+        && changes_scroll["submitInView"] == true;
     j.guard(
         "each changed update stops for approval, then both locks and stores move to the tip",
         found
+            && changes_ok
             && reviews
                 .iter()
                 .all(|r| r["asked"] == true && r["done"] == true)
@@ -730,6 +776,7 @@ fn gpui_skills() {
             && view(&d)["updates"].is_null(),
         json!({
             "outdated": outdated,
+            "changesScroll": changes_scroll,
             "reviews": reviews,
             "moved": moved,
             "rewritten": rewritten,

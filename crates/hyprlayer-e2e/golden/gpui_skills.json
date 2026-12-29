@@ -242,6 +242,13 @@
       "guards": [
         {
           "evidence": {
+            "changesScroll": {
+              "firstRowTall": true,
+              "lastRowTall": true,
+              "lastStartsHidden": true,
+              "scrolledToLast": true,
+              "submitInView": true
+            },
             "moved": true,
             "outdated": [
               "project:demo",
@@ -251,7 +258,38 @@
               {
                 "asked": true,
                 "changes": {
-                  "added": [],
+                  "added": [
+                    "notes/change-01.md",
+                    "notes/change-02.md",
+                    "notes/change-03.md",
+                    "notes/change-04.md",
+                    "notes/change-05.md",
+                    "notes/change-06.md",
+                    "notes/change-07.md",
+                    "notes/change-08.md",
+                    "notes/change-09.md",
+                    "notes/change-10.md",
+                    "notes/change-11.md",
+                    "notes/change-12.md",
+                    "notes/change-13.md",
+                    "notes/change-14.md",
+                    "notes/change-15.md",
+                    "notes/change-16.md",
+                    "notes/change-17.md",
+                    "notes/change-18.md",
+                    "notes/change-19.md",
+                    "notes/change-20.md",
+                    "notes/change-21.md",
+                    "notes/change-22.md",
+                    "notes/change-23.md",
+                    "notes/change-24.md",
+                    "notes/change-25.md",
+                    "notes/change-26.md",
+                    "notes/change-27.md",
+                    "notes/change-28.md",
+                    "notes/change-29.md",
+                    "notes/change-30.md"
+                  ],
                   "changed": [
                     "SKILL.md"
                   ],
@@ -264,7 +302,38 @@
               {
                 "asked": true,
                 "changes": {
-                  "added": [],
+                  "added": [
+                    "notes/change-01.md",
+                    "notes/change-02.md",
+                    "notes/change-03.md",
+                    "notes/change-04.md",
+                    "notes/change-05.md",
+                    "notes/change-06.md",
+                    "notes/change-07.md",
+                    "notes/change-08.md",
+                    "notes/change-09.md",
+                    "notes/change-10.md",
+                    "notes/change-11.md",
+                    "notes/change-12.md",
+                    "notes/change-13.md",
+                    "notes/change-14.md",
+                    "notes/change-15.md",
+                    "notes/change-16.md",
+                    "notes/change-17.md",
+                    "notes/change-18.md",
+                    "notes/change-19.md",
+                    "notes/change-20.md",
+                    "notes/change-21.md",
+                    "notes/change-22.md",
+                    "notes/change-23.md",
+                    "notes/change-24.md",
+                    "notes/change-25.md",
+                    "notes/change-26.md",
+                    "notes/change-27.md",
+                    "notes/change-28.md",
+                    "notes/change-29.md",
+                    "notes/change-30.md"
+                  ],
                   "changed": [
                     "SKILL.md"
                   ],

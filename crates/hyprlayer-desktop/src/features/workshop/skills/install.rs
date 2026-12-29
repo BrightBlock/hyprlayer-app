@@ -25,7 +25,7 @@ use hyprlayer_ui::dialog::{Size, footer as dialog_footer, sized};
 use hyprlayer_ui::icon::Key;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{Ground, tokens};
-use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{Value, json};
 
@@ -182,18 +182,26 @@ fn change_summary(changes: &SkillChanges, cx: &App) -> AnyElement {
                     .id("skill-install-change-list")
                     .max_h(zpx(160.0))
                     .overflow_y_scroll()
-                    .flex()
-                    .flex_col()
-                    .gap(zpx(2.0))
-                    .children(groups.iter().flat_map(|(_, files)| {
-                        files.iter().map(move |f| {
-                            div()
-                                .truncate()
-                                .typed(Type::Meta)
-                                .text_color(t.ink)
-                                .child(f.clone())
-                        })
-                    })),
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(zpx(2.0))
+                            .children(groups.iter().flat_map(|(_, files)| {
+                                files.iter().map(move |f| {
+                                    tracked_with(
+                                        || format!("skill-install-change:{f}"),
+                                        div()
+                                            .relative()
+                                            .flex_none()
+                                            .truncate()
+                                            .typed(Type::Meta)
+                                            .text_color(t.ink)
+                                            .child(f.clone()),
+                                    )
+                                })
+                            })),
+                    ),
             ),
     )
     .into_any_element()
