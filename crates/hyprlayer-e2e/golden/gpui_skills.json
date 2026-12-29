@@ -386,6 +386,45 @@
       "guards": [
         {
           "evidence": {
+            "afterClear": [
+              "code/skill-src/demo"
+            ],
+            "emptyTopicError": {
+              "code": "skill_source_unreadable",
+              "message": "Couldn't read skills from skills.sh.",
+              "remedy": null
+            },
+            "lateDropped": true,
+            "officialFirst": [
+              "vercel-labs/skills/official-pick"
+            ],
+            "officialMore": [
+              "vercel-labs/skills/official-pick",
+              "anthropics/skills/official-next"
+            ],
+            "ownerDeploy": [
+              "vercel-labs/agent-skills/deploy-to-vercel"
+            ],
+            "ownerRows": [
+              "vercel-labs/agent-skills/deploy-to-vercel",
+              "vercel-labs/agent-skills/vercel-optimize"
+            ],
+            "reactFetches": 1,
+            "reactRows": [
+              "vercel-labs/agent-skills/vercel-react-best-practices",
+              "shadcn/ui/shadcn"
+            ]
+          },
+          "guard": "filter menu supports keyboard use, Official auto-paging, cached topics, owner search, late-answer dropping, and clear keeping query",
+          "ok": true
+        }
+      ],
+      "step": "skills.sh filter menu, Official auto-paging, topics, owner search, late answers, and clear"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "bundle": {
               "kind": "failure",
               "message": "Not connected to the Hyprlayer server."
@@ -405,6 +444,19 @@
         }
       ],
       "step": "with the server gone, an install and a bundle update fail, say why, and write nothing"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "filterHidden": true,
+            "filterSupported": false
+          },
+          "guard": "without skills_sh_filters on hello, the Filter button is hidden",
+          "ok": true
+        }
+      ],
+      "step": "an older server without skills_sh_filters hides the Filter button"
     }
   ]
 }

@@ -1081,7 +1081,7 @@ fn gpui_skills() {
     let reqs_before_topic_narrow = stub.requests.lock().expect("request log").len();
     shell.click("skills-sh-search");
     shell.type_text("shadcn");
-    let (topic_narrowed, d) = shell.wait(SETTLE, |d| {
+    let (topic_narrowed, _) = shell.wait(SETTLE, |d| {
         view(d)["browse"]["rows"] == json!(["shadcn/ui/shadcn"])
     });
     let reqs_after_topic_narrow = stub.requests.lock().expect("request log").len();
