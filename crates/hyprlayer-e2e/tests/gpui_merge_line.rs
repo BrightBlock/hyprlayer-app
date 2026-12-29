@@ -2993,6 +2993,52 @@ fn gpui_merge_line() {
     shell.key("escape");
     shell.wait(SETTLE, |d| !painted(d, "merge-detail"));
 
+    let held_card = format!("card:{}", ws[3].id);
+    let mut held = |block: MergeBlock, detail: &str| {
+        let mut line = sample_main_line(&project, &ws, now12);
+        line.in_line[3].state = MergeEntryState::Blocked {
+            block,
+            detail: detail.to_string(),
+            since: now12,
+        };
+        let foot = hyprlayer_desktop::state::merge_line::merge_foot(
+            hyprlayer_desktop::state::merge_line::find_entry(&[line.clone()], &ws[3].id)
+                .expect("the held entry"),
+            now12,
+        );
+        seed_merge_state(
+            &mut shell,
+            Some(TestMergeState {
+                enabled: true,
+                lines: HashMap::from([(project.clone(), vec![line])]),
+                previews: HashMap::new(),
+                methods: HashMap::from([(project.clone(), MergeMethod::Squash)]),
+                refuse_next: None,
+                actions: Vec::new(),
+            }),
+        );
+        shell.next_frames(3);
+        let height = shell
+            .bounds_of(&held_card)
+            .map(|b| f32::from(b.size.height));
+        (foot.text, height)
+    };
+    let (_, one_line_height) = held(MergeBlock::NeedsReview, "");
+    let (one_red, _) = held(MergeBlock::ChecksFailing, "lint");
+    let long = "integration tests on every supported platform (ubuntu-latest, stable, release)";
+    let (_, long_height) = held(MergeBlock::ChecksFailing, long);
+    let (three_red, count_height) = held(MergeBlock::ChecksFailing, &format!("{long}\nlint\nunit"));
+    let held_card_ok = one_red == "Checks failing: lint"
+        && three_red == format!("Checks failing (3): {long}")
+        && one_line_height.is_some()
+        && one_line_height == long_height
+        && one_line_height == count_height;
+    j.guard(
+        "a held card names its failing check and stays as tall with a long name",
+        held_card_ok,
+        json!({ "one": one_red, "three": three_red, "sameHeight": one_line_height == long_height }),
+    );
+
     let conflict_files = vec![
         "src/checkout/session.ts".to_string(),
         "src/checkout/address-form.tsx".to_string(),

@@ -32,7 +32,7 @@ Designs == {"current", "no_look", "no_pin", "no_retarget", "no_settle", "blind_o
             "free_order", "no_lock", "no_verify", "blame_last", "save_blind",
             "void_named", "any_push", "no_last_run", "no_unblock",
             "late_method", "begin_blind", "keep_group", "trust_file", "old_check", "resume_any",
-            "lead_approves", "stuck_test", "stale_target", "check_apart", "trust_name"}
+            "lead_approves", "stuck_test", "stale_target", "check_apart", "trust_name", "pass_red", "stay_red"}
 ASSUME Design \in Designs
 
 Flat(p) == 0
@@ -106,7 +106,7 @@ FlawSet ==
       two(k) == IF k \in Flaws THEN {[k |-> k, p |-> p, q |-> q] : p, q \in PRs} ELSE {}
       any(k) == IF k \in Flaws THEN {[k |-> k, p |-> 0, q |-> 0]} ELSE {}
   IN any("none") \cup any("target") \cup one("bad") \cup one("refused")
-     \cup any("push") \cup any("remote") \cup {f \in one("squash") : Base(f.p) # 0}
+     \cup any("push") \cup any("remote") \cup one("red") \cup {f \in one("squash") : Base(f.p) # 0}
      \cup {f \in two("pair") \cup two("conflict") : f.p < f.q}
 Has(T, p) == \E x \in T : x[1] = p /\ x[2] = 1
 Passes(T) ==
@@ -131,7 +131,9 @@ RightRemote == Fetched = target \/ Design = "trust_name"
 
 Stranger(pl) == \E i \in 1..Len(pl.es) : <<pl.es[i], pl.vs[i]>> \in strange
 Go == plan.ok \/ (mode = "bypass" /\ (Design = "any_push" \/ ~Stranger(plan)))
-InLine == {"wait", "fix"}
+(* One of p's own checks at GitHub fails. A push starts them over, and they pass. *)
+Red(p) == flaw.k = "red" /\ flaw.p = p /\ head[p] = 1
+InLine == {"wait", "fix", "red"}
 Out == {"out", "block", "held"}
 Merging(p) == intent.p = p
 Stacked(p) == {q \in PRs : st[q] \in InLine /\ Above(q, p) /\ ~Merging(q)}
@@ -151,9 +153,9 @@ VoidIf(p) ==
   LET gone == {p} \cup (IF Design = "void_named" THEN {} ELSE Stacked(p)) IN
   plan' = IF gone \cap Range(plan.es) # {} THEN NoPlan ELSE plan
 
-(* The entries that can be tested now. One that needs its branch brought up to date keeps its
-   place, and it and what is stacked on it are passed over. *)
-Ready == LET ok(p) == st[p] = "wait" /\ ~\E q \in PRs : Above(p, q) /\ st[q] = "fix"
+(* The entries that can be tested now. One that needs its branch brought up to date, or whose own
+   checks fail, keeps its place, and it and what is stacked on it are passed over. *)
+Ready == LET ok(p) == st[p] = "wait" /\ ~\E q \in PRs : Above(p, q) /\ st[q] \in {"fix", "red"}
          IN SelectSeq(line, ok)
 FirstFree == Len(line) + 1 - Len(SelectSeq(line, LAMBDA p : \A i \in 1..Size :
                \E a, b \in 1..Len(line) : line[a] = plan.es[i] /\ line[b] = p /\ a < b))
@@ -219,6 +221,17 @@ TopGone ==
      /\ VoidIf(p)
   /\ UNCHANGED <<rule, draft, meth, github, flight, intent, stopped, owe, drivers, pc, local, kick, people, counts, ghosts>>
 
+(* Every look reads the entries' own checks, also while a group is tested. One that fails is held in
+   place, and a group it is in is void. pass_red goes on as if they passed. *)
+AnyRed == \E p \in PRs : st[p] = "wait" /\ Red(p) /\ Design # "pass_red"
+TopRed ==
+  /\ pc \in {"top", "test"} /\ ~AnyGone /\ AnyRed
+  /\ LET p == CHOOSE x \in PRs : st[x] = "wait" /\ Red(x) IN
+     /\ st' = [st EXCEPT ![p] = "red"]
+     /\ plan' = IF p \in Range(plan.es) THEN NoPlan ELSE plan
+  /\ UNCHANGED <<rule, draft, meth, github, flight, line, outHead, intent, stopped, owe, drivers, pc, local, kick, people,
+                 counts, ghosts>>
+
 Fresh ==
   /\ Fetched = plan.onto
   /\ \A i \in 1..Size : gh[plan.es[i]] = "open" /\ head[plan.es[i]] = plan.vs[i]
@@ -233,7 +246,7 @@ TopStale ==
    before it, and once the one below has merged it keeps its place until its branch is brought up
    to date. *)
 TopCombine ==
-  /\ pc = "top" /\ ~AnyGone /\ ~stopped /\ RightRemote /\ CheckFine /\ owe # "now" /\ plan.phase = "none" /\ Ready # <<>>
+  /\ pc = "top" /\ ~AnyGone /\ ~AnyRed /\ ~stopped /\ RightRemote /\ CheckFine /\ owe # "now" /\ plan.phase = "none" /\ Ready # <<>>
   /\ LET k == Min(MaxGroup, Len(Ready)) IN
      made' = [phase |-> "test", es |-> SubSeq(Ready, 1, k), vs |-> [i \in 1..k |-> head[Ready[i]]],
               ms |-> [i \in 1..k |-> meth[Ready[i]]], onto |-> Fetched, c |-> Command, ok |-> FALSE]
@@ -303,7 +316,7 @@ TopOldCheck ==
    stops the line and is checked again when a person starts it. A verdict of a command that was
    replaced while it ran counts for nothing: the target is still owed its check. *)
 TopTarget ==
-  /\ pc = "top" /\ ~AnyGone /\ ~stopped /\ RightRemote /\ CheckFine /\ plan.phase = "none"
+  /\ pc = "top" /\ ~AnyGone /\ ~AnyRed /\ ~stopped /\ RightRemote /\ CheckFine /\ plan.phase = "none"
   /\ owe = "now" \/ (owe = "later" /\ Ready = <<>> /\ Design # "no_last_run")
   /\ pc' = "target" /\ made' = [NoPlan EXCEPT !.onto = Fetched, !.c = Command]
   /\ bad' = bad \cup Unseen(Command)
@@ -372,7 +385,7 @@ TestTrouble ==
 (* The last look: fetch the target and read the heads. A stacked entry whose base has merged is
    moved onto the target first (gh pr edit --base). *)
 TopGo ==
-  /\ pc = "top" /\ ~AnyGone /\ ~stopped /\ RightRemote /\ CheckFine /\ plan.phase = "ready" /\ Current(plan) /\ Go
+  /\ pc = "top" /\ ~AnyGone /\ ~AnyRed /\ ~stopped /\ RightRemote /\ CheckFine /\ plan.phase = "ready" /\ Current(plan) /\ Go
   /\ Fresh \/ Design = "no_look"
   /\ LET p == plan.es[1] IN
      IF ~onTarget[p] /\ gh[Base(p)] = "merged" /\ Design # "no_retarget"
@@ -406,6 +419,7 @@ Ask ==
                    \cup Broke("early", Base(p) # 0 /\ gh[Base(p)] # "merged")
                    \cup Broke("after", surprise)
                    \cup Broke("left", p \in left)
+                   \cup Broke("red", Red(p))
   /\ pc' = "settle" /\ answer' = "none"
   /\ UNCHANGED <<rule, draft, meth, github, rows, plan, intent, stopped, owe, drivers, lo, hi, cur, kick, people, counts,
                  good, ran, okd, left, surprise>>
@@ -445,7 +459,7 @@ Exit ==
      ELSE pc' = "off" /\ drivers' = {}
   /\ UNCHANGED <<rule, draft, meth, github, flight, rows, plan, intent, stopped, owe, local, people, counts, ghosts>>
 
-Runner == TopGone \/ TopStale \/ TopCombine \/ Begin \/ CheckChanged \/ CheckSettled \/ CheckShown \/ TopOldCheck
+Runner == TopGone \/ TopRed \/ TopStale \/ TopCombine \/ Begin \/ CheckChanged \/ CheckSettled \/ CheckShown \/ TopOldCheck
           \/ TopTarget \/ TargetChecked \/ TestStep \/ TestTrouble \/ Blame \/ TestCancelled \/ TopGo \/ Save
           \/ Ask \/ Settle \/ Leaving \/ Exit
 
@@ -461,17 +475,19 @@ Crash ==
 -----------------------------------------------------------------------------
 (* The watcher. What is out rejoins at the back: a failed or conflicting entry once its head has
    changed, one GitHub refused also once the reason is gone, a held one once the entry below is
-   back. One that kept its place waits there again once its head has changed. *)
+   back. One that kept its place waits there again once its head has changed, or its checks pass. *)
 Refused(p) == flaw.k = "refused" /\ flaw.p = p
 Moved(p) == head[p] # outHead[p]
 Rejoins(p) == gh[p] = "open" /\ CASE st[p] \in {"out", "fix"} -> Moved(p)
                                     [] st[p] = "block" -> Moved(p) \/ ~Refused(p)
                                     [] st[p] = "held" -> BaseFine(p)
+                                    [] st[p] = "red" -> ~Red(p)
                                     [] OTHER -> FALSE
 WatchBack(p) ==
   /\ Rejoins(p) /\ (Design = "no_unblock" /\ st[p] = "block" => Moved(p))
+  /\ ~(Design = "stay_red" /\ st[p] = "red")
   /\ outHead' = [outHead EXCEPT ![p] = 0]
-  /\ IF st[p] = "fix" THEN st' = [st EXCEPT ![p] = "wait"] /\ UNCHANGED <<line, kick>>
+  /\ IF st[p] \in {"fix", "red"} THEN st' = [st EXCEPT ![p] = "wait"] /\ UNCHANGED <<line, kick>>
      ELSE IF BaseFine(p)
      THEN line' = Append(line, p) /\ st' = [st EXCEPT ![p] = "wait"] /\ kick' = TRUE
      ELSE st' = [st EXCEPT ![p] = "held"] /\ UNCHANGED <<line, kick>>
@@ -544,9 +560,15 @@ PushHead(p) ==
   /\ UNCHANGED <<rule, draft, meth, target, gh, onTarget, landTree, flight, rows, plan, intent, stopped, owe, drivers, pc,
                  local, kick, mode, seen, removed, flaw, acts, outside, crashes, lost, ghosts>>
 
-(* The review came in, the branch's rule changed, or a remote leads to the repository again. *)
+(* A pull request's own check fails after all. Nothing pins the checks, as nothing pins the target. *)
+TurnsRed(p) ==
+  /\ "red" \in Flaws /\ Outside /\ ~Window /\ flaw.k = "none" /\ gh[p] = "open"
+  /\ flaw' = [k |-> "red", p |-> p, q |-> 0]
+  /\ UNCHANGED <<rule, draft, meth, github, flight, rows, plan, intent, stopped, owe, drivers, pc, local, kick, people,
+                 acts, pushes, crashes, lost, ghosts>>
+(* The review came in, the branch's rule changed, the checks pass, or a remote leads to the repository again. *)
 ReasonGone ==
-  /\ Outside /\ flaw.k \in {"refused", "remote"} /\ flaw' = [k |-> "none", p |-> 0, q |-> 0]
+  /\ Outside /\ flaw.k \in {"refused", "remote", "red"} /\ flaw' = [k |-> "none", p |-> 0, q |-> 0]
   /\ UNCHANGED <<rule, draft, meth, github, flight, rows, plan, intent, stopped, owe, drivers, pc, local, kick, people,
                  acts, pushes, crashes, lost, ghosts>>
 
@@ -649,7 +671,7 @@ Approve ==
 
 World ==
   \/ PushTarget \/ ReasonGone \/ EditCheck \/ SaveCheck \/ ChangeMode \/ StartAgain \/ LeadStarts \/ RemoveProject \/ See \/ Approve \/ Crash \/ SecondServer
-  \/ \E p \in PRs : MergeByHand(p) \/ Close(p) \/ PushHead(p) \/ TakeOut(p) \/ Archive(p) \/ ChangeMethod(p)
+  \/ \E p \in PRs : TurnsRed(p) \/ MergeByHand(p) \/ Close(p) \/ PushHead(p) \/ TakeOut(p) \/ Archive(p) \/ ChangeMethod(p)
                     \/ \E i \in 1..N : Move(p, i) \/ Join(p, i)
 
 Next == Start \/ Runner \/ GitHub \/ World \/ \E p \in PRs : Watch(p)
@@ -659,7 +681,7 @@ Fair == Spec /\ WF_vars(Start) /\ WF_vars(Runner) /\ WF_vars(GitHub) /\ \A p \in
 -----------------------------------------------------------------------------
 TypeOK ==
   /\ \A p \in PRs : gh[p] \in {"open", "merged", "closed"}
-  /\ \A p \in PRs : st[p] \in {"none", "wait", "fix", "gone", "done"} \cup Out
+  /\ \A p \in PRs : st[p] \in {"none", "wait", "fix", "red", "gone", "done"} \cup Out
   /\ Range(line) = {p \in PRs : st[p] \in InLine} /\ Len(line) = Cardinality(Range(line))
   /\ plan.phase \in {"none", "test", "ready"}
   /\ plan.phase # "none" => Size > 0 /\ SelectSeq(line, LAMBDA p : p \in Range(plan.es)) = plan.es
@@ -679,6 +701,7 @@ CheckedAsApproved == "check" \notin bad
 OneRunner == Cardinality(drivers) <= 1
 RightOneOut == "unfair" \notin bad
 TakenOutStaysOut == "left" \notin bad
+NoneRed == "red" \notin bad
 TargetTried ==
   pc = "off" /\ ~kick /\ ~stopped /\ (\E p \in PRs : st[p] = "done" /\ landTree[p] = target) => target \in ran
 
@@ -687,7 +710,10 @@ TargetTried ==
 Settled ==
   /\ intent = NoAsk /\ flight = {}
   /\ \A p \in PRs : st[p] = "wait" => \/ stopped \/ ~RightRemote \/ (plan.phase = "ready" /\ ~Go /\ Fresh /\ CheckFine /\ Current(plan))
-                                      \/ \E q \in PRs : Above(p, q) /\ st[q] = "fix"
-  /\ \A p \in PRs : ~Rejoins(p) /\ ~(st[p] \in Out \cup {"fix"} /\ gh[p] # "open")
+                                      \/ \E q \in PRs : Above(p, q) /\ st[q] \in {"fix", "red"}
+  /\ ~AnyRed
+  /\ \A p \in PRs : ~Rejoins(p) /\ ~(st[p] \in Out \cup {"fix", "red"} /\ gh[p] # "open")
 NeverStuck == []<>Settled
+(* One held for its checks goes on once they pass. *)
+HeldGoesOn == \A p \in PRs : (st[p] = "red" /\ ~Red(p)) ~> (st[p] # "red" \/ Red(p))
 =============================================================================

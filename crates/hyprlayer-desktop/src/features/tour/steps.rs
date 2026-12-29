@@ -538,7 +538,7 @@ pub static STEPS: &[Step] = &[
         side: Side::Top,
         reveal: Reveal::ProjectSettingsCheck,
         title: "Set it up for your project",
-        body: "The queue runs Check before it merges. Leave it empty to rely on GitHub’s checks alone.\n\nUnder Merge, choose squash, merge or rebase.",
+        body: "The queue runs Check before it merges. A failing GitHub check holds its pull request.\n\nUnder Merge, choose squash, merge or rebase.",
         ..STEP
     },
 ];

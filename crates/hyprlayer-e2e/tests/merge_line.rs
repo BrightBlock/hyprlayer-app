@@ -70,6 +70,20 @@ fn not_yet(number: u32) -> FakePr {
     }
 }
 
+fn ran(name: &str, conclusion: &str, second: u32) -> Value {
+    json!({ "__typename": "CheckRun", "name": name, "status": "COMPLETED",
+        "conclusion": conclusion, "startedAt": format!("2026-12-29T10:00:{second:02}Z"),
+        "detailsUrl": "https://github.com/e2e/demo/actions/runs/1/job/1" })
+}
+
+fn with_checks(number: u32, checks: Vec<Value>) -> FakePr {
+    FakePr {
+        merge_state: "UNSTABLE",
+        checks,
+        ..FakePr::new(number, "OPEN")
+    }
+}
+
 impl Github {
     fn on_main(&self, sandbox: &Sandbox) -> Vec<String> {
         sandbox
@@ -1683,6 +1697,132 @@ async fn merge_line_blocked() {
         "the line waits, reads that it merged, and doesn't ask again",
         kind(&line, "one") == "merged" && asked == 2 && fake_gh::merges(&gh.state).len() == 1,
         json!({ "asked": asked, "merges": fake_gh::merges(&gh.state) }),
+    );
+
+    j.step("with a check command set, a failing GitHub check that isn't required holds its pull request");
+    set_check(&mut j, &c, &project, Some(CHECK)).await;
+    let on = |base: &'static str, pr: FakePr| FakePr { base, ..pr };
+    let green = || {
+        vec![
+            ran("lint", "FAILURE", 1),
+            ran("lint", "SUCCESS", 2),
+            ran("deploy", "CANCELLED", 1),
+            ran("deploy", "SUCCESS", 2),
+            ran("docs", "SKIPPED", 1),
+            ran("size", "NEUTRAL", 1),
+        ]
+    };
+    gh.push(&sandbox, "red", "main", &[("red", "work\n")]);
+    gh.push(&sandbox, "above", "red", &[("above", "work\n")]);
+    gh.push(&sandbox, "apart", "main", &[("apart", "work\n")]);
+    gh.push(&sandbox, "later", "main", &[("later", "work\n")]);
+    let failing = vec![
+        ran("unit", "SUCCESS", 1),
+        ran("lint", "SUCCESS", 1),
+        ran("lint", "FAILURE", 2),
+    ];
+    open_pr(&gh.state, "red", with_checks(2, failing));
+    open_pr(&gh.state, "above", on("red", with_checks(3, green())));
+    open_pr(&gh.state, "apart", not_yet(4));
+    open_pr(&gh.state, "later", not_yet(5));
+    let queue = ["red", "above", "apart", "later"];
+    let mut ids = Vec::new();
+    for branch in queue {
+        let id = workstream(&mut j, &c, &project, branch).await;
+        join(&mut j, &c, &id, MergePlace::Back).await;
+        ids.push(id);
+    }
+    until(&c, &project, |line| kind(line, "red") == "blocked").await;
+    open_pr(&gh.state, "apart", with_checks(4, green()));
+    open_pr(&gh.state, "later", with_checks(5, green()));
+    nudge(&c, &ids[3]).await;
+    let both = |line: &Value| {
+        !token(line).is_empty() && line["groups"][0]["workstreamIds"] == json!(ids[2..])
+    };
+    let line = until(&c, &project, both).await;
+    let held = entry(&line, "red")["state"].clone();
+    j.guard(
+        "it keeps its place and names the check, the one stacked on it waits, and the others pass them",
+        held["block"] == json!("checks_failing")
+            && held["detail"] == json!("lint")
+            && titles(&line, "inLine") == queue
+            && kind(&line, "above") == "waiting"
+            && both(&line)
+            && fake_gh::merges(&gh.state).len() == 1,
+        json!({ "block": held["block"], "detail": held["detail"], "inLine": titles(&line, "inLine"),
+            "above": kind(&line, "above"), "group": line["groups"][0]["workstreamIds"] }),
+    );
+
+    j.step("checks turn red after the group was tested, one of them only cancelled");
+    let old = token(&line);
+    let red = vec![
+        ran("deploy", "SUCCESS", 1),
+        ran("deploy", "CANCELLED", 2),
+        ran("lint", "FAILURE", 1),
+    ];
+    open_pr(
+        &gh.state,
+        "apart",
+        with_checks(4, vec![ran("deploy", "CANCELLED", 1)]),
+    );
+    look_again(&c, &project).await;
+    let line = until(&c, &project, |line| {
+        kind(line, "apart") == "blocked" && !token(line).is_empty()
+    })
+    .await;
+    let one = entry(&line, "apart")["state"].clone();
+    let alone = line["groups"][0]["workstreamIds"].clone();
+    open_pr(&gh.state, "later", with_checks(5, red));
+    look_again(&c, &project).await;
+    let line = until(&c, &project, |line| kind(line, "later") == "blocked").await;
+    let stale = approve(&c, &project, &old).await;
+    let two = entry(&line, "later")["state"].clone();
+    j.guard(
+        "the group goes on without the red one, both names are given, and the old OK merges nothing",
+        one["detail"] == json!("deploy")
+            && alone == json!([ids[3]])
+            && two["detail"] == json!("deploy\nlint")
+            && titles(&line, "inLine") == queue
+            && stale == Err("merge_approval_outdated".into())
+            && fake_gh::merges(&gh.state).len() == 1,
+        json!({ "cancelled": one["detail"], "group": alone, "two": two["detail"],
+            "inLine": titles(&line, "inLine"), "stale": stale.err() }),
+    );
+    let reads = || gh.asked("api graphql").len();
+    let before = reads();
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    let quiet = reads() - before;
+    j.guard(
+        "a queue of held ones doesn't look again until its next minute",
+        quiet <= 2 * queue.len(),
+        json!({ "quiet": quiet <= 2 * queue.len() }),
+    );
+
+    j.step("the checks pass, beside older failed and cancelled runs and skipped and neutral ones");
+    open_pr(&gh.state, "red", with_checks(2, green()));
+    open_pr(&gh.state, "apart", with_checks(4, green()));
+    open_pr(&gh.state, "later", with_checks(5, green()));
+    look_again(&c, &project).await;
+    let all = |line: &Value| line["groups"][0]["workstreamIds"] == json!(ids);
+    let line = until(&c, &project, |line| !token(line).is_empty() && all(line)).await;
+    let back = titles(&line, "inLine");
+    approve(&c, &project, &token(&line)).await.expect("approve");
+    until(&c, &project, |line| {
+        queue.iter().all(|b| kind(line, b) == "merged")
+    })
+    .await;
+    let merges = fake_gh::merges(&gh.state);
+    j.guard(
+        "they go on by themselves, from the places they had",
+        back == queue
+            && merges[1..]
+                == [
+                    "#2 --squash main",
+                    "#3 --squash main",
+                    "#4 --squash main",
+                    "#5 --squash main",
+                ],
+        json!({ "inLine": back, "merges": merges }),
     );
     server.shutdown(&c).await;
     j.finish();

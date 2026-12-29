@@ -41,6 +41,84 @@
         }
       ],
       "step": "the connection drops after GitHub took the request"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "above": "waiting",
+            "block": "checks_failing",
+            "detail": "lint",
+            "group": [
+              "$WS_APART",
+              "$WS_LATER"
+            ],
+            "inLine": [
+              "red",
+              "above",
+              "apart",
+              "later"
+            ]
+          },
+          "guard": "it keeps its place and names the check, the one stacked on it waits, and the others pass them",
+          "ok": true
+        }
+      ],
+      "step": "with a check command set, a failing GitHub check that isn't required holds its pull request"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "cancelled": "deploy",
+            "group": [
+              "$WS_LATER"
+            ],
+            "inLine": [
+              "red",
+              "above",
+              "apart",
+              "later"
+            ],
+            "stale": "merge_approval_outdated",
+            "two": "deploy\nlint"
+          },
+          "guard": "the group goes on without the red one, both names are given, and the old OK merges nothing",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "quiet": true
+          },
+          "guard": "a queue of held ones doesn't look again until its next minute",
+          "ok": true
+        }
+      ],
+      "step": "checks turn red after the group was tested, one of them only cancelled"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "inLine": [
+              "red",
+              "above",
+              "apart",
+              "later"
+            ],
+            "merges": [
+              "#1 --squash main",
+              "#2 --squash main",
+              "#3 --squash main",
+              "#4 --squash main",
+              "#5 --squash main"
+            ]
+          },
+          "guard": "they go on by themselves, from the places they had",
+          "ok": true
+        }
+      ],
+      "step": "the checks pass, beside older failed and cancelled runs and skipped and neutral ones"
     }
   ]
 }

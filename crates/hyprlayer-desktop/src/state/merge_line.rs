@@ -90,6 +90,15 @@ pub fn block_label(block: MergeBlock) -> &'static str {
     }
 }
 
+fn checks_failing(names: &str) -> String {
+    let label = block_label(MergeBlock::ChecksFailing);
+    match (names.lines().next(), names.lines().count()) {
+        (None, _) => label.to_string(),
+        (Some(name), 1) => format!("{label}: {name}"),
+        (Some(name), all) => format!("{label} ({all}): {name}"),
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MergeCardTone {
     Info,
@@ -434,8 +443,11 @@ pub fn merge_foot(matched: EntryMatch<'_>, now_ms: f64) -> MergeCardFoot {
             right: MergeCardRight::Pr(entry.pr_number),
             detail_trigger: false,
         },
-        MergeEntryState::Blocked { block, .. } => MergeCardFoot {
-            text: block_label(*block).to_string(),
+        MergeEntryState::Blocked { block, detail, .. } => MergeCardFoot {
+            text: match block {
+                MergeBlock::ChecksFailing => checks_failing(detail),
+                _ => block_label(*block).to_string(),
+            },
             detail: None,
             tone: MergeCardTone::Warn,
             right: fixing(entry.agent_fixing_since).unwrap_or(MergeCardRight::Pr(entry.pr_number)),

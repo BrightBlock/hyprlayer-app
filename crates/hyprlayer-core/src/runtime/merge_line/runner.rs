@@ -16,7 +16,7 @@ use super::combine::{Combined, Git, Made, Pick};
 use crate::error::{CoreError, Result};
 use crate::merge_line::{
     Ask, Asked, Entry, Group, Hold, Landing, Line, Owe, Phase, Ready, Seen, Status, Step, WentOut,
-    status_fingerprint,
+    red_checks, status_fingerprint,
 };
 use crate::pr::{
     self, ChecksState, MergeFacts, MergeState, PrLookupFailure, PrState, Repository, ReviewDecision,
@@ -1205,16 +1205,7 @@ fn saw(facts: &MergeFacts, own: bool, checks: bool) -> Seen {
 
 fn ready(facts: &MergeFacts, checks: bool) -> Ready {
     let s = &facts.status;
-    let failing = || {
-        let names: Vec<&str> = s
-            .checks
-            .list
-            .iter()
-            .filter(|c| matches!(c.bucket, pr::CheckBucket::Fail | pr::CheckBucket::Cancel))
-            .map(|c| c.name.as_str())
-            .collect();
-        Ready::Blocked(MergeBlock::ChecksFailing, names.join(", "))
-    };
+    let red = red_checks(s);
     if s.is_draft {
         return Ready::Blocked(MergeBlock::Draft, "It is a draft.".into());
     }
@@ -1231,14 +1222,13 @@ fn ready(facts: &MergeFacts, checks: bool) -> Ready {
             MergeBlock::NeedsReview,
             "It needs an approving review.".into(),
         ),
-        (MergeState::Blocked, _, ChecksState::Failing) => failing(),
+        _ if !red.is_empty() => Ready::Blocked(MergeBlock::ChecksFailing, red.join("\n")),
         (MergeState::Blocked, _, ChecksState::Passing) => Ready::Blocked(
             MergeBlock::Refused,
             "The branch's rules on GitHub don't let it merge.".into(),
         ),
         (MergeState::Blocked, ..) => Ready::NotYet,
         (_, _, ChecksState::Pending) if !checks => Ready::NotYet,
-        (_, _, ChecksState::Failing) if !checks => failing(),
         _ => Ready::Yes,
     }
 }

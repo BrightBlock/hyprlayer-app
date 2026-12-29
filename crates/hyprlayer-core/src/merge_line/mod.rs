@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::{CoreError, Result};
 use crate::pr::Repository;
 
-pub use run::{Asked, Landing, Ready, Seen, status_fingerprint};
+pub use run::{Asked, Landing, Ready, Seen, red_checks, status_fingerprint};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Line {

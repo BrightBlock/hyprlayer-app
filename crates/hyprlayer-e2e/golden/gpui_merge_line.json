@@ -295,6 +295,15 @@
       "guards": [
         {
           "evidence": {
+            "one": "Checks failing: lint",
+            "sameHeight": true,
+            "three": "Checks failing (3): integration tests on every supported platform (ubuntu-latest, stable, release)"
+          },
+          "guard": "a held card names its failing check and stays as tall with a long name",
+          "ok": true
+        },
+        {
+          "evidence": {
             "closedByButton": true,
             "closedByEscape": true,
             "closedByOutside": true,
