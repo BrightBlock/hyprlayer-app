@@ -157,6 +157,7 @@
         {
           "evidence": {
             "events": [
+              "commandLifecycle",
               "toolResult",
               "assistantText:E2E_HEARD_NOTHING",
               "turnDone"
@@ -168,6 +169,7 @@
         {
           "evidence": {
             "events": [
+              "commandLifecycle",
               "toolResult",
               "assistantText:E2E_HEARD_NOTHING",
               "turnDone"
@@ -513,6 +515,7 @@
               "userMessage:withdraw-turn",
               "init",
               "toolUse",
+              "commandLifecycle",
               "toolResult",
               "assistantText:E2E_HEARD_NOTHING",
               "turnDone",
