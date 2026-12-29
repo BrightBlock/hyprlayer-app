@@ -905,6 +905,25 @@ impl BoardView {
         let merge::BoardDrag::Active(drag) = &mut self.drag else {
             return;
         };
+        drag.last_scroll_y = self
+            .review_scroll
+            .offset()
+            .y
+            .clamp(-self.review_scroll.max_offset().y, gpui::px(0.0));
+    }
+
+    fn on_drag_scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
+        let merge::BoardDrag::Active(drag) = &mut self.drag else {
+            return;
+        };
+        if !self
+            .geometry
+            .review_bounds
+            .get()
+            .is_some_and(|b| b.contains(&event.position))
+        {
+            return;
+        }
         let scroll_y = self
             .review_scroll
             .offset()
@@ -916,6 +935,7 @@ impl BoardView {
             drag.origin.y += dy;
             drag.last_scroll_y = scroll_y;
         }
+        cx.notify();
     }
 
     fn on_board_mouse_move(
@@ -1440,13 +1460,26 @@ impl BoardView {
                     gap_segment(&line_inputs, slot.visual_index, &slot.target, n)
                 });
                 let has_line = segments.iter().any(Option::is_some) || gap_seg.is_some();
-                let mut rendered_cards: Vec<AnyElement> =
-                    Vec::with_capacity(visible_cards.len() + usize::from(gap_seg.is_some()));
+                let placeholder_index = (column == Column::Review && gap_seg.is_none())
+                    .then(|| {
+                        self.drag
+                            .active()
+                            .and_then(|d| d.original_index)
+                            .map(|i| i.min(visible_cards.len()))
+                    })
+                    .flatten();
+                let mut rendered_cards: Vec<AnyElement> = Vec::with_capacity(
+                    visible_cards.len()
+                        + usize::from(gap_seg.is_some() || placeholder_index.is_some()),
+                );
                 for (idx, (placed, seg)) in visible_cards.iter().zip(segments).enumerate() {
                     if gap_index == Some(idx)
                         && let Some(gap_seg) = gap_seg
                     {
                         rendered_cards.push(merge::render_drag_gap(gap_height, gap_seg, &t));
+                    } else if placeholder_index == Some(idx) {
+                        rendered_cards
+                            .push(div().flex_none().w_full().h(gap_height).into_any_element());
                     }
                     let ask = ask.filter(|a| a.subject == placed.view.item.id);
                     let card_el = self.card(placed, column, frame, ask, seg, cx);
@@ -1496,6 +1529,9 @@ impl BoardView {
                     && let Some(gap_seg) = gap_seg
                 {
                     rendered_cards.push(merge::render_drag_gap(gap_height, gap_seg, &t));
+                } else if placeholder_index == Some(visible_cards.len()) {
+                    rendered_cards
+                        .push(div().flex_none().w_full().h(gap_height).into_any_element());
                 }
                 let header = div()
                     .mb(zpx(10.0))
@@ -1931,7 +1967,9 @@ impl Render for BoardView {
                 if this.drag.is_active() {
                     this.cancel_drag(cx);
                     cx.stop_propagation();
-                } else if this.has_detail_popover() {
+                } else if this.has_detail_popover()
+                    && this.nav.upgrade().is_none_or(|n| !n.read(cx).has_overlay())
+                {
                     this.close_detail_popover(cx);
                     cx.stop_propagation();
                 }
@@ -1965,11 +2003,11 @@ impl Render for BoardView {
                             }
                         });
                         let scroll_board = board_for_events.clone();
-                        window.on_mouse_event(move |_: &ScrollEvent, phase, _, cx| {
+                        window.on_mouse_event(move |event: &ScrollEvent, phase, _, cx| {
                             if phase == DispatchPhase::Bubble {
                                 let _ = scroll_board.update(cx, |this, cx| {
                                     if this.drag.is_active() {
-                                        cx.notify();
+                                        this.on_drag_scroll(event, cx);
                                     }
                                 });
                             }

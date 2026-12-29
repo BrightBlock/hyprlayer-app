@@ -41,6 +41,7 @@ const BAR_TOP: f32 = 10.0;
 const BAR_H: f32 = 34.0;
 const DOT_CENTER_Y: f32 = BAR_TOP + BAR_H / 2.0;
 const DRAG_THRESHOLD: f32 = 5.0;
+const JOIN_UP_THRESHOLD: f32 = 12.0;
 
 pub(super) fn role_color(role: LineRole, t: &Tokens) -> Hsla {
     match role {
@@ -570,8 +571,11 @@ impl ReviewGeometry {
         };
         if let Some(slot_idx) = slots.iter().position(|s| s.visual_index == raw_idx) {
             let same_spot = original_index == Some(raw_idx);
-            if same_spot && (started_in_line || !dragged_up_past_threshold(origin, pointer, window))
-            {
+            if started_in_line {
+                if same_spot {
+                    return DropHover::None;
+                }
+            } else if !dragged_up_to_join(origin, pointer, window) {
                 return DropHover::None;
             }
             return DropHover::Legal(slot_idx);
@@ -598,8 +602,8 @@ pub(super) fn moved_past_threshold(
     dx.hypot(dy) > DRAG_THRESHOLD * zoom_scale(window)
 }
 
-fn dragged_up_past_threshold(origin: Point<Pixels>, pos: Point<Pixels>, window: &Window) -> bool {
-    f32::from(origin.y - pos.y) > DRAG_THRESHOLD * zoom_scale(window)
+fn dragged_up_to_join(origin: Point<Pixels>, pos: Point<Pixels>, window: &Window) -> bool {
+    f32::from(origin.y - pos.y) >= JOIN_UP_THRESHOLD * zoom_scale(window)
 }
 
 pub(super) fn render_lifted_card(

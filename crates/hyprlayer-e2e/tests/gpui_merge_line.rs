@@ -839,6 +839,24 @@ fn gpui_merge_line() {
         && shell.dump()["shell"]["board"]["mergeLine"]["inLine"]
             == json!([ws[2].id, ws[3].id, ws[4].id]);
 
+    let fb_small_up = point(fb_pt.x, fb_pt.y - px(10.0));
+    begin_drag(&mut shell, fb_pt, fb_small_up);
+    let fb_small_up_no_gap = shell.dump()["shell"]["board"]["mergeLine"]["hoveredSlot"].is_null()
+        && !painted(&shell.dump(), "merge-drag-gap");
+    release_drag(&mut shell, fb_small_up);
+    shell.next_frames(4);
+    let fb_small_up_no_join = fb_small_up_no_gap
+        && shell.dump()["shell"]["board"]["mergeLine"]["inLine"]
+            == json!([ws[2].id, ws[3].id, ws[4].id]);
+    if !fb_small_up_no_join {
+        let _ = io
+            .handle()
+            .block_on(client.take_out_merge_entry(first_below.clone()));
+        shell.wait(SETTLE, |d| {
+            d["shell"]["board"]["mergeLine"]["inLine"] == json!([ws[2].id, ws[3].id, ws[4].id])
+        });
+    }
+
     let fb_up = point(fb_pt.x, fb_pt.y - px(14.0));
     begin_drag(&mut shell, fb_pt, fb_up);
     let fb_up_shows_gap = shell.dump()["shell"]["board"]["mergeLine"]["hoveredSlot"] == json!(3)
@@ -907,6 +925,130 @@ fn gpui_merge_line() {
             d["shell"]["board"]["mergeLine"]["inLine"] == json!([ws[2].id, ws[3].id, ws[4].id])
         });
     }
+
+    let extra_for_bottom = [ws[0].id.clone(), ws[1].id.clone(), ws[5].id.clone()];
+    for extra in &extra_for_bottom {
+        io.handle()
+            .block_on(client.join_merge_line(extra.clone(), MergePlace::Back, None))
+            .expect("join extra card for bottom scroll slip test");
+    }
+    let six_queued = json!([ws[2].id, ws[3].id, ws[4].id, ws[0].id, ws[1].id, ws[5].id]);
+    shell.wait(SETTLE, |d| {
+        d["shell"]["board"]["mergeLine"]["inLine"] == six_queued
+    });
+    let last_outside = column(&shell.dump(), "review")[6].clone();
+    shell.right_click(&format!("card:{last_outside}"));
+    shell.wait(SETTLE, |d| painted(d, "menu:merge-join"));
+    shell.key("escape");
+    shell.next_frames(2);
+    let rev_bot_pt = center_of(&mut shell, "column:review");
+    dispatch_pointer(
+        &mut shell,
+        [PlatformInput::Scroll(ScrollEvent {
+            position: rev_bot_pt,
+            delta: ScrollDelta::Pixels(point(px(0.0), px(-600.0))),
+            ..Default::default()
+        })],
+    );
+    shell.next_frames(4);
+
+    let bot_out_pt = center_of(&mut shell, &format!("card:{last_outside}"));
+    let bot_out_down = point(bot_out_pt.x, bot_out_pt.y + px(8.0));
+    begin_drag(&mut shell, bot_out_pt, bot_out_down);
+    release_drag(&mut shell, bot_out_down);
+    shell.next_frames(4);
+    let bottom_outside_down_no_join = shell.dump()["shell"]["board"]["mergeLine"]["inLine"]
+        == six_queued
+        && shell.dump()["shell"]["board"]["mergeLine"]["pending"] == false;
+    if !bottom_outside_down_no_join {
+        let _ = io
+            .handle()
+            .block_on(client.take_out_merge_entry(last_outside.clone()));
+        shell.wait(SETTLE, |d| {
+            d["shell"]["board"]["mergeLine"]["inLine"] == six_queued
+        });
+        dispatch_pointer(
+            &mut shell,
+            [PlatformInput::Scroll(ScrollEvent {
+                position: rev_bot_pt,
+                delta: ScrollDelta::Pixels(point(px(0.0), px(-600.0))),
+                ..Default::default()
+            })],
+        );
+        shell.next_frames(4);
+    }
+
+    let bot_out_pt = center_of(&mut shell, &format!("card:{last_outside}"));
+    let bot_out_side = point(bot_out_pt.x + px(8.0), bot_out_pt.y);
+    begin_drag(&mut shell, bot_out_pt, bot_out_side);
+    release_drag(&mut shell, bot_out_side);
+    shell.next_frames(4);
+    let bottom_outside_side_no_join = shell.dump()["shell"]["board"]["mergeLine"]["inLine"]
+        == six_queued
+        && shell.dump()["shell"]["board"]["mergeLine"]["pending"] == false;
+    if !bottom_outside_side_no_join {
+        let _ = io
+            .handle()
+            .block_on(client.take_out_merge_entry(last_outside.clone()));
+        shell.wait(SETTLE, |d| {
+            d["shell"]["board"]["mergeLine"]["inLine"] == six_queued
+        });
+        dispatch_pointer(
+            &mut shell,
+            [PlatformInput::Scroll(ScrollEvent {
+                position: rev_bot_pt,
+                delta: ScrollDelta::Pixels(point(px(0.0), px(-600.0))),
+                ..Default::default()
+            })],
+        );
+        shell.next_frames(4);
+    }
+
+    let bot_q_id = ws[5].id.clone();
+    let bot_q_pt = center_of(&mut shell, &format!("card:{bot_q_id}"));
+    let bot_q_down = point(bot_q_pt.x, bot_q_pt.y + px(8.0));
+    begin_drag(&mut shell, bot_q_pt, bot_q_down);
+    release_drag(&mut shell, bot_q_down);
+    shell.next_frames(4);
+    let bottom_queued_down_no_move = shell.dump()["shell"]["board"]["mergeLine"]["inLine"]
+        == six_queued
+        && shell.dump()["shell"]["board"]["mergeLine"]["pending"] == false;
+    if !bottom_queued_down_no_move {
+        let _ = io
+            .handle()
+            .block_on(client.move_merge_entry(bot_q_id.clone(), MergePlace::Back));
+        shell.wait(SETTLE, |d| {
+            d["shell"]["board"]["mergeLine"]["inLine"] == six_queued
+        });
+        dispatch_pointer(
+            &mut shell,
+            [PlatformInput::Scroll(ScrollEvent {
+                position: rev_bot_pt,
+                delta: ScrollDelta::Pixels(point(px(0.0), px(-600.0))),
+                ..Default::default()
+            })],
+        );
+        shell.next_frames(4);
+    }
+
+    let bot_q_pt = center_of(&mut shell, &format!("card:{bot_q_id}"));
+    let bot_q_side = point(bot_q_pt.x + px(8.0), bot_q_pt.y);
+    begin_drag(&mut shell, bot_q_pt, bot_q_side);
+    release_drag(&mut shell, bot_q_side);
+    shell.next_frames(4);
+    let bottom_queued_side_no_move = shell.dump()["shell"]["board"]["mergeLine"]["inLine"]
+        == six_queued
+        && shell.dump()["shell"]["board"]["mergeLine"]["pending"] == false;
+
+    for extra in &extra_for_bottom {
+        let _ = io
+            .handle()
+            .block_on(client.take_out_merge_entry(extra.clone()));
+    }
+    shell.wait(SETTLE, |d| {
+        d["shell"]["board"]["mergeLine"]["inLine"] == json!([ws[2].id, ws[3].id, ws[4].id])
+    });
+
     shell.resize(1440.0, 900.0);
     let rev_reset_pt = center_of(&mut shell, "column:review");
     dispatch_pointer(
@@ -1024,24 +1166,34 @@ fn gpui_merge_line() {
         && waiting_foot_empty;
 
     j.guard(
-        "adjacent card joins on drag-up (unscrolled and scrolled), ignores down/put-back, Merge after matches row height, already-next omits Merge next, and first-minute/waiting labels are right",
+        "adjacent card joins on drag-up (unscrolled and scrolled), ignores down/put-back/10px-up/bottom-slips, Merge after matches row height, already-next omits Merge next, and first-minute/waiting labels are right",
         fb_down_no_join
+            && fb_small_up_no_join
             && fb_up_shows_gap
             && fb_put_back_no_join
             && fb_up_joined
             && fb_scrolled_shows_gap
             && fb_scrolled_joined
+            && bottom_outside_down_no_join
+            && bottom_outside_side_no_join
+            && bottom_queued_down_no_move
+            && bottom_queued_side_no_move
             && already_next_omits_next
             && after_row_same_height
             && after_submenu_moved
             && first_minute_labels_ok,
         json!({
             "fbDownNoJoin": fb_down_no_join,
+            "fbSmallUpNoJoin": fb_small_up_no_join,
             "fbUpShowsGap": fb_up_shows_gap,
             "fbPutBackNoJoin": fb_put_back_no_join,
             "fbUpJoined": fb_up_joined,
             "fbScrolledShowsGap": fb_scrolled_shows_gap,
             "fbScrolledJoined": fb_scrolled_joined,
+            "bottomOutsideDownNoJoin": bottom_outside_down_no_join,
+            "bottomOutsideSideNoJoin": bottom_outside_side_no_join,
+            "bottomQueuedDownNoMove": bottom_queued_down_no_move,
+            "bottomQueuedSideNoMove": bottom_queued_side_no_move,
             "alreadyNextOmitsNext": already_next_omits_next,
             "afterRowSameHeight": after_row_same_height,
             "afterSubmenuMoved": after_submenu_moved,
@@ -2237,6 +2389,22 @@ fn gpui_merge_line() {
             && fake_gh::merges(&gh.state).len() == merges_before_non_queue
     });
 
+    let _ = io
+        .handle()
+        .block_on(client.take_out_merge_entry(ws[6].id.clone()));
+    shell.wait(SETTLE, |_| {
+        io.handle()
+            .block_on(client.list_merge_lines(project.clone()))
+            .is_ok_and(|lines| {
+                !lines.iter().any(|l| {
+                    l.in_line
+                        .iter()
+                        .chain(&l.out)
+                        .any(|e| e.workstream_id == ws[6].id)
+                })
+            })
+    });
+
     open_pr(
         &gh.state,
         "gift-cards",
@@ -2755,6 +2923,20 @@ fn gpui_merge_line() {
 
     shell.click(&detail_trigger);
     shell.wait(SETTLE, |d| painted(d, "merge-detail"));
+    shell.key(if cfg!(target_os = "macos") {
+        "cmd-p"
+    } else {
+        "ctrl-p"
+    });
+    let (search_over_detail_opened, _) = shell.wait(SETTLE, |d| d["shell"]["overlay"].is_object());
+    shell.key("escape");
+    let (search_closed_first, _) = shell.wait(SETTLE, |d| {
+        d["shell"]["overlay"].is_null() && !painted(d, "merge-detail")
+    });
+    let search_esc_closes_topmost = search_over_detail_opened && search_closed_first;
+
+    shell.click(&detail_trigger);
+    shell.wait(SETTLE, |d| painted(d, "merge-detail"));
     shell.key("escape");
     let (closed_by_escape, _) = shell.wait(SETTLE, |d| !painted(d, "merge-detail"));
 
@@ -3009,6 +3191,7 @@ fn gpui_merge_line() {
             && panel_bounds_ok
             && copy_output_ok
             && closed_by_button
+            && search_esc_closes_topmost
             && closed_by_escape
             && closed_by_outside
             && empty_output_opened
@@ -3034,6 +3217,7 @@ fn gpui_merge_line() {
             "panelBoundsOk": panel_bounds_ok,
             "copyOutputOk": copy_output_ok,
             "closedByButton": closed_by_button,
+            "searchEscClosesTopmost": search_esc_closes_topmost,
             "closedByEscape": closed_by_escape,
             "closedByOutside": closed_by_outside,
             "emptyOutputOpened": empty_output_opened,
