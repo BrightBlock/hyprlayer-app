@@ -10,7 +10,7 @@ use hyprlayer_core::{Harness, SessionEvent, Stage, WorktreeMode};
 use hyprlayer_e2e::agent_stub::{set_level, tool_failed, tool_text, update_settings};
 use hyprlayer_e2e::fake_gh::{self, FakePr, open_pr};
 use hyprlayer_e2e::flows::onboard_and_import;
-use hyprlayer_e2e::leads::{lead_mcp, message_lead, token as agent_token};
+use hyprlayer_e2e::leads::{import, lead_mcp, message_lead, parsed, token as agent_token};
 use hyprlayer_e2e::shell::{alive, force_kill};
 use hyprlayer_e2e::{
     Journey, Request, RuntimeEvent, Sandbox, Server, Value, events_until, json, text,
@@ -939,7 +939,9 @@ async fn merge_line_lead_limits() {
     goal_stub::control(&sandbox, "lifecycle", "");
     let gh = stage(&mut sandbox, &[("README.md", "# demo\n")]);
     let mut j = Journey::new("merge_line_lead_limits", &sandbox);
-    for branch in ["own", "pushed", "authored", "later", "bad"] {
+    for branch in [
+        "own", "pushed", "authored", "later", "bad", "next", "last", "queued",
+    ] {
         gh.push(&sandbox, branch, "main", &[(branch, "work\n")]);
     }
     open_pr(&gh.state, "own", ready(1));
@@ -953,6 +955,9 @@ async fn merge_line_lead_limits() {
     open_pr(&gh.state, "authored", authored);
     open_pr(&gh.state, "later", not_yet(4));
     open_pr(&gh.state, "bad", ready(5));
+    open_pr(&gh.state, "next", ready(6));
+    open_pr(&gh.state, "last", ready(7));
+    open_pr(&gh.state, "queued", not_yet(8));
     let server = Server::start(&sandbox).await;
     let c = server.client();
     let project = onboard_and_import(&mut j, &c, &sandbox, &gh.repo).await;
@@ -965,7 +970,9 @@ async fn merge_line_lead_limits() {
     })
     .await;
     let mut ids = Vec::new();
-    for branch in ["own", "pushed", "authored", "later", "bad"] {
+    for branch in [
+        "own", "pushed", "authored", "later", "bad", "next", "last", "queued",
+    ] {
         ids.push(workstream(&mut j, &c, &project, branch).await);
     }
     let agent = start_agent(&c, &ids[4]).await;
@@ -1008,7 +1015,7 @@ async fn merge_line_lead_limits() {
         json!({ "merges": fake_gh::merges(&gh.state) }),
     );
 
-    j.step("the OK, starting again, the method and the check stay the user's");
+    j.step("the OK, the user's own Resume, the method and the check stay the user's");
     let as_lead = server.connect().await;
     as_lead
         .announce_agent(agent_token(&sandbox, &lead))
@@ -1096,6 +1103,141 @@ async fn merge_line_lead_limits() {
             && sessions.len() == 1
             && told(&sandbox, &agent) == 1,
         json!({ "heard": heard, "sessions": sessions.len(), "told": told(&sandbox, &agent) }),
+    );
+
+    j.step("main breaks and the line stops: who may start it again");
+    gh.aside(&sandbox, &[("bad", "")]);
+    sandbox.git(&gh.bare, &["push", "--quiet", ".", "aside:main"]);
+    mcp.call("merge_line_join", json!({ "workstream_id": ids[5] }))
+        .await;
+    until(&c, &project, stopped).await;
+    let seen = parsed(&mcp.call("merge_line", json!({})).await);
+    j.guard(
+        "the Lead reads why it stopped",
+        seen[0]["state"]["stop"] == json!("target_fails")
+            && text(&seen, "/0/state/detail").contains("BAD FILE"),
+        json!({ "stop": seen[0]["state"]["stop"], "detail": seen[0]["state"]["detail"] }),
+    );
+    let swapped = match cfg!(windows) {
+        true => "Add-Content \"$env:HL_PROJECT_PATH/../swapped.log\" run",
+        false => "echo run >> \"$HL_PROJECT_PATH/../swapped.log\"",
+    };
+    let checks = gh.checks();
+    let resume_main = json!({ "target": "main" });
+    let refusal = |said: &Value| match tool_failed(said) {
+        true => tool_text(said)
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .to_string(),
+        false => "ok".to_string(),
+    };
+    let mode = async |mode| {
+        c.set_session_permission_mode(lead.clone(), Some(mode))
+            .await
+            .expect("set_session_permission_mode")
+    };
+    mode(PermissionMode::Auto).await;
+    let in_auto = refusal(&mcp.call("merge_line_resume", resume_main.clone()).await);
+    mode(PermissionMode::BypassPermissions).await;
+    let elsewhere = import(&mut j, &c, &sandbox, "elsewhere").await;
+    let their_lead = message_lead(&mut j, &c, &elsewhere).await;
+    j.alias(&their_lead, "$THEIR_LEAD");
+    drop(lead_mcp(&mut j, &sandbox, &their_lead, "$THEIR_TOKEN", "").await);
+    let as_their_lead = server.connect().await;
+    as_their_lead
+        .announce_agent(agent_token(&sandbox, &their_lead))
+        .await
+        .expect("announce_agent");
+    let asked = async |who: &RpcClient| {
+        who.resume_merge_line_for_lead(project.clone(), "main".into())
+            .await
+            .map_or_else(|e| format!("{}: {}", e.code, e.message), |_| "ok".into())
+    };
+    let by_agent = asked(&as_agent).await;
+    let by_their_lead = asked(&as_their_lead).await;
+    let by_user = asked(&c).await;
+    gh.settings(Some(swapped), &[]);
+    let swapped_since = refusal(&mcp.call("merge_line_resume", resume_main.clone()).await);
+    gh.settings(Some(CHECK), &[]);
+    let still = until(&c, &project, stopped).await;
+    j.guard(
+        "a Lead in auto, another agent, another project's Lead and a check that changed since are each refused, and nothing runs",
+        in_auto.contains("only in bypass mode")
+            && by_agent.contains("only a project's Lead")
+            && by_their_lead.contains("another project")
+            && by_user.starts_with("agent_control_denied")
+            && swapped_since.contains("only the user approves")
+            && still["state"]["stop"] == json!("target_fails")
+            && gh.checks() == checks
+            && !gh.beside("swapped.log").exists(),
+        json!({ "auto": in_auto, "agent": by_agent, "theirLead": by_their_lead, "user": by_user, "changed": swapped_since, "stop": still["state"]["stop"] }),
+    );
+    sandbox.git(&gh.repo, &["fetch", "--quiet", "origin", "main"]);
+    sandbox.git(&gh.repo, &["checkout", "--quiet", "--detach", "FETCH_HEAD"]);
+    sandbox.git(&gh.repo, &["rm", "--quiet", "bad"]);
+    sandbox.git(&gh.repo, &["commit", "--quiet", "--message", "Fix main"]);
+    sandbox.git(
+        &gh.repo,
+        &["push", "--quiet", "origin", "HEAD:refs/heads/main"],
+    );
+    sandbox.git(&gh.repo, &["checkout", "--quiet", "main"]);
+    let started = refusal(&mcp.call("merge_line_resume", resume_main.clone()).await);
+    let line = until(&c, &project, |line| kind(line, "next") == "merged").await;
+    let logged = sandbox
+        .server_log()
+        .contains("merge line main: the project's Lead started it again after target_fails");
+    j.guard(
+        "with main fixed, the Lead in bypass starts it again, the log says so, and the line goes on",
+        started == "ok" && kind(&line, "next") == "merged" && logged,
+        json!({ "started": started, "next": kind(&line, "next"), "logged": logged }),
+    );
+
+    j.step("the check changes, and the Lead can't start the line with it");
+    gh.settings(Some(swapped), &[]);
+    mcp.call("merge_line_join", json!({ "workstream_id": ids[6] }))
+        .await;
+    let shown = until(&c, &project, stopped).await;
+    let refused = refusal(&mcp.call("merge_line_resume", resume_main.clone()).await);
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let after = until(&c, &project, |_| true).await;
+    j.guard(
+        "it is refused, the line shows the same command and approval, and nothing ran or merged",
+        shown["state"]["stop"] == json!("check_changed")
+            && refused.contains("only the user approves")
+            && after["state"] == shown["state"]
+            && kind(&after, "last") == "waiting"
+            && !gh.beside("swapped.log").exists(),
+        json!({ "stop": shown["state"]["stop"], "refused": refused, "last": kind(&after, "last") }),
+    );
+    let _ = resume(&c, &project, &shown).await;
+    let line = until(&c, &project, |line| kind(line, "last") == "merged").await;
+    j.guard(
+        "the user's Resume still approves it, and only then it runs",
+        kind(&line, "last") == "merged" && gh.beside("swapped.log").exists(),
+        json!({ "merges": fake_gh::merges(&gh.state) }),
+    );
+
+    j.step("main gets GitHub's own queue");
+    mcp.call("merge_line_join", json!({ "workstream_id": ids[7] }))
+        .await;
+    let queued = FakePr {
+        github_queue: true,
+        ..ready(8)
+    };
+    open_pr(&gh.state, "queued", queued);
+    nudge(&c, &ids[7]).await;
+    let line = until(&c, &project, stopped).await;
+    let refused = refusal(&mcp.call("merge_line_resume", resume_main).await);
+    open_pr(&gh.state, "queued", ready(8));
+    nudge(&c, &ids[7]).await;
+    let after = until(&c, &project, |line| kind(line, "queued") == "merged").await;
+    j.guard(
+        "the Lead is refused, and the line goes on by itself once the queue is off",
+        line["state"]["stop"] == json!("github_queue")
+            && refused.contains("GitHub's own queue")
+            && kind(&after, "queued") == "merged",
+        json!({ "stop": line["state"]["stop"], "refused": refused, "then": kind(&after, "queued") }),
     );
     drop(mcp);
     server.shutdown(&c).await;
