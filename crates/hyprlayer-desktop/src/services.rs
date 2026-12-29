@@ -19,7 +19,7 @@ use hyprlayer_core::runtime::setup::SetupStatus;
 use hyprlayer_core::settings::AppSettings;
 use hyprlayer_models::{PtyAgent, RuntimeEvent, WorkstreamStatus};
 use hyprlayer_proto::WireError;
-use hyprlayer_server::rpc::WorkstreamView;
+use hyprlayer_server::rpc::{ArchivedWorkstreamView, WorkstreamView};
 
 use crate::catalog;
 use crate::connection::Connection;
@@ -46,6 +46,7 @@ pub struct Services {
     pub bootstrap: Entity<Query<(), BootstrapResult>>,
     pub setup_status: Entity<Query<(), Option<SetupStatus>>>,
     pub workstreams: Entity<Query<(), Vec<WorkstreamView>>>,
+    pub archived: Entity<Query<(), Vec<ArchivedWorkstreamView>>>,
     pub sessions: Entity<Query<(), Vec<ActiveSession>>>,
     pub ptys: Entity<Query<(), Vec<PtyAgent>>>,
     pub settings: Entity<Settings>,
@@ -87,6 +88,7 @@ impl Services {
         bootstrap: Entity<Query<(), BootstrapResult>>,
         setup_status: Entity<Query<(), Option<SetupStatus>>>,
         workstreams: Entity<Query<(), Vec<WorkstreamView>>>,
+        archived: Entity<Query<(), Vec<ArchivedWorkstreamView>>>,
         sessions: Entity<Query<(), Vec<ActiveSession>>>,
         ptys: Entity<Query<(), Vec<PtyAgent>>>,
         settings: Entity<Settings>,
@@ -98,6 +100,7 @@ impl Services {
             bootstrap,
             setup_status,
             workstreams,
+            archived,
             sessions,
             ptys,
             settings,

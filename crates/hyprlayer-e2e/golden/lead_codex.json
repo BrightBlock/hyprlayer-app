@@ -475,6 +475,14 @@
           },
           "guard": "three slow git config reads hit the shared 4 s hook deadline and refuse with a config reason",
           "ok": true
+        },
+        {
+          "evidence": {
+            "decision": "deny",
+            "mentionsConfig": true
+          },
+          "guard": "an optional git wrapper that runs out of time is refused, never skipped",
+          "ok": true
         }
       ],
       "step": "slow git config reads share one hook deadline and refuse with a reason instead of timing out"

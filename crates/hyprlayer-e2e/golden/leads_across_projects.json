@@ -407,6 +407,23 @@
       "guards": [
         {
           "evidence": {
+            "bothArrivedQuickly": true,
+            "bothOnce": true,
+            "handed": true,
+            "loggedFailure": false,
+            "onceWhileBusy": true,
+            "waited": true
+          },
+          "guard": "after waiting across multiple windows while busy, both queued messages arrive promptly and once, with no failure notice",
+          "ok": true
+        }
+      ],
+      "step": "a busy Lead holding a message past the wait window keeps its round alive without counting retries"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "timedOut": true,
             "toOrdersHeld": 1,
             "toOrdersLog": 1,

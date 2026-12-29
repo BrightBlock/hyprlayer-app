@@ -270,6 +270,14 @@
           },
           "guard": "the workstream is made without its links",
           "ok": true
+        },
+        {
+          "evidence": {
+            "error": null,
+            "imported": true
+          },
+          "guard": "importing a repo already mapped to a good profile succeeds even when the default notes folder is a code repo",
+          "ok": true
         }
       ],
       "step": "the project's profile already names a code repo"

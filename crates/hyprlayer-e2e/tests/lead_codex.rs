@@ -2388,7 +2388,8 @@ async fn shared_budget_forms(
     };
     program_file(&tools.join(name), &body);
     let normal: Vec<PathBuf> = std::env::split_paths(&env_var(env, "PATH")).collect();
-    let path = std::env::join_paths(std::iter::once(tools.clone()).chain(normal)).expect("PATH");
+    let path =
+        std::env::join_paths(std::iter::once(tools.clone()).chain(normal.clone())).expect("PATH");
     let slow_env: Vec<(String, String)> = (env.iter().filter(|(k, _)| k != "PATH").cloned())
         .chain([("PATH".into(), path.to_string_lossy().into_owned())])
         .collect();
@@ -2409,6 +2410,40 @@ async fn shared_budget_forms(
         "three slow git config reads hit the shared 4 s hook deadline and refuse with a config reason",
         refused_for_config,
         json!({ "decision": decision, "mentionsConfig": reason.contains("config") }),
+    );
+
+    let slow_opt = repo.join("slow-optional-git");
+    std::fs::create_dir_all(&slow_opt).expect("slow optional git dir");
+    let opt_body = match cfg!(windows) {
+        true => format!(
+            "@powershell -NoLogo -NoProfile -Command \"Start-Sleep -Milliseconds 2500\" >nul 2>nul\r\n@\"{}\" %*\r\n",
+            real_git.display()
+        ),
+        false => format!(
+            "#!/bin/sh\nsleep 2.5\nexec '{}' \"$@\"\n",
+            real_git.display()
+        ),
+    };
+    program_file(&slow_opt.join(name), &opt_body);
+    let opt_path =
+        std::env::join_paths(std::iter::once(slow_opt.clone()).chain(normal)).expect("PATH");
+    let opt_env: Vec<(String, String)> = (env.iter().filter(|(k, _)| k != "PATH").cloned())
+        .chain([("PATH".into(), opt_path.to_string_lossy().into_owned())])
+        .collect();
+    let single = format!(
+        "git -C '{}' status --short",
+        repo.display().to_string().replace('\\', "/"),
+    );
+    let opt_answer = hook_answer(&guard, &opt_env, repo, "Bash", &single).await;
+    let _ = std::fs::remove_dir_all(&slow_opt);
+    let opt_decision = opt_answer["hookSpecificOutput"]["permissionDecision"]
+        .as_str()
+        .unwrap_or("allow");
+    let opt_reason = text(&opt_answer, "/hookSpecificOutput/permissionDecisionReason");
+    j.guard(
+        "an optional git wrapper that runs out of time is refused, never skipped",
+        opt_decision == "deny" && opt_reason.contains("config"),
+        json!({ "decision": opt_decision, "mentionsConfig": opt_reason.contains("config") }),
     );
 }
 

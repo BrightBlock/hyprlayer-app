@@ -289,13 +289,15 @@
         {
           "evidence": {
             "hadBefore": true,
-            "removedAfter": true
+            "keptWhileArchived": true,
+            "removedAfterDelete": true,
+            "returnedOnRestore": true
           },
-          "guard": "the archived workstream's drafts are removed from the drafts file",
+          "guard": "unsent drafts survive archive and return on restore, then are pruned once deleted",
           "ok": true
         }
       ],
-      "step": "archiving a workstream removes its saved review drafts"
+      "step": "archiving a workstream keeps its review drafts for restore, and deleting removes them"
     },
     {
       "guards": [

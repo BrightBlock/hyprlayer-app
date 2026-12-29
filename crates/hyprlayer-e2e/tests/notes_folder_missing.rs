@@ -251,6 +251,55 @@ async fn notes_folder_missing() {
         text(&created, "/git/thoughts") == "broken",
         json!({ "links": created["git"]["thoughts"] }),
     );
+
+    let mapped_repo = sandbox.fixture_repo("mapped-good", &[("README.md", "# mapped\n")]);
+    let mut broken_default: serde_json::Value =
+        serde_json::from_str(&config).expect("parse the CLI config");
+    broken_default["thoughts"]["backend"] = json!({
+        "kind": "git",
+        "thoughtsRepo": plain,
+        "reposDir": "repos",
+        "globalDir": "global",
+    });
+    broken_default["thoughts"]["profiles"]["good"]["backend"] = json!({
+        "kind": "git",
+        "thoughtsRepo": notes,
+        "reposDir": "repos",
+        "globalDir": "global",
+    });
+    broken_default["thoughts"]["repoMappings"][mapped_repo.display().to_string()] = json!({
+        "repo": "mapped-good",
+        "profile": "good",
+    });
+    std::fs::write(sandbox.cli_config(), broken_default.to_string())
+        .expect("write broken default with mapped good profile");
+    let imported = j
+        .call(
+            &client,
+            Request::ImportProject {
+                path: mapped_repo.display().to_string(),
+                branch: None,
+                directory_name: None,
+                thoughts_dir: None,
+                profile: None,
+                bootstrap_user: None,
+            },
+        )
+        .await;
+    j.guard(
+        "importing a repo already mapped to a good profile succeeds even when the default notes folder is a code repo",
+        imported.is_ok(),
+        json!({ "imported": imported.is_ok(), "error": imported.err().map(|e| e.message) }),
+    );
+    let _ = j
+        .call(
+            &client,
+            Request::RemoveProject {
+                path: mapped_repo.display().to_string(),
+                delete_files: false,
+            },
+        )
+        .await;
     std::fs::write(sandbox.cli_config(), config).expect("put the CLI config back");
 
     j.step("setup is pointed at repos the CLI takes");

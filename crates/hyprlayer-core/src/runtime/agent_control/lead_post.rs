@@ -82,6 +82,7 @@ pub(crate) struct ClearedLetter {
 enum Posted {
     Nothing,
     Settled,
+    Waiting,
     Unread(String),
 }
 
@@ -161,7 +162,7 @@ async fn round(runtime: Weak<HyprlayerRuntime>, project: String, wake: Arc<Notif
             .unwrap_or_else(|e| Posted::Unread(e.to_string()));
         match posted {
             Posted::Nothing if rt.lead_post.ends(&project) => return,
-            Posted::Nothing | Posted::Settled => tries = 0,
+            Posted::Nothing | Posted::Settled | Posted::Waiting => tries = 0,
             Posted::Unread(why) => {
                 tries += 1;
                 let Some(wait) = TRIES.get(tries) else {
@@ -357,9 +358,8 @@ impl AgentControlService<'_> {
                 return Ok(Posted::Unread("its Lead no longer has it".into()));
             }
             let Some(left) = deadline.checked_duration_since(tokio::time::Instant::now()) else {
-                return Ok(Posted::Unread(
-                    "its Lead has not acknowledged it yet".into(),
-                ));
+                tracing::debug!("a message to a Lead is still held unread after its wait window");
+                return Ok(Posted::Waiting);
             };
             let _ = tokio::time::timeout(RECHECK.min(left), async {
                 while let Ok(event) = events.recv().await {

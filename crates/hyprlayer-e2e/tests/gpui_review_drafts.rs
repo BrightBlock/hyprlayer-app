@@ -524,7 +524,7 @@ fn gpui_review_drafts() {
         json!({ "texts": texts(&d) }),
     );
 
-    j.step("archiving a workstream removes its saved review drafts");
+    j.step("archiving a workstream keeps its review drafts for restore, and deleting removes them");
     let drafts_file = shell.config_dir.join("native-review-drafts.json");
     let had_other = std::fs::read_to_string(&drafts_file)
         .map(|raw| raw.contains(&other))
@@ -532,15 +532,45 @@ fn gpui_review_drafts() {
     io.handle()
         .block_on(client.archive_workstream(other.clone(), true))
         .expect("archive workstream");
+    let (archived_shown, _) = shell.wait(SETTLE, |d| {
+        d["shell"]["archived"]
+            .as_array()
+            .is_some_and(|list| list.iter().any(|w| w == &other))
+    });
+    let kept_while_archived = std::fs::read_to_string(&drafts_file)
+        .map(|raw| raw.contains(&other))
+        .unwrap_or(false);
+    io.handle()
+        .block_on(client.restore_workstream(other.clone(), None))
+        .expect("restore workstream");
+    let mut shell = shell.relaunch(&io, &sandbox);
+    let opened_restored = open_review(&mut shell, &other);
+    let (draft_returned, _) = shell.wait(SETTLE, |d| composer(d, "Same body").is_some());
+    io.handle()
+        .block_on(client.archive_workstream(other.clone(), true))
+        .expect("archive workstream again");
+    io.handle()
+        .block_on(client.delete_archived_workstream(other.clone()))
+        .expect("delete archived workstream");
     let (pruned, _) = shell.wait(SETTLE, |_| {
         std::fs::read_to_string(&drafts_file)
             .map(|raw| !raw.contains(&other))
             .unwrap_or(true)
     });
     j.guard(
-        "the archived workstream's drafts are removed from the drafts file",
-        had_other && pruned,
-        json!({ "hadBefore": had_other, "removedAfter": pruned }),
+        "unsent drafts survive archive and return on restore, then are pruned once deleted",
+        had_other
+            && archived_shown
+            && kept_while_archived
+            && opened_restored
+            && draft_returned
+            && pruned,
+        json!({
+            "hadBefore": had_other,
+            "keptWhileArchived": kept_while_archived,
+            "returnedOnRestore": draft_returned,
+            "removedAfterDelete": pruned,
+        }),
     );
 
     j.step("damaged review and chat draft files are set aside instead of silently replaced");

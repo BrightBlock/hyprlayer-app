@@ -650,16 +650,29 @@ impl ProjectService<'_> {
         let mapped = thoughts.dir.unwrap_or(name);
         let effective = self.runtime.config.load().await.ok().and_then(|loaded| {
             let cfg = loaded.config.thoughts.as_ref()?;
-            let backend = match thoughts.profile {
-                Some(p) => cfg.profiles.get(p)?.backend.clone(),
-                None => cfg.backend.clone(),
-            };
-            Some(crate::config::EffectiveConfig {
-                user: cfg.user.clone(),
-                backend,
-                profile_name: thoughts.profile.map(str::to_string),
-                mapped_name: Some(mapped.to_string()),
-            })
+            match thoughts.profile {
+                Some(p) => Some(crate::config::EffectiveConfig {
+                    user: cfg.user.clone(),
+                    backend: cfg.profiles.get(p)?.backend.clone(),
+                    profile_name: Some(p.to_string()),
+                    mapped_name: Some(mapped.to_string()),
+                }),
+                None => {
+                    let existing = cfg.effective_config_for(&repo.to_string_lossy());
+                    let existing = match existing.mapped_name.is_some() {
+                        true => existing,
+                        false => std::fs::canonicalize(repo)
+                            .ok()
+                            .map(|full| cfg.effective_config_for(&full.to_string_lossy()))
+                            .filter(|found| found.mapped_name.is_some())
+                            .unwrap_or(existing),
+                    };
+                    Some(crate::config::EffectiveConfig {
+                        mapped_name: existing.mapped_name.or_else(|| Some(mapped.to_string())),
+                        ..existing
+                    })
+                }
+            }
         });
         let init = match effective {
             Some(effective) => self.runtime.init_notes(repo, &effective, mapped).await,

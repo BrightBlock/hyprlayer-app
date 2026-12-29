@@ -101,6 +101,7 @@ pub fn register_lifecycle(
         let mut drafts = Drafts::load(config_dir, host, io.clone());
         drafts.watch(
             services.workstreams.clone(),
+            services.archived.clone(),
             services.connection.clone(),
             cx,
         );

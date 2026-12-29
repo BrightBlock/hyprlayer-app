@@ -751,10 +751,74 @@ async fn leads_across_projects() {
         json!({ "read": read, "ownFile": whole, "oldFile": place(&predecessor).exists() }),
     );
 
+    j.step("a busy Lead holding a message past the wait window keeps its round alive without counting retries");
+    let mut b = lead_mcp(&mut j, &sandbox, &maker, "$ORDERS_TOKEN_4", "").await;
+    stop_reading(&c, &sandbox, &orders, &maker).await;
+    let busy1 = parsed(
+        &a.call(
+            "message_lead",
+            json!({ "project": "orders-api", "summary": "First while busy." }),
+        )
+        .await,
+    );
+    let busy2 = parsed(
+        &a.call(
+            "message_lead",
+            json!({ "project": "orders-api", "summary": "Second while busy." }),
+        )
+        .await,
+    );
+    let [busy1_id, busy2_id] = [&busy1, &busy2].map(|sent| text(sent, "/id"));
+    j.alias(&busy1_id, "$BUSY_1");
+    j.alias(&busy2_id, "$BUSY_2");
+    let busy1_handed = eventually(IO, || held(&sandbox, &busy1_id)).await;
+    let busy_waited = eventually(IO, || {
+        std::fs::read_dir(&sandbox.logs)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|entry| {
+                std::fs::read_to_string(entry.path()).is_ok_and(|log| {
+                    log.contains("a message to a Lead is still held unread after its wait window")
+                })
+            })
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(1400)).await;
+    let busy_logged_unread = std::fs::read_dir(&sandbox.logs)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|entry| {
+            std::fs::read_to_string(entry.path()).is_ok_and(|log| {
+                log.contains("its Lead has not acknowledged it yet")
+                    || log.contains("a message to a Lead waits for it to run again")
+            })
+        });
+    let busy1_once =
+        held_count(&sandbox, &busy1_id) == 1 && count(&c, &maker, &busy1_id).await == 1;
+    release(&sandbox, &maker, "unread");
+    let quick = Duration::from_millis(2500);
+    let both_arrived =
+        arrives(&c, &maker, &busy1_id, quick).await && arrives(&c, &maker, &busy2_id, quick).await;
+    let both_once =
+        count(&c, &maker, &busy1_id).await == 1 && count(&c, &maker, &busy2_id).await == 1;
+    j.guard(
+        "after waiting across multiple windows while busy, both queued messages arrive promptly and once, with no failure notice",
+        busy1_handed && busy_waited && !busy_logged_unread && busy1_once && both_arrived && both_once,
+        json!({
+            "handed": busy1_handed,
+            "waited": busy_waited,
+            "loggedFailure": busy_logged_unread,
+            "onceWhileBusy": busy1_once,
+            "bothArrivedQuickly": both_arrived,
+            "bothOnce": both_once,
+        }),
+    );
+
     j.step(
         "the user lowers the Leads' mode, and the server restarts with a message unread by each",
     );
-    let mut b = lead_mcp(&mut j, &sandbox, &maker, "$ORDERS_TOKEN_4", "").await;
     stop_reading(&c, &sandbox, &shop, &asker).await;
     stop_reading(&c, &sandbox, &orders, &maker).await;
     let there = json!({ "project": "orders-api", "summary": "Can a total be negative?" });
@@ -772,8 +836,9 @@ async fn leads_across_projects() {
             .flatten()
             .flatten()
             .any(|entry| {
-                std::fs::read_to_string(entry.path())
-                    .is_ok_and(|log| log.contains("its Lead has not acknowledged it yet"))
+                std::fs::read_to_string(entry.path()).is_ok_and(|log| {
+                    log.contains("a message to a Lead is still held unread after its wait window")
+                })
             })
     })
     .await;

@@ -1324,31 +1324,53 @@ struct OwnGit {
     // WHY: the user's wrapper that fails here, where it can't see its own folder, may still run for the Lead.
     optional: bool,
     path: std::ffi::OsString,
-    configs: std::cell::RefCell<HashMap<PathBuf, Option<Config>>>,
-    exec_path: std::cell::OnceCell<Option<String>>,
+    configs: std::cell::RefCell<HashMap<PathBuf, GitRead<Config>>>,
+    exec_path: std::cell::OnceCell<GitRead<String>>,
 }
 
 type Config = std::rc::Rc<[ConfigEntry]>;
 
+#[derive(Clone)]
+enum GitRead<T> {
+    Ok(T),
+    Failed,
+    TimedOut,
+}
+
 impl OwnGit {
-    fn config(&self, tree: &Path, env: &Env, remaining: Duration) -> Option<Config> {
+    fn config(&self, tree: &Path, env: &Env, remaining: Duration) -> GitRead<Config> {
         let mut configs = self.configs.borrow_mut();
-        // WHY: a wrapper that hung once would use up the hook's time on every tree.
-        if self.optional && configs.values().any(Option::is_none) {
-            return None;
+        if self.optional {
+            if configs
+                .values()
+                .any(|value| matches!(value, GitRead::TimedOut))
+            {
+                return GitRead::TimedOut;
+            }
+            // WHY: a wrapper that hung once would use up the hook's time on every tree.
+            if configs
+                .values()
+                .any(|value| matches!(value, GitRead::Failed))
+            {
+                return GitRead::Failed;
+            }
         }
         (configs.entry(tree.to_path_buf()))
             .or_insert_with(|| read_config(tree, self, env, remaining))
             .clone()
     }
 
-    fn exec_path(&self, tree: &Path, remaining: Duration) -> Option<PathBuf> {
-        let read = || {
-            let output = git_output(tree, self, &["--exec-path"], remaining)?;
-            Some(output.trim().to_string())
+    fn exec_path(&self, tree: &Path, remaining: Duration) -> GitRead<PathBuf> {
+        let read = || match git_output(tree, self, &["--exec-path"], remaining) {
+            GitRead::Ok(output) => GitRead::Ok(output.trim().to_string()),
+            GitRead::Failed => GitRead::Failed,
+            GitRead::TimedOut => GitRead::TimedOut,
         };
-        let dir = self.exec_path.get_or_init(read).as_ref()?;
-        Some(tree.join(dir))
+        match self.exec_path.get_or_init(read) {
+            GitRead::Ok(dir) => GitRead::Ok(tree.join(dir)),
+            GitRead::Failed => GitRead::Failed,
+            GitRead::TimedOut => GitRead::TimedOut,
+        }
     }
 }
 
@@ -1455,11 +1477,15 @@ impl<'a> Guard<'a> {
 
     fn configs(&self, tree: &Path) -> Option<Vec<Config>> {
         let gits = Some(self.own_gits()).filter(|gits| !gits.is_empty())?;
-        gits.iter()
-            .map(|git| (git.optional, git.config(tree, self.env, self.remaining())))
-            .filter(|(optional, config)| !optional || config.is_some())
-            .map(|(_, config)| config)
-            .collect()
+        let mut out = Vec::with_capacity(gits.len());
+        for git in gits {
+            match git.config(tree, self.env, self.remaining()) {
+                GitRead::Ok(config) => out.push(config),
+                GitRead::Failed if git.optional => {}
+                GitRead::Failed | GitRead::TimedOut => return None,
+            }
+        }
+        Some(out)
     }
 
     // WHY: a git that can't find its programs fails or loops, so none runs until the Lead's folders are known.
@@ -1705,56 +1731,75 @@ impl<'a> Guard<'a> {
     fn git_child_refused(&self, tree: &Path, sub: &str, args: &[String]) -> Option<String> {
         let home = (self.env)("HOME").or_else(|| (self.env)("USERPROFILE"));
         let planted = |files: Vec<PathBuf>| files.into_iter().find(|f| self.planted_or_linked(f));
-        (self.own_gits().iter())
-            .filter_map(|git| Some((git, git.config(tree, self.env, self.remaining())?)))
-            .flat_map(|(git, entries)| {
-                (git_child_commands(self, tree, sub, args, &entries).into_iter())
-                    .map(move |program| (git, program))
-            })
-            .find_map(|(git, program)| {
-                if program.contains(['/', '\\']) {
-                    return planted(vec![tree.join(home_path(&program, home.as_deref()))]);
+        for git in self.own_gits() {
+            let entries = match git.config(tree, self.env, self.remaining()) {
+                GitRead::Ok(entries) => entries,
+                GitRead::Failed if git.optional => continue,
+                GitRead::Failed | GitRead::TimedOut => {
+                    return Some(format!(
+                        "`git {sub}` in `{}`, whose effective config the guard couldn't read",
+                        tree.display()
+                    ));
                 }
-                let look = || {
-                    let shells = shell_matches(&program, tree, false, self.env).1;
-                    planted(
-                        shells
-                            .into_iter()
-                            .filter_map(|s| s.into_iter().next())
-                            .collect(),
-                    )
+            };
+            for program in git_child_commands(self, tree, sub, args, &entries) {
+                let found = if program.contains(['/', '\\']) {
+                    planted(vec![tree.join(home_path(&program, home.as_deref()))])
+                } else {
+                    let look = || {
+                        let shells = shell_matches(&program, tree, false, self.env).1;
+                        planted(
+                            shells
+                                .into_iter()
+                                .filter_map(|s| s.into_iter().next())
+                                .collect(),
+                        )
+                    };
+                    let on_path = (self.children.borrow_mut())
+                        .entry((program.clone(), tree.to_path_buf()))
+                        .or_insert_with(look)
+                        .clone();
+                    if on_path.is_none() && (self.env)("GIT_EXEC_PATH").is_none() {
+                        continue;
+                    }
+                    // WHY: git prepends its exec path to PATH before starting a helper.
+                    let exec_dir = match git.exec_path(tree, self.remaining()) {
+                        GitRead::Ok(dir) => Some(dir),
+                        GitRead::Failed => (self.env)("GIT_EXEC_PATH").map(|dir| tree.join(dir)),
+                        GitRead::TimedOut => {
+                            return Some(format!(
+                                "`git {sub}`, whose exec path the guard ran out of time to read"
+                            ));
+                        }
+                    };
+                    let own = exec_dir.and_then(|dir| {
+                        files_in(std::slice::from_ref(&dir), &program, &["", ".exe"]).next()
+                    });
+                    match own {
+                        Some(own) => planted(vec![own]),
+                        None => on_path,
+                    }
                 };
-                let on_path = (self.children.borrow_mut())
-                    .entry((program.clone(), tree.to_path_buf()))
-                    .or_insert_with(look)
-                    .clone();
-                if on_path.is_none() && (self.env)("GIT_EXEC_PATH").is_none() {
-                    return None;
+                if let Some(file) = found {
+                    return Some(format!(
+                        "`git {sub}`, which can run `{}`, a file you can write",
+                        file.display()
+                    ));
                 }
-                // WHY: git prepends its exec path to PATH before starting a helper.
-                let exec_dir = git
-                    .exec_path(tree, self.remaining())
-                    .or_else(|| (self.env)("GIT_EXEC_PATH").map(|dir| tree.join(dir)));
-                let own = exec_dir.and_then(|dir| {
-                    files_in(std::slice::from_ref(&dir), &program, &["", ".exe"]).next()
-                });
-                match own {
-                    Some(own) => planted(vec![own]),
-                    None => on_path,
-                }
-            })
-            .map(|file| {
-                format!(
-                    "`git {sub}`, which can run `{}`, a file you can write",
-                    file.display()
-                )
-            })
+            }
+        }
+        None
     }
 
     // WHY: a push runs the hooks of the repo it lands in, and a name that is no remote is a folder.
     fn push_target_refused(&self, tree: &Path, remote: &str) -> Option<String> {
         let home = (self.env)("HOME").or_else(|| (self.env)("USERPROFILE"));
-        let configs = self.configs(tree)?;
+        let Some(configs) = self.configs(tree) else {
+            return Some(format!(
+                "`git push {remote}` in `{}`, whose effective config the guard couldn't read",
+                tree.display()
+            ));
+        };
         let named = format!("remote.{remote}.");
         let known = (configs.iter().flat_map(|entries| entries.iter()))
             .any(|entry| entry.key.starts_with(&named));
@@ -1913,13 +1958,15 @@ folder `{}`, which you can write",
         let Some(roots) = &self.roots else {
             return true;
         };
+        let Some(named) = &roots.named else {
+            return true;
+        };
         let tops: Vec<PathBuf> = [folder, &msys_path(folder)]
             .into_iter()
             .filter_map(|folder| under(at, folder))
             .map(|top| resolve(&top))
             .collect();
-        (roots.shared.iter().chain(roots.named.iter().flatten()))
-            .any(|root| tops.iter().any(|top| root.starts_with(top)))
+        (roots.shared.iter().chain(named)).any(|root| tops.iter().any(|top| root.starts_with(top)))
     }
 
     fn one_write_refused(&self, at: &Path, target: &str, links: bool) -> bool {
@@ -2311,7 +2358,12 @@ or a program",
 
     // WHY: a `remote.<name>.fetch` into `refs/heads/` makes a plain `git fetch` move shared branches.
     fn fetch_mapping_refused(&self, tree: &Path) -> Option<String> {
-        let configs = self.configs(tree)?;
+        let Some(configs) = self.configs(tree) else {
+            return Some(format!(
+                "`git fetch` in `{}`, whose effective config the guard couldn't read",
+                tree.display()
+            ));
+        };
         configs
             .iter()
             .flat_map(|entries| entries.iter())
@@ -3739,16 +3791,20 @@ struct ConfigEntry {
 
 const GIT_CONFIG_BUDGET: Duration = Duration::from_secs(2);
 
-fn read_config(tree: &Path, git: &OwnGit, env: &Env, remaining: Duration) -> Option<Config> {
-    let output = git_output(
+fn read_config(tree: &Path, git: &OwnGit, env: &Env, remaining: Duration) -> GitRead<Config> {
+    let output = match git_output(
         tree,
         git,
         &["config", "--list", "--show-origin", "-z"],
         remaining,
-    )?;
+    ) {
+        GitRead::Ok(output) => output,
+        GitRead::Failed => return GitRead::Failed,
+        GitRead::TimedOut => return GitRead::TimedOut,
+    };
     let fields: Vec<&str> = output.split('\0').collect();
     let home = env("HOME").or_else(|| env("USERPROFILE"));
-    Some(
+    GitRead::Ok(
         fields
             .as_chunks::<2>()
             .0
@@ -3767,10 +3823,10 @@ fn read_config(tree: &Path, git: &OwnGit, env: &Env, remaining: Duration) -> Opt
     )
 }
 
-fn git_output(tree: &Path, git: &OwnGit, args: &[&str], remaining: Duration) -> Option<String> {
+fn git_output(tree: &Path, git: &OwnGit, args: &[&str], remaining: Duration) -> GitRead<String> {
     let budget = GIT_CONFIG_BUDGET.min(remaining);
     if budget.is_zero() {
-        return None;
+        return GitRead::TimedOut;
     }
     let exec = Exec::new(&git.program)
         .env("PATH", &git.path)
@@ -3783,7 +3839,11 @@ fn git_output(tree: &Path, git: &OwnGit, args: &[&str], remaining: Duration) -> 
         .timeout(budget);
     let runtime = tokio::runtime::Handle::current();
     let run = std::thread::spawn(move || runtime.block_on(exec.run()));
-    Some(run.join().ok()?.ok()?.stdout)
+    match run.join() {
+        Ok(Ok(out)) => GitRead::Ok(out.stdout),
+        Ok(Err(hyprlayer_core::CoreError::ExecTimeout { .. })) => GitRead::TimedOut,
+        Ok(Err(_)) | Err(_) => GitRead::Failed,
+    }
 }
 
 fn system_dir() -> PathBuf {
