@@ -59,13 +59,14 @@ async fn pty_hook_signals() {
     std::fs::write(&user_settings, "{}\n").expect("write the user's settings");
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
     let mut j = Journey::new("pty_hook_signals", &sandbox);
-    let ctl = dunce::canonicalize(hyprlayer_e2e::server_binary()).expect("the server binary");
+    let staged = stage_server_in(&sandbox, "App Support (dev)");
+    let ctl = dunce::canonicalize(&staged).expect("the staged server binary");
     j.alias(ctl.display().to_string(), "$CTL");
-    j.alias(hyprlayer_e2e::server_binary().display().to_string(), "$CTL");
+    j.alias(staged.display().to_string(), "$CTL");
     j.alias(ctl.display().to_string().replace('\\', "/"), "$CTL");
     let launch_root = sandbox.app_data.join("agent-control").join("launch");
 
-    let server = Server::start(&sandbox).await;
+    let server = Server::start_from(&staged, &sandbox).await;
     let c = server.client();
     let mut rx = c.take_events().expect("the desktop's runtime events");
     let quiet = server.connect().await;
@@ -1352,6 +1353,17 @@ async fn announce_refused(server: &Server, token: &str) -> (String, String) {
     }
 }
 
+fn stage_server_in(sandbox: &Sandbox, folder: &str) -> std::path::PathBuf {
+    let dir = sandbox.root.join(folder);
+    std::fs::create_dir_all(&dir).expect("create the spaced server dir");
+    let bin = hyprlayer_e2e::server_binary();
+    let dst = dir.join(bin.file_name().expect("the server's name"));
+    std::fs::hard_link(bin, &dst)
+        .or_else(|_| hyprlayer_core::process::copy_executable(bin, &dst))
+        .expect("stage the server binary");
+    dst
+}
+
 /// What a hooked codex argv holds, per pair, without its token-bearing values.
 fn codex_argv(argv: &[String], ctl: &Path) -> Value {
     let pairs: Vec<&str> = argv
@@ -1373,7 +1385,17 @@ fn codex_argv(argv: &[String], ctl: &Path) -> Value {
         .filter_map(|p| p.strip_prefix("hooks."))
         .filter_map(|p| p.split_once('='))
         .map(|(event, value)| {
-            let command = format!("command='{} hook codex {event}'", ctl.display());
+            let command = if cfg!(windows) {
+                format!(
+                    "command='''& '{}' hook codex {event}'''",
+                    ctl.to_string_lossy().replace('\'', "''")
+                )
+            } else {
+                format!(
+                    "command=''''{}' hook codex {event}'''",
+                    ctl.to_string_lossy().replace('\'', "'\\''")
+                )
+            };
             (event.to_string(), value.contains(&command))
         })
         .collect();
@@ -1509,7 +1531,7 @@ if args[:1] == ["app-server"]:
             sock_path = args[i + 1].removeprefix("unix://")
             i += 2
         elif args[i] == "-c" and i + 1 < len(args):
-            m = re.match(r"hooks\.([^=]+)=.*command='([^']+)'", args[i + 1])
+            m = re.match(r"hooks\.([^=]+)=.*command='''(.+)'''\}\]\}\]$", args[i + 1])
             if m:
                 hooks[m.group(1)] = m.group(2)
             i += 2
@@ -1850,7 +1872,8 @@ async fn codex_remote_auto_review_asks() {
     let remote_codex = install(&sandbox, "codex-remote", PTY_CODEX_REMOTE);
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
     let mut j = Journey::new("codex_remote_auto_review_asks", &sandbox);
-    let server = Server::start(&sandbox).await;
+    let staged = stage_server_in(&sandbox, "App Support (dev)");
+    let server = Server::start_from(&staged, &sandbox).await;
     let c = server.client();
     let mut rx = c.take_events().expect("runtime events");
     j.call(

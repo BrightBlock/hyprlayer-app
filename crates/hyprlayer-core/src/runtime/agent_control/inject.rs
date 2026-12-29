@@ -162,19 +162,33 @@ pub fn lead_guard_hooks(ctl: &Path, checkout: &str) -> serde_json::Value {
     }] })
 }
 
+fn codex_shell_quote(s: &str) -> String {
+    #[cfg(windows)]
+    {
+        format!("'{}'", s.replace('\'', "''"))
+    }
+    #[cfg(not(windows))]
+    {
+        sh_quote(s)
+    }
+}
+
+fn codex_invoke(ctl: &str) -> String {
+    #[cfg(windows)]
+    {
+        format!("& {}", codex_shell_quote(ctl))
+    }
+    #[cfg(not(windows))]
+    {
+        codex_shell_quote(ctl)
+    }
+}
+
 pub fn codex_lead_guard_command(ctl: &Path, checkout: &str) -> String {
-    #[cfg(windows)]
-    let quote = |s: &str| format!("'{}'", s.replace('\'', "''"));
-    #[cfg(not(windows))]
-    let quote = sh_quote;
-    #[cfg(windows)]
-    let invoke = "& ";
-    #[cfg(not(windows))]
-    let invoke = "";
     format!(
-        "{invoke}{} lead-guard {} --codex",
-        quote(&ctl.to_string_lossy()),
-        quote(checkout)
+        "{} lead-guard {} --codex",
+        codex_invoke(&ctl.to_string_lossy()),
+        codex_shell_quote(checkout)
     )
 }
 
@@ -207,30 +221,36 @@ pub const CODEX_REMOTE_FOOTER: [&str; 4] = [
     "tui.keymap.composer.toggle_shortcuts=[]",
 ];
 
-/// codex's `-c hooks.<Event>=…` pairs; `None` when the ctl path can't ride bare in a hook command.
 pub fn codex_hook_args(ctl: &Path) -> Option<Vec<String>> {
-    let ctl = ctl.to_str()?;
-    // codex runs the hook command through a shell, unquoted, so globs would expand too.
-    if ctl
+    let ctl = codex_invoke(ctl.to_str()?);
+    CODEX_HOOK_EVENTS
+        .iter()
+        .map(|event| {
+            let command = toml_literal(&format!("{ctl} hook codex {event}"))?;
+            Some([
+                "-c".to_string(),
+                format!("hooks.{event}=[{{hooks=[{{type='command',command={command}}}]}}]"),
+            ])
+        })
+        .collect::<Option<Vec<_>>>()
+        .map(|pairs| pairs.into_iter().flatten().collect())
+}
+
+// WHY: keeps `"` out of `-c` argv because Windows PowerShell 5.1 strips it; falls back to
+// multi-line literal strings (`'''...'''`) when a shell-quoted value contains `'`.
+pub fn toml_literal(value: &str) -> Option<String> {
+    if value
         .chars()
-        .any(|c| c.is_whitespace() || "$`\";&|<>()*?[".contains(c))
+        .any(|c| matches!(c, '\0'..='\x08' | '\n'..='\x1f' | '\x7f'))
+        || (cfg!(windows) && value.contains('"'))
     {
         return None;
     }
-    let mut args = Vec::with_capacity(CODEX_HOOK_EVENTS.len() * 2);
-    for event in CODEX_HOOK_EVENTS {
-        let command = toml_literal(&format!("{ctl} hook codex {event}"))?;
-        args.push("-c".to_string());
-        args.push(format!(
-            "hooks.{event}=[{{hooks=[{{type='command',command={command}}}]}}]"
-        ));
+    if !value.contains('\'') {
+        return Some(format!("'{value}'"));
     }
-    Some(args)
-}
-
-/// A TOML literal string, which keeps `"` out of argv (Windows PowerShell 5.1 strips it).
-pub fn toml_literal(value: &str) -> Option<String> {
-    (!value.contains(['\'', '\n', '\r'])).then(|| format!("'{value}'"))
+    (!value.contains("'''") && !value.starts_with("''") && !value.ends_with('\''))
+        .then(|| format!("'''{value}'''"))
 }
 
 /// Runs the TUI with a server of its own, which inherits the launch's env: opencode's default
