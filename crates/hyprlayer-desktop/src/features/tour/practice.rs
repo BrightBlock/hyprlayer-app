@@ -152,6 +152,7 @@ fn entry_for(id: &str, state: MergeEntryState, group_id: Option<&str>) -> MergeE
         places: MergePlaces::default(),
         agent_fixing_since: None,
         github_checks_pending: false,
+        last_failure: None,
     }
 }
 
@@ -452,14 +453,30 @@ impl PracticeBoard {
         if spec_of(workstream_id).is_none() {
             return;
         }
-        self.line.out.retain(|e| e.workstream_id != workstream_id);
+        let prior = self
+            .line
+            .out
+            .iter()
+            .position(|e| e.workstream_id == workstream_id)
+            .map(|idx| self.line.out.remove(idx))
+            .and_then(|old| {
+                matches!(
+                    old.state,
+                    MergeEntryState::Failed { .. }
+                        | MergeEntryState::Conflict { .. }
+                        | MergeEntryState::Blocked { .. }
+                )
+                .then_some(old.state)
+            });
         if !self
             .line
             .in_line
             .iter()
             .any(|e| e.workstream_id == workstream_id)
         {
-            self.line.in_line.push(waiting_entry(workstream_id));
+            let mut entry = waiting_entry(workstream_id);
+            entry.last_failure = prior;
+            self.line.in_line.push(entry);
         }
         move_in_test_line(&mut self.line, workstream_id, place);
         cx.notify();
