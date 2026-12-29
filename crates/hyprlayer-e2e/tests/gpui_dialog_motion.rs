@@ -154,6 +154,55 @@ fn gpui_dialog_motion() {
         json!({}),
     );
 
+    j.step("create, rename and remove dialogs reopen during their fade-out");
+    let reopen_during_fade = |shell: &mut Shell,
+                              id: &str,
+                              field: &str,
+                              open: &dyn Fn(&mut Shell)|
+     -> (bool, bool, bool) {
+        open(shell);
+        let (opened, _) = shell.wait(SETTLE, |d| painted(d, id));
+        shell.key("escape");
+        shell.advance_clock(FRAME);
+        shell.next_frames(1);
+        open(shell);
+        let settled = settle(shell);
+        let state = shell.ask(json!({ "op": "state" }));
+        let reopened = painted(&state, id) && !state["shell"][field].is_null();
+        let closed = close(shell, id);
+        (opened, settled && reopened, closed)
+    };
+    let create = reopen_during_fade(&mut shell, "create-heading", "createWorkstream", &|shell| {
+        shell.nav(|n, window, cx| n.new_workstream(window, cx));
+    });
+    let ws_for_rename = ws.clone();
+    let rename = reopen_during_fade(
+        &mut shell,
+        "rename-workstream",
+        "renameWorkstream",
+        &move |shell| {
+            let id = ws_for_rename.clone();
+            shell.nav(move |n, window, cx| n.rename_dialog(&id, "Motion", window, cx));
+        },
+    );
+    let path_for_remove = project.clone();
+    let remove = reopen_during_fade(
+        &mut shell,
+        "remove-project",
+        "removeProject",
+        &move |shell| {
+            let path = path_for_remove.clone();
+            shell.nav(move |n, window, cx| n.remove_project_dialog(&path, window, cx));
+        },
+    );
+    j.guard(
+        "all three dialogs reopen cleanly when triggered during fade-out",
+        create == (true, true, true)
+            && rename == (true, true, true)
+            && remove == (true, true, true),
+        json!({ "create": create, "rename": rename, "remove": remove }),
+    );
+
     shell.quit();
     j.finish();
 }

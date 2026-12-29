@@ -9,6 +9,7 @@ use hyprlayer_e2e::flows::onboard_and_import;
 use hyprlayer_e2e::{Journey, Request, Sandbox, Server, json, text};
 
 const SMUDGE: &str = "#!/bin/sh\nsed 's/^pointer$/smudged/'\n";
+const FAILING_SMUDGE: &str = "#!/bin/sh\nprintf 'bash.exe: warning: could not find /tmp, please create!\\nfatal: filter refused asset.dat\\n' >&2\nexit 1\n";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn git_child_path() {
@@ -46,7 +47,7 @@ async fn git_child_path() {
         .call(
             &client,
             Request::CreateWorkstream {
-                project_path: project,
+                project_path: project.clone(),
                 title: "Filtered checkout".into(),
                 base: None,
                 mode: WorktreeMode::Isolated,
@@ -74,6 +75,41 @@ async fn git_child_path() {
         "the worktree holds the filter's output, not the stored blob",
         asset.as_deref() == Some("smudged\n"),
         json!({ "asset.dat": asset }),
+    );
+
+    j.step("a failed git call drops bash's /tmp warning and keeps the real error");
+    hyprlayer_core::process::write_executable(&smudge, FAILING_SMUDGE)
+        .expect("write the failing filter");
+    let failed = j
+        .call(
+            &client,
+            Request::CreateWorkstream {
+                project_path: project,
+                title: "Failing filter".into(),
+                base: None,
+                mode: WorktreeMode::Isolated,
+                branch: None,
+                branch_prefix: None,
+            },
+        )
+        .await
+        .err();
+    let error_clean = failed.as_ref().is_some_and(|e| {
+        e.message.contains("fatal: filter refused asset.dat")
+            && !e.message.contains("could not find /tmp")
+    });
+    let log = sandbox.server_log();
+    let log_clean =
+        log.contains("fatal: filter refused asset.dat") && !log.contains("could not find /tmp");
+    j.guard(
+        "both the returned error and the server log carry the real git error, not the /tmp warning",
+        error_clean && log_clean,
+        json!({
+            "error_clean": error_clean,
+            "log_clean": log_clean,
+            "has_real_error": failed.as_ref().is_some_and(|e| e.message.contains("fatal: filter refused asset.dat")),
+            "has_tmp_warning": failed.as_ref().is_some_and(|e| e.message.contains("could not find /tmp")),
+        }),
     );
 
     j.step("shutdown");

@@ -279,7 +279,7 @@ pub fn unsent(review: &ReviewView) -> usize {
         .count()
 }
 
-pub fn posted(review: &ReviewView, compose: &Compose, body: &str) -> bool {
+pub fn posted(review: &ReviewView, compose: &Compose, anchor: &str, body: &str) -> bool {
     review
         .comments
         .iter()
@@ -290,6 +290,7 @@ pub fn posted(review: &ReviewView, compose: &Compose, body: &str) -> bool {
                     && c.path == *path
                     && c.side == review_side(*side)
                     && c.line == *line
+                    && c.anchor_text == anchor
             }
             Compose::Reply(root) => c.parent_id.as_ref() == Some(root),
             Compose::Note(note) => c.reply_to_note_id.as_ref() == Some(note),

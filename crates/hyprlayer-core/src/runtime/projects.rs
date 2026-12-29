@@ -647,18 +647,54 @@ impl ProjectService<'_> {
                 });
             }
         };
-        if let Err(e) = HyprCli::new(&self.runtime.binaries)
-            .thoughts_init(repo, thoughts.dir.unwrap_or(name), thoughts.profile)
-            .await
-        {
-            let e = (self.runtime.setup())
-                .why_not_linked(repo, thoughts.profile, e)
-                .await;
-            return Err(if owned {
-                rollback_dir(repo, e).await
+        let mapped = thoughts.dir.unwrap_or(name);
+        let effective = self.runtime.config.load().await.ok().and_then(|loaded| {
+            let cfg = loaded.config.thoughts.as_ref()?;
+            match thoughts.profile {
+                Some(p) => Some(crate::config::EffectiveConfig {
+                    user: cfg.user.clone(),
+                    backend: cfg.profiles.get(p)?.backend.clone(),
+                    profile_name: Some(p.to_string()),
+                    mapped_name: Some(mapped.to_string()),
+                }),
+                None => {
+                    let existing = cfg.effective_config_for(&repo.to_string_lossy());
+                    let existing = match existing.mapped_name.is_some() {
+                        true => existing,
+                        false => std::fs::canonicalize(repo)
+                            .ok()
+                            .map(|full| cfg.effective_config_for(&full.to_string_lossy()))
+                            .filter(|found| found.mapped_name.is_some())
+                            .unwrap_or(existing),
+                    };
+                    Some(crate::config::EffectiveConfig {
+                        mapped_name: existing.mapped_name.or_else(|| Some(mapped.to_string())),
+                        ..existing
+                    })
+                }
+            }
+        });
+        let init = match effective {
+            Some(effective) => self.runtime.init_notes(repo, &effective, mapped).await,
+            None => {
+                HyprCli::new(&self.runtime.binaries)
+                    .thoughts_init(repo, mapped, thoughts.profile)
+                    .await
+            }
+        };
+        if let Err(e) = init {
+            if matches!(e, CoreError::NotesInTheWay { .. }) {
+                tracing::warn!("skipping thoughts init in {}: {e}", repo.display());
             } else {
-                e
-            });
+                let e = (self.runtime.setup())
+                    .why_not_linked(repo, thoughts.profile, e)
+                    .await;
+                return Err(if owned {
+                    rollback_dir(repo, e).await
+                } else {
+                    e
+                });
+            }
         }
 
         let origin = repos::origin_url(git, repo, &self.runtime.child_env().await).await;
@@ -1400,26 +1436,37 @@ impl ProjectService<'_> {
             .unwrap_or_else(|| format!("~/{name}-thoughts"));
 
         let root = repos::expand_user_path(&repo, Some(&self.runtime.environment.home_dir))?;
-        if matches!(
-            classify_root(&root, DEFAULT_REPOS_DIR, DEFAULT_GLOBAL_DIR),
-            RootState::Scaffoldable | RootState::Adoptable
-        ) {
-            let git = self.runtime.binaries.require(BinaryKind::Git).await?;
-            let user = loaded
-                .config
-                .thoughts
-                .as_ref()
-                .map(|t| t.user.as_str())
-                .unwrap_or_default();
-            thoughts_repo::scaffold(
-                &git,
-                &root,
-                user,
-                DEFAULT_REPOS_DIR,
-                DEFAULT_GLOBAL_DIR,
-                &self.runtime.child_env().await,
-            )
-            .await?;
+        match classify_root(&root, DEFAULT_REPOS_DIR, DEFAULT_GLOBAL_DIR) {
+            RootState::Scaffoldable | RootState::Adoptable => {
+                let git = self.runtime.binaries.require(BinaryKind::Git).await?;
+                let user = loaded
+                    .config
+                    .thoughts
+                    .as_ref()
+                    .map(|t| t.user.as_str())
+                    .unwrap_or_default();
+                thoughts_repo::scaffold(
+                    &git,
+                    &root,
+                    user,
+                    DEFAULT_REPOS_DIR,
+                    DEFAULT_GLOBAL_DIR,
+                    &self.runtime.child_env().await,
+                )
+                .await?;
+            }
+            RootState::Occupied | RootState::Bare => {
+                let check = root.clone();
+                blocking(move || {
+                    thoughts_repo::refuse_foreign(
+                        &check,
+                        DEFAULT_REPOS_DIR,
+                        DEFAULT_GLOBAL_DIR,
+                        false,
+                    )
+                })
+                .await?;
+            }
         }
 
         let cwd = self

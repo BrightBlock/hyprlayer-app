@@ -24,6 +24,21 @@
       "guards": [
         {
           "evidence": {
+            "error_clean": true,
+            "has_real_error": true,
+            "has_tmp_warning": false,
+            "log_clean": true
+          },
+          "guard": "both the returned error and the server log carry the real git error, not the /tmp warning",
+          "ok": true
+        }
+      ],
+      "step": "a failed git call drops bash's /tmp warning and keeps the real error"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "exit": 0
           },
           "guard": "shutdown stops the server cleanly",

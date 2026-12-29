@@ -819,6 +819,44 @@ fn gpui_transcript() {
         retitled && tab_set(&r) == [(Some(scout.clone()), "Scout title".into())],
         json!({ "tabs": tab_set(&r) }),
     );
+
+    j.step("a message from another project's Lead shows that project's name on its card");
+    shell.nav({
+        let shown = shown.clone();
+        move |n, _, cx| n.open_workstream(&shown, cx)
+    });
+    let _ = shell.wait(SETTLE, |d| d["session"]["id"] == showcase.as_str());
+    let peer =
+        "[from another project's Lead \"storefront\" · peer-lead-id]\n\nCheck the order fields.";
+    let sent_peer = io
+        .handle()
+        .block_on(client.send_user_message(
+            showcase.clone(),
+            peer.into(),
+            Vec::new(),
+            None,
+            None,
+            None,
+        ))
+        .is_ok();
+    let (peer_arrived, d) = shell.wait(SETTLE, |d| {
+        rows(d).iter().any(|r| {
+            r["kind"] == "user"
+                && r["incoming"]["title"] == "Message from Lead Engineer, storefront"
+        })
+    });
+    let peer_card = rows(&d)
+        .into_iter()
+        .find(|r| {
+            r["kind"] == "user"
+                && r["incoming"]["title"] == "Message from Lead Engineer, storefront"
+        })
+        .unwrap_or_default();
+    j.guard(
+        "the card names the sending project and carries no broken same-project Open agent link",
+        sent_peer && peer_arrived && peer_card["incoming"]["links"] == json!([]),
+        json!({ "incoming": peer_card["incoming"] }),
+    );
     let back = format!("workstreams:{short}");
     shell.click(&back);
     shell.wait(SETTLE, |d| {

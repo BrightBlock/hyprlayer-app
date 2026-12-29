@@ -377,6 +377,7 @@
             "archiveUnpacked": "allow",
             "chmodInScratch": "allow",
             "chmodOwn": "allow",
+            "copyFolderToScratch": "allow",
             "envPush": "allow",
             "envRead": "allow",
             "envStringRead": "allow",
@@ -464,6 +465,30 @@
         }
       ],
       "step": "a git the Lead wrote in a folder that is nobody's"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "decision": "deny",
+            "mentionsConfig": true
+          },
+          "guard": "three slow git config reads hit the shared 4 s hook deadline and refuse with a config reason",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "decision": "deny",
+            "fileDecision": "deny",
+            "fileNamesPath": true,
+            "gitNamesPath": true,
+            "mentionsConfig": true
+          },
+          "guard": "an optional git wrapper that runs out of time is refused, never skipped, and its path is named",
+          "ok": true
+        }
+      ],
+      "step": "slow git config reads share one hook deadline and refuse with a reason instead of timing out"
     },
     {
       "guards": [

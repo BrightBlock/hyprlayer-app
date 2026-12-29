@@ -110,7 +110,9 @@ fn gpui_workstreams() {
     let (created, dump) = shell.wait(SETTLE, |d| page(d) == "workstream" && route_ws(d).is_some());
     let ws = route_ws(&dump).unwrap_or_default();
     j.alias(&ws, "$WS");
-    let (dismissed, _) = shell.wait(SETTLE, |d| d["shell"]["createWorkstream"].is_null());
+    let (dismissed, _) = shell.wait(SETTLE, |d| {
+        d["shell"]["createWorkstream"].is_null() && !painted(d, "create-title")
+    });
     j.guard(
         "the workstream opens with one Agent tab",
         created && dismissed && panes(&dump) == vec![(1, vec!["Agent".to_string()], Some(1))],
@@ -147,7 +149,9 @@ fn gpui_workstreams() {
     shell.advance_clock(Duration::from_secs(1));
     let over = tips(&shell.dump());
     shell.key("escape");
-    let (closed, _) = shell.wait(SETTLE, |d| d["shell"]["createWorkstream"].is_null());
+    let (closed, _) = shell.wait(SETTLE, |d| {
+        d["shell"]["createWorkstream"].is_null() && !painted(d, "create-title")
+    });
     j.guard(
         "a hover shows the tooltip, and a click before it shows leaves the dialog clear",
         hovered && open && over.is_empty() && closed,
