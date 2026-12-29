@@ -15,7 +15,9 @@ use super::pr_watcher::{PrBudget, cached_lookup_any_ref, failure_cause};
 use super::scripts::StartedBy;
 use super::workstreams::WorkstreamPrStatusRequest;
 use crate::error::{CoreError, Result};
-use crate::merge_line::{Check, Entry, Line, Note, Status, Stop, refused, status_fingerprint};
+use crate::merge_line::{
+    Awaits, Check, Entry, Line, Note, Status, Stop, refused, status_fingerprint,
+};
 use crate::pr::{
     self, ChecksState, MergeFacts, PrLookup, PrLookupFailure, PrState, PrStatus, Repository,
 };
@@ -125,6 +127,7 @@ impl MergeLineService<'_> {
             note: Note::default(),
             refusals: 0,
             checks_pending: false,
+            awaits: Awaits::default(),
             prior: None,
         };
         let stacked = lines.iter().find(|line| line.below(&entry).is_some());
@@ -199,6 +202,7 @@ impl MergeLineService<'_> {
             note: Note::default(),
             refusals: 0,
             checks_pending: facts.status.checks.state == ChecksState::Pending,
+            awaits: Awaits::default(),
             prior: None,
         };
         let (path, ws) = (item.project_path.clone(), item.id.clone());

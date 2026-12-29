@@ -673,6 +673,137 @@ fn gpui_merge_line() {
         }),
     );
 
+    j.step("cards held for a failing check, between two under test and one that waits");
+    let held_at = now_ms();
+    let red = || MergeEntryState::Blocked {
+        block: MergeBlock::ChecksFailing,
+        detail: "lint".to_string(),
+        since: held_at,
+    };
+    let mut two_held = sample_main_line(&project, &ws, held_at);
+    two_held.in_line[2].state = red();
+    two_held.in_line[3].state = red();
+    two_held.in_line[4].places.after = vec![ws[2].id.clone()];
+    let show = |shell: &mut Shell, line: &MergeLine| {
+        seed_merge_state(
+            shell,
+            Some(TestMergeState {
+                enabled: true,
+                lines: HashMap::from([(project.clone(), vec![line.clone()])]),
+                previews: HashMap::new(),
+                methods: HashMap::from([(project.clone(), MergeMethod::Squash)]),
+                refuse_next: None,
+                actions: Vec::new(),
+            }),
+        );
+        shell.next_frames(3);
+        shell.dump()
+    };
+    let numbers = |d: &Value| {
+        ws[..5]
+            .iter()
+            .map(|w| (1..=5).find(|n| painted(d, &format!("merge-number:{}:{n}", w.id))))
+            .collect::<Vec<Option<u32>>>()
+    };
+    let tags = |d: &Value| {
+        ws[..5]
+            .iter()
+            .map(|w| {
+                (1..=5)
+                    .flat_map(|n| [format!("CHECKING {n}"), format!("MERGE {n}")])
+                    .find(|tag| painted(d, &format!("sidebar-chip:{}:{tag}", w.id)))
+            })
+            .collect::<Vec<Option<String>>>()
+    };
+    let pill = |line: &MergeLine| {
+        hyprlayer_desktop::state::merge_line::entry_place_pill(line, &line.in_line[4])
+    };
+    let foot_of = |line: &MergeLine, at: usize| {
+        hyprlayer_desktop::state::merge_line::merge_foot(
+            hyprlayer_desktop::state::merge_line::find_entry(
+                std::slice::from_ref(line),
+                &line.in_line[at].workstream_id,
+            )
+            .expect("the entry"),
+            held_at,
+        )
+        .text
+    };
+    let d = show(&mut shell, &two_held);
+    let (held_numbers, held_tags, held_pill) = (numbers(&d), tags(&d), pill(&two_held));
+
+    let mut gaps = Vec::new();
+    for (dragged, over) in [(4, 2), (2, 4)] {
+        let from = center_of(&mut shell, &format!("card:{}", ws[dragged].id));
+        let below = shell
+            .bounds_of(&format!("card:{}", ws[over].id))
+            .expect("the card above the gap");
+        let below = point(
+            below.origin.x + below.size.width * 0.5,
+            below.bottom() - px(4.0),
+        );
+        begin_drag(&mut shell, from, below);
+        let d = shell.dump();
+        let number = (0..=5).find(|n| painted(&d, &format!("merge-drag-number:{n}")));
+        gaps.push(json!([
+            painted(&d, "merge-drag-gap"),
+            number,
+            numbers(&d)[4]
+        ]));
+        shell.key("escape");
+        shell.next_frames(2);
+        release_drag(&mut shell, below);
+    }
+
+    let mut one_held = two_held.clone();
+    one_held.in_line[2].state = MergeEntryState::Waiting { place: 3 };
+    let d = show(&mut shell, &one_held);
+    let (cleared_numbers, cleared_tags, cleared_pill) = (numbers(&d), tags(&d), pill(&one_held));
+    j.guard(
+        "the numbers read as merge order: a held card has none, and takes its own back once it carries on",
+        held_numbers == [Some(1), Some(2), None, None, Some(3)]
+            && held_tags
+                == [Some("CHECKING 1"), Some("CHECKING 2"), None, None, Some("MERGE 3")]
+                    .map(|t| t.map(str::to_string))
+            && held_pill == "Queue 3"
+            && gaps == [json!([true, 3, null]), json!([true, null, 3])]
+            && cleared_numbers == [Some(1), Some(2), Some(3), None, Some(4)]
+            && cleared_tags[2].as_deref() == Some("MERGE 3")
+            && cleared_tags[4].as_deref() == Some("MERGE 4")
+            && cleared_pill == "Queue 4",
+        json!({ "held": held_numbers, "tags": held_tags, "pill": held_pill, "gaps": gaps,
+            "cleared": cleared_numbers, "clearedTags": cleared_tags, "clearedPill": cleared_pill }),
+    );
+
+    let earlier = MergeEntryState::Failed {
+        check: "cargo test".to_string(),
+        output_tail: "failed".to_string(),
+        since: held_at,
+    };
+    let mut again = two_held.clone();
+    again.in_line[2].last_failure = Some(earlier);
+    let while_red = foot_of(&again, 2);
+    again.in_line[2].state = MergeEntryState::Waiting { place: 3 };
+    again.in_line[2].github_checks_pending = true;
+    let while_running = foot_of(&again, 2);
+    let detail = format!("card-merge-detail:{}", ws[2].id);
+    let running_opens = painted(&show(&mut shell, &again), &detail);
+    again.in_line[2].github_checks_pending = false;
+    let once_ended = foot_of(&again, 2);
+    let ended_opens = painted(&show(&mut shell, &again), &detail);
+    j.guard(
+        "a red check shows first, then the checks it waits for, and its earlier result only after them",
+        while_red == "Checks failing: lint"
+            && while_running == "GitHub checks"
+            && once_ended == "Check failed"
+            && !running_opens
+            && ended_opens,
+        json!({ "red": while_red, "running": while_running, "ended": once_ended,
+            "opens": [running_opens, ended_opens] }),
+    );
+
+    seed_merge_state(&mut shell, None);
+
     j.step("live engine: right-click joins the line, announces MergeLineChanged, and updates board order and sidebar MERGE chips");
     shell.wait(SETTLE, |d| {
         d["shell"]["board"]["mergeLine"]["enabled"] == true
@@ -3007,6 +3138,61 @@ fn gpui_merge_line() {
     let (empty_output_opened, _) = shell.wait(SETTLE, |d| painted(d, "merge-detail"));
     shell.key("escape");
     shell.wait(SETTLE, |d| !painted(d, "merge-detail"));
+
+    let held_card = format!("card:{}", ws[3].id);
+    let mut held = |block: MergeBlock, detail: &str| {
+        let mut line = sample_main_line(&project, &ws, now12);
+        line.in_line[3].state = MergeEntryState::Blocked {
+            block,
+            detail: detail.to_string(),
+            since: now12,
+        };
+        let foot = hyprlayer_desktop::state::merge_line::merge_foot(
+            hyprlayer_desktop::state::merge_line::find_entry(&[line.clone()], &ws[3].id)
+                .expect("the held entry"),
+            now12,
+        );
+        seed_merge_state(
+            &mut shell,
+            Some(TestMergeState {
+                enabled: true,
+                lines: HashMap::from([(project.clone(), vec![line])]),
+                previews: HashMap::new(),
+                methods: HashMap::from([(project.clone(), MergeMethod::Squash)]),
+                refuse_next: None,
+                actions: Vec::new(),
+            }),
+        );
+        shell.next_frames(3);
+        let height = shell
+            .bounds_of(&held_card)
+            .map(|b| f32::from(b.size.height));
+        let card = shell.bounds_of(&held_card);
+        let count = shell.bounds_of(&format!("card-merge-more:{}", ws[3].id));
+        let whole = card.zip(count).map(|(card, count)| {
+            f32::from(count.size.width) > 8.0 && count.right() <= card.right() - px(40.0)
+        });
+        (foot.text, height, whole)
+    };
+    let (_, one_line_height, _) = held(MergeBlock::NeedsReview, "");
+    let (one_red, _, one_count) = held(MergeBlock::ChecksFailing, "lint");
+    let long = "integration tests on every supported platform (ubuntu-latest, stable, release)";
+    let (_, long_height, _) = held(MergeBlock::ChecksFailing, long);
+    let (three_red, count_height, three_count) =
+        held(MergeBlock::ChecksFailing, &format!("{long}\nlint\nunit"));
+    let held_card_ok = one_red == "Checks failing: lint"
+        && three_red == format!("Checks failing: {long}")
+        && one_count.is_none()
+        && three_count == Some(true)
+        && one_line_height.is_some()
+        && one_line_height == long_height
+        && one_line_height == count_height;
+    j.guard(
+        "a held card names its failing check, counts the others and stays as tall with a long name",
+        held_card_ok,
+        json!({ "one": one_red, "three": three_red, "count": three_count,
+            "sameHeight": one_line_height == long_height && one_line_height == count_height }),
+    );
 
     let conflict_files = vec![
         "src/checkout/session.ts".to_string(),

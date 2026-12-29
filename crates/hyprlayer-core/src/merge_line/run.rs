@@ -3,13 +3,26 @@ use std::collections::HashMap;
 use hyprlayer_models::{MergeApproval, MergeBlock, MergeMethod, MergeRefusal, MergeStop};
 
 use super::{
-    Ask, Check, Entry, Group, Line, Note, Owe, Phase, Shown, Status, Stop, WentOut, refused,
+    Ask, Awaits, Check, Entry, Group, Line, Note, Owe, Phase, Shown, Status, Stop, WentOut, refused,
 };
 use crate::error::{CoreError, Result};
-use crate::pr::{ChecksState, MergeCommit, MergeState, PrState, PrStatus, ReviewDecision};
+use crate::pr::{
+    CheckBucket, ChecksState, MergeCommit, MergeState, PrState, PrStatus, ReviewDecision,
+};
 
 const REFUSED_RETRY_MS: f64 = 60.0 * 60.0 * 1000.0;
+// WHY: GitHub lists no checks for a new commit until they are created.
+const FIRST_CHECK_MS: f64 = 60.0 * 1000.0;
 const KEEP_MERGED_MS: f64 = 24.0 * 60.0 * 60.0 * 1000.0;
+
+pub fn red_checks(s: &PrStatus) -> Vec<&str> {
+    s.checks
+        .list
+        .iter()
+        .filter(|c| matches!(c.bucket, CheckBucket::Fail | CheckBucket::Cancel))
+        .map(|c| c.name.as_str())
+        .collect()
+}
 
 pub fn status_fingerprint(s: &PrStatus) -> String {
     format!(
@@ -25,6 +38,25 @@ pub enum Ready {
     Blocked(MergeBlock, String),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SeenChecks {
+    Red,
+    Running,
+    Missing,
+    Ended,
+}
+
+impl SeenChecks {
+    pub fn of(s: &PrStatus) -> Self {
+        match s.checks.state {
+            _ if !red_checks(s).is_empty() => SeenChecks::Red,
+            ChecksState::Pending => SeenChecks::Running,
+            ChecksState::None => SeenChecks::Missing,
+            ChecksState::Passing | ChecksState::Failing => SeenChecks::Ended,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Seen {
     pub head: String,
@@ -33,7 +65,7 @@ pub struct Seen {
     pub url: String,
     pub title: String,
     pub ready: Ready,
-    pub checks_pending: bool,
+    pub checks: SeenChecks,
     pub facts: String,
     pub own: bool,
 }
@@ -86,8 +118,41 @@ impl Entry {
                         .is_some_and(|o| o.facts != seen.facts)
                     || now >= since + wait
             }
-            Status::Blocked { .. } => !matches!(seen.ready, Ready::Blocked(..)),
+            Status::Blocked { block, .. } => match &seen.ready {
+                Ready::Blocked(MergeBlock::ChecksFailing, _) => *block != MergeBlock::ChecksFailing,
+                Ready::Blocked(..) => false,
+                Ready::Yes | Ready::NotYet => true,
+            },
             Status::Held { .. } | Status::Waiting | Status::Merged { .. } => false,
+        }
+    }
+
+    fn still_awaits(&self, seen: &Seen, now: f64) -> Awaits {
+        let held = seen.checks == SeenChecks::Red
+            || self.awaits != Awaits::Nothing
+            || matches!(
+                self.status,
+                Status::Blocked {
+                    block: MergeBlock::ChecksFailing,
+                    ..
+                }
+            );
+        match (seen.checks, &self.awaits) {
+            _ if !held => Awaits::Nothing,
+            (SeenChecks::Red | SeenChecks::Running, _) => Awaits::Checks,
+            (SeenChecks::Ended, _) => Awaits::Nothing,
+            (SeenChecks::Missing, first @ Awaits::FirstCheck { head, since })
+                if *head == seen.head =>
+            {
+                match now >= since + FIRST_CHECK_MS {
+                    true => Awaits::Nothing,
+                    false => first.clone(),
+                }
+            }
+            (SeenChecks::Missing, _) => Awaits::FirstCheck {
+                head: seen.head.clone(),
+                since: now,
+            },
         }
     }
 
@@ -151,7 +216,8 @@ impl Line {
                 e.base_ref.clone_from(&s.base_ref);
                 e.url.clone_from(&s.url);
                 e.title.clone_from(&s.title);
-                e.checks_pending = s.checks_pending;
+                e.awaits = e.still_awaits(s, now);
+                e.checks_pending = s.checks == SeenChecks::Running || e.awaits != Awaits::Nothing;
                 if s.own {
                     e.trusted = Some(s.head.clone());
                 }
@@ -189,8 +255,8 @@ impl Line {
                 _ => self.leave(&id, now),
             }
         }
-        self.block(seen, now);
         self.bring_back(seen, now);
+        self.block(seen, now);
         let fresh = self.group.as_ref().is_none_or(|group| {
             group.onto == onto
                 && group
@@ -204,12 +270,16 @@ impl Line {
     }
 
     fn block(&mut self, seen: &HashMap<u32, Seen>, now: f64) {
+        let red = |s: &Seen| matches!(s.ready, Ready::Blocked(MergeBlock::ChecksFailing, _));
         let blocked: Vec<(String, MergeBlock, String, WentOut)> = self
             .entries
             .iter()
             .filter(|e| !self.merging(&e.workstream_id))
             .filter_map(|e| {
                 let s = seen.get(&e.pr)?;
+                if red(s) && matches!(e.status, Status::Conflict { .. }) {
+                    return None;
+                }
                 let off_target = e.base_ref != self.target;
                 let (block, detail) = match &s.ready {
                     _ if off_target && e.was_on.is_none() && self.below(e).is_none() => (
@@ -223,22 +293,32 @@ impl Line {
             })
             .collect();
         for (id, block, detail, at) in blocked {
+            let keeps_place = block == MergeBlock::ChecksFailing;
+            let since = match self.entry(&id).map(|e| &e.status) {
+                Some(Status::Blocked { since, .. }) if keeps_place => *since,
+                _ => now,
+            };
             let status = Status::Blocked {
                 block,
                 detail,
-                since: now,
+                since,
             };
-            self.send_out(&id, status, at, false, now);
+            match keeps_place {
+                true => self.hold_for_checks(&id, status, at),
+                false => self.send_out(&id, status, at, false, now),
+            }
         }
     }
 
     fn bring_back(&mut self, seen: &HashMap<u32, Seen>, now: f64) {
         for e in self.entries.iter_mut() {
             if let Some(s) = seen.get(&e.pr)
-                && matches!(e.status, Status::Conflict { .. })
+                && matches!(e.status, Status::Conflict { .. } | Status::Blocked { .. })
                 && e.may_return(s, now)
             {
+                let prior = e.prior.take();
                 e.waits_again();
+                e.prior = prior;
             }
         }
         while let Some(at) = self.out.iter().position(|e| {
@@ -315,14 +395,29 @@ impl Line {
     }
 
     pub fn keep_conflicted(&mut self, id: &str, files: Vec<String>, at: WentOut, now: f64) {
+        let Some(with) = self.entry(id).map(|e| e.was_on.clone()) else {
+            return;
+        };
+        let status = Status::Conflict {
+            with,
+            files,
+            since: now,
+        };
+        self.hold_in_place(id, status, at, true);
+    }
+
+    fn hold_for_checks(&mut self, id: &str, status: Status, at: WentOut) {
+        let prior = self.entry(id).and_then(|e| e.prior.clone());
+        self.hold_in_place(id, status, at, false);
+        if let Some(e) = self.entries.iter_mut().find(|e| e.workstream_id == id) {
+            e.prior = prior;
+        }
+    }
+
+    fn hold_in_place(&mut self, id: &str, status: Status, at: WentOut, tell: bool) {
         self.void_group_of(&[id.to_string()]);
         if let Some(e) = self.entries.iter_mut().find(|e| e.workstream_id == id) {
-            let status = Status::Conflict {
-                with: e.was_on.clone(),
-                files,
-                since: now,
-            };
-            e.goes_out(status, at, true);
+            e.goes_out(status, at, tell);
         }
     }
 
@@ -335,7 +430,8 @@ impl Line {
                     Some(below) => ready.iter().any(|r| r.workstream_id == below.workstream_id),
                     None => e.base_ref == self.target,
                 };
-                if e.status == Status::Waiting && settled && base {
+                let free = e.status == Status::Waiting && e.awaits == Awaits::Nothing;
+                if free && settled && base {
                     ready.push(e);
                 }
                 ready
@@ -699,6 +795,7 @@ impl Line {
                 Status::Waiting if self.in_group(workstream_id) => {
                     pr.state != PrState::Open
                         || pr.is_draft
+                        || !red_checks(pr).is_empty()
                         || pr.base_ref_name != e.base_ref
                         || self.group.as_ref().is_some_and(|g| {
                             g.steps.iter().any(|s| {
@@ -731,6 +828,7 @@ impl Line {
                             .as_ref()
                             .is_some_and(|o| o.head != pr.head_ref_oid)
                 }
+                Status::Blocked { .. } => red_checks(pr).is_empty() || pr.state != PrState::Open,
                 _ => false,
             };
         }
@@ -759,7 +857,7 @@ impl Line {
                 Status::Blocked {
                     block: MergeBlock::ChecksFailing,
                     ..
-                } => pr.checks.state != ChecksState::Failing || pr.state != PrState::Open,
+                } => red_checks(pr).is_empty() || pr.state != PrState::Open,
                 Status::Blocked {
                     block: MergeBlock::Behind,
                     ..
