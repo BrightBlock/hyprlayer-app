@@ -471,6 +471,7 @@ impl AgentControlService<'_> {
                     },
                     turn_started_at: None,
                     tasks: row.tasks,
+                    stage: row.launch.stage,
                 });
             }
             Ok(stopped)

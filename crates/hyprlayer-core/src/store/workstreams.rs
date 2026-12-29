@@ -371,9 +371,9 @@ impl Db {
         id: &str,
         stage: Stage,
         current_ref: Option<&str>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let Some(to) = pipeline_rank(stage) else {
-            return Ok(());
+            return Ok(false);
         };
         self.with(|conn| {
             let tx = conn.unchecked_transaction()?;
@@ -383,21 +383,75 @@ impl Db {
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )?;
             let moved_to = current_ref.filter(|now| seen.as_deref().is_some_and(|s| s != *now));
-            if let Some(now) = moved_to {
+            let changed = if let Some(now) = moved_to {
                 tx.execute(
                     "UPDATE workstreams SET stage = ?2, observed_ref = ?3, observed_pr_number = NULL,
                         observed_pr_state = NULL, observed_pr_head = NULL, observed_pr_tip = NULL,
                         updated_at = ?4
                      WHERE id = ?1",
                     params![id, stage.as_str(), now, now_ms()],
-                )?;
+                )? > 0
             } else if pipeline_rank(Stage::parse(&from)).is_none_or(|rank| rank < to) {
                 tx.execute(
                     "UPDATE workstreams SET stage = ?2, updated_at = ?3 WHERE id = ?1",
                     params![id, stage.as_str(), now_ms()],
-                )?;
-            }
-            tx.commit()
+                )? > 0
+            } else {
+                false
+            };
+            tx.commit()?;
+            Ok(changed)
+        })
+    }
+
+    pub fn resume_workstream_building(
+        &self,
+        id: &str,
+        stage: Stage,
+        parent_session_id: Option<&str>,
+    ) -> Result<bool> {
+        let lead_parent = match stage {
+            Stage::Implement => None,
+            Stage::General => match parent_session_id {
+                Some(parent) => Some(parent),
+                None => return Ok(false),
+            },
+            _ => return Ok(false),
+        };
+        self.with(|conn| {
+            let changed = match lead_parent {
+                None => conn.execute(
+                    "UPDATE workstreams SET stage = ?2, updated_at = ?3
+                     WHERE id = ?1 AND lead = 0 AND stage = ?4
+                       AND pr_number IS NULL AND observed_pr_state IS NULL",
+                    params![
+                        id,
+                        Stage::Implement.as_str(),
+                        now_ms(),
+                        Stage::Validate.as_str(),
+                    ],
+                )?,
+                Some(parent) => conn.execute(
+                    "UPDATE workstreams SET stage = ?2, updated_at = ?3
+                     WHERE id = ?1 AND lead = 0 AND stage = ?4
+                       AND pr_number IS NULL AND observed_pr_state IS NULL
+                       AND EXISTS (
+                           SELECT 1 FROM sessions p
+                           JOIN workstreams pw ON pw.id = p.workstream_id
+                           WHERE p.id = ?5 AND p.origin = ?6
+                             AND pw.project_path = workstreams.project_path
+                       )",
+                    params![
+                        id,
+                        Stage::Implement.as_str(),
+                        now_ms(),
+                        Stage::Validate.as_str(),
+                        parent,
+                        super::sessions::LEAD_ORIGIN,
+                    ],
+                )?,
+            };
+            Ok(changed > 0)
         })
     }
 

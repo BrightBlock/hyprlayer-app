@@ -187,6 +187,25 @@
       "guards": [
         {
           "evidence": {
+            "backToVal": "validate",
+            "bothWorking": "build",
+            "commitStep": "validate",
+            "commitWorking": true,
+            "revertedBuild": "build",
+            "storedStage": "implement",
+            "userGeneralStep": "validate",
+            "valWorking": "validate"
+          },
+          "guard": "Running shows validate for a working validator even while a person's General chat works, build when Lead building overlaps or resumes after validation, and validate (not build) for a working commit agent",
+          "ok": true
+        }
+      ],
+      "step": "the Running strip shows validate while a validator works, build while building resumes or overlaps, and never build for commit"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "clipboard": [
               "https://claude.ai/code/session_e2e_lead"
             ],
@@ -294,6 +313,14 @@
           },
           "guard": "it adopts the one that exited meanwhile too, without relaunching it",
           "ok": true
+        },
+        {
+          "evidence": {
+            "step": "validate",
+            "working": true
+          },
+          "guard": "a working validate PTY agent shows validate in the Lead's Running strip",
+          "ok": true
         }
       ],
       "step": "an agent's PTY spawn opens a background tab here; closed, the sessions button lists it, and one spawned while the link was down is adopted on reconnect"
@@ -382,7 +409,7 @@
             "ask": "E2E_AFTER",
             "ended": true,
             "restored": true,
-            "rows": 16
+            "rows": 18
           },
           "guard": "the expanded dock shows the ended Lead's transcript, not a spinner, and typing stayed in the ask bar",
           "ok": true

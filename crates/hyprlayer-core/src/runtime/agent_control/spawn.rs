@@ -869,6 +869,7 @@ impl AgentControlService<'_> {
                     permission_mode: Some(permission_mode_flag(mode).to_string()),
                     effort,
                     first_prompt: stage_prompt.clone(),
+                    stage,
                 },
                 cols,
                 rows,
@@ -917,6 +918,7 @@ impl AgentControlService<'_> {
                 status: Default::default(),
                 turn_started_at: None,
                 tasks: None,
+                stage,
             },
             |s| s.agent.clone(),
         );
@@ -941,7 +943,12 @@ impl AgentControlService<'_> {
             let text = self
                 .runtime
                 .sessions()
-                .pty_first_prompt(&check.workstream, engines::harness_of(&agent.engine_id), fp)
+                .pty_first_prompt(
+                    &check.workstream,
+                    engines::harness_of(&agent.engine_id),
+                    fp,
+                    Some(&identity.caller),
+                )
                 .await;
             Some(format!(
                 "{text}\n\n{}\n\n{}",
@@ -1004,7 +1011,7 @@ impl AgentControlService<'_> {
         self.check_unhooked_input(identity, holds_mode(&target))
             .await?;
         let label = self.caller_label(identity).await;
-        let text = pipeline::headed(&header(identity, &label), text);
+        let headed = pipeline::headed(&header(identity, &label), text);
         let agents = &self.runtime.pty_agents;
         let _input = target.input.lock().await;
         // Read under the lock: a bar change or message that held it may have moved the agent on.
@@ -1033,9 +1040,9 @@ impl AgentControlService<'_> {
         }
         let delivery = if interrupted
             || agents.holds(terminal_id)
-            || waits_for_idle(agents, terminal_id, &text)
+            || waits_for_idle(agents, terminal_id, &headed)
         {
-            if agents.hold(terminal_id, text) == Some(true) {
+            if agents.hold(terminal_id, headed) == Some(true) {
                 tokio::spawn(deliver_held(
                     self.runtime.pty_agents.clone(),
                     terminal_id.to_string(),
@@ -1048,11 +1055,31 @@ impl AgentControlService<'_> {
         } else {
             // Before the write, so a fast `UserPromptSubmit` settles it rather than racing it.
             agents.owe_prompt(terminal_id, PROMPT_ACK);
-            paste(agents, terminal_id, &target.session, &text).await?;
+            paste(agents, terminal_id, &target.session, &headed).await?;
             MessageDelivery::Sent
         };
         if !identity.lead {
             self.record_hop(terminal_id).await;
+        }
+        if let Err(e) = self
+            .runtime
+            .workstreams()
+            .resume_building_from_message(
+                &target.agent.workstream_id,
+                target.agent.stage.unwrap_or(Stage::General),
+                target
+                    .agent
+                    .spawned_by
+                    .as_ref()
+                    .and_then(AgentCaller::session_id),
+                text,
+            )
+            .await
+        {
+            tracing::warn!(
+                "workstream {}: stage not reverted: {e}",
+                target.agent.workstream_id
+            );
         }
         Ok(delivery)
     }
@@ -1073,14 +1100,27 @@ impl AgentControlService<'_> {
                 .await?;
         }
         let label = self.caller_label(identity).await;
-        let text = pipeline::headed(&header(identity, &label), text);
+        let headed = pipeline::headed(&header(identity, &label), text);
         match self
-            .resume_pty(terminal_id, ResumeCause::Message(text))
+            .resume_pty(terminal_id, ResumeCause::Message(headed))
             .await?
         {
             Resumed::Launched => {
                 if !identity.lead {
                     self.record_hop(terminal_id).await;
+                }
+                if let Err(e) = self
+                    .runtime
+                    .workstreams()
+                    .resume_building_from_message(
+                        &row.workstream_id,
+                        row.launch.stage.unwrap_or(Stage::General),
+                        row.spawned_by.as_ref().and_then(AgentCaller::session_id),
+                        text,
+                    )
+                    .await
+                {
+                    tracing::warn!("workstream {}: stage not reverted: {e}", row.workstream_id);
                 }
                 Ok(Some(MessageDelivery::Sent))
             }

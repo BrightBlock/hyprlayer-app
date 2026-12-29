@@ -1101,6 +1101,7 @@ pub async fn launch_pty(
                 permission_mode: None,
                 effort: None,
                 first_prompt: None,
+                stage: None,
             },
             80,
             24,
