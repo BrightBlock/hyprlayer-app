@@ -295,8 +295,11 @@ impl SessionModel {
             // Not attempt 1: a failed restart or rewind leaves the session idle rather than resuming it.
             Msg::Restarted(resend, Err(error)) => {
                 self.step(cx, |e, ctx| {
+                    // WHY: a message a sign-in stopped is in the chat, and Retry sends it again.
+                    let stopped = store::message_stopped_by_auth(&e.view.items);
+                    let unsent = resend.filter(|m| stopped.is_none_or(|s| s.text != m.text));
                     let mut effects = store::attach_failed(e, error, 0, ctx);
-                    effects.extend(resend.map(|unsent| store::Effect::Returned(vec![unsent])));
+                    effects.extend(unsent.map(|m| store::Effect::Returned(vec![m])));
                     effects
                 });
             }

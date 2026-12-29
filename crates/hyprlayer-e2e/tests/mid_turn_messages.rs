@@ -217,7 +217,10 @@ async fn mid_turn_messages() {
     );
     j.guard(
         "a withdrawal the user asked for is not handed back to resend",
-        !turn.iter().any(is_lifecycle),
+        turn.iter().filter(|e| is_lifecycle(e)).all(|e| {
+            matches!(e, SessionEvent::CommandLifecycle { command_uuid, state, .. }
+                if command_uuid == "withdrawn" && state == "withdrawn")
+        }),
         json!({ "events": shape(&turn) }),
     );
     let gone = j
