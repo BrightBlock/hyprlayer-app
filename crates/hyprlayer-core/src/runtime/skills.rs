@@ -741,7 +741,8 @@ impl SkillService<'_> {
             }
         })?;
         if !(200..300).contains(&response.status) {
-            return Err(CoreError::SkillFetchFailed {
+            return Err(CoreError::SkillSourceRefused {
+                status: response.status,
                 detail: format!("skills.sh answered {}", response.status),
             });
         }
@@ -760,7 +761,8 @@ impl SkillService<'_> {
             }
         })?;
         if !(200..300).contains(&response.status) {
-            return Err(CoreError::SkillFetchFailed {
+            return Err(CoreError::SkillSourceRefused {
+                status: response.status,
                 detail: format!("skills.sh answered {}", response.status),
             });
         }

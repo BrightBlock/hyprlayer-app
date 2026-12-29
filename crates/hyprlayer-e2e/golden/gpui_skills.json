@@ -341,6 +341,11 @@
       "guards": [
         {
           "evidence": {
+            "afterMore": [
+              "code/skill-src/demo",
+              "code/skill-src/other",
+              "code/skill-src/third"
+            ],
             "leaderboard": [
               "code/skill-src/demo",
               "code/skill-src/other"
@@ -349,6 +354,7 @@
               "global:demo",
               "project:other"
             ],
+            "noTabs": true,
             "pick": {
               "files": 1,
               "id": "code/skill-src/other",
@@ -357,12 +363,19 @@
               "preview": "ready",
               "tab": "instructions"
             },
+            "refusal": {
+              "code": "skill_source_refused",
+              "message": "The skill source refused the request (HTTP 400).",
+              "remedy": null
+            },
             "scope": "project",
             "search": [
               "code/skill-src/other"
-            ]
+            ],
+            "spinRedraws": 0,
+            "turning": true
           },
-          "guard": "the stub's rows show, the pick previews and installs into the project, and shows Installed",
+          "guard": "the stub's rows show, the wheel turns without redraws, refusal retries, Load more pages, and a pick installs",
           "ok": true
         }
       ],

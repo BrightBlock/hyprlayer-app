@@ -606,9 +606,30 @@
                 }
               ]
             },
-            "request": "GET /api/skills/trending/1 HTTP/1.1"
+            "request": "GET /api/skills/all-time/1 HTTP/1.1"
           },
           "guard": "a leaderboard page maps rows and paging",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "hot": {
+              "code": "skill_source_refused",
+              "message": "The skill source refused the request (HTTP 400).",
+              "remedy": null
+            },
+            "search": {
+              "code": "skill_source_refused",
+              "message": "The skill source refused the request (HTTP 503).",
+              "remedy": null
+            },
+            "trending": {
+              "code": "skill_source_refused",
+              "message": "The skill source refused the request (HTTP 400).",
+              "remedy": null
+            }
+          },
+          "guard": "a skill source HTTP refusal states the refusal plainly with no connection remedy",
           "ok": true
         },
         {

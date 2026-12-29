@@ -8,7 +8,7 @@ use std::sync::Arc;
 use gpui::Focusable as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, Entity, EventEmitter, FontWeight,
+    AnyElement, App, AppContext as _, ClickEvent, Context, Entity, EventEmitter,
     InteractiveElement as _, IntoElement, ParentElement as _, Render,
     StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, div,
 };
@@ -21,7 +21,7 @@ use hyprlayer_core::skill_sources::{
 };
 use hyprlayer_models::{SkillScope, SkillTarget, StepStatus};
 use hyprlayer_ui::badge::{Tone, badge};
-use hyprlayer_ui::dialog::{Size, sized};
+use hyprlayer_ui::dialog::{Size, footer as dialog_footer, sized};
 use hyprlayer_ui::icon::Key;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{Ground, tokens};
@@ -29,16 +29,16 @@ use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{Value, json};
 
-use super::widgets::{dim_label, preview_file_row, step_list, step_row};
+use super::widgets::{preview_file_row, step_list, step_row};
 use super::{
     Place, Refresh, SkillLibrary, TARGETS, call_in, format_elapsed, scope_key, source_line,
     target_label,
 };
 use crate::error::UiError;
 use crate::features::workshop::chrome::{
-    Btn, Segment, callout, card, error_note, segmented, text_input, toggle_row,
+    Btn, Segment, callout, error_note, segmented, text_input, toggle_row,
 };
-use crate::format::plural;
+use crate::format::{format_bytes, plural};
 use crate::query::{Query, fetch};
 use crate::services::Services;
 
@@ -142,6 +142,13 @@ fn trust_line(preview: &SkillInstallPreview) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" "))
 }
 
+fn section_label(label: &str, cx: &App) -> gpui::Div {
+    div()
+        .typed(Type::Label)
+        .text_color(tokens(cx).ink_dim)
+        .child(label.to_uppercase())
+}
+
 fn change_summary(changes: &SkillChanges, cx: &App) -> AnyElement {
     let t = tokens(cx);
     let groups = [
@@ -160,17 +167,31 @@ fn change_summary(changes: &SkillChanges, cx: &App) -> AnyElement {
             .relative()
             .flex()
             .flex_col()
-            .gap(zpx(4.0))
-            .child(dim_label(line, cx))
-            .children(groups.iter().flat_map(|(_, files)| {
-                files.iter().map(move |f| {
-                    div()
-                        .truncate()
-                        .typed(Type::Meta)
-                        .text_color(t.ink)
-                        .child(f.clone())
-                })
-            })),
+            .gap(zpx(6.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(zpx(8.0))
+                    .child(section_label("Changes", cx))
+                    .child(div().typed(Type::Meta).text_color(t.ink_dim).child(line)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(zpx(2.0))
+                    .children(groups.iter().flat_map(|(_, files)| {
+                        files.iter().map(move |f| {
+                            div()
+                                .truncate()
+                                .typed(Type::Meta)
+                                .text_color(t.ink)
+                                .child(f.clone())
+                        })
+                    })),
+            ),
     )
     .into_any_element()
 }
@@ -219,6 +240,10 @@ impl InstallFlow {
             Run::Done(report) => Some(report),
             _ => None,
         }
+    }
+
+    pub fn token_spent(&self) -> bool {
+        matches!(self.run, Run::Done(_) | Run::Failed(_))
     }
 
     fn conflict(&self, scope: SkillScope) -> Option<&SkillConflict> {
@@ -318,6 +343,9 @@ impl InstallFlow {
         let t = tokens(cx);
         div()
             .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(zpx(3.0))
             .child(
                 div()
                     .truncate()
@@ -332,139 +360,204 @@ impl InstallFlow {
                     .text_color(t.ink_dim)
                     .child(source_line(&self.preview)),
             )
+            .when(!self.preview.description.trim().is_empty(), |el| {
+                el.child(
+                    div()
+                        .mt(zpx(2.0))
+                        .line_clamp(2)
+                        .text_ellipsis()
+                        .typed(Type::Ui)
+                        .text_color(t.ink_2)
+                        .child(self.preview.description.trim().to_string()),
+                )
+            })
             .into_any_element()
     }
 
-    fn render_form(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_options(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.mode != Mode::Add {
+            return None;
+        }
         let t = tokens(cx);
         let scope = self.scope();
-        let title = match self.mode {
-            Mode::Add => "Add to your skills".to_string(),
-            Mode::Replace { .. } => format!("{} skill", self.verb()),
-        };
-        let add_fields = (self.mode == Mode::Add).then(|| {
-            let segments = SCOPES
-                .into_iter()
-                .map(|s| {
-                    let enabled = self.enabled(s);
-                    Segment {
-                        id: format!("skill-install-scope:{}", scope_key(s)).into(),
-                        label: if s == SkillScope::Project {
-                            "This project".into()
-                        } else {
-                            "Global".into()
-                        },
-                        on: scope == Some(s),
-                        disabled: !enabled,
-                        on_click: Some(Box::new(
-                            cx.listener(move |this, _, _, cx| this.pick(s, cx)),
-                        )),
-                    }
-                })
-                .collect();
-            let note = scope
-                .and_then(|s| self.conflict(s))
-                .or_else(|| self.preview.conflicts.first());
-            let hint = match note {
-                Some(c) => Some(
-                    div()
-                        .typed(Type::Meta)
-                        .text_color(t.warn_ink)
-                        .child(conflict_line(&self.preview.name, c)),
-                ),
-                None => (scope == Some(SkillScope::Project)).then(|| {
-                    div().typed(Type::Meta).text_color(t.ink_dim).child(format!(
-                        "Lands in {} · commit it to share",
-                        self.place.name.as_deref().unwrap_or("the project")
+        let segments = SCOPES
+            .into_iter()
+            .map(|s| {
+                let enabled = self.enabled(s);
+                Segment {
+                    id: format!("skill-install-scope:{}", scope_key(s)).into(),
+                    label: if s == SkillScope::Project {
+                        "This project".into()
+                    } else {
+                        "Global".into()
+                    },
+                    on: scope == Some(s),
+                    disabled: !enabled,
+                    on_click: Some(Box::new(
+                        cx.listener(move |this, _, _, cx| this.pick(s, cx)),
+                    )),
+                }
+            })
+            .collect();
+        let note = scope
+            .and_then(|s| self.conflict(s))
+            .or_else(|| self.preview.conflicts.first());
+        let hint = match note {
+            Some(c) => div()
+                .typed(Type::Ui)
+                .text_color(t.warn_ink)
+                .child(conflict_line(&self.preview.name, c)),
+            None => match scope {
+                Some(SkillScope::Project) => {
+                    div().typed(Type::Ui).text_color(t.ink_dim).child(format!(
+                        "Saves into {} — commit to share with your team.",
+                        self.place.name.as_deref().unwrap_or("this project")
                     ))
-                }),
-            };
-            [
+                }
+                Some(SkillScope::Global) => div()
+                    .typed(Type::Ui)
+                    .text_color(t.ink_dim)
+                    .child("Saves in your Hyprlayer config — available in every project."),
+                None => div()
+                    .typed(Type::Ui)
+                    .text_color(t.warn_ink)
+                    .child("No install destination is available."),
+            },
+        };
+        let target_rows: Vec<AnyElement> = TARGETS
+            .into_iter()
+            .map(|target| {
+                let on = self.targets.contains(&target);
                 div()
+                    .h(zpx(38.0))
+                    .px(zpx(12.0))
                     .flex()
-                    .flex_col()
-                    .gap(zpx(6.0))
-                    .child(dim_label("Install to", cx))
+                    .items_center()
                     .child(
-                        div()
-                            .flex()
-                            .child(segmented(segments, false, Ground::Panel, cx)),
-                    )
-                    .children(hint),
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(zpx(4.0))
-                    .child(dim_label("For these agents", cx))
-                    .children(TARGETS.into_iter().map(|target| {
-                        let on = self.targets.contains(&target);
                         toggle_row(
                             format!("skill-install-target:{}", target.as_str()),
                             target_label(target),
                             on,
                             cx,
                         )
-                        .on_click(cx.listener(move |this, _, _, cx| this.toggle_target(target, cx)))
-                    })),
-            ]
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.toggle_target(target, cx)),
+                        ),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        let targets_hint = self.targets.is_empty().then(|| {
+            div()
+                .typed(Type::Ui)
+                .text_color(t.warn_ink)
+                .child("Pick at least one agent to link this skill to.")
         });
-        let trust =
-            trust_line(&self.preview).map(|trust| callout(Tone::Warn, Key::Warning, trust, cx));
-        let failed = match &self.run {
-            Run::Failed(e) => Some(e.clone()),
-            _ => None,
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(zpx(16.0))
+                .pt(zpx(12.0))
+                .border_t_1()
+                .border_color(t.edge.opacity(0.6))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(zpx(6.0))
+                        .child(section_label("Install to", cx))
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .rounded(zpx(4.0))
+                                .border_1()
+                                .border_color(t.edge)
+                                .child(segmented(segments, true, Ground::Panel, cx).flex_1()),
+                        )
+                        .child(hint),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(zpx(6.0))
+                        .child(section_label("Link for agents", cx))
+                        .child(step_list(target_rows, cx))
+                        .children(targets_hint),
+                )
+                .into_any_element(),
+        )
+    }
+
+    pub fn render_footer(
+        flow: &Entity<Self>,
+        done_id: &'static str,
+        on_cancel: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+        on_done: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+        cx: &App,
+    ) -> AnyElement {
+        let state = flow.read(cx);
+        if state.report().is_some() {
+            return div()
+                .w_full()
+                .flex()
+                .justify_end()
+                .child(Btn::new(done_id, "Done").primary().render(on_done, cx))
+                .into_any_element();
+        }
+        let busy = state.busy();
+        let failed = matches!(state.run, Run::Failed(_));
+        let scope = state.scope();
+        let blocked = scope.is_none() || (state.mode == Mode::Add && state.targets.is_empty());
+        let label = match state.mode {
+            Mode::Add => "Add to skills",
+            Mode::Replace { .. } => state.verb(),
         };
-        let action = if failed.is_some() {
-            Btn::new("skill-install-again", "Preview again").render(
-                cx.listener(|_, _, _, cx| cx.emit(FlowEvent::PreviewAgain)),
-                cx,
-            )
+        let cancel = Btn::new("skill-install-cancel", "Cancel")
+            .disabled(busy)
+            .render(on_cancel, cx);
+        let action = if failed {
+            let flow = flow.clone();
+            Btn::new("skill-install-again", "Preview again")
+                .primary()
+                .render(
+                    move |_, _, cx| {
+                        flow.update(cx, |_, cx| cx.emit(FlowEvent::PreviewAgain));
+                    },
+                    cx,
+                )
         } else {
-            let label = match self.mode {
-                Mode::Add => "Add to skills",
-                Mode::Replace { .. } => self.verb(),
-            };
-            let blocked = scope.is_none() || (self.mode == Mode::Add && self.targets.is_empty());
+            let flow = flow.clone();
             Btn::new("skill-install-submit", label)
                 .primary()
-                .busy(self.busy())
+                .busy(busy)
                 .disabled(blocked)
                 .render(
-                    cx.listener(|this, _, window, cx| this.install(window, cx)),
+                    move |_, window, cx| {
+                        flow.update(cx, |f, cx| f.install(window, cx));
+                    },
                     cx,
                 )
         };
-        // `space-y-3` is each child's bottom margin, and `CardTitle`'s `mb-0` drops the title's.
-        card(cx)
-            .flex()
-            .flex_col()
-            .gap(zpx(12.0))
-            .child(
-                div()
-                    .mb(zpx(-12.0))
-                    .typed(Type::Body)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(t.ink)
-                    .child(title),
-            )
-            .children(add_fields.into_iter().flatten())
-            .children(trust)
-            .children(
-                failed
-                    .as_ref()
-                    .map(|e| error_note("skill-install-error", e, None, cx)),
-            )
-            .child(div().flex().justify_end().child(action))
-            .into_any_element()
+        dialog_footer(cancel, action).into_any_element()
     }
 
     fn render_files(&self, cx: &App) -> AnyElement {
+        let t = tokens(cx);
+        let total_bytes: f64 = self.preview.files.iter().map(|f| f.bytes).sum();
+        let summary = format!(
+            "{} · {}",
+            plural(self.preview.files.len(), "file"),
+            format_bytes(total_bytes)
+        );
         let rows: Vec<AnyElement> = self
             .preview
             .files
             .iter()
             .map(|f| {
-                preview_file_row(&f.rel_path, f.bytes, f.script || f.executable, false, cx)
+                preview_file_row(&f.rel_path, f.bytes, f.script || f.executable, true, cx)
                     .px(zpx(12.0))
                     .into_any_element()
             })
@@ -473,14 +566,19 @@ impl InstallFlow {
             .flex()
             .flex_col()
             .gap(zpx(6.0))
-            .child(dim_label(
-                format!("Files · {}", self.preview.files.len()),
-                cx,
-            ))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(zpx(8.0))
+                    .child(section_label("Files", cx))
+                    .child(div().typed(Type::Meta).text_color(t.ink_dim).child(summary)),
+            )
             .child(
                 div()
                     .id("skill-install-files")
-                    .max_h(zpx(224.0))
+                    .max_h(zpx(180.0))
                     .overflow_y_scroll()
                     .rounded(zpx(6.0))
                     .child(step_list(rows, cx)),
@@ -568,20 +666,28 @@ impl Render for InstallFlow {
                     )),
             );
         }
-        let form = self.render_form(cx);
+        let options = self.render_options(cx);
         let changes = self.preview.changes.as_ref().map(|c| change_summary(c, cx));
         let files = self.render_files(cx);
+        let trust =
+            trust_line(&self.preview).map(|trust| callout(Tone::Warn, Key::Warning, trust, cx));
+        let failed = match &self.run {
+            Run::Failed(e) => Some(error_note("skill-install-error", e, None, cx)),
+            _ => None,
+        };
         tracked(
             "skill-install",
             div()
                 .relative()
                 .flex()
                 .flex_col()
-                .gap(zpx(12.0))
+                .gap(zpx(16.0))
                 .child(header)
-                .child(form)
+                .children(options)
                 .children(changes)
-                .child(files),
+                .child(files)
+                .children(trust)
+                .children(failed),
         )
     }
 }
@@ -902,22 +1008,7 @@ impl AddSkill {
 impl Render for AddSkill {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = match &self.step {
-            Step::Reviewing { flow, .. } => {
-                let done = flow.read(cx).report().is_some().then(|| {
-                    div().flex().justify_end().child(
-                        Btn::new("skill-add-done", "Done")
-                            .primary()
-                            .render(cx.listener(|this, _, window, cx| this.done(window, cx)), cx),
-                    )
-                });
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(zpx(12.0))
-                    .child(flow.clone())
-                    .children(done)
-                    .into_any_element()
-            }
+            Step::Reviewing { flow, .. } => flow.clone().into_any_element(),
             _ => self.render_form(cx),
         };
         tracked("skill-add", div().relative().child(body))
@@ -933,12 +1024,23 @@ pub fn open_add_dialog(add: Entity<AddSkill>, window: &mut Window, cx: &mut App)
             link.read(cx).focus_handle(cx).focus(window, cx);
         }
         let busy = add.read(cx).busy(cx);
+        let footer = add.read(cx).flow().cloned().map(|flow| {
+            let add_done = add.clone();
+            InstallFlow::render_footer(
+                &flow,
+                "skill-add-done",
+                |_, window, cx| window.close_dialog(cx),
+                move |_, window, cx| add_done.update(cx, |a, cx| a.done(window, cx)),
+                cx,
+            )
+        });
         sized(dialog, Size::Lg, window)
             .close_button(false)
             .title(hyprlayer_ui::dialog::title("Add skill"))
             .overlay_closable(!busy)
             .keyboard(!busy)
             .child(add.clone())
+            .when_some(footer, |d, f| d.footer(f))
     });
 }
 
@@ -957,7 +1059,6 @@ pub fn open_review_dialog(
     };
     hyprlayer_ui::dialog::open(window, cx, move |dialog, window, cx| {
         let busy = flow.read(cx).busy();
-        let finished = flow.read(cx).report().is_some();
         let closed = {
             let (library, flow) = (library.clone(), flow.clone());
             move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
@@ -965,78 +1066,72 @@ pub fn open_review_dialog(
                 let _ = library.update(cx, |l, cx| l.end_review(done, window, cx));
             }
         };
-        let done = finished.then(|| {
-            let library = library.clone();
-            div().w_full().flex().justify_end().child(
-                Btn::new("skill-review-done", "Done").primary().render(
-                    move |_, window, cx| {
-                        window.close_dialog(cx);
-                        let _ = library.update(cx, |l, cx| l.end_review(true, window, cx));
-                    },
-                    cx,
-                ),
-            )
-        });
+        let cancel_library = library.clone();
+        let done_library = library.clone();
+        let footer = InstallFlow::render_footer(
+            &flow,
+            "skill-review-done",
+            move |_, window, cx| {
+                window.close_dialog(cx);
+                let _ = cancel_library.update(cx, |l, cx| l.end_review(false, window, cx));
+            },
+            move |_, window, cx| {
+                window.close_dialog(cx);
+                let _ = done_library.update(cx, |l, cx| l.end_review(true, window, cx));
+            },
+            cx,
+        );
         sized(dialog, Size::Lg, window)
             .close_button(false)
             .title(hyprlayer_ui::dialog::title(title))
             .overlay_closable(!busy)
             .keyboard(!busy)
             .on_close(closed)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(zpx(12.0))
-                    .child(flow.clone())
-                    .children(done),
-            )
+            .child(flow.clone())
+            .footer(footer)
     });
 }
 
 /// The add dialog a skills.sh pick opens: the flow on its preview, then Done.
 pub fn open_pick_dialog(
     flow: Entity<InstallFlow>,
-    on_done: impl Fn(&mut Window, &mut App) + 'static,
+    on_close: impl Fn(bool, &mut Window, &mut App) + 'static,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let on_done = Rc::new(on_done);
+    let on_close = Rc::new(on_close);
     hyprlayer_ui::dialog::open(window, cx, move |dialog, window, cx| {
         let busy = flow.read(cx).busy();
-        let done = flow.read(cx).report().is_some().then(|| {
-            let on_done = on_done.clone();
-            div().w_full().flex().justify_end().child(
-                Btn::new("skill-pick-done", "Done").primary().render(
-                    move |_, window, cx| {
-                        window.close_dialog(cx);
-                        on_done(window, cx);
-                    },
-                    cx,
-                ),
-            )
-        });
         let closed = {
-            let (flow, on_done) = (flow.clone(), on_done.clone());
+            let (flow, on_close) = (flow.clone(), on_close.clone());
             move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                if flow.read(cx).report().is_some() {
-                    on_done(window, cx);
-                }
+                on_close(flow.read(cx).token_spent(), window, cx);
             }
         };
+        let cancel_flow = flow.clone();
+        let cancel_close = on_close.clone();
+        let done_close = on_close.clone();
+        let footer = InstallFlow::render_footer(
+            &flow,
+            "skill-pick-done",
+            move |_, window, cx| {
+                let spent = cancel_flow.read(cx).token_spent();
+                window.close_dialog(cx);
+                cancel_close(spent, window, cx);
+            },
+            move |_, window, cx| {
+                window.close_dialog(cx);
+                done_close(true, window, cx);
+            },
+            cx,
+        );
         sized(dialog, Size::Lg, window)
             .close_button(false)
             .title(hyprlayer_ui::dialog::title("Add skill"))
             .overlay_closable(!busy)
             .keyboard(!busy)
             .on_close(closed)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(zpx(12.0))
-                    .child(flow.clone())
-                    .children(done),
-            )
+            .child(flow.clone())
+            .footer(footer)
     });
 }

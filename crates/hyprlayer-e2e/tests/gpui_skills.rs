@@ -4,8 +4,11 @@
 //! Needs `--features gpui`.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+
+use tokio::sync::Notify;
 
 use hyprlayer_core::models::SkillScope;
 use hyprlayer_core::skill_sources::{SkillLockState, SkillLockStatus};
@@ -135,20 +138,27 @@ fn skill_source(sandbox: &Sandbox) -> PathBuf {
     src
 }
 
-/// Answers `/api/skills/...` with a leaderboard page and anything else with a search, logging
-/// each request line.
-async fn skills_sh_stub() -> (std::net::SocketAddr, Arc<Mutex<Vec<String>>>) {
-    const BOARD: &str = r#"{"skills":[{"source":"code/skill-src","skillId":"demo","name":"demo","installs":3700000},{"source":"code/skill-src","skillId":"other","name":"other","installs":1200}],"total":2,"hasMore":false,"page":0}"#;
+struct SkillsShStub {
+    addr: std::net::SocketAddr,
+    requests: Arc<Mutex<Vec<String>>>,
+    release: Arc<Notify>,
+}
+
+async fn skills_sh_stub() -> SkillsShStub {
+    const PAGE_0: &str = r#"{"skills":[{"source":"code/skill-src","skillId":"demo","name":"demo","installs":3700000},{"source":"code/skill-src","skillId":"other","name":"other","installs":1200}],"total":3,"hasMore":true,"page":0}"#;
+    const PAGE_1: &str = r#"{"skills":[{"source":"code/skill-src","skillId":"third","name":"third","installs":40}],"total":3,"hasMore":false,"page":1}"#;
     const SEARCH: &str = r#"{"skills":[{"id":"code/skill-src/other","source":"code/skill-src","skillId":"other","name":"other","installs":1200}]}"#;
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind the stub");
     let addr = listener.local_addr().expect("stub address");
     let requests = Arc::new(Mutex::new(Vec::new()));
-    let log = requests.clone();
+    let hold_first = Arc::new(AtomicBool::new(true));
+    let release = Arc::new(Notify::new());
+    let (log, gate, notify) = (requests.clone(), hold_first.clone(), release.clone());
     tokio::spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
-            let log = log.clone();
+            let (log, gate, notify) = (log.clone(), gate.clone(), notify.clone());
             tokio::spawn(async move {
                 let mut head = Vec::new();
                 let mut buf = [0u8; 1024];
@@ -160,21 +170,34 @@ async fn skills_sh_stub() -> (std::net::SocketAddr, Arc<Mutex<Vec<String>>>) {
                 }
                 let line = String::from_utf8_lossy(&head);
                 let first = line.lines().next().unwrap_or_default().to_string();
-                let body = if first.starts_with("GET /api/skills/") {
-                    BOARD
+                log.lock().expect("request log").push(first.clone());
+                let (status, body) = if first.starts_with("GET /api/skills/all-time/0") {
+                    if gate.swap(false, Ordering::SeqCst) {
+                        notify.notified().await;
+                        ("400 Bad Request", r#"{"error":"Invalid view"}"#)
+                    } else {
+                        ("200 OK", PAGE_0)
+                    }
+                } else if first.starts_with("GET /api/skills/all-time/1") {
+                    ("200 OK", PAGE_1)
+                } else if first.starts_with("GET /api/skills/") {
+                    ("400 Bad Request", r#"{"error":"Invalid view"}"#)
                 } else {
-                    SEARCH
+                    ("200 OK", SEARCH)
                 };
-                log.lock().expect("request log").push(first);
                 let response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 );
                 let _ = stream.write_all(response.as_bytes()).await;
             });
         }
     });
-    (addr, requests)
+    SkillsShStub {
+        addr,
+        requests,
+        release,
+    }
 }
 
 /// Opens Add skill, previews `link`, and waits for the flow to be ready.
@@ -202,8 +225,8 @@ fn gpui_skills() {
         "HYPRLAYER_SKILLS_GIT_BASE",
         format!("file://{}", sandbox.home.display()),
     );
-    let (api, requests) = io.handle().block_on(skills_sh_stub());
-    sandbox.set_env("HYPRLAYER_SKILLS_API_URL", format!("http://{api}"));
+    let stub = io.handle().block_on(skills_sh_stub());
+    sandbox.set_env("HYPRLAYER_SKILLS_API_URL", format!("http://{}", stub.addr));
     let repo = sandbox.fixture_repo("app", &[("README.md", "# app\n")]);
     let src = skill_source(&sandbox);
     let mut j = Journey::new("gpui_skills", &sandbox);
@@ -803,15 +826,39 @@ fn gpui_skills() {
 
     j.step("skills.sh lists its leaderboard, searches, and a pick installs through the same flow");
     shell.click("skills-browse");
+    let (loading, d) = shell.wait(SETTLE, |d| {
+        painted(d, "skills-sh-loading") && view(d)["browse"]["loading"] == true
+    });
+    let turning = d["spinners"].as_u64().unwrap_or(0) >= 1;
+    let _settling = shell.next_frames(5);
+    let spin_redraws = shell.next_frames(20);
+    let no_tabs = !painted(&d, "skills-sh-view:all-time")
+        && !painted(&d, "skills-sh-view:trending")
+        && !painted(&d, "skills-sh-view:hot");
+    stub.release.notify_one();
+    let (refused, d) = shell.wait(SETTLE, |d| {
+        painted(d, "skills-sh-error") && painted(d, "skills-sh-list-retry")
+    });
+    let refusal = view(&d)["browse"]["error"].clone();
+    shell.click("skills-sh-list-retry");
     let (board, d) = shell.wait(SETTLE, |d| {
         view(d)["browse"]["rows"]
             .as_array()
-            .is_some_and(|r| !r.is_empty())
+            .is_some_and(|r| r.len() == 2)
+            && view(d)["browse"]["hasMore"] == true
     });
     let leaderboard = view(&d)["browse"]["rows"].clone();
+    shell.click("skills-sh-more");
+    let (paged, d) = shell.wait(SETTLE, |d| {
+        view(d)["browse"]["rows"]
+            .as_array()
+            .is_some_and(|r| r.len() == 3)
+            && view(d)["browse"]["hasMore"] == false
+    });
+    let after_more = view(&d)["browse"]["rows"].clone();
+    let settled_spinners = d["spinners"].as_u64().unwrap_or(0);
     shell.click("skills-sh-search");
     shell.type_text("oth");
-    eprintln!("DEBUGSKILLS {}", view(&shell.dump())["browse"]);
     let (searched, d) = shell.wait(SETTLE, |d| {
         view(d)["browse"]["searching"] == true
             && view(d)["browse"]["rows"] == json!(["code/skill-src/other"])
@@ -819,6 +866,10 @@ fn gpui_skills() {
     let found = view(&d)["browse"]["rows"].clone();
     shell.click("skills-sh-row:code/skill-src/other");
     let (picked, _) = shell.wait(SETTLE, |d| view(d)["browse"]["pick"]["preview"] == "ready");
+    shell.click("skills-sh-add");
+    let (offered_once, _) = shell.wait(SETTLE, |d| view(d)["browse"]["add"]["state"] == "ready");
+    shell.key("escape");
+    let (cancelled, _) = shell.wait(SETTLE, |d| view(d)["browse"]["add"].is_null());
     shell.click("skills-sh-add");
     let (offered, d) = shell.wait(SETTLE, |d| view(d)["browse"]["add"]["state"] == "ready");
     let scope = view(&d)["browse"]["add"]["scope"].clone();
@@ -830,27 +881,51 @@ fn gpui_skills() {
             && view(d)["browse"]["pick"]["preview"] == "ready"
             && view(d)["browse"]["pick"]["installed"] == true
     });
-    let asked: Vec<String> = requests.lock().expect("request log").clone();
+    let asked: Vec<String> = stub.requests.lock().expect("request log").clone();
     let hit_board = asked
         .iter()
         .any(|r| r.starts_with("GET /api/skills/all-time/0"));
+    let hit_page_1 = asked
+        .iter()
+        .any(|r| r.starts_with("GET /api/skills/all-time/1"));
     let hit_search = asked
         .iter()
         .any(|r| r.starts_with("GET /api/search") && r.contains("oth"));
     let mine = lock_keys(&locks(&io, &client, Some(project.clone())));
     j.guard(
-        "the stub's rows show, the pick previews and installs into the project, and shows Installed",
-        board
+        "the stub's rows show, the wheel turns without redraws, refusal retries, Load more pages, and a pick installs",
+        loading
+            && turning
+            && spin_redraws == 0
+            && no_tabs
+            && refused
+            && refusal
+                == json!({
+                    "code": "skill_source_refused",
+                    "message": "The skill source refused the request (HTTP 400).",
+                    "remedy": null,
+                })
+            && board
+            && paged
+            && settled_spinners == 0
             && searched
             && picked
+            && offered_once
+            && cancelled
             && offered
             && added
             && repicked
             && hit_board
+            && hit_page_1
             && hit_search
             && mine == ["global:demo", "project:other"],
         json!({
+            "turning": turning,
+            "spinRedraws": spin_redraws,
+            "noTabs": no_tabs,
+            "refusal": refusal,
             "leaderboard": leaderboard,
+            "afterMore": after_more,
             "search": found,
             "scope": scope,
             "locks": mine,

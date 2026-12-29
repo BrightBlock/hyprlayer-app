@@ -104,6 +104,7 @@ pub struct Tracker {
     bounds: BTreeMap<SharedString, Recorded>,
     order: Vec<Recorded>,
     last: Vec<Recorded>,
+    spinners: u32,
 }
 
 #[cfg(any(debug_assertions, feature = "drive-bridge"))]
@@ -141,6 +142,11 @@ impl Tracker {
         let t = cx.default_global::<Self>();
         t.bounds.clear();
         t.last = std::mem::take(&mut t.order);
+        t.spinners = 0;
+    }
+
+    pub fn spinners(cx: &App) -> u32 {
+        cx.try_global::<Self>().map_or(0, |t| t.spinners)
     }
 
     pub fn find(cx: &App, id: &str) -> Option<Bounds<Pixels>> {
@@ -213,7 +219,23 @@ impl Tracker {
     pub fn aim(_: &App, _: &Window, _: &str) -> Option<Aim> {
         None
     }
+
+    #[inline(always)]
+    pub fn spinners(_: &App) -> u32 {
+        0
+    }
 }
+
+#[cfg(any(debug_assertions, feature = "drive-bridge"))]
+pub fn record_spinner(bounds: Bounds<Pixels>, window: &Window, cx: &mut App) {
+    if !cx.reduce_motion() && !bounds.intersect(&window.content_mask().bounds).is_empty() {
+        cx.default_global::<Tracker>().spinners += 1;
+    }
+}
+
+#[cfg(not(any(debug_assertions, feature = "drive-bridge")))]
+#[inline(always)]
+pub fn record_spinner(_: Bounds<Pixels>, _: &Window, _: &mut App) {}
 
 /// Records what a canvas paints without an element of its own; clipped-out parts are not recorded.
 #[cfg(any(debug_assertions, feature = "drive-bridge"))]
@@ -254,8 +276,10 @@ pub struct Carry(Rc<RefCell<Carried>>);
 #[derive(Default)]
 struct Carried {
     from: usize,
+    from_spinners: u32,
     renders: u64,
     ids: Vec<Recorded>,
+    spinners: u32,
     deferred: Option<Deferred>,
 }
 
@@ -293,6 +317,7 @@ impl Carry {
                     carried.ids.extend(deferred);
                 }
                 carried.from = t.order.len();
+                carried.from_spinners = t.spinners;
             })),
             view.cached(style).into_any_element(),
             probe(Box::new(move |cx| {
@@ -301,9 +326,11 @@ impl Carry {
                 let t = cx.default_global::<Tracker>();
                 if now == carried.renders {
                     carried.ids.iter().cloned().for_each(|r| t.push(r));
+                    t.spinners += carried.spinners;
                 } else {
                     let drawn = t.order.get(carried.from..).unwrap_or_default();
                     carried.ids = drawn.to_vec();
+                    carried.spinners = t.spinners.saturating_sub(carried.from_spinners);
                     carried.deferred = Some(Deferred {
                         after: t.order.len(),
                         views: drawn.iter().map(|r| r.view).chain([entity]).collect(),
