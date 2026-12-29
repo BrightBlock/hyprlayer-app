@@ -600,8 +600,15 @@
               "skills": [
                 {
                   "installs": 3700000.0,
+                  "isOfficial": true,
                   "name": "demo",
                   "skillId": "demo",
+                  "source": "code/skill-src"
+                },
+                {
+                  "installs": 1200.0,
+                  "name": "other",
+                  "skillId": "other",
                   "source": "code/skill-src"
                 }
               ]
@@ -609,6 +616,37 @@
             "request": "GET /api/skills/all-time/1 HTTP/1.1"
           },
           "guard": "a leaderboard page maps rows and paging",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "badOwnerCodes": [
+              "skill_owner_invalid",
+              "skill_owner_invalid",
+              "skill_owner_invalid",
+              "skill_owner_invalid",
+              "skill_owner_invalid",
+              "skill_owner_invalid"
+            ],
+            "extraRequests": 0,
+            "ownerAll": [
+              {
+                "installs": 42.0,
+                "name": "demo",
+                "skillId": "demo",
+                "source": "code/skill-src"
+              },
+              {
+                "installs": 1.0,
+                "name": "tools",
+                "skillId": "tools",
+                "source": "code/skill-src"
+              }
+            ],
+            "ownerAllRequest": "GET /api/search?q=code&owner=code&limit=200 HTTP/1.1",
+            "ownerFilteredRequest": "GET /api/search?q=demo+%26+tools&owner=code&limit=200 HTTP/1.1"
+          },
+          "guard": "owner search defaults empty query to owner, encodes parameters, drops other owners, and rejects invalid owners",
           "ok": true
         },
         {

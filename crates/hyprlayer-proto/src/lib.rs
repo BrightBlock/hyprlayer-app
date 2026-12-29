@@ -87,6 +87,7 @@ pub const SETUP_STATUS: &str = "setup_status";
 pub const LEAD_CODEX_SIGN_IN: &str = "lead_codex_sign_in";
 pub const CLI_AUTO_UPDATE: &str = "cli_auto_update";
 pub const MERGE_LINE: &str = "merge_line";
+pub const SKILLS_SH_FILTERS: &str = "skills_sh_filters";
 
 /// The hello features a peer announced.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -122,6 +123,7 @@ pub struct Features {
     pub lead_codex_sign_in: bool,
     pub cli_auto_update: bool,
     pub merge_line: bool,
+    pub skills_sh_filters: bool,
 }
 
 impl Features {
@@ -157,6 +159,7 @@ impl Features {
         lead_codex_sign_in: true,
         cli_auto_update: true,
         merge_line: true,
+        skills_sh_filters: true,
     };
 
     /// Unknown names are a newer peer's, so they are ignored.
@@ -194,6 +197,7 @@ impl Features {
             lead_codex_sign_in: has(LEAD_CODEX_SIGN_IN),
             cli_auto_update: has(CLI_AUTO_UPDATE),
             merge_line: has(MERGE_LINE),
+            skills_sh_filters: has(SKILLS_SH_FILTERS),
         }
     }
 
@@ -230,6 +234,7 @@ impl Features {
             (self.lead_codex_sign_in, LEAD_CODEX_SIGN_IN),
             (self.cli_auto_update, CLI_AUTO_UPDATE),
             (self.merge_line, MERGE_LINE),
+            (self.skills_sh_filters, SKILLS_SH_FILTERS),
         ]
         .into_iter()
         .filter(|&(on, _)| on)

@@ -455,6 +455,45 @@
       "guards": [
         {
           "evidence": {
+            "afterClear": [
+              "code/skill-src/demo"
+            ],
+            "keptAcrossDisconnect": true,
+            "lateDropped": true,
+            "mouseClearFocus": true,
+            "mouseEnterNoop": true,
+            "officialClearedQuery": true,
+            "officialFirst": [
+              "vercel-labs/skills/official-pick"
+            ],
+            "officialMore": [
+              "vercel-labs/skills/official-pick",
+              "anthropics/skills/official-next"
+            ],
+            "officialShared": [
+              "code/skill-src/demo"
+            ],
+            "officialZeroRequests": true,
+            "ownerDeploy": [
+              "vercel-labs/agent-skills/deploy-to-vercel"
+            ],
+            "ownerEmptyText": "No skills by vercel-labs match “kubernetes”",
+            "ownerRows": [
+              "vercel-labs/agent-skills/deploy-to-vercel",
+              "vercel-labs/agent-skills/vercel-optimize"
+            ],
+            "typingClearedOfficial": true
+          },
+          "guard": "filter menu supports Official on shared All time pages, search/Official exclusion, empty-page skip, owner search, late-answer dropping, and clear",
+          "ok": true
+        }
+      ],
+      "step": "skills.sh filter menu, Official shared paging, search exclusion, owner search, late answers, and clear"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "bundle": {
               "kind": "failure",
               "message": "Not connected to the Hyprlayer server."
@@ -474,6 +513,19 @@
         }
       ],
       "step": "with the server gone, an install and a bundle update fail, say why, and write nothing"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "filterHidden": true,
+            "filterSupported": false
+          },
+          "guard": "without skills_sh_filters on hello, the Filter button is hidden",
+          "ok": true
+        }
+      ],
+      "step": "an older server without skills_sh_filters hides the Filter button"
     }
   ]
 }

@@ -517,6 +517,7 @@ hyprlayer_proto::commands! {
     RemoveSkill: remove_skill(project_path: Option<String>, scope: SkillScope, name: String) -> ();
     SearchSkillSource: search_skill_source(query: String) -> Vec<SkillSearchResult>;
     SkillLeaderboard: skill_leaderboard(view: SkillsShView, page: u32) -> SkillLeaderboardPage;
+    SkillOwnerSearch: skill_owner_search(owner: String, query: String) -> Vec<SkillSearchResult>;
     ListSkillLocks: list_skill_locks(project_path: Option<String>) -> Vec<SkillLockStatus>;
     CheckSkillUpdates: check_skill_updates(project_path: Option<String>) -> Vec<SkillUpdate>;
     PreviewSkillUpdate: preview_skill_update(project_path: Option<String>, scope: SkillScope, name: String) -> SkillInstallPreview;
