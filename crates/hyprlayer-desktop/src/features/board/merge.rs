@@ -451,6 +451,7 @@ pub(super) struct ActiveDrag {
     pub card_size: Size<Pixels>,
     pub slots: Vec<DragSlot>,
     pub queue_end: usize,
+    pub failed_end: usize,
     pub hover: DropHover,
     pub drawn_slot: Option<DragSlot>,
     pub drawn_hover: bool,
@@ -576,6 +577,7 @@ impl ReviewGeometry {
         dragged_id: &str,
         slots: &[DragSlot],
         queue_end: usize,
+        failed_end: usize,
         started_in_line: bool,
         original_index: Option<usize>,
         window: &Window,
@@ -583,8 +585,13 @@ impl ReviewGeometry {
         let Some(raw_idx) = self.raw_index(pointer, dragged_id, window) else {
             return DropHover::None;
         };
-        if let Some(slot_idx) = slots.iter().position(|s| s.visual_index == raw_idx) {
-            let same_spot = original_index == Some(raw_idx);
+        let lookup_idx = if !started_in_line && raw_idx > queue_end && raw_idx <= failed_end {
+            queue_end
+        } else {
+            raw_idx
+        };
+        if let Some(slot_idx) = slots.iter().position(|s| s.visual_index == lookup_idx) {
+            let same_spot = original_index == Some(lookup_idx);
             if started_in_line {
                 if same_spot {
                     return DropHover::None;
@@ -1009,7 +1016,20 @@ pub(super) fn optimistic_apply_move(
     {
         line.in_line.remove(idx)
     } else {
-        line.out.retain(|e| e.workstream_id != workstream_id);
+        let last_failure = line
+            .out
+            .iter()
+            .position(|e| e.workstream_id == workstream_id)
+            .map(|idx| line.out.remove(idx))
+            .and_then(|old| {
+                matches!(
+                    old.state,
+                    MergeEntryState::Failed { .. }
+                        | MergeEntryState::Conflict { .. }
+                        | MergeEntryState::Blocked { .. }
+                )
+                .then_some(old.state)
+            });
         MergeEntry {
             workstream_id: workstream_id.to_string(),
             title: title.to_string(),
@@ -1022,6 +1042,7 @@ pub(super) fn optimistic_apply_move(
             places: Default::default(),
             agent_fixing_since: None,
             github_checks_pending: false,
+            last_failure,
         }
     };
     let insert_at = match place {
@@ -1140,7 +1161,11 @@ pub(super) fn resolve_failure_detail(
             }),
         });
     }
-    match &entry.state {
+    let detail_state = match &entry.state {
+        MergeEntryState::Waiting { .. } => entry.last_failure.as_ref().unwrap_or(&entry.state),
+        other => other,
+    };
+    match detail_state {
         MergeEntryState::Failed {
             output_tail, since, ..
         } => Some(FailureDetail {
@@ -1152,7 +1177,9 @@ pub(super) fn resolve_failure_detail(
             resume: None,
         }),
         MergeEntryState::Conflict { with, files, .. } => {
-            let (state_label, hint) = if matched.in_line {
+            let stacked_conflict =
+                matched.in_line && matches!(entry.state, MergeEntryState::Conflict { .. });
+            let (state_label, hint) = if stacked_conflict {
                 (
                     format!("Conflicts with {}", line.target),
                     Some(format!(

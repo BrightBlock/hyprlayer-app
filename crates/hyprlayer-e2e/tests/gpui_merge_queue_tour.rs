@@ -1264,6 +1264,7 @@ fn gpui_merge_queue_tour() {
             places: MergePlaces::default(),
             agent_fixing_since: None,
             github_checks_pending: false,
+            last_failure: None,
         }],
         out: Vec::new(),
     };

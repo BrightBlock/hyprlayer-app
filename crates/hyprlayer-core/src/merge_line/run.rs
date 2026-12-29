@@ -94,6 +94,7 @@ impl Entry {
     fn waits_again(&mut self) {
         self.status = Status::Waiting;
         self.went_out = None;
+        self.prior = None;
         self.note.agent_since = None;
         self.note.owed = false;
     }
@@ -105,6 +106,7 @@ impl Entry {
         };
         self.status = status;
         self.went_out = Some(at);
+        self.prior = None;
     }
 }
 
@@ -152,6 +154,22 @@ impl Line {
                 e.checks_pending = s.checks_pending;
                 if s.own {
                     e.trusted = Some(s.head.clone());
+                }
+                if let Some(prior) = &e.prior {
+                    let stale = match &prior.status {
+                        Status::Failed { .. } | Status::Conflict { .. } => prior.at.head != s.head,
+                        Status::Blocked {
+                            block: MergeBlock::Refused,
+                            ..
+                        } => prior.at.head != s.head || prior.at.facts != s.facts,
+                        Status::Blocked { .. } => {
+                            prior.at.head != s.head || !matches!(s.ready, Ready::Blocked(..))
+                        }
+                        _ => true,
+                    };
+                    if stale {
+                        e.prior = None;
+                    }
                 }
             }
         }
@@ -277,6 +295,7 @@ impl Line {
         }
         merged.status = Status::Merged { at: now };
         merged.note = Note::default();
+        merged.prior = None;
         self.entries.retain(|e| e.workstream_id != id);
         self.out.retain(|e| e.workstream_id != id);
         self.out.push(merged);
@@ -360,6 +379,15 @@ impl Line {
             && self.stop.is_none()
             && !matches!(self.owe, Owe::CheckNow { .. });
         if may {
+            for e in &mut self.entries {
+                if group
+                    .steps
+                    .iter()
+                    .any(|s| s.workstream_id == e.workstream_id)
+                {
+                    e.prior = None;
+                }
+            }
             self.group = Some(group);
         }
         may
