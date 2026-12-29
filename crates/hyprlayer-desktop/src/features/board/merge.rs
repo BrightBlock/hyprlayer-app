@@ -145,6 +145,23 @@ pub(super) fn render_line_gutter(segment: LineSegment, t: &Tokens) -> Div {
         }))
 }
 
+fn foot_text(foot: &MergeCardFoot, workstream_id: &str) -> Div {
+    div()
+        .min_w_0()
+        .flex()
+        .gap(zpx(4.0))
+        .child(div().min_w_0().truncate().child(foot.text.clone()))
+        .children((foot.more > 0).then(|| {
+            tracked(
+                format!("card-merge-more:{workstream_id}"),
+                div()
+                    .relative()
+                    .flex_none()
+                    .child(format!("+ {}", foot.more)),
+            )
+        }))
+}
+
 pub(super) fn render_merge_foot(
     foot: &MergeCardFoot,
     workstream_id: &str,
@@ -199,14 +216,14 @@ pub(super) fn render_merge_foot(
         )
         .into_any_element()
     } else {
-        div()
-            .min_w_0()
-            .when(is_resume, |el| el.flex_1())
-            .when(!is_resume, |el| el.truncate())
-            .typed(Type::UiSm)
+        let text = if is_resume {
+            div().min_w_0().flex_1().child(foot.text.clone())
+        } else {
+            foot_text(foot, workstream_id)
+        };
+        text.typed(Type::UiSm)
             .font_weight(FontWeight::MEDIUM)
             .text_color(tone_color(foot.tone, t))
-            .child(foot.text.clone())
             .into_any_element()
     };
     let right: Option<AnyElement> = match &foot.right {
@@ -645,13 +662,10 @@ pub(super) fn render_lifted_card(
             .items_center()
             .gap(zpx(8.0))
             .child(
-                div()
-                    .min_w_0()
-                    .truncate()
+                foot_text(foot, &drag.workstream_id)
                     .typed(Type::UiSm)
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(tone_color(foot.tone, &t))
-                    .child(foot.text.clone()),
+                    .text_color(tone_color(foot.tone, &t)),
             )
             .children(match &foot.right {
                 MergeCardRight::Pr(n) => Some(

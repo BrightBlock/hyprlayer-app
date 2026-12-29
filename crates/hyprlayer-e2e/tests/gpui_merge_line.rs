@@ -3167,22 +3167,31 @@ fn gpui_merge_line() {
         let height = shell
             .bounds_of(&held_card)
             .map(|b| f32::from(b.size.height));
-        (foot.text, height)
+        let card = shell.bounds_of(&held_card);
+        let count = shell.bounds_of(&format!("card-merge-more:{}", ws[3].id));
+        let whole = card.zip(count).map(|(card, count)| {
+            f32::from(count.size.width) > 8.0 && count.right() <= card.right() - px(40.0)
+        });
+        (foot.text, height, whole)
     };
-    let (_, one_line_height) = held(MergeBlock::NeedsReview, "");
-    let (one_red, _) = held(MergeBlock::ChecksFailing, "lint");
+    let (_, one_line_height, _) = held(MergeBlock::NeedsReview, "");
+    let (one_red, _, one_count) = held(MergeBlock::ChecksFailing, "lint");
     let long = "integration tests on every supported platform (ubuntu-latest, stable, release)";
-    let (_, long_height) = held(MergeBlock::ChecksFailing, long);
-    let (three_red, count_height) = held(MergeBlock::ChecksFailing, &format!("{long}\nlint\nunit"));
+    let (_, long_height, _) = held(MergeBlock::ChecksFailing, long);
+    let (three_red, count_height, three_count) =
+        held(MergeBlock::ChecksFailing, &format!("{long}\nlint\nunit"));
     let held_card_ok = one_red == "Checks failing: lint"
-        && three_red == format!("Checks failing (3): {long}")
+        && three_red == format!("Checks failing: {long}")
+        && one_count.is_none()
+        && three_count == Some(true)
         && one_line_height.is_some()
         && one_line_height == long_height
         && one_line_height == count_height;
     j.guard(
-        "a held card names its failing check and stays as tall with a long name",
+        "a held card names its failing check, counts the others and stays as tall with a long name",
         held_card_ok,
-        json!({ "one": one_red, "three": three_red, "sameHeight": one_line_height == long_height }),
+        json!({ "one": one_red, "three": three_red, "count": three_count,
+            "sameHeight": one_line_height == long_height && one_line_height == count_height }),
     );
 
     let conflict_files = vec![

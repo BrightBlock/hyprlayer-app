@@ -93,11 +93,10 @@ pub fn block_label(block: MergeBlock) -> &'static str {
 
 fn checks_failing(names: &str) -> String {
     let label = block_label(MergeBlock::ChecksFailing);
-    match (names.lines().next(), names.lines().count()) {
-        (None, _) => label.to_string(),
-        (Some(name), 1) => format!("{label}: {name}"),
-        (Some(name), all) => format!("{label} ({all}): {name}"),
-    }
+    names
+        .lines()
+        .next()
+        .map_or_else(|| label.to_string(), |name| format!("{label}: {name}"))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -131,6 +130,7 @@ pub enum MergeCardRight {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MergeCardFoot {
     pub text: String,
+    pub more: usize,
     pub detail: Option<String>,
     pub tone: MergeCardTone,
     pub right: MergeCardRight,
@@ -291,6 +291,7 @@ fn failure_foot(state: &MergeEntryState, entry: &MergeEntry, now_ms: f64) -> Opt
             detail: None,
             tone: MergeCardTone::Bad,
             right,
+            more: 0,
             detail_trigger: true,
         }),
         MergeEntryState::Conflict { files, .. } => {
@@ -304,6 +305,7 @@ fn failure_foot(state: &MergeEntryState, entry: &MergeEntry, now_ms: f64) -> Opt
                 detail: None,
                 tone: MergeCardTone::Bad,
                 right,
+                more: 0,
                 detail_trigger: true,
             })
         }
@@ -315,6 +317,10 @@ fn failure_foot(state: &MergeEntryState, entry: &MergeEntry, now_ms: f64) -> Opt
             detail: None,
             tone: MergeCardTone::Warn,
             right,
+            more: match block {
+                MergeBlock::ChecksFailing => detail.lines().count().saturating_sub(1),
+                _ => 0,
+            },
             detail_trigger: false,
         }),
         _ => None,
@@ -332,6 +338,7 @@ pub fn merge_foot(matched: EntryMatch<'_>, now_ms: f64) -> MergeCardFoot {
                     detail: None,
                     tone: MergeCardTone::Dim,
                     right: MergeCardRight::Pr(entry.pr_number),
+                    more: 0,
                     detail_trigger: false,
                 };
             }
@@ -341,6 +348,7 @@ pub fn merge_foot(matched: EntryMatch<'_>, now_ms: f64) -> MergeCardFoot {
                     detail: None,
                     tone: MergeCardTone::Warn,
                     right: MergeCardRight::Pr(entry.pr_number),
+                    more: 0,
                     detail_trigger: false,
                 };
             }
@@ -353,6 +361,7 @@ pub fn merge_foot(matched: EntryMatch<'_>, now_ms: f64) -> MergeCardFoot {
                     detail: None,
                     tone: MergeCardTone::Bad,
                     right: MergeCardRight::Pr(entry.pr_number),
+                    more: 0,
                     detail_trigger: true,
                 };
             }
@@ -372,6 +381,7 @@ pub fn merge_foot(matched: EntryMatch<'_>, now_ms: f64) -> MergeCardFoot {
                         target: line.target.clone(),
                         approval: approval.clone(),
                     },
+                    more: 0,
                     detail_trigger: false,
                 };
             }
@@ -404,6 +414,7 @@ pub fn merge_foot(matched: EntryMatch<'_>, now_ms: f64) -> MergeCardFoot {
                     MergeCardTone::Ink
                 },
                 right: MergeCardRight::Pr(entry.pr_number),
+                more: 0,
                 detail_trigger: false,
             }
         }
@@ -419,6 +430,7 @@ pub fn merge_foot(matched: EntryMatch<'_>, now_ms: f64) -> MergeCardFoot {
                 detail: None,
                 tone: MergeCardTone::Info,
                 right: MergeCardRight::Pr(entry.pr_number),
+                more: 0,
                 detail_trigger: false,
             }
         }
@@ -441,6 +453,7 @@ pub fn merge_foot(matched: EntryMatch<'_>, now_ms: f64) -> MergeCardFoot {
                 detail: None,
                 tone: MergeCardTone::Warn,
                 right: approve.unwrap_or(MergeCardRight::Pr(entry.pr_number)),
+                more: 0,
                 detail_trigger: false,
             }
         }
@@ -449,6 +462,7 @@ pub fn merge_foot(matched: EntryMatch<'_>, now_ms: f64) -> MergeCardFoot {
             detail: None,
             tone: MergeCardTone::Ok,
             right: MergeCardRight::Pr(entry.pr_number),
+            more: 0,
             detail_trigger: false,
         },
         MergeEntryState::Merged { at } => {
@@ -463,6 +477,7 @@ pub fn merge_foot(matched: EntryMatch<'_>, now_ms: f64) -> MergeCardFoot {
                 detail: None,
                 tone: MergeCardTone::Ok,
                 right: MergeCardRight::Pr(entry.pr_number),
+                more: 0,
                 detail_trigger: false,
             }
         }
@@ -471,6 +486,7 @@ pub fn merge_foot(matched: EntryMatch<'_>, now_ms: f64) -> MergeCardFoot {
             detail: None,
             tone: MergeCardTone::Dim,
             right: MergeCardRight::Pr(entry.pr_number),
+            more: 0,
             detail_trigger: false,
         },
         MergeEntryState::Failed { .. }
@@ -481,6 +497,7 @@ pub fn merge_foot(matched: EntryMatch<'_>, now_ms: f64) -> MergeCardFoot {
             detail: None,
             tone: MergeCardTone::Dim,
             right: MergeCardRight::Pr(entry.pr_number),
+            more: 0,
             detail_trigger: false,
         },
     }
