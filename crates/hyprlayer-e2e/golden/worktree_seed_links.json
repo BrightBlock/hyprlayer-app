@@ -44,6 +44,15 @@
           },
           "guard": "on macOS APFS, copied files are cloned and preserve modification time",
           "ok": true
+        },
+        {
+          "evidence": {
+            "attrs_ok": true,
+            "locked_copied": true,
+            "no_temp_left": true
+          },
+          "guard": "locked or read-only sources copy cleanly with mode and mtime preserved and leave no staging files",
+          "ok": true
         }
       ],
       "step": "create a workstream on a branch with links and a tracked file where copies go"
@@ -136,6 +145,20 @@
         }
       ],
       "step": "notes watcher leaves a child junction behind a thoughts symlink untouched"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "errored": true,
+            "existing_kept": true,
+            "no_temp_left": true
+          },
+          "guard": "a failed rename keeps the existing file intact and leaves no staging file behind",
+          "ok": true
+        }
+      ],
+      "step": "failed seed rename leaves destination intact and removes staging file"
     }
   ]
 }

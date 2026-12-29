@@ -272,6 +272,7 @@ copy = [
   "hardlinked.env",
   "plain.env",
   "plain.*",
+  "locked.env",
   "nested_ok",
   "from-link.env",
   "*.local",
@@ -359,6 +360,7 @@ copy = [
         write(&repo.join(file), "copied\n");
     }
     write(&repo.join("tracked.env"), "local-edit\n");
+    write(&repo.join("locked.env"), "locked\n");
     let past_mtime = std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
     std::fs::OpenOptions::new()
         .write(true)
@@ -366,6 +368,9 @@ copy = [
         .expect("open plain.env")
         .set_modified(past_mtime)
         .expect("set past mtime on plain.env");
+    set_private_mode(&repo.join("plain.env")).expect("set 0600 on plain.env");
+    let mut step1_unlock = UnlockGuard::default();
+    step1_unlock.lock_file(&repo.join("locked.env"));
     hyprlayer_e2e::symlinks::symlink(outside.join("source.env"), repo.join("from-link.env"))
         .expect("link a source file");
 
@@ -487,6 +492,35 @@ copy = [
         "on macOS APFS, copied files are cloned and preserve modification time",
         clone_ok,
         json!({ "clone_ok": clone_ok }),
+    );
+    let copied_locked = worktree.join("locked.env");
+    step1_unlock.track(copied_locked.clone());
+    let locked_copied = std::fs::read_to_string(&copied_locked).is_ok_and(|s| s == "locked\n");
+    let attrs_ok = if cfg!(target_os = "macos") {
+        is_unlocked_macos(&copied_locked) && is_private_mode(&worktree.join("plain.env"))
+    } else if cfg!(windows) {
+        copied_locked
+            .metadata()
+            .is_ok_and(|m| m.permissions().readonly())
+            && worktree
+                .join("plain.env")
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                == Some(past_mtime)
+    } else {
+        is_private_mode(&worktree.join("plain.env"))
+    };
+    let no_temp_left = !has_seed_temp(&worktree);
+    drop(step1_unlock);
+    j.guard(
+        "locked or read-only sources copy cleanly with mode and mtime preserved and leave no staging files",
+        locked_copied && attrs_ok && no_temp_left,
+        json!({
+            "locked_copied": locked_copied,
+            "attrs_ok": attrs_ok,
+            "no_temp_left": no_temp_left,
+        }),
     );
 
     j.step("create a workstream on a branch whose thoughts path links outside");
@@ -755,6 +789,49 @@ copy = [
         }),
     );
 
+    j.step("failed seed rename leaves destination intact and removes staging file");
+    let fail_root = sandbox.home.join("failed-rename");
+    let fail_src = fail_root.join("src");
+    let fail_dst = fail_root.join("dst");
+    let fail_src_file = fail_src.join("locked.env");
+    let fail_dst_file = fail_dst.join("locked.env");
+    write(&fail_src_file, "new\n");
+    write(&fail_dst_file, "existing\n");
+    let mut fail_unlock = UnlockGuard::default();
+    fail_unlock.lock_file(&fail_src_file);
+    let held_dst = if cfg!(windows) {
+        Some(
+            open_without_delete_sharing(&fail_dst_file)
+                .expect("open destination without delete sharing"),
+        )
+    } else if cfg!(target_os = "macos") {
+        fail_unlock.lock_file(&fail_dst_file);
+        None
+    } else {
+        fail_unlock.lock_dir_unix(&fail_dst);
+        None
+    };
+    let fail_report = hyprlayer_core::worktree::seed::seed_worktree(
+        &fail_src,
+        &fail_dst,
+        &["locked.env".to_string()],
+    );
+    drop(held_dst);
+    drop(fail_unlock);
+    let fail_errored = fail_report.errors.len() == 1;
+    let fail_existing_kept =
+        std::fs::read_to_string(&fail_dst_file).is_ok_and(|s| s == "existing\n");
+    let fail_no_temp_left = !has_seed_temp(&fail_dst);
+    j.guard(
+        "a failed rename keeps the existing file intact and leaves no staging file behind",
+        fail_errored && fail_existing_kept && fail_no_temp_left,
+        json!({
+            "errored": fail_errored,
+            "existing_kept": fail_existing_kept,
+            "no_temp_left": fail_no_temp_left,
+        }),
+    );
+
     server.shutdown(&client).await;
     j.finish();
 }
@@ -895,4 +972,132 @@ fn write(path: &Path, content: &str) {
 fn append(path: &Path, line: &str) {
     let before = std::fs::read_to_string(path).unwrap_or_default();
     write(path, &format!("{before}{line}"));
+}
+
+#[derive(Default)]
+struct UnlockGuard {
+    files: Vec<PathBuf>,
+    dirs: Vec<PathBuf>,
+}
+
+impl UnlockGuard {
+    fn track(&mut self, path: PathBuf) {
+        self.files.push(path);
+    }
+
+    fn lock_file(&mut self, path: &Path) {
+        self.files.push(path.to_path_buf());
+        if cfg!(target_os = "macos") {
+            let status = std::process::Command::new("/usr/bin/chflags")
+                .arg("uchg")
+                .arg(path)
+                .status()
+                .expect("run chflags uchg");
+            assert!(status.success(), "chflags uchg failed");
+        } else if cfg!(windows) {
+            read_only(path);
+        }
+    }
+
+    fn lock_dir_unix(&mut self, dir: &Path) {
+        self.dirs.push(dir.to_path_buf());
+        set_dir_mode(dir, 0o555).expect("make dir read-only");
+    }
+}
+
+impl Drop for UnlockGuard {
+    fn drop(&mut self) {
+        for dir in &self.dirs {
+            let _ = set_dir_mode(dir, 0o755);
+        }
+        for path in &self.files {
+            if cfg!(target_os = "macos") {
+                let _ = std::process::Command::new("/usr/bin/chflags")
+                    .arg("nouchg")
+                    .arg(path)
+                    .status();
+            } else if cfg!(windows)
+                && let Ok(meta) = std::fs::metadata(path)
+            {
+                let mut perms = meta.permissions();
+                // WHY: Windows cleanup needs to clear the read-only attribute set by this test.
+                #[allow(clippy::permissions_set_readonly_false)]
+                perms.set_readonly(false);
+                let _ = std::fs::set_permissions(path, perms);
+            }
+        }
+    }
+}
+
+fn has_seed_temp(dir: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let name = entry.file_name();
+        if name.to_string_lossy().starts_with(".hyprlayer-seed-") {
+            return true;
+        }
+        entry.file_type().is_ok_and(|t| t.is_dir()) && has_seed_temp(&entry.path())
+    })
+}
+
+#[cfg(unix)]
+fn set_private_mode(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+}
+
+#[cfg(not(unix))]
+fn set_private_mode(_path: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
+#[cfg(unix)]
+fn is_private_mode(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path).is_ok_and(|m| m.permissions().mode() & 0o777 == 0o600)
+}
+
+#[cfg(not(unix))]
+fn is_private_mode(_path: &Path) -> bool {
+    true
+}
+
+#[cfg(unix)]
+fn set_dir_mode(path: &Path, mode: u32) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+}
+
+#[cfg(not(unix))]
+fn set_dir_mode(_path: &Path, _mode: u32) -> std::io::Result<()> {
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn is_unlocked_macos(path: &Path) -> bool {
+    use std::os::macos::fs::MetadataExt;
+    std::fs::metadata(path).is_ok_and(|m| m.st_flags() == 0)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn is_unlocked_macos(_path: &Path) -> bool {
+    true
+}
+
+#[cfg(windows)]
+fn open_without_delete_sharing(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 1;
+    const FILE_SHARE_WRITE: u32 = 2;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .open(path)
+}
+
+#[cfg(not(windows))]
+fn open_without_delete_sharing(_path: &Path) -> std::io::Result<std::fs::File> {
+    Err(std::io::Error::other("windows only"))
 }

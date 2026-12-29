@@ -487,6 +487,7 @@ mod confined {
         if !try_clone_into(src_file, &dir, &c_tmp)? {
             let mut tmp_file = open_exclusive(&dir, &c_tmp)?;
             let written = io::copy(src_file, &mut tmp_file)
+                .and_then(|_| copy_mtime(&tmp_file, src_meta))
                 .and_then(|_| tmp_file.set_permissions(src_meta.permissions()));
             drop(tmp_file);
             if let Err(e) = written {
@@ -522,7 +523,11 @@ mod confined {
         let rc =
             unsafe { libc::fclonefileat(src_file.as_raw_fd(), dir.as_raw_fd(), c_tmp.as_ptr(), 0) };
         if rc == 0 {
-            return Ok(true);
+            if clear_cloned_flags(dir, c_tmp).is_ok() {
+                return Ok(true);
+            }
+            unlink_quiet(dir, c_tmp);
+            return Ok(false);
         }
         let err = io::Error::last_os_error();
         match err.raw_os_error() {
@@ -539,9 +544,40 @@ mod confined {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    fn clear_cloned_flags(dir: &OwnedFd, c_tmp: &CString) -> io::Result<()> {
+        let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        // SAFETY: `dir` is an open directory fd and `c_tmp` is NUL-terminated.
+        let fd = unsafe { libc::openat(dir.as_raw_fd(), c_tmp.as_ptr(), flags) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `openat` returned a valid owned file descriptor.
+        let file = unsafe { OwnedFd::from_raw_fd(fd) };
+        // SAFETY: `file` is an open file descriptor.
+        let rc = unsafe { libc::fchflags(file.as_raw_fd(), 0) };
+        if rc < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
     #[cfg(not(target_os = "macos"))]
     fn try_clone_into(_src_file: &File, _dir: &OwnedFd, _c_tmp: &CString) -> io::Result<bool> {
         Ok(false)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn copy_mtime(dst: &File, src_meta: &Metadata) -> io::Result<()> {
+        if let Ok(mtime) = src_meta.modified() {
+            dst.set_modified(mtime)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn copy_mtime(_dst: &File, _src_meta: &Metadata) -> io::Result<()> {
+        Ok(())
     }
 
     fn to_cstring(s: &OsStr) -> io::Result<CString> {
@@ -600,7 +636,7 @@ mod confined {
                 parent.as_raw_fd(),
                 name.as_ptr(),
                 flags,
-                0o666 as libc::c_uint,
+                0o600 as libc::c_uint,
             )
         };
         if fd < 0 {
@@ -737,22 +773,29 @@ mod confined {
 
         let tmp = cur.join(format!(".hyprlayer-seed-{}", uuid::Uuid::new_v4()));
         let mut tmp_file = open_exclusive(&tmp)?;
-        let written = io::copy(src_file, &mut tmp_file)
-            .and_then(|_| tmp_file.set_permissions(src_meta.permissions()));
-        drop(tmp_file);
+        let written = io::copy(src_file, &mut tmp_file).and_then(|_| {
+            if let Ok(mtime) = src_meta.modified() {
+                tmp_file.set_modified(mtime)?;
+            }
+            Ok(())
+        });
         if let Err(e) = written {
+            drop(tmp_file);
             let _ = std::fs::remove_file(&tmp);
             return Err(e);
         }
 
         if let Err(e) = check_replaceable(&dst, &held_dirs[0], tracked) {
+            drop(tmp_file);
             let _ = std::fs::remove_file(&tmp);
             return Err(e);
         }
         if let Err(e) = std::fs::rename(&tmp, &dst) {
+            drop(tmp_file);
             let _ = std::fs::remove_file(&tmp);
             return Err(map_leaf_error(&dst, e));
         }
+        tmp_file.set_permissions(src_meta.permissions())?;
         Ok(())
     }
 
