@@ -131,6 +131,8 @@ pub struct MergeEntry {
     pub agent_fixing_since: Option<f64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub github_checks_pending: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_failure: Option<MergeEntryState>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
