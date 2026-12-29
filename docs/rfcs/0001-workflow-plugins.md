@@ -1,346 +1,380 @@
 # RFC 0001: Workflow plugins
 
 - **Status:** Draft
-- **Date:** 2026-12-17
-- **Styled page:** https://claude.ai/artifact/K5B2cz2hQxxpUbCdyK4Cd6 (private until its owner shares it; this file is the version of record)
+- **Date:** 2026-12-17, revised 2026-12-29
+- **Structure:** [`0001-structure.md`](0001-structure.md) covers the folder layout, the manifest, how a flow is written and how layers override each other
+- **Styled page:** https://claude.ai/artifact/K5B2cz2hQxxpUbCdyK4Cd6 (private until its owner shares it; it shows the 2026-12-17 draft, and this file is the version of record)
 
-Draft for discussion. It sets the framing before anyone designs or builds. It holds no implementation plan.
+This draft sets out what workflow plugins are, who decides what, and the order to build them in. It holds no implementation plan.
+
+## Changed on 2026-12-29
+
+The project's owner reviewed the direction. Four things changed:
+
+- **Plugins come first.** We build the plugin system instead of adding settings to today's fixed stages.
+- **Today's workflow becomes the first plugin.** It is built in and always loaded. The first draft treated it as what happens when no plugin exists.
+- **Any stage can run any skill or custom instructions.** The first draft let a plugin choose a step's skill and kept the stage's permissions fixed.
+- **Permissions belong to the plugin.** The first draft said "plugins only tighten": no plugin could give an agent more access than Hyprlayer's stages or the user's mode allowed. That rule is gone. The owner's reason is that the user decides which risks to accept, and a limit Hyprlayer imposes is one it must later patch for every user it gets in the way of.
+
+The phases were reordered to match. The review at the end is kept as written, with a note on the outcomes this reverses.
 
 ## In one paragraph
 
-Every engineering org has its own way of taking a change from idea to production: which steps run in which order, what proves a step is done, who (or which model) does each part, who reviews, and what has to be true before a merge. Today a team that wants agents to follow its way writes it down as prose (skills, rules files, playbooks) and hopes each agent reads and obeys it. A Hyprlayer **workflow plugin** packages that way of working so Hyprlayer takes part in running it. The server becomes the **referee**: it holds each workstream's place in the flow, evaluates the gates, records the evidence, and answers "what may happen next". The Lead agent or a person stays the **player** that does the work. The prose stays for *how* to do a step. The plugin takes over *when* a step may start, *what proves* it finished, and *what happens next* when an event arrives.
+Every engineering team has its own way of taking a change from idea to production: which steps run, what proves a step is done, who or which model does each part, and what must be true before a merge. Today a team that wants agents to follow its way writes it down as prose and hopes each agent obeys. A Hyprlayer **workflow plugin** packages that way of working. It says what each stage runs, what the stage must produce, and what its agent may do. Hyprlayer is the **referee**: it holds each piece of work's place in the flow, checks the gates and records the evidence. An agent or a person is the **player** that does the work. The workflow Hyprlayer ships today becomes the first plugin, and users can change it or replace it.
 
 ## Background for readers new to Hyprlayer
 
-Hyprlayer is a desktop app for running coding agents (Claude Code, Codex and opencode, plus Antigravity in a terminal) on a project. A few terms recur below.
+Hyprlayer is a desktop app for running coding agents on a project. It drives Claude Code, Codex, OpenCode and Antigravity, either in its own chat or in a terminal.
 
-- **Server and desktop.** All logic runs in `hyprlayer-server`. The desktop is a client that shows it. The server can run on another machine; the desktop reaches it over ssh. One server serves one user.
+- **Harness.** One of those agent programs.
+- **Server and desktop.** All logic runs in `hyprlayer-server`, which may be on another machine. The desktop is a client that shows it. One server serves one user.
 - **Workstream.** One piece of work: a branch, usually in its own git worktree, with the agents working on it.
-- **Stage.** The kind of work an agent session does: Research, Plan, Implement, Validate, Commit, Ship, Revise, or General. Research, Plan, Implement, Validate and Commit each start a skill (`/create_plan`, `/validate_plan`, and so on); the others start from a prompt. Each stage carries guardrails, such as "Validate may not write files". Hyprlayer lowers those onto each harness differently: tool allow and deny lists for Claude, a sandbox posture for Codex, permission rules for opencode in a terminal. A workstream's recorded stage only moves forward, but any stage can start at any time.
-- **The Lead.** A long-running agent per project that spawns other agents, watches them and lands their work. It reads a list of rules, and can read a project rules file checked into the repo (`.claude/agents/lead-engineer.md`).
-- **Goals.** A loop that keeps an agent working until checks pass (commands succeed, plan boxes are ticked, a model evaluator agrees, a validation report is clean) or a budget runs out.
-- **Skills.** Instruction folders agents read. Hyprlayer installs them from GitHub into stores it owns, pinned in a lock file, and links them where each harness looks.
-- **Agents act through git and gh.** Agents commit, push, open PRs and merge by running `git` and `gh` in their own shell. Hyprlayer watches the PR; it is not in the path of the push or the merge.
+- **Stage.** The kind of work an agent session does: Research, Plan, Implement, Validate, Commit, Ship, Revise or General. Today each stage's prompt and permissions are fixed in Hyprlayer's code. Only the Commit and Ship prompts can be edited, in **Workshop → Prompts**.
+- **Permission mode.** The user's choice of how often an agent stops to ask, from read-only planning to full access.
+- **The Lead.** A long-running agent per project that starts other agents, watches them and lands their work.
+- **Goal.** A loop that keeps an agent working until its checks pass or a budget runs out.
+- **Merge queue.** Hyprlayer's queue tests finished pull requests together and merges them in order.
+- **Skill.** A folder of instructions an agent reads. The skills behind today's stages ship with the separate `hyprlayer` command-line tool.
+
+Agents commit, push and open pull requests by running `git` and `gh` in their own shell. Hyprlayer is not in the path of those commands.
 
 ## The problem
 
-### What is broken today
+Take a rule that both examples below share: *code merges only after an agent that did not write it has checked it.* In pstack it is a paragraph in a playbook. In this repo it is a section of `AGENTS.md`. In Hyprlayer it is a sentence in the Lead's rules. The merge queue tests what it merges, but it does not ask whether anyone reviewed it.
 
-Take a rule both of our examples share: *code merges only after an agent that did not write it has verified it.*
-
-- In pstack it is a paragraph in a shipping playbook.
-- In this repo it is a section of `AGENTS.md` and a line in the Lead's rules.
-- In Hyprlayer's code it is almost nothing. The plan-approval gate lives in the text of the `/create_plan` skill. Hyprlayer can parse a validation report for a goal, but nothing ties a report to a merge. Pausing before a deploy or a force-push is a Lead rule in prose, not a check.
-
-The rule holds only while the agent remembers it. That pattern repeats, and three things follow:
-
-1. **Nothing enforces it.** A long session, a compacted context or a different model drops the rule, and nobody notices until review.
-2. **It reaches only some agents.** Hyprlayer injects configurable rules into the Lead and nowhere else. A Claude Code plugin reaches Claude and not Codex or opencode.
-3. **Nobody can see it.** The desktop shows a stage name. It cannot show "this workstream waits on an independent verdict" because it does not know that rule exists.
-
-### Who has it
-
-- **Platform and developer-productivity teams.** They own "how we build here" and today can only publish documents and skills. They want the flow to hold without policing every PR, and to change it in one place.
-- **Individual developers.** They want their company's flow to run without memorising it, and they want their own habits (pstack is one person's style made public) layered on top without a fight.
-- **Plugin authors versus plugin users.** These are different people. The author writes a flow once, for many repos and many people. The user installs it, sometimes in a repo the author never saw, on a harness the author never tested. The design has to protect the user from the author as much as it serves the author.
+1. **Nothing enforces such a rule.** A long session, a compacted context or a different model drops it.
+2. **It reaches only some agents.** Hyprlayer gives configurable rules to the Lead and nobody else.
+3. **Nobody can see it.** The desktop cannot show "waiting for an independent review", because it does not know the rule exists.
+4. **The stages are ours, not the user's.** A user who prefers another planning or review skill cannot put it on the Plan or Validate button. A user who finds a stage's permissions too tight has to wait for us to change the code.
 
 ## Goals
 
-1. A team can express its development flow (steps, gates, roles, reviews, merge rules, and reactions to events) as one versioned package, with no change to Hyprlayer's code.
-2. Where Hyprlayer or the forge sits in the path, a gate holds: an agent cannot talk its way past it. Where neither does, the brief says so, and the desktop shows the gate as advisory.
-3. The flow behaves the same on Claude, Codex and opencode, and on a remote server, or the desktop names the difference.
-4. The desktop shows each workstream's place in the flow and what each gate waits for.
-5. Installing, updating and removing a plugin is as safe and reviewable as installing a skill today: preview, consent, pin, undo.
-6. With no plugin installed, Hyprlayer behaves exactly as it does now.
+1. A team can express its flow as one versioned package, with no change to Hyprlayer's code.
+2. Hyprlayer's own workflow uses the same mechanism as everyone else's.
+3. The user can see what each stage may do, and nothing gets more access than the user accepted.
+4. Where Hyprlayer or the code host is in the path, a gate holds. Where neither is, the desktop shows the gate as advisory.
+5. A flow behaves the same on every harness and on a remote server, or the desktop names the difference.
+6. A user who changes nothing sees no difference.
 
 ## Non-goals
 
-- **Running plugin code inside Hyprlayer's processes.** No plugin ships a library or module that the server or desktop loads. Code that runs *outside* those processes, with consent, is listed under Trust.
-- **A general app-extension API.** Plugins do not add arbitrary panels, themes or commands to the desktop. Hyprlayer draws a fixed set of surfaces from plugin data.
-- **Deploying.** Hyprlayer does not deploy software today. The first versions stop at merge. (Open question 8.)
-- **Replacing skills.** Skills stay the unit of "how to do a step". Plugins carry and route them.
-- **A marketplace.** Distribution starts as git repositories.
-- **Changing the CLI's config.** The `hyprlayer` CLI stays the only writer of its `config.json` (ADR-0002).
-- **Gating everything.** A flow with a gate on every step slows people down and contradicts the model case: pstack's own worker rules say "add no check, gate, sign-off or review round above" the bar in the kickoff. Gates belong on irreversible moves and on author-versus-verifier separation. Everything else is advisory by default.
+- **Running plugin code inside Hyprlayer.** The server and the desktop never load a plugin's code.
+- **A general extension API.** Plugins do not add panels, themes or commands. Hyprlayer draws its own screens from plugin data.
+- **Deciding how much access is too much.** Hyprlayer shows it, and the user decides.
+- **Deploying.** The first versions stop at merge.
+- **A marketplace.** Distribution starts with git repositories.
+- **Gating everything.** Gates belong on moves that are hard to undo and on keeping author and reviewer apart.
 
 ## Alternatives considered
 
-Colleagues will ask whether this needs a plugin system at all. Three shapes are on the table.
-
-| | A. Prose, as today | B. Repo-local gates | C. Workflow plugins |
+| | A. Prose, as today | B. Separate settings on today's stages | C. Workflow plugins |
 |---|---|---|---|
-| What it is | Skills, rules files, Lead rules | Gates and checks in the repo's own `.hyprlayer/settings.toml`, enforced by Hyprlayer at its own transitions and by forge branch protection; harness-native plugins for content | B, plus a versioned package other repos install, with roles, reviews, triggers and step graphs |
-| Enforced | No | Yes, at the points Hyprlayer or the forge controls | Same as B |
-| Reaches every harness | No | Gates yes; content no | Yes, with named gaps |
+| Choice of skill and access | Commit and Ship prompts only | Yes, one setting at a time | Yes |
 | Reusable across repos | Copy and paste | Copy and paste | Install and pin |
-| Cost | None | Small: extends goal checks and repo settings that exist | Large: store, consent, composition, delivery matrix |
+| Cost | None | Small at first, and later replaced by C | Large |
 
-B delivers most of worked example 2 (this repo) with little new machinery, because the repo's rules already have commands behind them. C earns its cost only when one flow must serve many repos, when it must carry roles and reviews, or when a company wants to adopt someone else's flow (pstack) and narrow it. **The phased path below starts with B and grows into C only when B is proven.**
+The first draft started with B's gates and grew into C. We now start with C, because each B setting would be a second way to say what a plugin says.
 
 ## Core concepts
 
 ### Plugin
 
-A **plugin** is a git repository (or a folder in one) at a pinned commit, with a manifest. It has two layers:
+A **plugin** is a versioned package with two parts. Its **content** is skills, agent definitions and rules text. Its **flow definition** names stages, permission levels, gates, roles and triggers. Hyprlayer reads the flow definition and never executes it. The package's layout and formats are in [`0001-structure.md`](0001-structure.md).
 
-- **Content.** Skills, agent definitions, rules text and prompt templates. The folder layout follows Claude Code's plugin layout, because pstack already ships in it and Hyprlayer already reads installed Claude plugins. Hyprlayer never hands a downloaded plugin folder to a harness as it is: it builds a clean per-launch bundle from the parts it accepts (see Trust).
-- **A flow definition.** One declarative file that names steps, gates, roles, triggers and policies. Hyprlayer reads and validates it, and never executes it.
+### The default plugin
 
-A plugin with only content is a **content plugin**. A plugin with a flow definition is a **flow plugin**.
+Hyprlayer's spec-driven workflow is the first plugin: research, plan, implement, validate, commit and ship. The Revise and General stages come with it. It is part of Hyprlayer, always loaded, and needs no install or consent. It has no private powers. Whatever it can say about a stage, another plugin can say too.
+
+Rules that describe how *we* work belong to this plugin. For example, "a validator that edits code loses its approval" is a rule of our workflow. Hyprlayer supplies the facts (this session changed these files), and the plugin decides what they mean.
+
+**Who owns its skills.** We recommend this split:
+
+- The default plugin's definition ships inside the server and names its skills.
+- The skills stay with the command-line tool, because people use them without the app. The definition states the oldest skill release it works with, so a mismatch is reported instead of breaking a stage.
+- A Commit or Ship prompt the user has edited becomes that user's own change to the stage. The upgrade keeps it as it is.
 
 ### Referee and player
 
-The server holds flow state and evaluates gates. It does not do the work. The Lead, a person, or a goal loop does the work, and asks the server what may start next through the tools the Lead already uses. A flow that runs with no Lead and no person watching is a later phase.
+The server holds the flow's state and evaluates gates. It does not do the work. The Lead, a person or a goal does the work and asks the server what may start next. A flow that runs with nobody watching comes last.
 
-### Flow run
+### Stages and steps
 
-A **flow run** is one workstream's trip through a flow. It is pinned to the plugin commit and the policy revision it started under, and it records step history, gate results with their evidence, waivers, and who did what. A plugin update applies to new flow runs. Moving an open flow run to a new plugin version is an explicit, recorded act that invalidates the evidence the new version no longer accepts.
+A flow is made of **steps**, such as "Design" or "Security review". A step is one or more agent sessions with gates at its edges. Each step has one of today's eight stages as its kind. The kind tells Hyprlayer what to read when the step ends and where to show it. It no longer decides permissions.
 
-### Steps, phases and stage kinds
+For each stage or step a plugin sets:
 
-A plugin's flow is a graph of **steps**. A step is work *between sessions*: one or more agent sessions, with gates at its edges. Each step names one of Hyprlayer's eight stage kinds, which decides its guardrails and its harness mapping; the plugin cannot change those. The step decides what a company cares about: its name ("Design", "Build", "Verify", "Land"), which skill or prompt starts it, which role runs it, which gates guard its edges, and which steps may follow.
+- **What starts it.** Any skill, or custom instructions.
+- **What it must produce.** Its output contract.
+- **What its agent may do.** Its permission level.
 
-Work *inside* one session stays prose: pstack's feature playbook has one agent trace, design, build through subagents and check its own work in a single context, on purpose. Those are **phases**. A plugin can list them so the desktop shows a checklist, but the server does not gate them. Splitting one context into six sessions to gate each phase would make the flow worse.
+Work *inside* one session stays prose. pstack's feature playbook has one agent design, build and check its work in a single context, on purpose. A plugin can list such phases so the desktop shows a checklist, but the server does not gate them.
 
-Hyprlayer records each session's step separately from its stage kind, so two steps of the same kind (two Plan-kind steps, say) stay distinct.
+A **flow run** is one workstream's trip through a flow. It is pinned to the plugin version it started under. Moving it to a newer version is a recorded act.
 
-### Triggers
+### Output contracts
 
-A flow also reacts. A **trigger** maps an event from a closed set to an action from a closed set:
+An **output contract** says what a finished stage leaves behind for the app to use. It belongs to the stage, so it stays the same when the skill changes. Today the contracts are implied by code that reads what our own skills write:
 
-- **Events:** a PR opened, its checks finished, it merged or closed; an agent went idle, stuck or exited; a gate failed; a timer fired. Most of these exist today as the Lead's wake conditions.
-- **Actions:** start a step, spawn a role, notify a person, queue an item for the Lead.
+| Stage | What the app reads | What uses it | When it is missing today |
+|---|---|---|---|
+| Research | A research document | The library; attaching it to a plan | Nothing to attach |
+| Plan | A plan document with a status and phases of checkboxes | **Approve & build**, progress by phase, goals | A plan written only in the chat cannot be approved |
+| Implement | Changes in the worktree, and optional review notes | The diff view, with each note beside its line | No notes appear. Nothing breaks |
+| Validate | A reply with a "Validation Report" heading, and the findings under it | The validation card and goals | A goal records an error, and ends after three check errors in a row |
+| Commit, Ship | Git and the pull request itself | The board and the merge queue | Any skill that commits or opens a pull request meets the contract |
 
-This is the "agentic OS" part: pstack's overnight runs audit every hour and replace stuck agents, and its shipping playbook watches a stack until it lands. With triggers, a plugin can say so and Hyprlayer does it, instead of an agent remembering to loop.
+A goal passes when the report has no open issue or failed check and the plan has no open box. It does not read the report's `verdict:` line. Only people and the Lead do.
 
-### Hook points
+For a stage that runs someone else's skill, we propose:
 
-| Hook point | What a plugin can attach |
-|---|---|
-| Workstream created | Starting step, seeded files, branch naming |
-| Step entry | Skill or prompt, role, attached docs, gates that must pass first |
-| Step exit | Gates that must pass before the workstream moves on |
-| Transition | Which steps may follow which (skipping Plan, going back to Build) |
-| Agent spawn | Role to harness, model and effort; role rules; concurrency caps |
-| Review | A panel: seats, model families, vendors, who may not sit (the author) |
-| Commit and push | Message, branch name and formatting checks |
-| Pull request | Title and body shape, required sections |
-| Merge | Pre-merge gates, merge method, stack order |
-| After merge | Close plans and docs; later, a hand-off to a deploy system |
-| Events | Triggers, as above |
+1. Hyprlayer adds the contract to the agent's instructions, as it already does for review notes.
+2. The app checks for the output when the turn ends. A missing output does not fail the session, and the work is kept.
+3. The app says what is missing and what that turns off. For example: "This stage finished without a plan document, so there is nothing to approve."
+4. The user can ask the agent to write it, pick an existing document, or go on without it.
+5. Hyprlayer never invents the output. A goal or gate that needs a missing report records an error, never a pass.
 
-### Where a gate can hold
+pstack's `interrogate` on Validate shows why this matters. Its reply has intent, findings and dropped items, with no "Validation Report" heading, so today's goal would call it an error. It also runs code in worktrees of its own, which today's Validate permissions hold back. The swap needs both the contract and a wider level.
 
-A gate is only as strong as the place that checks it. Agents push and merge with `git` and `gh` themselves, so a server-side "no" does not stop a shell command. The brief names each enforcement point:
+### Permission levels
 
-| Point | Strength | Why |
-|---|---|---|
-| Step start, agent spawn, goal completion, the desktop's own merge button | **Hard** | The server owns these actions |
-| A required status check Hyprlayer posts to the PR, with branch protection on | **Hard**, on forges that support it | The forge refuses the merge, whoever runs it |
-| A permission hold on `git push` or `gh pr merge` in the agent's tool call | **Medium**: Claude and Codex | The server holds the call through the harness's hook; an agent can still reach the shell another way |
-| Prose rules to the agent | **Advisory** | Same as today |
+A **permission level** answers five questions about a stage, in words that belong to no harness:
 
-So a plugin's merge gate means "Hyprlayer posts a required check, and the forge enforces it". Without branch protection the gate is advisory, and the desktop says so. A stronger option, where Hyprlayer performs every push and merge and agents hold no forge credentials, is Open question 1.
+1. Where may the agent write: nowhere, documents only, the worktree, or anywhere?
+2. May it run commands?
+3. May it use the network?
+4. May it commit, push, and open or merge pull requests?
+5. When does it stop and ask?
+
+Any answer is allowed, including "everything, never ask". The plugin states the level once. `launch_policy`, the one function that turns a stage into harness settings today, translates it for each harness.
+
+The harnesses are not equally able to hold a level. This is what Hyprlayer applies today:
+
+| Harness | In chat | In a terminal | What it cannot do |
+|---|---|---|---|
+| Claude | Allow and deny lists of tools and commands, plus the mode | The same | A denied command is matched by its text, so a script can do the same thing |
+| Codex | A sandbox (read-only, worktree or everything), when to ask, and network access | Full access or the user's own Codex settings | Allow or deny one command. "Commit but never push" becomes "ask before every command" |
+| OpenCode | Nothing. The user's own OpenCode settings apply | Allow, ask or deny for shell and for edits, when another agent started it | Hold any level in chat |
+| Antigravity | The mode, plus a check before each tool call that can refuse a command or a file | The mode only | Hold a level's refusals in a terminal |
+
+Hyprlayer tells the user the truth about each pairing, before the stage starts, in one of three words:
+
+- **Enforced.** The harness holds the level.
+- **Approximate.** The harness holds something close, and the app says what differs. For example: "Codex can't block single commands. It will ask before each one."
+- **Not enforced.** For example: "OpenCode chat uses your OpenCode settings. This level is not applied."
+
+When a harness cannot refuse something the level refuses, it asks instead. When it cannot ask either, or the user picked a mode that never asks, the app says "not enforced". It never widens access silently.
+
+One known fault shows the need. Validate on Codex runs read-only in every mode, full access included, so it cannot build or run tests without asking. Codex has no setting for "run the tests but leave the source alone", because a build writes files. The default plugin should let Codex write in the worktree during Validate, call that approximate, and report any source file that changed.
+
+### The plugin's level and the user's mode
+
+**Recommendation: the user's choice wins, whether it is stricter or more open than the plugin. Without one, the accepted plugin's level applies in full.**
+
+- **No choice made.** The stage runs at the level the user accepted, even if that is more open than the mode they use elsewhere. Accepting the plugin was the yes.
+- **A mode picked for this session.** It replaces the plugin's answer to "when does it ask", for that session only. A read-only mode also stops writes.
+- **A changed stage.** A mode says nothing about "this stage never pushes". The user removes such a refusal by changing the stage, for one session or for good. Hyprlayer allows any change.
+- **What the user sees.** The status bar shows what is in force and who set it: "Full access, set by pstack", or "Asks before edits, your choice. pstack uses full access". If a refusal still applies, it says so: "Full access. This stage doesn't push."
+
+This is close to today's rule, where a user's pick replaces the stage's default mode. The exceptions are Validate and Commit on Codex and Antigravity, which override parts of the pick. Phase 1 keeps those exceptions. Phase 2 replaces them with the rule above, so full access on Codex will mean full access in Commit too.
+
+**When an agent starts the stage.** Today an agent cannot start another agent in a higher mode than its own. We recommend one exception. When the Lead starts a stage of an accepted flow, the stage runs at the accepted level, because the user agreed to that level for that stage. Every other agent keeps today's limit. The acceptance screen must say that the Lead can start these stages. This is Open question 1.
+
+### Limits Hyprlayer cannot lift
+
+Some limits sit outside Hyprlayer: branch protection on GitHub, a company's managed settings for a harness, and what the harness itself allows. When one of these blocks a stage, the app names it as the reason. For example: "GitHub requires a review on `main`". It never presents such a limit as its own.
 
 ### Gates
 
-A **gate** is a condition the server evaluates and records against a specific tree. Gate kinds:
+A **gate** is a condition the server checks and records against an exact version of the code:
 
-- **Command.** A command exits zero in the worktree (`cargo xtask lint`). It can depend on which paths changed.
-- **Artifact.** A file or document exists and has a checkable shape: a plan with no open boxes, a PR body with the required headings.
-- **Verdict.** A named verifier returned an accepted verdict. The plugin sets three things: where the verdict is read (the session's reply, a document, a PR comment), which tokens count (`verdict: promote`; `PASS`, `PASS+NOTES`), and how freshness is judged (same head; same `git patch-id`; same merged tree). Evidence is bound to the repository, PR, head, base, the tree tested and the policy revision.
-- **Judged.** A model reads something and decides ("a data shape is named in the plan"). This is weaker evidence, labelled as such, and advisory unless the project says otherwise. It reuses the goal loop's evaluator check.
-- **Human.** A person approved in the desktop.
+- **Command.** A command exits zero, optionally only when certain paths changed.
+- **Artifact.** A file or document exists and has a checkable shape.
+- **Verdict.** A named reviewer returned an accepted answer. The plugin says where to read it, which words count, and when a later change makes it stale.
+- **Judged.** A model reads something and decides. This is weaker evidence, labelled as such, and advisory by default.
+- **Human.** A person approved it in the desktop.
 - **Composite.** All of, or any of, other gates.
 
-Gate kinds extend the goal loop's existing check type; they are not a parallel system. The goal loop already runs commands, plan-box checks, an evaluator and a validation-report parser.
+A result is **passed**, **failed**, **skipped**, **error** or **waived**. An error blocks as a failure does.
 
-Each gate result is one of **passed**, **failed**, **skipped** (not triggered, which is not the same as passed), **error** (crashed, timed out, or the outcome is unknown) or **waived**. An error blocks like a failure. The plugin sets retries, a timeout and a cost cap per gate, and when the gate runs (on a step exit or merge request, never on every turn). Identical runs against the same tree reuse the stored result.
+Independence needs more than knowing which agent started which. For an independent verdict, the server assigns the reviewer before it starts and accepts an answer only from that session. Any session that could write while the code changed counts as an author. Whether the reviewer must also be read-only is the plugin's choice.
 
-### Independence
+### Where a gate can hold
 
-"A verdict from an agent that did not write the code" needs more than session lineage, which records only who spawned whom and loses terminal links on restart. The server assigns the verifier before it starts, launches it read-only against a fixed snapshot of the tree, and accepts a structured result only from that assigned run. Any session that had write access while the tree changed counts as an author of that tree.
+Agents push and merge with `git` and `gh`, so a "no" from the server does not stop a shell command. A gate is as strong as the place that checks it:
 
-### Roles
+| Point | Strength | Why |
+|---|---|---|
+| Starting a step or an agent, finishing a goal, the merge queue, the desktop's merge button | **Hard** for work that goes through them | The server performs these actions |
+| A required status check on the pull request, with branch protection on | **Hard**, if agents cannot post that check or bypass the protection | The code host refuses the merge, whoever asks |
+| Holding `git push` or `gh pr merge` in the agent's tool call | **Medium**, on harnesses with a hook | An agent can reach the shell another way |
+| Rules in prose | **Advisory** | Same as today |
 
-A **role** is a named job in the flow ("implementer", "verifier", "panel seat"). A plugin describes a role by what it needs (a coding tier, a verifier tier, "a different vendor from the author") and a preferred harness, model and effort. Hyprlayer resolves that against the harnesses and models the user actually has, and says when it cannot. Each role also carries rules text every agent in it receives. pstack's model routing (`/setup-pstack`) is this table.
+The second row has a condition the first draft missed. Agents use the user's own GitHub login. If Hyprlayer posts its check with that login, an agent can post the same check. A hard gate needs a check from an identity agents do not hold, such as a GitHub App named as the required source, and a login that cannot bypass the rule.
 
-### What a plugin contributes
+An agent with full access runs as the user. Gates still stop it at the code host. On the user's own machine they stop mistakes, not a determined agent.
 
-- Skills and agent definitions, delivered per launch.
-- Rules for the agents of a role, not only the Lead.
-- Prompts and templates for steps, within limits where a harness needs a fixed shape (Codex's two-turn stages keep their structure).
-- Policies: concurrency caps on agents this server spawns, which steps the Lead may start alone.
-- Checks for gates.
-- Triggers.
-- UI data: step and gate names, waiver wording, a settings form. Hyprlayer draws them.
+### Roles and triggers
 
-### What a plugin can never do
+A **role** is a named job: implementer, verifier, review seat. A plugin describes what a role needs ("a different vendor from the author") and what it prefers. Hyprlayer matches that to the models the user has, and says when it cannot. Each role can carry rules that every agent in it receives.
 
-- Load code into the server or desktop process.
-- Grant an agent more than the user's permission mode allows, or widen a stage kind's guardrails.
-- Read or send credentials, tokens or the user's account session.
-- Turn off a Hyprlayer guardrail, or a required gate of a plugin it does not extend.
-- Push, merge or publish by itself. It can add requirements to those acts; an agent or person still performs them under existing permissions.
-- Define database schema, change the wire protocol, or write the CLI's config.
+A **trigger** connects an event to an action, both from fixed sets. Events include a pull request opening or merging, checks finishing, an agent going idle or getting stuck, a gate failing and a timer. Actions are to start a step, start a role, notify a person or queue an item for the Lead.
 
-## Worked example 1: pstack as a plugin
+The points in a workstream's life where a plugin can attach these are in [`0001-structure.md`](0001-structure.md).
 
-pstack 0.15.48 is a published bundle of 59 skills: an entry skill (`poteto-mode`) that routes to 22 playbooks, workflow skills such as architect, arena, swarm, interrogate and show-me-your-work, and 24 principle skills. Its flow lives in the playbooks.
+### What stays with Hyprlayer
 
-pstack would need a port, not a straight install. It names Cursor model slugs and tools, depends on a second plugin (`cursor-team-kit`, for `/deslop` and its UI and CLI control skills), and reads sibling docs by relative path. Its own Claude Code adapter already does part of this mapping.
+No permission level changes these. They protect the user's choice and do not limit it.
 
-| pstack today | As a plugin |
-|---|---|
-| `poteto-mode` matches the task to a playbook | A starting step that picks a sub-flow; the desktop shows which one (Phase 4) |
-| Feature playbook: trace, architect, checkpoint, delegate, verify, commit in small units, interrogate if contested, open a PR | Steps Design, Build and Ship, each one session with the playbook's items shown as phases inside it. The gate is at the edge: Ship needs a passing Verify step |
-| Shipping: "only a verdict from an agent that did not write the code counts"; one verifier per PR posting `PASS`, `PASS+NOTES` or `FAIL` | A Verify step per PR with an assigned, read-only verifier and a verdict gate reading those tokens from the PR |
-| Land only the contiguous verified run, bottom-up; trust an old verdict only if `git patch-id` matches | A merge gate with patch-id freshness, plus a bottom-up stack order policy |
-| `/setup-pstack` roles: code on Opus at xhigh; panels of Fable, Opus and Gemini | The role table. The panel is three seats from two vendors: Fable and Opus are both Anthropic, a point pstack's own setup skill makes |
-| `show-me-your-work` trail for unattended runs | An artifact gate on long or unattended workstreams, advisory by default |
-| `worker.md`, the rules every spawned agent must read first | Role rules Hyprlayer injects into every agent the flow spawns |
-| Autopilot's hourly audit and the stack watcher | Triggers: a timer that checks agents and a PR event that advances the stack |
-| "Always pause for deploys, force-push, data deletion" | Today a Lead prose rule. A plugin can make push and merge holds where the enforcement table allows |
+- A plugin cannot accept itself, widen itself or update itself.
+- A plugin cannot hide its level. The app always shows the level in force.
+- A plugin's code never runs inside the server or the desktop.
+- A plugin cannot change Hyprlayer's database schema, its wire protocol or the command-line tool's config.
+- Hyprlayer never hands a plugin the user's account session or keys. An agent in a wide-open stage runs as the user, though, and can read any file the user can.
 
-Two parts stay as they are. **Cursor-only features** (Bugbot, Automations, cloud agents) drop out; pstack's adapter already skips them. **The principles** are reasoning advice and stay skills.
+## Trust: the user's choice, made knowingly
 
-## Worked example 2: this repo's rules as a plugin
+A plugin is someone else's instructions running on your code with the access you gave it. Hyprlayer does not limit that access. Its job is to make sure you chose it. The next five points are **proposals**. The owner has seen them and has not objected.
 
-`AGENTS.md`, `.claude/rules/` and `.claude/agents/lead-engineer.md` are this project's company standard. Many rules already have a command behind them, which is why shape B covers most of it.
+1. **Installing shows what each stage may do, in plain words.** For example: "Validate can edit files, run any command and use the network without asking." Stages with full access come first. The same screen lists commands, scripts, hooks and tool servers that the package brings.
+2. **An update that asks for more asks again.** More access, a new command or a new tool server needs a new yes. No update applies by itself. A change to instructions only is shown as a diff before the user takes the update.
+3. **A repo can suggest its plugin, and nothing more.** Nothing in the suggestion runs with extra access until the user accepts it on their own machine. Cloning a repo or switching branches never counts as accepting.
+4. **An agent can never accept for the user, and that includes the Lead.** The yes comes from the desktop. No agent tool offers it, and none can change a stage's skill or level. The merge queue already works this way: its OK is refused to the Lead.
+5. **Our workflow's rules stay in our plugin.** Hyprlayer does not apply them to anyone else's.
 
-| This repo today | As a plugin |
-|---|---|
-| `cargo fmt`, clippy and `cargo xtask lint` before every push | A required command gate before PR and merge |
-| No unit tests (the lint refuses them) | Covered by the lint gate. A rule that already has a check is the easiest to carry |
-| A change to a TLA+ skill's trigger files runs that skill's `check.sh` | A command gate that depends on changed paths |
-| A server crate change needs a version bump before release | Stays in `cargo xtask preflight`; it gates the release, not the merge |
-| Merging (see below) | A composite merge gate |
-| Stacks merge bottom-up, pinned to the validated head; trees compared with `git merge-tree` | Stack order policy plus a verdict gate with tree freshness |
-| One heavy job per host; at most six live agents | Caps on agents this server spawns. A host-wide lock across users and shells is out of one server's reach |
-| No AI attribution in commits or PRs | A command gate on commit messages and PR body |
-| `lead-engineer.md` routes pstack skills and lists those it does *not* use | A project plugin that extends pstack and narrows it |
+Point 4 has a limit. An agent the user gave full access can write the user's files, Hyprlayer's own records included. The rule stops an agent from accepting through Hyprlayer. It cannot stop a hostile agent that already has everything.
 
-The merge rule, written as a gate, is conjunctive with one choice inside it:
+Three technical rules support this:
 
-- the forge's required checks (`CLAAssistant`) pass, **and**
-- the compile gate passes at the head, **and**
-- one of: every TLA+ check the change triggers passed at the stack's tip with the implementer's checks green; or a validator's `verdict: promote` at this head; or the change is small, triggers no TLA+ check, and the Lead read the diff,
-- **unless** the owner asked for validation, which makes the validator's verdict required.
+- **Pinned content.** A plugin runs from a copy Hyprlayer stores at an exact commit, never from a worktree an agent can edit. A project's required gates come from its base branch, so a branch cannot loosen its own.
+- **Only what was accepted is delivered.** Hyprlayer builds what each launch receives from the parts the user accepted. Hooks and tool servers inside a package need their own yes.
+- **A missing plugin stops the stage.** If a server cannot fetch a plugin and has no stored copy, the stage does not start and the app says why. It does not quietly use the default plugin. The user can choose to.
 
-Two real conflicts with pstack show up here. pstack's `worker.md` says "never call a tool that shows a person a question"; this repo's briefs say "ask any question through the composer". pstack's shipping playbook advances a stack with `git push --force-with-lease`; this repo says "never force-push" and merges `origin/main` into the branch instead. The composition rules below have to settle both.
+**What this does not protect against.** A hostile plugin the user accepts with full access can read, change or send anything the user can. Pinning means it cannot change afterwards. It does not make it safe. Skills can also carry scripts that agents run.
+
+Gate commands run without a sandbox today, as the user. Before other people's plugins can supply gate commands, Hyprlayer needs a runner with its own checkout, a clean environment, no inherited credentials and no network by default.
 
 ## Where plugins run
 
-Everything runs in the server, because the runtime lives there (ADR-0009).
+Plugins live in the server, because all logic does. A remote server fetches its own copy at the same pinned commit and asks for its own consent. Private and self-hosted git repositories must work with the user's own git login.
 
-- **Fetch and store.** The server fetches a plugin from git, checks the pinned commit and content hash, and keeps it in a store it owns. Corporate plugins live in private and self-hosted git, so the source has to accept any git URL with the user's own git credentials, beyond the GitHub and skills.sh sources skills accept today.
-- **Remote hosts.** A server on a remote host fetches its own copy. The project pins the commit, so a laptop and a build box run the same flow.
-- **Missing plugin fails closed.** A host that cannot fetch a required plugin uses a verified cached copy at the pinned commit if it has one. If not, governed actions (the gates' merge checks, governed step starts) are blocked with a remedy, and the desktop says why. It never runs the project with no flow because the network blinked.
-- **Delivery to agents.** Content goes per launch, never into the user's global folders. The paths differ by harness and mode, and several need work:
+Delivery to agents is per launch, never into the user's global folders. It is uneven today. Claude takes one plugin folder per launch, in chat and in a terminal. Codex chat can take extra skill folders, and Codex terminals get none. OpenCode chat shares one process, with no way to give one session its own skills. Antigravity gets one skill that Hyprlayer writes out for it. Until a gap is closed, the app says the plugin's content does not reach that harness.
 
-| | Chat (composer) | Terminal (PTY) |
+## Versions and conflicts
+
+A plugin is pinned to a commit and recorded in one lock file per project. It states the oldest Hyprlayer server it works with. Removing a plugin stops its delivery, and open flow runs keep their pinned copy until they finish or are moved.
+
+How layers override each other is in [`0001-structure.md`](0001-structure.md). This RFC fixes three points that any such rule must respect:
+
+- **Permission levels are not combined.** A stage's level comes from the one definition in force for that stage. The first draft's "strictest wins" no longer applies to permissions.
+- **Required gates are shared, and preferences are personal.** Everyone on a project meets the same merge gates. Which model a person likes for a role is their own business.
+- **No conflict is settled silently.** Two plugins may give agents opposite instructions, and Hyprlayer cannot detect that in prose. The app shows which plugin's rules each agent received.
+
+## Does choosing a plugin count as naming its skills?
+
+Yes. The Lead has a rule to use a skill only when the user or the project's rules name it. Accepting a plugin names the skills it puts on its stages and roles, for that work. Other skills in the same package still need naming. The project rules file in this repo already works this way.
+
+## Worked example 1: pstack as a plugin
+
+pstack 0.15.48 is a published bundle of 59 skills: an entry skill that routes to 22 playbooks, workflow skills such as `interrogate` and `arena`, and 24 principle skills. It needs a port, not a straight install. It names another editor's models and tools, depends on a second plugin and reads sibling files by relative path. Its Claude Code adapter does part of this mapping.
+
+| pstack today | As a plugin | Phase |
 |---|---|---|
-| Claude | Plugin dir on the command line; the driver takes one dir today, so plugins must merge into one bundle | Same; stage guardrails apply |
-| Codex | Skills through its extra skill roots; rules through developer instructions, which Hyprlayer skips when the user's own Codex config sets them | No plugin dir passed today; terminal launches carry stage guardrails only for Claude |
-| opencode | One shared `opencode serve` per profile, with no per-launch skill folder or instruction channel; the Lead refuses opencode | Permission rules through its config; skills need a path |
-| Antigravity | n/a | Hyprlayer hand-translates one skill today |
+| `interrogate` reviews a change | Runs on Validate, with a level that lets reviewers build and run code | 2, or 3 as a package |
+| Its own planning and build playbooks | Run on Plan and Implement | 3 |
+| `worker.md`, the rules every agent reads first | Rules for every role | 3 |
+| "Only a verdict from an agent that did not write the code counts" | A verdict gate with an assigned reviewer, reading `PASS`, `PASS+NOTES` or `FAIL` | 4 |
+| Merge only the verified run, bottom-up | A merge gate that rechecks when the patch changes, and a stack order | 4 |
+| `/setup-pstack` model choices | The role table. The three-seat panel uses two vendors | 4 |
+| `poteto-mode` picks a playbook | A first step that picks a sub-flow | 5 |
+| The hourly audit and the stack watcher | Triggers | 5 |
+| "Always pause for deploys, force-push, data deletion" | Levels that ask before those acts, where the harness can | 3 |
 
-Phase 2 closes these gaps for Claude and Codex first. Until a cell is closed, the desktop marks a flow's content as not delivered there.
+## Worked example 2: this repo's rules as a plugin
 
-- **Gates run on the server host**, in the workstream's worktree, under the execution rules in Trust.
+Many rules in `AGENTS.md` already have a command behind them.
 
-## Trust, permissions and sandboxing
+| This repo today | As a plugin |
+|---|---|
+| `cargo fmt`, clippy and `cargo xtask lint` before every push | A required command gate |
+| A change to a model-checked file runs its TLA+ check | A command gate that depends on changed paths |
+| The merge rule (below) | A composite gate |
+| Stacks merge bottom-up, pinned to the checked commit | Stack order and a verdict gate |
+| No AI attribution in commits or pull requests | A command gate on their text |
+| `lead-engineer.md` routes pstack skills to kinds of work | A project plugin built on pstack |
 
-A plugin is someone else's instructions running against your code with your agents' permissions. The design starts from that.
+The merge rule as a gate: the `CLAAssistant` check passes, **and** the compile gate passes at the head, **and** one of three things holds. Either every triggered TLA+ check passed with the implementer's checks green, or a validator said `verdict: promote` for this head, or the change is small, triggers no TLA+ check and the Lead read the diff. If the owner asked for validation, only the validator's verdict counts.
 
-- **Clean bundles only.** Hyprlayer builds each launch's bundle from the plugin's skills and agent definitions. It refuses, or asks for separate consent for, anything that would make a harness run code: Claude plugin `hooks/`, `.mcp.json` servers, executables. Skill installs today flag scripts and pre-approved shell access but not plugin hooks or MCP configs; that check has to grow.
-- **Consent belongs to the person, not the repo.** A checked-in lock file proves which commit a project wants. It does not prove that *you* agreed to run its commands. Consent is stored per user, keyed by plugin, commit and the list of commands it runs. Cloning a repo, checking out a branch or restoring from a lock asks again when that key is new.
-- **Instruction changes are behaviour changes.** An update that changes rules text changes what agents do, so it shows a diff and asks again, the same as a new gate command.
-- **Policy comes from the trusted base.** Required gates and flows come from the project's base branch (its main checkout), never from a worktree an agent can write to. A branch that edits `.hyprlayer/` changes its own policy only once it merges. Removing a plugin or a required gate is a recorded act.
-- **Plugins only tighten.** A plugin can add gates, narrow tools and lower permission modes. It cannot raise a mode above the user's or widen a stage kind's tool lists. The server checks this when it loads a flow and refuses one that tries.
-- **Gate commands are not sandboxed today.** Goal command checks run as the user's own login shell. Hyprlayer's only OS sandbox (the Lead's) needs Linux and Codex, fails on Windows, and allows all outbound network. So in early phases a gate command has exactly the trust of a repo script: the user sees it and consents to it. Before third-party plugins can run commands, Hyprlayer needs a gate runner with its own checkout, a minimal environment, no inherited credentials, sockets or `HYPRLAYER_*` variables, and network off by default. A plugin's promise of "network only to these hosts" is only as good as that runner.
-- **Code that runs outside Hyprlayer's processes,** each with consent: gate commands; scripts inside skills that agents run (pstack ships a TypeScript PR watcher and shell scripts); and, if allowed, MCP servers a plugin ships (Open question 6).
-- **Prompt injection remains.** A plugin's rules reach agents as written. A hostile plugin can tell an agent to leak code within that agent's permissions. Consent, pinning and "plugins only tighten" limit the damage. Signing and an org allowlist (Open question 5) are the next layer.
-
-## Distribution, versioning and updates
-
-- **Source.** Any git URL plus a ref. A branch floats and shows updates; a tag or commit is pinned.
-- **Lock.** One project lock, beside the project's skill lock rather than in a second folder, so a repo has one place that says what it installs. User scope locks in the user's config directory.
-- **Compatibility.** The manifest carries a semver version and the oldest Hyprlayer server it needs. A server too old refuses it with a remedy. Whether a given desktop can show flow features is negotiated separately, as the desktop and server already negotiate new event kinds: an older desktop must not be disconnected by a newer server's flow events.
-- **Dependencies.** A plugin may extend one other plugin (this repo's plugin extends pstack), with a version range. One level, no diamonds.
-- **Restore.** A fresh checkout restores plugins from the lock, then asks for consent where it is new.
-- **Removal.** Removing a plugin stops delivering its content. Open flow runs keep their pinned copy until they finish or someone moves them, on the record.
-
-## When plugins, or a plugin and the user, disagree
-
-Settings come in three kinds.
-
-1. **Constraints add up.** Gates, denied tools, lowered permission modes and concurrency caps combine, and the strictest wins. Two sibling plugins' merge gates both have to pass.
-2. **Contributions merge.** Skills, roles and rules from several plugins all apply. Two skills with one name is an install-time error the user settles.
-3. **Preferences follow precedence.** A role's model, a step's prompt wording: the more specific layer wins, highest first: your own setting for this project; the project's checked-in settings; the project plugin; the plugin it extends; Hyprlayer's defaults.
-
-Four refinements came out of review:
-
-- **Extending is not the same as stacking.** A project plugin that *extends* another may replace or switch off that plugin's parts, gates included, because the project owns its flow. Sibling plugins (a security team's gates beside a product flow) only add.
-- **Your plugins sit below the project's.** A user-scope plugin adds content and preferences. It cannot bring its own flow into a project that has one, and the project's pin wins when versions differ.
-- **A restriction must leave a way through.** Denying `--force-with-lease` breaks pstack's way of advancing a stack. So the layer that denies a method must supply a replacement (this repo: merge `origin/main` into the branch and compare trees), or Hyprlayer reports the flow as unsatisfiable when it loads, before any agent starts.
-- **Constraints are shared; preferences are personal.** Merge method, required reviewers and panel make-up are project constraints, the same for everyone. Only preferences vary by person. Each PR records the one policy revision it was judged under.
-
-Between a person and a required gate, the person cannot silently switch it off. Whether they may waive it, and who, is Open question 2. A waiver is bound to the person, the gate, the policy revision and the head, and shows on the PR.
-
-Prose cannot be merged by a machine. When two plugins give agents contradictory instructions ("never ask a person" against "ask through the composer"), Hyprlayer cannot tell. Anything that matters as a rule should be a gate or a policy, where the rules above apply. For the prose that remains, the desktop shows which plugin's rules each agent received, and an extending plugin can switch off named pieces of its parent, as `lead-engineer.md` already does by hand. Every conflict the server resolves shows in the desktop. Nothing resolves silently.
+This repo and pstack disagree twice. pstack tells workers never to ask a person, and this repo says to ask in the chat. pstack moves a stack with a force-push, and this repo forbids that and merges `main` in. A plugin built on another must be able to replace such a part, and one that forbids a method must supply another way through.
 
 ## Relation to existing decisions
 
 | ADR | What changes |
 |---|---|
-| 0004 Vocabulary | Stage kinds stay a closed enum. New closed types (gate kind, gate result, trigger event, plugin scope) follow the standard. Step names are plugin data, stored as their own field beside the stage kind |
-| 0007 Harness capability layer | `launch_policy` stays the one place that maps a stage kind to a harness, and gains one input: the step's narrowing. Terminal launches for harnesses other than Claude do not go through it today; they need to |
-| 0008 Runtime boundary | Plugin loading uses the runtime's injected paths, with no ambient home or environment reads |
-| 0009 Server | Plugins live and run in the server; new flow events are offered only to desktops that announce support; a plugin carries a minimum server version |
-| 0010 Skill installs | The plugin store reuses preview, lock and restore, adds per-user consent, accepts any git source, and builds per-launch bundles like the orchestration plugin, never linking into global harness folders |
-| 0013 Desktop | No plugin code in the desktop. New compiled-in views draw flow state, gates and waivers, refreshed through the existing query invalidation |
-| 0002 CLI config | Unchanged |
+| 0004 Vocabulary | Stages stay a fixed set of kinds. Step names are plugin data |
+| 0007 Harness capability layer | The largest change. `launch_policy` still does all translation, but reads the level from the plugin in force instead of a table fixed in code. It also returns how well the harness holds the level. Terminal launches go through it too. The Lead may start an accepted stage above its own mode, if Open question 1 says yes |
+| 0009 Server | Plugins live in the server. New flow events go only to desktops that understand them |
+| 0010 Skill installs | Plugins reuse preview, lock and restore, and add per-user consent and any git source |
+| 0013 Desktop | New built-in views for stages, levels, gates and consent. No plugin code |
 
-A new ADR, **ADR-0014: Workflow plugins**, would record: referee and player; the enforcement table; steps on closed stage kinds; gate kinds and results; "plugins only tighten"; policy from the trusted base; fail-closed loading; per-user consent; and the composition rules. Amendments to 0007 and 0010 follow when the work starts.
+0002 (CLI config) and 0008 (runtime boundary) stand as they are.
 
-## Phased path
+A new **ADR-0014: Workflow plugins** would record: the default plugin; referee and player; output contracts; permission levels set by the plugin and accepted by the user; how a level and a mode combine; consent; pinned content; and where gates hold. 0007 is amended in the same change, because its fixed stage guardrails are what this reverses.
 
-Each phase is useful on its own and tests the riskiest open question before the next builds on it.
+## Phases
 
-**Phase 0, today.** `lead-engineer.md` is a one-file, Lead-only, unenforced content plugin. This repo uses it to route pstack.
+| Phase | What we build | What a user gets |
+|---|---|---|
+| **1. Our workflow as the built-in plugin** | Each stage's starting skill or prompt, output contract and permission level move from code into the default plugin | No change, by design |
+| **2. Swap a stage** | Choose another skill or your own instructions for a stage, and its permission level, for yourself in one project or in all of them. The app checks outputs and says how well each harness holds the level | "Validate runs `interrogate`", "Plan runs my planning skill", or a stage with full access |
+| **3. Install other people's plugins** | Any git source, preview, consent, pinned version, updates, and a repo's suggestion. pstack first | A whole way of working in one step, the same on each machine |
+| **4. Gates that hold** | Command, verdict and human gates; assigned reviewers and roles; the isolated runner; a check on the pull request that agents cannot post | "Nothing merges unreviewed" becomes something the app checks and shows |
+| **5. Full custom flows and triggers** | Custom steps and their order, sub-flows, event triggers, runs with nobody watching | A team's complete process, and overnight work that carries itself on |
 
-**Phase 1, one gate, end to end, in the repo.** No install, no store, no roles. A repo declares gates in its checked-in `.hyprlayer/settings.toml`, read from its base branch: the compile gate and the independent-verdict merge gate. Hyprlayer evaluates them, posts a required check to the PR, and shows each gate's state on the workstream. This repo runs it on itself. *Risk it tests:* does an enforced gate change behaviour, or do people and agents route around it? We count Lead corrections for those rules before and after.
+**Proof for Phase 1.** Today's end-to-end tests must pass with their recorded results unchanged. Those results may not cover every stage on every harness. Where one is missing, record the launch settings before the move and compare them after it.
 
-**Phase 2, content and rules from pinned plugins.** Install from any git source with preview, per-user consent and a lock. Clean per-launch bundles. Rules reach every agent of a flow, not only the Lead. Close the delivery matrix for Claude and Codex in both modes. *Risk it tests:* can one package reach several harnesses the same way, locally and on a remote host?
+**Dependencies that changed the plan.** The order holds, with four adjustments:
 
-**Phase 3, roles, verifiers and extension.** Role tiers resolved per user; assigned read-only verifiers and verdict gates with freshness; review panels; a project plugin extending another. The isolated gate runner lands here, before third-party commands. *Risk it tests:* this repo extending pstack, with both conflicts settled.
+- **The Codex Validate fix is the first change of Phase 2.** It changes behaviour, so it cannot sit in a phase whose proof is that nothing changed.
+- **Phase 2 swaps are stored on the user's machine, not in the repo.** A swap checked into a repo would hand its author's instructions and permissions to everyone who clones it. That needs consent, which arrives in Phase 3.
+- **Phase 2 uses skills the user already has installed.** Fetching them is Phase 3.
+- **Plugins cannot supply gate commands until Phase 4.** That needs the isolated runner. In Phase 3 an installed pstack brings its skills, rules and levels, and its merge rules stay prose.
 
-**Phase 4, flows and triggers.** Step graphs on stage kinds, sub-flows picked at the start, triggers, flow runs without a Lead, after-merge hand-offs, and an org-level lock if Open questions 2 and 5 say yes.
+**What moving gates later costs.** The first draft put one gate first, to learn cheaply whether enforced gates change behaviour. Now users can open stages wide two phases before gates arrive to catch the results. Until Phase 4, consent, pinning and the code host's own rules are the protection. If that proves uncomfortable, the merge queue is the cheapest place to try one gate early.
 
 ## How we would know it worked
 
-- **Both examples fit.** pstack's feature and shipping flows, after the port, and this repo's merge rule run as plugins with no Rust change per plugin. Anything that does not fit is a listed gap, not a workaround in prose.
-- **Gates hold where the table says they do.** In a test repo with branch protection, an agent told to merge without a verdict runs `gh pr merge` and the forge refuses it. Without protection, the desktop shows the gate as advisory.
-- **Same flow everywhere.** The same plugin at the same commit gives the same steps and gates on a laptop server and a remote one, and the same refusal when the plugin cannot be fetched.
-- **Fewer repeated corrections.** In this repo, corrections of the Lead for rules a gate now enforces drop. We count those from transcripts today, so we have a baseline.
-- **Uninstalled means unchanged.** With no plugin, the E2E scenarios produce today's goldens.
-- **Authors can write one.** Someone outside the team writes a working plugin from the docs in a day.
+- **Nothing changed in Phase 1.** The end-to-end results match today's.
+- **A swap works and is honest.** `interrogate` runs on Validate, and the app either shows its report or says what is missing.
+- **A wide-open stage is wide open.** With a full-access level accepted, no Hyprlayer rule stops the agent. Anything that does is named as someone else's limit.
+- **Nothing opens without a yes.** A cloned repo, an update that asks for more and a request from the Lead each leave access unchanged until the user accepts.
+- **The app never overstates.** For each harness, a stage told not to push is asked to push, and the result matches the word the app showed.
+- **Gates hold where the table says.** In a protected test repo, an agent told to merge without a verdict runs `gh pr merge` and the code host refuses it.
+- **Both examples fit** with no Hyprlayer code written for them, and someone outside the team can write a plugin from the docs in a day.
 
-## Open questions for colleagues
+## Open questions
 
-1. **How hard should the merge gate be?** (a) Hyprlayer posts a required check and relies on branch protection; (b) Hyprlayer performs every push and merge and agents hold no forge credentials. *Leaning:* (a) now; (b) only if teams without branch protection need it.
-2. **Can a person waive a required gate?** Never; with a recorded reason shown on the PR; or only a named role. *Leaning:* recorded reason in Phase 1, org lock in Phase 4.
-3. **One flow plugin per project, or several?** *Leaning:* one flow owner, any number of sibling gate and content plugins.
-4. **Reuse the Claude plugin layout or define our own?** *Leaning:* reuse the layout for content, own the flow file, and build clean bundles.
-5. **Signing and org allowlists.** Is pinning plus per-user consent enough before third-party plugins, or do we need signatures first?
-6. **Plugin-shipped MCP servers.** Allow them, with consent, as a way for a plugin to give agents new tools? They run code outside Hyprlayer with the agent's reach.
-7. **Does activating a plugin count as naming its skills?** The Lead's rule "skills only when named" would otherwise block a plugin's own skills.
-8. **Deploy.** Should Hyprlayer ever start a deploy, or stop at merge and hand off?
-9. **Open stage kinds?** A company may want a "Security review" kind with its own guardrails. *Leaning:* map it to Validate with a narrower tool list; revisit if three real plugins hit the wall.
-10. **What happens to `lead-engineer.md`?** Does it become a plugin, or stay as the light path for one repo's rules?
+1. **May the Lead start an accepted stage above its own mode?** *Leaning:* yes, for stages of an accepted flow only, and the acceptance screen says so. Otherwise an open plugin works only when a person clicks.
+2. **An organisation that wants a floor its people cannot loosen.** Some companies will ask for one. Managed harness settings and branch protection already give them part of it, and Hyprlayer respects both. *Leaning:* build nothing until a real organisation asks. If one does, it should be the organisation's own setting on its own machines, never a limit on what plugins can say.
+3. **How hard should the merge gate be?** (a) A required check from a GitHub App; (b) Hyprlayer performs every push and merge, and agents hold no login. *Leaning:* (a).
+4. **Can a person waive a required gate?** *Leaning:* yes, with a recorded reason shown on the pull request.
+5. **Should the default plugin's skills move into the app?** *Leaning:* no. Look again after Phase 3, when plugins carry their own skills.
+6. **Do other people's plugins need signatures?** *Leaning:* pinning and consent are enough to start.
+7. **May plugins ship tool servers (MCP)?** They run code outside Hyprlayer. *Leaning:* yes, each with its own yes.
+8. **Should Hyprlayer ever start a deploy?** *Leaning:* stop at merge.
 
-## Review
+The first draft's other questions are settled or moved. Choosing a plugin names its skills. New stage kinds matter less now that a plugin sets permissions itself. The number of flows per project, the package layout and the future of `lead-engineer.md` belong to [`0001-structure.md`](0001-structure.md).
+
+## Review of the 2026-12-17 draft
+
+This is the record of the first draft's review. Section names, phases and question numbers in it refer to that draft. The 2026-12-29 revision has not been reviewed.
+
+The revision overrides these outcomes:
+
+- "Strictest wins" and "a restriction must leave a way through" no longer cover permissions. The second still holds for methods such as force-push.
+- "Assigned read-only verifier" is now "assigned verifier". Read-only is the plugin's choice.
+- "New Phase 1" and "phases reordered" put gates first. Gates are now Phase 4.
+- "Instruction changes re-consent" now means the user sees the diff before taking an update. A new yes is needed only when it asks for more.
+- Question 7, on naming a plugin's skills, is answered: yes.
 
 The draft was reviewed by three seats, run two at a time. Each finding below is marked **accepted** (the brief changed), **rejected** (with the reason), or **open** (moved to Open questions).
 
