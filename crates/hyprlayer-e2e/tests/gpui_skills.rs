@@ -163,7 +163,8 @@ async fn skills_sh_stub() -> SkillsShStub {
     const EMPTY: &str = r#"{"skills":[]}"#;
     const TOPIC_REACT: &str = r#"<!doctype html><html><body><a href="/vercel-labs/agent-skills/vercel-react-best-practices">r</a><a href="/shadcn/ui/shadcn">s</a></body></html>"#;
     const TOPIC_NEXTJS: &str = r#"<!doctype html><html><body><a href="/vercel-labs/next-skills/next-best-practices">n</a></body></html>"#;
-    const TOPIC_EMPTY: &str = r#"<!doctype html><html><body><a href="/topic/react">none</a></body></html>"#;
+    const TOPIC_EMPTY: &str =
+        r#"<!doctype html><html><body><a href="/topic/react">none</a></body></html>"#;
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind the stub");
@@ -208,63 +209,63 @@ async fn skills_sh_stub() -> SkillsShStub {
                 let first = line.lines().next().unwrap_or_default().to_string();
                 log.lock().expect("request log").push(first.clone());
                 let skip = skip_mode.load(Ordering::SeqCst);
-                let (status, content_type, body) = if first.starts_with("GET /api/skills/all-time/0")
-                {
-                    if skip {
-                        ("200 OK", "application/json", SKIP_PAGE_0)
-                    } else if gate.swap(false, Ordering::SeqCst) {
-                        notify.notified().await;
+                let (status, content_type, body) =
+                    if first.starts_with("GET /api/skills/all-time/0") {
+                        if skip {
+                            ("200 OK", "application/json", SKIP_PAGE_0)
+                        } else if gate.swap(false, Ordering::SeqCst) {
+                            notify.notified().await;
+                            (
+                                "400 Bad Request",
+                                "application/json",
+                                r#"{"error":"Invalid view"}"#,
+                            )
+                        } else {
+                            ("200 OK", "application/json", PAGE_0)
+                        }
+                    } else if first.starts_with("GET /api/skills/all-time/1") {
+                        (
+                            "200 OK",
+                            "application/json",
+                            if skip { SKIP_PAGE_1 } else { PAGE_1 },
+                        )
+                    } else if first.starts_with("GET /api/skills/all-time/2") {
+                        ("200 OK", "application/json", SKIP_PAGE_2)
+                    } else if first.starts_with("GET /api/skills/all-time/3") {
+                        ("200 OK", "application/json", SKIP_PAGE_3)
+                    } else if first.starts_with("GET /api/skills/") {
                         (
                             "400 Bad Request",
                             "application/json",
                             r#"{"error":"Invalid view"}"#,
                         )
+                    } else if first.starts_with("GET /topic/react") {
+                        ("200 OK", "text/html; charset=utf-8", TOPIC_REACT)
+                    } else if first.starts_with("GET /topic/nextjs") {
+                        if next_gate.swap(false, Ordering::SeqCst) {
+                            next_notify.notified().await;
+                        }
+                        ("200 OK", "text/html; charset=utf-8", TOPIC_NEXTJS)
+                    } else if first.starts_with("GET /topic/marketing") {
+                        ("200 OK", "text/html; charset=utf-8", TOPIC_EMPTY)
+                    } else if first.starts_with("GET /api/search?")
+                        && first.contains("owner=vercel-labs")
+                    {
+                        if first.contains("q=kubernetes") {
+                            ("200 OK", "application/json", OWNER_EMPTY)
+                        } else if first.contains("q=deploy") {
+                            ("200 OK", "application/json", OWNER_DEPLOY)
+                        } else {
+                            ("200 OK", "application/json", OWNER_ALL)
+                        }
+                    } else if first.starts_with("GET /api/search?q=otht&") {
+                        notify_search.notified().await;
+                        ("200 OK", "application/json", EMPTY)
+                    } else if first.starts_with("GET /api/search?q=kubernetes") {
+                        ("200 OK", "application/json", SEARCH_KUBE)
                     } else {
-                        ("200 OK", "application/json", PAGE_0)
-                    }
-                } else if first.starts_with("GET /api/skills/all-time/1") {
-                    (
-                        "200 OK",
-                        "application/json",
-                        if skip { SKIP_PAGE_1 } else { PAGE_1 },
-                    )
-                } else if first.starts_with("GET /api/skills/all-time/2") {
-                    ("200 OK", "application/json", SKIP_PAGE_2)
-                } else if first.starts_with("GET /api/skills/all-time/3") {
-                    ("200 OK", "application/json", SKIP_PAGE_3)
-                } else if first.starts_with("GET /api/skills/") {
-                    (
-                        "400 Bad Request",
-                        "application/json",
-                        r#"{"error":"Invalid view"}"#,
-                    )
-                } else if first.starts_with("GET /topic/react") {
-                    ("200 OK", "text/html; charset=utf-8", TOPIC_REACT)
-                } else if first.starts_with("GET /topic/nextjs") {
-                    if next_gate.swap(false, Ordering::SeqCst) {
-                        next_notify.notified().await;
-                    }
-                    ("200 OK", "text/html; charset=utf-8", TOPIC_NEXTJS)
-                } else if first.starts_with("GET /topic/marketing") {
-                    ("200 OK", "text/html; charset=utf-8", TOPIC_EMPTY)
-                } else if first.starts_with("GET /api/search?")
-                    && first.contains("owner=vercel-labs")
-                {
-                    if first.contains("q=kubernetes") {
-                        ("200 OK", "application/json", OWNER_EMPTY)
-                    } else if first.contains("q=deploy") {
-                        ("200 OK", "application/json", OWNER_DEPLOY)
-                    } else {
-                        ("200 OK", "application/json", OWNER_ALL)
-                    }
-                } else if first.starts_with("GET /api/search?q=otht&") {
-                    notify_search.notified().await;
-                    ("200 OK", "application/json", EMPTY)
-                } else if first.starts_with("GET /api/search?q=kubernetes") {
-                    ("200 OK", "application/json", SEARCH_KUBE)
-                } else {
-                    ("200 OK", "application/json", SEARCH)
-                };
+                        ("200 OK", "application/json", SEARCH)
+                    };
                 let response = format!(
                     "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
@@ -1717,7 +1718,9 @@ mod capture {
         });
         s.type_text("kubernetes");
         s.wait(SETTLE, |d| {
-            view(d)["browse"]["rows"].as_array().is_some_and(Vec::is_empty)
+            view(d)["browse"]["rows"]
+                .as_array()
+                .is_some_and(Vec::is_empty)
                 && painted(d, "skills-sh-clear-filter")
         });
         s.save(&out, "A-None");

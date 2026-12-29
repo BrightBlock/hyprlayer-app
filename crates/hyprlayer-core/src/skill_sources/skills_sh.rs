@@ -110,7 +110,11 @@ pub fn search_url(base: &str, query: &str, limit: u32) -> Result<String> {
 pub fn search_owner_url(base: &str, query: &str, owner: &str, limit: u32) -> Result<String> {
     let url = reqwest::Url::parse_with_params(
         &format!("{}/api/search", base.trim_end_matches('/')),
-        [("q", query), ("owner", owner), ("limit", &limit.to_string())],
+        [
+            ("q", query),
+            ("owner", owner),
+            ("limit", &limit.to_string()),
+        ],
     )
     .map_err(|e| CoreError::SkillFetchFailed {
         detail: e.to_string(),
@@ -127,11 +131,7 @@ pub fn leaderboard_url(base: &str, view: SkillsShView, page: u32) -> String {
 }
 
 pub fn topic_url(base: &str, topic: SkillsShTopic) -> String {
-    format!(
-        "{}/topic/{}",
-        base.trim_end_matches('/'),
-        topic.as_str()
-    )
+    format!("{}/topic/{}", base.trim_end_matches('/'), topic.as_str())
 }
 
 pub fn parse_search(body: &str) -> Result<Vec<SkillSearchResult>> {
@@ -176,7 +176,9 @@ pub fn parse_topic_page(body: &str) -> Result<Vec<SkillSearchResult>> {
             i = skip_raw_element(bytes, i, b"style");
             continue;
         }
-        if bytes.get(i + 1).is_some_and(|b| b.eq_ignore_ascii_case(&b'a'))
+        if bytes
+            .get(i + 1)
+            .is_some_and(|b| b.eq_ignore_ascii_case(&b'a'))
             && bytes.get(i + 2).is_some_and(u8::is_ascii_whitespace)
         {
             let (href, next) = parse_anchor_href(bytes, i + 2);

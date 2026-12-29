@@ -161,12 +161,13 @@ impl SkillSourceBrowse {
                     cx.notify();
                 }
             }),
-            cx.subscribe(&filter_menu, |this, _, event: &FilterMenuEvent, cx| {
-                match event {
+            cx.subscribe(
+                &filter_menu,
+                |this, _, event: &FilterMenuEvent, cx| match event {
                     FilterMenuEvent::Apply(filter) => this.set_filter(Some(filter.clone()), cx),
                     FilterMenuEvent::Clear => this.set_filter(None, cx),
-                }
-            }),
+                },
+            ),
             cx.observe(&connection, |this, _, cx| {
                 if !this.filters_supported(cx) && this.filter.is_some() {
                     this.set_filter(None, cx);
@@ -216,7 +217,10 @@ impl SkillSourceBrowse {
     }
 
     fn filters_supported(&self, cx: &App) -> bool {
-        self.services.connection.read(cx).skills_sh_filters_supported()
+        self.services
+            .connection
+            .read(cx)
+            .skills_sh_filters_supported()
     }
 
     fn local_filter_active(&self) -> bool {
@@ -313,10 +317,7 @@ impl SkillSourceBrowse {
     fn fetch_remote(&mut self, key: RemoteKey, force: bool, cx: &mut Context<Self>) {
         self.remote.seq += 1;
         let seq = self.remote.seq;
-        if !force
-            && self.remote.answered.as_ref() == Some(&key)
-            && self.remote.error.is_none()
-        {
+        if !force && self.remote.answered.as_ref() == Some(&key) && self.remote.error.is_none() {
             self.remote.loading = None;
             return;
         }

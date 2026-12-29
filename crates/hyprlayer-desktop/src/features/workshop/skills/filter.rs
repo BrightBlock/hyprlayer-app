@@ -100,12 +100,14 @@ impl EventEmitter<FilterMenuEvent> for FilterMenu {}
 impl FilterMenu {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let owner_input = cx.new(|cx| InputState::new(window, cx).placeholder("GitHub owner"));
-        let subs = vec![cx.subscribe(&owner_input, |this, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) && this.owner_error.is_some() {
-                this.owner_error = None;
-                cx.notify();
-            }
-        })];
+        let subs = vec![
+            cx.subscribe(&owner_input, |this, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) && this.owner_error.is_some() {
+                    this.owner_error = None;
+                    cx.notify();
+                }
+            }),
+        ];
         Self {
             active: None,
             open: false,
@@ -239,12 +241,7 @@ impl FilterMenu {
         }
     }
 
-    fn on_menu_key(
-        &mut self,
-        event: &KeyDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn on_menu_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
         let mods = &event.keystroke.modifiers;
         if key == "escape" {
@@ -255,7 +252,11 @@ impl FilterMenu {
         if mods.platform || mods.control || mods.alt {
             return;
         }
-        let owner_focused = self.owner_input.read(cx).focus_handle(cx).is_focused(window);
+        let owner_focused = self
+            .owner_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
         if owner_focused {
             match key {
                 "enter" => {
@@ -288,10 +289,7 @@ impl FilterMenu {
                     }
                     Some(_) => {
                         self.cursor = None;
-                        self.owner_input
-                            .read(cx)
-                            .focus_handle(cx)
-                            .focus(window, cx);
+                        self.owner_input.read(cx).focus_handle(cx).focus(window, cx);
                     }
                 }
                 cx.notify();
@@ -312,10 +310,7 @@ impl FilterMenu {
             "end" | "tab" => {
                 cx.stop_propagation();
                 self.cursor = None;
-                self.owner_input
-                    .read(cx)
-                    .focus_handle(cx)
-                    .focus(window, cx);
+                self.owner_input.read(cx).focus_handle(cx).focus(window, cx);
                 cx.notify();
             }
             "enter" | "space" => {

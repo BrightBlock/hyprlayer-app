@@ -3547,8 +3547,7 @@ async fn skills_sh_stub() -> (std::net::SocketAddr, Arc<Mutex<Vec<String>>>) {
         "<a data-href=\"/evil/repo/fake\" href=\"/anthropics/skills/webapp-testing\">test</a>",
         "</body></html>"
     );
-    const TOPIC_EMPTY: &str =
-        "<!doctype html><html><body>HOSTILE-TOPIC-PAGE-BODY<a href=\"/topic/react\">back</a></body></html>";
+    const TOPIC_EMPTY: &str = "<!doctype html><html><body>HOSTILE-TOPIC-PAGE-BODY<a href=\"/topic/react\">back</a></body></html>";
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind the stub");
@@ -3573,7 +3572,11 @@ async fn skills_sh_stub() -> (std::net::SocketAddr, Arc<Mutex<Vec<String>>>) {
                 {
                     ("200 OK", "application/json", BOARD)
                 } else if first.starts_with("GET /api/skills/") {
-                    ("400 Bad Request", "application/json", r#"{"error":"Invalid view"}"#)
+                    (
+                        "400 Bad Request",
+                        "application/json",
+                        r#"{"error":"Invalid view"}"#,
+                    )
                 } else if first.starts_with("GET /topic/react") {
                     ("200 OK", "text/html; charset=utf-8", TOPIC_REACT)
                 } else if first.starts_with("GET /topic/marketing") {
@@ -3581,7 +3584,11 @@ async fn skills_sh_stub() -> (std::net::SocketAddr, Arc<Mutex<Vec<String>>>) {
                 } else if first.starts_with("GET /topic/") {
                     ("502 Bad Gateway", "text/html", "bad gateway")
                 } else if first.starts_with("GET /api/search?q=refuse") {
-                    ("503 Service Unavailable", "application/json", r#"{"error":"Unavailable"}"#)
+                    (
+                        "503 Service Unavailable",
+                        "application/json",
+                        r#"{"error":"Unavailable"}"#,
+                    )
                 } else if first.starts_with("GET /api/search?") && first.contains("&owner=") {
                     ("200 OK", "application/json", OWNER_BODY)
                 } else {
