@@ -8,7 +8,6 @@ use gpui::{
     IntoElement, ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _,
     Styled as _, StyledText, Window, div,
 };
-use gpui_component::tooltip::Tooltip;
 use hyprlayer_core::gitops::GitFileEntry;
 use hyprlayer_core::pr::{PrLookup, PrLookupFailure};
 use hyprlayer_models::FileChangeKind;
@@ -136,13 +135,7 @@ pub(super) fn fast_forward_label(upstream: &str, behind: u32) -> String {
     )
 }
 
-/// A `title` attribute.
-pub(super) fn tip(
-    text: impl Into<SharedString>,
-) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView {
-    let text = text.into();
-    move |window, cx| Tooltip::new(text.clone()).build(window, cx)
-}
+pub(super) use hyprlayer_ui::track::tip;
 
 /// `QuotaLow`.
 pub(super) fn quota_low(text: String, t: &Tokens) -> AnyElement {
