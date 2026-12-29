@@ -1268,7 +1268,10 @@ impl Navigation {
         self.reviewing = None;
         let kept = self.drawer.filter(|d| self.route.shows_drawer(*d));
         self.set_drawer(kept);
-        self.board.update(cx, |b, cx| b.close_picker(cx));
+        self.board.update(cx, |b, cx| {
+            b.close_picker(cx);
+            b.close_detail_popover(cx);
+        });
         self.status_open = false;
         self.follow_project(cx);
         cx.notify();
@@ -1898,15 +1901,26 @@ impl Navigation {
             keys::spend(cx);
         }
         self.set_overlay(None);
-        self.board.update(cx, |b, cx| b.close_picker(cx));
+        self.board.update(cx, |b, cx| {
+            b.close_picker(cx);
+            b.close_detail_popover(cx);
+        });
         self.status_open = false;
         session_extras::sessions::close(cx);
         self.focus.focus(window, cx);
         cx.notify();
     }
 
+    pub(crate) fn has_overlay(&self) -> bool {
+        self.overlay.is_some()
+    }
+
     fn close_popovers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.status_open = false;
+        self.board.update(cx, |b, cx| {
+            b.close_picker(cx);
+            b.close_detail_popover(cx);
+        });
         session_extras::sessions::close(cx);
         self.session_controls.update(cx, |c, cx| c.close(cx));
         if let Some(watch) = &self.goal {
@@ -2246,6 +2260,10 @@ impl Navigation {
                 return cx.notify();
             }
             _ => {}
+        }
+        if self.overlay.is_none() && self.board.read(cx).has_detail_popover() {
+            self.board.update(cx, |b, cx| b.close_detail_popover(cx));
+            return;
         }
         if let Some(page) = &self.library.page {
             page.update(cx, |p, cx| p.close(cx));

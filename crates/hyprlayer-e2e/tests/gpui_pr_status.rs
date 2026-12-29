@@ -370,7 +370,7 @@ fn gpui_pr_status() {
         .collect();
     shell.click("changes-pr-merge:squash");
     let (in_line, d_in_line) = shell.wait(SETTLE, |d| {
-        bar(d)["merge"]["inLine"].is_string() && bar(d)["merge"]["label"] == "Next to merge"
+        bar(d)["merge"]["inLine"].is_string() && bar(d)["merge"]["label"] == "Queue 1"
     });
     shell.click("changes-pr-merge");
     let (has_take_out, _) = shell.wait(SETTLE, |d| painted(d, "changes-pr-merge:take-out"));

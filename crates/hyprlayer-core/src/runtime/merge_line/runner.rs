@@ -355,7 +355,7 @@ impl Runner {
                     continue;
                 }
                 Ok(None) => {
-                    let detail = "Another Hyprlayer server is merging this line.".to_string();
+                    let detail = "Another Hyprlayer server is merging this queue.".to_string();
                     self.held(MergeHold::OtherServer, detail, RETRY).await;
                 }
                 Err(e) => {
@@ -556,7 +556,7 @@ impl Runner {
                 match queue {
                     true if line.stop.is_none() => line.stop(
                         MergeStop::GithubQueue,
-                        format!("{target} merges through GitHub's own queue now."),
+                        format!("{target} merges through GitHub's merge queue now."),
                         now,
                     ),
                     false if on_queue(line) => line.stop = None,
@@ -1136,6 +1136,7 @@ fn saw(facts: &MergeFacts, own: bool, checks: bool) -> Seen {
         url: s.url.clone(),
         title: s.title.clone(),
         ready: ready(facts, checks),
+        checks_pending: s.checks.state == ChecksState::Pending,
         facts: fingerprint(facts),
         own,
     }

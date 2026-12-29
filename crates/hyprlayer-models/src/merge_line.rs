@@ -128,6 +128,8 @@ pub struct MergeEntry {
     pub stacked_on: Option<MergeParty>,
     pub places: MergePlaces,
     pub agent_fixing_since: Option<f64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub github_checks_pending: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]

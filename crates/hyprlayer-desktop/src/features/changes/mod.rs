@@ -765,7 +765,7 @@ impl ChangesPanel {
                     let rules = self.merge_rules(pr, cx);
                     let in_line = self
                         .merge_line_entry(cx)
-                        .map(|(_, e)| crate::state::merge_line::entry_place_pill(&e));
+                        .map(|(l, e)| crate::state::merge_line::entry_place_pill(&l, &e));
                     json!({
                         "number": pr.number,
                         "state": pr.state,

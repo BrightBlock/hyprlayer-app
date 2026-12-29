@@ -16,7 +16,9 @@ use super::scripts::StartedBy;
 use super::workstreams::WorkstreamPrStatusRequest;
 use crate::error::{CoreError, Result};
 use crate::merge_line::{Check, Entry, Line, Note, Status, Stop, refused};
-use crate::pr::{self, MergeFacts, PrLookup, PrLookupFailure, PrState, PrStatus, Repository};
+use crate::pr::{
+    self, ChecksState, MergeFacts, PrLookup, PrLookupFailure, PrState, PrStatus, Repository,
+};
 use crate::process::binaries::BinaryKind;
 use crate::repo_settings;
 use crate::store::{Workstream, now_ms};
@@ -119,6 +121,7 @@ impl MergeLineService<'_> {
             went_out: None,
             note: Note::default(),
             refusals: 0,
+            checks_pending: false,
         };
         let stacked = lines.iter().find(|line| line.below(&entry).is_some());
         let open_below = workstreams.iter().any(|w| {
@@ -170,7 +173,9 @@ impl MergeLineService<'_> {
         {
             return Err(refused(
                 MergeRefusal::UserOnly,
-                format!("#{number} has work by someone else, so only the user puts it in line."),
+                format!(
+                    "#{number} has work by someone else, so only the user puts it in the queue."
+                ),
             ));
         }
         let entry = Entry {
@@ -187,6 +192,7 @@ impl MergeLineService<'_> {
             went_out: None,
             note: Note::default(),
             refusals: 0,
+            checks_pending: facts.status.checks.state == ChecksState::Pending,
         };
         let (path, ws) = (item.project_path.clone(), item.id.clone());
         self.edit(&item.project_path, move |lines| {
@@ -208,7 +214,7 @@ impl MergeLineService<'_> {
                 return Err(refused(
                     MergeRefusal::OtherRepository,
                     format!(
-                        "This line merges in {}, and #{number} is in {repo}.",
+                        "This queue merges in {}, and #{number} is in {repo}.",
                         line.repo
                     ),
                 ));
@@ -227,7 +233,7 @@ impl MergeLineService<'_> {
             let line = lines
                 .iter_mut()
                 .find(|line| line.entry(&ws).is_some())
-                .ok_or_else(|| refused(MergeRefusal::NotInLine, "It isn't in line."))?;
+                .ok_or_else(|| refused(MergeRefusal::NotInLine, "It isn't in the queue."))?;
             let entry = line.entry(&ws).expect("the entry just found").clone();
             line.put(entry, &place)?;
             Ok(line.target.clone())
@@ -242,7 +248,7 @@ impl MergeLineService<'_> {
             let line = lines
                 .iter_mut()
                 .find(|line| line.holds(&ws))
-                .ok_or_else(|| refused(MergeRefusal::NotInLine, "It isn't in line."))?;
+                .ok_or_else(|| refused(MergeRefusal::NotInLine, "It isn't in the queue."))?;
             line.take_out(&ws)?;
             Ok(line.target.clone())
         })
@@ -260,7 +266,7 @@ impl MergeLineService<'_> {
             lines
                 .iter_mut()
                 .find(|line| line.target == target)
-                .ok_or_else(|| refused(MergeRefusal::NotInLine, "Nothing is in line."))?
+                .ok_or_else(|| refused(MergeRefusal::NotInLine, "Nothing is in the queue."))?
                 .approve(&approval)?;
             Ok(target)
         })
@@ -312,7 +318,7 @@ impl MergeLineService<'_> {
                 .ok_or_else(|| {
                     refused(
                         MergeRefusal::NotInLine,
-                        format!("This project has no merge line for {named}."),
+                        format!("This project has no merge queue for {named}."),
                     )
                 })?;
             Ok(line.lead_resumes(&check, now_ms()))
@@ -618,7 +624,7 @@ impl MergeLineService<'_> {
             return Err(refused(
                 MergeRefusal::BaseNotInLine,
                 format!(
-                    "#{} sits on #{}, which isn't in line.",
+                    "#{} sits on #{}, which isn't in the queue.",
                     status.number, below.number
                 ),
             ));
@@ -626,7 +632,7 @@ impl MergeLineService<'_> {
         if facts.github_queue {
             return Err(refused(
                 MergeRefusal::GithubQueue,
-                format!("{base} merges through GitHub's own queue."),
+                format!("{base} merges through GitHub's merge queue."),
             ));
         }
         Ok(base)
@@ -697,22 +703,27 @@ fn lookup_failed(cause: &PrLookupFailure) -> CoreError {
 
 fn note(entry: &Entry, target: &str) -> Option<String> {
     let pr = entry.pr;
-    let then = "Push the fix to this branch. The pull request goes back in line by itself once its new commit is ready; don't merge it yourself.";
+    let then = "Push the fix to this branch. The pull request goes back in the queue by itself once its new commit is ready; don't merge it yourself.";
     let said = match &entry.status {
         Status::Failed { check, tail, .. } => format!(
-            "Pull request #{pr} went out of the merge line for {target}: the check `{check}` passes without it and fails with it. The end of its output:\n\n{tail}\n\nThe check ran on {target} with the pull requests ahead of this one merged in, so merge {target} into this branch before you look for the cause. {then}"
+            "Pull request #{pr} went out of the merge queue for {target}: the check `{check}` passes without it and fails with it. The end of its output:\n\n{tail}\n\nThe check ran on {target} with the pull requests ahead of this one merged in, so merge {target} into this branch before you look for the cause. {then}"
         ),
         Status::Conflict { files, .. } if entry.was_on.is_some() => format!(
-            "Pull request #{pr} can't merge into {target} yet. The pull request it was stacked on was squashed there, and this branch still carries its original commits. Merge {target} into this branch and keep this branch's own side of each conflict. Files: {}. It keeps its place in line and is checked again once you push.",
+            "Pull request #{pr} can't merge into {target} yet. The pull request it was stacked on was squashed there, and this branch still carries its original commits. Merge {target} into this branch and keep this branch's own side of each conflict. Files: {}. It keeps its place in the queue and is checked again once you push.",
             files.join(", ")
         ),
         Status::Conflict { with, files, .. } => {
             let with = with.as_ref().map_or_else(
                 || target.to_string(),
-                |p| format!("#{} \"{}\", which is ahead of it in line", p.pr, p.title),
+                |p| {
+                    format!(
+                        "#{} \"{}\", which is ahead of it in the queue",
+                        p.pr, p.title
+                    )
+                },
             );
             format!(
-                "Pull request #{pr} went out of the merge line for {target}: it conflicts with {with}. Files: {}. Once that is on {target}, merge {target} into this branch and resolve the conflicts. {then}",
+                "Pull request #{pr} went out of the merge queue for {target}: it conflicts with {with}. Files: {}. Once that is on {target}, merge {target} into this branch and resolve the conflicts. {then}",
                 files.join(", ")
             )
         }

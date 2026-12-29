@@ -545,13 +545,13 @@ const TOOLS: [Tool; 52] = [
     },
     Tool {
         name: "merge_line",
-        description: "Lists this project's merge lines, one per target branch: the workstreams in line in order, the ones that went out with the reason, and why a stopped line stopped.",
+        description: "Lists this project's merge queues, one per target branch: the workstreams in the queue in order, the ones that went out with the reason, and why a stopped queue stopped.",
         read_only: false,
         schema: no_args,
     },
     Tool {
         name: "merge_line_join",
-        description: "Puts a workstream's open pull request in line to be tested and merged. A pull request from a fork, or with someone else's commits, is the user's to put in line.",
+        description: "Puts a workstream's open pull request in the queue to be tested and merged. A pull request from a fork, or with someone else's commits, is the user's to put in the queue.",
         read_only: false,
         schema: || {
             json!({ "type": "object", "required": ["workstream_id"], "properties": {
@@ -563,7 +563,7 @@ const TOOLS: [Tool; 52] = [
     },
     Tool {
         name: "merge_line_move",
-        description: "Moves a waiting workstream in its merge line. One being checked keeps its place, and one never goes above the pull request it sits on.",
+        description: "Moves a waiting workstream in its merge queue. One being checked keeps its place, and one never goes above the pull request it sits on.",
         read_only: false,
         schema: || {
             json!({ "type": "object", "required": ["workstream_id", "place"], "properties": {
@@ -574,7 +574,7 @@ const TOOLS: [Tool; 52] = [
     },
     Tool {
         name: "merge_line_take_out",
-        description: "Takes a workstream out of its merge line, with the ones stacked on it. A check it is part of stops.",
+        description: "Takes a workstream out of its merge queue, with the ones stacked on it. A check it is part of stops.",
         read_only: false,
         schema: || {
             json!({ "type": "object", "required": ["workstream_id"], "properties": {
@@ -584,11 +584,11 @@ const TOOLS: [Tool; 52] = [
     },
     Tool {
         name: "merge_line_resume",
-        description: "Starts a stopped merge line again, in bypass mode only. Read why it stopped with `merge_line` and fix that first. A changed check, a merge into another branch and GitHub's own queue are the user's to look at.",
+        description: "Starts a stopped merge queue again, in bypass mode only. Read why it stopped with `merge_line` and fix that first. A changed check, a merge into another branch and GitHub's own merge queue are the user's to look at.",
         read_only: false,
         schema: || {
             json!({ "type": "object", "required": ["target"], "properties": {
-                "target": { "type": "string", "description": "The line's target branch, as merge_line names it." },
+                "target": { "type": "string", "description": "The queue's target branch, as merge_line names it." },
             } })
         },
     },

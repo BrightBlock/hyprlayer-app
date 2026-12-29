@@ -39,7 +39,7 @@
             "ran": [
               "first"
             ],
-            "shows": "echo fourth >> \"$HL_PROJECT_PATH/../ran.log\"",
+            "shows": true,
             "twice": "merge_approval_outdated"
           },
           "guard": "an approval counts only for the command in the file, and the stopped line shows the newest",
