@@ -287,7 +287,7 @@ impl AgentControlService<'_> {
     async fn relaunch(
         &self,
         terminal: &TerminalLock,
-        row: PtyAgentRow,
+        mut row: PtyAgentRow,
         cause: ResumeCause,
     ) -> Result<Resumed> {
         let terminal_id = terminal.terminal_id();
@@ -299,18 +299,28 @@ impl AgentControlService<'_> {
             ),
             None => None,
         };
-        // WHY: this stores what a slow transcript read finds, so an archive doesn't wait for that read.
-        self.resolved_last_reply(&row).await;
-        let held = self
-            .runtime
-            .workstreams()
-            .hold_unarchived(&row.workstream_id)
-            .await?;
-        // WHY: an archive that failed while this waited has ended the agent and dropped its row.
-        let row = self.row(terminal_id).await?.ok_or_else(|| {
-            denied("an archive of its workstream ended it, so there is nothing to resume")
-        })?;
-        let resume = self.resumable(&row).await?;
+        // WHY: the CLIs' own folders can be slow or never answer, so they are read before the workstream's
+        // lock, which an archive waits for. A Restart's row predates its kill, so its conversation can change.
+        let (held, row, resume, found_reply) = loop {
+            let resume = self.resumable(&row).await?;
+            let found_reply = match resume {
+                true => self.resolved_last_reply(&row).await,
+                false => None,
+            };
+            let held = self
+                .runtime
+                .workstreams()
+                .hold_unarchived(&row.workstream_id)
+                .await?;
+            let checked = row.provider_session_id;
+            // WHY: an archive that failed while this waited has ended the agent and dropped its row.
+            row = self.row(terminal_id).await?.ok_or_else(|| {
+                denied("an archive of its workstream ended it, so there is nothing to resume")
+            })?;
+            if row.provider_session_id == checked {
+                break (held, row, resume, found_reply);
+            }
+        };
         if !resume && !user {
             self.runtime.pty_agents.forget(&row.terminal_id);
             return Err(denied(&format!(
@@ -323,13 +333,7 @@ impl AgentControlService<'_> {
             .provider_session_id
             .clone()
             .filter(|_| resume || row.engine_id == "claude-code");
-        let last_reply = if !resume {
-            None
-        } else if row.last_reply.is_some() {
-            row.last_reply.clone()
-        } else {
-            self.resolved_last_reply(&row).await
-        };
+        let last_reply = row.last_reply.clone().filter(|_| resume).or(found_reply);
         let mut status = row.status.clone();
         if !resume {
             status.context = None;
