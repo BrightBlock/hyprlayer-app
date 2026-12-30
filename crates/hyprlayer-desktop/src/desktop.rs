@@ -2,6 +2,8 @@
 //! it (which blocks while the first connect fails), and the state dump the drive bridge and the
 //! E2E tier read.
 
+use std::time::Duration;
+
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
@@ -50,9 +52,21 @@ use crate::update::Updates;
 /// Setup is state, not derived: it opens on a missing CLI config and stays up until closed.
 pub enum Setup {
     Hidden,
-    Opening(Entity<Onboarding>, Subscription),
+    Opening {
+        wizard: Entity<Onboarding>,
+        subscriptions: Subscription,
+        opener: Opener,
+    },
     Shown(Entity<Onboarding>, Subscription),
 }
+
+pub enum Opener {
+    Launch,
+    User { from: Route },
+}
+
+const CONNECT_WAIT: Duration = Duration::from_secs(3);
+const SETUP_WAIT: Duration = Duration::from_secs(10);
 
 pub struct Desktop {
     pub connection: Entity<Connection>,
@@ -70,6 +84,8 @@ pub struct Desktop {
     pub setup: Setup,
     setup_gate_decided: bool,
     setup_gate: bool,
+    connect_waited: bool,
+    setup_deadline: Option<Task<()>>,
     services: Services,
     /// The OS appearance, which `system` follows.
     os: Mode,
@@ -257,7 +273,11 @@ impl Desktop {
                 kept.read(cx).flush();
                 async {}
             }),
-            cx.observe(&connection, |_, _, cx| cx.notify()),
+            cx.observe(&connection, |this, _, cx| {
+                this.start_setup_deadline(cx);
+                this.sync_home(cx);
+                cx.notify();
+            }),
             cx.subscribe(&navigation, |this, _, _: &AppearanceChanged, cx| {
                 this.restyle(cx)
             }),
@@ -270,6 +290,10 @@ impl Desktop {
             cx.observe_in(&navigation, window, |this, _, window, cx| {
                 if !this.setup_gate_decided && this.user_moved_on(window, cx) {
                     this.setup_gate_decided = true;
+                    this.sync_home(cx);
+                }
+                if this.left_opening(window, cx) {
+                    this.drop_opening(cx);
                 }
             }),
             cx.subscribe_in(
@@ -321,6 +345,16 @@ impl Desktop {
             false
         });
         connection.update(cx, |c, cx| c.connect(cx));
+        let dashboard = navigation.read(cx).dashboard.clone();
+        dashboard.update(cx, |d, cx| d.hold_for_setup(setup_gate, cx));
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(CONNECT_WAIT).await;
+            let _ = this.update(cx, |this: &mut Self, cx| {
+                this.connect_waited = true;
+                this.sync_home(cx);
+            });
+        })
+        .detach();
         Self {
             connection,
             workstreams,
@@ -337,6 +371,8 @@ impl Desktop {
             setup: Setup::Hidden,
             setup_gate_decided: false,
             setup_gate,
+            connect_waited: false,
+            setup_deadline: None,
             services,
             renders: 0,
             popups: PopupsUnderModals::default(),
@@ -394,7 +430,74 @@ impl Desktop {
         nav.route != Route::Home || nav.system.read(cx).quitting() || nav.overlay.is_some()
     }
 
+    fn left_opening(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        match &self.setup {
+            Setup::Opening {
+                opener: Opener::Launch,
+                ..
+            } => self.user_moved_on(window, cx),
+            Setup::Opening {
+                opener: Opener::User { from },
+                ..
+            } => self.navigation.read(cx).route != *from,
+            Setup::Hidden | Setup::Shown(..) => false,
+        }
+    }
+
+    fn drop_opening(&mut self, cx: &mut Context<Self>) {
+        self.setup = Setup::Hidden;
+        self.tour.update(cx, |t, cx| t.set_suspended(false, cx));
+        self.sync_home(cx);
+        cx.notify();
+    }
+
+    fn start_setup_deadline(&mut self, cx: &mut Context<Self>) {
+        if self.setup_deadline.is_some() || self.connection.read(cx).client().is_none() {
+            return;
+        }
+        self.setup_deadline = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SETUP_WAIT).await;
+            let _ = this.update(cx, |this, cx| {
+                this.setup_gate_decided = true;
+                if matches!(
+                    this.setup,
+                    Setup::Opening {
+                        opener: Opener::Launch,
+                        ..
+                    }
+                ) {
+                    this.drop_opening(cx);
+                }
+                this.sync_home(cx);
+            });
+        }));
+    }
+
+    fn sync_home(&self, cx: &mut Context<Self>) {
+        let held = match &self.setup {
+            Setup::Opening {
+                opener: Opener::Launch,
+                ..
+            } => true,
+            Setup::Shown(..) => false,
+            Setup::Hidden | Setup::Opening { .. } => {
+                let connection = self.connection.read(cx);
+                let reachable = connection.client().is_some()
+                    || (connection.starting() && !self.connect_waited);
+                let failed = self.bootstrap.read(cx).error().is_some();
+                self.setup_gate && !self.setup_gate_decided && reachable && !failed
+            }
+        };
+        let dashboard = self.navigation.read(cx).dashboard.clone();
+        dashboard.update(cx, |d, cx| d.hold_for_setup(held, cx));
+    }
+
     fn follow_setup_gate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.decide_setup_gate(window, cx);
+        self.sync_home(cx);
+    }
+
+    fn decide_setup_gate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.setup_gate || self.setup_gate_decided || !matches!(self.setup, Setup::Hidden) {
             return;
         }
@@ -432,67 +535,81 @@ impl Desktop {
             },
         };
         let open = should_auto_open(config, has_projects, status);
+        let read = match status {
+            AutoOpenStatus::Ready(status) => Some(status.clone()),
+            AutoOpenStatus::Unsupported | AutoOpenStatus::Unavailable => None,
+        };
         self.setup_gate_decided = true;
-        if open && !self.user_moved_on(window, cx) {
-            self.open_setup(SetupStart::Unfinished, window, cx);
-            self.hold_home(matches!(self.setup, Setup::Opening(..)), cx);
+        if open {
+            self.show_setup(SetupStart::Unfinished, read, Opener::Launch, window, cx);
         }
     }
 
-    fn hold_home(&self, held: bool, cx: &mut Context<Self>) {
-        let dashboard = self.navigation.read(cx).dashboard.clone();
-        dashboard.update(cx, |d, cx| d.hold_for_setup(held, cx));
+    pub fn open_setup(&mut self, start: SetupStart, window: &mut Window, cx: &mut Context<Self>) {
+        let from = self.navigation.read(cx).route.clone();
+        self.show_setup(start, None, Opener::User { from }, window, cx);
     }
 
-    pub fn open_setup(
+    fn show_setup(
         &mut self,
-        start: hyprlayer_client::setup::SetupStart,
+        start: SetupStart,
+        read: Option<SetupStatus>,
+        opener: Opener,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.setup_gate_decided = true;
-        let (services, bootstrap, hosts, nav) = (
+        let (services, hosts, nav) = (
             self.services.clone(),
-            self.bootstrap.clone(),
             self.hosts.clone(),
             self.navigation.downgrade(),
         );
-        let wizard =
-            cx.new(|cx| Onboarding::new(start, services, bootstrap, hosts, nav, window, cx));
+        let wizard = cx.new(|cx| Onboarding::new(start, read, services, hosts, nav, window, cx));
         let closed = cx.subscribe_in(
             &wizard,
             window,
             |this, _, _: &onboarding::Close, window, cx| this.close_setup(window, cx),
         );
-        let ready = cx.observe(&wizard, |this, wizard, cx| {
-            let held = this.navigation.read(cx).dashboard.read(cx).held_for_setup();
-            let (settled, slow) = (wizard.read(cx).settled(), wizard.read(cx).slow());
-            if settled || (slow && !held) {
-                this.setup = match std::mem::replace(&mut this.setup, Setup::Hidden) {
-                    Setup::Opening(wizard, subscriptions) => {
-                        this.hold_home(false, cx);
-                        cx.notify();
-                        Setup::Shown(wizard, subscriptions)
-                    }
-                    other => other,
-                };
-            }
+        let ready = cx.observe_in(&wizard, window, |this, _, window, cx| {
+            this.show_ready_setup(window, cx)
         });
-        let subscriptions = Subscription::join(closed, ready);
-        self.setup = if wizard.read(cx).settled() {
-            Setup::Shown(wizard, subscriptions)
-        } else {
-            Setup::Opening(wizard, subscriptions)
+        self.setup = Setup::Opening {
+            wizard,
+            subscriptions: Subscription::join(closed, ready),
+            opener,
         };
         self.tour.update(cx, |t, cx| t.set_suspended(true, cx));
+        self.show_ready_setup(window, cx);
         cx.notify();
+    }
+
+    fn show_ready_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.left_opening(window, cx) {
+            return self.drop_opening(cx);
+        }
+        self.setup = match std::mem::replace(&mut self.setup, Setup::Hidden) {
+            Setup::Opening {
+                wizard,
+                subscriptions,
+                opener,
+            } if wizard.read(cx).settled()
+                || (wizard.read(cx).slow() && matches!(opener, Opener::User { .. })) =>
+            {
+                let focus = wizard.focus_handle(cx);
+                window.defer(cx, move |window, cx| focus.focus(window, cx));
+                cx.notify();
+                Setup::Shown(wizard, subscriptions)
+            }
+            other => other,
+        };
+        self.sync_home(cx);
     }
 
     /// Every way out lands on Home, as `Onboarding.tsx` navigates to `/`.
     fn close_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.setup = Setup::Hidden;
-        self.hold_home(false, cx);
         self.setup_gate_decided = true;
+        self.sync_home(cx);
         self.setup_status.update(cx, |q, cx| q.invalidate(cx));
         self.navigation.update(cx, |n, cx| n.go(Route::Home, cx));
         // The wizard held focus; without it the shell's chords and Help reach nothing.
@@ -636,7 +753,7 @@ impl Desktop {
             "updates": self.navigation.read(cx).updates.read(cx).dump(),
             "setup": match &self.setup {
                 Setup::Shown(wizard, _) => wizard.read(cx).dump(cx),
-                Setup::Opening(..) | Setup::Hidden => Value::Null,
+                Setup::Opening { .. } | Setup::Hidden => Value::Null,
             },
             "hosts": {
                 "model": self.hosts.read(cx).dump(cx),
@@ -749,7 +866,7 @@ impl Render for Desktop {
         });
         let body = match &self.setup {
             Setup::Shown(wizard, _) => wizard.clone().into_any_element(),
-            Setup::Opening(..) | Setup::Hidden => self.navigation.clone().into_any_element(),
+            Setup::Opening { .. } | Setup::Hidden => self.navigation.clone().into_any_element(),
         };
         let practice = shell && self.navigation.read(cx).in_practice(cx);
         root(t)

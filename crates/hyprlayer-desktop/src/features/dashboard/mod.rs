@@ -42,7 +42,7 @@ use self::knowledge_graph::KnowledgeGraph;
 use self::model::{
     Badge, Card, Detail, FirstRun, Graph, Home, Inputs, Panels, Pills, Pin, Row, Tone,
 };
-use crate::connection::Connection;
+use crate::connection::{Connection, Notice};
 use crate::events::Topic;
 use crate::features::session::model::SessionModel;
 use crate::features::session::tab::SessionTab;
@@ -59,7 +59,8 @@ static NO_DOCS: QueryResult = QueryResult {
     projects: 0,
     unread: 0,
 };
-const SLOW: Duration = Duration::from_millis(400);
+const FILL_WAIT: Duration = Duration::from_millis(400);
+const SPINNER_WAIT: Duration = Duration::from_millis(700);
 /// `useSlowNow`'s interval.
 const SLOW_NOW: Duration = Duration::from_secs(30);
 /// Tailwind's `lg:`, in zoomed CSS pixels of the window's content.
@@ -135,9 +136,10 @@ pub struct Dashboard {
     shown: Option<Home>,
     first_run: Option<FirstRun>,
     last_setup_steps: Option<Vec<String>>,
-    last_setup_settled: bool,
     held_for_setup: bool,
-    slow: bool,
+    fill_waited: bool,
+    spinner_due: bool,
+    _spinner_wait: Option<Task<()>>,
     recents: Entity<Recents>,
     /// The open Discover dialog, for the dump.
     discover: Option<WeakEntity<Discover>>,
@@ -199,11 +201,15 @@ impl Dashboard {
                 let next = this
                     .current_setup_status(cx)
                     .map(|s| model::setup_steps(Some(s)));
-                let settled = this.setup_settled(cx);
-                if next != this.last_setup_steps || settled != this.last_setup_settled {
+                if next != this.last_setup_steps {
                     this.last_setup_steps = next;
-                    this.last_setup_settled = settled;
                     cx.notify();
+                }
+            }),
+            cx.subscribe(&connection, |this, _, notice: &Notice, cx| {
+                if matches!(notice, Notice::Connected) && !this.fill_waited {
+                    this.wait_for_spinner(cx);
+                    this.wait_for_fill(cx);
                 }
             }),
             cx.observe(&ptys, |_, _, cx| cx.notify()),
@@ -213,6 +219,8 @@ impl Dashboard {
                 if graph != this.graph {
                     this.graph = graph;
                     this.show_graph(cx);
+                    cx.notify();
+                } else if this.shown.is_none() {
                     cx.notify();
                 }
             }),
@@ -241,9 +249,10 @@ impl Dashboard {
             shown: None,
             first_run: None,
             last_setup_steps: None,
-            last_setup_settled: false,
             held_for_setup: false,
-            slow: false,
+            fill_waited: false,
+            spinner_due: false,
+            _spinner_wait: None,
             recents,
             discover: None,
             _nav,
@@ -251,14 +260,7 @@ impl Dashboard {
             _subscriptions: subscriptions,
         };
         this.sync_tick(true, cx);
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(SLOW).await;
-            let _ = this.update(cx, |this, cx| {
-                this.slow = true;
-                cx.notify();
-            });
-        })
-        .detach();
+        this.wait_for_spinner(cx);
         this
     }
 
@@ -335,17 +337,45 @@ impl Dashboard {
         }
     }
 
-    pub fn held_for_setup(&self) -> bool {
-        self.held_for_setup
+    fn wait_for_spinner(&mut self, cx: &mut Context<Self>) {
+        self._spinner_wait = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SPINNER_WAIT).await;
+            let _ = this.update(cx, |this, cx| {
+                this.spinner_due = true;
+                cx.notify();
+            });
+        }));
+    }
+
+    fn wait_for_fill(&self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(FILL_WAIT).await;
+            let _ = this.update(cx, |this, cx| {
+                this.fill_waited = true;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn waiting(&self, first_run: bool, nav: &Navigation, cx: &App) -> bool {
+        if first_run {
+            return self.held_for_setup;
+        }
+        if self.shown.is_some() {
+            return false;
+        }
+        if self.bootstrap.read(cx).last().is_none() {
+            return self.held_for_setup;
+        }
+        let (docs, items) = (self.docs.read(cx), nav.workstreams.read(cx));
+        let read = (docs.last().is_some() || docs.error().is_some())
+            && (items.last().is_some() || items.error().is_some());
+        !read && !self.fill_waited
     }
 
     pub fn has_no_docs(&self, cx: &App) -> bool {
         (self.docs.read(cx).last()).is_some_and(|docs| docs.total == 0)
-    }
-
-    fn setup_settled(&self, cx: &App) -> bool {
-        let q = self.setup_status.read(cx);
-        q.last().is_some() || q.error().is_some()
     }
 
     fn current_setup_status<'a>(&self, cx: &'a App) -> Option<&'a SetupStatus> {
@@ -590,23 +620,14 @@ impl Render for Dashboard {
                     setup_steps,
                 }
             });
-        let filling = {
-            let (docs, items) = (self.docs.read(cx), nav.read(cx).workstreams.read(cx));
-            let home_read = (docs.last().is_some() || docs.error().is_some())
-                && (items.last().is_some() || items.error().is_some());
-            !self.setup_settled(cx) || (first.is_none() && !home_read)
-        };
-        let undecided = self.bootstrap.read(cx).last().is_none()
-            || (first.is_some() && self.held_for_setup)
-            || (filling && !self.slow);
-        if undecided {
+        if self.waiting(first.is_some(), nav.read(cx), cx) {
             return div()
                 .size_full()
                 .flex()
                 .items_center()
                 .justify_center()
                 .bg(t.surface)
-                .when(self.slow, |el| {
+                .when(self.spinner_due, |el| {
                     el.child(hyprlayer_ui::icon::spinner(Size::Sm, t.ink_dim))
                 })
                 .into_any_element();

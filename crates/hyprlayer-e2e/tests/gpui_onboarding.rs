@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{AppContext as _, Entity};
 use hyprlayer_client::hosts::{Host, Target};
@@ -57,7 +57,7 @@ fn bytes(path: &Path) -> Option<Vec<u8>> {
 fn wizard(shell: &Shell) -> Option<Entity<Onboarding>> {
     shell.cx.read(|cx| match &shell.desktop.read(cx).setup {
         Setup::Shown(w, _) => Some(w.clone()),
-        Setup::Opening(..) | Setup::Hidden => None,
+        Setup::Opening { .. } | Setup::Hidden => None,
     })
 }
 
@@ -295,7 +295,7 @@ impl StandInSetupCli {
              fi\n\
              case \"$1 $2\" in\n\
                'ai status')\n\
-                 if [ -f '{dir}/slow-status' ]; then sleep 1; fi\n\
+                 if [ -f '{dir}/slow-status' ]; then sleep $(cat '{dir}/slow-status'); fi\n\
                  if [ -f '{dir}/fail-status' ]; then\n\
                    echo 'corrupt agent manifest' >&2\n\
                    exit 1\n\
@@ -306,6 +306,7 @@ impl StandInSetupCli {
                  fi\n\
                  ;;\n\
                'ai reinstall')\n\
+                 if [ -f '{dir}/slow-link' ]; then sleep 1; fi\n\
                  if [ -f '{dir}/fail-link' ]; then\n\
                    echo 'download failed' >&2\n\
                    exit 1\n\
@@ -432,7 +433,7 @@ fn gpui_onboarding() {
     if let Ok(mode) = std::env::var("HYPRLAYER_CAPTURE_ONBOARDING")
         && matches!(
             mode.as_str(),
-            "only" | "lead" | "changed" | "phase5" | "blanks" | "frames"
+            "only" | "lead" | "changed" | "phase5" | "blanks" | "frames" | "launches"
         )
     {
         capture::run(&io, mode.as_str());
@@ -1468,12 +1469,16 @@ fn gpui_onboarding() {
         let slow_status = standin.state_dir.join("slow-status");
         std::fs::write(&slow_status, "1").expect("arm slow-status");
         let mut sh11 = Shell::open_fresh(&io, &s11);
-        let (opened, first) = sh11.wait(SETTLE, |d| painted(d, "setup"));
+        let home_first = std::cell::Cell::new(false);
+        let (opened, first) = sh11.wait(SETTLE, |d| {
+            home_first.set(home_first.get() || painted(d, "firstrun"));
+            painted(d, "setup")
+        });
         let loading = setup(&first)["state"]["loading"].clone();
         j.guard(
-            "setup opens with its checks done, however long they take",
-            opened && loading == json!(false),
-            json!({ "loading": loading }),
+            "setup is the first page a new profile sees, with its checks done, however long they take",
+            opened && !home_first.get() && loading == json!(false),
+            json!({ "homeFirst": home_first.get(), "loading": loading }),
         );
         std::fs::remove_file(&slow_status).expect("clear slow-status");
         let (git_opens, _) = sh11.wait(SETTLE, |d| {
@@ -2028,6 +2033,44 @@ fn gpui_onboarding() {
         drop(srv14);
     }
 
+    j.step(
+        "Library clicked while setup is still opening stays, and Home keeps the way back to setup",
+    );
+    {
+        let s18 = Sandbox::new();
+        std::fs::remove_file(s18.cli_config()).expect("remove CLI config");
+        s18.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
+        let standin = StandInSetupCli::stage(&s18, "1.6.6");
+        standin.write_status("status", &[], json!([]));
+        std::fs::write(standin.state_dir.join("slow-link"), "1").expect("arm slow-link");
+        set_override_in_settings(&s18, "hyprlayer", &standin.bin);
+        let srv18 = io.handle().block_on(Server::start(&s18));
+        let mut sh18 = Shell::open_fresh(&io, &s18);
+        let linking = || {
+            standin
+                .calls()
+                .iter()
+                .any(|call| call.starts_with("ai reinstall"))
+        };
+        let deadline = Instant::now() + SETTLE;
+        while !linking() && Instant::now() < deadline {
+            sh18.dump();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let opening = linking() && !painted(&sh18.dump(), "setup");
+        sh18.click("rail-library");
+        let (pulled_back, _) = sh18.wait(Duration::from_secs(3), |d| painted(d, "setup"));
+        sh18.click("rail-home");
+        let (way_back, _) = sh18.wait(SETTLE, |d| painted(d, "firstrun:finish-setup"));
+        j.guard(
+            "setup does not open over the Library, and Home offers to finish it",
+            opening && !pulled_back && way_back,
+            json!({ "opening": opening, "pulledBack": pulled_back, "wayBack": way_back }),
+        );
+        sh18.quit();
+        drop(srv18);
+    }
+
     j.step("CLI 1.6.6 update offer: optional leaves Next on beside conflicts, required holds Next, and updating upgrades the CLI");
     {
         let mut s15 = Sandbox::new();
@@ -2516,7 +2559,8 @@ mod capture {
             hidden: &[&str],
             omarchy: Option<PathBuf>,
         ) -> Self {
-            let sh = Self::launch(io, sandbox, proxy_name, width, height, hidden, omarchy);
+            let hide = |proxy: &Proxy| proxy.hide_features(hidden);
+            let sh = Self::launch(io, sandbox, proxy_name, width, height, hide, omarchy);
             sh.cx.run_until_parked();
             sh
         }
@@ -2527,14 +2571,12 @@ mod capture {
             proxy_name: &str,
             width: f32,
             height: f32,
-            hidden: &[&str],
+            link: impl FnOnce(&Proxy),
             omarchy: Option<PathBuf>,
         ) -> Self {
             let proxy_dir = sandbox.root.join(proxy_name);
             let proxy = Proxy::start(io.handle(), &proxy_dir, sandbox.socket());
-            if !hidden.is_empty() {
-                proxy.hide_features(hidden);
-            }
+            link(&proxy);
             let dir = sandbox.root.join(format!("capture-{proxy_name}"));
             let paths = AppPaths {
                 config: dir.join("config"),
@@ -2677,7 +2719,10 @@ mod capture {
             let mut frames = 0;
             change(self);
             let mut changed = Instant::now();
+            let mut clock = Instant::now();
             loop {
+                self.cx.advance_clock(clock.elapsed());
+                clock = Instant::now();
                 let now = self.pixels();
                 if now != last {
                     save_png(&now, &out.join(format!("{name}-{frames}.png")));
@@ -2693,6 +2738,51 @@ mod capture {
                 }
             }
             eprintln!("-- {name}: {frames} frame(s)");
+        }
+
+        fn page(&mut self) -> &'static str {
+            let mut shown = |id: &str| self.cx.update(|cx| Tracker::find(cx, id)).is_some();
+            match () {
+                _ if shown("setup") => "setup",
+                _ if shown("firstrun") => "first run",
+                _ if shown("dashboard:greeting") => "Home",
+                _ if shown("library") || shown("library-blank-page-art") => "Library",
+                _ => "waiting",
+            }
+        }
+
+        fn pages(
+            &mut self,
+            out: &Path,
+            name: &str,
+            started: Instant,
+            (until, press): (Duration, Option<(Duration, &str)>),
+        ) {
+            let mut press = press;
+            let mut clock = Duration::ZERO;
+            let mut last = ("", image::RgbaImage::new(0, 0));
+            let mut frames = 0;
+            while started.elapsed() < until {
+                let now = started.elapsed();
+                self.cx.advance_clock(now - clock);
+                clock = now;
+                if let Some((_, id)) = press.take_if(|(at, _)| now >= *at) {
+                    self.press(id);
+                    eprintln!("-- {name}: pressed {id} at {} ms", now.as_millis());
+                }
+                let (page, pixels) = (self.page(), self.pixels());
+                if pixels != last.1 {
+                    if page != last.0 || page == "waiting" && frames < 40 {
+                        let at = started.elapsed().as_millis();
+                        eprintln!("-- {name}: {page} at {at} ms");
+                        save_png(&pixels, &out.join(format!("{name}-{at:05}.png")));
+                        frames += 1;
+                    }
+                    last = (page, pixels);
+                }
+                while self.cx.background_executor().tick() {}
+                std::thread::sleep(Duration::from_millis(5));
+            }
         }
 
         fn press(&mut self, id: &str) {
@@ -3001,7 +3091,7 @@ mod capture {
         set_override_in_settings(&sb, "hyprlayer", &cli.bin);
         set_lead_harness_in_settings(&sb, Some("claude"));
         let srv = io.handle().block_on(Server::start(&sb));
-        let mut sh = HeadlessShell::launch(io, &sb, "f", 1440.0, 900.0, &[], None);
+        let mut sh = HeadlessShell::launch(io, &sb, "f", 1440.0, 900.0, |_| (), None);
         sh.frames(out, "01-launch", |_| ());
         sh.wait(SETTLE, |d| step(d) == 3);
         sh.set_theme(ThemeMode::Dark);
@@ -3045,7 +3135,7 @@ mod capture {
         cli.write_status("status", &["claude"], json!([]));
         set_override_in_settings(&sb, "hyprlayer", &cli.bin);
         let srv = io.handle().block_on(Server::start(&sb));
-        let mut sh = HeadlessShell::launch(io, &sb, "h", 1440.0, 900.0, &[], None);
+        let mut sh = HeadlessShell::launch(io, &sb, "h", 1440.0, 900.0, |_| (), None);
         sh.frames(out, "17-launch-at-clis", |_| ());
         drop(sh);
         drop(srv);
@@ -3059,7 +3149,7 @@ mod capture {
         let project = io
             .handle()
             .block_on(onboard_and_import(&mut j, &client, &sb, &repo));
-        let mut sh = HeadlessShell::launch(io, &sb, "g", 1440.0, 900.0, &[], None);
+        let mut sh = HeadlessShell::launch(io, &sb, "g", 1440.0, 900.0, |_| (), None);
         sh.frames(out, "19-launch-home", |_| ());
         sh.wait(SETTLE, |d| painted(d, "rail-library"));
         sh.set_theme(ThemeMode::Dark);
@@ -3076,6 +3166,56 @@ mod capture {
         });
         sh.frames(out, "25-sidebar-drag", |sh| sh.drag_sidebar(40.0));
         sh.frames(out, "26-board-resize", |sh| sh.resize(1600.0, 900.0));
+    }
+
+    fn launches(io: &Io, out: &Path) {
+        const STUCK: &str = "20";
+        for (name, status, press, until) in [
+            ("fresh-0s", "0", None, 3),
+            ("fresh-0.3s", "0.3", None, 3),
+            ("fresh-1s", "1", None, 4),
+            ("fresh-5s", "5", None, 13),
+            ("fresh-never", STUCK, None, 14),
+            ("library-at-0.9s", "2", Some(900), 7),
+            ("library-at-2.5s", "2", Some(2500), 7),
+        ] {
+            let sb = Sandbox::new();
+            std::fs::remove_file(sb.cli_config()).expect("remove CLI config");
+            sb.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
+            let cli = StandInSetupCli::stage(&sb, "1.6.6");
+            cli.write_status(
+                "status",
+                &["claude", "codex", "opencode", "antigravity"],
+                json!([]),
+            );
+            std::fs::write(cli.state_dir.join("slow-status"), status).expect("slow the status");
+            set_override_in_settings(&sb, "hyprlayer", &cli.bin);
+            let _srv = io.handle().block_on(Server::start(&sb));
+            let started = Instant::now();
+            let mut sh = HeadlessShell::launch(io, &sb, "l", 1180.0, 720.0, |_| (), None);
+            let press = press.map(|at| (Duration::from_millis(at), "rail-library"));
+            sh.pages(out, name, started, (Duration::from_secs(until), press));
+            let checks = cli
+                .calls()
+                .iter()
+                .filter(|c| c.starts_with("ai status"))
+                .count();
+            eprintln!("-- {name}: {checks} status check(s)");
+        }
+        for (name, down) in [("existing", false), ("server-down", true)] {
+            let sb = Sandbox::new();
+            sb.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
+            let repo = sb.fixture_repo("demo", &[("README.md", "# demo\n")]);
+            let srv = io.handle().block_on(Server::start(&sb));
+            let client = srv.client();
+            let mut j = Journey::new("capture-launches", &sb);
+            io.handle()
+                .block_on(onboard_and_import(&mut j, &client, &sb, &repo));
+            let started = Instant::now();
+            let cut = |proxy: &Proxy| proxy.cut(down);
+            let mut sh = HeadlessShell::launch(io, &sb, "l", 1180.0, 720.0, cut, None);
+            sh.pages(out, name, started, (Duration::from_secs(5), None));
+        }
     }
 
     fn blank_pages(io: &Io, out: &Path) {
@@ -3173,6 +3313,11 @@ mod capture {
                 PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/e2e/blank-screens");
             blank_setup(io, &out);
             blank_pages(io, &out);
+            return;
+        }
+        if mode == "launches" {
+            let out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/e2e/launches");
+            launches(io, &out);
             return;
         }
         if mode == "frames" {

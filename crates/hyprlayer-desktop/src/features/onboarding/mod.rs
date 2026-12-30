@@ -287,13 +287,14 @@ fn first_folder(
 impl Onboarding {
     pub fn new(
         start: SetupStart,
+        read: Option<SetupStatus>,
         services: Services,
-        bootstrap: Entity<Query<(), BootstrapResult>>,
         hosts: Entity<Hosts>,
         nav: WeakEntity<Navigation>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let bootstrap = services.bootstrap.clone();
         let name = input(window, cx, "e.g. alice");
         let windows_server = services
             .connection
@@ -507,9 +508,7 @@ impl Onboarding {
             });
         })
         .detach();
-        let focus = this.focus.clone();
-        window.defer(cx, move |window, cx| focus.focus(window, cx));
-        this.refresh_status(window, cx);
+        this.load_status(read, window, cx);
         this.ensure_methods(cx);
         this
     }
@@ -570,6 +569,15 @@ impl Onboarding {
     }
 
     pub(super) fn refresh_status(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.load_status(None, window, cx);
+    }
+
+    fn load_status(
+        &mut self,
+        read: Option<SetupStatus>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match self.supports_setup_status(cx) {
             Some(false) => {
                 self.unsupported = true;
@@ -586,12 +594,15 @@ impl Onboarding {
         let weak_window = window.window_handle();
         self.services.call(
             |c| async move {
-                let (status, probe, login) = tokio::join!(
-                    // server-compat: gated on setup_status
-                    c.get_setup_status(),
-                    c.probe_default_thoughts(),
-                    c.default_username(),
-                );
+                let status = async {
+                    match read {
+                        Some(status) => Ok(status),
+                        // server-compat: gated on setup_status
+                        None => c.get_setup_status().await,
+                    }
+                };
+                let (status, probe, login) =
+                    tokio::join!(status, c.probe_default_thoughts(), c.default_username(),);
                 let status = status?;
                 let probe = probe.map_err(UiError::from);
                 let (mode, path) = first_folder(&status.thoughts, &probe);
