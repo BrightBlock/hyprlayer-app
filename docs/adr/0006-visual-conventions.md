@@ -792,7 +792,7 @@ other animated property still repaints on the main thread each frame.
   project and stored in client state (least-used slot among active workstreams, preferring one
   different from the rows above and below, kept for the workstream's life across restarts, reorders
   and archive/restore; eye-blink timing keeps the id hash). The default dark, light and Volt themes
-  list theirs (Volt uses a cool eight-hue family tuned around its electric blue); every other theme
+  list theirs (Volt uses a muted eight-hue family); every other theme
   derives them from its palette, moving lightness until each is 3:1 on the panel and the selected
   fill.
 - **Motion.** A busy critter glances and blinks by swapping pixels, in hard steps on one shared

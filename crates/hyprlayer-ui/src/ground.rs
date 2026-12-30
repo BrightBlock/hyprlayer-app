@@ -72,19 +72,19 @@ pub const LIGHT: Shades = Shades {
 };
 
 pub const VOLT_DARK: Shades = Shades {
-    surface: 0x090a0b,
-    surface_2: 0x17191b,
-    panel: 0x0e1012,
-    panel_2: 0x17191b,
-    edge: 0x25282c,
+    surface: 0x08090a,
+    surface_2: 0x15181a,
+    panel: 0x0d0f10,
+    panel_2: 0x15181a,
+    edge: 0x23282b,
 };
 
 pub const VOLT_LIGHT: Shades = Shades {
-    surface: 0xf4f6f8,
-    surface_2: 0xeaeef2,
+    surface: 0xf5f6f6,
+    surface_2: 0xeceeef,
     panel: 0xffffff,
-    panel_2: 0xeef1f4,
-    edge: 0xdfe4e9,
+    panel_2: 0xeceeef,
+    edge: 0xe0e3e5,
 };
 
 pub const THEMES: [(&str, Shades); 4] = [

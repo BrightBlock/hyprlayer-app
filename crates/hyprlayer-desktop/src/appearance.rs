@@ -479,7 +479,7 @@ pub fn look(
             let tokens = Tokens::volt(mode);
             Look {
                 mode,
-                terminal: terminal_theme::for_volt(mode, &tokens),
+                terminal: terminal_theme::for_volt(&tokens),
                 tokens,
                 resolved: "volt",
             }

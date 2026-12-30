@@ -743,18 +743,18 @@ impl DiffView {
             Kind::Added => (
                 Some(t.ok.opacity(0.11)),
                 t.ok.opacity(0.26),
-                gpui::rgb(0x22bb22).into(),
+                t.tints.diff_add_bar,
             ),
             // A unified view's deleted chunk carries no word marks.
             Kind::Removed if unified => (
                 Some(t.bad.opacity(0.11)),
                 transparent_black(),
-                gpui::rgb(0xee4433).into(),
+                t.tints.diff_del_bar,
             ),
             Kind::Removed => (
                 Some(t.bad.opacity(0.11)),
                 t.bad.opacity(0.26),
-                gpui::rgb(0xee4433).into(),
+                t.tints.diff_del_bar,
             ),
             Kind::Context => (None, transparent_black(), transparent_black()),
         };

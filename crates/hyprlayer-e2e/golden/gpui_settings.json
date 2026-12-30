@@ -22,16 +22,16 @@
             "bad": [],
             "frame1Volt": true,
             "theme": {
-              "accent": "#1f63e6",
+              "accent": "#0b7599",
               "choice": "volt",
               "explicit": false,
-              "ink": "#0e1318",
+              "ink": "#121414",
               "mode": "light",
               "omarchy": "tokyo-night",
               "panel": "#ffffff",
               "resolved": "volt",
-              "surface": "#f4f6f8",
-              "titleBar": "#f4f6f8",
+              "surface": "#f5f6f6",
+              "titleBar": "#f5f6f6",
               "voltTone": "auto"
             },
             "volt": {
@@ -48,16 +48,16 @@
             "repaintsOnFlexoki": 0,
             "repaintsOnTokyo": 0,
             "themeAfter": {
-              "accent": "#1f63e6",
+              "accent": "#0b7599",
               "choice": "volt",
               "explicit": false,
-              "ink": "#0e1318",
+              "ink": "#121414",
               "mode": "light",
               "omarchy": "tokyo-night",
               "panel": "#ffffff",
               "resolved": "volt",
-              "surface": "#f4f6f8",
-              "titleBar": "#f4f6f8",
+              "surface": "#f5f6f6",
+              "titleBar": "#f5f6f6",
               "voltTone": "auto"
             }
           },
@@ -788,18 +788,18 @@
         {
           "evidence": {
             "dark": {
-              "accent": "#2f7bff",
+              "accent": "#61d6ff",
               "choice": "volt",
               "explicit": false,
               "resolved": "volt",
-              "surface": "#090a0b"
+              "surface": "#08090a"
             },
             "light": {
-              "accent": "#1f63e6",
+              "accent": "#0b7599",
               "choice": "volt",
               "explicit": false,
               "resolved": "volt",
-              "surface": "#f4f6f8"
+              "surface": "#f5f6f6"
             }
           },
           "guard": "a fresh install defaults to Volt, not explicit, and paints Volt Light and Volt Dark as OS mode changes",
@@ -873,7 +873,7 @@
         {
           "evidence": {
             "darkLegacyCompat": true,
-            "darkSwatch": "#090a0b",
+            "darkSwatch": "#08090a",
             "darkSwitchBad": [],
             "hiddenOnOther": true,
             "keptAfterReturn": true,
@@ -924,12 +924,16 @@
             "firstRunArtReady": true,
             "firstRunBad": [],
             "graphBackdropReady": true,
+            "navBad": [],
+            "navSteadyVolt": true,
             "otherBad": [],
             "otherSwitchedImmediate": true,
             "terminalBad": [],
             "terminalPainted": true,
             "terminalSawSolarized": true,
             "terminalSawVoltLight": true,
+            "toneBad": [],
+            "toneSawBoth": true,
             "voltOsBad": [],
             "voltOsSwitchedImmediate": true
           },

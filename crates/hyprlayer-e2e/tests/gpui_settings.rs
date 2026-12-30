@@ -130,7 +130,7 @@ fn volt_colors_report(shell: &Shell, mode_name: &str) -> (bool, Value) {
         let mode_match = ui_mode(cx) == expected_mode;
         let tokens_match = token_palette(ui_tokens(cx)) == token_palette(expected_tokens);
         let terminal_match = shell.desktop.read(cx).connection.read(cx).terminal_theme()
-            == terminal_theme::for_volt(expected_mode, &expected_tokens);
+            == terminal_theme::for_volt(&expected_tokens);
         (
             mode_match && tokens_match && terminal_match,
             json!({
@@ -782,13 +782,13 @@ fn gpui_settings() {
             && theme(&d_light)["choice"] == json!("volt")
             && theme(&d_light)["explicit"] == json!(false)
             && theme(&d_light)["resolved"] == json!("volt")
-            && theme(&d_light)["surface"] == json!("#f4f6f8")
-            && theme(&d_light)["accent"] == json!("#1f63e6")
+            && theme(&d_light)["surface"] == json!("#f5f6f6")
+            && theme(&d_light)["accent"] == json!("#0b7599")
             && theme(&d_dark)["choice"] == json!("volt")
             && theme(&d_dark)["explicit"] == json!(false)
             && theme(&d_dark)["resolved"] == json!("volt")
-            && theme(&d_dark)["surface"] == json!("#090a0b")
-            && theme(&d_dark)["accent"] == json!("#2f7bff"),
+            && theme(&d_dark)["surface"] == json!("#08090a")
+            && theme(&d_dark)["accent"] == json!("#61d6ff"),
         json!({
             "light": {
                 "choice": theme(&d_light)["choice"],
@@ -1067,8 +1067,8 @@ fn gpui_settings() {
     let (pinned_dark, d_vdark) = tone_shell.wait(SETTLE, |d| {
         theme(d)["voltTone"] == json!("dark")
             && theme(d)["mode"] == json!("dark")
-            && theme(d)["surface"] == json!("#090a0b")
-            && theme(d)["titleBar"] == json!("#090a0b")
+            && theme(d)["surface"] == json!("#08090a")
+            && theme(d)["titleBar"] == json!("#08090a")
     });
     let dark_switch_bad = frame_mismatches(&tone_shell.cx.read(hyprlayer_ui::theme::frame_themes));
     let dark_swatch = settings_page(&d_vdark)["themes"]
@@ -1094,7 +1094,7 @@ fn gpui_settings() {
     });
     let d_after_os = tone_shell.dump();
     let os_flip_unchanged = theme(&d_after_os)["mode"] == json!("dark")
-        && theme(&d_after_os)["surface"] == json!("#090a0b")
+        && theme(&d_after_os)["surface"] == json!("#08090a")
         && d_after_os["renders"].as_u64().unwrap_or(0) <= renders_before_os_flip + 1;
 
     open_settings(&mut tone_shell);
@@ -1115,7 +1115,7 @@ fn gpui_settings() {
     let (pinned_light, _) = tone_shell.wait(SETTLE, |d| {
         theme(d)["voltTone"] == json!("light")
             && theme(d)["mode"] == json!("light")
-            && theme(d)["surface"] == json!("#f4f6f8")
+            && theme(d)["surface"] == json!("#f5f6f6")
     });
     let raw_light_file = std::fs::read_to_string(&state_path).unwrap_or_default();
     let light_json: Value = serde_json::from_str(&raw_light_file).unwrap_or(Value::Null);
@@ -1133,7 +1133,7 @@ fn gpui_settings() {
         && reopen_light_frames[0].frame == 1
         && reopen_light_frames
             .iter()
-            .all(|f| f.choice == "volt" && f.mode == "light" && f.surface == "#f4f6f8");
+            .all(|f| f.choice == "volt" && f.mode == "light" && f.surface == "#f5f6f6");
     let reopen_light_bad = frame_mismatches(&reopen_light_frames);
     reopen_dark.quit();
 
@@ -1163,7 +1163,7 @@ fn gpui_settings() {
             && unpicked_before
             && pinned_dark
             && dark_switch_bad.is_empty()
-            && dark_swatch.as_deref() == Some("#090a0b")
+            && dark_swatch.as_deref() == Some("#08090a")
             && dark_legacy_compat
             && os_flip_unchanged
             && hidden_on_other
@@ -1501,7 +1501,7 @@ fn frame_theme_consistency(
             .cx
             .read(frame_themes)
             .iter()
-            .any(|f| f.painted_terminal_bg.as_deref() == Some("#090a0b"))
+            .any(|f| f.painted_terminal_bg.as_deref() == Some("#08090a"))
     });
     shell.cx.update(clear_frame_themes);
     shell.cx.update_entity(&desktop, |d, cx| {
@@ -1514,7 +1514,7 @@ fn frame_theme_consistency(
     let term_bad = frame_mismatches(&term_frames);
     let term_saw_volt_light = term_frames
         .iter()
-        .any(|f| f.painted_terminal_bg.as_deref() == Some("#f4f6f8"));
+        .any(|f| f.painted_terminal_bg.as_deref() == Some("#f5f6f6"));
     let term_saw_solarized = term_frames
         .iter()
         .any(|f| f.painted_terminal_bg.as_deref() == Some("#002b36"));
@@ -1550,10 +1550,54 @@ fn frame_theme_consistency(
     let diff_bad = frame_mismatches(&diff_frames);
     let diff_saw_volt_dark = diff_frames
         .iter()
-        .any(|f| f.painted_diff_keyword.as_deref() == Some("#2f7bff"));
+        .any(|f| f.painted_diff_keyword.as_deref() == Some("#61d6ff"));
     let diff_saw_claude = diff_frames
         .iter()
         .any(|f| f.painted_diff_keyword.as_deref() == Some("#d97757"));
+
+    shell.nav(|n, _, cx| {
+        n.set_appearance(
+            |a| {
+                a.set_theme(ThemeMode::Volt);
+                a.set_volt_tone(hyprlayer_desktop::appearance::VoltTone::Auto);
+            },
+            cx,
+        );
+    });
+    shell.cx.update_entity(&desktop, |d, cx| {
+        d.set_os_appearance(UiMode::Dark, cx);
+    });
+    shell.click("rail-home");
+    let _ = shell.wait(SETTLE, |d| page(d) == "home");
+    shell.cx.update(clear_frame_themes);
+    shell.nav(|n, _, cx| n.go(hyprlayer_desktop::navigation::Route::project(project), cx));
+    let (nav_board, _) = shell.wait(SETTLE, |d| page(d) == "board");
+    shell.nav(|n, _, cx| n.open_workstream(&ws_id, cx));
+    let (nav_ws, _) = shell.wait(SETTLE, |d| page(d) == "workstream");
+    open_settings(&mut shell);
+    let (nav_settings, _) = shell.wait(SETTLE, |d| page(d) == "settings");
+    shell.click("rail-home");
+    let (nav_home, _) = shell.wait(SETTLE, |d| page(d) == "home");
+    let nav_frames = shell.cx.read(frame_themes);
+    let nav_bad = frame_mismatches(&nav_frames);
+    let nav_steady_volt = !nav_frames.is_empty()
+        && nav_frames
+            .iter()
+            .all(|f| f.choice == "volt" && f.surface == "#08090a");
+
+    shell.cx.update(clear_frame_themes);
+    for tone in [
+        hyprlayer_desktop::appearance::VoltTone::Light,
+        hyprlayer_desktop::appearance::VoltTone::Dark,
+        hyprlayer_desktop::appearance::VoltTone::Auto,
+    ] {
+        shell.nav(|n, _, cx| n.set_appearance(|a| a.set_volt_tone(tone), cx));
+        let _ = shell.dump();
+    }
+    let tone_frames = shell.cx.read(frame_themes);
+    let tone_bad = frame_mismatches(&tone_frames);
+    let tone_saw_both = tone_frames.iter().any(|f| f.surface == "#f5f6f6")
+        && tone_frames.iter().any(|f| f.surface == "#08090a");
 
     j.guard(
         "switching theme or OS appearance updates every painted surface in the same frame",
@@ -1573,7 +1617,15 @@ fn frame_theme_consistency(
             && diff_painted
             && diff_saw_volt_dark
             && diff_saw_claude
-            && diff_bad.is_empty(),
+            && diff_bad.is_empty()
+            && nav_board
+            && nav_ws
+            && nav_settings
+            && nav_home
+            && nav_steady_volt
+            && nav_bad.is_empty()
+            && tone_saw_both
+            && tone_bad.is_empty(),
         json!({
             "graphBackdropReady": graph_backdrop_ready,
             "voltOsSwitchedImmediate": volt_os_switched_immediate,
@@ -1591,6 +1643,10 @@ fn frame_theme_consistency(
             "diffSawVoltDark": diff_saw_volt_dark,
             "diffSawClaude": diff_saw_claude,
             "diffBad": diff_bad,
+            "navSteadyVolt": nav_steady_volt,
+            "navBad": nav_bad,
+            "toneSawBoth": tone_saw_both,
+            "toneBad": tone_bad,
         }),
     );
 
@@ -1915,8 +1971,8 @@ pub struct Palette {
 
 pub fn accent_color(dark: bool) -> u32 {
     match dark {
-        true => 0x2f7bff,
-        false => 0x1f63e6,
+        true => 0x61d6ff,
+        false => 0x0b7599,
     }
 }
 
@@ -1959,7 +2015,7 @@ while IFS= read -r line; do
       exit 1
       ;;
   esac
-  printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Volt dark and light palettes are verified across all 180 contrast pairs. Review (teal-cyan) and brand (violet) are cleanly separated from the electric blue accent, and legacy unpicked profiles migrate to Volt while explicit System choices stay untouched."}]},"session_id":"%s"}\n' "$sid"
+  printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Volt dark and light palettes are verified across all contrast pairs. Review and brand are cleanly separated from the cyan accent, and legacy unpicked profiles migrate to Volt while explicit System choices stay untouched."}]},"session_id":"%s"}\n' "$sid"
   printf '{"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"%s","num_turns":%s,"total_cost_usd":0.01,"usage":{"input_tokens":420,"output_tokens":64,"cache_read_input_tokens":0,"cache_creation_input_tokens":0},"modelUsage":{"claude-opus-4-6":{"contextWindow":200000}}}\n' "$sid" "$turn"
 done
 "#;
@@ -2130,7 +2186,7 @@ done
                     side: ReviewSide::Modified,
                     line: 10,
                     anchor_text: String::new(),
-                    body: "Electric blue accent reads cleanly next to the violet function name."
+                    body: "Cyan accent reads cleanly next to the muted violet function name."
                         .into(),
                     parent_id: None,
                     reply_to_note_id: None,
@@ -2141,7 +2197,7 @@ done
                 (
                     "plan",
                     "Volt default theme rollout",
-                    "---\ntitle: Volt default theme rollout\ntype: plan\nstatus: draft\nticket: https://github.com/BrightBlock/hyprlayer-app/pull/751\nauthor: lead\nrelated:\n  - https://docs.rs/gpui\n---\n\n# Volt Default Theme\n\nSwitch new installs and unpicked profiles to **Volt** while preserving explicit choices.\n\n## Palette Check\n\n```rust\npub fn volt_accent(dark: bool) -> u32 {\n    if dark { 0x2f7bff } else { 0x1f63e6 }\n}\n```\n\n- Keep `info` teal-cyan so Review does not collide with Implementing.\n- Keep `brand` violet so functions stand apart from keywords.\n",
+                    "---\ntitle: Volt default theme rollout\ntype: plan\nstatus: draft\nticket: https://github.com/BrightBlock/hyprlayer-app/pull/751\nauthor: lead\nrelated:\n  - https://docs.rs/gpui\n---\n\n# Volt Default Theme\n\nSwitch new installs and unpicked profiles to **Volt** while preserving explicit choices.\n\n## Palette Check\n\n```rust\npub fn volt_accent(dark: bool) -> u32 {\n    if dark { 0x61d6ff } else { 0x0b7599 }\n}\n```\n\n- Keep `info` steel blue so Review does not collide with Implementing.\n- Keep `brand` muted violet so functions stand apart from keywords.\n",
                 ),
                 (
                     "research",
@@ -2562,6 +2618,28 @@ done
             });
         }
         shell.save_volt_pair(&out, "08-terminal");
+
+        shell.click("rail-home");
+        shell.wait(SETTLE, |d| super::page(d) == "home");
+        shell.park_mouse();
+        shell.save_volt_pair(&out, "00-home");
+
+        let final_dir = out.join("final");
+        for mode_dir in ["dark", "light"] {
+            let dst = final_dir.join(mode_dir);
+            let _ = std::fs::create_dir_all(&dst);
+            for (src_name, dst_name) in [
+                ("00-home.png", "home.png"),
+                ("01-board.png", "board.png"),
+                ("06-permission.png", "workstream.png"),
+                ("05-settings.png", "settings.png"),
+                ("09-setup.png", "setup.png"),
+                ("08-terminal.png", "terminal.png"),
+                ("07-diff.png", "diff.png"),
+            ] {
+                let _ = std::fs::copy(out.join(mode_dir).join(src_name), dst.join(dst_name));
+            }
+        }
     }
 }
 
