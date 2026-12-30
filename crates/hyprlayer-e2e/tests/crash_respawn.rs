@@ -344,11 +344,20 @@ mod server_proc {
 
     pub async fn wait_exit(handle: ProcessHandle, deadline: Instant, label: &str) {
         while Instant::now() < deadline {
-            // SAFETY: signal 0 only probes whether `handle.0` still exists.
-            let alive = unsafe { libc::kill(handle.0, 0) } == 0
-                || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
-            if !alive {
+            let mut status = 0;
+            // SAFETY: non-blocking wait on `handle.0` reaps a direct child if it exited.
+            let waited = unsafe { libc::waitpid(handle.0, &mut status, libc::WNOHANG) };
+            if waited == handle.0 {
                 return;
+            }
+            if waited == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD)
+            {
+                // SAFETY: signal 0 only probes whether a non-child process `handle.0` still exists.
+                let alive = unsafe { libc::kill(handle.0, 0) } == 0
+                    || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
+                if !alive {
+                    return;
+                }
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
