@@ -1871,7 +1871,7 @@ fn gpui_merge_line() {
         d["shell"]["changes"]["pr"]["merge"]["can"] == true
             && d["shell"]["changes"]["pr"]["merge"]["label"] == "Merge"
     });
-    open_pr(&gh.state, "gift-cards", ready_pr(418, "main"));
+    open_pr(&gh.state, "gift-cards", not_yet_pr(418, "main"));
     io.handle()
         .block_on(client.attach_workstream_pr(ws[6].id.clone(), 418))
         .expect("refresh ws6 pr");
