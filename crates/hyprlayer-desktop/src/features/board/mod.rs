@@ -24,6 +24,7 @@ use hyprlayer_models::{
 };
 use hyprlayer_server::rpc::{ArchivedWorkstreamView, WorkstreamView};
 use hyprlayer_ui::button::{Variant, button, with_icon};
+use hyprlayer_ui::elevation;
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
@@ -928,11 +929,11 @@ impl BoardView {
                 .py(zpx(11.0))
                 .rounded(zpx(5.0))
                 .border_1()
-                .border_color(t.warn.opacity(0.4))
-                // `bg-q-chip-bg/40`: the chip's 18% warn, at 40%.
-                .bg(t.warn.opacity(0.07))
+                .border_color(t.edge)
+                .bg(t.panel)
+                .shadow(elevation::card(cx))
                 .cursor_pointer()
-                .hover(move |s| s.border_color(t.warn.opacity(0.7)))
+                .hover(move |s| s.border_color(t.ink_dim.opacity(0.5)))
                 .on_click(self.on_open_card(id, cx))
                 .child(
                     div()
