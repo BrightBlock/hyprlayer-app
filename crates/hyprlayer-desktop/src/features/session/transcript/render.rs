@@ -285,7 +285,7 @@ impl Render for Transcript {
         tracked("transcript", div().relative().size_full())
             .child(scroller)
             .child(
-                Scrollbar::vertical(&self.scroll)
+                Scrollbar::vertical(&self.bar)
                     .mode(ScrollbarMode::Always)
                     .styles(|s| {
                         // `::-webkit-scrollbar`: 8px, a 2px transparent border round the thumb.

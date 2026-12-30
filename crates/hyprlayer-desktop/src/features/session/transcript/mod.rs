@@ -44,6 +44,7 @@ mod sync;
 mod widgets;
 
 pub use crate::format::harness_label;
+use scroll::Bar;
 use sync::{PlanFacts, SyncStamp};
 pub use widgets::attachments;
 use widgets::strip_text;
@@ -88,8 +89,8 @@ pub struct Transcript {
     /// A pull is reading them: the placeholder shimmers.
     syncing: bool,
     stuck: bool,
-    /// Last frame's scroll offset: a move up from any source (wheel, scrollbar, keys) lets go.
     last_offset: f32,
+    bar: Bar,
     /// Left the bottom at this `local_rev`, with the divider shown then: `newTurns`.
     away: Option<(u64, Option<i64>)>,
     local_rev: u64,
@@ -179,6 +180,7 @@ impl Transcript {
             ));
         }
         let last_structural_rev = model.read(cx).structural_rev();
+        let scroll = ScrollHandle::new();
         let mut this = Self {
             model,
             ready,
@@ -188,7 +190,8 @@ impl Transcript {
             cwd,
             store: markdown::Store::default(),
             synced: HashMap::new(),
-            scroll: ScrollHandle::new(),
+            bar: Bar::new(&scroll),
+            scroll,
             place: Rc::default(),
             anchor_at: Rc::default(),
             built: Built::default(),
