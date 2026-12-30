@@ -113,6 +113,22 @@ impl Transcript {
         cx.notify();
     }
 
+    fn ends_on(&self, item: &str) -> bool {
+        (self.built.rows.last())
+            .is_some_and(|r| r.id == item && !matches!(r.body, Body::Group { .. }))
+    }
+
+    pub(super) fn landed(&mut self, cx: &mut Context<Self>) {
+        let gap = f32::from(self.scroll.max_offset().y + self.scroll.offset().y);
+        if gap < RESTICK && !self.built.hidden() {
+            self.stuck = true;
+            self.away = None;
+            self.until = None;
+            self.restuck(cx);
+        }
+        cx.notify();
+    }
+
     pub fn reveal_ask(&mut self, cx: &mut Context<Self>) -> Option<(String, gpui::FocusHandle)> {
         let (item, request) =
             (self.model.read(cx).entry()?.view.items.iter()).find_map(|it| match &it.kind {
@@ -123,8 +139,11 @@ impl Transcript {
                 } => Some((it.id.clone(), request_id.clone())),
                 _ => None,
             })?;
-        self.scroll_to_item(&item, cx);
+        if !(self.stuck && self.ends_on(&item)) {
+            self.scroll_to_item(&item, cx);
+        }
         self.asked = Some(request.clone());
+        cx.notify();
         Some((request, self.ask_focus.clone()))
     }
 
