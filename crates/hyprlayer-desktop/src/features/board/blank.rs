@@ -7,6 +7,7 @@ use gpui::{
 };
 use hyprlayer_models::ProjectSource;
 use hyprlayer_ui::art::{self, blank_art};
+use hyprlayer_ui::button;
 use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{Tokens, tokens};
@@ -77,6 +78,7 @@ fn cta(id: &'static str, label: &'static str, lead: Option<Key>) -> Stateful<Div
             .rounded(zpx(3.0))
             .border_1()
             .cursor_pointer()
+            .tab_index(0)
             .typed(Type::Body)
             .font_weight(FontWeight::SEMIBOLD)
             .children(lead.map(|k| icon(k, Size::Sm)))
@@ -159,15 +161,15 @@ impl BoardView {
         });
         let lead = (!blank.folder).then_some(Key::Branch);
         let nav_new = self.nav.clone();
-        let new = cta("board-blank-new", blank.action(), lead)
-            .px(zpx(16.0))
-            .border_color(t.accent)
-            .bg(t.accent)
-            .text_color(t.accent_ink)
-            .hover(move |s| s.bg(t.accent_hover))
-            .on_click(move |_, window, cx| {
-                let _ = nav_new.update(cx, |n, cx| n.new_workstream(window, cx));
-            });
+        let new = tracked(
+            "board-blank-new",
+            button::cta("board-blank-new", true, cx)
+                .children(lead.map(|k| icon(k, Size::Sm)))
+                .child(blank.action())
+                .on_click(move |_, window, cx| {
+                    let _ = nav_new.update(cx, |n, cx| n.new_workstream(window, cx));
+                }),
+        );
         let nav_restore = self.nav.clone();
         let restore = (blank.archived > 0).then(|| {
             cta("board-blank-restore", "Restore an archived one", None)
@@ -175,6 +177,7 @@ impl BoardView {
                 .border_color(t.edge)
                 .bg(t.panel.opacity(0.7))
                 .text_color(t.ink_2)
+                .focus_visible(move |s| s.bg(t.edge.opacity(0.6)))
                 .hover(move |s| s.bg(t.edge.opacity(0.6)))
                 .on_click(move |_, window, cx| {
                     let _ = nav_restore.update(cx, |n, cx| n.open_archive(window, cx));

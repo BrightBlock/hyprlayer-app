@@ -14,7 +14,7 @@ use gpui::{
 use gpui_component::WindowExt as _;
 use gpui_component::dialog::{Dialog, DialogEntrance, DialogId};
 
-use crate::button::{Variant, button};
+use crate::button::{ButtonFrame, Variant, button};
 use crate::icon::{Key, Size as IconSize, icon};
 use crate::keys;
 use crate::scale::zpx;
@@ -185,7 +185,28 @@ impl Buttons {
             .track_focus(&self.handles[ix])
             .focus(move |s| match variant {
                 Variant::Subtle | Variant::Ghost => s.bg(t.panel_2).border_color(t.accent),
-                Variant::Primary => s.bg(t.accent_hover),
+                Variant::Primary | Variant::Accent => s.bg(t.accent_hover),
+                Variant::Danger => s.bg(t.bad.blend(t.ink.opacity(0.25))),
+            })
+    }
+
+    pub fn bind_button(
+        &self,
+        ix: usize,
+        button: ButtonFrame,
+        variant: Variant,
+        cx: &App,
+    ) -> ButtonFrame {
+        self.bound.borrow_mut().insert(ix);
+        if button.is_slanted() {
+            return button.with_focus(&self.handles[ix], true);
+        }
+        let t = tokens(cx);
+        button
+            .track_focus(&self.handles[ix])
+            .focus(move |s| match variant {
+                Variant::Subtle | Variant::Ghost => s.bg(t.panel_2).border_color(t.accent),
+                Variant::Primary | Variant::Accent => s.bg(t.accent_hover),
                 Variant::Danger => s.bg(t.bad.blend(t.ink.opacity(0.25))),
             })
     }
@@ -237,7 +258,7 @@ pub fn ask(
         let (enter, click) = (confirm.clone(), confirm.clone());
         let chosen = buttons.clone();
         let small = |ix: usize, (id, label): (&'static str, &'static str), variant: Variant| {
-            buttons.bind(
+            buttons.bind_button(
                 ix,
                 button(id, label, variant, Ground::Panel, cx),
                 variant,

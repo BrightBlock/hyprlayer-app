@@ -10,7 +10,7 @@ use gpui_component::Disableable as _;
 use gpui_component::button::Button;
 use hyprlayer_core::runtime::reviews::SubmitReviewRequest;
 use hyprlayer_models::review::ReviewVerdict;
-use hyprlayer_ui::button::{primary as primary_button, small as small_button};
+use hyprlayer_ui::button::{Look, Scale, small as small_button, web_button_state};
 use hyprlayer_ui::input::{Escape, InputEvent, Textarea, TextareaState};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
@@ -452,13 +452,18 @@ impl Submit {
                         ))
                         .child(tracked(
                             "review-submit-send",
-                            primary_button(
-                                small_button(Button::new("review-submit-send"), primary)
-                                    .relative()
-                                    .loading(self.sending)
-                                    .on_click(act(weak, |tab, _, cx| tab.send_submit(cx))),
-                                needs || blocked || waiting.is_some() || self.sending,
+                            web_button_state(
+                                "review-submit-send",
+                                primary,
+                                Look::Primary,
+                                Scale::Sm,
+                                self.sending,
+                                needs || blocked || waiting.is_some(),
                                 cx,
+                            )
+                            .when(
+                                !(needs || blocked || waiting.is_some() || self.sending),
+                                |b| b.on_click(act(weak, |tab, _, cx| tab.send_submit(cx))),
                             ),
                         )),
                 ),

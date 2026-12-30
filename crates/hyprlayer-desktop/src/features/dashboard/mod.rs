@@ -17,8 +17,8 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, Entity, EntityId, FontWeight, HighlightStyle,
     Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Task, WeakEntity,
-    Window, div, linear_color_stop, linear_gradient, relative, rems,
+    StatefulInteractiveElement, Styled as _, StyledText, Subscription, Task, WeakEntity, Window,
+    div, linear_color_stop, linear_gradient, relative, rems,
 };
 use gpui_component::tooltip::Tooltip;
 use hyprlayer_client::client::RpcClient;
@@ -26,6 +26,7 @@ use hyprlayer_core::index::indexer::{QueryResult, SortKey, ThoughtQuery};
 use hyprlayer_core::runtime::projects::BootstrapResult;
 use hyprlayer_core::runtime::setup::SetupStatus;
 use hyprlayer_models::{PtyAgent, Stage};
+use hyprlayer_ui::button::ButtonFrame;
 use hyprlayer_ui::dot::pulsing as dot;
 use hyprlayer_ui::elevation;
 use hyprlayer_ui::icon::{Key, Size, icon};
@@ -433,9 +434,21 @@ fn frosted(t: Tokens, alpha: f32) -> Hsla {
 }
 
 /// `Button` at its default size: ghost, or the filled primary.
-fn button(id: &'static str, primary: bool, ground: Ground, t: Tokens) -> Stateful<Div> {
-    let base = div()
-        .id(id)
+fn button(id: &'static str, primary: bool, ground: Ground, t: Tokens, cx: &App) -> ButtonFrame {
+    if primary {
+        return ButtonFrame::slanted(id, 30.0, false, cx)
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .gap(zpx(8.0))
+            .px(zpx(12.0))
+            .py(zpx(7.0))
+            .typed(Type::Ui)
+            .font_weight(FontWeight::MEDIUM);
+    }
+    ButtonFrame::square(id)
         .relative()
         .flex()
         .flex_none()
@@ -447,18 +460,11 @@ fn button(id: &'static str, primary: bool, ground: Ground, t: Tokens) -> Statefu
         .border_1()
         .typed(Type::Ui)
         .font_weight(FontWeight::MEDIUM)
-        .cursor_pointer();
-    if primary {
-        base.border_color(t.accent)
-            .bg(t.accent)
-            .text_color(t.accent_ink)
-            .hover(move |s| s.bg(t.accent_hover))
-    } else {
-        base.border_color(t.edge)
-            .bg(t.fill(ground))
-            .text_color(t.ink)
-            .hover(move |s| s.bg(t.edge.opacity(0.6)))
-    }
+        .cursor_pointer()
+        .border_color(t.edge)
+        .bg(t.fill(ground))
+        .text_color(t.ink)
+        .hover(move |s| s.bg(t.edge.opacity(0.6)))
 }
 
 fn label(text: &str, t: Tokens) -> Div {
@@ -483,7 +489,7 @@ fn prose_line_height() -> gpui::Rems {
 type Go = Arc<dyn Fn(&mut Navigation, &mut Window, &mut Context<Navigation>)>;
 
 /// Runs `go` on the navigation when `el` is clicked.
-fn on_click(el: Stateful<Div>, nav: &WeakEntity<Navigation>, go: Go) -> Stateful<Div> {
+fn on_click<E: StatefulInteractiveElement>(el: E, nav: &WeakEntity<Navigation>, go: Go) -> E {
     let nav = nav.clone();
     el.on_click(move |_, window, cx| {
         let go = go.clone();
@@ -586,14 +592,21 @@ impl Render for Dashboard {
                 registry: n.sessions.read(cx).last().map_or(&[][..], Vec::as_slice),
             })
         };
-        let el = self.page(&home, chord("search.open"), zoom, t);
+        let el = self.page(&home, chord("search.open"), zoom, t, cx);
         self.shown = Some(home);
         el
     }
 }
 
 impl Dashboard {
-    fn page(&self, home: &Home, chord: Option<String>, zoom: f32, t: Tokens) -> AnyElement {
+    fn page(
+        &self,
+        home: &Home,
+        chord: Option<String>,
+        zoom: f32,
+        t: Tokens,
+        cx: &App,
+    ) -> AnyElement {
         let gutter = zpx(if self.wide { 44.0 } else { 28.0 });
         let search = hero_search(&self.nav, home.documents, chord, zoom, t);
         // Centred on the page during setup, else above the pills.
@@ -610,7 +623,7 @@ impl Dashboard {
             .px(gutter)
             .pt(zpx(28.0))
             .pb(zpx(24.0))
-            .child(self.header(home, t))
+            .child(self.header(home, t, cx))
             .child(self.band(spacer(16.0, 1.0), Band::Upper, &home.pins, t))
             .when_some(home.pills.as_ref(), |el, pills| {
                 el.child(
@@ -640,7 +653,7 @@ impl Dashboard {
             })
             .child(self.band(spacer(24.0, 1.5), Band::Lower, &home.pins, t))
             .when_some(home.panels.as_ref(), |el, panels| {
-                el.child(self.panels(panels, t, zoom))
+                el.child(self.panels(panels, t, zoom, cx))
             });
         let page = div()
             .id("dashboard")
@@ -677,7 +690,7 @@ impl Dashboard {
         tracked("dashboard", page).into_any_element()
     }
 
-    fn header(&self, home: &Home, t: Tokens) -> Div {
+    fn header(&self, home: &Home, t: Tokens, cx: &App) -> Div {
         let status = &home.status;
         let show_inline_setup =
             home.panels.is_some() && (home.setup || !home.setup_steps.is_empty());
@@ -693,7 +706,7 @@ impl Dashboard {
             .child(tracked(
                 "dashboard:discover",
                 on_click(
-                    button("dashboard:discover", false, Ground::Surface, t),
+                    button("dashboard:discover", false, Ground::Surface, t, cx),
                     &self.nav,
                     Arc::new(discover::open),
                 )
@@ -702,7 +715,7 @@ impl Dashboard {
             .child(tracked(
                 "dashboard:add-repo",
                 on_click(
-                    button("dashboard:add-repo", true, Ground::Surface, t).gap(zpx(6.0)),
+                    button("dashboard:add-repo", true, Ground::Surface, t, cx).gap(zpx(6.0)),
                     &self.nav,
                     Arc::new(|n, window, cx| add_project(n, Mode::Clone, None, window, cx)),
                 )
@@ -805,7 +818,7 @@ impl Dashboard {
             .child(tracked(key, on_click(button, &self.nav, open)))
     }
 
-    fn panels(&self, panels: &Panels, t: Tokens, zoom: f32) -> Div {
+    fn panels(&self, panels: &Panels, t: Tokens, zoom: f32, cx: &App) -> Div {
         let live = !panels.live.is_empty();
         // `lg:grid-cols-[3fr_2fr]` while agents are live, else `[2fr_3fr]`.
         let (left, right) = if live { (3.0, 2.0) } else { (2.0, 3.0) };
@@ -829,11 +842,11 @@ impl Dashboard {
             .when(!self.wide, |el| el.flex_col())
             .gap(zpx(16.0))
             .block_mouse_except_scroll()
-            .child(cell(self.live_now(panels, t, zoom), left))
+            .child(cell(self.live_now(panels, t, zoom, cx), left))
             .child(cell(self.activity(&panels.recent, t, zoom), right))
     }
 
-    fn live_now(&self, panels: &Panels, t: Tokens, zoom: f32) -> Div {
+    fn live_now(&self, panels: &Panels, t: Tokens, zoom: f32, cx: &App) -> Div {
         let head = div()
             .flex()
             .items_center()
@@ -855,7 +868,7 @@ impl Dashboard {
                 )
             });
         let body = if panels.live.is_empty() {
-            self.live_empty(panels, t)
+            self.live_empty(panels, t, cx)
         } else {
             div()
                 .id("dashboard:live")
@@ -874,7 +887,7 @@ impl Dashboard {
         )
     }
 
-    fn live_empty(&self, panels: &Panels, t: Tokens) -> AnyElement {
+    fn live_empty(&self, panels: &Panels, t: Tokens, cx: &App) -> AnyElement {
         let mut text = panels.empty_hint.clone();
         let mut at = 0..0;
         if let Some(s) = &panels.shipped {
@@ -891,7 +904,7 @@ impl Dashboard {
             tracked(
                 "dashboard:start-agent",
                 on_click(
-                    button("dashboard:start-agent", true, Ground::Panel, t),
+                    button("dashboard:start-agent", true, Ground::Panel, t, cx),
                     &self.nav,
                     go,
                 )
@@ -921,7 +934,7 @@ impl Dashboard {
                     .child(tracked(
                         "dashboard:open-library",
                         on_click(
-                            button("dashboard:open-library", false, Ground::Panel, t),
+                            button("dashboard:open-library", false, Ground::Panel, t, cx),
                             &self.nav,
                             Arc::new(|n, _, cx| n.open_library_unscoped(cx)),
                         )

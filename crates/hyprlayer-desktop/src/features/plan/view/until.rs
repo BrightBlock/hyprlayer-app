@@ -552,7 +552,7 @@ impl PlanView {
                 let spec = spec.clone();
                 go.on_click(cx.listener(move |this, _, _, cx| this.approve_until(spec.clone(), cx)))
             }
-            _ => go.opacity(0.5),
+            _ => go.inert(true, cx),
         };
 
         let mut col = div()

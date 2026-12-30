@@ -36,6 +36,7 @@ pub mod rows;
 pub mod scale;
 pub mod segmented;
 pub mod select;
+pub mod slanted;
 pub mod splitter;
 pub mod switch;
 pub mod terminal;

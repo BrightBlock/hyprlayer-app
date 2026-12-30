@@ -11,7 +11,7 @@ use gpui_component::button::Button;
 use hyprlayer_core::runtime::reviews::{ReviewComment, ReviewNote, ReviewView};
 use hyprlayer_models::review::{ReviewCommentState, ReviewNoteKind, ReviewSide};
 use hyprlayer_ui::badge::{Tone, soft as badge, tag};
-use hyprlayer_ui::button::{Variant, button, primary as primary_button, small as small_button};
+use hyprlayer_ui::button::{Look, Scale, Variant, button, small as small_button, web_button_state};
 use hyprlayer_ui::cursor;
 use hyprlayer_ui::dialog::{Ask, ask};
 use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
@@ -289,7 +289,7 @@ fn line_context(side: ReviewSide, line: u32, text: &str, t: &Tokens) -> Div {
         )
 }
 
-fn small(id: String, label: &'static str, cx: &App) -> gpui::Stateful<Div> {
+fn small(id: String, label: &'static str, cx: &App) -> hyprlayer_ui::button::ButtonFrame {
     button(
         SharedString::from(id),
         label,
@@ -765,21 +765,22 @@ fn composer(
                     ))
                     .child(tracked(
                         send_id.clone(),
-                        primary_button(
-                            small_button(
-                                Button::new(SharedString::from(send_id)),
-                                if editing { "Save" } else { "Add to review" },
-                            )
-                            .relative()
-                            .loading(c.sending || c.queued)
-                            .on_click(act(weak, move |tab, _, cx| {
+                        web_button_state(
+                            SharedString::from(send_id),
+                            if editing { "Save" } else { "Add to review" },
+                            Look::Primary,
+                            Scale::Sm,
+                            c.sending || c.queued,
+                            empty,
+                            cx,
+                        )
+                        .when(!(empty || c.sending || c.queued), |b| {
+                            b.on_click(act(weak, move |tab, _, cx| {
                                 if let Some(compose) = tab.compose_of(draft) {
                                     tab.send_composer(&compose, cx)
                                 }
-                            })),
-                            empty || c.sending || c.queued,
-                            cx,
-                        ),
+                            }))
+                        }),
                     )),
             ),
     );

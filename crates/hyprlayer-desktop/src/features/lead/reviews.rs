@@ -159,7 +159,7 @@ pub(super) fn decisions(
     message: &LeadMessage,
     busy: bool,
     cx: &App,
-) -> [Stateful<Div>; 2] {
+) -> [hyprlayer_ui::button::ButtonFrame; 2] {
     let label = match (sent_back(message), message.review) {
         (true, _) => "Approve",
         (false, Some(LeadReviewReason::Unattended)) => "Send and let them continue",

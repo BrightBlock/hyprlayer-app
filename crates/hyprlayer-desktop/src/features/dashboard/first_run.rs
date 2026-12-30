@@ -3,11 +3,11 @@
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, AppContext as _, Context, Corners, DevicePixels, Div, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, RenderImage, Stateful, Styled as _,
-    SvgSize, Task, WeakEntity, Window, canvas, div, linear_color_stop, linear_gradient, relative,
-    size,
+    AnyElement, App, AppContext as _, Context, Corners, DevicePixels, Div, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement as _, RenderImage, Styled as _, SvgSize,
+    Task, WeakEntity, Window, canvas, div, linear_color_stop, linear_gradient, relative, size,
 };
+use hyprlayer_ui::button;
 use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::Tokens;
@@ -172,6 +172,7 @@ impl Dashboard {
                 t,
                 nav,
                 open,
+                cx,
             ))
             .child(cta(
                 "firstrun:clone",
@@ -181,6 +182,7 @@ impl Dashboard {
                 t,
                 nav,
                 clone,
+                cx,
             ))
             .child(cta(
                 "firstrun:connect",
@@ -190,6 +192,7 @@ impl Dashboard {
                 t,
                 nav,
                 servers,
+                cx,
             ));
         let items: Vec<AnyElement> = [(&f.open_chord, "open"), (&f.settings_chord, "settings")]
             .into_iter()
@@ -293,6 +296,7 @@ impl Dashboard {
 }
 
 /// `BlankState`'s 38px call to action: the filled primary, or the ghost on `panel/70`.
+#[allow(clippy::too_many_arguments)]
 fn cta(
     id: &'static str,
     label: &'static str,
@@ -301,8 +305,15 @@ fn cta(
     t: Tokens,
     nav: &WeakEntity<Navigation>,
     go: Go,
-) -> Stateful<Div> {
-    let base = div()
+    cx: &App,
+) -> AnyElement {
+    if primary {
+        let el = button::cta(id, true, cx)
+            .child(icon(key, Size::Sm))
+            .child(label);
+        return tracked(id, on_click(el, nav, go)).into_any_element();
+    }
+    let el = div()
         .id(id)
         .relative()
         .flex()
@@ -310,24 +321,19 @@ fn cta(
         .items_center()
         .gap(zpx(8.0))
         .h(zpx(38.0))
+        .px(zpx(15.0))
         .rounded(zpx(3.0))
         .border_1()
+        .border_color(t.edge)
+        .bg(t.panel.opacity(0.7))
         .typed(Type::Body)
         .font_weight(FontWeight::SEMIBOLD)
-        .cursor_pointer();
-    let styled = if primary {
-        base.px(zpx(16.0))
-            .border_color(t.accent)
-            .bg(t.accent)
-            .text_color(t.accent_ink)
-            .hover(move |s| s.bg(t.accent_hover))
-    } else {
-        base.px(zpx(15.0))
-            .border_color(t.edge)
-            .bg(t.panel.opacity(0.7))
-            .text_color(t.ink_2)
-            .hover(move |s| s.bg(t.edge.opacity(0.6)))
-    };
-    let el = styled.child(icon(key, Size::Sm)).child(label);
-    tracked(id, on_click(el, nav, go))
+        .text_color(t.ink_2)
+        .cursor_pointer()
+        .tab_index(0)
+        .focus_visible(move |s| s.bg(t.edge.opacity(0.6)))
+        .hover(move |s| s.bg(t.edge.opacity(0.6)))
+        .child(icon(key, Size::Sm))
+        .child(label);
+    tracked(id, on_click(el, nav, go)).into_any_element()
 }

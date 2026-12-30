@@ -178,15 +178,27 @@ pub(super) fn git_button(
     key: Key,
     label: impl Into<SharedString>,
     primary: bool,
+    disabled: bool,
     t: &Tokens,
-) -> Stateful<Div> {
-    let (bg, ink, hover) = if primary {
-        (t.accent, t.accent_ink, t.accent_hover)
-    } else {
-        (t.panel_2, t.ink, t.edge.opacity(0.5))
-    };
-    div()
-        .id(id)
+    cx: &gpui::App,
+) -> hyprlayer_ui::button::ButtonFrame {
+    if primary {
+        return hyprlayer_ui::button::ButtonFrame::slanted(id, 36.0, disabled, cx)
+            .relative()
+            .flex_1()
+            .h(zpx(36.0))
+            .px(zpx(12.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(zpx(8.0))
+            .typed(Type::Body)
+            .font_weight(FontWeight::MEDIUM)
+            .child(icon(key, IconSize::Md))
+            .child(label.into());
+    }
+    let (bg, ink, hover) = (t.panel_2, t.ink, t.edge.opacity(0.5));
+    hyprlayer_ui::button::ButtonFrame::square(id)
         .relative()
         .flex_1()
         .h(zpx(36.0))
@@ -195,13 +207,16 @@ pub(super) fn git_button(
         .justify_center()
         .gap(zpx(8.0))
         .rounded(zpx(6.0))
-        .when(!primary, |b| b.border_1().border_color(t.edge))
+        .border_1()
+        .border_color(t.edge)
         .bg(bg)
         .typed(Type::Body)
         .font_weight(FontWeight::MEDIUM)
         .text_color(ink)
-        .cursor_pointer()
-        .hover(move |s| s.bg(hover))
+        .when(!disabled, |b| {
+            b.cursor_pointer().hover(move |s| s.bg(hover))
+        })
+        .when(disabled, |b| b.opacity(0.6))
         .child(icon(key, IconSize::Md))
         .child(label.into())
 }

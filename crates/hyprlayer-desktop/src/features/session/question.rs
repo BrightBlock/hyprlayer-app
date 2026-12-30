@@ -580,11 +580,11 @@ fn action(
     disabled: bool,
     cx: &mut Context<Question>,
     on_click: impl Fn(&mut Question, &mut Context<Question>) + 'static,
-) -> gpui::Stateful<gpui::Div> {
+) -> hyprlayer_ui::button::ButtonFrame {
     let handler = cx.listener(move |this, _: &gpui::ClickEvent, _, cx| on_click(this, cx));
     let button = web_button(id, label, look, Scale::Md, cx);
     if disabled {
-        button.opacity(0.5).cursor_not_allowed()
+        button.inert(true, cx).cursor_not_allowed()
     } else {
         button.on_click(handler)
     }

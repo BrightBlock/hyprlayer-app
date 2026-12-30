@@ -22,8 +22,8 @@ use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use super::view::{
-    Shell, brand_for, button, card, check_dot, empty_dot, error_note, failed_dot, spinner,
-    terminal_box,
+    Shell, brand_for, button, card, check_dot, empty_dot, error_note, failed_dot, primary_action,
+    spinner, terminal_box,
 };
 use super::{InstallFailure, Onboarding};
 use crate::format::plural;
@@ -93,7 +93,7 @@ impl Onboarding {
                     .child(
                         div().flex().child(tracked(
                             "setup-status-retry",
-                            button("setup-status-retry", true, true, Ground::Panel, t)
+                            primary_action("setup-status-retry", true, 32.0, cx)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.refresh_status(window, cx);
                                 }))
@@ -329,9 +329,7 @@ impl Onboarding {
         {
             return row.child(tracked(
                 "setup-install-retry",
-                button("setup-install-retry", true, true, Ground::Panel, t)
-                    .h(zpx(34.0))
-                    .py_0()
+                primary_action("setup-install-retry", true, 34.0, cx)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.retry_failed_installs(window, cx);
                     }))
@@ -351,9 +349,7 @@ impl Onboarding {
                 let enabled = plan.can_install;
                 tracked(
                     id.clone(),
-                    button(SharedString::from(id), true, enabled, Ground::Panel, t)
-                        .h(zpx(34.0))
-                        .py_0()
+                    primary_action(SharedString::from(id), enabled, 34.0, cx)
                         .when(enabled, |el| {
                             el.on_click(cx.listener(move |this, _, window, cx| {
                                 this.start_batch_install(method.clone(), window, cx);
@@ -366,9 +362,7 @@ impl Onboarding {
         } else if self_update_ready {
             row = row.child(tracked(
                 "setup-cli-self-update",
-                button("setup-cli-self-update", true, true, Ground::Panel, t)
-                    .h(zpx(34.0))
-                    .py_0()
+                primary_action("setup-cli-self-update", true, 34.0, cx)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.start_cli_self_update(window, cx);
                     }))

@@ -1116,19 +1116,16 @@ impl HyprlayerCard {
                         ),
                 )
                 .child(div().flex().flex_col().gap(zpx(4.0)).children(paths))
-                .child(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .child(hyprlayer_ui::button::primary_button(
-                            "settings:general:replace-edited",
-                            "Replace edited files",
-                            self.running.is_some(),
-                            self.running == Some(Op::ReplaceEdited),
-                            Self::act(Self::replace_edited, cx),
-                            cx,
-                        )),
-                )
+                .child(div().flex().justify_end().child(
+                    hyprlayer_ui::button::square_primary_button(
+                        "settings:general:replace-edited",
+                        "Replace edited files",
+                        self.running.is_some(),
+                        self.running == Some(Op::ReplaceEdited),
+                        Self::act(Self::replace_edited, cx),
+                        cx,
+                    ),
+                ))
                 .into_any_element(),
         )
     }

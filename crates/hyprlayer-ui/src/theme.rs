@@ -695,3 +695,31 @@ pub fn scrim(cx: &App) -> Hsla {
         Mode::Light => rgba(0x11111129).into(),
     }
 }
+
+pub fn focus_ring(t: &Tokens) -> Hsla {
+    const CONTRAST: f32 = 3.0;
+    let grounds = [t.surface, t.panel, t.panel_2];
+    let passes = |c: Hsla| grounds.iter().all(|g| contrast(c, *g) >= CONTRAST);
+    if passes(t.accent) {
+        return t.accent;
+    }
+    let end = if t.is_light() { 0.0 } else { 1.0 };
+    toward(t.accent, end, passes).unwrap_or(t.ink)
+}
+
+pub fn disabled_ink(t: &Tokens) -> Hsla {
+    const CONTRAST: f32 = 3.5;
+    let fill = t.panel.blend(t.accent.opacity(0.5));
+    let base = t.panel.blend(t.accent_ink.opacity(0.5));
+    if contrast(base, fill) >= CONTRAST {
+        return base;
+    }
+    let soft = fill.blend(t.ink.opacity(0.85));
+    if contrast(soft, fill) >= CONTRAST {
+        return soft;
+    }
+    if contrast(t.ink, fill) >= CONTRAST {
+        return t.ink;
+    }
+    t.accent_ink
+}

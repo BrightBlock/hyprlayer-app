@@ -178,22 +178,21 @@ impl ChangesPanel {
         let base = short_branch(&view.item.base_branch).to_string();
         let changed = self.changed(cx);
         let fetching = self.calls.fetch.running();
-        let ship = self
-            .ship_gate(cx)
-            .filter(|g| g.ready || g.blocked.is_some())
-            .map(|gate| {
-                let off = !gate.open();
-                tracked(
-                    "changes-ship",
-                    git_button("changes-ship", Key::PullRequest, "Ship", true, &t)
-                        .when(off, |b| b.opacity(0.6))
-                        .when(!off, |b| {
-                            b.on_click(
-                                cx.listener(|this, _, window, cx| this.ship_check(window, cx)),
-                            )
-                        }),
-                )
-            });
+        let ship =
+            self.ship_gate(cx)
+                .filter(|g| g.ready || g.blocked.is_some())
+                .map(|gate| {
+                    let off = !gate.open();
+                    tracked(
+                        "changes-ship",
+                        git_button("changes-ship", Key::PullRequest, "Ship", true, off, &t, cx)
+                            .when(!off, |b| {
+                                b.on_click(
+                                    cx.listener(|this, _, window, cx| this.ship_check(window, cx)),
+                                )
+                            }),
+                    )
+                });
         let commit = (changed > 0).then(|| {
             let busy = committing(&self.workstream, cx).is_some();
             tracked(
@@ -203,9 +202,10 @@ impl ChangesPanel {
                     Key::Commit,
                     format!("Commit · {changed}"),
                     false,
+                    busy,
                     &t,
+                    cx,
                 )
-                .when(busy, |b| b.opacity(0.6))
                 .when(!busy, |b| {
                     b.on_click(cx.listener(|this, _, _, cx| {
                         let reuse =

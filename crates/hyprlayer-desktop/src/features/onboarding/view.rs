@@ -11,6 +11,7 @@ use hyprlayer_client::setup::{SetupStep, is_last_step, show_back, step_done};
 use hyprlayer_core::Harness;
 use hyprlayer_ui::art;
 use hyprlayer_ui::brand::Brand;
+use hyprlayer_ui::button::{self as ui_button, ButtonFrame};
 use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
 use hyprlayer_ui::scale::{BASE_REM, zpx};
 use hyprlayer_ui::theme::{Ground, Tokens, tokens};
@@ -197,12 +198,27 @@ pub(super) fn button(
     }
 }
 
-pub(super) fn cta(id: &'static str, enabled: bool, t: Tokens) -> Stateful<Div> {
-    button(id, true, enabled, Ground::Surface, t)
-        .h(zpx(38.0))
-        .px(zpx(16.0))
-        .py_0()
-        .font_weight(FontWeight::SEMIBOLD)
+pub(super) fn cta(id: &'static str, enabled: bool, cx: &App) -> ButtonFrame {
+    ui_button::cta(id, enabled, cx)
+}
+
+pub(super) fn primary_action(
+    id: impl Into<ElementId>,
+    enabled: bool,
+    height: f32,
+    cx: &App,
+) -> ButtonFrame {
+    ButtonFrame::slanted(id, height, !enabled, cx)
+        .relative()
+        .h(zpx(height))
+        .px(zpx(12.0))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .gap(zpx(8.0))
+        .typed(Type::Body)
+        .font_weight(FontWeight::MEDIUM)
 }
 
 pub(super) fn skip_button(
@@ -373,7 +389,7 @@ impl Onboarding {
             (None, Some((enabled, label))) => Some(
                 tracked(
                     "setup-next",
-                    cta("setup-next", enabled, t)
+                    cta("setup-next", enabled, cx)
                         .when(enabled, |el| {
                             el.on_click(cx.listener(|this, _, window, cx| this.next(window, cx)))
                         })
@@ -488,9 +504,7 @@ impl Onboarding {
         } else {
             tracked(
                 "setup-update-server",
-                button("setup-update-server", true, true, Ground::Panel, t)
-                    .h(zpx(34.0))
-                    .py_0()
+                primary_action("setup-update-server", true, 34.0, cx)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.update_server_error = None;
                         hosts.update(cx, |h, cx| h.request_update(true, cx));

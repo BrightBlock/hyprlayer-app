@@ -454,9 +454,9 @@ impl GoalView {
         let submit = match (ready, blocked, busy) {
             (true, None, false) => submit.on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
             (_, Some(reason), _) => submit
-                .opacity(0.5)
+                .inert(true, cx)
                 .tooltip(move |window, cx| Tooltip::new(reason).build(window, cx)),
-            _ => submit.opacity(0.5),
+            _ => submit.inert(true, cx),
         };
         div()
             .flex_none()

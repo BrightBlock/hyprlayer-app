@@ -633,15 +633,21 @@ fn gpui_review() {
         .cx
         .update_window(shell.window.into(), |_, window, cx| {
             let t = hyprlayer_ui::theme::tokens(cx);
-            let fg_ok = gpui_component::Theme::global(cx).button_primary_foreground == t.accent_ink;
-            let bg_ok = send_bounds.is_some_and(|b| {
-                let c = b.center().scale(window.scale_factor());
-                window.painted_quads().iter().any(|q| {
-                    q.bounds.contains(&c)
-                        && (q.background == gpui::Background::from(t.accent)
-                            || q.background == gpui::Background::from(t.accent.opacity(0.5)))
-                })
+            let slant =
+                send_bounds.and_then(|b| hyprlayer_ui::track::Tracker::slanted_at(cx, b.center()));
+            let fg_ok = slant.is_some_and(|s| {
+                s.text == t.accent_ink || s.text == hyprlayer_ui::slanted::faded_ink(&t)
             });
+            let bg_ok = slant
+                .is_some_and(|s| s.fill == t.accent || s.fill == t.accent.opacity(0.5))
+                || send_bounds.is_some_and(|b| {
+                    let c = b.center().scale(window.scale_factor());
+                    window.painted_quads().iter().any(|q| {
+                        q.bounds.contains(&c)
+                            && (q.background == gpui::Background::from(t.accent)
+                                || q.background == gpui::Background::from(t.accent.opacity(0.5)))
+                    })
+                });
             (fg_ok, bg_ok)
         })
         .unwrap_or((false, false));

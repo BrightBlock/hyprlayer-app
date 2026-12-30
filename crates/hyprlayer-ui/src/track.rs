@@ -11,7 +11,7 @@ use std::rc::Rc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Anchor, AnyElement, AnyView, App, AppContext as _, AvailableSpace, Bounds, Context, ElementId,
-    Global, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point,
+    Global, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point,
     SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, Window, anchored,
     canvas, deferred, div, point, px,
 };
@@ -97,6 +97,16 @@ pub fn anchor<E: ParentElement + Styled>(id: impl Into<SharedString>, el: E, cx:
     )
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PaintedSlant {
+    pub bounds: Bounds<Pixels>,
+    pub slant: f32,
+    pub fill: Hsla,
+    pub text: Hsla,
+    pub focused: bool,
+    pub ring: Option<Hsla>,
+}
+
 /// Bounds by id, and the ids in the order this frame recorded them.
 #[cfg(any(debug_assertions, feature = "drive-bridge"))]
 #[derive(Default)]
@@ -105,6 +115,7 @@ pub struct Tracker {
     order: Vec<Recorded>,
     last: Vec<Recorded>,
     spinners: u32,
+    slants: Vec<PaintedSlant>,
 }
 
 #[cfg(any(debug_assertions, feature = "drive-bridge"))]
@@ -143,6 +154,16 @@ impl Tracker {
         t.bounds.clear();
         t.last = std::mem::take(&mut t.order);
         t.spinners = 0;
+        t.slants.clear();
+    }
+
+    pub fn slanted_at(cx: &App, at: Point<Pixels>) -> Option<PaintedSlant> {
+        cx.try_global::<Self>()?
+            .slants
+            .iter()
+            .rev()
+            .find(|s| s.bounds.contains(&at))
+            .copied()
     }
 
     pub fn spinners(cx: &App) -> u32 {
@@ -224,7 +245,25 @@ impl Tracker {
     pub fn spinners(_: &App) -> u32 {
         0
     }
+
+    #[inline(always)]
+    pub fn slanted_at(_: &App, _: Point<Pixels>) -> Option<PaintedSlant> {
+        None
+    }
 }
+
+#[cfg(any(debug_assertions, feature = "drive-bridge"))]
+pub fn record_slant(mut slant: PaintedSlant, window: &Window, cx: &mut App) {
+    let visible = slant.bounds.intersect(&window.content_mask().bounds);
+    if !visible.is_empty() {
+        slant.bounds = visible;
+        cx.default_global::<Tracker>().slants.push(slant);
+    }
+}
+
+#[cfg(not(any(debug_assertions, feature = "drive-bridge")))]
+#[inline(always)]
+pub fn record_slant(_: PaintedSlant, _: &Window, _: &mut App) {}
 
 #[cfg(any(debug_assertions, feature = "drive-bridge"))]
 pub fn record_spinner(bounds: Bounds<Pixels>, window: &Window, cx: &mut App) {
