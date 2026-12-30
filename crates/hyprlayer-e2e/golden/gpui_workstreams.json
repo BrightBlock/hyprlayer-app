@@ -119,6 +119,7 @@
               "changes_hidden",
               "collapsed_parents",
               "collapsed_projects",
+              "critter_slots",
               "diff_mode",
               "docs_collapsed",
               "lead",
@@ -883,6 +884,29 @@
         }
       ],
       "step": "a list read from before a create keeps the new workstream open"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "distinctInTen": 8,
+            "legacyAssigned": true,
+            "noAdjacentMatch": true,
+            "offlinePreserved": true,
+            "onlinePrunedFake": true,
+            "outOfRangeWraps": true,
+            "purgedDropped": true,
+            "secondProjectSlot": 0,
+            "slotKeptWhileArchived": true,
+            "stableAcrossOps": true,
+            "survivedRestart": true,
+            "tenCount": 10
+          },
+          "guard": "ten workstreams take all eight slots without adjacent matches, second project starts at 0, slots survive rename/pin/archive-restore/restart/offline, and gone workstreams prune once settled",
+          "ok": true
+        }
+      ],
+      "step": "robot colours are handed out in turn per project, kept for life, and pruned only when gone"
     }
   ]
 }

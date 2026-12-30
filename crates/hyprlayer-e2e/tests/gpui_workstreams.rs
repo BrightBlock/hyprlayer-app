@@ -937,7 +937,239 @@ fn gpui_workstreams() {
         json!({ "route": d["shell"]["route"] }),
     );
 
-    shell.quit();
+    j.step("robot colours are handed out in turn per project, kept for life, and pruned only when gone");
+    let mut turn_ids = vec![raced.clone()];
+    for idx in 1..10 {
+        let id = text(
+            &io.handle().block_on(create_workstream(
+                &mut j,
+                &client,
+                &project_path,
+                &format!("Turn {idx}"),
+            )),
+            "/item/id",
+        );
+        turn_ids.push(id);
+    }
+    let last_turn = turn_ids.last().cloned().unwrap_or_default();
+    let (all_ten_listed, _) = shell.wait(SETTLE, |d| {
+        d["lists"]["workstreams"].as_array().is_some_and(|rows| {
+            rows.iter()
+                .any(|r| r["key"].as_str() == Some(last_turn.as_str()))
+        })
+    });
+    let ordered_ten: Vec<String> = shell.dump()["lists"]["workstreams"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| {
+            r["key"]
+                .as_str()
+                .is_some_and(|k| turn_ids.iter().any(|id| id == k))
+        })
+        .filter_map(|r| r["key"].as_str().map(str::to_string))
+        .collect();
+    let initial_slots: std::collections::BTreeMap<String, u8> =
+        shell.nav(|n, _, _| n.state.critter_slots.clone());
+    let ten_slots: Vec<u8> = ordered_ten
+        .iter()
+        .filter_map(|id| initial_slots.get(id).copied())
+        .collect();
+    let distinct_in_ten: std::collections::BTreeSet<u8> = ten_slots.iter().copied().collect();
+    let no_adjacent_match = ten_slots.windows(2).all(|w| w[0] != w[1]);
+
+    let repo_two = sandbox.fixture_repo("demo-two", &[("README.md", "# demo two\n")]);
+    let project_two = io
+        .handle()
+        .block_on(client.import_project(
+            repo_two.display().to_string(),
+            None,
+            None,
+            None,
+            None,
+            None,
+        ))
+        .expect("import second project")
+        .path;
+    let p2_ws = text(
+        &io.handle().block_on(create_workstream(
+            &mut j,
+            &client,
+            &project_two,
+            "Second project first",
+        )),
+        "/item/id",
+    );
+    let (p2_listed, _) = shell.wait(SETTLE, |d| {
+        d["lists"]["workstreams"].as_array().is_some_and(|rows| {
+            rows.iter()
+                .any(|r| r["key"].as_str() == Some(p2_ws.as_str()))
+        })
+    });
+    let p2_slot = shell.nav(|n, _, _| n.state.critter_slots.get(&p2_ws).copied());
+
+    let rename_id = turn_ids[1].clone();
+    let pin_id = turn_ids[2].clone();
+    let restore_id = turn_ids[3].clone();
+    let purge_id = turn_ids[4].clone();
+    let _ = io
+        .handle()
+        .block_on(client.rename_workstream(rename_id.clone(), "Turn 1 renamed".into()));
+    shell.nav(|n, _, cx| n.toggle_pin(&pin_id, cx));
+    let _ = io
+        .handle()
+        .block_on(client.archive_workstream(restore_id.clone(), true));
+    let _ = io
+        .handle()
+        .block_on(client.archive_workstream(purge_id.clone(), true));
+    let (both_archived, _) = shell.wait(SETTLE, |d| {
+        d["shell"]["archived"]
+            .as_array()
+            .is_some_and(|a| a.contains(&json!(restore_id)) && a.contains(&json!(purge_id)))
+    });
+    let slot_kept_while_archived = shell
+        .nav(|n, _, _| n.state.critter_slots.get(&restore_id).copied())
+        == initial_slots.get(&restore_id).copied();
+    let _ = io
+        .handle()
+        .block_on(client.restore_workstream(restore_id.clone(), None));
+    let _ = io
+        .handle()
+        .block_on(client.delete_archived_workstream(purge_id.clone()));
+    let (restored_and_purged, _) = shell.wait(SETTLE, |d| {
+        d["lists"]["workstreams"].as_array().is_some_and(|rows| {
+            rows.iter()
+                .any(|r| r["key"].as_str() == Some(restore_id.as_str()))
+        }) && d["shell"]["archived"]
+            .as_array()
+            .is_some_and(|a| !a.contains(&json!(purge_id)))
+    });
+    let after_ops: std::collections::BTreeMap<String, u8> =
+        shell.nav(|n, _, _| n.state.critter_slots.clone());
+    let stable_across_ops = turn_ids
+        .iter()
+        .filter(|id| **id != purge_id)
+        .all(|id| after_ops.get(id) == initial_slots.get(id));
+    let purged_dropped = !after_ops.contains_key(&purge_id);
+
+    let state_path = sandbox.root.join("desktop/config/native-client-state.json");
+    let raw_saved = std::fs::read_to_string(&state_path).unwrap_or_default();
+    let mut parsed_state: Value = serde_json::from_str(&raw_saved).expect("read state file");
+    for host in parsed_state["hosts"]
+        .as_object_mut()
+        .into_iter()
+        .flat_map(|h| h.values_mut())
+    {
+        if let Some(slots) = host["critter_slots"].as_object_mut() {
+            slots.insert(p2_ws.clone(), json!(42));
+            slots.insert("offline-kept-ws".into(), json!(5));
+        }
+    }
+    std::fs::write(
+        &state_path,
+        serde_json::to_string(&parsed_state).expect("encode state"),
+    )
+    .expect("write state with out-of-range and offline slots");
+    shell.link().cut(true);
+    let mut offline_shell = shell.reopen(&io, &sandbox);
+    let _ = offline_shell.dump();
+    let offline_preserved = offline_shell.nav(|n, _, _| {
+        n.state.critter_slots.get("offline-kept-ws") == Some(&5)
+            && n.state.critter_slots.get(&p2_ws) == Some(&42)
+            && n.state.critter_slots.get(&restore_id) == initial_slots.get(&restore_id)
+    });
+    offline_shell.link().cut(false);
+    let (reconnected, _) = offline_shell.wait(SETTLE, |d| {
+        d["connection"]["state"] == json!("connected")
+            && d["lists"]["workstreams"].as_array().is_some_and(|rows| {
+                rows.iter()
+                    .any(|r| r["key"].as_str() == Some(restore_id.as_str()))
+            })
+            && !d["shell"]["archived"].is_null()
+    });
+    let deadline = std::time::Instant::now() + SETTLE;
+    while offline_shell.nav(|n, _, _| n.state.critter_slots.contains_key("offline-kept-ws"))
+        && std::time::Instant::now() < deadline
+    {
+        offline_shell.wait(Duration::from_millis(100), |_| false);
+    }
+    let reconnected_state: std::collections::BTreeMap<String, u8> =
+        offline_shell.nav(|n, _, _| n.state.critter_slots.clone());
+    let online_pruned_fake = !reconnected_state.contains_key("offline-kept-ws");
+    let out_of_range_kept_and_wraps = reconnected_state.get(&p2_ws) == Some(&42)
+        && hyprlayer_ui::theme::Tokens::volt_dark().critters.pick(42)
+            == hyprlayer_ui::theme::Tokens::volt_dark()
+                .critters
+                .pick(42 % 8);
+    let survived_restart = turn_ids
+        .iter()
+        .filter(|id| **id != purge_id)
+        .all(|id| reconnected_state.get(id) == initial_slots.get(id));
+
+    for host in parsed_state["hosts"]
+        .as_object_mut()
+        .into_iter()
+        .flat_map(|h| h.values_mut())
+    {
+        if let Some(obj) = host.as_object_mut() {
+            obj.remove("critter_slots");
+        }
+    }
+    std::fs::write(
+        &state_path,
+        serde_json::to_string(&parsed_state).expect("encode older state"),
+    )
+    .expect("write older state without critter_slots");
+    let mut legacy_shell = offline_shell.reopen(&io, &sandbox);
+    let (legacy_loaded, _) = legacy_shell.wait(SETTLE, |d| {
+        d["lists"]["workstreams"].as_array().is_some_and(|rows| {
+            rows.iter()
+                .any(|r| r["key"].as_str() == Some(restore_id.as_str()))
+        })
+    });
+    let legacy_slots: std::collections::BTreeMap<String, u8> =
+        legacy_shell.nav(|n, _, _| n.state.critter_slots.clone());
+    let legacy_assigned = turn_ids
+        .iter()
+        .filter(|id| **id != purge_id)
+        .all(|id| legacy_slots.contains_key(id));
+    j.guard(
+        "ten workstreams take all eight slots without adjacent matches, second project starts at 0, slots survive rename/pin/archive-restore/restart/offline, and gone workstreams prune once settled",
+        all_ten_listed
+            && ten_slots.len() == 10
+            && distinct_in_ten.len() == 8
+            && no_adjacent_match
+            && p2_listed
+            && p2_slot == Some(0)
+            && both_archived
+            && slot_kept_while_archived
+            && restored_and_purged
+            && stable_across_ops
+            && purged_dropped
+            && offline_preserved
+            && reconnected
+            && online_pruned_fake
+            && out_of_range_kept_and_wraps
+            && survived_restart
+            && legacy_loaded
+            && legacy_assigned,
+        json!({
+            "tenCount": ten_slots.len(),
+            "distinctInTen": distinct_in_ten.len(),
+            "noAdjacentMatch": no_adjacent_match,
+            "secondProjectSlot": p2_slot,
+            "slotKeptWhileArchived": slot_kept_while_archived,
+            "stableAcrossOps": stable_across_ops,
+            "purgedDropped": purged_dropped,
+            "offlinePreserved": offline_preserved,
+            "onlinePrunedFake": online_pruned_fake,
+            "outOfRangeWraps": out_of_range_kept_and_wraps,
+            "survivedRestart": survived_restart,
+            "legacyAssigned": legacy_assigned,
+        }),
+    );
+
+    legacy_shell.quit();
     drop(server);
     j.finish();
 }

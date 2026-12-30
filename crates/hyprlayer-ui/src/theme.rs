@@ -133,6 +133,7 @@ const CRITTERS_LIGHT: [u32; 8] = [
 ];
 
 impl Critters {
+    pub const SLOTS: usize = 8;
     pub const SELECTED: f32 = 0.16;
     const CONTRAST: f32 = 3.0;
 

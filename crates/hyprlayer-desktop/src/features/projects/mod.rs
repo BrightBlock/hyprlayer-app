@@ -1,6 +1,6 @@
 //! The sidebar (`Root.tsx`'s rail and project panel) and Open Project.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -114,6 +114,7 @@ pub(crate) struct SidebarProps {
     pub setup_required: bool,
     pub practice: bool,
     pub pins: Vec<String>,
+    pub critter_slots: BTreeMap<String, u8>,
     pub collapsed_parents: BTreeSet<String>,
     pub archiving: BTreeSet<String>,
     pub tab_activity_rev: u64,
@@ -132,6 +133,7 @@ impl Default for SidebarProps {
             setup_required: false,
             practice: false,
             pins: Vec::new(),
+            critter_slots: BTreeMap::new(),
             collapsed_parents: BTreeSet::new(),
             archiving: BTreeSet::new(),
             tab_activity_rev: 0,
@@ -1187,7 +1189,13 @@ impl Sidebar {
         });
         let nav = self.nav.clone();
         let seed = critter::seed(&id);
-        let hue = t.critters.pick(seed);
+        let slot = self
+            .props
+            .critter_slots
+            .get(&id)
+            .copied()
+            .map_or(seed, usize::from);
+        let hue = t.critters.pick(slot);
         let role = row::role_of(w.item.stage);
         let own = self.status_for(&w.item.project_path, &id, cx);
         let asks = |s: &row::Status| s.badge == SidebarBadge::NeedsYou;
@@ -1323,6 +1331,58 @@ impl Sidebar {
             .child(el)
             .into_any_element()
     }
+}
+
+pub(crate) fn assign_critter_slots(
+    all: &[WorkstreamView],
+    leads: &[LeadView],
+    pins: &[String],
+    slots: &mut BTreeMap<String, u8>,
+) -> bool {
+    let projects: BTreeSet<&str> = all.iter().map(|w| w.item.project_path.as_str()).collect();
+    let mut changed = false;
+    for path in projects {
+        let lead_ws = leads
+            .iter()
+            .find(|l| l.project_path == path)
+            .and_then(|l| l.workstream_id.as_deref());
+        let ordered = pinned_first(tree(path, all, lead_ws), pins);
+        let mut counts = [0usize; hyprlayer_ui::theme::Critters::SLOTS];
+        for (_, w) in &ordered {
+            if let Some(&slot) = slots.get(&w.item.id) {
+                counts[usize::from(slot) % counts.len()] += 1;
+            }
+        }
+        for (i, (_, w)) in ordered.iter().enumerate() {
+            if slots.contains_key(&w.item.id) {
+                continue;
+            }
+            let above = (i > 0)
+                .then(|| {
+                    slots
+                        .get(&ordered[i - 1].1.item.id)
+                        .map(|&s| usize::from(s) % counts.len())
+                })
+                .flatten();
+            let below = ordered.get(i + 1).and_then(|(_, next)| {
+                slots
+                    .get(&next.item.id)
+                    .map(|&s| usize::from(s) % counts.len())
+            });
+            let min = counts.iter().copied().min().unwrap_or(0);
+            let least = (0..counts.len()).filter(|&s| counts[s] == min);
+            let chosen = least
+                .clone()
+                .find(|&s| Some(s) != above && Some(s) != below)
+                .or_else(|| least.clone().find(|&s| Some(s) != above))
+                .or_else(|| least.clone().next())
+                .unwrap_or(0);
+            slots.insert(w.item.id.clone(), chosen as u8);
+            counts[chosen] += 1;
+            changed = true;
+        }
+    }
+    changed
 }
 
 fn note(text: &'static str, t: Tokens) -> AnyElement {
