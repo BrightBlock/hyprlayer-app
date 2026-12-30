@@ -263,6 +263,7 @@ pub(super) fn render_merge_foot(
                 tracked(
                     key,
                     hyprlayer_ui::button::ButtonFrame::slanted_ship(element_id, 24.0, false, cx)
+                        .no_tab_stop()
                         .ml_auto()
                         .flex_none()
                         .relative()

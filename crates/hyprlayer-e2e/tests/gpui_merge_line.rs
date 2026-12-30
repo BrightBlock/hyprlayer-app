@@ -2274,6 +2274,66 @@ fn gpui_merge_line() {
         merge_right_click_menu,
         json!({ "menu": merge_right_click_menu }),
     );
+
+    let key_press = |shell: &mut Shell, ks: &str| {
+        let os = if cfg!(target_os = "macos") {
+            gpui::OperatingSystem::Mac
+        } else {
+            gpui::OperatingSystem::Linux
+        };
+        let key = gpui::Keystroke::parse_with_os(ks, os).expect("keystroke");
+        dispatch_pointer(
+            shell,
+            [
+                PlatformInput::KeyDown(gpui::KeyDownEvent {
+                    keystroke: key.clone(),
+                    is_held: false,
+                    prefer_character_input: false,
+                }),
+                PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke: key }),
+            ],
+        );
+    };
+    let stops = column(&d_ok, "review").len() + column(&d_ok, "waiting").len();
+    let mut tab_triggered_merge = false;
+    for step in 1..=stops {
+        shell.nav(|n, window, cx| {
+            if let Some(a) = n.lead_ask(cx) {
+                a.read(cx).input.read(cx).focus_handle(cx).focus(window, cx);
+            }
+        });
+        shell.next_frames(2);
+        for _ in 0..step {
+            key_press(&mut shell, "shift-tab");
+        }
+        key_press(&mut shell, "enter");
+        shell.next_frames(3);
+        if page(&shell.dump()) != "board" {
+            let proj_back = project.clone();
+            shell.nav(move |n, _, cx| n.go(Route::project(&proj_back), cx));
+            shell.wait(SETTLE, |d| page(d) == "board");
+            shell.next_frames(2);
+        } else {
+            let _ = shell.wait(Duration::from_millis(400), |d| {
+                column(d, "waiting") != vec![ws[0].id.clone(), ws[1].id.clone()]
+                    || !painted(d, &merge_ok_id)
+            });
+        }
+        let d_tab = shell.dump();
+        if column(&d_tab, "waiting") != vec![ws[0].id.clone(), ws[1].id.clone()]
+            || !painted(&d_tab, &merge_ok_id)
+            || !fake_gh::merges(&gh.state).is_empty()
+        {
+            tab_triggered_merge = true;
+            break;
+        }
+    }
+    j.guard(
+        "Shift+Tab then Enter from Ask the Lead cannot reach or trigger Merge on a board card",
+        !tab_triggered_merge,
+        json!({ "stillWaiting": !tab_triggered_merge }),
+    );
+
     std::fs::write(gh.state.join(fake_gh::DROP_AFTER), "412").expect("hold merging on #412");
     shell.click(&merge_ok_id);
     let (live_merging, _) = shell.wait(SETTLE, |d| {

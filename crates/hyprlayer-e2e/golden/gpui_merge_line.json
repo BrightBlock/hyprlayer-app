@@ -255,6 +255,13 @@
         },
         {
           "evidence": {
+            "stillWaiting": true
+          },
+          "guard": "Shift+Tab then Enter from Ask the Lead cannot reach or trigger Merge on a board card",
+          "ok": true
+        },
+        {
+          "evidence": {
             "checking": true,
             "chkDragIgnored": true,
             "chkOnlyTakeOut": true,
