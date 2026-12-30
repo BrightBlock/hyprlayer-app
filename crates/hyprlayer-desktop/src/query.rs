@@ -235,6 +235,15 @@ impl<K: Clone + Send + 'static, T: Send + 'static> Query<K, T> {
     }
 
     pub fn clear(&mut self, cx: &mut Context<Self>) {
+        if self.in_flight.is_none()
+            && self._retry.is_none()
+            && self.value.is_none()
+            && self.read_at.is_none()
+            && self.error.is_none()
+            && self.read == Read::Stale
+        {
+            return;
+        }
         if let Some(handle) = self.in_flight.take() {
             handle.abort();
         }

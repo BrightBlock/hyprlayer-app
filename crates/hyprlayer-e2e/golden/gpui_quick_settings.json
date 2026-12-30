@@ -357,12 +357,16 @@
         },
         {
           "evidence": {
-            "clearedWhilePaused": true,
-            "loaded": true,
-            "paused": true,
-            "reloaded": true
+            "barWidthKept": true,
+            "clearedOnCloseWhileHidden": true,
+            "hostKeptSwitchOff": true,
+            "hostKeptSwitchOn": true,
+            "keptWhileHidden": true,
+            "pausedOnHide": true,
+            "reloaded": true,
+            "swapKeptOnReturn": true
           },
-          "guard": "the Lead panel clears old host stats while paused and fetches fresh ones on reopen",
+          "guard": "hiding and showing the window keeps the bar width, swap at 7%, and Lead host (switch on and off), while closing the last viewer while hidden clears",
           "ok": true
         }
       ],

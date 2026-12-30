@@ -90,13 +90,14 @@ impl HostStatsFeed {
 
     fn sync_poll(&mut self, cx: &mut Context<Self>) {
         let connected = self.connection.read(cx).client().is_some();
-        let wanted = self.window_visible && connected && (self.lead_panel || self.status_bar);
-        let was_polling = self.poll.is_some();
+        let consumers = self.lead_panel || self.status_bar;
+        let wanted = self.window_visible && connected && consumers;
+        let should_clear = !connected || !consumers;
         self.query.update(cx, |q, cx| {
             q.set_active(wanted, cx);
             if wanted {
                 q.refresh(POLL_INTERVAL, cx);
-            } else if was_polling {
+            } else if should_clear {
                 q.clear(cx);
             }
         });

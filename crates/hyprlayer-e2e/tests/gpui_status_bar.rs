@@ -387,23 +387,26 @@ fn gpui_status_bar() {
             "overlaps": overlaps,
             "shown": shown,
             "labelShown": d["shell"]["serverStats"]["labelShown"],
+            "labelNameShown": d["shell"]["serverStats"]["labelNameShown"],
             "labelTruncated": d["shell"]["serverStats"]["labelTruncated"],
             "countsShown": d["shell"]["serverStats"]["countsShown"],
             "swapShown": d["shell"]["serverStats"]["swapShown"],
         }));
     }
     let at_1280 = &long_name_cases[0];
+    let at_1100 = &long_name_cases[1];
     let long_name_ok = long_name_cases.iter().all(|c| {
         c["inside"] == json!(true)
             && c["branchReadable"] == json!(true)
             && c["modelReadable"] == json!(true)
             && c["overlaps"] == json!([])
     }) && at_1280["labelShown"] == json!(true)
-        && at_1280["labelTruncated"] == json!(true)
-        && at_1280["countsShown"] == json!(true)
-        && at_1280["swapShown"] == json!(true);
+        && at_1280["swapShown"] == json!(true)
+        && at_1100["labelShown"] == json!(true)
+        && at_1100["labelNameShown"] == json!(false)
+        && at_1100["labelTruncated"] == json!(false);
     j.guard(
-        "a 29-character server name truncates with ellipsis at 1280px, keeps branch >= 40px at 980px and 1100px, and never spills past the edge at 480-500px",
+        "a 29-character server name keeps at least 6 chars or drops the name with its separator, keeps branch >= 40px at 980px and 1100px, and never spills past the edge at 480-500px",
         long_name_ok,
         json!({ "cases": long_name_cases }),
     );

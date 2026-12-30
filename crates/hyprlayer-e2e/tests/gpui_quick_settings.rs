@@ -5,6 +5,7 @@
 //! it for good. Needs `--features gpui`.
 
 use std::path::Path;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use gpui::AssetSource as _;
@@ -800,31 +801,85 @@ fn gpui_quick_settings() {
         }),
     );
 
-    shell.nav(|n, _, cx| n.set_toggles(|t| t.server_stats = false, cx));
     if shell.dump()["shell"]["lead"]["dock"] != json!("open") {
         shell.click("lead-dock-expand");
     }
+    let (lead_and_bar_ready, _) = shell.wait(SETTLE, |d| {
+        d["shell"]["lead"]["dock"] == json!("open")
+            && !d["shell"]["lead"]["host"].is_null()
+            && painted(d, "status-stats")
+    });
+    push_host_stats(&mut shell, synthetic_host_stats(40.0, 12.0));
+    push_host_stats(&mut shell, synthetic_host_stats(45.0, 7.0));
+    shell.next_frames(2);
+    let d_before_hide = shell.dump();
+    let bar_w_before = shell
+        .bounds_of("status-sync")
+        .map(|b| f32::from(b.size.width));
+    let swap_before_hide = painted(&d_before_hide, "stats-swap");
+    shell.link().stalled.store(true, Ordering::Relaxed);
+    shell.set_visible(false);
+    let paused_on_hide = shell.dump()["shell"]["serverStats"]["polling"] == json!(false);
+    shell.set_visible(true);
+    let d_first_on = shell.dump();
+    let bar_w_after = shell
+        .bounds_of("status-sync")
+        .map(|b| f32::from(b.size.width));
+    let bar_width_kept = bar_w_before
+        .zip(bar_w_after)
+        .is_some_and(|(a, b)| (a - b).abs() <= 0.5);
+    let swap_kept_on_return = painted(&d_first_on, "stats-swap");
+    let host_kept_switch_on = !d_first_on["shell"]["lead"]["host"].is_null();
+    shell.link().stalled.store(false, Ordering::Relaxed);
+
+    shell.nav(|n, _, cx| n.set_toggles(|t| t.server_stats = false, cx));
     let (lead_host_loaded, _) = shell.wait(SETTLE, |d| {
         d["shell"]["lead"]["dock"] == json!("open") && !d["shell"]["lead"]["host"].is_null()
     });
+    shell.link().stalled.store(true, Ordering::Relaxed);
+    shell.set_visible(false);
+    shell.set_visible(true);
+    let d_first_off = shell.dump();
+    let host_kept_switch_off = !d_first_off["shell"]["lead"]["host"].is_null();
+    shell.link().stalled.store(false, Ordering::Relaxed);
+
+    shell.set_visible(false);
+    let kept_while_hidden =
+        shell.nav(|n, _, cx| n.services.host_stats.read(cx).current(cx).is_some());
     shell.click("lead-dock-minimize");
     let (lead_paused, _) = shell.wait(SETTLE, |d| {
         d["shell"]["lead"]["dock"] == json!("closed")
             && d["shell"]["serverStats"]["polling"] == json!(false)
     });
-    let cleared_while_paused =
+    let cleared_on_close_while_hidden =
         shell.nav(|n, _, cx| n.services.host_stats.read(cx).current(cx).is_none());
+    shell.set_visible(true);
     shell.click("lead-dock-expand");
     let (lead_reloaded, _) = shell.wait(SETTLE, |d| {
         d["shell"]["lead"]["dock"] == json!("open") && !d["shell"]["lead"]["host"].is_null()
     });
     j.guard(
-        "the Lead panel clears old host stats while paused and fetches fresh ones on reopen",
-        lead_host_loaded && lead_paused && cleared_while_paused && lead_reloaded,
+        "hiding and showing the window keeps the bar width, swap at 7%, and Lead host (switch on and off), while closing the last viewer while hidden clears",
+        lead_and_bar_ready
+            && swap_before_hide
+            && paused_on_hide
+            && bar_width_kept
+            && swap_kept_on_return
+            && host_kept_switch_on
+            && lead_host_loaded
+            && host_kept_switch_off
+            && kept_while_hidden
+            && lead_paused
+            && cleared_on_close_while_hidden
+            && lead_reloaded,
         json!({
-            "loaded": lead_host_loaded,
-            "paused": lead_paused,
-            "clearedWhilePaused": cleared_while_paused,
+            "pausedOnHide": paused_on_hide,
+            "barWidthKept": bar_width_kept,
+            "swapKeptOnReturn": swap_kept_on_return,
+            "hostKeptSwitchOn": host_kept_switch_on,
+            "hostKeptSwitchOff": host_kept_switch_off,
+            "keptWhileHidden": kept_while_hidden,
+            "clearedOnCloseWhileHidden": cleared_on_close_while_hidden,
             "reloaded": lead_reloaded,
         }),
     );

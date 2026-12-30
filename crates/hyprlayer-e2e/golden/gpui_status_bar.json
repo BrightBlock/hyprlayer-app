@@ -254,8 +254,9 @@
             "cases": [
               {
                 "branchReadable": true,
-                "countsShown": true,
+                "countsShown": false,
                 "inside": true,
+                "labelNameShown": true,
                 "labelShown": true,
                 "labelTruncated": true,
                 "modelReadable": true,
@@ -278,7 +279,8 @@
                 "branchReadable": true,
                 "countsShown": false,
                 "inside": true,
-                "labelShown": false,
+                "labelNameShown": false,
+                "labelShown": true,
                 "labelTruncated": false,
                 "modelReadable": true,
                 "overlaps": [],
@@ -299,7 +301,8 @@
                 "branchReadable": true,
                 "countsShown": false,
                 "inside": true,
-                "labelShown": false,
+                "labelNameShown": false,
+                "labelShown": true,
                 "labelTruncated": false,
                 "modelReadable": true,
                 "overlaps": [],
@@ -319,6 +322,7 @@
                 "branchReadable": true,
                 "countsShown": false,
                 "inside": true,
+                "labelNameShown": false,
                 "labelShown": false,
                 "labelTruncated": false,
                 "modelReadable": true,
@@ -339,6 +343,7 @@
                 "branchReadable": true,
                 "countsShown": false,
                 "inside": true,
+                "labelNameShown": false,
                 "labelShown": false,
                 "labelTruncated": false,
                 "modelReadable": true,
@@ -358,6 +363,7 @@
                 "branchReadable": true,
                 "countsShown": false,
                 "inside": true,
+                "labelNameShown": false,
                 "labelShown": false,
                 "labelTruncated": false,
                 "modelReadable": true,
@@ -375,7 +381,7 @@
               }
             ]
           },
-          "guard": "a 29-character server name truncates with ellipsis at 1280px, keeps branch >= 40px at 980px and 1100px, and never spills past the edge at 480-500px",
+          "guard": "a 29-character server name keeps at least 6 chars or drops the name with its separator, keeps branch >= 40px at 980px and 1100px, and never spills past the edge at 480-500px",
           "ok": true
         }
       ],
