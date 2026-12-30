@@ -394,6 +394,8 @@ pub struct BoardView {
     geometry: merge::ReviewGeometry,
     board_scroll: ScrollHandle,
     review_scroll: ScrollHandle,
+    table_scroll: ScrollHandle,
+    wanted: Option<String>,
     practice_board_scroll: ScrollHandle,
     practice_review_scroll: ScrollHandle,
     pub(crate) focus: gpui::FocusHandle,
@@ -465,6 +467,8 @@ impl BoardView {
             geometry: merge::ReviewGeometry::default(),
             board_scroll: ScrollHandle::new(),
             review_scroll: ScrollHandle::new(),
+            table_scroll: ScrollHandle::new(),
+            wanted: None,
             practice_board_scroll: ScrollHandle::new(),
             practice_review_scroll: ScrollHandle::new(),
             focus: cx.focus_handle(),
@@ -595,6 +599,33 @@ impl BoardView {
         };
         scroll.set_offset(gpui::point(gpui::px(-target_x), gpui::px(0.0)));
         cx.notify();
+    }
+
+    pub(crate) fn show_item(&mut self, workstream: String, cx: &mut Context<Self>) {
+        self.wanted = Some(workstream);
+        cx.notify();
+    }
+
+    fn scroll_to_wanted(&mut self, columns: &BTreeMap<Column, Vec<Placed>>) {
+        let Some(wanted) = self.wanted.take() else {
+            return;
+        };
+        let found = Column::ALL.iter().enumerate().find_map(|(at, column)| {
+            let cards = columns.get(column)?;
+            let card = cards.iter().position(|p| p.view.item.id == wanted)?;
+            Some((at, *column, card))
+        });
+        let (at, card) = match found {
+            Some((at, Column::Review, card)) => (Some(at), Some(card)),
+            Some((at, _, _)) => (Some(at), None),
+            None => (Column::ALL.iter().position(|c| *c == Column::Review), None),
+        };
+        if let Some(at) = at {
+            self.board_scroll.scroll_to_item(at);
+        }
+        if let Some(card) = card {
+            self.review_scroll.scroll_to_item(card);
+        }
     }
 
     fn sync_subscriptions(&mut self, cx: &mut Context<Self>) {
@@ -1687,6 +1718,7 @@ impl BoardView {
             .then(|| self.lead_wait(project, frame, cx))
             .flatten();
         let ask = frame.ask.as_ref();
+        self.scroll_to_wanted(&columns);
         self.geometry.clear_cards();
         div()
             .id("board")

@@ -113,6 +113,21 @@ impl Transcript {
         cx.notify();
     }
 
+    pub fn reveal_ask(&mut self, cx: &mut Context<Self>) -> Option<(String, gpui::FocusHandle)> {
+        let (item, request) =
+            (self.model.read(cx).entry()?.view.items.iter()).find_map(|it| match &it.kind {
+                ItemKind::Permission {
+                    request_id,
+                    decision: None,
+                    ..
+                } => Some((it.id.clone(), request_id.clone())),
+                _ => None,
+            })?;
+        self.scroll_to_item(&item, cx);
+        self.asked = Some(request.clone());
+        Some((request, self.ask_focus.clone()))
+    }
+
     /// Follows the tail again, as a send or Ctrl+End does.
     pub fn scroll_to_bottom(&mut self, cx: &mut Context<Self>) {
         self.stuck = true;

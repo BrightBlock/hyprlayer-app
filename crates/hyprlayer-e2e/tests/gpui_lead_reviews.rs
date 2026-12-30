@@ -2,13 +2,13 @@ use std::time::Duration;
 
 use hyprlayer_core::models::AgentControlLevel;
 use hyprlayer_desktop::io::Io;
-use hyprlayer_desktop::notify::click_workstream;
 use hyprlayer_e2e::agent_stub::set_level;
-use hyprlayer_e2e::desktop::{Shell, painted};
+use hyprlayer_e2e::desktop::{Shell, notified, painted};
 use hyprlayer_e2e::flows::onboard_and_import;
 use hyprlayer_e2e::leads::{arrives, count, import, lead_mcp, message_lead, parsed};
 use hyprlayer_e2e::{Journey, Sandbox, Server, Value, goal_stub, json, text};
 
+const SENT_BACK: &str = "orders-api sent work back to storefront";
 const SETTLE: Duration = Duration::from_secs(30);
 const QUIET: Duration = Duration::from_secs(2);
 
@@ -250,12 +250,21 @@ fn gpui_lead_reviews() {
     });
     let (returned, d) = shell.wait(SETTLE, |d| asks(d) == ["Sent back by orders-api"]);
     let ask = asks(&d);
-    click_workstream(&shop_ws);
+    shell.set_active(false);
+    let returned = returned
+        && shell
+            .wait(SETTLE, |d| {
+                notified(d)
+                    .iter()
+                    .any(|(title, _)| title.ends_with(SENT_BACK))
+            })
+            .0;
+    let target = shell.click_notification(SENT_BACK);
     let (listed, d) = shell.wait(SETTLE, |d| painted(d, "lead-reviews:panel"));
     j.guard(
         "clicking the notification opens the asking project and its review",
-        returned && listed && d["shell"]["route"]["project"] == json!(shop),
-        json!({ "ask": ask, "listOpen": reviews(&d)["open"] }),
+        returned && listed && shell.is_active() && d["shell"]["route"]["project"] == json!(shop),
+        json!({ "ask": ask, "listOpen": reviews(&d)["open"], "target": target }),
     );
     shell.click(&format!("lead-review:{work_id}:send"));
     shell.wait(SETTLE, |d| asks(d).is_empty());

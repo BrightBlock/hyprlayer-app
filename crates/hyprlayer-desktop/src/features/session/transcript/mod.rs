@@ -127,6 +127,9 @@ pub struct Transcript {
     renders: u64,
     /// A row `scroll_to_tool` brings into view on the next frame.
     jump: Option<String>,
+    asked: Option<String>,
+    ask_focus: gpui::FocusHandle,
+    ask_held: bool,
     /// The user item whose copy button says "Copied", until its timer ends.
     copied: Option<(String, Task<()>)>,
     /// The plan card whose preview is open beside the transcript, by tool use id.
@@ -223,6 +226,9 @@ impl Transcript {
             painted: 0,
             renders: 0,
             jump: None,
+            asked: None,
+            ask_focus: cx.focus_handle(),
+            ask_held: false,
             copied: None,
             previewing: None,
             drawer: None,

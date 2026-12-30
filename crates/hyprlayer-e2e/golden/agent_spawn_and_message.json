@@ -170,12 +170,16 @@
             "afterAnotherRefusal": 0,
             "notifies": [
               {
-                "body": "Partner got 2 agent messages in a row. Reply to it to let agents continue.",
+                "about": {
+                  "kind": "session",
+                  "sessionId": "$PARTNER"
+                },
+                "body": "It got 2 agent messages in a row. Reply to it so agents can write to it again.",
                 "fromLead": false,
                 "kind": "notify",
                 "sessionId": null,
                 "terminalId": null,
-                "title": "An agent needs you",
+                "title": "Partner needs a reply",
                 "workstreamId": "$WS"
               }
             ]
@@ -663,12 +667,16 @@
             "delivered": false,
             "notifies": [
               {
-                "body": "Waker got 5 agent messages in a row. Reply to it to let agents continue.",
+                "about": {
+                  "kind": "session",
+                  "sessionId": "$WAKER"
+                },
+                "body": "It got 5 agent messages in a row. Reply to it so agents can write to it again.",
                 "fromLead": false,
                 "kind": "notify",
                 "sessionId": null,
                 "terminalId": null,
-                "title": "An agent needs you",
+                "title": "Waker needs a reply",
                 "workstreamId": "$WS"
               }
             ],

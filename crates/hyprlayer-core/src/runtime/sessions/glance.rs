@@ -19,7 +19,7 @@ pub(super) type Glances = Arc<Mutex<HashMap<String, SessionGlance>>>;
 const TARGET_KEYS: [&str; 6] = ["command", "file_path", "pattern", "url", "path", "query"];
 
 /// `Tool target`, as a PTY agent's `activity` reads.
-fn activity(name: &str, input: Option<&Map<String, Value>>) -> String {
+pub(super) fn activity(name: &str, input: Option<&Map<String, Value>>) -> String {
     let target = input.and_then(|input| {
         TARGET_KEYS
             .iter()

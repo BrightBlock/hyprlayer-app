@@ -5,37 +5,25 @@ use std::collections::HashMap;
 
 use gpui::{App, Context, Global};
 use hyprlayer_core::models::RuntimeEvent;
-use hyprlayer_core::settings::AppSettings;
 use hyprlayer_models::{GoalStep, UiRequest};
 
+use crate::features::dashboard::fleet::pending_line;
 use crate::features::goals::notice::{self, Change};
-use crate::features::session::store;
 use crate::features::session::tab::SessionTab;
+use crate::features::session::tools::naming;
+use crate::features::session::{ask, store};
 use crate::features::terminal::TerminalView;
-use crate::navigation::Navigation;
+use crate::navigation::{Navigation, Route};
 use crate::notifications::{self, Source};
-use crate::tabs::tree::SESSION;
+use crate::notify::{About, Target};
+use crate::tabs::seed::{pty_tab, running};
+use crate::tabs::tree::{SESSION, TabSpec};
 
 /// The last change per live goal, so a notice reads one transition.
 #[derive(Default)]
 struct Seen(HashMap<String, Change>);
 
 impl Global for Seen {}
-
-/// An ask is worded as the desktop streaming its session words its own; anything else is the agent's.
-fn post(
-    settings: Option<&AppSettings>,
-    ws: Source,
-    agent: Option<String>,
-    title: &str,
-    body: String,
-    cx: &mut App,
-) {
-    match agent {
-        Some(agent) => notifications::needs_attention(settings, ws, &agent, cx),
-        None => notifications::from_workstream(settings, ws, title, body, cx),
-    }
-}
 
 impl Navigation {
     pub(crate) fn notify_runtime(&mut self, event: &RuntimeEvent, cx: &mut Context<Self>) {
@@ -68,6 +56,7 @@ impl Navigation {
                         body,
                         session_id,
                         terminal_id,
+                        about,
                         ..
                     },
             } => {
@@ -75,7 +64,15 @@ impl Navigation {
                 let own = session_id.as_deref().is_some_and(|s| self.streams(s, cx))
                     || terminal_id.as_deref().is_some_and(|t| self.binds(t, cx));
                 if !own {
-                    self.agent_notice(workstream_id, title, body, session_id.clone(), cx);
+                    let about = (session_id
+                        .clone()
+                        .map(|session_id| About::Session { session_id }))
+                    .or(terminal_id
+                        .clone()
+                        .map(|terminal_id| About::Terminal { terminal_id }))
+                    .or(about.clone().map(About::from))
+                    .unwrap_or(About::Workstream);
+                    self.agent_notice(workstream_id, title, body, about, cx);
                 }
             }
             _ => {}
@@ -113,10 +110,22 @@ impl Navigation {
         let Some(ws) = self.workstream(workstream, cx) else {
             return;
         };
+        let waiting = change.step == Some(GoalStep::Waiting);
+        let asked = (self.session_model(session, cx))
+            .filter(|_| waiting)
+            .and_then(|m| {
+                let entry = m.read(cx).entry().filter(|e| store::is_awaiting(&e.view))?;
+                let titles = |id: &str| crate::services::agent_title(id, cx);
+                Some(pending_line(entry, naming(entry, &titles)))
+            });
+        let body = asked.unwrap_or(body);
         let settings = self.services.settings.read(cx).view();
         let from = Source {
             id: &ws.item.id,
             title: &ws.item.title,
+            about: About::Goal {
+                session_id: session.to_string(),
+            },
         };
         notifications::from_workstream(settings.as_ref(), from, &title, body, cx);
     }
@@ -151,46 +160,142 @@ impl Navigation {
         })
     }
 
-    /// `notify`: a session's ask names its agent, once its row is found.
     fn agent_notice(
         &mut self,
         workstream: &str,
         title: &str,
         body: &str,
-        session: Option<String>,
+        about: About,
         cx: &mut Context<Self>,
     ) {
         let Some(ws) = self.workstream(workstream, cx) else {
             return;
         };
         let settings = self.services.settings.read(cx).view();
-        let (title, body) = (title.to_string(), body.to_string());
-        let client = self.services.connection.read(cx).client();
-        let (Some(session), Some(client)) = (session, client) else {
-            let from = Source {
-                id: &ws.item.id,
-                title: &ws.item.title,
-            };
-            return post(settings.as_ref(), from, None, &title, body, cx);
+        let queue = matches!(about, About::MergeQueue { .. });
+        let from = Source {
+            id: &ws.item.id,
+            title: &ws.item.title,
+            about,
         };
-        let id = ws.item.id.clone();
-        let listed = self
-            .services
-            .io
-            .spawn(async move { client.list_sessions(id).await });
-        cx.spawn(async move |_, cx| {
-            let agent = (listed.await.ok())
+        let post = match queue {
+            true => notifications::from_queue,
+            false => notifications::from_workstream,
+        };
+        post(settings.as_ref(), from, title, body.to_string(), cx);
+    }
+
+    pub(crate) fn open_target(&mut self, target: Target, cx: &mut Context<Self>) {
+        let ws = target.workstream_id;
+        if let About::MergeQueue { project_path } = target.about {
+            return self.open_queue_item(&project_path, &ws, cx);
+        }
+        if self.workstream(&ws, cx).is_none() {
+            return;
+        }
+        self.uncover();
+        match target.about {
+            About::Session { session_id } => self.open_asking_session(&ws, session_id, cx),
+            About::Terminal { terminal_id } => self.open_asking_terminal(&ws, &terminal_id, cx),
+            About::Goal { session_id } => {
+                self.open_asking_session(&ws, session_id, cx);
+                if !self.is_lead_workstream(&ws, cx) {
+                    self.show_goal(cx);
+                }
+            }
+            About::Review { message_id } => {
+                self.open_workstream(&ws, cx);
+                (self.lead_reviews).update(cx, |r, cx| r.open_at(message_id, cx));
+            }
+            About::Workstream | About::MergeQueue { .. } => {
+                self.open_workstream(&ws, cx);
+                (self.lead_reviews).update(cx, |r, cx| r.open_for(&ws, cx));
+            }
+        }
+        cx.notify();
+    }
+
+    fn open_queue_item(&mut self, project: &str, workstream: &str, cx: &mut Context<Self>) {
+        if self.project(project, cx).is_none() {
+            return;
+        }
+        self.uncover();
+        self.fold_lead(project, cx);
+        self.go(Route::project(project), cx);
+        (self.board).update(cx, |b, cx| b.show_item(workstream.to_string(), cx));
+        cx.notify();
+    }
+
+    fn uncover(&mut self) {
+        self.set_overlay(None);
+        self.reviewing = None;
+        self.shown = None;
+    }
+
+    fn open_asking_session(&mut self, ws: &str, session: String, cx: &mut Context<Self>) {
+        let spec = TabSpec::keyed(SESSION, &session, "");
+        if self.is_lead_chat(ws, &spec, cx) {
+            ask::want(&session, cx);
+            return self.open_workstream(ws, cx);
+        }
+        let open = (self.state.tabs.get(ws))
+            .and_then(|tabs| (tabs.tabs.iter()).find(|t| running(&t.spec) == Some(&session)))
+            .map(|tab| tab.id);
+        if let Some(tab) = open {
+            ask::want(&session, cx);
+            return self.show_tab(ws, tab, cx);
+        }
+        let listed = (self.sessions.read(cx).last().into_iter().flatten())
+            .find(|a| a.session.id == session)
+            .map(|a| (a.session.clone(), a.workstream.project_path.clone()));
+        if let Some((row, project)) = listed {
+            ask::want(&session, cx);
+            return self.open_listed_session(&row, &project, cx);
+        }
+        self.open_workstream(ws, cx);
+        self.open_ended_session(ws.to_string(), session, cx);
+    }
+
+    fn open_ended_session(&mut self, ws: String, session: String, cx: &mut Context<Self>) {
+        let Some(client) = self.services.connection.read(cx).client() else {
+            return;
+        };
+        let of = ws.clone();
+        let read = (self.services.io).spawn(async move { client.list_sessions(of).await });
+        cx.spawn(async move |this, cx| {
+            let row = (read.await.ok())
                 .and_then(Result::ok)
                 .and_then(|rows| rows.into_iter().find(|s| s.id == session))
-                .map(|s| crate::format::agent_name(&s));
-            cx.update(|cx| {
-                let from = Source {
-                    id: &ws.item.id,
-                    title: &ws.item.title,
-                };
-                post(settings.as_ref(), from, agent, &title, body, cx);
+                .filter(|s| s.archived_at.is_none());
+            let _ = this.update(cx, |this, cx| {
+                let project = (this.workstream(&ws, cx))
+                    .filter(|_| this.route.item() == Some(&ws))
+                    .map(|w| w.item.project_path);
+                if let Some((row, project)) = row.zip(project) {
+                    ask::want(&row.id, cx);
+                    this.shown = None;
+                    this.open_session(&row, &project, cx);
+                }
             });
         })
         .detach();
+    }
+
+    fn open_asking_terminal(&mut self, ws: &str, terminal: &str, cx: &mut Context<Self>) {
+        let holds = |spec: &TabSpec| running(spec) == Some(terminal);
+        let tabs = self.state.tabs.get(ws);
+        let open = tabs.and_then(|t| t.tabs.iter().find(|t| holds(&t.spec)).map(|t| t.id));
+        if let Some(tab) = open {
+            return self.show_tab(ws, tab, cx);
+        }
+        let closed = tabs.and_then(|t| t.archived.iter().find(|a| holds(&a.spec)).map(|a| a.id));
+        match (self.pty_agent(ws, terminal, cx), closed) {
+            (Some(_), Some(tab)) => {
+                self.tabs(ws).unarchive(tab);
+                self.show_tab(ws, tab, cx);
+            }
+            (Some(agent), None) => self.reveal_tab(ws, pty_tab(agent), cx),
+            (None, _) => self.open_workstream(ws, cx),
+        }
     }
 }

@@ -342,8 +342,8 @@
             "active": [],
             "inactive": [
               [
-                "Unhooked CLI needs you",
-                "Claude Code is waiting for your input."
+                "Unhooked CLI: Claude Code needs an answer",
+                "Bash command · rm -rf build · Do you want to proceed?"
               ]
             ]
           },
@@ -352,12 +352,23 @@
         },
         {
           "evidence": {
+            "landed": true,
+            "raised": true,
+            "sameTabs": true,
+            "target": "terminal",
+            "typed": true
+          },
+          "guard": "clicked while another app is in front, its notification brings the window forward on that terminal, which takes the keyboard",
+          "ok": true
+        },
+        {
+          "evidence": {
             "blocked": true,
             "closed": true,
             "posted": [
               [
-                "Hooked CLI needs you",
-                "Claude Code is waiting for your input."
+                "Hooked CLI: Claude Code needs permission",
+                "Bash rm -rf build"
               ]
             ],
             "told": true
@@ -372,8 +383,8 @@
             "lost": true,
             "posted": [
               [
-                "Hooked CLI needs you",
-                "Claude Code is waiting for your input."
+                "Hooked CLI: Claude Code needs permission",
+                "Bash rm -rf build"
               ]
             ],
             "prior": "Idle",

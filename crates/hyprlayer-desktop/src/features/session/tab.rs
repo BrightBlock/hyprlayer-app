@@ -29,18 +29,20 @@ use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
+use super::ask;
 use super::composer::{Composer, ComposerEvent, Panel};
 use super::drafts::{self, Drafts};
 use super::live;
 use super::model::{SessionModel, SessionNotice, Watch};
 use super::store;
 use super::tasks;
-use super::tools::detect_handoff_doc;
+use super::tools::{detect_handoff_doc, naming};
 use super::transcript::image_cache::{ImageCache, Shown};
 use super::transcript::{Transcript, TranscriptEvent};
 use super::view::SessionView;
 use crate::connection::Connection;
 use crate::error::UiError;
+use crate::features::dashboard::fleet::pending_line;
 use crate::features::goals::GoalRequest;
 use crate::features::terminal::TERMINAL;
 use crate::io::Io;
@@ -52,7 +54,8 @@ use crate::keymap::{
 use crate::navigation::HarnessTab;
 use crate::navigation::Navigation;
 use crate::navigation::toast::{Toast, Tone};
-use crate::notifications;
+use crate::notifications::{self, Need};
+use crate::notify::About;
 use crate::query::Query;
 use crate::tabs::kinds::{self, Change, TabKind, TabPlace, TabUpdate};
 use crate::tabs::tree::Picks;
@@ -143,11 +146,12 @@ impl TabKind for SessionTabs {
 
     /// While a started session's model is built the shell keeps focus; `build` focuses after.
     fn focus(&self, view: &AnyView, window: &mut Window, cx: &mut App) -> bool {
-        let Some(composer) = SessionTab::of(view).and_then(|tab| tab.read(cx).composer(cx)) else {
+        let Some(tab) = SessionTab::of(view).filter(|tab| tab.read(cx).composer(cx).is_some())
+        else {
             return false;
         };
         window.defer(cx, move |window, cx| {
-            composer.update(cx, |c, cx| c.focus(window, cx))
+            tab.update(cx, |t, cx| t.attend(window, cx))
         });
         true
     }
@@ -291,6 +295,7 @@ pub struct SessionTab {
     attached: Option<String>,
     replaced: bool,
     clearing: Option<Clearing>,
+    asked: Option<(String, FocusHandle)>,
     _composer: Vec<Subscription>,
     _sessions: Subscription,
     _workstreams: Subscription,
@@ -349,6 +354,7 @@ impl SessionTab {
             attached: None,
             replaced: false,
             clearing: None,
+            asked: None,
             _composer: Vec::new(),
             _sessions: sessions,
             _workstreams: workstreams,
@@ -1296,6 +1302,7 @@ impl SessionTab {
                     nav.update(cx, |n, cx| n.forget_reauth(&id, cx));
                 }
                 this.attach_handoff(cx);
+                cx.defer_in(window, Self::settle_ask);
                 cx.notify()
             }),
             // The index can prove a shell write after the model last changed.
@@ -1364,9 +1371,7 @@ impl SessionTab {
         ];
         // Built while the shell renders, so the focus waits for the frame.
         if focus {
-            window.defer(cx, move |window, cx| {
-                composer.update(cx, |c, cx| c.focus(window, cx))
-            });
+            cx.defer_in(window, Self::attend);
         }
         let owners = {
             let view = view.read(cx);
@@ -1407,9 +1412,81 @@ impl SessionTab {
         let from = notifications::Source {
             id: ws,
             title: &row.workstream.title,
+            about: About::Session {
+                session_id: row.session.id.clone(),
+            },
         };
         let agent = crate::format::agent_name(&row.session);
-        notifications::needs_attention(settings.as_ref(), from, &agent, cx);
+        let asked = self.model.as_ref().and_then(|m| m.read(cx).entry());
+        let (need, what) = asked.map_or((Need::Answer, String::new()), |entry| {
+            let need = match entry.view.pending_question {
+                Some(_) => Need::Question,
+                None => Need::Permission,
+            };
+            let titles = |id: &str| crate::services::agent_title(id, cx);
+            (need, pending_line(entry, naming(entry, &titles)))
+        });
+        notifications::needs_attention(settings.as_ref(), from, &agent, need, &what, cx);
+    }
+
+    fn attend(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let wanted = self.session_id().is_some_and(|id| ask::wanted(id, cx));
+        let shown = wanted && self.show_ask(window, cx);
+        if wanted && (shown || self.asks_known(cx)) {
+            ask::settle(cx);
+        }
+        if shown {
+            return;
+        }
+        if let Some(composer) = self.composer(cx) {
+            composer.update(cx, |c, cx| c.focus(window, cx));
+        }
+    }
+
+    fn show_ask(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let shown = (self.view.clone()).and_then(|v| v.update(cx, |v, cx| v.reveal_ask(cx)));
+        self.asked = shown;
+        if let Some((_, focus)) = &self.asked {
+            focus.focus(window, cx);
+        }
+        self.asked.is_some()
+    }
+
+    fn settle_ask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(model) = self.model.clone() else {
+            return;
+        };
+        let open = |request: &str, cx: &App| {
+            (model.read(cx).entry()).is_some_and(|e| store::asks(&e.view, request))
+        };
+        if let Some((_, focus)) = self.asked.take_if(|(request, _)| !open(request, cx))
+            && focus.contains_focused(window, cx)
+        {
+            return self.next_ask(window, cx);
+        }
+        if !ask::wanted(model.read(cx).id(), cx) || !self.shown_or_led(cx) {
+            return;
+        }
+        if self.show_ask(window, cx) || self.asks_known(cx) {
+            ask::settle(cx);
+        }
+    }
+
+    fn asks_known(&self, cx: &App) -> bool {
+        (self.model.as_ref().and_then(|m| m.read(cx).entry()))
+            .is_some_and(|e| e.link == store::Link::Attached || is_terminal(e.view.state))
+    }
+
+    fn next_ask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.show_ask(window, cx)
+            && let Some(composer) = self.composer(cx)
+        {
+            composer.update(cx, |c, cx| c.focus(window, cx));
+        }
+    }
+
+    fn shown_or_led(&self, cx: &App) -> bool {
+        self.in_panel() || self.shown(cx)
     }
 
     pub fn stop_active(&mut self, cx: &mut Context<Self>) {

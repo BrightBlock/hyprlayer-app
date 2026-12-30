@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, Window, div,
 };
@@ -43,6 +43,7 @@ struct Editor {
 }
 
 pub struct Question {
+    pub focus: FocusHandle,
     model: Entity<SessionModel>,
     pending: PendingQuestion,
     draft: Entity<QuestionDraft>,
@@ -69,6 +70,7 @@ impl Question {
         let draft = model.update(cx, |m, cx| m.question_draft(&pending.request_id, cx));
         let observe = cx.observe(&draft, |_, _, cx| cx.notify());
         Self {
+            focus: cx.focus_handle(),
             model,
             pending,
             draft,
@@ -288,7 +290,10 @@ impl Render for Question {
         let t = tokens(cx);
         let rid = self.pending.request_id.clone();
         let id = |suffix: &str| format!("question:{rid}:{suffix}");
+        let ring = t.accent;
         let card = div()
+            .track_focus(&self.focus)
+            .focus(move |s| s.border_color(ring))
             .mb(zpx(8.))
             .flex()
             .flex_col()
@@ -376,6 +381,8 @@ impl Render for Question {
                     .when(submitted, |el| el.opacity(0.5))
                     .when(!submitted, |el| {
                         el.cursor_pointer()
+                            .tab_index(0)
+                            .focus_visible(move |s| s.border_color(ring))
                             .on_click(cx.listener(move |this, _, _, cx| this.toggle(&label, cx)))
                     })
                     .child(mark(selected))
@@ -446,6 +453,8 @@ impl Render for Question {
                         .id(SharedString::from(id("other:label")))
                         .flex_1()
                         .cursor_pointer()
+                        .tab_index(0)
+                        .focus_visible(move |s| s.text_color(ring))
                         .text_color(t.ink)
                         .on_click(cx.listener(|this, _, window, cx| this.toggle_other(window, cx)))
                         .child("Other…")
@@ -582,7 +591,7 @@ fn action(
     on_click: impl Fn(&mut Question, &mut Context<Question>) + 'static,
 ) -> hyprlayer_ui::button::ButtonFrame {
     let handler = cx.listener(move |this, _: &gpui::ClickEvent, _, cx| on_click(this, cx));
-    let button = web_button(id, label, look, Scale::Md, cx).no_tab_stop();
+    let button = web_button(id, label, look, Scale::Md, cx);
     if disabled {
         button.inert(true, cx).cursor_not_allowed()
     } else {

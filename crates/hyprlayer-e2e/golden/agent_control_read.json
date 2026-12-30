@@ -287,6 +287,10 @@
         {
           "evidence": {
             "notify": {
+              "about": {
+                "kind": "session",
+                "sessionId": "$SESSION"
+              },
               "body": "tests pass",
               "namesSessionOrTerminal": false,
               "workstreamId": "$WS"
@@ -299,6 +303,10 @@
         {
           "evidence": {
             "notify": {
+              "about": {
+                "kind": "session",
+                "sessionId": "$SESSION"
+              },
               "body": "pick a database",
               "namesSessionOrTerminal": false,
               "workstreamId": "$WS"
@@ -311,6 +319,10 @@
           "evidence": {
             "exit": 0,
             "notify": {
+              "about": {
+                "kind": "terminal",
+                "terminalId": "$PTY"
+              },
               "body": "hello",
               "namesSessionOrTerminal": false,
               "workstreamId": "$WS"

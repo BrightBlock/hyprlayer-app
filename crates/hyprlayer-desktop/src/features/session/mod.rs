@@ -2,6 +2,7 @@
 //! the transcript and composer that show it.
 
 mod activity;
+pub(crate) mod ask;
 mod background;
 pub(crate) mod cards;
 pub(crate) mod complete;

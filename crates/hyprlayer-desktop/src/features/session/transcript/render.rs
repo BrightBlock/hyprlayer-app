@@ -42,6 +42,7 @@ impl Render for Transcript {
         let held_below = self.built.hidden();
         let overflows = f32::from(self.scroll.max_offset().y) > 0.;
         let strips = self.strips(cx);
+        self.ask_held = self.ask_focus.contains_focused(window, cx);
         let jump = self.jump.take();
         let mut jump_at = None;
         let mut divider_child = None;

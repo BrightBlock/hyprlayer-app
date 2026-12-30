@@ -436,16 +436,28 @@ async fn agent_control_read() {
     let note = notify(&mut rx, "Build finished").await;
     j.guard(
         "notify_user reaches the desktop as UiRequested::Notify for the caller's workstream",
-        !tool_failed(&sent) && note == notice(&ws, "tests pass"),
+        !tool_failed(&sent)
+            && note
+                == notice(
+                    &ws,
+                    "tests pass",
+                    json!({ "kind": "session", "sessionId": session }),
+                ),
         json!({ "sent": tool_text(&sent), "notify": note }),
     );
     let asked = mcp
         .call("request_attention", json!({ "reason": "pick a database" }))
         .await;
-    let attention = notify(&mut rx, "An agent needs you").await;
+    let attention = notify(&mut rx, "needs you").await;
     j.guard(
         "request_attention is a Notify that the agent needs the user",
-        !tool_failed(&asked) && attention == notice(&ws, "pick a database"),
+        !tool_failed(&asked)
+            && attention
+                == notice(
+                    &ws,
+                    "pick a database",
+                    json!({ "kind": "session", "sessionId": session }),
+                ),
         json!({ "notify": attention }),
     );
     let face = run_face(
@@ -457,7 +469,13 @@ async fn agent_control_read() {
     let from_pty = notify(&mut rx, "From the terminal").await;
     j.guard(
         "`ctl notify` from the PTY agent reaches it too",
-        face.code == Some(0) && from_pty == notice(&ws, "hello"),
+        face.code == Some(0)
+            && from_pty
+                == notice(
+                    &ws,
+                    "hello",
+                    json!({ "kind": "terminal", "terminalId": pty }),
+                ),
         json!({ "exit": face.code, "notify": from_pty }),
     );
 
@@ -1462,12 +1480,14 @@ async fn notify(rx: &mut Receiver<RuntimeEvent>, title: &str) -> Value {
                     body,
                     session_id,
                     terminal_id,
+                    about,
                     ..
                 },
-        } if t == title => Some(json!({
+        } if t.ends_with(title) => Some(json!({
             "workstreamId": workstream_id,
             "body": body,
             "namesSessionOrTerminal": session_id.is_some() || terminal_id.is_some(),
+            "about": about,
         })),
         _ => None,
     };
@@ -1479,8 +1499,8 @@ async fn notify(rx: &mut Receiver<RuntimeEvent>, title: &str) -> Value {
 }
 
 /// An agent's notify: the caller's workstream, naming no session or terminal to focus.
-fn notice(ws: &str, body: &str) -> Value {
-    json!({ "workstreamId": ws, "body": body, "namesSessionOrTerminal": false })
+fn notice(ws: &str, body: &str, about: Value) -> Value {
+    json!({ "workstreamId": ws, "body": body, "namesSessionOrTerminal": false, "about": about })
 }
 
 /// The terminal's state sequence, repeats collapsed, until it reads idle.

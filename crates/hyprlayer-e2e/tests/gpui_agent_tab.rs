@@ -1059,8 +1059,12 @@ fn gpui_agent_tab() {
     j.step("an agent tab going blocked notifies only while the window is inactive");
     // `maybeNotifyBlocked`: the regex's blocked edge, then a hooked agent's.
     let paused = (
-        "Unhooked CLI needs you".to_string(),
-        "Claude Code is waiting for your input.".to_string(),
+        "Unhooked CLI: Claude Code needs an answer".to_string(),
+        "Bash command · rm -rf build · Do you want to proceed?".to_string(),
+    );
+    let hooked_ask = (
+        "Hooked CLI: Claude Code needs permission".to_string(),
+        "Bash rm -rf build".to_string(),
     );
     let blocked_once = |shell: &mut Shell, write: &dyn Fn(&str) -> bool| {
         let asked = write("ask\n");
@@ -1120,16 +1124,31 @@ fn gpui_agent_tab() {
     let hooked_block = blocked_once(&mut shell, &write_hooked);
     let (told, d) = shell.wait(SETTLE, |d| notified(d).len() > from);
     let posted = notified_since(&d, from);
+    let terminals = tabs(&d).len();
+    shell.nav(|n, _, cx| n.go(Route::project(&project), cx));
+    shell.wait(SETTLE, |d| d["shell"]["route"]["workstream"].is_null());
+    let target = shell.click_notification(&hooked_ask.0);
+    let (landed, d) = shell.wait(SETTLE, |d| {
+        d["shell"]["route"]["workstream"] == json!(hooked)
+            && shown_tab(d).is_some_and(|t| t["view"]["terminalId"] == json!(hooked_pty))
+    });
+    let same_tabs = tabs(&d).len() == terminals;
+    shell.next_frames(3);
+    let raised = shell.is_active();
+    shell.key("escape");
+    let (typed, _) = shell.wait(SETTLE, |d| {
+        screen_has(d, "Try \"work\"") && shown_dot(d).0.as_deref() != Some("warn")
+    });
+    j.guard(
+        "clicked while another app is in front, its notification brings the window forward on that terminal, which takes the keyboard",
+        landed && same_tabs && raised && typed,
+        json!({ "target": target["about"]["kind"], "landed": landed, "sameTabs": same_tabs, "raised": raised, "typed": typed }),
+    );
     let closed = close_prompt(&mut shell, &write_hooked);
     shell.set_active(true);
     j.guard(
         "a hooked agent's report of a block posts its workstream's needs-you once",
-        shown
-            && up
-            && hooked_block
-            && told
-            && closed
-            && posted == [("Hooked CLI needs you".to_string(), paused.1.clone())],
+        shown && up && hooked_block && told && closed && posted == [hooked_ask.clone()],
         json!({ "posted": posted, "blocked": hooked_block, "told": told, "closed": closed }),
     );
     // `reconcilePtyAgents`: a block reported while the link was down still posts on reconnect.
@@ -1199,7 +1218,7 @@ fn gpui_agent_tab() {
             && reported
             && told
             && closed
-            && posted == [("Hooked CLI needs you".to_string(), paused.1.clone())],
+            && posted == [hooked_ask.clone()],
         json!({ "worked": worked, "prior": prior, "lost": lost, "asked": asked, "reported": reported, "told": told, "posted": posted, "closed": closed, "state": d["connection"]["state"] }),
     );
     io.handle().block_on(async {

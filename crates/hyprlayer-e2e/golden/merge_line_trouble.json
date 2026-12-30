@@ -26,6 +26,41 @@
         },
         {
           "evidence": {
+            "afterRestart": [],
+            "told": [
+              {
+                "about": {
+                  "kind": "mergeQueue",
+                  "projectPath": "$SANDBOX/home/code/demo"
+                },
+                "body": "E2E #1 and 1 more are ready to merge.",
+                "fromLead": false,
+                "kind": "notify",
+                "sessionId": null,
+                "terminalId": null,
+                "title": "Merge queue needs your OK",
+                "workstreamId": "$WS_LOWER"
+              },
+              {
+                "about": {
+                  "kind": "mergeQueue",
+                  "projectPath": "$SANDBOX/home/code/demo"
+                },
+                "body": "E2E #1: Check can't run",
+                "fromLead": false,
+                "kind": "notify",
+                "sessionId": null,
+                "terminalId": null,
+                "title": "Merge queue stopped",
+                "workstreamId": "$WS_LOWER"
+              }
+            ]
+          },
+          "guard": "the user is told once that the queue wants an OK and once why it stopped, and a restart repeats neither",
+          "ok": true
+        },
+        {
+          "evidence": {
             "edits": 0,
             "state": "stopped"
           },
