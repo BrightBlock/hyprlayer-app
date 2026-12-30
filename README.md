@@ -130,12 +130,13 @@ Use `apt` rather than `dpkg -i` so the dependencies resolve.
 Download `hyprlayer-desktop-<version>.x86_64.rpm` from the latest release, then:
 
 ```sh
-sudo dnf install ./hyprlayer-desktop-<version>.x86_64.rpm      # Fedora, RHEL
-sudo zypper install ./hyprlayer-desktop-<version>.x86_64.rpm   # openSUSE
+sudo dnf install ./hyprlayer-desktop-<version>.x86_64.rpm                           # Fedora, RHEL
+sudo zypper install --allow-unsigned-rpm ./hyprlayer-desktop-<version>.x86_64.rpm   # openSUSE
 ```
 
-The Linux packages need a recent glibc: Ubuntu 24.04, Debian 13, Fedora 40, or
-newer.
+The Linux packages need Vulkan and glibc 2.36 or newer: Debian 12, Ubuntu 24.04,
+Fedora 40, RHEL 10, openSUSE Leap 16.0, or later. openSUSE Tumbleweed and Arch
+work too. The RPM isn't signed, so zypper needs `--allow-unsigned-rpm`.
 
 ### The CLI
 
