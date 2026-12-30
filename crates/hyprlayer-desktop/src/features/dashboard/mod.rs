@@ -15,10 +15,10 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Div, Entity, EntityId, FontWeight, HighlightStyle,
-    Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Stateful,
-    StatefulInteractiveElement, Styled as _, StyledText, Subscription, Task, WeakEntity, Window,
-    div, linear_color_stop, linear_gradient, relative, rems,
+    AbsoluteLength, AnyElement, App, AppContext as _, Context, Div, Entity, EntityId, FontWeight,
+    HighlightStyle, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
+    SharedString, Stateful, StatefulInteractiveElement, Styled as _, StyledText, Subscription,
+    Task, WeakEntity, Window, div, linear_color_stop, linear_gradient, px, relative, rems,
 };
 use gpui_component::tooltip::Tooltip;
 use hyprlayer_client::client::RpcClient;
@@ -66,6 +66,7 @@ const SPINNER_WAIT: Duration = Duration::from_millis(700);
 const SLOW_NOW: Duration = Duration::from_secs(30);
 /// Tailwind's `lg:`, in zoomed CSS pixels of the window's content.
 const WIDE: f32 = 1024.0;
+const LIVE_MAX_H: f32 = 200.0;
 const MAC: bool = cfg!(target_os = "macos");
 /// Where each pin sits: the band above the search or the one under the pills, and (left, top)
 /// fractions of that band, so a pin never lands on the search, the pills or the no-docs note.
@@ -663,7 +664,7 @@ impl Render for Dashboard {
                 registry: n.sessions.read(cx).last().map_or(&[][..], Vec::as_slice),
             })
         };
-        let el = self.page(&home, chord("search.open"), zoom, t, cx);
+        let el = self.page(&home, chord("search.open"), zoom, window, t, cx);
         self.shown = Some(home);
         el
     }
@@ -675,6 +676,7 @@ impl Dashboard {
         home: &Home,
         chord: Option<String>,
         zoom: f32,
+        window: &Window,
         t: Tokens,
         cx: &App,
     ) -> AnyElement {
@@ -724,7 +726,7 @@ impl Dashboard {
             })
             .child(self.band(spacer(24.0, 1.5), Band::Lower, &home.pins, t))
             .when_some(home.panels.as_ref(), |el, panels| {
-                el.child(self.panels(panels, t, zoom, cx))
+                el.child(self.panels(panels, t, zoom, window, cx))
             });
         let page = div()
             .id("dashboard")
@@ -888,7 +890,7 @@ impl Dashboard {
             .child(tracked(key, on_click(button, &self.nav, open)))
     }
 
-    fn panels(&self, panels: &Panels, t: Tokens, zoom: f32, cx: &App) -> Div {
+    fn panels(&self, panels: &Panels, t: Tokens, zoom: f32, window: &Window, cx: &App) -> Div {
         let live = !panels.live.is_empty();
         // `lg:grid-cols-[3fr_2fr]` while agents are live, else `[2fr_3fr]`.
         let (left, right) = if live { (3.0, 2.0) } else { (2.0, 3.0) };
@@ -912,11 +914,11 @@ impl Dashboard {
             .when(!self.wide, |el| el.flex_col())
             .gap(zpx(16.0))
             .block_mouse_except_scroll()
-            .child(cell(self.live_now(panels, t, zoom, cx), left))
+            .child(cell(self.live_now(panels, t, zoom, window, cx), left))
             .child(cell(self.activity(&panels.recent, t, zoom), right))
     }
 
-    fn live_now(&self, panels: &Panels, t: Tokens, zoom: f32, cx: &App) -> Div {
+    fn live_now(&self, panels: &Panels, t: Tokens, zoom: f32, window: &Window, cx: &App) -> Div {
         let head = div()
             .flex()
             .items_center()
@@ -940,21 +942,36 @@ impl Dashboard {
         let body = if panels.live.is_empty() {
             self.live_empty(panels, t, cx)
         } else {
+            let rem = window.rem_size();
+            let gap = zpx(8.0).to_pixels(rem).round();
+            let budget = self.live_budget(window, rem);
+            let max_h = live_list_height(&panels.live, budget, gap, rem);
             div()
                 .id("dashboard:live")
                 .mt(zpx(12.0))
                 .flex()
                 .flex_col()
-                .gap(zpx(8.0))
-                .max_h(zpx(170.0))
+                .gap(gap)
+                .max_h(max_h)
                 .overflow_y_scroll()
-                .children(panels.live.iter().map(|c| self.agent_card(c, t)))
+                .children(panels.live.iter().map(|c| self.agent_card(c, t, rem)))
                 .into_any_element()
         };
         tracked(
             "dashboard:live-panel",
             glass(t, zoom).child(head).child(body),
         )
+    }
+
+    fn live_budget(&self, window: &Window, rem: Pixels) -> Pixels {
+        let home_h = (window.viewport_size().height - px(74.0)).max(zpx(560.0).to_pixels(rem));
+        let stacked = if self.wide {
+            px(0.0)
+        } else {
+            zpx(208.0).to_pixels(rem)
+        };
+        let chrome = zpx(52.0 + 240.0 + 64.0).to_pixels(rem) + stacked;
+        (home_h - chrome).min(zpx(LIVE_MAX_H).to_pixels(rem))
     }
 
     fn live_empty(&self, panels: &Panels, t: Tokens, cx: &App) -> AnyElement {
@@ -1014,7 +1031,7 @@ impl Dashboard {
             .into_any_element()
     }
 
-    fn agent_card(&self, card: &Card, t: Tokens) -> AnyElement {
+    fn agent_card(&self, card: &Card, t: Tokens, rem: Pixels) -> AnyElement {
         let key = format!("dashboard:live:{}", card.id);
         let stage = crate::format::stage_color(card.stage, &t);
         let detail = match &card.detail {
@@ -1133,6 +1150,7 @@ impl Dashboard {
             .flex()
             .flex_none()
             .flex_col()
+            .h(live_card_height(card, rem))
             .w_full()
             .gap(zpx(8.0))
             .rounded(zpx(10.0))
@@ -1293,6 +1311,39 @@ impl Dashboard {
         )
         .into_any_element()
     }
+}
+
+fn live_card_height(card: &Card, rem: Pixels) -> Pixels {
+    let border = px(2.0);
+    let pad = zpx(20.0).to_pixels(rem);
+    let body = Type::Body
+        .line_height()
+        .to_pixels(AbsoluteLength::Pixels(px(0.0)), rem);
+    let badge = zpx(2.0).to_pixels(rem)
+        + Type::UiSm
+            .line_height()
+            .to_pixels(AbsoluteLength::Pixels(px(0.0)), rem);
+    let meter = if card.meter.is_some() {
+        zpx(11.0).to_pixels(rem)
+    } else {
+        px(0.0)
+    };
+    (border + pad + body.max(badge) + meter).ceil()
+}
+
+fn live_list_height(cards: &[Card], budget: Pixels, gap: Pixels, rem: Pixels) -> Pixels {
+    let Some((first, rest)) = cards.split_first() else {
+        return px(0.0);
+    };
+    let mut height = live_card_height(first, rem);
+    for card in rest {
+        let next = height + gap + live_card_height(card, rem);
+        if next > budget {
+            break;
+        }
+        height = next;
+    }
+    height
 }
 
 /// `min-h-N flex-[grow]`.
