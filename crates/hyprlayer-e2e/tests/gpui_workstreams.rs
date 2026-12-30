@@ -103,9 +103,60 @@ fn gpui_workstreams() {
         json!({ "centered": centered, "stayedOpen": stayed_open }),
     );
     shell.type_text("GPUI tabs");
-    shell.wait(SETTLE, |d| {
+    let (_, d_ready) = shell.wait(SETTLE, |d| {
         d["shell"]["createWorkstream"]["primary"]["enabled"] == json!(true)
+            && d["shell"]["createWorkstream"]["prefix"].is_string()
     });
+    let initial_prefix = d_ready["shell"]["createWorkstream"]["prefix"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    shell.key("tab");
+    shell.key("tab");
+    shell.key("enter");
+    let (prefix_opened_enter, d_prefix_open) = shell.wait(Duration::from_secs(2), |d| {
+        d["shell"]["createWorkstream"]["menu"]["open"] == json!("create-prefix")
+            && painted(d, "create-submit")
+    });
+    let dialog_still_open_after_open = painted(&d_prefix_open, "create-submit")
+        && d_prefix_open["shell"]["createWorkstream"]["pending"] == json!(false);
+    shell.key("down");
+    shell.key("enter");
+    let (prefix_picked_enter, d_prefix_picked) = shell.wait(Duration::from_secs(2), |d| {
+        d["shell"]["createWorkstream"]["menu"]["open"].is_null()
+            && d["shell"]["createWorkstream"]["prefix"].as_str() != Some(initial_prefix.as_str())
+            && painted(d, "create-submit")
+    });
+    let dialog_still_open_after_pick = painted(&d_prefix_picked, "create-submit")
+        && d_prefix_picked["shell"]["createWorkstream"]["pending"] == json!(false);
+    let prefix_changed = prefix_picked_enter
+        && d_prefix_picked["shell"]["createWorkstream"]["prefix"].as_str()
+            != Some(initial_prefix.as_str());
+    shell.key("enter");
+    let _ = shell.wait(Duration::from_secs(2), |d| {
+        d["shell"]["createWorkstream"]["menu"]["open"] == json!("create-prefix")
+    });
+    shell.key("up");
+    shell.key("enter");
+    let _ = shell.wait(Duration::from_secs(2), |d| {
+        d["shell"]["createWorkstream"]["menu"]["open"].is_null()
+            && d["shell"]["createWorkstream"]["prefix"].as_str() == Some(initial_prefix.as_str())
+    });
+    j.guard(
+        "Enter on the Type of work dropdown opens it and picks a choice without submitting the dialog",
+        prefix_opened_enter
+            && dialog_still_open_after_open
+            && prefix_picked_enter
+            && prefix_changed
+            && dialog_still_open_after_pick,
+        json!({
+            "openedEnter": prefix_opened_enter,
+            "stayedOpenAfterOpen": dialog_still_open_after_open,
+            "pickedEnter": prefix_picked_enter,
+            "prefixChanged": prefix_changed,
+            "stayedOpenAfterPick": dialog_still_open_after_pick,
+        }),
+    );
     shell.click("create-submit");
     let (created, dump) = shell.wait(SETTLE, |d| page(d) == "workstream" && route_ws(d).is_some());
     let ws = route_ws(&dump).unwrap_or_default();

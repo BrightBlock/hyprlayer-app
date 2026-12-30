@@ -276,6 +276,47 @@ fn gpui_quick_settings() {
 
     j.step("Appearance switches the theme");
     open_popover(&mut shell);
+    let initial_unpicked = shell.dump()["theme"]["explicit"] == json!(false)
+        && shell.dump()["theme"]["choice"] == json!("volt");
+    shell.key("tab");
+    shell.key("enter");
+    let _ = shell.wait(PAINT, |d| {
+        qs(d)["menu"] == json!("quick-settings:appearance")
+    });
+    shell.key("enter");
+    let (same_enter_closed, d_same_enter) =
+        shell.wait(PAINT, |d| qs(d)["menu"].is_null() && open(d));
+    let same_enter_keeps_unpicked =
+        same_enter_closed && d_same_enter["theme"]["explicit"] == json!(false);
+    shell.key("space");
+    let _ = shell.wait(PAINT, |d| {
+        qs(d)["menu"] == json!("quick-settings:appearance")
+    });
+    shell.key("space");
+    let (same_space_closed, d_same_space) =
+        shell.wait(PAINT, |d| qs(d)["menu"].is_null() && open(d));
+    let same_space_keeps_unpicked =
+        same_space_closed && d_same_space["theme"]["explicit"] == json!(false);
+    shell.click("quick-settings:appearance");
+    let _ = shell.wait(PAINT, |d| painted(d, "quick-settings:appearance:volt"));
+    shell.click("quick-settings:appearance:volt");
+    let (same_click_closed, d_same_click) =
+        shell.wait(PAINT, |d| qs(d)["menu"].is_null() && open(d));
+    let same_click_keeps_unpicked =
+        same_click_closed && d_same_click["theme"]["explicit"] == json!(false);
+    j.guard(
+        "picking the already-current theme leaves an unpicked user on the default without marking it chosen",
+        initial_unpicked
+            && same_enter_keeps_unpicked
+            && same_space_keeps_unpicked
+            && same_click_keeps_unpicked,
+        json!({
+            "initialUnpicked": initial_unpicked,
+            "sameEnterKeepsUnpicked": same_enter_keeps_unpicked,
+            "sameSpaceKeepsUnpicked": same_space_keeps_unpicked,
+            "sameClickKeepsUnpicked": same_click_keeps_unpicked,
+        }),
+    );
     let mut themes = Vec::new();
     for (choice, mode) in [
         ("light", "light"),
@@ -376,14 +417,26 @@ fn gpui_quick_settings() {
         qs(d)["menu"] == json!("quick-settings:appearance")
     });
     shell.key("down");
-    shell.key("enter");
-    let (picked_from_current, d_current) = shell.wait(PAINT, |d| {
+    shell.key("space");
+    let (picked_space, d_current) = shell.wait(PAINT, |d| {
         d["theme"]["choice"] == json!("light") && qs(d)["menu"].is_null() && open(d)
     });
+    shell.key_held("enter");
+    let held_enter_closed_ignored = qs(&shell.dump())["menu"].is_null() && open(&shell.dump());
+    shell.key_held("space");
+    let held_closed_ignored =
+        held_enter_closed_ignored && qs(&shell.dump())["menu"].is_null() && open(&shell.dump());
     shell.key("down");
     let (opened_down, _) = shell.wait(PAINT, |d| {
         qs(d)["menu"] == json!("quick-settings:appearance")
     });
+    shell.key_held("enter");
+    let held_enter_open_ignored =
+        qs(&shell.dump())["menu"] == json!("quick-settings:appearance") && open(&shell.dump());
+    shell.key_held("space");
+    let held_open_ignored = held_enter_open_ignored
+        && qs(&shell.dump())["menu"] == json!("quick-settings:appearance")
+        && open(&shell.dump());
     shell.key("end");
     shell.key("enter");
     let (picked_end, d_end) = shell.wait(PAINT, |d| {
@@ -413,14 +466,16 @@ fn gpui_quick_settings() {
     shell.key("down");
     let moved_past_trigger = qs(&shell.dump())["menu"].is_null() && open(&shell.dump());
     j.guard(
-        "Tab reaches the Theme dropdown; Enter, Space and Down open it on the current choice; Down/Up/End/Home move; Enter picks; Escape closes back to the trigger; Tab closes and moves on",
+        "Tab reaches the Theme dropdown; Enter, Space and Down open it on the current choice; Down/Up/End/Home move; Enter and Space pick; held Enter/Space repeats are ignored; Escape closes back to the trigger; Tab closes and moves on",
         opened_enter
             && picked_arrows
             && d_arrows["theme"]["choice"] == json!("system")
             && opened_space
-            && picked_from_current
+            && picked_space
             && d_current["theme"]["choice"] == json!("light")
+            && held_closed_ignored
             && opened_down
+            && held_open_ignored
             && picked_end
             && d_end["theme"]["choice"] == json!("matrix")
             && picked_home
@@ -433,8 +488,10 @@ fn gpui_quick_settings() {
             "openedEnter": opened_enter,
             "pickedArrows": picked_arrows,
             "openedSpace": opened_space,
-            "pickedFromCurrent": picked_from_current,
+            "pickedSpace": picked_space,
+            "heldClosedIgnored": held_closed_ignored,
             "openedDown": opened_down,
+            "heldOpenIgnored": held_open_ignored,
             "pickedEnd": picked_end,
             "pickedHome": picked_home,
             "escapedMenu": escaped_menu,

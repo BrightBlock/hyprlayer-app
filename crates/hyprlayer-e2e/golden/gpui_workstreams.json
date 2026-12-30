@@ -49,6 +49,17 @@
         },
         {
           "evidence": {
+            "openedEnter": true,
+            "pickedEnter": true,
+            "prefixChanged": true,
+            "stayedOpenAfterOpen": true,
+            "stayedOpenAfterPick": true
+          },
+          "guard": "Enter on the Type of work dropdown opens it and picks a choice without submitting the dialog",
+          "ok": true
+        },
+        {
+          "evidence": {
             "panes": [
               {
                 "active": 1,

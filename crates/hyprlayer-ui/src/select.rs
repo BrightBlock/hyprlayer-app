@@ -7,7 +7,7 @@ use std::rc::Rc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Anchor, AnyElement, App, Bounds, Edges, ElementId, Entity, FocusHandle,
-    InteractiveElement as _, IntoElement as _, KeyBinding, KeyDownEvent, MouseButton,
+    InteractiveElement as _, IntoElement as _, KeyBinding, KeyDownEvent, MouseButton, NoAction,
     ParentElement as _, Pixels, ScrollHandle, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, actions, anchored, canvas,
     deferred, div,
@@ -23,11 +23,18 @@ use crate::track::{Tracker, tracked, tracked_with};
 use crate::type_scale::{Type, Typed as _};
 
 const CONTEXT: &str = "DropdownSelect";
+const OPEN_CONTEXT: &str = "DropdownSelectOpen";
 
 actions!(hyprlayer_select, [Close]);
 
 pub fn init(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("escape", Close, Some(CONTEXT))]);
+    cx.bind_keys([
+        KeyBinding::new("enter", NoAction, Some(CONTEXT)),
+        KeyBinding::new("space", NoAction, Some(CONTEXT)),
+        KeyBinding::new("enter", NoAction, Some(OPEN_CONTEXT)),
+        KeyBinding::new("space", NoAction, Some(OPEN_CONTEXT)),
+        KeyBinding::new("escape", Close, Some(OPEN_CONTEXT)),
+    ]);
 }
 
 #[derive(Clone, Debug)]
@@ -261,6 +268,9 @@ pub fn select_as(
                 if !mods.shift && matches!(key, "enter" | "space" | "down") {
                     window.prevent_default();
                     cx.stop_propagation();
+                    if event.is_held && matches!(key, "enter" | "space") {
+                        return;
+                    }
                     let active = initial_active(&choices, &current_value);
                     open_menu(&menus, &id, active, &trigger_bounds, window, cx);
                 }
@@ -295,9 +305,12 @@ pub fn select_as(
                         });
                     }
                 }
-                "enter" if !mods.shift => {
+                "enter" | "space" if !mods.shift => {
                     window.prevent_default();
                     cx.stop_propagation();
+                    if event.is_held {
+                        return;
+                    }
                     let picked = menus
                         .read(cx)
                         .active
@@ -306,7 +319,9 @@ pub fn select_as(
                         .and_then(|ix| choices.get(ix))
                         .map(|c| c.value.clone());
                     close_menu(&menus, cx);
-                    if let Some(v) = picked {
+                    if let Some(v) = picked
+                        && v != current_value
+                    {
                         on(&v, window, cx);
                     }
                 }
@@ -374,7 +389,9 @@ pub fn select_as(
                                 })
                                 .on_click(move |_, window, cx| {
                                     close_menu(&menus, cx);
-                                    on(&v, window, cx);
+                                    if !selected {
+                                        on(&v, window, cx);
+                                    }
                                 })
                         })
                         .child(div().min_w_0().flex_1().truncate().child(c.label.clone()))
@@ -514,16 +531,17 @@ pub fn select_as(
                     .text_color(t.ink_dim)
                     .child(icon(Key::ChevronDown, Size::Xs)),
             )
-            .when(open, |el| {
-                let menus = menus.clone();
-                el.key_context(CONTEXT).on_action(move |_: &Close, _, cx| {
-                    close_menu(&menus, cx);
-                })
-            })
             .when(!disabled, |el| {
                 let (menus, id) = (menus.clone(), id.clone());
                 el.cursor_pointer()
                     .tab_index(0)
+                    .key_context(if open { OPEN_CONTEXT } else { CONTEXT })
+                    .when(open, |el| {
+                        let menus = menus.clone();
+                        el.on_action(move |_: &Close, _, cx| {
+                            close_menu(&menus, cx);
+                        })
+                    })
                     .focus_visible(move |s| s.border_color(t.ink_dim.opacity(0.7)))
                     .capture_key_down(on_key)
                     .on_click(toggle)

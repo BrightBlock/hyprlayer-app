@@ -117,6 +117,16 @@
       "guards": [
         {
           "evidence": {
+            "initialUnpicked": true,
+            "sameClickKeepsUnpicked": true,
+            "sameEnterKeepsUnpicked": true,
+            "sameSpaceKeepsUnpicked": true
+          },
+          "guard": "picking the already-current theme leaves an unpicked user on the default without marking it chosen",
+          "ok": true
+        },
+        {
+          "evidence": {
             "backAuto": true,
             "hiddenOnDark": true,
             "keptLight": true,
@@ -172,18 +182,20 @@
         {
           "evidence": {
             "escapedMenu": true,
+            "heldClosedIgnored": true,
+            "heldOpenIgnored": true,
             "movedPastTrigger": true,
             "openedDown": true,
             "openedEnter": true,
             "openedSpace": true,
             "pickedArrows": true,
             "pickedEnd": true,
-            "pickedFromCurrent": true,
             "pickedHome": true,
+            "pickedSpace": true,
             "refocusedAfterEscape": true,
             "tabClosed": true
           },
-          "guard": "Tab reaches the Theme dropdown; Enter, Space and Down open it on the current choice; Down/Up/End/Home move; Enter picks; Escape closes back to the trigger; Tab closes and moves on",
+          "guard": "Tab reaches the Theme dropdown; Enter, Space and Down open it on the current choice; Down/Up/End/Home move; Enter and Space pick; held Enter/Space repeats are ignored; Escape closes back to the trigger; Tab closes and moves on",
           "ok": true
         }
       ],
