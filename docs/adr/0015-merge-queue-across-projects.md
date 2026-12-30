@@ -12,7 +12,7 @@ status says accepted.
 
 Each project keeps its own merge queue. A **link** joins two pull requests in different projects and says one thing: this one
 merges after that one. The later pull request keeps its place in its own queue, and others pass it, until the earlier one has
-merged. The earlier one never waits. Nothing is ever undone.
+merged. The earlier one never waits (proposed, question 1). Nothing is ever undone.
 
 The example on this page is a back end project `api` with pull request #88 ("Order totals") and a front end project
 `storefront` with #420 ("Guest checkout"), which needs #88. The larger example adds `payments` and `mobile`: storefront #420 goes after api #88
@@ -24,7 +24,7 @@ and payments #61, storefront #418 after payments #64, and mobile #37 after api #
 | later | the one that waits (storefront #420) |
 | earlier | the one it waits for (api #88) |
 | open link | the earlier one hasn't merged into its target yet |
-| half way | an earlier one has merged and the later one hasn't |
+| half way | an earlier one has merged and the later one is stopped or out of its queue |
 
 ### What a link is
 
@@ -67,7 +67,7 @@ The app says "merge queue" or "queue", never "line". No native alerts.
 
 ![Four linked projects, with the card of the api tile open](0015/waiting.png)
 
-**A board card has a left text and a right text.** These are all the states of the later pull request. `›` means the text opens the panel.
+**A board card has a left text and a right text** (proposed, question 2). These are all the states of the later pull request. `›` means the text opens the panel.
 
 | State | Left | Right | Bar and number |
 |---|---|---|---|
@@ -128,7 +128,7 @@ The later one goes ahead once the earlier one has merged:
 
 ![The api board, with the panel of the pull request two others wait for](0015/other-board.png)
 
-**The project tile** gets a small link mark at its top right corner.
+**The project tile** gets a small link mark at its top right corner (proposed, question 3).
 
 - Teal: the project has an open link or one that is going on. Amber: one of its links is half way and the later one is stopped. No mark: no link.
 - A link that waits for something that isn't moving is amber on the card and teal on the tile. Nothing has merged yet, so nothing is left behind.
@@ -190,12 +190,13 @@ A half-way pull request counts as needing you only when no agent is working on i
 | | Make | Remove |
 |---|---|---|
 | The user | any | any |
-| A project's sitting Lead (phase 3) | one that makes its own project's pull request wait | one that a Lead of the same project made |
+| A project's sitting Lead (phase 3, proposed, question 4) | one that makes its own project's pull request wait | one that a Lead of the same project made |
 | Other agents | no | no |
 
 - Removing a link can let something merge, so a Lead can't remove one the user made.
 - **Each pull request needs only its own project's OK.** A link gives no OK and takes none away. If api runs in bypass and storefront doesn't, #88 merges by itself and #420 waits for your OK.
-- Until phase 3, `agent_access.rs` excludes the two commands that change links for every agent.
+- Until phase 3, `agent_access.rs` excludes all the link commands for every agent, the two that read included: they show other projects' work.
+- The app doesn't message the later one's agent about a wait, as there is nothing for it to do. It is told when its check fails, as today.
 
 ## How it works
 
@@ -207,6 +208,7 @@ From here on, `core/`, `server/`, `models/`, `proto/`, `desktop/`, `verify/` and
 |---|---|---|
 | A held stack leaves the queue: `hold_above` moves it to `Line.out`, and `bring_back` puts it back **at the end** | `core/src/merge_line/{mod,run}.rs` | `Status::Held` is the wrong model for a link. |
 | An entry with a failing GitHub check **keeps its place**: `Status::Blocked` stays in `Line.entries` | `hold_for_checks`, `hold_in_place` | This is the pattern to copy. |
+| `MergeEntryState::WaitsForBase` is only how `Status::Held` is sent to the app | `state` in `view.rs` | A link doesn't reuse it. A linked entry is sent as `waiting` with its place. |
 | `candidates` takes only `Status::Waiting` and passes over the rest | `run.rs` | A new status is passed over with no change there. `begin` checks again through `still_picks`. |
 | A runner with entries looks again after 60 s | `LOOK` in `runner.rs` | A lost wake-up is a delay, not a wait for ever. |
 | A stopped queue still looks at GitHub, it only starts nothing | `turn` in `runner.rs` | A stopped later queue still learns that the earlier one merged. |
@@ -248,6 +250,7 @@ Failed, conflicting and blocked entries keep their status. They become `Waiting`
 So every save that could start a merge has read the links in its own transaction, and `candidates`, `begin` and `ask` need no change.
 
 Look at every use of `Status::Waiting` when you add the variant. `view::waiting` must count `Linked` entries in `place`, and `should_wake_for` must treat `Linked` like `Waiting`.
+`look` in `runner.rs` clones the line inside its edit, so before `apply_links` has run. Give it the line as saved. If you don't, a round can combine a linked entry for nothing, though `begin` still refuses it.
 The compiler finds the `match`es. It doesn't find the comparisons with `==`.
 
 ### Noting a merge
@@ -302,6 +305,12 @@ In `models/src/merge_line.rs`:
 | `stalled` | the earlier one isn't moving | amber, no number | teal |
 | `going` | the earlier one merged, the later one is moving | dim | teal |
 | `half_way` | the earlier one merged, the later one is stopped or out | amber | amber |
+
+With several links, each has its own phase, and these rules put them together:
+
+- A merged link whose later one still waits for another link is `going`, also when that other link is `stalled`. It turns `half_way` when the later one fails, conflicts, is blocked or is out.
+- The card is amber without a number if any of its open links is `stalled`. It names a stalled link first, then the one made first, and counts only open links in `+ 1`.
+- A tile is amber if any link of the project is `half_way`, else teal.
 
 `MergeRefusal` gets `link_circle` and `link_same_project`. The new vocabulary types go into the table in `.claude/rules/ia-vocabulary.md`.
 
@@ -381,7 +390,7 @@ Things to know for steps 7 and 8:
 
 **App scenario** in `e2e/tests/gpui_merge_line.rs`: make two links from the menu, read both boards and the tile's card, unlink from the panel, all from the keyboard.
 
-**Live check** with `.claude/skills/verify-hyprlayer`, in the private live-test repository and a second one like it (ADR-0012).
+**Live check** with `.claude/skills/verify-hyprlayer`, in the private live-test repository and a second one like it (ADR-0012). That second one doesn't exist. Ask the owner for it before step 9.
 
 **`affected.toml`**: name the new files under `merge-line` in `verify/affected.toml` and under `merge_line` in `e2e/affected.toml`.
 
