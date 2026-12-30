@@ -2,12 +2,15 @@
 //! it (which blocks while the first connect fails), and the state dump the drive bridge and the
 //! E2E tier read.
 
+use std::time::{Duration, Instant};
+
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, Window, div,
+    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, Window,
+    WindowControlArea, deferred, div,
 };
-use gpui_component::WindowExt as _;
+use gpui_component::{ActiveTheme as _, WindowExt as _};
 use hyprlayer_client::setup::{AutoOpenConfig, AutoOpenStatus, SetupStart, should_auto_open};
 use hyprlayer_core::omarchy::OmarchyStatus;
 use hyprlayer_core::runtime::projects::{BootstrapResult, ConfigSummary};
@@ -75,6 +78,7 @@ pub struct Desktop {
     /// Every window draw renders the root, so an idle window's count stands still.
     renders: u64,
     popups: PopupsUnderModals,
+    scrim: ModalScrim,
     /// The zoom the macOS traffic lights were last placed for.
     #[cfg(target_os = "macos")]
     lights_zoom: f32,
@@ -339,6 +343,7 @@ impl Desktop {
             services,
             renders: 0,
             popups: PopupsUnderModals::default(),
+            scrim: ModalScrim::default(),
             #[cfg(target_os = "macos")]
             lights_zoom: 1.0,
             #[cfg(any(debug_assertions, feature = "drive-bridge"))]
@@ -770,5 +775,155 @@ impl Render for Desktop {
             .child(body)
             .child(self.hosts_layer.clone())
             .children(tour)
+            .children(self.render_modal_scrim(window, cx))
+    }
+}
+
+const DIALOG_SCRIM_LAYER: usize = 9;
+
+#[derive(Clone, Copy, Default)]
+enum ScrimPhase {
+    #[default]
+    Hidden,
+    Shown,
+    Fade {
+        from: f32,
+        target: f32,
+        started_at: Instant,
+        duration: Duration,
+    },
+}
+
+impl ScrimPhase {
+    fn fade(from: f32, target: f32, now: Instant, duration: Duration) -> (Self, f32) {
+        match duration.is_zero() {
+            true if target >= 1.0 => (Self::Shown, 1.0),
+            true => (Self::Hidden, 0.0),
+            false => (
+                Self::Fade {
+                    from,
+                    target,
+                    started_at: now,
+                    duration,
+                },
+                from,
+            ),
+        }
+    }
+
+    fn advance(self, now: Instant, ease: impl Fn(f32) -> f32) -> (Self, f32) {
+        match self {
+            Self::Hidden => (Self::Hidden, 0.0),
+            Self::Shown => (Self::Shown, 1.0),
+            Self::Fade {
+                from,
+                target,
+                started_at,
+                duration,
+            } => {
+                let raw = now.saturating_duration_since(started_at).as_secs_f32()
+                    / duration.as_secs_f32();
+                match raw >= 1.0 {
+                    true if target >= 1.0 => (Self::Shown, 1.0),
+                    true => (Self::Hidden, 0.0),
+                    false => (self, from + (target - from) * ease(raw).clamp(0.0, 1.0)),
+                }
+            }
+        }
+    }
+
+    fn wants_open(self) -> bool {
+        match self {
+            Self::Hidden => false,
+            Self::Shown => true,
+            Self::Fade { target, .. } => target >= 1.0,
+        }
+    }
+
+    fn is_fading(self) -> bool {
+        matches!(self, Self::Fade { .. })
+    }
+
+    fn transition(
+        self,
+        alpha: f32,
+        open: bool,
+        animate_close: bool,
+        now: Instant,
+        duration: Duration,
+    ) -> (Self, f32) {
+        match (self.wants_open(), open, animate_close) {
+            (same, want, _) if same == want => (self, alpha),
+            (_, true, _) if alpha == 0.0 => (Self::Shown, 1.0),
+            (_, true, _) => Self::fade(alpha, 1.0, now, duration.mul_f32(1.0 - alpha)),
+            (_, false, false) => (Self::Hidden, 0.0),
+            (_, false, true) => Self::fade(alpha, 0.0, now, duration.mul_f32(alpha)),
+        }
+    }
+}
+
+#[derive(Default)]
+struct ModalScrim {
+    phase: ScrimPhase,
+    deferred: bool,
+}
+
+impl ModalScrim {
+    fn sample(
+        &mut self,
+        has_dialog: bool,
+        has_sheet: bool,
+        window: &mut Window,
+        cx: &App,
+    ) -> Option<(f32, bool)> {
+        let open = has_dialog || has_sheet;
+        let now = cx.background_executor().now();
+        let motion = cx.theme().motion_tokens();
+        let duration = if cx.reduce_motion() {
+            Duration::ZERO
+        } else {
+            motion.duration_normal
+        };
+        let (phase, alpha) = self.phase.advance(now, |t| motion.easing_enter.sample(t));
+        let (phase, alpha) = phase.transition(alpha, open, self.deferred, now, duration);
+        self.phase = phase;
+        self.deferred = if open { has_dialog } else { self.deferred };
+        phase.is_fading().then(|| window.request_animation_frame());
+        (open || alpha > 0.0).then_some((alpha, self.deferred))
+    }
+}
+
+impl Desktop {
+    fn render_modal_scrim(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let (has_dialog, has_sheet) = (window.has_active_dialog(cx), window.has_active_sheet(cx));
+        let open = has_dialog || has_sheet;
+        let (alpha, is_deferred) = self.scrim.sample(has_dialog, has_sheet, window, cx)?;
+        let radii = gpui_component::window_corner_radii(window, cx);
+        let scrim = div()
+            .id("modal-scrim")
+            .absolute()
+            .inset_0()
+            .rounded_tl(radii.top_left)
+            .rounded_tr(radii.top_right)
+            .rounded_bl(radii.bottom_left)
+            .rounded_br(radii.bottom_right)
+            .bg(theme::dialog_scrim(cx).opacity(alpha))
+            .when(open, |el| {
+                el.occlude()
+                    .when(has_dialog, |el| {
+                        el.window_control_area(WindowControlArea::Drag)
+                    })
+                    .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+            });
+        Some(match is_deferred {
+            true => deferred(scrim)
+                .with_priority(DIALOG_SCRIM_LAYER)
+                .into_any_element(),
+            false => scrim.into_any_element(),
+        })
     }
 }

@@ -672,8 +672,9 @@ pub fn install(mode: Mode, t: Tokens, cx: &mut App) {
         colors.button_primary_hover = t.accent_hover;
         colors.muted = t.panel_2;
         colors.muted_foreground = t.ink_dim;
-        // `Dialog`'s scrim, `bg-surface/70` (`ui.tsx:658`); GPUI has no backdrop blur.
-        colors.overlay = t.surface.opacity(0.7);
+        // WHY: `Desktop` paints the dialog and sheet scrim over the full visible frame so
+        // `gpui-pre`'s `anchored()` cannot leave an undimmed 20px strip at fractional scales.
+        colors.overlay = gpui::transparent_black();
         theme.highlight_theme = code::highlight_theme(mode, &t);
     });
 }
@@ -686,6 +687,10 @@ pub fn mode(cx: &App) -> Mode {
 pub fn tokens(cx: &App) -> Tokens {
     cx.try_global::<Current>()
         .map_or_else(Tokens::dark, |c| c.1)
+}
+
+pub fn dialog_scrim(cx: &App) -> Hsla {
+    tokens(cx).surface.opacity(0.7)
 }
 
 /// `--tour-scrim`: the dim over everything a tour step isn't pointing at, and under a drawer.
