@@ -196,9 +196,7 @@ pub fn body(
                 ),
                 false => ("Review changes".to_string(), None),
             };
-            Btn::new("review-changes", label, Act::Review(file))
-                .primary()
-                .enabled(open_review)
+            Btn::new("review-changes", label, Act::Review(file)).enabled(open_review)
         }),
     }
 }

@@ -29,7 +29,7 @@ use super::sign_in::{self, Settles, SignIn};
 use super::{
     Op, binary, binary_card, commit_ship, commit_ship_dump, counted_title, disclosure, docs,
     error_note, install_badge, installed, intro, is_free_model, item_row, link, loading, on,
-    on_pick, patch, primary, providers, query, query_dump, refresh_settings, reveal_binary,
+    on_pick, patch, providers, query, query_dump, refresh_settings, reveal_binary,
 };
 use crate::catalog::{opencode_catalog, unique};
 use crate::query::Query;
@@ -641,7 +641,7 @@ impl OpenCodeTab {
                         )),
                 )
                 .when(!installed, |el| {
-                    el.child(primary(
+                    el.child(super::accent(
                         format!("{ID}:install"),
                         if self.install.busy {
                             "Installing OpenCode…"

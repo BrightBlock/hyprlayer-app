@@ -439,8 +439,9 @@ impl Navigation {
                 .detach();
             };
             div().mt(zpx(10.0)).flex().child(
-                Button::new("toast:action", label, Variant::Primary)
+                Button::new("toast:action", label, Variant::Ghost)
                     .small(true)
+                    .tab_stop(true)
                     .enabled(!shown.acting)
                     .render(Some(Box::new(act)), cx),
             )

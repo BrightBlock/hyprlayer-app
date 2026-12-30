@@ -450,7 +450,6 @@ impl LifecycleSteps {
                         "Validate in new agent",
                         Act::Run(How::Agent),
                     )
-                    .primary()
                     .enabled(flow.can_start(cx))
                     .busy(busy == Some(flow::Busy::Agent)),
                     inline: Btn::new(
@@ -613,7 +612,6 @@ impl LifecycleSteps {
                 Btn::new("validation-accept", "Accept", Act::Accept).enabled(busy.is_none()),
                 fix_until_met(flow, cx),
                 Btn::new("validation-fix-all", "Fix all", Act::Fix(None))
-                    .primary()
                     .icon(Key::Agents)
                     .enabled(flow.implement_row(cx).is_some() && busy.is_none())
                     .busy(fixing),

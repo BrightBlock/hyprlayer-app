@@ -30,8 +30,8 @@ use super::models_dialog::{self, Group, OnSave, Picker, Row, Spec};
 use super::{
     Op, auth_card, auth_section, binary, binary_card, call_in, commit_ship, commit_ship_dump,
     counted_title, detail_rows, disclosure, error_note, install_badge, installed, intro, item_row,
-    link, loading, login, login_button, on, patch, primary, providers, query_dump, reauth,
-    refresh_settings, reveal_binary, spinning,
+    link, loading, login, login_button, on, patch, providers, query_dump, reauth, refresh_settings,
+    reveal_binary, spinning,
 };
 use crate::catalog::unique;
 use crate::query::Query;
@@ -331,7 +331,7 @@ impl CodexTab {
                                     .w(zpx(360.0))
                                     .child(ui::input(&self.key, window, cx)),
                             ))
-                            .child(primary(
+                            .child(super::accent(
                                 "settings:harness:codex:api-key:sign-in",
                                 if self.login.busy {
                                     "Signing in…"

@@ -812,6 +812,7 @@ impl PromptLibrary {
                                 let c = candidate.clone();
                                 Btn::new("prompt-chord:save", "Save")
                                     .primary()
+                                    .square()
                                     .disabled(c.is_none())
                                     .render(
                                         cx.listener(move |this, _, _, cx| {

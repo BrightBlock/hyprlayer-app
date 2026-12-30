@@ -11,7 +11,7 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 pub use crate::error::{dismiss_error, error_note};
 pub use hyprlayer_ui::button::{
     Click, click, ghost_button as button, icon_label_button, inline_icon_button as icon_button,
-    primary_button as primary, small_button as small,
+    small_button as small,
 };
 pub use hyprlayer_ui::card::{
     card, card_desc, card_head, card_title, copy, divided, row, row_with, rows,

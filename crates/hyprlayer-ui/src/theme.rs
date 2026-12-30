@@ -719,3 +719,44 @@ pub fn scrim(cx: &App) -> Hsla {
         Mode::Light => rgba(0x11111129).into(),
     }
 }
+
+pub fn focus_ring(t: &Tokens) -> Hsla {
+    focus_ring_for(t, t.accent)
+}
+
+pub fn ship_focus_ring(t: &Tokens) -> Hsla {
+    focus_ring_for(t, t.ship)
+}
+
+fn focus_ring_for(t: &Tokens, base: Hsla) -> Hsla {
+    const CONTRAST: f32 = 3.0;
+    let grounds = [
+        t.surface,
+        t.panel,
+        t.panel_2,
+        t.tints.q_card_bg,
+        t.tints.fail_card_bg,
+        t.accent_soft,
+        t.panel.blend(t.accent.opacity(0.1)),
+    ];
+    let passes = |c: Hsla| grounds.iter().all(|g| contrast(c, *g) >= CONTRAST);
+    if passes(base) {
+        return base;
+    }
+    let end = if t.is_light() { 0.0 } else { 1.0 };
+    toward(base, end, passes).unwrap_or(t.ink)
+}
+
+pub fn disabled_fill(t: &Tokens) -> Hsla {
+    t.edge
+}
+
+pub fn disabled_ink(t: &Tokens) -> Hsla {
+    const CONTRAST: f32 = 3.5;
+    let fill = disabled_fill(t);
+    if contrast(t.ink_dim, fill) >= CONTRAST {
+        return t.ink_dim;
+    }
+    let end = if t.is_light() { 0.0 } else { 1.0 };
+    toward(t.ink_dim, end, |c| contrast(c, fill) >= CONTRAST).unwrap_or(t.ink)
+}
