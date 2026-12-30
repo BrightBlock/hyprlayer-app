@@ -274,14 +274,14 @@ pub static STEPS: &[Step] = &[
         title: "Open your project’s Lead",
         body: concat!(
             "Each project on the rail has its own Lead. Open the project, then click Lead Engineer at the top of its ",
-            "panel to open its board: the Lead’s dock sits at the bottom. From anywhere in the project, ",
-            "{chord:lead.open} opens the Lead’s chat.\n\nThe project’s tile shows an amber count when the Lead, or ",
+            "panel to open the Lead’s chat over the board. From anywhere in the project, {chord:lead.open} ",
+            "opens it too.\n\nThe project’s tile shows an amber count when the Lead, or ",
             "one of its agents, needs you."
         ),
         try_it: Some(TryIt {
             signal: Signal::LeadOpened,
             waiting: "Click Lead Engineer in the project’s panel",
-            done: "The Lead’s dock is open",
+            done: "The Lead’s chat is open",
             prompt: None,
             prompt_label: None,
         }),
@@ -321,10 +321,10 @@ pub static STEPS: &[Step] = &[
         side: Side::Top,
         reveal: Reveal::ProjectBoard,
         needs: &[Need::Server, Need::Project, Need::Lead, Need::LeadStarted],
-        title: "Open the full chat",
+        title: "Go back to the full chat",
         body: concat!(
-            "The dock shows the Lead’s latest line. Click that line, or the arrow, to open the whole conversation with ",
-            "the Lead panel beside it.\n\nEsc shrinks it back to the dock."
+            "The dock shows the Lead’s latest line. Click that line, or the arrow, to bring back the chat you opened ",
+            "before, with the Lead panel beside it.\n\nEsc shrinks it back to the dock."
         ),
         try_it: Some(TryIt {
             signal: Signal::LeadExpanded,

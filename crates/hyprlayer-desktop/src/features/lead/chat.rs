@@ -91,7 +91,8 @@ impl Navigation {
         let opens = past.is_some()
             || seated.is_some()
             || lead.is_none()
-            || self.keeps_lead_draft(&project, cx);
+            || self.keeps_lead_draft(&project, cx)
+            || (lead.as_ref()).is_some_and(|l| self.lead_dock.read(cx).shows_emptied(l, cx));
         self.read_past_lead(past, cx);
         self.state.lead.set_expanded(&project, opens);
         self.save();

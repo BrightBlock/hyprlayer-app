@@ -16,6 +16,7 @@ use hyprlayer_core::{Harness, Stage, WorktreeMode};
 use hyprlayer_desktop::error::UiError;
 use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::navigation::Route;
+use hyprlayer_desktop::notify::{About, Target};
 use hyprlayer_desktop::state::merge_line::TestMergeState;
 use hyprlayer_e2e::desktop::{Shell, page, painted, sidebar_line};
 use hyprlayer_e2e::fake_gh::{self, FakePr, open_pr};
@@ -131,7 +132,7 @@ impl Github {
 
     fn aside(&self, sandbox: &Sandbox, files: &[(&str, &str)]) -> String {
         let git = |args: &[&str]| sandbox.git(&self.repo, args);
-        git(&["fetch", "--quiet", "origin", "main"]);
+        git(&["fetch", "--quiet", "--refmap=", "origin", "main"]);
         git(&["checkout", "--quiet", "--detach", "FETCH_HEAD"]);
         for (path, content) in files {
             std::fs::write(self.repo.join(path), content).expect("write aside file");
@@ -154,7 +155,7 @@ impl Github {
 
     fn remove_from_main(&self, sandbox: &Sandbox, path: &str) {
         let git = |args: &[&str]| sandbox.git(&self.repo, args);
-        git(&["fetch", "--quiet", "origin", "main"]);
+        git(&["fetch", "--quiet", "--refmap=", "origin", "main"]);
         git(&["checkout", "--quiet", "--detach", "FETCH_HEAD"]);
         git(&["rm", "--quiet", path]);
         git(&["commit", "--quiet", "--message", "Fix main"]);
@@ -4077,6 +4078,26 @@ fn gpui_merge_line() {
     shell.wait(SETTLE, |d| {
         d["shell"]["board"]["view"] == json!("board") && painted(d, &card0)
     });
+    shell.nav(|n, _, cx| n.go(Route::Home, cx));
+    shell.set_active(false);
+    hyprlayer_desktop::notify::click(Target {
+        workstream_id: ws[0].id.clone(),
+        about: About::MergeQueue {
+            project_path: project.clone(),
+        },
+    });
+    let (queue_shown, d_queue) = shell.wait(SETTLE, |d| {
+        d["shell"]["route"]["project"] == json!(project) && painted(d, &card0)
+    });
+    shell.next_frames(3);
+    let window = shell.bounds();
+    let in_view = (shell.bounds_of(&card0))
+        .is_some_and(|b| b.top() >= gpui::px(0.) && b.bottom() <= window.size.height);
+    j.guard(
+        "a click on the queue's notification brings the window forward on the board at that item",
+        queue_shown && in_view && shell.is_active(),
+        json!({ "shown": queue_shown, "inView": in_view, "view": d_queue["shell"]["board"]["view"] }),
+    );
     j.guard(
         "NeedsOk and stopped-queue first card appear under Needs you in Triage and Table",
         triage_needs_ok && table_needs_ok && table_stopped && triage_stopped,

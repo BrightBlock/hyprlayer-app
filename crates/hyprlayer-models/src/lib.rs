@@ -27,10 +27,11 @@ pub use agent_control::{
     ActionCount, ActionKind, AgentCaller, AgentControlLevel, AgentSignal, AgentStatusReport,
     AgentTask, AgentWhoami, ClaudeWorktreeAnswer, ClaudeWorktreeEvent, HostStats, LeadLaunch,
     LeadMemoryRequest, LeadQueueItem, LeadQueueState, LeadSend, LeadView, LeadWriteScope,
-    MessageDelivery, PendingPrompt, PermissionDecision, PlanStep, PrWakeUntil, PromptAnswer,
-    PromptOption, PtyAgent, PtyAgentContext, PtyAgentState, PtyAgentStatus, PtyControlOutcome,
-    RevealTarget, ScreenAsk, ScreenPrompt, SpawnPtyAgentRequest, SpawnSessionRequest, SpawnedAgent,
-    TOOL_TARGET_CHARS, UiRequest, WaitOutcome, WaitUntil, Wake, WakeCondition,
+    MessageDelivery, NoticeAbout, PendingPrompt, PermissionDecision, PlanStep, PrWakeUntil,
+    PromptAnswer, PromptOption, PtyAgent, PtyAgentContext, PtyAgentState, PtyAgentStatus,
+    PtyControlOutcome, RevealTarget, ScreenAsk, ScreenPrompt, SpawnPtyAgentRequest,
+    SpawnSessionRequest, SpawnedAgent, TOOL_TARGET_CHARS, UiRequest, WaitOutcome, WaitUntil, Wake,
+    WakeCondition,
 };
 pub use goal::{
     Goal, GoalBrief, GoalCheck, GoalCheckKind, GoalCheckOutcome, GoalCheckResult, GoalDetail,

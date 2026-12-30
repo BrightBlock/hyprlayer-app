@@ -23,7 +23,7 @@ use crate::store::{
 
 use super::context::{ContextMeter, LaunchId};
 use super::delivery::{INGRESS_CAPACITY, LiveAttachment, SessionAttachment, SessionDelivery};
-use super::glance::{ContextFate, GlanceFold, Glances};
+use super::glance::{self, ContextFate, GlanceFold, Glances};
 use super::sent_docs::SentDocs;
 use super::service::blocking;
 use super::workflow_bridge::{self, WorkflowChannel};
@@ -2112,18 +2112,17 @@ impl ActorState {
 impl ActorState {
     /// Tells every announced desktop an agent-spawned session is asking; a desktop streaming it skips this.
     fn announce_ask(&self, event: &SessionEvent) {
-        let body = match event {
-            SessionEvent::PermissionAsk { tool_name, .. } => tool_name.clone(),
-            SessionEvent::QuestionAsk { questions, .. } => questions
-                .first()
-                .map(|q| {
-                    if q.header.is_empty() {
-                        q.question.clone()
-                    } else {
-                        q.header.clone()
-                    }
-                })
-                .unwrap_or_default(),
+        let (need, body) = match event {
+            SessionEvent::PermissionAsk {
+                tool_name, input, ..
+            } => (
+                "needs permission",
+                glance::activity(tool_name, crate::tool_actions::parse_input(input).as_ref()),
+            ),
+            SessionEvent::QuestionAsk { questions, .. } => (
+                "has a question",
+                (questions.first().map(|q| q.question.clone())).unwrap_or_default(),
+            ),
             _ => return,
         };
         let (db, events) = (self.db.clone(), self.events.clone());
@@ -2149,11 +2148,12 @@ impl ActorState {
             let _ = events.send(RuntimeEvent::UiRequested {
                 request: UiRequest::Notify {
                     workstream_id,
-                    title: format!("{name} needs you"),
+                    title: format!("{name} {need}"),
                     body,
                     session_id: Some(session_id),
                     terminal_id: None,
                     from_lead: false,
+                    about: None,
                 },
             });
         });

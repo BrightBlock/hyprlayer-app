@@ -4,7 +4,7 @@ use std::path::Path;
 use hyprlayer_models::{
     ClientRef, LeadHandover, LeadHandoverUpdate, LeadMessage, LeadMessageDraft, LeadMessageReceipt,
     LeadMessageState, LeadParty, LeadPeer, LeadReview, LeadReviewDecision, LeadReviewReason,
-    LeadThread, LeadThreadBrief, PermissionMode, RuntimeEvent, UiRequest,
+    LeadThread, LeadThreadBrief, NoticeAbout, PermissionMode, RuntimeEvent, UiRequest,
 };
 
 use super::leads::LeadMessage as LeadTurn;
@@ -658,6 +658,9 @@ impl AgentControlService<'_> {
                 session_id: None,
                 terminal_id: None,
                 from_lead: false,
+                about: Some(NoticeAbout::Review {
+                    message_id: message.id.clone(),
+                }),
             },
         });
     }

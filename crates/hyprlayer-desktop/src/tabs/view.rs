@@ -741,7 +741,6 @@ impl Navigation {
                 };
                 let strip = splitter::handle(id.clone(), axis)
                     .absolute()
-                    .occlude()
                     .map(|el| match dir {
                         Dir::Row => el.top_0().bottom_0().left(zpx(-4.0)),
                         Dir::Col => el.left_0().right_0().top(zpx(-4.0)),

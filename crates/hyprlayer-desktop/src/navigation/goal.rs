@@ -98,6 +98,10 @@ impl Navigation {
             p.set(goal, n);
             cx.notify();
         });
+        self.show_goal(cx);
+    }
+
+    pub(crate) fn show_goal(&mut self, cx: &mut Context<Self>) {
         self.state.aside_view = AsideView::Goal;
         self.aside_view_chosen = true;
         self.reveal_aside();

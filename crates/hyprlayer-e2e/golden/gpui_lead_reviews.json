@@ -100,7 +100,14 @@
             "ask": [
               "Sent back by orders-api"
             ],
-            "listOpen": true
+            "listOpen": true,
+            "target": {
+              "about": {
+                "kind": "review",
+                "messageId": "$WORK"
+              },
+              "workstreamId": "$SHOP_WORKSTREAM"
+            }
           },
           "guard": "clicking the notification opens the asking project and its review",
           "ok": true

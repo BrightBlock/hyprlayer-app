@@ -225,6 +225,78 @@
         }
       ],
       "step": "a past Lead's chat is read while a newer one sits"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "byButton": [
+              {
+                "left": true,
+                "read": true,
+                "typed": true
+              },
+              {
+                "left": true,
+                "read": true,
+                "typed": true
+              }
+            ],
+            "bySidebarRow": [
+              {
+                "left": true,
+                "read": true,
+                "typed": true
+              },
+              {
+                "left": true,
+                "read": true,
+                "typed": true
+              }
+            ]
+          },
+          "guard": "by its button or the sidebar row, typing lands in the current Lead's draft with no click",
+          "ok": true
+        }
+      ],
+      "step": "the past Lead is read from the sessions list and left again, twice each way"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "back": true,
+            "cleared": true,
+            "header": true,
+            "noLeadYet": true,
+            "notice": true,
+            "picked": true,
+            "read": true,
+            "saysEnded": false,
+            "typed": true
+          },
+          "guard": "it says only that it was replaced, its header shows its own reply, and the button goes back to the draft",
+          "ok": true
+        }
+      ],
+      "step": "the chat just cleared is read before any new Lead starts"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "barClear": true,
+            "barSaid": "lead_disabled",
+            "barText": "E2E_BAR",
+            "opened": true,
+            "panelClear": true,
+            "panelSaid": true
+          },
+          "guard": "both say it is off, and stop saying so once it is on, with their texts kept",
+          "ok": true
+        }
+      ],
+      "step": "the Lead is turned off, asked from the panel and the ask bar, and turned on again"
     }
   ]
 }

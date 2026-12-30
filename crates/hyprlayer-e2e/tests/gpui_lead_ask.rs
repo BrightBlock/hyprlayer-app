@@ -1050,7 +1050,7 @@ fn gpui_lead_ask() {
         both && posted
             == [
                 pair("Driven: Build finished", "tests pass"),
-                pair("Driven: An agent needs you", "pick a database"),
+                pair("Driven: driven needs you", "pick a database"),
             ],
         json!({ "posted": posted }),
     );
@@ -1062,7 +1062,7 @@ fn gpui_lead_ask() {
         .handle()
         .block_on(client.send_user_message(
             child.clone(),
-            "E2E_ASK_UNSEEN".into(),
+            format!("E2E_ASK_UNSEEN\n{}", "\nline\n".repeat(80)),
             Vec::new(),
             None,
             None,
@@ -1073,13 +1073,70 @@ fn gpui_lead_ask() {
     let posted = notified_since(&d, from);
     j.guard(
         "an ask from a session no tab streams posts its workstream's needs-you naming its agent",
-        sent && told
-            && posted
-                == [pair(
-                    "Driven needs you",
-                    "driven is waiting for your input.",
-                )],
+        sent && told && posted == [pair("Driven: driven needs permission", "Bash · echo hi")],
         json!({ "posted": posted }),
+    );
+
+    j.step("clicked while another app is in front, that notification brings the window forward at the ask, even in a chat scrolled up");
+    let allow = |d: &Value| {
+        let rid = d["session"]["pendingPermission"]["requestId"].as_str();
+        format!("permission:{}:allow", rid.unwrap_or_default())
+    };
+    shell.nav(|n, _, cx| n.go(Route::Home, cx));
+    shell.set_active(false);
+    let target = shell.click_notification("Driven: driven needs permission");
+    let (opened, d) = shell.wait(SETTLE, |d| {
+        d["session"]["id"] == json!(child) && painted(d, &allow(d))
+    });
+    shell.next_frames(3);
+    let raised = shell.is_active();
+    let follows = |shell: &mut Shell| shell.dump()["session"]["following"] == true;
+    let mut following = vec![follows(&mut shell)];
+    let seen = shell.on_screen(&allow(&d), "transcript");
+    shell.chord("session.scrollTop");
+    shell.next_frames(3);
+    let hidden = !shell.on_screen(&allow(&d), "transcript");
+    shell.set_active(false);
+    shell.click_notification("Driven: driven needs permission");
+    shell.wait(PAINT, |_| false);
+    let back = shell.is_active() && shell.on_screen(&allow(&d), "transcript");
+    following.push(follows(&mut shell));
+    let tabs = tab_keys(&shell.dump())
+        .iter()
+        .filter(|k| **k == child)
+        .count();
+    shell.press_key("tab");
+    shell.press_key("enter");
+    let (answered, _) = shell.wait(SETTLE, |d| d["session"]["pendingPermission"].is_null());
+    shell.next_frames(2);
+    following.push(follows(&mut shell));
+    shell.type_text("E2E_NEXT");
+    let typed = shell.dump()["session"]["composer"]["text"].clone();
+    shell.clear_field();
+    shell.nav(|n, _, cx| n.go(Route::Home, cx));
+    shell.set_active(false);
+    shell.click_notification("Driven: driven needs permission");
+    let (reopened, _) = shell.wait(SETTLE, |d| {
+        d["session"]["id"] == json!(child) && painted(d, "composer:input")
+    });
+    shell.next_frames(3);
+    shell.type_text("E2E_LATE");
+    let late = shell.dump()["session"]["composer"]["text"].clone();
+    shell.clear_field();
+    j.guard(
+        "clicked again once the ask is answered, it opens the chat with the keyboard in the composer",
+        reopened && shell.is_active() && late == "E2E_LATE",
+        json!({ "reopened": reopened, "typed": late }),
+    );
+    j.guard(
+        "the chat follows its end after the click, after a click on it scrolled up, and after the answer",
+        following == [true; 3],
+        json!({ "following": following }),
+    );
+    j.guard(
+        "the ask is on screen with the keyboard on it, in one tab; answering it gives the keyboard back to the composer",
+        opened && raised && seen && hidden && back && tabs == 1 && answered && typed == "E2E_NEXT",
+        json!({ "target": target, "opened": opened, "raised": raised, "seen": seen, "hidden": hidden, "back": back, "tabs": tabs, "answered": answered, "typed": typed }),
     );
 
     let (ws_tab, watched_key) = (ws.clone(), watched.clone());
@@ -1133,6 +1190,60 @@ fn gpui_lead_ask() {
             && matches!(posted.as_slice(), [(title, body)] if title.ends_with(": Lead says") && body == "look here"),
         json!({ "note": lead(&d)["note"], "posted": posted }),
     );
+
+    j.step(
+        "a Lead's question, clicked while another app is in front, opens the panel at the question",
+    );
+    shell.nav(|n, _, cx| n.go(Route::Home, cx));
+    shell.set_active(false);
+    let from = notified(&shell.dump()).len();
+    goal_stub::control_for(&sandbox, &session, "ask-question", "");
+    let sent = io
+        .handle()
+        .block_on(client.send_user_message(
+            session.clone(),
+            "E2E_LEAD_ASKS".into(),
+            Vec::new(),
+            None,
+            None,
+            None,
+        ))
+        .is_ok();
+    let (told, d) = shell.wait(SETTLE, |d| notified(d).len() > from);
+    goal_stub::clear_for(&sandbox, &session, "ask-question");
+    let posted = notified_since(&d, from);
+    let title = posted.first().map(|(t, _)| t.clone()).unwrap_or_default();
+    let target = shell.click_notification(&title);
+    let option = |d: &Value| {
+        (d["painted"].as_array().into_iter().flatten())
+            .filter_map(Value::as_str)
+            .find(|p| p.starts_with("question:") && p.ends_with(":option:0"))
+            .map(str::to_string)
+    };
+    let (opened, d) = shell.wait(SETTLE, |d| phase(d) == "open" && option(d).is_some());
+    let on_board = d["shell"]["route"]["project"] == json!(project)
+        && d["shell"]["route"]["workstream"].is_null();
+    let raised = shell.is_active();
+    shell.press_key("tab");
+    shell.press_key("enter");
+    let submit = option(&d)
+        .map(|o| o.replace("option:0", "submit"))
+        .unwrap_or_default();
+    shell.click(&submit);
+    let (answered, _) = shell.wait(SETTLE, |d| option(d).is_none());
+    j.guard(
+        "the notification says what the Lead asks, and the click raises the window on the board with the panel open and the keyboard on the question",
+        sent && told && opened && on_board && raised && answered
+            && matches!(posted.as_slice(), [(title, body)] if title.ends_with(" has a question") && body == "Ship it?"),
+        json!({ "posted": posted, "target": target["about"]["kind"], "opened": opened, "onBoard": on_board, "raised": raised, "answered": answered }),
+    );
+    shell.click("lead-dock-minimize");
+    shell.wait(SETTLE, |d| phase(d) == "closed");
+    let (ws_tab, watched_key) = (ws.clone(), watched.clone());
+    shell.nav(move |n, _, cx| {
+        n.open_tab(&ws_tab, TabSpec::keyed(SESSION, watched_key, "watched"), cx)
+    });
+    shell.wait(SETTLE, |d| d["session"]["id"] == json!(watched));
     io.handle().block_on(async {
         for id in [child, watched.clone()] {
             let _ = client.kill_session(id).await;

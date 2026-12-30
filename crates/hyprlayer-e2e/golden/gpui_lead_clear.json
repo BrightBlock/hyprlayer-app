@@ -52,7 +52,7 @@
           "ok": true
         }
       ],
-      "step": "the next message comes from the ask bar, which has the keyboard"
+      "step": "the next message is typed in the panel, which stayed open with the keyboard in it"
     },
     {
       "guards": [

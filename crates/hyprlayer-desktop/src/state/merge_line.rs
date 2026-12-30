@@ -70,16 +70,6 @@ pub fn hold_label(hold: MergeHold) -> &'static str {
     }
 }
 
-pub fn stop_label(stop: MergeStop, target: &str) -> String {
-    match stop {
-        MergeStop::TargetChanged => format!("{target} changed"),
-        MergeStop::TargetFails => format!("{target} fails its check"),
-        MergeStop::CheckBroken => "Check can't run".to_string(),
-        MergeStop::GithubQueue => "GitHub's merge queue is on".to_string(),
-        MergeStop::CheckChanged => "Check changed".to_string(),
-    }
-}
-
 pub fn block_label(block: MergeBlock) -> &'static str {
     match block {
         MergeBlock::NeedsReview => "Needs review",
@@ -357,7 +347,7 @@ pub fn merge_foot(matched: EntryMatch<'_>, now_ms: f64) -> MergeCardFoot {
                 ..
             } => {
                 return MergeCardFoot {
-                    text: stop_label(MergeStop::TargetFails, &line.target),
+                    text: MergeStop::TargetFails.label(&line.target),
                     detail: None,
                     tone: MergeCardTone::Bad,
                     right: MergeCardRight::Pr(entry.pr_number),
@@ -372,7 +362,7 @@ pub fn merge_foot(matched: EntryMatch<'_>, now_ms: f64) -> MergeCardFoot {
                 ..
             } => {
                 return MergeCardFoot {
-                    text: stop_label(*stop, &line.target),
+                    text: stop.label(&line.target),
                     detail: (*stop == MergeStop::CheckChanged && !detail.is_empty())
                         .then(|| detail.clone()),
                     tone: MergeCardTone::Bad,

@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 
 use hyprlayer_models::{
     AgentCaller, AgentControlLevel, MergeApproval, MergeJoinPreview, MergeLine, MergeMethod,
-    MergePlace, MergePlaces, MergeRefusal, RuntimeEvent, Session, WorkstreamStatus,
+    MergePlace, MergePlaces, MergeRefusal, NoticeAbout, RuntimeEvent, Session, UiRequest,
+    WorkstreamStatus,
 };
 
 use super::HyprlayerRuntime;
@@ -566,12 +567,27 @@ impl MergeLineService<'_> {
             return Err(CoreError::RuntimeStopped);
         }
         let (db, path) = (self.runtime.db.clone(), project_path.to_string());
-        let (out, changed) =
+        let (out, changed, asks) =
             blocking(move || db.edit_merge_lines(&path, check.as_deref(), edit)).await?;
         for target in changed {
             let _ = self.runtime.events.send(RuntimeEvent::MergeLineChanged {
                 project_path: project_path.to_string(),
                 target,
+            });
+        }
+        for ask in asks {
+            let _ = self.runtime.events.send(RuntimeEvent::UiRequested {
+                request: UiRequest::Notify {
+                    workstream_id: ask.workstream_id,
+                    title: ask.title.into(),
+                    body: ask.body,
+                    session_id: None,
+                    terminal_id: None,
+                    from_lead: false,
+                    about: Some(NoticeAbout::MergeQueue {
+                        project_path: project_path.to_string(),
+                    }),
+                },
             });
         }
         Ok(out)

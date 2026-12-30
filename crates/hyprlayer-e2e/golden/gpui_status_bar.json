@@ -251,15 +251,27 @@
       "guards": [
         {
           "evidence": {
+            "copied": true,
+            "copiedTip": true,
+            "hoverHasFull": true,
+            "resetTip": true
+          },
+          "guard": "with stats off, hovering the branch shows the full name and clicking copies the full name with Copied feedback",
+          "ok": true
+        }
+      ],
+      "step": "hovering the status bar branch shows its full name and clicking copies it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "cases": [
               {
+                "branchKept": true,
                 "branchReadable": true,
-                "countsShown": true,
                 "inside": true,
-                "labelNameShown": true,
-                "labelShown": true,
-                "labelTruncated": true,
-                "modelReadable": true,
+                "modelKept": true,
                 "overlaps": [],
                 "shown": [
                   "status-branch",
@@ -272,17 +284,32 @@
                   "status-sync"
                 ],
                 "sidebarCollapsed": false,
-                "swapShown": true,
-                "width": 1360.0
+                "width": 1400.0
               },
               {
+                "branchKept": true,
                 "branchReadable": true,
-                "countsShown": false,
                 "inside": true,
-                "labelNameShown": true,
-                "labelShown": true,
-                "labelTruncated": true,
-                "modelReadable": true,
+                "modelKept": true,
+                "overlaps": [],
+                "shown": [
+                  "status-branch",
+                  "status-diff",
+                  "status:ctx",
+                  "status:permission",
+                  "status:model",
+                  "status:effort",
+                  "scripts-button",
+                  "status-sync"
+                ],
+                "sidebarCollapsed": false,
+                "width": 1280.0
+              },
+              {
+                "branchKept": true,
+                "branchReadable": true,
+                "inside": true,
+                "modelKept": true,
                 "overlaps": [],
                 "shown": [
                   "status-branch",
@@ -294,39 +321,13 @@
                   "status-sync"
                 ],
                 "sidebarCollapsed": false,
-                "swapShown": true,
-                "width": 1210.0
+                "width": 1180.0
               },
               {
+                "branchKept": true,
                 "branchReadable": true,
-                "countsShown": false,
                 "inside": true,
-                "labelNameShown": false,
-                "labelShown": true,
-                "labelTruncated": false,
-                "modelReadable": true,
-                "overlaps": [],
-                "shown": [
-                  "status-branch",
-                  "status:ctx",
-                  "status:permission",
-                  "status:model",
-                  "status:effort",
-                  "scripts-button",
-                  "status-sync"
-                ],
-                "sidebarCollapsed": false,
-                "swapShown": true,
-                "width": 1135.0
-              },
-              {
-                "branchReadable": true,
-                "countsShown": false,
-                "inside": true,
-                "labelNameShown": false,
-                "labelShown": true,
-                "labelTruncated": false,
-                "modelReadable": true,
+                "modelKept": true,
                 "overlaps": [],
                 "shown": [
                   "status-branch",
@@ -337,17 +338,13 @@
                   "status-sync"
                 ],
                 "sidebarCollapsed": false,
-                "swapShown": true,
-                "width": 1015.0
+                "width": 1000.0
               },
               {
+                "branchKept": true,
                 "branchReadable": true,
-                "countsShown": false,
                 "inside": true,
-                "labelNameShown": false,
-                "labelShown": false,
-                "labelTruncated": false,
-                "modelReadable": true,
+                "modelKept": true,
                 "overlaps": [],
                 "shown": [
                   "status-branch",
@@ -358,17 +355,13 @@
                   "status-sync"
                 ],
                 "sidebarCollapsed": false,
-                "swapShown": false,
                 "width": 740.0
               },
               {
+                "branchKept": true,
                 "branchReadable": true,
-                "countsShown": false,
                 "inside": true,
-                "labelNameShown": false,
-                "labelShown": false,
-                "labelTruncated": false,
-                "modelReadable": true,
+                "modelKept": true,
                 "overlaps": [],
                 "shown": [
                   "status-branch",
@@ -378,17 +371,13 @@
                   "status-sync"
                 ],
                 "sidebarCollapsed": true,
-                "swapShown": false,
                 "width": 520.0
               },
               {
+                "branchKept": true,
                 "branchReadable": true,
-                "countsShown": false,
                 "inside": true,
-                "labelNameShown": false,
-                "labelShown": false,
-                "labelTruncated": false,
-                "modelReadable": true,
+                "modelKept": true,
                 "overlaps": [],
                 "shown": [
                   "status-branch",
@@ -398,16 +387,15 @@
                   "status-sync"
                 ],
                 "sidebarCollapsed": true,
-                "swapShown": false,
                 "width": 480.0
               }
             ]
           },
-          "guard": "a 29-character server name keeps at least 6 chars or drops the name with its separator, keeps branch >= 40px, and never spills past the edge",
+          "guard": "with stats on, model never shrinks because of stats, branch keeps >= 120px while stats show or matches stats off, and nothing spills past the edge",
           "ok": true
         }
       ],
-      "step": "with server stats on and a 29-character server name, nothing runs past the bar edge and the branch stays readable"
+      "step": "with server stats on and a long branch, model never shrinks because of stats and branch keeps at least 120px while stats show"
     },
     {
       "guards": [
@@ -433,6 +421,99 @@
         }
       ],
       "step": "the server stats agent count matches Home for an idle chat and for a working CLI agent"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "branchCopiedOn": true,
+            "branchCopiedTipOn": true,
+            "branchHoverOn": true,
+            "cases": [
+              {
+                "branchKept": true,
+                "inside": true,
+                "modelKept": true,
+                "overlaps": [],
+                "tooltipFull": true,
+                "width": 1400.0
+              },
+              {
+                "branchKept": true,
+                "inside": true,
+                "modelKept": true,
+                "overlaps": [],
+                "tooltipFull": true,
+                "width": 1280.0
+              },
+              {
+                "branchKept": true,
+                "inside": true,
+                "modelKept": true,
+                "overlaps": [],
+                "tooltipFull": true,
+                "width": 1180.0
+              },
+              {
+                "branchKept": true,
+                "inside": true,
+                "modelKept": true,
+                "overlaps": [],
+                "tooltipFull": true,
+                "width": 1000.0
+              }
+            ],
+            "noFlicker": true,
+            "order": [
+              [
+                true,
+                true,
+                true,
+                true,
+                true
+              ],
+              [
+                false,
+                true,
+                true,
+                true,
+                true
+              ],
+              [
+                false,
+                false,
+                true,
+                true,
+                true
+              ],
+              [
+                false,
+                false,
+                false,
+                true,
+                true
+              ],
+              [
+                false,
+                false,
+                false,
+                false,
+                true
+              ],
+              [
+                false,
+                false,
+                false,
+                false,
+                false
+              ]
+            ]
+          },
+          "guard": "branch keeps >= 120px and model stays uncut while stats show, meters drop whole in order, branch hover/copy works with stats on, tooltip stays full, and dragging across an edge does not flicker",
+          "ok": true
+        }
+      ],
+      "step": "as the bar narrows, stats give way whole in order (counts, swap, memory, CPU, server name) without flickering or cutting branch or model more than stats off"
     }
   ]
 }

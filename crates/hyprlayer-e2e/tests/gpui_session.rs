@@ -168,6 +168,7 @@ impl Run {
             compacting: false,
             agents: None,
             letters: None,
+            replaced: false,
         };
         rows::build(&folded.items, None, None, ctx).rows
     }

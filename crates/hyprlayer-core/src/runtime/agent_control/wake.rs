@@ -922,6 +922,7 @@ fn notify_lead_relaunch_failed(
             session_id: Some(session_id.to_string()),
             terminal_id: None,
             from_lead: true,
+            about: None,
         },
     });
 }
@@ -1371,7 +1372,7 @@ impl Waiter {
                 };
                 let label = session_label(&session);
                 if let Err(e) = control
-                    .admit_hop(session_id, &session.workstream_id, &label)
+                    .admit_hop(&self.caller, &session.workstream_id, &label)
                     .await
                 {
                     tracing::warn!("wake {id}: dropped for session {session_id}: {e}");
@@ -1432,7 +1433,7 @@ impl Waiter {
                 }
                 if let Err(e) = control
                     .admit_hop(
-                        terminal_id,
+                        &self.caller,
                         &snapshot.agent.workstream_id,
                         &snapshot.agent.engine_id,
                     )

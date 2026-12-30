@@ -1,3 +1,37 @@
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Target {
+    pub workstream_id: String,
+    pub about: About,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum About {
+    Workstream,
+    Session { session_id: String },
+    Terminal { terminal_id: String },
+    Goal { session_id: String },
+    Review { message_id: String },
+    MergeQueue { project_path: String },
+}
+
+impl From<hyprlayer_models::NoticeAbout> for About {
+    fn from(about: hyprlayer_models::NoticeAbout) -> Self {
+        use hyprlayer_models::NoticeAbout;
+        match about {
+            NoticeAbout::Session { session_id } => Self::Session { session_id },
+            NoticeAbout::Terminal { terminal_id } => Self::Terminal { terminal_id },
+            NoticeAbout::Review { message_id } => Self::Review { message_id },
+            NoticeAbout::MergeQueue { project_path } => Self::MergeQueue { project_path },
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refused {
     Denied,
@@ -18,20 +52,19 @@ pub fn send(
     identifier: &str,
     title: &str,
     body: &str,
-    workstream_id: Option<&str>,
+    target: Option<Target>,
 ) -> Result<(), Refused> {
-    imp::send(identifier, title, body, workstream_id)
+    imp::send(identifier, title, body, target)
 }
 
-static CLICKS: std::sync::LazyLock<tokio::sync::broadcast::Sender<String>> =
+static CLICKS: std::sync::LazyLock<tokio::sync::broadcast::Sender<Target>> =
     std::sync::LazyLock::new(|| tokio::sync::broadcast::channel(16).0);
 
-fn click_tx() -> &'static tokio::sync::broadcast::Sender<String> {
+fn click_tx() -> &'static tokio::sync::broadcast::Sender<Target> {
     &CLICKS
 }
 
-/// Subscribes to clicked notifications carrying a workstream id.
-pub fn clicks() -> tokio::sync::broadcast::Receiver<String> {
+pub fn clicks() -> tokio::sync::broadcast::Receiver<Target> {
     click_tx().subscribe()
 }
 
@@ -40,44 +73,34 @@ pub fn clicks() -> tokio::sync::broadcast::Receiver<String> {
 const ROUTE_WINDOW: std::time::Duration = std::time::Duration::from_secs(15);
 
 #[cfg(windows)]
-static INTENT: std::sync::Mutex<Option<(String, std::time::Instant)>> = std::sync::Mutex::new(None);
+static INTENT: std::sync::Mutex<Option<(Target, std::time::Instant)>> = std::sync::Mutex::new(None);
 
-/// `onFocusChanged`: on Windows, the window gaining focus opens the last post's workstream.
 pub fn window_focused() {
     #[cfg(windows)]
-    if let Some((ws, at)) = INTENT.lock().ok().and_then(|mut intent| intent.take())
+    if let Some((target, at)) = INTENT.lock().ok().and_then(|mut intent| intent.take())
         && at.elapsed() <= ROUTE_WINDOW
     {
-        click_workstream(ws);
+        click(target);
     }
 }
 
-/// Delivers a notification click to open its workstream.
+pub fn click(target: Target) {
+    if !target.workstream_id.is_empty() {
+        let _ = click_tx().send(target);
+    }
+}
+
 pub fn click_workstream(workstream_id: impl Into<String>) {
-    let id = workstream_id.into();
-    if !id.is_empty() {
-        let _ = click_tx().send(id);
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn request_id(nanos: u128, workstream_id: Option<&str>) -> String {
-    match workstream_id {
-        Some(ws) if !ws.is_empty() => format!("hyprlayer:{nanos}:ws:{ws}"),
-        _ => format!("hyprlayer-{nanos}"),
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn workstream_from_request_id(id: &str) -> Option<&str> {
-    id.split_once(":ws:")
-        .map(|(_, ws)| ws)
-        .filter(|ws| !ws.is_empty())
+    click(Target {
+        workstream_id: workstream_id.into(),
+        about: About::Workstream,
+    });
 }
 
 #[cfg(target_os = "macos")]
 mod imp {
-    use std::sync::{Once, mpsc};
+    use std::collections::VecDeque;
+    use std::sync::{Mutex, Once, mpsc};
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     use block2::{DynBlock, RcBlock};
@@ -93,6 +116,22 @@ mod imp {
     };
 
     const REPLY: Duration = Duration::from_secs(10);
+    const KEPT: usize = 256;
+
+    // WHY: the center hands back only the request's identifier; the target stays here, typed.
+    static POSTED: Mutex<VecDeque<(String, Target)>> = Mutex::new(VecDeque::new());
+
+    fn keep(id: &str, target: Target) {
+        if let Ok(mut posted) = POSTED.lock() {
+            posted.truncate(KEPT - 1);
+            posted.push_front((id.to_string(), target));
+        }
+    }
+
+    fn posted(id: &str) -> Option<Target> {
+        let posted = POSTED.lock().ok()?;
+        (posted.iter().find(|(of, _)| of == id)).map(|(_, target)| target.clone())
+    }
 
     define_class!(
         // SAFETY: NSObject has no subclassing requirements and `Delegate` has no `Drop`.
@@ -127,8 +166,8 @@ mod imp {
                 let dismissed = unsafe { UNNotificationDismissActionIdentifier }.to_string();
                 if response.actionIdentifier().to_string() != dismissed {
                     let id = response.notification().request().identifier().to_string();
-                    if let Some(ws) = super::workstream_from_request_id(&id) {
-                        super::click_workstream(ws);
+                    if let Some(target) = posted(&id) {
+                        super::click(target);
                     }
                 }
                 handler.call(());
@@ -144,7 +183,7 @@ mod imp {
         }
     }
 
-    use super::Refused;
+    use super::{Refused, Target};
 
     fn describe(error: *mut NSError) -> String {
         // SAFETY: the center passes null or a live NSError for the handler's duration.
@@ -162,7 +201,7 @@ mod imp {
         _identifier: &str,
         title: &str,
         body: &str,
-        workstream_id: Option<&str>,
+        target: Option<Target>,
     ) -> Result<(), Refused> {
         // An unbundled binary has no identity, and the center raises when one asks for it.
         if NSBundle::mainBundle().bundleIdentifier().is_none() {
@@ -201,7 +240,11 @@ mod imp {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
-        let id = NSString::from_str(&super::request_id(nanos, workstream_id));
+        let id = format!("hyprlayer-{nanos}");
+        if let Some(target) = target {
+            keep(&id, target);
+        }
+        let id = NSString::from_str(&id);
         let request =
             UNNotificationRequest::requestWithIdentifier_content_trigger(&id, &content, None);
         let (tx, rx) = mpsc::channel();
@@ -226,7 +269,7 @@ mod imp {
         core::HSTRING,
     };
 
-    use super::Refused;
+    use super::{Refused, Target};
 
     const POWERSHELL_AUMID: &str =
         r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe";
@@ -250,10 +293,10 @@ mod imp {
         identifier: &str,
         title: &str,
         body: &str,
-        workstream_id: Option<&str>,
+        target: Option<Target>,
     ) -> Result<(), Refused> {
-        if let (Some(ws), Ok(mut intent)) = (workstream_id, super::INTENT.lock()) {
-            *intent = Some((ws.to_string(), std::time::Instant::now()));
+        if let (Some(target), Ok(mut intent)) = (target, super::INTENT.lock()) {
+            *intent = Some((target, std::time::Instant::now()));
         }
         // WHY: Windows drops a toast whose AUMID nothing registered; unregistered builds use PowerShell's.
         let aumid = if windows_registry::CLASSES_ROOT
@@ -287,25 +330,41 @@ mod imp {
 
 #[cfg(all(unix, not(target_os = "macos")))]
 mod imp {
-    use super::Refused;
+    use std::borrow::Cow;
+
+    use super::{Refused, Target};
+
+    // WHY: a service with this capability reads the body as markup, and agents write what is in it.
+    fn plain(body: &str) -> Cow<'_, str> {
+        let marks_up =
+            notify_rust::get_capabilities().is_ok_and(|can| can.iter().any(|c| c == "body-markup"));
+        match marks_up {
+            true => body
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;")
+                .into(),
+            false => body.into(),
+        }
+    }
 
     pub fn send(
         _identifier: &str,
         title: &str,
         body: &str,
-        workstream_id: Option<&str>,
+        target: Option<Target>,
     ) -> Result<(), Refused> {
         let mut toast = notify_rust::Notification::new();
-        toast.appname("Hyprlayer").summary(title).body(body);
-        if workstream_id.is_some() {
+        toast.appname("Hyprlayer").summary(title).body(&plain(body));
+        if target.is_some() {
             toast.action("default", "Open");
         }
         let handle = toast.show().map_err(|e| Refused::Failed(e.to_string()))?;
-        if let Some(ws) = workstream_id.map(str::to_string) {
+        if let Some(target) = target {
             std::thread::spawn(move || {
                 handle.wait_for_action(|action| {
                     if action == "default" {
-                        super::click_workstream(ws);
+                        super::click(target);
                     }
                 });
             });
