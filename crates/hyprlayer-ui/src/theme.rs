@@ -697,6 +697,14 @@ pub fn scrim(cx: &App) -> Hsla {
 }
 
 pub fn focus_ring(t: &Tokens) -> Hsla {
+    focus_ring_for(t, t.accent)
+}
+
+pub fn ship_focus_ring(t: &Tokens) -> Hsla {
+    focus_ring_for(t, t.ship)
+}
+
+fn focus_ring_for(t: &Tokens, base: Hsla) -> Hsla {
     const CONTRAST: f32 = 3.0;
     let grounds = [
         t.surface,
@@ -708,11 +716,11 @@ pub fn focus_ring(t: &Tokens) -> Hsla {
         t.panel.blend(t.accent.opacity(0.1)),
     ];
     let passes = |c: Hsla| grounds.iter().all(|g| contrast(c, *g) >= CONTRAST);
-    if passes(t.accent) {
-        return t.accent;
+    if passes(base) {
+        return base;
     }
     let end = if t.is_light() { 0.0 } else { 1.0 };
-    toward(t.accent, end, passes).unwrap_or(t.ink)
+    toward(base, end, passes).unwrap_or(t.ink)
 }
 
 pub fn disabled_fill(t: &Tokens) -> Hsla {

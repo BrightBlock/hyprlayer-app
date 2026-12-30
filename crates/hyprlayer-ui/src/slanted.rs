@@ -65,8 +65,15 @@ pub(crate) fn is_auto_focus(handle: &FocusHandle, cx: &App) -> bool {
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SlantTone {
+    Accent,
+    Ship,
+}
+
 #[derive(Clone)]
 struct SlantSpec {
+    tone: SlantTone,
     inert: bool,
     tab_stop: bool,
     default_height: f32,
@@ -158,12 +165,32 @@ impl ButtonFrame {
     }
 
     pub fn slanted(id: impl Into<ElementId>, default_height: f32, inert: bool, cx: &App) -> Self {
+        Self::slanted_with(id, SlantTone::Accent, default_height, inert, cx)
+    }
+
+    pub fn slanted_ship(
+        id: impl Into<ElementId>,
+        default_height: f32,
+        inert: bool,
+        cx: &App,
+    ) -> Self {
+        Self::slanted_with(id, SlantTone::Ship, default_height, inert, cx)
+    }
+
+    fn slanted_with(
+        id: impl Into<ElementId>,
+        tone: SlantTone,
+        default_height: f32,
+        inert: bool,
+        cx: &App,
+    ) -> Self {
         let mut interactivity = Interactivity::default();
         interactivity.element_id = Some(id.into());
         let mut frame = Self {
             interactivity,
             children: Vec::new(),
             slant: Some(SlantSpec {
+                tone,
                 inert,
                 tab_stop: true,
                 default_height,
@@ -229,10 +256,11 @@ impl ButtonFrame {
             return;
         };
         let t = tokens(cx);
-        self.interactivity.base_style.text.color = Some(if spec.inert {
-            faded_ink(&t)
-        } else {
-            t.accent_ink
+        self.interactivity.base_style.text.color = Some(match (spec.tone, spec.inert) {
+            (SlantTone::Accent, true) => faded_ink(&t),
+            (SlantTone::Accent, false) => t.accent_ink,
+            (SlantTone::Ship, true) => t.ship.opacity(0.5),
+            (SlantTone::Ship, false) => t.ship,
         });
         self.interactivity.base_style.mouse_cursor =
             (!spec.inert).then_some(CursorStyle::PointingHand);
@@ -251,15 +279,38 @@ fn pressed_fill(t: &Tokens) -> Hsla {
     }
 }
 
-fn fill_color(t: &Tokens, inert: bool, pressed: bool, hovered: bool) -> Hsla {
-    if inert {
-        theme::disabled_fill(t)
-    } else if pressed {
-        pressed_fill(t)
-    } else if hovered {
-        t.accent_hover
-    } else {
-        t.accent
+fn fill_color(t: &Tokens, tone: SlantTone, inert: bool, pressed: bool, hovered: bool) -> Hsla {
+    match tone {
+        SlantTone::Accent => {
+            if inert {
+                theme::disabled_fill(t)
+            } else if pressed {
+                pressed_fill(t)
+            } else if hovered {
+                t.accent_hover
+            } else {
+                t.accent
+            }
+        }
+        SlantTone::Ship => {
+            let alpha = if inert {
+                0.075
+            } else if pressed {
+                0.32
+            } else if hovered {
+                0.25
+            } else {
+                0.15
+            };
+            t.ship.opacity(alpha)
+        }
+    }
+}
+
+fn border_color(t: &Tokens, tone: SlantTone, inert: bool) -> Option<Hsla> {
+    match tone {
+        SlantTone::Accent => None,
+        SlantTone::Ship => Some(t.ship.opacity(if inert { 0.25 } else { 0.5 })),
     }
 }
 
@@ -324,6 +375,31 @@ fn add_offset_contour(path: &mut PathBuilder, x0: f32, x1: f32, y0: f32, y1: f32
     path.line_to(point(px(x1 - s - dt + ds), by));
     path.line_to(point(px(x0 - dt - ds), by));
     path.close();
+}
+
+fn paint_slanted_border(bounds: Bounds<Pixels>, color: Hsla, window: &mut Window) {
+    let scale = window.scale_factor();
+    let snap = |v: f32| (v * scale).round() / scale;
+    let (x0, x1) = (
+        snap(f32::from(bounds.left())),
+        snap(f32::from(bounds.right())),
+    );
+    let (y0, y1) = (
+        snap(f32::from(bounds.top())),
+        snap(f32::from(bounds.bottom())),
+    );
+    let (w, h) = (x1 - x0, y1 - y0);
+    if w <= 0.0 || h <= 0.0 {
+        return;
+    }
+    let s = (h * SLANT_TAN).min(w * 0.45);
+    let stroke = snap(1.0_f32.max(1.0 / scale));
+    let mut path = PathBuilder::fill();
+    add_offset_contour(&mut path, x0, x1, y0, y1, s, 0.0);
+    add_offset_contour(&mut path, x0, x1, y0, y1, s, -stroke);
+    if let Ok(path) = path.build() {
+        window.paint_path(path, color);
+    }
 }
 
 fn paint_focus_ring(bounds: Bounds<Pixels>, color: Hsla, window: &mut Window) {
@@ -654,7 +730,7 @@ impl Element for ButtonFrame {
             let t = tokens(cx);
             if visible {
                 let alpha = self.interactivity.base_style.opacity.unwrap_or(1.0);
-                let fill = fill_color(&t, spec.inert, pressed, hovered).opacity(alpha);
+                let fill = fill_color(&t, spec.tone, spec.inert, pressed, hovered).opacity(alpha);
                 let text = self
                     .interactivity
                     .base_style
@@ -662,8 +738,15 @@ impl Element for ButtonFrame {
                     .color
                     .unwrap_or(t.accent_ink);
                 let slant = paint_parallelogram(bounds, fill, window);
+                if let Some(border) = border_color(&t, spec.tone, spec.inert) {
+                    paint_slanted_border(bounds, border.opacity(alpha), window);
+                }
                 let ring = focused.then(|| {
-                    let color = theme::focus_ring(&t).opacity(alpha);
+                    let base = match spec.tone {
+                        SlantTone::Accent => theme::focus_ring(&t),
+                        SlantTone::Ship => theme::ship_focus_ring(&t),
+                    };
+                    let color = base.opacity(alpha);
                     paint_focus_ring(bounds, color, window);
                     color
                 });
