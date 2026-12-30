@@ -42,15 +42,17 @@ few agents yourself, but it's a pain. This works out of the box.
 
 ## Built-in MCP server
 
-Hyprlayer has an MCP server built in, and that's how the Lead controls the app. Your other agents can
-use it too. A Claude Code agent can hand a piece of work to Codex and check on it. You choose how much
+Hyprlayer has an MCP server built in, and that's how the Lead controls the app. Other agents can use
+it too. A Claude Code agent can hand a piece of work to Codex and check on it. You choose how much
 they can do: Off, Read, or Full.
 
 ## Knowledge graph
 
-Research, plans, PRs, and handoffs are files that link to each other with `related` tags, and together
-they make up a graph. Any agent or teammate can read it, so Codex can pick up what Claude Code learned.
-The files live in git by default, or in Obsidian, Notion, or Anytype.
+Research, plans, PRs, and handoffs link to each other, and together they make up a graph. Any agent
+or teammate can read it, so Codex can pick up what Claude Code learned.
+
+They live in git by default, or in Obsidian. You can also keep them in Notion or Anytype, but those
+don't show up in the graph.
 
 ## Install
 
