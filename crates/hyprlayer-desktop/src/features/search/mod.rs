@@ -405,10 +405,7 @@ impl SearchPalette {
                     }
                 }
                 Pick::Workstream { project, id } => nav.go(Route::workstream(&project, &id), cx),
-                Pick::Agent { project, session } => {
-                    nav.go(Route::workstream(&project, &session.workstream_id), cx);
-                    nav.select_listed_session(&session, cx);
-                }
+                Pick::Agent { project, session } => nav.open_listed_session(&session, &project, cx),
                 // `openDocPreviewTab` in the shown workstream; anywhere else the Library opens it.
                 Pick::Doc { id, title } => match nav.route.item().map(str::to_string) {
                     Some(ws) => {

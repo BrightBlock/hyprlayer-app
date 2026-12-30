@@ -10,6 +10,7 @@ use hyprlayer_models::{GoalStep, UiRequest};
 
 use crate::features::goals::notice::{self, Change};
 use crate::features::session::store;
+use crate::features::session::tab::SessionTab;
 use crate::features::terminal::TerminalView;
 use crate::navigation::Navigation;
 use crate::notifications::{self, Source};
@@ -123,13 +124,14 @@ impl Navigation {
     /// `isSessionVisible`: the window has focus and a shown tab of the workstream holds it.
     fn session_visible(&self, session: &str, workstream: &str, cx: &App) -> bool {
         notifications::window_active(cx)
-            && self.state.tabs.get(workstream).is_some_and(|tabs| {
+            && (self.state.tabs.get(workstream).is_some_and(|tabs| {
                 tabs.tabs.iter().any(|tab| {
                     tab.spec.kind == SESSION
                         && tab.spec.key.as_deref() == Some(session)
-                        && self.shows(workstream, tab.id)
+                        && self.shows(workstream, tab.id, cx)
                 })
-            })
+            }) || (self.lead_main_view(cx).and_then(|v| SessionTab::of(&v)))
+                .is_some_and(|chat| chat.read(cx).session_id() == Some(session)))
     }
 
     /// `isStreamingSession`: an open model of it, in a tab or the Lead's dock.

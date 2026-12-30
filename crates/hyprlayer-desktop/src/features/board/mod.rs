@@ -1026,10 +1026,7 @@ impl BoardView {
                     .and_then(|live| live.session)
             });
             let _ = nav.update(cx, |n, cx| {
-                n.open_workstream(&id, cx);
-                if let Some(session) = session {
-                    n.select_session_tab(&id, &session, Stage::General, cx);
-                }
+                n.open_agent(&id, session.as_deref(), cx);
             });
         }
     }

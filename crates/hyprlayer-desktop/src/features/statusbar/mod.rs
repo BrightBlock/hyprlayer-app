@@ -297,10 +297,12 @@ impl Navigation {
         }
         let mut sync_chrome = 9.0;
         if !practice {
-            sync_chrome +=
-                crate::features::session_extras::sessions::button_width(workstream, cx, |text| {
-                    measure_text(text, Type::Meta, None, window)
-                });
+            sync_chrome += crate::features::session_extras::sessions::button_width(
+                self,
+                workstream,
+                cx,
+                |text| measure_text(text, Type::Meta, None, window),
+            );
         }
         if outdated && !practice {
             sync_chrome += 8.0
@@ -336,7 +338,9 @@ impl Navigation {
         };
         let workstream = (!practice).then(|| self.scripts_workstream(cx)).flatten();
         let sessions = (!practice)
-            .then(|| crate::features::session_extras::sessions::button(workstream.as_deref(), cx))
+            .then(|| {
+                crate::features::session_extras::sessions::button(self, workstream.as_deref(), cx)
+            })
             .flatten();
         let controls = (!practice).then(|| {
             let props = self.session_controls_props(cx);

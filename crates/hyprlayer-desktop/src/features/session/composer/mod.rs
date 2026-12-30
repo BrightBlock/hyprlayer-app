@@ -112,6 +112,12 @@ pub fn suggested_doc_kind(stage: Stage) -> Option<DocType> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Panel {
+    Current,
+    Past,
+}
+
 impl EventEmitter<ComposerEvent> for Composer {}
 
 pub type LibraryDump = std::rc::Rc<dyn Fn(&App) -> Option<Value>>;
@@ -124,7 +130,7 @@ pub struct Composer {
     /// What the tab's status-bar picks start on, read at the start; with none, Settings.
     launch: Option<LaunchFor>,
     starting: bool,
-    leads: bool,
+    panel: Option<Panel>,
     attempt: Option<input::Attempt>,
     clearing: bool,
     after_clear: Option<Timing>,
@@ -234,7 +240,10 @@ impl Composer {
                     }
                 }),
                 cx.observe(&slash, |_, _, cx| cx.notify()),
-                cx.observe(&settings, |_, _, cx| cx.notify()),
+                cx.observe_in(&settings, window, |this, _, window, cx| {
+                    this.follow_hint(window, cx);
+                    cx.notify();
+                }),
                 cx.subscribe(&connection, |this, _, notice: &connection::Notice, cx| {
                     if matches!(notice, connection::Notice::Connected) {
                         this.reconnected(cx);
@@ -246,7 +255,7 @@ impl Composer {
             stage,
             launch: None,
             starting: false,
-            leads: false,
+            panel: None,
             attempt: None,
             clearing: false,
             after_clear: None,
@@ -411,16 +420,26 @@ impl Composer {
         }
     }
 
-    pub fn set_leads(&mut self, leads: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.leads = leads;
+    pub fn set_panel(&mut self, panel: Option<Panel>, window: &mut Window, cx: &mut Context<Self>) {
+        self.panel = panel;
+        self.follow_hint(window, cx);
+    }
+
+    fn follow_hint(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let hint = self.hint(cx);
         self.input
             .update(cx, |i, cx| i.set_placeholder(hint, window, cx));
     }
 
     fn hint(&self, cx: &App) -> &'static str {
-        let lead = (self.session.as_ref()).is_some_and(|m| m.read(cx).is_lead());
-        match self.leads || lead {
+        let reaches_lead = match &self.session {
+            Some(model) => self.panel.is_some() || model.read(cx).is_lead(),
+            None => {
+                let settings = self.settings.read(cx).last();
+                self.panel.is_some() && settings.is_none_or(|s| s.agent_control.lead().enabled)
+            }
+        };
+        match reaches_lead {
             true => LEAD_HINT,
             false => "",
         }

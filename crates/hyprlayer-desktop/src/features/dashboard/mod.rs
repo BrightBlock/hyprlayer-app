@@ -577,14 +577,8 @@ fn on_click<E: StatefulInteractiveElement>(el: E, nav: &WeakEntity<Navigation>, 
     })
 }
 
-/// `openWorkstream`: its page, then the agent's tab when one speaks for it.
-fn open_workstream(project: String, id: String, session: Option<String>) -> Go {
-    Arc::new(move |n, _, cx| {
-        n.go(Route::workstream(&project, &id), cx);
-        if let Some(session) = &session {
-            n.select_session_tab(&id, session, Stage::General, cx);
-        }
-    })
+fn open_workstream(id: String, session: Option<String>) -> Go {
+    Arc::new(move |n, _, cx| n.open_agent(&id, session.as_deref(), cx))
 }
 
 impl Render for Dashboard {
@@ -872,11 +866,7 @@ impl Dashboard {
         let border = pin
             .border
             .map_or(t.edge, |tone| color(tone, &t).opacity(0.3));
-        let open = open_workstream(
-            pin.project_path.clone(),
-            pin.id.clone(),
-            pin.session_id.clone(),
-        );
+        let open = open_workstream(pin.id.clone(), pin.session_id.clone());
         let button = div()
             .id(SharedString::from(key.clone()))
             .block_mouse_except_scroll()
@@ -1169,11 +1159,7 @@ impl Dashboard {
             .hover(move |s| s.border_color(t.ink_dim.opacity(0.4)))
             .child(row)
             .children(meter);
-        let open = open_workstream(
-            card.project_path.clone(),
-            card.id.clone(),
-            card.session_id.clone(),
-        );
+        let open = open_workstream(card.id.clone(), card.session_id.clone());
         tracked(key, on_click(el, &self.nav, open)).into_any_element()
     }
 
@@ -1221,7 +1207,7 @@ impl Dashboard {
                 let key = format!("dashboard:recent:{}", row.id);
                 let go = match row.archived {
                     Some(_) => archive.clone(),
-                    None => open_workstream(row.project_path.clone(), row.id.clone(), None),
+                    None => open_workstream(row.id.clone(), None),
                 };
                 let el = div()
                     .id(SharedString::from(key.clone()))

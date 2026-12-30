@@ -7,7 +7,6 @@
           "evidence": {
             "added": true,
             "after": "default",
-            "both": true,
             "heard": [
               {
                 "effort": null,
@@ -17,28 +16,30 @@
                 "times": 1
               }
             ],
+            "noLeadTab": true,
             "opened": true,
             "picked": true,
             "ran": [
               "default"
             ],
+            "runsThere": true,
             "shown": "default"
           },
-          "guard": "it starts its own agent in the mode its bar showed, and the Lead hears nothing",
+          "guard": "it starts its own agent in the mode its bar showed, the Lead hears nothing, and no tab is the Lead",
           "ok": true
         },
         {
           "evidence": {
-            "leadAndNewTab": [
+            "panelAndNewTab": [
               "Ask the Lead to start, check or land work…",
               null
             ]
           },
-          "guard": "only the Lead's own tab says to ask the Lead",
+          "guard": "only the Lead's panel says to ask the Lead",
           "ok": true
         }
       ],
-      "step": "a new agent tab beside the Lead: the Lead was raised to bypass"
+      "step": "a new agent tab beside an ordinary agent in the Lead's workstream: the Lead was raised to bypass"
     },
     {
       "guards": [
@@ -46,7 +47,6 @@
           "evidence": {
             "added": true,
             "after": "default",
-            "both": true,
             "heard": [
               {
                 "effort": null,
@@ -56,28 +56,30 @@
                 "times": 1
               }
             ],
+            "noLeadTab": true,
             "opened": true,
             "picked": true,
             "ran": [
               "default"
             ],
+            "runsThere": true,
             "shown": "default"
           },
-          "guard": "it starts its own agent in the mode its bar showed, and the Lead hears nothing",
+          "guard": "it starts its own agent in the mode its bar showed, the Lead hears nothing, and no tab is the Lead",
           "ok": true
         },
         {
           "evidence": {
-            "leadAndNewTab": [
+            "panelAndNewTab": [
               "Ask the Lead to start, check or land work…",
               null
             ]
           },
-          "guard": "only the Lead's own tab says to ask the Lead",
+          "guard": "only the Lead's panel says to ask the Lead",
           "ok": true
         }
       ],
-      "step": "a new agent tab beside the Lead: the Lead was lowered to default, under a bypass setting"
+      "step": "a new agent tab beside an ordinary agent in the Lead's workstream: the Lead was lowered to default, under a bypass setting"
     },
     {
       "guards": [
@@ -85,7 +87,6 @@
           "evidence": {
             "added": true,
             "after": "default",
-            "both": true,
             "heard": [
               {
                 "effort": null,
@@ -95,35 +96,36 @@
                 "times": 1
               }
             ],
+            "noLeadTab": true,
             "opened": true,
             "picked": true,
             "ran": [
               "default"
             ],
+            "runsThere": true,
             "shown": "default"
           },
-          "guard": "it starts its own agent in the mode its bar showed, and the Lead hears nothing",
+          "guard": "it starts its own agent in the mode its bar showed, the Lead hears nothing, and no tab is the Lead",
           "ok": true
         },
         {
           "evidence": {
-            "leadAndNewTab": [
+            "panelAndNewTab": [
               "Ask the Lead to start, check or land work…",
               null
             ]
           },
-          "guard": "only the Lead's own tab says to ask the Lead",
+          "guard": "only the Lead's panel says to ask the Lead",
           "ok": true
         }
       ],
-      "step": "a new agent tab beside the Lead: the Lead is stopped"
+      "step": "a new agent tab beside an ordinary agent in the Lead's workstream: the Lead is stopped"
     },
     {
       "guards": [
         {
           "evidence": {
             "added": true,
-            "both": true,
             "heard": [
               {
                 "effort": "medium",
@@ -134,6 +136,7 @@
               }
             ],
             "menu": true,
+            "open": true,
             "picked": true
           },
           "guard": "that engine runs the agent",
@@ -148,14 +151,15 @@
           "evidence": {
             "confirmed": true,
             "empty": true,
+            "folded": true,
             "opened": true,
-            "still": true
+            "stays": true
           },
-          "guard": "both emptied tabs stay empty",
+          "guard": "the panel folds where nothing was typed, and stays open on the draft where it was",
           "ok": true
         }
       ],
-      "step": "the chat is cleared, and nobody messages the Lead"
+      "step": "the chat is cleared while another desktop has a draft in it"
     },
     {
       "guards": [
@@ -182,7 +186,7 @@
             "follows": true,
             "heard": [
               {
-                "effort": "high",
+                "effort": null,
                 "id": "$LEAD_TWO",
                 "lead": true,
                 "mode": "default",
@@ -196,7 +200,7 @@
           "ok": true
         }
       ],
-      "step": "the other desktop's emptied tab catches up"
+      "step": "the other desktop's emptied panel catches up"
     },
     {
       "guards": [
@@ -221,7 +225,7 @@
               "bypassPermissions"
             ]
           },
-          "guard": "the emptied tab opens the stopped Lead's chat after a restart, and that Lead runs again as shown",
+          "guard": "the panel opens the stopped Lead's chat after a restart, and that Lead runs again as shown",
           "ok": true
         }
       ],
@@ -257,25 +261,6 @@
       "guards": [
         {
           "evidence": {
-            "back": true,
-            "confirmed": true,
-            "empty": true,
-            "general": true,
-            "joined": true,
-            "opened": true,
-            "planning": true,
-            "tabs": 1
-          },
-          "guard": "the open chat stays and takes the draft ahead of its own",
-          "ok": true
-        }
-      ],
-      "step": "an emptied tab with a draft goes back to the Lead while another tab shows its chat"
-    },
-    {
-      "guards": [
-        {
-          "evidence": {
             "bound": true,
             "chip": true,
             "gotDoc": [
@@ -285,33 +270,11 @@
             "promised": true,
             "wrote": true
           },
-          "guard": "the tab opens that Lead's chat with the doc still attached, and the Lead gets it with the text",
+          "guard": "the panel opens that Lead's chat with the doc still attached, and the Lead gets it with the text",
           "ok": true
         }
       ],
       "step": "the Lead writes a handoff, its chat is cleared, and another desktop starts the next Lead"
-    },
-    {
-      "guards": [
-        {
-          "evidence": {
-            "back": true,
-            "chip": true,
-            "gotDoc": [
-              true
-            ],
-            "joined": true,
-            "kept": true,
-            "opened": true,
-            "planning": true,
-            "promised": true,
-            "wrote": true
-          },
-          "guard": "that tab takes the doc with the text, and the Lead gets both",
-          "ok": true
-        }
-      ],
-      "step": "the same, and another tab already shows the next Lead's chat"
     },
     {
       "guards": [
@@ -324,7 +287,7 @@
             "heard": [
               {
                 "effort": "high",
-                "id": "$LEAD_EIGHT",
+                "id": "$LEAD_SIX",
                 "lead": true,
                 "mode": "bypassPermissions",
                 "times": 1
@@ -346,19 +309,20 @@
         {
           "evidence": {
             "bound": true,
-            "gotDoc": [
-              true
+            "got": [
+              "E2E_DOCK_DOC one\n- two E2E_MORE\n\nRelevant documents:\n- $SANDBOX/home/code/shop/thoughts/shared/handoffs/$LEAD_SIX.md"
             ],
-            "moved": true,
             "opened": true,
             "promised": true,
+            "shown": "E2E_DOCK_DOC one\n- two",
+            "staysOpen": true,
             "wrote": true
           },
-          "guard": "the ask bar shows the doc with the draft, and the next Lead gets both",
+          "guard": "the dock stays open with the draft and the doc, and the next Lead gets exactly both",
           "ok": true
         }
       ],
-      "step": "a chat with a handoff and a draft is cleared on the board, and sent from the ask bar"
+      "step": "a chat with a handoff and a draft is cleared on the board, and the draft is sent there"
     },
     {
       "guards": [

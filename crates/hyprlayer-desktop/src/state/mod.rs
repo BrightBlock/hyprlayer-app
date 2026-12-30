@@ -2,6 +2,7 @@
 //! server target, as the webview scopes its storage per host. Never the webview's storage.
 
 pub mod lead;
+mod lead_chats;
 pub mod library;
 pub mod merge_line;
 pub mod scripts;
@@ -14,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::appearance::Appearance;
 use crate::io::Io;
 use crate::persist::{self, Writer};
-use crate::tabs::tree::WsTabs;
+use crate::tabs::tree::{TabSpec, WsTabs};
 
 const FILE: &str = "native-client-state.json";
 
@@ -150,6 +151,8 @@ pub struct HostState {
     pub expanded_drawers: std::collections::BTreeSet<String>,
     pub lead: lead::Dock,
     pub tabs: BTreeMap<String, WsTabs>,
+    #[serde(skip)]
+    pub lead_chats: BTreeMap<String, TabSpec>,
     pub library: library::Memory,
     pub scripts: scripts::Dock,
 }
@@ -207,6 +210,7 @@ impl ClientState {
 
     pub fn get(&self) -> HostState {
         let mut state = self.file.hosts.get(&self.host).cloned().unwrap_or_default();
+        state.lead_chats = lead_chats::take(&mut state.tabs);
         state.tabs = std::mem::take(&mut state.tabs)
             .into_iter()
             .map(|(ws, tabs)| (ws, tabs.normalized()))
@@ -215,10 +219,12 @@ impl ClientState {
     }
 
     pub fn save(&mut self, state: &HostState) {
-        if self.file.hosts.get(&self.host) == Some(state) {
+        let mut state = state.clone();
+        lead_chats::put(&mut state.tabs, std::mem::take(&mut state.lead_chats));
+        if self.file.hosts.get(&self.host) == Some(&state) {
             return;
         }
-        self.file.hosts.insert(self.host.clone(), state.clone());
+        self.file.hosts.insert(self.host.clone(), state);
         self.writer.save(&self.file);
     }
 

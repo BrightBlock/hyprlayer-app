@@ -22,6 +22,7 @@
 "crates/hyprlayer-desktop/src/navigation/*" = ["@window"]
 "crates/hyprlayer-desktop/src/tabs/*" = ["@window"]
 "crates/hyprlayer-desktop/src/state/mod.rs" = ["@window"]
+"crates/hyprlayer-desktop/src/state/lead_chats.rs" = ["gpui_lead_clear"]
 "crates/hyprlayer-desktop/src/state/lead.rs" = ["@project_page", "gpui_tour", "gpui_whats_new"]
 "crates/hyprlayer-desktop/src/state/merge_line.rs" = ["@window"]
 "crates/hyprlayer-desktop/src/state/scripts.rs" = ["@window"]
@@ -74,7 +75,7 @@
 "crates/hyprlayer-desktop/src/features/lead/harness.rs" = ["@project_page", "gpui_settings"]
 "crates/hyprlayer-desktop/src/features/lead/*" = ["@project_page", "gpui_tour", "gpui_whats_new"]
 "crates/hyprlayer-desktop/src/features/workstreams/*" = ["@window"]
-# the expanded Lead dock shows the Lead's session tab
+# the Lead's chat in the board's panel is a session view
 "crates/hyprlayer-desktop/src/features/session/lead_sign_in.rs" = ["gpui_lead_codex_sign_in", "gpui_lead_ask", "gpui_board_lead"]
 "crates/hyprlayer-desktop/src/features/session/*" = ["@workstream_page", "gpui_lead_ask", "gpui_board_lead", "gpui_lead_codex_sign_in", "gpui_lead_clear"]
 # every action in the CLI (Commit, Ship, Fix CI, prompts, Implement, Validate) runs through action.rs

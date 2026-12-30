@@ -79,7 +79,6 @@ pub struct TabUpdate {
     pub picks: Option<crate::tabs::tree::Picks>,
     pub mode: Option<hyprlayer_models::Stage>,
     pub nudge_dismissed: Option<bool>,
-    pub lead: Option<bool>,
     pub adopted: Option<bool>,
     /// The provider session its PTY agent reported.
     pub session: Option<String>,

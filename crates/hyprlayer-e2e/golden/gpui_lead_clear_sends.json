@@ -10,12 +10,11 @@
             "confirmed": true,
             "empty": true,
             "files": 1,
-            "otherEmpty": true,
             "sent": [],
             "shown": true,
             "text": "E2E_HOLD\n\nE2E_QUEUED\n\nE2E_DRAFT"
           },
-          "guard": "its unsent text, its queued message and its file stay in the emptied tab, sent to nobody",
+          "guard": "its unsent text, its queued message and its file stay in its panel, sent to nobody",
           "ok": true
         }
       ],
@@ -25,9 +24,10 @@
       "guards": [
         {
           "evidence": {
+            "follows": true,
             "fromA": [
               {
-                "effort": "high",
+                "effort": null,
                 "id": "$LEAD_TWO",
                 "lead": true,
                 "mode": "bypassPermissions",
@@ -36,14 +36,13 @@
             ],
             "fromB": [
               {
-                "effort": "high",
+                "effort": null,
                 "id": "$LEAD_TWO",
                 "lead": true,
                 "mode": "bypassPermissions",
                 "times": 1
               }
-            ],
-            "oneTab": true
+            ]
           },
           "guard": "both messages reach the one new Lead, once each, and no plain agent starts",
           "ok": true
@@ -131,49 +130,192 @@
         {
           "evidence": {
             "confirmed": true,
-            "empty": true,
+            "draft": "E2E_OFF one\n- two",
+            "heard": [],
+            "said": "The Lead Engineer is off. Turn on Start a Lead on every project in Settings → Lead Engineer."
+          },
+          "guard": "nothing starts, the draft stays, and the panel says how to turn the Lead on",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "got": [
+              "E2E_OFF one\n- two"
+            ],
             "heard": [
               {
                 "effort": "low",
-                "id": "$NORMAL_CHAT",
-                "lead": false,
+                "id": "$LEAD_FIVE",
+                "lead": true,
                 "mode": "default",
                 "times": 1
               }
             ]
           },
-          "guard": "it starts a normal chat",
+          "guard": "once the Lead is on again, the same draft starts the next one",
           "ok": true
         }
       ],
-      "step": "the chat is cleared, the Lead is turned off, and a message is typed in that tab"
+      "step": "a draft is cleared, the Lead is turned off, and the draft is sent"
     },
     {
       "guards": [
         {
           "evidence": {
-            "read": true,
-            "still": true
-          },
-          "guard": "the tab still shows that chat",
-          "ok": true
-        }
-      ],
-      "step": "an old Lead's chat is opened to read while no Lead sits, and the app restarts"
-    },
-    {
-      "guards": [
-        {
-          "evidence": {
-            "ask": "E2E_DOCKED",
+            "bound": true,
             "confirmed": true,
-            "opened": true
+            "got": [
+              "E2E_DOCKED one\ntwo\n- three E2E_MORE"
+            ],
+            "opened": true,
+            "ready": true,
+            "shown": "E2E_DOCKED one\ntwo\n- three",
+            "staysOpen": true,
+            "waits": true
           },
-          "guard": "the draft moves to the board's ask bar",
+          "guard": "the dock stays open on it as typed, takes more, and the next Lead gets exactly that",
           "ok": true
         }
       ],
-      "step": "a draft is left in the Lead's chat on the board, and the chat is cleared there"
+      "step": "a draft with a list is left in the board's dock, and the chat is cleared there"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "bound": true,
+            "confirmed": true,
+            "got": [
+              "E2E_WAITED one\n\n- two\n- three E2E_MORE"
+            ],
+            "opened": true,
+            "ready": true,
+            "shown": "E2E_WAITED one\n\n- two\n- three",
+            "staysOpen": true,
+            "waits": true
+          },
+          "guard": "the dock stays open on it as typed, takes more, and the next Lead gets exactly that",
+          "ok": true
+        }
+      ],
+      "step": "a message with line breaks waits in the board's dock, and the chat is cleared there"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "bound": true,
+            "confirmed": true,
+            "got": [
+              "E2E_BOTH one\n- two\n\nE2E_DRAFT three\nfour E2E_MORE"
+            ],
+            "opened": true,
+            "ready": true,
+            "shown": "E2E_BOTH one\n- two\n\nE2E_DRAFT three\nfour",
+            "staysOpen": true,
+            "waits": true
+          },
+          "guard": "the dock stays open on it as typed, takes more, and the next Lead gets exactly that",
+          "ok": true
+        }
+      ],
+      "step": "the same with a draft too, and the chat is cleared from another client"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "again": true,
+            "back": true,
+            "docked": true,
+            "got": [
+              "E2E_BACK one\n- two"
+            ],
+            "kept": true
+          },
+          "guard": "the draft is there each time, and the next Lead gets it as typed",
+          "ok": true
+        }
+      ],
+      "step": "a kept draft's dock is minimized, the board is left and shown again, and the dock is opened"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "beside": true,
+            "closed": true,
+            "confirmed": true,
+            "got": [
+              "E2E_BAR",
+              "E2E_KEPT one\n- two"
+            ],
+            "ways": [
+              true,
+              true,
+              true
+            ]
+          },
+          "guard": "the dock starts closed, every way in shows the draft, and the new Lead's chat holds it",
+          "ok": true
+        }
+      ],
+      "step": "a kept draft outlives the app, and a new Lead is asked from the ask bar"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "kept": true,
+            "mode": [
+              "general",
+              "general"
+            ],
+            "modeAndGoalWithLead": [
+              false,
+              true
+            ],
+            "withNone": [
+              false,
+              false
+            ]
+          },
+          "guard": "it offers no mode, and no goal before a Lead sits",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "clearedAgain": true,
+            "heard": [
+              {
+                "effort": "high",
+                "id": "$LEAD_MODE",
+                "lead": true,
+                "mode": "bypassPermissions",
+                "times": 1
+              }
+            ]
+          },
+          "guard": "what is sent there reaches the next Lead",
+          "ok": true
+        }
+      ],
+      "step": "a draft is kept, and the panel is searched for a way to start another agent"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "ask": "",
+            "askBar": true,
+            "composer": "E2E_ON",
+            "confirmed": true
+          },
+          "guard": "the keyboard goes to the ask bar and then to the new chat",
+          "ok": true
+        }
+      ],
+      "step": "the Lead is asked from the ask bar, cleared with nothing typed, and asked again"
     },
     {
       "guards": [
