@@ -394,6 +394,9 @@ impl KnowledgeGraph {
         {
             return Some(image.clone());
         }
+        if let Some((_, old)) = self.backdrop.take() {
+            self.stale_backdrops.push(old);
+        }
         if self
             .backdrop_pending
             .as_ref()
@@ -414,7 +417,7 @@ impl KnowledgeGraph {
             });
             self.backdrop_pending = Some((key, task));
         }
-        self.backdrop.as_ref().map(|(_, image)| image.clone())
+        None
     }
 
     pub fn dump(&self) -> Value {
@@ -475,6 +478,12 @@ impl Render for KnowledgeGraph {
         self.ensure_grain(cx);
         let ring = self.ring(window, now, cx);
         let backdrop = self.backdrop(&t, window, cx);
+        #[cfg(any(debug_assertions, feature = "drive-bridge"))]
+        if backdrop.is_some()
+            && let Some((key, _)) = &self.backdrop
+        {
+            hyprlayer_ui::theme::note_graph_backdrop(key[2], cx);
+        }
         let frame = Frame {
             at: self
                 .layout

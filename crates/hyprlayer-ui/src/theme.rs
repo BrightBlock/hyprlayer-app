@@ -890,3 +890,138 @@ pub fn scrim(cx: &App) -> Hsla {
         Mode::Light => rgba(0x11111129).into(),
     }
 }
+
+#[cfg(any(debug_assertions, feature = "drive-bridge"))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FrameTheme {
+    pub frame: u64,
+    pub mode: &'static str,
+    pub choice: &'static str,
+    pub resolved: &'static str,
+    pub connected: bool,
+    pub has_bootstrap: bool,
+    pub surface: String,
+    pub panel: String,
+    pub ink: String,
+    pub accent: String,
+    pub component_bg: String,
+    pub component_fg: String,
+    pub component_primary: String,
+    pub highlight_keyword: Option<String>,
+    pub terminal_bg: String,
+    pub terminal_fg: String,
+    pub painted_graph_backdrop_surface: Option<String>,
+    pub painted_first_run_art_ink: Option<String>,
+    pub painted_terminal_bg: Option<String>,
+    pub painted_terminal_fg: Option<String>,
+    pub painted_terminal_cursor: Option<String>,
+    pub painted_terminal_ansi_blue: Option<String>,
+    pub painted_diff_ink: Option<String>,
+    pub painted_diff_keyword: Option<String>,
+}
+
+#[cfg(any(debug_assertions, feature = "drive-bridge"))]
+#[derive(Default)]
+struct FrameLog(Vec<FrameTheme>);
+
+#[cfg(any(debug_assertions, feature = "drive-bridge"))]
+impl Global for FrameLog {}
+
+#[cfg(any(debug_assertions, feature = "drive-bridge"))]
+pub struct FrameContext {
+    pub frame: u64,
+    pub choice: &'static str,
+    pub resolved: &'static str,
+    pub connected: bool,
+    pub has_bootstrap: bool,
+    pub terminal_bg: String,
+    pub terminal_fg: String,
+}
+
+#[cfg(any(debug_assertions, feature = "drive-bridge"))]
+pub fn begin_frame_theme(ctx: FrameContext, cx: &mut App) {
+    let m = match mode(cx) {
+        Mode::Dark => "dark",
+        Mode::Light => "light",
+    };
+    let t = tokens(cx);
+    let comp = Theme::global(cx);
+    let entry = FrameTheme {
+        frame: ctx.frame,
+        mode: m,
+        choice: ctx.choice,
+        resolved: ctx.resolved,
+        connected: ctx.connected,
+        has_bootstrap: ctx.has_bootstrap,
+        surface: rgb_hex(t.surface),
+        panel: rgb_hex(t.panel),
+        ink: rgb_hex(t.ink),
+        accent: rgb_hex(t.accent),
+        component_bg: rgb_hex(comp.colors.background),
+        component_fg: rgb_hex(comp.colors.foreground),
+        component_primary: rgb_hex(comp.colors.primary),
+        highlight_keyword: comp
+            .highlight_theme
+            .style("keyword")
+            .and_then(|s| s.color)
+            .map(rgb_hex),
+        terminal_bg: ctx.terminal_bg,
+        terminal_fg: ctx.terminal_fg,
+        painted_graph_backdrop_surface: None,
+        painted_first_run_art_ink: None,
+        painted_terminal_bg: None,
+        painted_terminal_fg: None,
+        painted_terminal_cursor: None,
+        painted_terminal_ansi_blue: None,
+        painted_diff_ink: None,
+        painted_diff_keyword: None,
+    };
+    let log = cx.default_global::<FrameLog>();
+    if log.0.len() >= 512 {
+        log.0.remove(0);
+    }
+    log.0.push(entry);
+}
+
+#[cfg(any(debug_assertions, feature = "drive-bridge"))]
+pub fn note_graph_backdrop(surface: Hsla, cx: &mut App) {
+    if let Some(last) = cx.default_global::<FrameLog>().0.last_mut() {
+        last.painted_graph_backdrop_surface = Some(rgb_hex(surface));
+    }
+}
+
+#[cfg(any(debug_assertions, feature = "drive-bridge"))]
+pub fn note_first_run_art(ink: u32, cx: &mut App) {
+    if let Some(last) = cx.default_global::<FrameLog>().0.last_mut() {
+        last.painted_first_run_art_ink = Some(format!("#{ink:06x}"));
+    }
+}
+
+#[cfg(any(debug_assertions, feature = "drive-bridge"))]
+pub fn note_terminal_paint(bg: Hsla, fg: Hsla, cursor: Hsla, ansi_blue: Hsla, cx: &mut App) {
+    if let Some(last) = cx.default_global::<FrameLog>().0.last_mut() {
+        last.painted_terminal_bg = Some(rgb_hex(bg));
+        last.painted_terminal_fg = Some(rgb_hex(fg));
+        last.painted_terminal_cursor = Some(rgb_hex(cursor));
+        last.painted_terminal_ansi_blue = Some(rgb_hex(ansi_blue));
+    }
+}
+
+#[cfg(any(debug_assertions, feature = "drive-bridge"))]
+pub fn note_diff_paint(ink: Hsla, keyword: Option<Hsla>, cx: &mut App) {
+    if let Some(last) = cx.default_global::<FrameLog>().0.last_mut() {
+        last.painted_diff_ink = Some(rgb_hex(ink));
+        last.painted_diff_keyword = keyword.map(rgb_hex);
+    }
+}
+
+#[cfg(any(debug_assertions, feature = "drive-bridge"))]
+pub fn frame_themes(cx: &App) -> Vec<FrameTheme> {
+    cx.try_global::<FrameLog>()
+        .map_or_else(Vec::new, |log| log.0.clone())
+}
+
+#[cfg(any(debug_assertions, feature = "drive-bridge"))]
+pub fn clear_frame_themes(cx: &mut App) {
+    cx.default_global::<FrameLog>().0.clear();
+}

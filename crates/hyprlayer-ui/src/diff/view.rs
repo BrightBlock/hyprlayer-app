@@ -942,7 +942,17 @@ impl DiffView {
 impl Render for DiffView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(any(debug_assertions, feature = "drive-bridge"))]
-        self.painted.borrow_mut().clear();
+        {
+            self.painted.borrow_mut().clear();
+            crate::theme::note_diff_paint(
+                tokens(cx).ink,
+                cx.theme()
+                    .highlight_theme
+                    .style("keyword")
+                    .and_then(|s| s.color),
+                cx,
+            );
+        }
         let view = cx.weak_entity();
         div()
             .size_full()

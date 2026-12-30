@@ -676,6 +676,35 @@ fn root(t: hyprlayer_ui::theme::Tokens) -> gpui::Div {
 impl Render for Desktop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
+        #[cfg(any(debug_assertions, feature = "drive-bridge"))]
+        {
+            let conn = self.connection.read(cx);
+            let connected = matches!(conn.status(), Status::Connected { .. });
+            let tt = conn.terminal_theme();
+            let term_bg = format!(
+                "#{:02x}{:02x}{:02x}",
+                tt.background.0, tt.background.1, tt.background.2
+            );
+            let term_fg = format!(
+                "#{:02x}{:02x}{:02x}",
+                tt.foreground.0, tt.foreground.1, tt.foreground.2
+            );
+            let choice = self.navigation.read(cx).appearance.theme.id();
+            let resolved = self.look(cx).resolved;
+            let has_bootstrap = self.bootstrap.read(cx).current(cx).is_some();
+            theme::begin_frame_theme(
+                theme::FrameContext {
+                    frame: self.renders,
+                    choice,
+                    resolved,
+                    connected,
+                    has_bootstrap,
+                    terminal_bg: term_bg,
+                    terminal_fg: term_fg,
+                },
+                cx,
+            );
+        }
         #[cfg(feature = "perf-probe")]
         crate::perf::rendered(
             window,

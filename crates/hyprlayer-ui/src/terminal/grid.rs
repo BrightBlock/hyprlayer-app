@@ -304,6 +304,14 @@ fn paint(
     cx: &mut App,
 ) {
     let origin = m.place(bounds).origin;
+    #[cfg(any(debug_assertions, feature = "drive-bridge"))]
+    crate::theme::note_terminal_paint(
+        colors.background,
+        colors.foreground,
+        colors.cursor,
+        colors.ansi[4],
+        cx,
+    );
     window.paint_quad(fill(bounds, colors.background));
     for (y, row) in s.lines.iter().enumerate() {
         for run in &row.runs {

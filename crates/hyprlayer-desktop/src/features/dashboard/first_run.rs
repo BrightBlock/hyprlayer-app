@@ -107,7 +107,11 @@ impl Dashboard {
                     height: (f32::from(bounds.size.height) * scale).round() as i32,
                     ink,
                 };
-                if let Some((_, image)) = &image {
+                if let Some((cached, image)) = &image
+                    && cached.ink == ink
+                {
+                    #[cfg(any(debug_assertions, feature = "drive-bridge"))]
+                    hyprlayer_ui::theme::note_first_run_art(cached.ink, cx);
                     let _ = window.paint_image(
                         bounds,
                         bounds,

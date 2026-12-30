@@ -873,6 +873,53 @@
         }
       ],
       "step": "saved pre-Volt settings move unpicked users to Volt, keep explicit System, and stay readable by older apps"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "freshAllVolt": true,
+            "freshBad": [],
+            "freshFrame1Ok": true,
+            "freshSawPostBootstrap": true,
+            "freshSawPreBootstrap": true,
+            "solarizedAllSolarized": true,
+            "solarizedBad": [],
+            "upgradeAllVolt": true,
+            "upgradeBad": []
+          },
+          "guard": "frame 1 matches the right theme on fresh install, pre-Volt upgrade and explicit theme",
+          "ok": true
+        }
+      ],
+      "step": "launch paints Volt on frame 1 before and after server settings arrive"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "darkBackdropReady": true,
+            "diffBad": [],
+            "diffPainted": true,
+            "diffSawClaude": true,
+            "diffSawVoltDark": true,
+            "firstRunArtReady": true,
+            "firstRunBad": [],
+            "graphBackdropReady": true,
+            "otherBad": [],
+            "otherSwitchedImmediate": true,
+            "terminalBad": [],
+            "terminalPainted": true,
+            "terminalSawSolarized": true,
+            "terminalSawVoltLight": true,
+            "voltOsBad": [],
+            "voltOsSwitchedImmediate": true
+          },
+          "guard": "switching theme or OS appearance updates every painted surface in the same frame",
+          "ok": true
+        }
+      ],
+      "step": "theme and OS changes repaint dashboard, terminal and diff in the same frame"
     }
   ]
 }

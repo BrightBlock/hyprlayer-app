@@ -7,7 +7,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gpui::Entity;
+use gpui::{AppContext as _, Entity};
 use hyprlayer_core::Harness;
 use hyprlayer_core::omarchy;
 use hyprlayer_core::process::binaries::BinaryKind;
@@ -283,7 +283,8 @@ fn gpui_settings() {
     .expect("seed a doubled-separator worktree location");
     let server = io.handle().block_on(Server::start(&sandbox));
     let client = server.client();
-    io.handle()
+    let project = io
+        .handle()
         .block_on(onboard_and_import(&mut j, &client, &sandbox, &repo));
     let omarchy_dir = stage_omarchy(&sandbox);
     let palette = omarchy::status(Some(&omarchy_dir))
@@ -909,7 +910,425 @@ fn gpui_settings() {
     );
 
     unknown.quit();
+
+    frame_theme_consistency(&mut j, &io, &sandbox, &client, &project);
     j.finish();
+}
+
+fn expected_art_ink(surface_hex: &str, ink_hex: &str) -> String {
+    let parse = |hex: &str| -> [f32; 3] {
+        let h = hex.trim_start_matches('#');
+        let v = u32::from_str_radix(h, 16).unwrap_or(0);
+        [
+            ((v >> 16) & 0xff) as f32 / 255.0,
+            ((v >> 8) & 0xff) as f32 / 255.0,
+            (v & 0xff) as f32 / 255.0,
+        ]
+    };
+    let s = parse(surface_hex);
+    let i = parse(ink_hex);
+    let mix = |a: f32, b: f32| ((a * 0.88 + b * 0.12) * 255.0).round() as u32;
+    let rgb = (mix(i[0], s[0]) << 16) | (mix(i[1], s[1]) << 8) | mix(i[2], s[2]);
+    format!("#{rgb:06x}")
+}
+
+fn frame_mismatches(frames: &[hyprlayer_ui::theme::FrameTheme]) -> Vec<Value> {
+    let mut bad = Vec::new();
+    for f in frames {
+        let mut issues = Vec::new();
+        if f.component_bg != f.surface {
+            issues.push(format!(
+                "component_bg={} != surface={}",
+                f.component_bg, f.surface
+            ));
+        }
+        if f.component_fg != f.ink {
+            issues.push(format!("component_fg={} != ink={}", f.component_fg, f.ink));
+        }
+        if f.component_primary != f.accent {
+            issues.push(format!(
+                "component_primary={} != accent={}",
+                f.component_primary, f.accent
+            ));
+        }
+        if f.highlight_keyword.as_deref() != Some(f.accent.as_str()) {
+            issues.push(format!(
+                "highlight_keyword={:?} != accent={}",
+                f.highlight_keyword, f.accent
+            ));
+        }
+        if f.terminal_bg != f.surface {
+            issues.push(format!(
+                "terminal_bg={} != surface={}",
+                f.terminal_bg, f.surface
+            ));
+        }
+        if let Some(bg) = &f.painted_graph_backdrop_surface
+            && bg != &f.surface
+        {
+            issues.push(format!(
+                "graph_backdrop_surface={bg} != surface={}",
+                f.surface
+            ));
+        }
+        if let Some(art_ink) = &f.painted_first_run_art_ink {
+            let want = expected_art_ink(&f.surface, &f.ink);
+            if art_ink != &want {
+                issues.push(format!(
+                    "first_run_art_ink={art_ink} != expected={want} (surface={})",
+                    f.surface
+                ));
+            }
+        }
+        if let Some(tbg) = &f.painted_terminal_bg
+            && tbg != &f.surface
+        {
+            issues.push(format!(
+                "painted_terminal_bg={tbg} != surface={}",
+                f.surface
+            ));
+        }
+        if let Some(tfg) = &f.painted_terminal_fg
+            && tfg != &f.terminal_fg
+        {
+            issues.push(format!(
+                "painted_terminal_fg={tfg} != terminal_fg={}",
+                f.terminal_fg
+            ));
+        }
+        if let Some(dink) = &f.painted_diff_ink
+            && dink != &f.ink
+        {
+            issues.push(format!("painted_diff_ink={dink} != ink={}", f.ink));
+        }
+        if let Some(dkw) = &f.painted_diff_keyword
+            && dkw != &f.accent
+        {
+            issues.push(format!("painted_diff_keyword={dkw} != accent={}", f.accent));
+        }
+        if !issues.is_empty() {
+            bad.push(json!({
+                "frame": f.frame,
+                "choice": f.choice,
+                "mode": f.mode,
+                "surface": f.surface,
+                "issues": issues,
+            }));
+        }
+    }
+    bad
+}
+
+fn frame_theme_consistency(
+    j: &mut Journey,
+    io: &Io,
+    sandbox: &Sandbox,
+    client: &RpcClient,
+    project: &str,
+) {
+    use hyprlayer_desktop::appearance::ThemeMode;
+    use hyprlayer_desktop::features::review::{Goto, request_open_at};
+    use hyprlayer_desktop::features::terminal::Kind;
+    use hyprlayer_e2e::flows::create_workstream;
+    use hyprlayer_ui::theme::{clear_frame_themes, frame_themes};
+
+    let state_path = sandbox.root.join("desktop/config/native-client-state.json");
+    let _ = std::fs::remove_file(&state_path);
+
+    j.step("launch paints Volt on frame 1 before and after server settings arrive");
+    let mut fresh = Shell::open_with(io, sandbox, "proxy-7", None);
+    let (fresh_ready, _) = fresh.wait(SETTLE, |d| {
+        d["connection"]["state"] == json!("connected") && !d["lists"]["projects"].is_null()
+    });
+    let initial_os = fresh.cx.read(ui_mode);
+    let initial_volt_surface = rgb_hex(Tokens::volt(initial_os).surface);
+    let flipped_os = match initial_os {
+        UiMode::Dark => UiMode::Light,
+        UiMode::Light => UiMode::Dark,
+    };
+    let flipped_volt_surface = rgb_hex(Tokens::volt(flipped_os).surface);
+    let fresh_frames = fresh.cx.read(frame_themes);
+    let fresh_frame1_ok = fresh_frames.first().is_some_and(|f| {
+        f.frame == 1
+            && f.choice == "volt"
+            && f.resolved == "volt"
+            && f.surface == initial_volt_surface
+            && f.component_bg == initial_volt_surface
+    });
+    let fresh_saw_pre_bootstrap = fresh_frames.iter().any(|f| !f.has_bootstrap);
+    let fresh_saw_post_bootstrap = fresh_frames.iter().any(|f| f.has_bootstrap);
+    let fresh_all_volt = fresh_frames
+        .iter()
+        .all(|f| f.choice == "volt" && f.resolved == "volt" && f.surface == initial_volt_surface);
+    let fresh_bad = frame_mismatches(&fresh_frames);
+    fresh.quit();
+
+    std::fs::write(
+        &state_path,
+        r#"{"appearance":{"theme":"system","explicit":false}}"#,
+    )
+    .expect("write pre-Volt unpicked state");
+    let mut upgraded = Shell::open_with(io, sandbox, "proxy-8", None);
+    let (upg_ready, _) = upgraded.wait(SETTLE, |d| {
+        d["connection"]["state"] == json!("connected") && !d["lists"]["projects"].is_null()
+    });
+    let upg_frames = upgraded.cx.read(frame_themes);
+    let upg_all_volt = !upg_frames.is_empty()
+        && upg_frames[0].frame == 1
+        && upg_frames.iter().all(|f| {
+            f.choice == "volt" && f.resolved == "volt" && f.surface == initial_volt_surface
+        });
+    let upg_bad = frame_mismatches(&upg_frames);
+    upgraded.quit();
+
+    std::fs::write(
+        &state_path,
+        r#"{"appearance":{"theme":"solarized","explicit":true}}"#,
+    )
+    .expect("write explicit Solarized state");
+    let mut solarized = Shell::open_with(io, sandbox, "proxy-9", None);
+    let (sol_ready, _) = solarized.wait(SETTLE, |d| {
+        d["connection"]["state"] == json!("connected") && !d["lists"]["projects"].is_null()
+    });
+    let sol_frames = solarized.cx.read(frame_themes);
+    let sol_all_solarized = !sol_frames.is_empty()
+        && sol_frames[0].frame == 1
+        && sol_frames.iter().all(|f| {
+            f.choice == "solarized" && f.resolved == "solarized" && f.surface == "#002b36"
+        });
+    let sol_bad = frame_mismatches(&sol_frames);
+    solarized.quit();
+
+    j.guard(
+        "frame 1 matches the right theme on fresh install, pre-Volt upgrade and explicit theme",
+        fresh_ready
+            && fresh_frame1_ok
+            && fresh_saw_post_bootstrap
+            && fresh_all_volt
+            && fresh_bad.is_empty()
+            && upg_ready
+            && upg_all_volt
+            && upg_bad.is_empty()
+            && sol_ready
+            && sol_all_solarized
+            && sol_bad.is_empty(),
+        json!({
+            "freshFrame1Ok": fresh_frame1_ok,
+            "freshSawPreBootstrap": fresh_saw_pre_bootstrap,
+            "freshSawPostBootstrap": fresh_saw_post_bootstrap,
+            "freshAllVolt": fresh_all_volt,
+            "freshBad": fresh_bad,
+            "upgradeAllVolt": upg_all_volt,
+            "upgradeBad": upg_bad,
+            "solarizedAllSolarized": sol_all_solarized,
+            "solarizedBad": sol_bad,
+        }),
+    );
+
+    j.step("theme and OS changes repaint dashboard, terminal and diff in the same frame");
+    let _ = std::fs::remove_file(&state_path);
+    let mut shell = Shell::open_with(io, sandbox, "proxy-10", None);
+    let (ready, _) = shell.wait(SETTLE, |d| {
+        d["connection"]["state"] == json!("connected") && !d["lists"]["projects"].is_null()
+    });
+    let graph_backdrop_ready = until(&mut shell, |shell| {
+        shell.cx.read(frame_themes).iter().any(|f| {
+            f.painted_graph_backdrop_surface.as_deref() == Some(initial_volt_surface.as_str())
+        })
+    });
+    shell.cx.update(clear_frame_themes);
+    let desktop = shell.desktop.clone();
+    shell.cx.update_entity(&desktop, |d, cx| {
+        d.set_os_appearance(flipped_os, cx);
+    });
+    let _ = shell.dump();
+    let volt_os_switch_frames = shell.cx.read(frame_themes);
+    let volt_os_bad = frame_mismatches(&volt_os_switch_frames);
+    let volt_os_switched_immediate = volt_os_switch_frames
+        .first()
+        .is_some_and(|f| f.surface == flipped_volt_surface);
+
+    shell.nav(|n, _, cx| n.set_appearance(|a| a.set_theme(ThemeMode::Dark), cx));
+    let dark_backdrop_ready = until(&mut shell, |shell| {
+        shell
+            .cx
+            .read(frame_themes)
+            .iter()
+            .any(|f| f.painted_graph_backdrop_surface.as_deref() == Some("#111113"))
+    });
+    shell.cx.update(clear_frame_themes);
+    shell.nav(|n, _, cx| n.set_appearance(|a| a.set_theme(ThemeMode::Light), cx));
+    let _ = shell.dump();
+    let other_switch_frames = shell.cx.read(frame_themes);
+    let other_bad = frame_mismatches(&other_switch_frames);
+    let other_switched_immediate = other_switch_frames
+        .first()
+        .is_some_and(|f| f.choice == "light" && f.surface == "#f7f7f7");
+
+    let empty_sandbox = Sandbox::new();
+    let empty_server = io.handle().block_on(Server::start(&empty_sandbox));
+    let mut first_run = Shell::open_with(io, &empty_sandbox, "proxy-fr", None);
+    let _ = first_run.wait(Duration::from_secs(10), |d| painted(d, "firstrun:art"));
+    let fr_art_ready = {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            first_run.dump();
+            if first_run
+                .cx
+                .read(frame_themes)
+                .iter()
+                .any(|f| f.painted_first_run_art_ink.is_some())
+            {
+                break true;
+            }
+            if Instant::now() >= deadline {
+                break false;
+            }
+            first_run.wait(Duration::from_millis(100), |_| false);
+        }
+    };
+    first_run.cx.update(clear_frame_themes);
+    let fr_desktop = first_run.desktop.clone();
+    first_run.cx.update_entity(&fr_desktop, |d, cx| {
+        d.set_os_appearance(flipped_os, cx);
+    });
+    let _ = first_run.dump();
+    let fr_frames = first_run.cx.read(frame_themes);
+    let fr_bad = frame_mismatches(&fr_frames);
+    first_run.quit();
+    drop(empty_server);
+
+    shell.nav(|n, _, cx| n.set_appearance(|a| a.set_theme(ThemeMode::Volt), cx));
+    shell.cx.update_entity(&desktop, |d, cx| {
+        d.set_os_appearance(UiMode::Dark, cx);
+    });
+    let ws = io.handle().block_on(create_workstream(
+        j,
+        client,
+        project,
+        "Same-frame theme switch",
+    ));
+    let ws_id = hyprlayer_e2e::text(&ws, "/item/id");
+    let wt_path = hyprlayer_e2e::text(&ws, "/item/worktreePath");
+    std::fs::write(
+        Path::new(&wt_path).join("README.md"),
+        "# demo\n\nupdated in volt\n",
+    )
+    .expect("edit README in worktree");
+    shell.wait(SETTLE, |d| {
+        d["lists"]["workstreams"].as_array().is_some_and(|rows| {
+            rows.iter()
+                .any(|r| r["key"].as_str() == Some(ws_id.as_str()))
+        })
+    });
+    shell.nav(|n, _, cx| {
+        let _ = n.open_terminal(
+            &ws_id,
+            Kind::Shell {
+                workstream: ws_id.clone(),
+            },
+            cx,
+        );
+    });
+    let term_painted = until(&mut shell, |shell| {
+        shell
+            .cx
+            .read(frame_themes)
+            .iter()
+            .any(|f| f.painted_terminal_bg.as_deref() == Some("#090a0b"))
+    });
+    shell.cx.update(clear_frame_themes);
+    shell.cx.update_entity(&desktop, |d, cx| {
+        d.set_os_appearance(UiMode::Light, cx);
+    });
+    let _ = shell.dump();
+    shell.nav(|n, _, cx| n.set_appearance(|a| a.set_theme(ThemeMode::Solarized), cx));
+    let _ = shell.dump();
+    let term_frames = shell.cx.read(frame_themes);
+    let term_bad = frame_mismatches(&term_frames);
+    let term_saw_volt_light = term_frames
+        .iter()
+        .any(|f| f.painted_terminal_bg.as_deref() == Some("#f4f6f8"));
+    let term_saw_solarized = term_frames
+        .iter()
+        .any(|f| f.painted_terminal_bg.as_deref() == Some("#002b36"));
+
+    shell.nav(|n, _, cx| {
+        n.set_appearance(|a| a.set_theme(ThemeMode::Volt), cx);
+        if let Some(w) = n.workstream(&ws_id, cx) {
+            request_open_at(
+                &w.item,
+                Goto {
+                    file: Some("README.md".into()),
+                    ..Goto::default()
+                },
+                cx,
+            );
+        }
+    });
+    let diff_painted = until(&mut shell, |shell| {
+        shell
+            .cx
+            .read(frame_themes)
+            .iter()
+            .any(|f| f.painted_diff_keyword.is_some())
+    });
+    shell.cx.update(clear_frame_themes);
+    shell.cx.update_entity(&desktop, |d, cx| {
+        d.set_os_appearance(UiMode::Dark, cx);
+    });
+    let _ = shell.dump();
+    shell.nav(|n, _, cx| n.set_appearance(|a| a.set_theme(ThemeMode::Claude), cx));
+    let _ = shell.dump();
+    let diff_frames = shell.cx.read(frame_themes);
+    let diff_bad = frame_mismatches(&diff_frames);
+    let diff_saw_volt_dark = diff_frames
+        .iter()
+        .any(|f| f.painted_diff_keyword.as_deref() == Some("#2f7bff"));
+    let diff_saw_claude = diff_frames
+        .iter()
+        .any(|f| f.painted_diff_keyword.as_deref() == Some("#d97757"));
+
+    j.guard(
+        "switching theme or OS appearance updates every painted surface in the same frame",
+        ready
+            && graph_backdrop_ready
+            && volt_os_switched_immediate
+            && volt_os_bad.is_empty()
+            && dark_backdrop_ready
+            && other_switched_immediate
+            && other_bad.is_empty()
+            && fr_art_ready
+            && fr_bad.is_empty()
+            && term_painted
+            && term_saw_volt_light
+            && term_saw_solarized
+            && term_bad.is_empty()
+            && diff_painted
+            && diff_saw_volt_dark
+            && diff_saw_claude
+            && diff_bad.is_empty(),
+        json!({
+            "graphBackdropReady": graph_backdrop_ready,
+            "voltOsSwitchedImmediate": volt_os_switched_immediate,
+            "voltOsBad": volt_os_bad,
+            "darkBackdropReady": dark_backdrop_ready,
+            "otherSwitchedImmediate": other_switched_immediate,
+            "otherBad": other_bad,
+            "firstRunArtReady": fr_art_ready,
+            "firstRunBad": fr_bad,
+            "terminalPainted": term_painted,
+            "terminalSawVoltLight": term_saw_volt_light,
+            "terminalSawSolarized": term_saw_solarized,
+            "terminalBad": term_bad,
+            "diffPainted": diff_painted,
+            "diffSawVoltDark": diff_saw_volt_dark,
+            "diffSawClaude": diff_saw_claude,
+            "diffBad": diff_bad,
+        }),
+    );
+
+    shell.quit();
 }
 
 fn older_app_accepts(raw: &str) -> bool {

@@ -340,6 +340,7 @@ impl Connection {
         }
         let flipped = terminal.dark != self.terminal.dark;
         self.terminal = terminal;
+        cx.notify();
         let Some(client) = self.client.clone() else {
             return;
         };
@@ -357,7 +358,6 @@ impl Connection {
                 send_theme(&client, terminal).await;
             }
         });
-        cx.notify();
     }
 
     pub fn set_foreground(&self, foreground: bool) {
