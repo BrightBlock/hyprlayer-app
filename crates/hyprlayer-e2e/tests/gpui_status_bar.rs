@@ -346,21 +346,24 @@ fn gpui_status_bar() {
         e.iter()
             .any(|ev| ev == &json!({ "op": "copy", "text": ws_branch }))
     });
-    let copied_tip_off = shell.hover_tips("status-branch");
+    let copied_tip_immediate = painted(&d_copied, "tooltip:Copied");
     shell.advance_clock(Duration::from_millis(1600));
     shell.next_frames(2);
+    let copied_tip_cleared = !painted(&shell.dump(), "tooltip:Copied");
     let reset_tip_off = shell.hover_tips("status-branch");
     j.guard(
-        "with stats off, hovering the branch shows the full name and clicking copies the full name with Copied feedback",
+        "with stats off, hovering the branch shows the full name and clicking copies the full name with immediate Copied feedback that clears with the tick",
         clicked_off
             && hover_off.iter().any(|t| t == &ws_branch)
             && copied_off
-            && copied_tip_off.iter().any(|t| t == "Copied")
+            && copied_tip_immediate
+            && copied_tip_cleared
             && reset_tip_off.iter().any(|t| t == &ws_branch),
         json!({
             "hoverHasFull": hover_off.iter().any(|t| t == &ws_branch),
             "copied": copied_off,
-            "copiedTip": copied_tip_off.iter().any(|t| t == "Copied"),
+            "copiedImmediate": copied_tip_immediate,
+            "copiedCleared": copied_tip_cleared,
             "resetTip": reset_tip_off.iter().any(|t| t == &ws_branch),
         }),
     );
@@ -598,15 +601,25 @@ fn gpui_status_bar() {
         cx.notify();
     });
     let (drop_ready, _) = shell.wait(SETTLE, |d| painted(d, "status:model"));
+    shell.resize(1400.0, 860.0);
+    shell.nav(|n, _, cx| {
+        n.set_toggles(|t| t.server_stats = false, cx);
+        cx.notify();
+    });
+    shell.next_frames(2);
+    let model_natural = shell
+        .bounds_of("status:model")
+        .map_or(0.0, |b| f32::from(b.size.width));
     let mut parity_cases = Vec::new();
-    for width in [1400.0_f32, 1280.0, 1180.0, 1000.0] {
+    for width in [1400.0_f32, 1280.0, 1180.0, 1000.0, 860.0] {
         shell.resize(width, 860.0);
         shell.nav(|n, _, cx| {
             n.set_toggles(|t| t.server_stats = false, cx);
             cx.notify();
         });
         shell.next_frames(2);
-        let (_, _, _, _, branch_off) = check_bar(&mut shell);
+        let d_off = shell.dump();
+        let (_, inside_off, _, overlaps_off, branch_off) = check_bar(&mut shell);
         let model_off = shell
             .bounds_of("status:model")
             .map_or(0.0, |b| f32::from(b.size.width));
@@ -640,21 +653,52 @@ fn gpui_status_bar() {
             && tip.contains("workstream");
         parity_cases.push(json!({
             "width": width,
-            "inside": inside,
-            "overlaps": overlaps,
+            "inside": inside && inside_off,
+            "overlaps": if !overlaps.is_empty() { overlaps } else { overlaps_off },
             "branchKept": branch_kept,
             "modelKept": model_on >= model_off - SLACK,
+            "modelOffWhole": model_off >= model_natural - SLACK,
+            "modelOnWhole": model_on >= model_natural - SLACK,
+            "offLabelShown": d_off["shell"]["serverStats"]["labelShown"],
+            "offNameShown": d_off["shell"]["serverStats"]["labelNameShown"],
+            "onLabelShown": d["shell"]["serverStats"]["labelShown"],
+            "onNameShown": d["shell"]["serverStats"]["labelNameShown"],
             "tooltipFull": tooltip_full,
         }));
     }
     let hover_on = shell.hover_tips("status-branch");
     let clicked_on = shell.click("status-branch");
     shell.next_frames(1);
-    let copied_on = shell.dump()["effects"].as_array().is_some_and(|e| {
+    let d_copied_on = shell.dump();
+    let copied_on = d_copied_on["effects"].as_array().is_some_and(|e| {
         e.iter()
             .any(|ev| ev == &json!({ "op": "copy", "text": drop_branch_actual }))
     });
-    let copied_tip_on = shell.hover_tips("status-branch");
+    let copied_tip_on = painted(&d_copied_on, "tooltip:Copied");
+    shell.advance_clock(Duration::from_millis(1600));
+    shell.next_frames(2);
+    let mut off_label_order: Vec<[bool; 2]> = Vec::new();
+    shell.resize(1270.0, 860.0);
+    shell.nav(|n, _, cx| {
+        n.state.sidebar_collapsed = false;
+        n.set_toggles(|t| t.server_stats = false, cx);
+        cx.notify();
+    });
+    shell.next_frames(2);
+    let mut w_off = 1270;
+    while w_off >= 820 {
+        shell.resize(w_off as f32, 860.0);
+        shell.next_frames(2);
+        let d = shell.dump();
+        let state = [
+            d["shell"]["serverStats"]["labelShown"] == json!(true),
+            d["shell"]["serverStats"]["labelNameShown"] == json!(true),
+        ];
+        if off_label_order.last() != Some(&state) {
+            off_label_order.push(state);
+        }
+        w_off -= 4;
+    }
     shell.resize(1270.0, 860.0);
     shell.nav(|n, _, cx| {
         n.state.sidebar_collapsed = false;
@@ -704,6 +748,7 @@ fn gpui_status_bar() {
         [false, false, false, false, true],
         [false, false, false, false, false],
     ];
+    let expected_off_label_order = vec![[true, true], [true, false], [false, false]];
     let no_flicker = memory_drop_width.is_some_and(|edge| {
         let mut stayed_off = true;
         for delta in [0.0_f32, 3.0, 0.0, 3.0, 0.0] {
@@ -715,30 +760,40 @@ fn gpui_status_bar() {
         }
         stayed_off
     });
+    let at_1000 = &parity_cases[3];
+    let at_860 = &parity_cases[4];
     let parity_ok = drop_ready
         && parity_cases.iter().all(|c| {
             c["inside"] == json!(true)
                 && c["overlaps"] == json!([])
                 && c["branchKept"] == json!(true)
                 && c["modelKept"] == json!(true)
+                && c["modelOffWhole"] == json!(true)
+                && c["modelOnWhole"] == json!(true)
                 && c["tooltipFull"] == json!(true)
         })
+        && at_1000["offNameShown"] == json!(false)
+        && at_1000["onNameShown"] == json!(false)
+        && at_860["offLabelShown"] == json!(false)
+        && at_860["onLabelShown"] == json!(false)
+        && off_label_order == expected_off_label_order
         && clicked_on
         && hover_on.iter().any(|t| t == &drop_branch_actual)
         && copied_on
-        && copied_tip_on.iter().any(|t| t == "Copied")
+        && copied_tip_on
         && order == expected_order
         && no_flicker;
     j.guard(
-        "branch keeps >= 120px and model stays uncut while stats show, meters drop whole in order, branch hover/copy works with stats on, tooltip stays full, and dragging across an edge does not flicker",
+        "server name and label yield before the model shrinks (stats on and off), meters drop whole in order, branch hover/copy works with immediate Copied feedback, tooltip stays full, and dragging across an edge does not flicker",
         parity_ok,
         json!({
             "cases": parity_cases,
+            "offLabelOrder": off_label_order,
             "order": order,
             "noFlicker": no_flicker,
             "branchHoverOn": hover_on.iter().any(|t| t == &drop_branch_actual),
             "branchCopiedOn": copied_on,
-            "branchCopiedTipOn": copied_tip_on.iter().any(|t| t == "Copied"),
+            "branchCopiedImmediateOn": copied_tip_on,
         }),
     );
 
