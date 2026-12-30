@@ -111,7 +111,7 @@ fn sm_button(
             .justify_center()
             .gap(zpx(6.0))
             .typed(Type::Ui)
-            .font_weight(FontWeight::MEDIUM);
+            .font_weight(FontWeight::SEMIBOLD);
     }
     let el = ButtonFrame::square(id)
         .relative()

@@ -963,7 +963,7 @@ impl ReviewTab {
                     web_button(
                         "review-next",
                         format!("Mark viewed, next: {}", basename(&next.path)),
-                        Look::Primary,
+                        Look::Accent,
                         Scale::Md,
                         cx,
                     )

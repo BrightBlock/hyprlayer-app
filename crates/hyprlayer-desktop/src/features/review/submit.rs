@@ -455,7 +455,7 @@ impl Submit {
                             web_button_state(
                                 "review-submit-send",
                                 primary,
-                                Look::Primary,
+                                Look::Accent,
                                 Scale::Sm,
                                 self.sending,
                                 needs || blocked || waiting.is_some(),

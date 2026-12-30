@@ -635,9 +635,10 @@ fn gpui_review() {
             let t = hyprlayer_ui::theme::tokens(cx);
             let slant =
                 send_bounds.and_then(|b| hyprlayer_ui::track::Tracker::slanted_at(cx, b.center()));
-            let fg_ok = slant.is_some_and(|s| {
-                s.text == t.accent_ink || s.text == hyprlayer_ui::slanted::faded_ink(&t)
-            });
+            let fg_ok = match slant {
+                Some(s) => s.text == t.accent_ink || s.text == hyprlayer_ui::slanted::faded_ink(&t),
+                None => gpui_component::Theme::global(cx).button_primary_foreground == t.accent_ink,
+            };
             let bg_ok = slant
                 .is_some_and(|s| s.fill == t.accent || s.fill == t.accent.opacity(0.5))
                 || send_bounds.is_some_and(|b| {

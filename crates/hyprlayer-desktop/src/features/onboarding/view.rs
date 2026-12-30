@@ -182,7 +182,14 @@ pub(super) fn button(
         .border_1()
         .typed(Type::Body)
         .font_weight(FontWeight::MEDIUM);
-    let (border, bg, ink, hover) = if primary {
+    let (border, bg, ink, hover) = if primary && !enabled {
+        (
+            gpui::transparent_black(),
+            hyprlayer_ui::theme::disabled_fill(&t),
+            hyprlayer_ui::theme::disabled_ink(&t),
+            t.accent_hover,
+        )
+    } else if primary {
         (t.accent, t.accent, t.accent_ink, t.accent_hover)
     } else {
         (t.edge, t.fill(ground), t.ink, t.edge.opacity(0.6))
@@ -191,8 +198,11 @@ pub(super) fn button(
     if enabled {
         el.cursor_pointer()
             .tab_index(0)
+            .on_any_mouse_down(|_, window, _| window.prevent_default())
             .focus_visible(move |s| s.bg(hover))
             .hover(move |s| s.bg(hover))
+    } else if primary {
+        el
     } else {
         el.opacity(0.5)
     }
@@ -200,6 +210,10 @@ pub(super) fn button(
 
 pub(super) fn cta(id: &'static str, enabled: bool, cx: &App) -> ButtonFrame {
     ui_button::cta(id, enabled, cx)
+}
+
+pub(super) fn cta_straight(id: &'static str, enabled: bool, cx: &App) -> ButtonFrame {
+    ui_button::cta_straight(id, enabled, cx)
 }
 
 pub(super) fn primary_action(
@@ -218,7 +232,7 @@ pub(super) fn primary_action(
         .justify_center()
         .gap(zpx(8.0))
         .typed(Type::Body)
-        .font_weight(FontWeight::MEDIUM)
+        .font_weight(FontWeight::SEMIBOLD)
 }
 
 pub(super) fn skip_button(
@@ -386,18 +400,26 @@ impl Onboarding {
         let t = tokens(cx);
         let next_el = match (shell.footer, shell.next) {
             (Some(footer), _) => Some(footer),
-            (None, Some((enabled, label))) => Some(
-                tracked(
-                    "setup-next",
+            (None, Some((enabled, label))) => {
+                let next_slanted =
+                    self.step != crate::features::onboarding::SetupStep::Clis || enabled;
+                let btn = if next_slanted {
                     cta("setup-next", enabled, cx)
-                        .when(enabled, |el| {
+                } else {
+                    cta_straight("setup-next", enabled, cx)
+                };
+                Some(
+                    tracked(
+                        "setup-next",
+                        btn.when(enabled, |el| {
                             el.on_click(cx.listener(|this, _, window, cx| this.next(window, cx)))
                         })
                         .child(label)
                         .child(icon(Key::ArrowRight, IconSize::Sm)),
+                    )
+                    .into_any_element(),
                 )
-                .into_any_element(),
-            ),
+            }
             (None, None) => None,
         };
         let has_footer = shell.back || next_el.is_some();

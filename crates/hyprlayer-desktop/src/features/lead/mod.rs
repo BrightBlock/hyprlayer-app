@@ -119,7 +119,7 @@ impl gpui::Render for LeadAsk {
         let send = web_button_state(
             "lead-ask-send",
             "Send",
-            Look::Primary,
+            Look::Accent,
             Scale::Sm,
             sending,
             empty,

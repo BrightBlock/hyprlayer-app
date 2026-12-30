@@ -14,7 +14,7 @@ use gpui_component::button::Button;
 
 use crate::icon::{Key, Size, icon, spinner};
 pub use crate::slanted::ButtonFrame;
-use crate::slanted::faded_ink;
+use crate::slanted::{faded_ink, slant_pad};
 use crate::theme::{Ground, tokens};
 use crate::track::tracked;
 use crate::type_scale::{Type, Typed};
@@ -80,6 +80,22 @@ pub fn cta(id: impl Into<ElementId>, enabled: bool, cx: &App) -> ButtonFrame {
         .font_weight(FontWeight::SEMIBOLD)
 }
 
+pub fn cta_straight(id: impl Into<ElementId>, enabled: bool, cx: &App) -> ButtonFrame {
+    let pad = 16.0 + slant_pad(38.0);
+    ButtonFrame::square_accent(id, !enabled, cx)
+        .relative()
+        .h(zpx(38.0))
+        .px(zpx(pad))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .gap(zpx(8.0))
+        .rounded(zpx(3.0))
+        .typed(Type::Body)
+        .font_weight(FontWeight::SEMIBOLD)
+}
+
 fn frame(id: impl Into<ElementId>, variant: Variant, ground: Ground, cx: &App) -> ButtonFrame {
     let t = tokens(cx);
     let fill = t.fill(ground);
@@ -94,7 +110,21 @@ fn frame(id: impl Into<ElementId>, variant: Variant, ground: Ground, cx: &App) -
             .justify_center()
             .gap(zpx(6.0))
             .typed(Type::Ui)
-            .font_weight(FontWeight::MEDIUM);
+            .font_weight(FontWeight::SEMIBOLD);
+    }
+    if variant == Variant::Accent {
+        return ButtonFrame::square_accent(id, false, cx)
+            .relative()
+            .h(zpx(28.0))
+            .px(zpx(12.0))
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .gap(zpx(6.0))
+            .rounded(zpx(3.0))
+            .typed(Type::Ui)
+            .font_weight(FontWeight::SEMIBOLD);
     }
     let base = ButtonFrame::square(id)
         .relative()
@@ -121,21 +151,18 @@ fn frame(id: impl Into<ElementId>, variant: Variant, ground: Ground, cx: &App) -
             .bg(fill)
             .text_color(t.ink)
             .hover(move |s| s.bg(t.edge.opacity(0.6))),
-        Variant::Accent => base
-            .bg(t.accent)
-            .text_color(t.accent_ink)
-            .hover(move |s| s.bg(t.accent_hover)),
         Variant::Danger => base
             .bg(t.bad)
             .text_color(gpui::white())
             .hover(move |s| s.opacity(0.9)),
-        Variant::Primary => unreachable!(),
+        Variant::Primary | Variant::Accent => unreachable!(),
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Look {
     Primary,
+    Accent,
     Ghost,
     Danger,
 }
@@ -181,11 +208,37 @@ pub fn web_button_state(
             .flex_none()
             .items_center()
             .justify_center()
-            .font_weight(FontWeight::MEDIUM);
+            .font_weight(FontWeight::SEMIBOLD);
         let sized = match scale {
             Scale::Md => base
                 .px(zpx(12.0))
                 .py(zpx(7.0))
+                .gap(zpx(8.0))
+                .typed(Type::Body),
+            Scale::Sm => base.h(zpx(24.0)).px(zpx(8.0)).gap(zpx(6.0)).typed(Type::Ui),
+        };
+        return sized
+            .when(busy, |b| b.child(spinner(spin, faded_ink(&t))))
+            .child(label.into());
+    }
+    if look == Look::Accent {
+        let spin = match scale {
+            Scale::Md => Size::Sm,
+            Scale::Sm => Size::Xs,
+        };
+        let base = ButtonFrame::square_accent(id, inert, cx)
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .rounded(zpx(3.0))
+            .border_1()
+            .font_weight(FontWeight::SEMIBOLD);
+        let sized = match scale {
+            Scale::Md => base
+                .px(zpx(12.0))
+                .py(zpx(6.0))
                 .gap(zpx(8.0))
                 .typed(Type::Body),
             Scale::Sm => base.h(zpx(24.0)).px(zpx(8.0)).gap(zpx(6.0)).typed(Type::Ui),
@@ -228,7 +281,7 @@ pub fn web_button_state(
     let (border, bg, ink, hover) = match look {
         Look::Ghost => (t.edge, Some(t.panel_2), t.ink, t.edge.opacity(0.6)),
         Look::Danger => (t.bad.opacity(0.25), None, t.bad_ink, t.bad.opacity(0.1)),
-        Look::Primary => unreachable!(),
+        Look::Primary | Look::Accent => unreachable!(),
     };
     base.border_color(border)
         .when_some(bg, |b, bg| b.bg(bg))
@@ -356,7 +409,7 @@ pub fn primary_button(
             .justify_center()
             .gap(zpx(8.0))
             .typed(Type::Body)
-            .font_weight(FontWeight::MEDIUM)
+            .font_weight(FontWeight::SEMIBOLD)
             .when(busy, |el| el.child(spinner(Size::Sm, faded_ink(&t))))
             .child(label.into())
             .when(!inert, |el| {
@@ -378,7 +431,7 @@ pub fn square_primary_button(
     let inert = disabled || busy;
     tracked(
         id.clone(),
-        ButtonFrame::square(ElementId::Name(id))
+        ButtonFrame::square_accent(ElementId::Name(id), inert, cx)
             .relative()
             .h(zpx(32.0))
             .px(zpx(12.0))
@@ -389,21 +442,12 @@ pub fn square_primary_button(
             .gap(zpx(8.0))
             .rounded(zpx(3.0))
             .border_1()
-            .border_color(t.accent)
-            .bg(t.accent)
             .typed(Type::Body)
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(t.accent_ink)
-            .when(busy, |el| el.child(icon(Key::Loading, Size::Sm)))
+            .font_weight(FontWeight::SEMIBOLD)
+            .when(busy, |el| el.child(spinner(Size::Sm, faded_ink(&t))))
             .child(label.into())
-            .map(|el| {
-                if inert {
-                    el.opacity(0.5)
-                } else {
-                    el.cursor_pointer()
-                        .hover(move |s| s.bg(t.accent_hover))
-                        .on_click(move |_, window, cx| on(window, cx))
-                }
+            .when(!inert, |el| {
+                el.on_click(move |_, window, cx| on(window, cx))
             }),
     )
 }
@@ -539,6 +583,7 @@ pub struct ActionButton {
     enabled: bool,
     busy: bool,
     square: bool,
+    tab_stop: bool,
 }
 
 impl ActionButton {
@@ -551,6 +596,7 @@ impl ActionButton {
             enabled: true,
             busy: false,
             square: false,
+            tab_stop: false,
         }
     }
 
@@ -574,6 +620,11 @@ impl ActionButton {
         self
     }
 
+    pub fn tab_stop(mut self, tab_stop: bool) -> Self {
+        self.tab_stop = tab_stop;
+        self
+    }
+
     pub fn render(self, on_click: Option<OnClick>, cx: &App) -> AnyElement {
         let t = tokens(cx);
         let Self {
@@ -584,6 +635,7 @@ impl ActionButton {
             enabled,
             busy,
             square,
+            tab_stop,
         } = self;
         let live = enabled && !busy;
         if look == Look::Primary && !square {
@@ -594,7 +646,7 @@ impl ActionButton {
                 .flex_none()
                 .items_center()
                 .justify_center()
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(FontWeight::SEMIBOLD)
                 .when(small, |el| {
                     el.h(zpx(24.0)).px(zpx(8.0)).gap(zpx(6.0)).typed(Type::Ui)
                 })
@@ -612,14 +664,26 @@ impl ActionButton {
             };
             return tracked(id, styled).into_any_element();
         }
-        let base = ButtonFrame::square(ElementId::Name(id.clone()))
+        let is_accent = matches!(look, Look::Primary | Look::Accent);
+        let frame = if is_accent {
+            ButtonFrame::square_accent(ElementId::Name(id.clone()), !live, cx)
+        } else if tab_stop && look == Look::Ghost {
+            ButtonFrame::square_tab(ElementId::Name(id.clone()), !live, t.edge.opacity(0.6))
+        } else {
+            ButtonFrame::square(ElementId::Name(id.clone()))
+        };
+        let base = frame
             .relative()
             .flex()
             .flex_none()
             .items_center()
             .rounded(zpx(3.0))
             .border_1()
-            .font_weight(FontWeight::MEDIUM)
+            .font_weight(if is_accent {
+                FontWeight::SEMIBOLD
+            } else {
+                FontWeight::MEDIUM
+            })
             .when(small, |el| {
                 el.h(zpx(24.0)).px(zpx(8.0)).gap(zpx(6.0)).typed(Type::Ui)
             })
@@ -629,32 +693,37 @@ impl ActionButton {
                     .gap(zpx(8.0))
                     .typed(Type::Body)
             })
-            .when(!live && look != Look::Primary, |el| el.opacity(0.5))
-            .when(busy, |el| el.child(spinner(Size::Xs, t.ink_dim)))
+            .when(
+                !live && !is_accent && !(tab_stop && look == Look::Ghost),
+                |el| el.opacity(0.5),
+            )
+            .when(busy, |el| {
+                el.child(spinner(
+                    Size::Xs,
+                    if is_accent { faded_ink(&t) } else { t.ink_dim },
+                ))
+            })
             .child(label);
         let styled = match look {
-            Look::Primary => base
-                .border_color(t.accent)
-                .bg(t.accent)
-                .text_color(t.accent_ink)
-                .when(live, |el| el.hover(move |s| s.bg(t.accent_hover)))
-                .when(!live, |el| {
-                    el.bg(t.accent.opacity(0.5))
-                        .border_color(gpui::transparent_black())
-                        .text_color(faded_ink(&t))
-                }),
+            Look::Primary | Look::Accent => base,
             Look::Ghost => base
                 .border_color(t.edge)
                 .bg(t.panel_2)
                 .text_color(t.ink)
-                .when(live, |el| el.hover(move |s| s.bg(t.edge.opacity(0.6)))),
+                .when(live && !tab_stop, |el| {
+                    el.hover(move |s| s.bg(t.edge.opacity(0.6)))
+                }),
             Look::Danger => base
                 .border_color(t.bad.opacity(0.25))
                 .text_color(t.bad_ink)
                 .when(live, |el| el.hover(move |s| s.bg(t.bad.opacity(0.1)))),
         };
         let styled = match on_click.filter(|_| live) {
-            Some(f) => styled.cursor_pointer().on_click(f),
+            Some(f) => styled
+                .when(!is_accent && !(tab_stop && look == Look::Ghost), |el| {
+                    el.cursor_pointer()
+                })
+                .on_click(f),
             None => styled,
         };
         tracked(id, styled).into_any_element()
@@ -694,6 +763,11 @@ impl Btn {
 
     pub fn primary(mut self) -> Self {
         self.look = Look::Primary;
+        self
+    }
+
+    pub fn accent(mut self) -> Self {
+        self.look = Look::Accent;
         self
     }
 
@@ -738,7 +812,7 @@ impl Btn {
                 .flex_none()
                 .items_center()
                 .justify_center()
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(FontWeight::SEMIBOLD)
                 .map(|el| {
                     if self.small {
                         el.h(zpx(24.0)).gap(zpx(6.0)).px(zpx(8.0)).typed(Type::Ui)
@@ -760,14 +834,24 @@ impl Btn {
                 .child(self.label);
             return tracked(self.id, el);
         }
-        let el = ButtonFrame::square(ElementId::Name(self.id.clone()))
+        let is_accent = matches!(self.look, Look::Primary | Look::Accent);
+        let frame = if is_accent {
+            ButtonFrame::square_accent(ElementId::Name(self.id.clone()), inert, cx)
+        } else {
+            ButtonFrame::square(ElementId::Name(self.id.clone()))
+        };
+        let el = frame
             .relative()
             .flex()
             .flex_none()
             .items_center()
             .rounded(zpx(3.0))
             .border_1()
-            .font_weight(FontWeight::MEDIUM)
+            .font_weight(if is_accent {
+                FontWeight::SEMIBOLD
+            } else {
+                FontWeight::MEDIUM
+            })
             .map(|el| {
                 if self.small {
                     el.h(zpx(24.0)).gap(zpx(6.0)).px(zpx(8.0)).typed(Type::Ui)
@@ -779,11 +863,7 @@ impl Btn {
                 }
             })
             .map(|el| match self.look {
-                Look::Primary => el
-                    .border_color(t.accent)
-                    .bg(t.accent)
-                    .text_color(t.accent_ink)
-                    .when(!inert, |el| el.hover(move |s| s.bg(t.accent_hover))),
+                Look::Primary | Look::Accent => el,
                 Look::Ghost => el
                     .border_color(t.edge)
                     .bg(t.panel_2)
@@ -794,10 +874,27 @@ impl Btn {
                     .text_color(t.bad_ink)
                     .when(!inert, |el| el.hover(move |s| s.bg(t.bad.opacity(0.1)))),
             })
-            .when(inert, |el| el.opacity(0.5))
-            .when(!inert, |el| el.cursor_pointer().on_click(on_click))
-            .when(self.busy, |el| el.child(icon(Key::Loading, glyph_size)))
-            .children(self.glyph.map(|g| icon(g, glyph_size)))
+            .when(inert && !is_accent, |el| el.opacity(0.5))
+            .when(!inert, |el| {
+                el.when(!is_accent, |el| {
+                    el.cursor_pointer()
+                        .on_any_mouse_down(|_, window, _| window.prevent_default())
+                })
+                .on_click(on_click)
+            })
+            .when(self.busy, |el| {
+                el.child(if is_accent {
+                    spinner(glyph_size, faded_ink(&t)).into_any_element()
+                } else {
+                    icon(Key::Loading, glyph_size).into_any_element()
+                })
+            })
+            .children(
+                (!self.busy)
+                    .then_some(self.glyph)
+                    .flatten()
+                    .map(|g| icon(g, glyph_size)),
+            )
             .child(self.label);
         tracked(self.id, el)
     }

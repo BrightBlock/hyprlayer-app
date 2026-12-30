@@ -768,7 +768,7 @@ fn composer(
                         web_button_state(
                             SharedString::from(send_id),
                             if editing { "Save" } else { "Add to review" },
-                            Look::Primary,
+                            Look::Accent,
                             Scale::Sm,
                             c.sending || c.queued,
                             empty,

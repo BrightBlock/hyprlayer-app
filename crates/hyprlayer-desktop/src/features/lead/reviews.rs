@@ -186,7 +186,7 @@ pub(super) fn decisions(
         tracked(id, el)
     };
     [
-        button("send", label, Look::Primary, LeadReviewDecision::Approve),
+        button("send", label, Look::Accent, LeadReviewDecision::Approve),
         button(
             "decline",
             "Decline",

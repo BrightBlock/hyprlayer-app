@@ -707,19 +707,16 @@ pub fn focus_ring(t: &Tokens) -> Hsla {
     toward(t.accent, end, passes).unwrap_or(t.ink)
 }
 
+pub fn disabled_fill(t: &Tokens) -> Hsla {
+    t.edge
+}
+
 pub fn disabled_ink(t: &Tokens) -> Hsla {
     const CONTRAST: f32 = 3.5;
-    let fill = t.panel.blend(t.accent.opacity(0.5));
-    let base = t.panel.blend(t.accent_ink.opacity(0.5));
-    if contrast(base, fill) >= CONTRAST {
-        return base;
+    let fill = disabled_fill(t);
+    if contrast(t.ink_dim, fill) >= CONTRAST {
+        return t.ink_dim;
     }
-    let soft = fill.blend(t.ink.opacity(0.85));
-    if contrast(soft, fill) >= CONTRAST {
-        return soft;
-    }
-    if contrast(t.ink, fill) >= CONTRAST {
-        return t.ink;
-    }
-    t.accent_ink
+    let end = if t.is_light() { 0.0 } else { 1.0 };
+    toward(t.ink_dim, end, |c| contrast(c, fill) >= CONTRAST).unwrap_or(t.ink)
 }

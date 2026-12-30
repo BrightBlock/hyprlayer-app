@@ -531,7 +531,7 @@ impl Render for Question {
                             (true, true) => "Submit answers",
                             (true, false) => "Submit answer",
                         },
-                        Look::Primary,
+                        Look::Accent,
                         !answered || submitted,
                         cx,
                         |this, cx| this.advance(cx),

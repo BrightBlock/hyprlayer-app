@@ -1378,7 +1378,7 @@ impl HyprlayerCard {
                         ))
                         .child(div().flex_1())
                         .child(if can_resolve {
-                            hyprlayer_ui::button::primary_button(
+                            hyprlayer_ui::button::square_primary_button(
                                 "settings:general:conflict-apply",
                                 "Apply",
                                 self.running.is_some(),

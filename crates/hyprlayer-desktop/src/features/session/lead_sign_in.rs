@@ -81,7 +81,7 @@ pub(crate) fn card(
                     .gap(zpx(8.))
                     .child(button(
                         format!("{id}:sign-in"),
-                        Look::Primary,
+                        Look::Accent,
                         false,
                         connection,
                         io,

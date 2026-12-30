@@ -12,7 +12,7 @@ use gpui_component::popover::Popover;
 use gpui_component::tooltip::Tooltip;
 use hyprlayer_client::session::transcript::is_terminal;
 use hyprlayer_core::models::TurnKind;
-use hyprlayer_ui::button::{ButtonFrame, Look, Scale, web_button_state};
+use hyprlayer_ui::button::{Look, Scale, web_button_state};
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{Key, Size, icon, spinner, work_pulse};
 use hyprlayer_ui::popover::{popover, trigger as menu_tile};
@@ -418,38 +418,30 @@ impl Composer {
         let pull =
             move |label: &str, primary: bool, disabled: bool, cx: &App| -> gpui::AnyElement {
                 let model = model.clone();
-                if primary {
-                    let b = ButtonFrame::slanted("composer:pull", 24.0, disabled, cx)
-                        .relative()
-                        .h(zpx(24.0))
-                        .px(zpx(8.0))
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .justify_center()
-                        .gap(zpx(6.0))
-                        .typed(Type::Ui)
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(icon(Key::ArrowDown, Size::Xs))
-                        .child(label.to_string())
-                        .when(!disabled, |b| {
-                            b.on_click(move |_, _, cx| {
-                                if let Some(model) = &model {
-                                    model.update(cx, |m, cx| m.pull_now(cx));
-                                }
-                            })
-                        });
-                    return tracked("composer:pull", b).into_any_element();
+                let b = if primary {
+                    hyprlayer_ui::button::sm(hyprlayer_ui::button::with_icon(
+                        "composer:pull",
+                        Key::ArrowDown,
+                        label.to_string(),
+                        hyprlayer_ui::button::Variant::Ghost,
+                        hyprlayer_ui::theme::Ground::Panel,
+                        cx,
+                    ))
+                    .when(disabled, |b| b.inert(true, cx))
+                    .when(!disabled, |b| {
+                        b.on_any_mouse_down(|_, window, _| window.prevent_default())
+                    })
+                } else {
+                    web_button_state(
+                        "composer:pull",
+                        label.to_string(),
+                        Look::Ghost,
+                        Scale::Sm,
+                        false,
+                        disabled,
+                        cx,
+                    )
                 }
-                let b = web_button_state(
-                    "composer:pull",
-                    label.to_string(),
-                    Look::Ghost,
-                    Scale::Sm,
-                    false,
-                    disabled,
-                    cx,
-                )
                 .when(!disabled, |b| {
                     b.tab_index(0)
                         .focus_visible(move |s| s.bg(t.edge.opacity(0.6)))

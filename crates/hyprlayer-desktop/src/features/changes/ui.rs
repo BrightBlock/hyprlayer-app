@@ -193,7 +193,7 @@ pub(super) fn git_button(
             .justify_center()
             .gap(zpx(8.0))
             .typed(Type::Body)
-            .font_weight(FontWeight::MEDIUM)
+            .font_weight(FontWeight::SEMIBOLD)
             .child(icon(key, IconSize::Md))
             .child(label.into());
     }
@@ -206,7 +206,7 @@ pub(super) fn git_button(
         .items_center()
         .justify_center()
         .gap(zpx(8.0))
-        .rounded(zpx(6.0))
+        .rounded(zpx(3.0))
         .border_1()
         .border_color(t.edge)
         .bg(bg)
@@ -305,7 +305,7 @@ pub(super) fn pr_pill(id: impl Into<SharedString>) -> Stateful<Div> {
         .flex_none()
         .items_center()
         .gap(zpx(6.0))
-        .rounded(zpx(6.0))
+        .rounded(zpx(3.0))
         .border_1()
         .px(zpx(10.0))
         .typed(Type::Body)

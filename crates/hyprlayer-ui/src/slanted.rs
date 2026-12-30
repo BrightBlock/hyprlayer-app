@@ -21,6 +21,10 @@ const RING_GAP: f32 = 2.0;
 const RING_WIDTH: f32 = 2.0;
 const KEY_CONTEXT: &str = "SlantedButton";
 
+pub fn slant_pad(height: f32) -> f32 {
+    (height * SLANT_TAN * SLANT_PAD_RATIO).max(MIN_SLANT_PAD)
+}
+
 #[derive(Default)]
 struct SlantFocusRegistry {
     handles: Vec<WeakFocusHandle>,
@@ -70,6 +74,16 @@ struct SlantSpec {
     focus_always: bool,
 }
 
+#[derive(Clone)]
+struct SquareSpec {
+    tab_stop: bool,
+    accent: bool,
+    inert: bool,
+    applied: bool,
+    hover_bg: Option<Hsla>,
+    focus_handle: Option<FocusHandle>,
+}
+
 #[derive(Default)]
 struct SlantState {
     focus: Option<FocusHandle>,
@@ -81,6 +95,7 @@ pub struct ButtonFrame {
     interactivity: Interactivity,
     children: Vec<AnyElement>,
     slant: Option<SlantSpec>,
+    square: Option<SquareSpec>,
 }
 
 pub struct ButtonLayoutState {
@@ -100,6 +115,44 @@ impl ButtonFrame {
             interactivity,
             children: Vec::new(),
             slant: None,
+            square: None,
+        }
+    }
+
+    pub fn square_tab(id: impl Into<ElementId>, inert: bool, hover_bg: Hsla) -> Self {
+        let mut interactivity = Interactivity::default();
+        interactivity.element_id = Some(id.into());
+        Self {
+            interactivity,
+            children: Vec::new(),
+            slant: None,
+            square: Some(SquareSpec {
+                tab_stop: true,
+                accent: false,
+                inert,
+                applied: false,
+                hover_bg: Some(hover_bg),
+                focus_handle: None,
+            }),
+        }
+    }
+
+    pub fn square_accent(id: impl Into<ElementId>, inert: bool, cx: &App) -> Self {
+        let mut interactivity = Interactivity::default();
+        interactivity.element_id = Some(id.into());
+        let hover_bg = tokens(cx).accent_hover;
+        Self {
+            interactivity,
+            children: Vec::new(),
+            slant: None,
+            square: Some(SquareSpec {
+                tab_stop: true,
+                accent: true,
+                inert,
+                applied: false,
+                hover_bg: Some(hover_bg),
+                focus_handle: None,
+            }),
         }
     }
 
@@ -116,6 +169,7 @@ impl ButtonFrame {
                 focus_handle: None,
                 focus_always: false,
             }),
+            square: None,
         };
         frame.apply_slant_text_and_cursor(cx);
         if !inert {
@@ -134,6 +188,8 @@ impl ButtonFrame {
         if let Some(spec) = &mut self.slant {
             spec.inert = inert;
             self.apply_slant_text_and_cursor(cx);
+        } else if let Some(spec) = &mut self.square {
+            spec.inert = inert;
         } else if inert {
             self.interactivity.base_style.opacity = Some(0.5);
             self.interactivity.base_style.mouse_cursor = None;
@@ -145,6 +201,8 @@ impl ButtonFrame {
         if let Some(spec) = &mut self.slant {
             spec.focus_handle = Some(handle.clone());
             spec.focus_always = always;
+        } else if let Some(spec) = &mut self.square {
+            spec.focus_handle = Some(handle.clone());
         }
         self.track_focus(handle)
     }
@@ -178,7 +236,7 @@ fn pressed_fill(t: &Tokens) -> Hsla {
 
 fn fill_color(t: &Tokens, inert: bool, pressed: bool, hovered: bool) -> Hsla {
     if inert {
-        t.accent.opacity(0.5)
+        theme::disabled_fill(t)
     } else if pressed {
         pressed_fill(t)
     } else if hovered {
@@ -332,9 +390,44 @@ impl Element for ButtonFrame {
             let rem = window.rem_size();
             let height =
                 resolved_height_css(&self.interactivity.base_style, spec.default_height, rem);
-            let extra = zpx((height * SLANT_TAN * SLANT_PAD_RATIO).max(MIN_SLANT_PAD));
+            let extra = zpx(slant_pad(height));
             add_rems(&mut self.interactivity.base_style.padding.left, extra, rem);
             add_rems(&mut self.interactivity.base_style.padding.right, extra, rem);
+        }
+        if let Some(spec) = &mut self.square
+            && !spec.applied
+        {
+            spec.applied = true;
+            let t = tokens(cx);
+            if spec.accent {
+                if spec.inert {
+                    self.interactivity.base_style.background =
+                        Some(theme::disabled_fill(&t).into());
+                    self.interactivity.base_style.border_color = Some(gpui::transparent_black());
+                    self.interactivity.base_style.text.color = Some(faded_ink(&t));
+                    self.interactivity.base_style.mouse_cursor = None;
+                } else {
+                    self.interactivity.base_style.background = Some(t.accent.into());
+                    self.interactivity.base_style.border_color = Some(t.accent);
+                    self.interactivity.base_style.text.color = Some(t.accent_ink);
+                    self.interactivity.base_style.mouse_cursor = Some(CursorStyle::PointingHand);
+                }
+            } else if spec.inert {
+                self.interactivity.base_style.opacity = Some(0.5);
+                self.interactivity.base_style.mouse_cursor = None;
+            } else {
+                self.interactivity.base_style.mouse_cursor = Some(CursorStyle::PointingHand);
+            }
+            if !spec.inert {
+                let mut bound = FocusBind(std::mem::take(&mut self.interactivity))
+                    .on_any_mouse_down(|_, window, _| window.prevent_default());
+                if let Some(hover) = spec.hover_bg {
+                    bound = bound
+                        .hover(move |s| s.bg(hover))
+                        .focus_visible(move |s| s.bg(hover));
+                }
+                self.interactivity = bound.0;
+            }
         }
         let mut child_layout_ids = Vec::with_capacity(self.children.len());
         let layout_id = self.interactivity.request_layout(
@@ -401,7 +494,34 @@ impl Element for ButtonFrame {
                 }
                 handle
             }
-            _ => None,
+            _ => match &self.square {
+                Some(spec) if spec.tab_stop && !spec.inert && spec.focus_handle.is_none() => {
+                    let handle = window.with_optional_element_state::<SlantState, _>(
+                        global_id,
+                        |state, _| {
+                            let mut state = state.map(Option::unwrap_or_default);
+                            let handle = state.as_mut().map(|s| {
+                                s.focus
+                                    .get_or_insert_with(|| {
+                                        cx.focus_handle().tab_index(0).tab_stop(true)
+                                    })
+                                    .clone()
+                            });
+                            (handle, state)
+                        },
+                    );
+                    if let Some(handle) = &handle {
+                        ensure_keys(cx);
+                        register_auto_focus(handle, cx);
+                        self.interactivity = FocusBind(std::mem::take(&mut self.interactivity))
+                            .track_focus(handle)
+                            .key_context(KEY_CONTEXT)
+                            .0;
+                    }
+                    handle
+                }
+                _ => None,
+            },
         };
 
         let content_size = if request_layout.child_layout_ids.is_empty() {

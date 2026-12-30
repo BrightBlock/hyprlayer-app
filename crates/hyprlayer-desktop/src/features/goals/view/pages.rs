@@ -445,12 +445,12 @@ impl GoalView {
         let submit = button(
             "goal-submit",
             if busy { "Working…" } else { label },
-            Variant::Primary,
+            Variant::Accent,
             Ground::Surface,
             cx,
         )
         .typed(Type::Body)
-        .font_weight(FontWeight::MEDIUM);
+        .font_weight(FontWeight::SEMIBOLD);
         let submit = match (ready, blocked, busy) {
             (true, None, false) => submit.on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
             (_, Some(reason), _) => submit

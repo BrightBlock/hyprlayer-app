@@ -24,7 +24,7 @@ use super::super::ui::{self, Choice};
 use super::super::{Ctx, HarnessTab};
 use super::{
     Op, binary, commit_ship, commit_ship_dump, counted_title, error_note, installed, intro, link,
-    on, on_pick, patch, primary, providers, query, query_dump, refresh_settings,
+    on, on_pick, patch, providers, query, query_dump, refresh_settings,
 };
 use crate::query::Query;
 use crate::settings_store as store;
@@ -221,7 +221,7 @@ impl OllamaTab {
                     .child(tracked_with(|| format!("{ID}:url"),
                         div().relative().flex_1().child(ui::input(&self.url, window, cx)),
                     ))
-                    .child(primary(
+                    .child(super::accent(
                         format!("{ID}:url:save"),
                         if self.set_endpoint.busy { "Saving…" } else { "Save" },
                         self.set_endpoint.busy,

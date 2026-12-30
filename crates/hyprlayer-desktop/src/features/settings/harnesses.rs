@@ -404,6 +404,16 @@ fn primary(
     hyprlayer_ui::button::primary_button(id, label, disabled, false, on, cx)
 }
 
+fn accent(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    disabled: bool,
+    on: Click,
+    cx: &App,
+) -> hyprlayer_ui::button::ButtonFrame {
+    hyprlayer_ui::button::square_primary_button(id, label, disabled, false, on, cx)
+}
+
 /// A borderless text action (Refresh, Docs, Sign out).
 fn link(
     id: impl Into<SharedString>,

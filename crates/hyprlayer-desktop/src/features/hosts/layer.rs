@@ -192,6 +192,16 @@ impl HostsLayer {
             (Some(_), false) => sign_in_action(code.as_deref()),
         };
         let attempting = hosts.connection.read(cx).attempting();
+        let needs_install = show_install
+            && !hosts.install.done
+            && matches!(
+                &hosts.install.info,
+                Some(Ok(info)) if info.state != HostServerState::Ready
+            );
+        let sign_in_slanted = sign_in.is_some();
+        let install_slanted = !sign_in_slanted && needs_install;
+        let update_slanted = !sign_in_slanted && !install_slanted && show_update;
+        let relaunch_slanted = !sign_in_slanted && !install_slanted && !update_slanted;
         let work = hosts.work_label();
         let file = hosts.file.clone();
         let local_failed =
@@ -242,19 +252,28 @@ impl HostsLayer {
             .children(sign_in.map(|label| {
                 let connection = self.hosts.read(cx).connection.clone();
                 div().mt(zpx(12.0)).child(
-                    Button::new("hosts-sign-in", label, Variant::Primary)
-                        .busy(attempting)
-                        .render(
-                            Some(Box::new(move |_, _, cx| {
-                                connection.update(cx, |c, cx| c.retry(cx))
-                            })),
-                            cx,
-                        ),
+                    Button::new(
+                        "hosts-sign-in",
+                        label,
+                        if sign_in_slanted {
+                            Variant::Primary
+                        } else {
+                            Variant::Ghost
+                        },
+                    )
+                    .tab_stop(true)
+                    .busy(attempting)
+                    .render(
+                        Some(Box::new(move |_, _, cx| {
+                            connection.update(cx, |c, cx| c.retry(cx))
+                        })),
+                        cx,
+                    ),
                 )
             }));
 
-        let install = show_install.then(|| self.render_install(cx));
-        let update = show_update.then(|| self.render_update(&link, &where_, cx));
+        let install = show_install.then(|| self.render_install(install_slanted, cx));
+        let update = show_update.then(|| self.render_update(&link, &where_, update_slanted, cx));
         let body = div()
             .flex()
             .flex_col()
@@ -291,8 +310,17 @@ impl HostsLayer {
                 )
                 .when(disconnected, |el| {
                     el.child(
-                        Button::new("hosts-relaunch", "Relaunch", Variant::Primary)
-                            .render(Some(Box::new(|_, _, cx| crate::relaunch::relaunch(cx))), cx),
+                        Button::new(
+                            "hosts-relaunch",
+                            "Relaunch",
+                            if relaunch_slanted {
+                                Variant::Primary
+                            } else {
+                                Variant::Ghost
+                            },
+                        )
+                        .tab_stop(true)
+                        .render(Some(Box::new(|_, _, cx| crate::relaunch::relaunch(cx))), cx),
                     )
                 })
         };
@@ -320,7 +348,7 @@ impl HostsLayer {
     }
 
     /// `ServerInstall`: installing on someone else's machine names the version and the step.
-    fn render_install(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_install(&self, slanted: bool, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
         let install = &self.hosts.read(cx).install;
         let Some(Ok(info)) = &install.info else {
@@ -360,8 +388,13 @@ impl HostsLayer {
                     Button::new(
                         "hosts-install",
                         format!("Install server {}", info.version),
-                        Variant::Primary,
+                        if slanted {
+                            Variant::Primary
+                        } else {
+                            Variant::Ghost
+                        },
                     )
+                    .tab_stop(true)
                     .render(
                         Some(Box::new(move |_, _, cx| {
                             hosts.update(cx, |h, cx| h.start_install(cx))
@@ -384,6 +417,7 @@ impl HostsLayer {
         &self,
         link: &Option<domain::Link>,
         _where: &str,
+        slanted: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = tokens(cx);
@@ -428,8 +462,13 @@ impl HostsLayer {
                 Button::new(
                     "hosts-update",
                     if updating { "Updating…" } else { label },
-                    Variant::Primary,
+                    if slanted {
+                        Variant::Primary
+                    } else {
+                        Variant::Ghost
+                    },
                 )
+                .tab_stop(true)
                 .enabled(!updating)
                 .busy(updating)
                 .render(

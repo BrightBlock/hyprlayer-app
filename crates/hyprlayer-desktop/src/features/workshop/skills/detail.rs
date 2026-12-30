@@ -570,7 +570,7 @@ impl SkillDetail {
         });
         let review = (s.installed && self.update_available).then(|| {
             Btn::new("skill-review-update", "Review update")
-                .primary()
+                .accent()
                 .small()
                 .busy(self.previewing)
                 .disabled(self.reviewing)

@@ -598,7 +598,7 @@ impl Transcript {
                     .gap(zpx(8.))
                     .child(tracked(
                         button("allow"),
-                        web_button(button("allow"), "Allow once", Look::Primary, Scale::Md, cx)
+                        web_button(button("allow"), "Allow once", Look::Accent, Scale::Md, cx)
                             .on_click(move |_, _, cx| {
                                 allow.update(cx, |m, cx| m.respond_permission(&r1, true, None, cx))
                             }),
@@ -661,8 +661,8 @@ impl Transcript {
         let harness = model.read(cx).entry().and_then(|e| e.harness);
         let retrying = self.retrying(cx);
         let (settings_look, retry_look) = match retry_first {
-            true => (Look::Ghost, Look::Primary),
-            false => (Look::Primary, Look::Ghost),
+            true => (Look::Ghost, Look::Accent),
+            false => (Look::Accent, Look::Ghost),
         };
         let settings = match model.read(cx).sign_in_at(cx) {
             SignInAt::Lead => {

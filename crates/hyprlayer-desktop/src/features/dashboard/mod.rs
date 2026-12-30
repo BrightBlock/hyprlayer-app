@@ -446,9 +446,9 @@ fn button(id: &'static str, primary: bool, ground: Ground, t: Tokens, cx: &App) 
             .px(zpx(12.0))
             .py(zpx(7.0))
             .typed(Type::Ui)
-            .font_weight(FontWeight::MEDIUM);
+            .font_weight(FontWeight::SEMIBOLD);
     }
-    ButtonFrame::square(id)
+    ButtonFrame::square_tab(id, false, t.edge.opacity(0.6))
         .relative()
         .flex()
         .flex_none()
@@ -460,11 +460,9 @@ fn button(id: &'static str, primary: bool, ground: Ground, t: Tokens, cx: &App) 
         .border_1()
         .typed(Type::Ui)
         .font_weight(FontWeight::MEDIUM)
-        .cursor_pointer()
         .border_color(t.edge)
         .bg(t.fill(ground))
         .text_color(t.ink)
-        .hover(move |s| s.bg(t.edge.opacity(0.6)))
 }
 
 fn label(text: &str, t: Tokens) -> Div {
@@ -904,7 +902,7 @@ impl Dashboard {
             tracked(
                 "dashboard:start-agent",
                 on_click(
-                    button("dashboard:start-agent", true, Ground::Panel, t, cx),
+                    button("dashboard:start-agent", false, Ground::Panel, t, cx),
                     &self.nav,
                     go,
                 )
