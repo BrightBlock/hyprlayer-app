@@ -268,6 +268,8 @@ impl LeadWait {
 
 const MERGED_VISIBLE: usize = 2;
 const HEADING_BASIS: f32 = 220.0;
+pub(super) const COLUMN_GAP: f32 = 28.0;
+const COLUMN_MIN_WIDTH: f32 = 184.0;
 
 /// `triageKeyOf` over the workstream's live sessions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -587,7 +589,7 @@ impl BoardView {
         } else {
             let zoom = f32::from(window.rem_size()) / hyprlayer_ui::scale::BASE_REM;
             let col_idx = Column::ALL.iter().position(|&c| c == column).unwrap_or(0) as f32;
-            let col_right = (24.0 + (col_idx + 1.0) * 214.0 + col_idx * 20.0 + 24.0) * zoom;
+            let col_right = (24.0 + (col_idx + 1.0) * 214.0 + col_idx * COLUMN_GAP + 24.0) * zoom;
             let board_w = f32::from(scroll.bounds().size.width);
             (col_right - board_w).clamp(0.0, max_x)
         };
@@ -1694,7 +1696,7 @@ impl BoardView {
             .flex_1()
             .min_h_0()
             .flex()
-            .gap(zpx(20.0))
+            .gap(zpx(COLUMN_GAP))
             .px(zpx(24.0))
             .pt(zpx(12.0))
             .pb(zpx(20.0))
@@ -1994,7 +1996,7 @@ impl BoardView {
                 let col = div()
                     .relative()
                     .flex_1()
-                    .min_w(zpx(190.0))
+                    .min_w(zpx(COLUMN_MIN_WIDTH))
                     .flex()
                     .flex_col()
                     .child(header)
