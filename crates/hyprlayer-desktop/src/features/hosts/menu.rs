@@ -55,17 +55,20 @@ fn render_host_stats(link: Option<&Link>, menu_stats: &MenuHostStats, cx: &App) 
     let workstreams = menu_stats
         .workstreams
         .map_or_else(|| "–".into(), |n| n.to_string());
-    let meters = menu_stats.stats.as_ref().map(|stats| match stats.cpu_percent {
-        Some(cpu) => host_meters_for("server-host", stats, cpu, cx),
-        None => div()
-            .flex()
-            .flex_col()
-            .gap(zpx(6.0))
-            .px(zpx(12.0))
-            .pb(zpx(12.0))
-            .children(host_rows(stats).into_iter().map(|(k, v)| stat_row(k, v, t)))
-            .into_any_element(),
-    });
+    let meters = menu_stats
+        .stats
+        .as_ref()
+        .map(|stats| match stats.cpu_percent {
+            Some(cpu) => host_meters_for("server-host", stats, cpu, cx),
+            None => div()
+                .flex()
+                .flex_col()
+                .gap(zpx(6.0))
+                .px(zpx(12.0))
+                .pb(zpx(12.0))
+                .children(host_rows(stats).into_iter().map(|(k, v)| stat_row(k, v, t)))
+                .into_any_element(),
+        });
     tracked(
         "server-menu-stats",
         div()

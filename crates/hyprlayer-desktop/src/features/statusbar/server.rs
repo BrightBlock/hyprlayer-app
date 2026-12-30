@@ -117,17 +117,15 @@ pub fn server_stats_view(
         }
         (Some(_), None) => return None,
         (None, _) => {
-            let per_core = stats
-                .load
-                .map(|l| l[0] / f64::from(stats.cpus.max(1)));
+            let per_core = stats.load.map(|l| l[0] / f64::from(stats.cpus.max(1)));
             if per_core.is_none() && stats.memory_total <= 0.0 {
                 return None;
             }
             CpuReading::Load { per_core }
         }
     };
-    let memory = (stats.memory_total > 0.0)
-        .then(|| percent_of(stats.memory_used, stats.memory_total));
+    let memory =
+        (stats.memory_total > 0.0).then(|| percent_of(stats.memory_used, stats.memory_total));
     let swap = show_swap.then(|| raw_swap_percent(stats)).flatten();
     Some(ServerStatsView {
         cpu,
@@ -206,7 +204,9 @@ fn tooltip_lines(base: &str, view: Option<&ServerStatsView>) -> (String, Option<
 pub fn server_stats_summary(view: &ServerStatsView) -> String {
     let mut parts = Vec::new();
     match &view.cpu {
-        CpuReading::Percent { percent, .. } => parts.push(format!("CPU {}", format_percent(*percent))),
+        CpuReading::Percent { percent, .. } => {
+            parts.push(format!("CPU {}", format_percent(*percent)))
+        }
         CpuReading::Load {
             per_core: Some(load),
         } => parts.push(format!("load {load:.2}/core")),
@@ -333,7 +333,11 @@ impl ServerStatus {
 
     fn connected_and_idle(&self, cx: &App) -> bool {
         let updating = self.hosts.read(cx).updating;
-        !updating && matches!(self.services.connection.read(cx).status(), Status::Connected { .. })
+        !updating
+            && matches!(
+                self.services.connection.read(cx).status(),
+                Status::Connected { .. }
+            )
     }
 
     fn current_view(&self, cx: &App) -> Option<ServerStatsView> {
@@ -370,10 +374,16 @@ impl ServerStatus {
                 let tone = if *outdated { Tone::Warn } else { Tone::Ok };
                 (label, tone, title)
             }
-            Status::Connecting => ("connecting".into(), Tone::Warn, "Connecting to server".into()),
-            Status::Lost { .. } if c.attempting() && c.halted().is_none() => {
-                ("retrying".into(), Tone::Warn, "Reconnecting to server".into())
-            }
+            Status::Connecting => (
+                "connecting".into(),
+                Tone::Warn,
+                "Connecting to server".into(),
+            ),
+            Status::Lost { .. } if c.attempting() && c.halted().is_none() => (
+                "retrying".into(),
+                Tone::Warn,
+                "Reconnecting to server".into(),
+            ),
             Status::Lost { .. } => {
                 let secs = self
                     .props
@@ -482,8 +492,16 @@ impl Render for ServerStatus {
                     )
                 }
             })
-            .when(show_label, |el| el.child(div().whitespace_nowrap().child(label)))
-            .child(div().size(zpx(6.0)).flex_none().rounded_full().bg(tone.color(t)))
+            .when(show_label, |el| {
+                el.child(div().whitespace_nowrap().child(label))
+            })
+            .child(
+                div()
+                    .size(zpx(6.0))
+                    .flex_none()
+                    .rounded_full()
+                    .bg(tone.color(t)),
+            )
             .children(readout);
         tracked("status", anchor("status", button, cx))
     }
@@ -499,40 +517,51 @@ fn part(key: Key, child: impl IntoElement, t: Tokens) -> gpui::Div {
         .flex_none()
         .items_center()
         .gap(zpx(5.0))
-        .child(div().flex_none().text_color(t.ink_dim).child(icon(key, Size::Xs)))
+        .child(
+            div()
+                .flex_none()
+                .text_color(t.ink_dim)
+                .child(icon(key, Size::Xs)),
+        )
         .child(child)
 }
 
 fn cpu_spark(recent: Vec<f32>, p: Palette) -> impl IntoElement {
     tracked(
         "stats-cpu",
-        div().relative().w(zpx(GRAPH_W)).h(zpx(GRAPH_H)).flex_none().child(
-            canvas(
-                |_, _, _| {},
-                move |bounds: Bounds<Pixels>, _, window: &mut Window, _| {
-                    let scale = window.scale_factor();
-                    let per_css = device_per_css(window);
-                    let gap = per_css.round().max(1.0) as i32;
-                    let (x0, y0, x1, y1) = device_edges(bounds, scale);
-                    let spans = slot_spans(x1 - x0, SPARK_SLOTS, gap);
-                    let empty = SPARK_SLOTS.saturating_sub(recent.len());
-                    let min_h = per_css.round().max(1.0) as i32;
-                    let radius = zpx(1.0).to_pixels(window.rem_size());
-                    let top = Corners {
-                        top_left: radius,
-                        top_right: radius,
-                        ..Default::default()
-                    };
-                    for (&(from, to), &v) in spans[empty..].iter().zip(&recent) {
-                        let height =
-                            (((y1 - y0) as f32) * (v.max(MIN_BAR_PCT) / 100.0)).round() as i32;
-                        let bar = logical_rect(scale, x0 + from, y1 - height.max(min_h), x0 + to, y1);
-                        window.paint_quad(fill(bar, p.fill(tone(v))).corner_radii(top));
-                    }
-                },
-            )
-            .size_full(),
-        ),
+        div()
+            .relative()
+            .w(zpx(GRAPH_W))
+            .h(zpx(GRAPH_H))
+            .flex_none()
+            .child(
+                canvas(
+                    |_, _, _| {},
+                    move |bounds: Bounds<Pixels>, _, window: &mut Window, _| {
+                        let scale = window.scale_factor();
+                        let per_css = device_per_css(window);
+                        let gap = per_css.round().max(1.0) as i32;
+                        let (x0, y0, x1, y1) = device_edges(bounds, scale);
+                        let spans = slot_spans(x1 - x0, SPARK_SLOTS, gap);
+                        let empty = SPARK_SLOTS.saturating_sub(recent.len());
+                        let min_h = per_css.round().max(1.0) as i32;
+                        let radius = zpx(1.0).to_pixels(window.rem_size());
+                        let top = Corners {
+                            top_left: radius,
+                            top_right: radius,
+                            ..Default::default()
+                        };
+                        for (&(from, to), &v) in spans[empty..].iter().zip(&recent) {
+                            let height =
+                                (((y1 - y0) as f32) * (v.max(MIN_BAR_PCT) / 100.0)).round() as i32;
+                            let bar =
+                                logical_rect(scale, x0 + from, y1 - height.max(min_h), x0 + to, y1);
+                            window.paint_quad(fill(bar, p.fill(tone(v))).corner_radii(top));
+                        }
+                    },
+                )
+                .size_full(),
+            ),
     )
 }
 
@@ -558,7 +587,12 @@ fn count_item(id: &'static str, key: Key, value: usize, t: Tokens) -> AnyElement
             .flex_none()
             .items_center()
             .gap(zpx(5.0))
-            .child(div().flex_none().text_color(t.ink_dim).child(icon(key, Size::Xs)))
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(t.ink_dim)
+                    .child(icon(key, Size::Xs)),
+            )
             .child(
                 div()
                     .typed(Type::Meta)
@@ -672,13 +706,13 @@ impl Render for ServerPopover {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens(cx);
         let worktrees = Navigation::worktree_count(&self.services.workstreams, cx);
-        let host_stats = self.stats_shown.then(|| {
-            crate::features::hosts::menu::MenuHostStats {
+        let host_stats = self
+            .stats_shown
+            .then(|| crate::features::hosts::menu::MenuHostStats {
                 stats: self.services.host_stats.read(cx).current(cx),
                 agents: self.services.sessions.read(cx).current(cx).map(Vec::len),
                 workstreams: self.services.workstreams.read(cx).current(cx).map(Vec::len),
-            }
-        });
+            });
         let nav = self.nav.clone();
         let menu = crate::features::hosts::menu::render(
             &self.hosts,

@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use gpui::AssetSource as _;
 use gpui_component::{IconName, IconNamed as _, Theme};
+use hyprlayer_core::models::HostStats;
 use hyprlayer_core::settings::AppSettings;
 use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::desktop::{Shell, page, painted};
@@ -134,6 +135,28 @@ fn stored_toggles(file: &Path) -> Value {
 fn open_popover(shell: &mut Shell) -> (bool, Value) {
     shell.click(GEAR);
     shell.wait(PAINT, open)
+}
+
+fn synthetic_host_stats(cpu: f32, swap_gb: f64) -> HostStats {
+    HostStats {
+        load: Some([2.4, 2.0, 1.8]),
+        cpus: 8,
+        memory_used: 32.0e9,
+        memory_total: 64.0e9,
+        swap_used: swap_gb * 1.0e9,
+        swap_total: 100.0e9,
+        cpu_percent: Some(cpu),
+        cpu_history: Some(vec![18.0, 24.0, 31.0, 42.0, 55.0, cpu]),
+        memory_free: Some(16.0e9),
+    }
+}
+
+fn push_host_stats(shell: &mut Shell, stats: HostStats) {
+    shell.nav(|n, _, cx| {
+        let query = n.services.host_stats.read(cx).query.clone();
+        query.update(cx, |q, cx| q.set(stats, cx));
+    });
+    shell.cx.run_until_parked();
 }
 
 #[test]
@@ -304,6 +327,10 @@ fn gpui_quick_settings() {
     );
 
     j.step("the machine's toggles survive a relaunch");
+    let before_stats = shell.dump();
+    let off_silent = !painted(&before_stats, "status-stats")
+        && before_stats["shell"]["status"]["stats"]["polling"] == json!(false)
+        && before_stats["shell"]["status"]["stats"]["fetches"] == json!(0);
     shell.click("quick-settings:server-stats");
     shell.click("quick-settings:auto-update");
     let (flipped, _) = shell.wait(PAINT, |d| {
@@ -335,6 +362,132 @@ fn gpui_quick_settings() {
             "autoUpdate": qs(&d)["autoUpdate"],
         }),
     );
+
+    j.step("server stats drive the status bar, Server menu, swap hysteresis and visibility pause");
+    shell.key("escape");
+    let _ = shell.wait(PAINT, closed);
+    let (live_stats, d_live) = shell.wait(SETTLE, |d| {
+        painted(d, "status-stats")
+            && painted(d, "stats-cpu")
+            && painted(d, "stats-memory")
+            && painted(d, "stats-agents")
+            && painted(d, "stats-workstreams")
+    });
+    let live_info = &d_live["shell"]["status"]["stats"];
+    let tooltip_has_percents = live_info["tooltip"]
+        .as_str()
+        .is_some_and(|t| t.contains("CPU ") && t.contains("Memory "));
+    let live_polling =
+        live_info["polling"] == json!(true) && live_info["fetches"].as_u64().is_some_and(|n| n > 0);
+    shell.click("status");
+    let (menu_open, _) = shell.wait(SETTLE, |d| {
+        painted(d, "server-menu-stats")
+            && painted(d, "server-host:cpu")
+            && painted(d, "server-host:memory")
+            && painted(d, "server-host:swap")
+    });
+    let menu_widened = shell
+        .bounds_of("status-popover")
+        .is_some_and(|b| (f32::from(b.size.width) - 360.0).abs() <= 2.0);
+    shell.key("escape");
+    let _ = shell.wait(PAINT, |d| !painted(d, "status-popover"));
+    j.guard(
+        "off stays silent, on paints status bar graphs, puts percents in the tooltip and widens the Server menu to 360px",
+        off_silent && live_stats && live_polling && tooltip_has_percents && menu_open && menu_widened,
+        json!({
+            "offSilent": off_silent,
+            "liveStats": live_stats,
+            "polling": live_polling,
+            "tooltipHasPercents": tooltip_has_percents,
+            "menuOpen": menu_open,
+            "menuWidened": menu_widened,
+        }),
+    );
+
+    shell.set_visible(false);
+    let d_hidden = shell.dump();
+    let hidden_paused = d_hidden["shell"]["status"]["stats"]["polling"] == json!(false);
+    let hidden_fetches_before = d_hidden["shell"]["status"]["stats"]["fetches"]
+        .as_u64()
+        .unwrap_or(0);
+    shell.advance_clock(Duration::from_secs(9));
+    let hidden_fetches_after = shell.dump()["shell"]["status"]["stats"]["fetches"]
+        .as_u64()
+        .unwrap_or(0);
+
+    shell.nav(|n, _, cx| n.set_toggles(|t| t.server_stats = false, cx));
+    let off_again = !painted(&shell.dump(), "status-stats");
+    push_host_stats(&mut shell, synthetic_host_stats(25.0, 4.0));
+    shell.nav(|n, _, cx| n.set_toggles(|t| t.server_stats = true, cx));
+    let swap_below_ten = off_again && !painted(&shell.dump(), "stats-swap");
+    push_host_stats(&mut shell, synthetic_host_stats(40.0, 12.0));
+    let swap_at_twelve = painted(&shell.dump(), "stats-swap");
+    push_host_stats(&mut shell, synthetic_host_stats(45.0, 7.0));
+    let swap_held_at_seven = painted(&shell.dump(), "stats-swap");
+    push_host_stats(&mut shell, synthetic_host_stats(35.0, 3.0));
+    shell.advance_clock(Duration::from_secs(50));
+    push_host_stats(&mut shell, synthetic_host_stats(35.0, 3.0));
+    let swap_held_before_minute = painted(&shell.dump(), "stats-swap");
+    shell.advance_clock(Duration::from_secs(15));
+    push_host_stats(&mut shell, synthetic_host_stats(35.0, 3.0));
+    let swap_hidden_after_minute = !painted(&shell.dump(), "stats-swap");
+    push_host_stats(&mut shell, synthetic_host_stats(65.0, 14.0));
+    let swap_returns = painted(&shell.dump(), "stats-swap");
+
+    shell.click(&format!("projects:{project}"));
+    let _ = shell.wait(PAINT, |d| page(d) == "board");
+    let before_sync = shell.bounds_of("status-sync");
+    let (sb_before, bd_before, sv_before) = shell.nav(|n, _, cx| {
+        (
+            n.sidebar.read(cx).renders(),
+            n.board.read(cx).renders(),
+            n.server_status.read(cx).renders(),
+        )
+    });
+    push_host_stats(&mut shell, synthetic_host_stats(78.0, 16.0));
+    let (sb_after, bd_after, sv_after) = shell.nav(|n, _, cx| {
+        (
+            n.sidebar.read(cx).renders(),
+            n.board.read(cx).renders(),
+            n.server_status.read(cx).renders(),
+        )
+    });
+    let after_sync = shell.bounds_of("status-sync");
+    let no_shift = before_sync.zip(after_sync).is_some_and(|(a, b)| {
+        (f32::from(a.left()) - f32::from(b.left())).abs() <= 0.01
+            && (f32::from(a.size.width) - f32::from(b.size.width)).abs() <= 0.01
+    });
+    let isolated_redraw = sb_after == sb_before && bd_after == bd_before && sv_after > sv_before;
+    shell.set_visible(true);
+    let resumed_polling = shell.dump()["shell"]["status"]["stats"]["polling"] == json!(true);
+    j.guard(
+        "hiding the window pauses polling, swap holds until under 5% for a full minute, and a sample updates the status bar without shifting or redrawing the sidebar or board",
+        hidden_paused
+            && hidden_fetches_after == hidden_fetches_before
+            && resumed_polling
+            && swap_below_ten
+            && swap_at_twelve
+            && swap_held_at_seven
+            && swap_held_before_minute
+            && swap_hidden_after_minute
+            && swap_returns
+            && no_shift
+            && isolated_redraw,
+        json!({
+            "hiddenPaused": hidden_paused,
+            "hiddenFetchesDelta": hidden_fetches_after - hidden_fetches_before,
+            "resumedPolling": resumed_polling,
+            "swapBelowTen": swap_below_ten,
+            "swapAtTwelve": swap_at_twelve,
+            "swapHeldAtSeven": swap_held_at_seven,
+            "swapHeldBeforeMinute": swap_held_before_minute,
+            "swapHiddenAfterMinute": swap_hidden_after_minute,
+            "swapReturns": swap_returns,
+            "noShift": no_shift,
+            "isolatedRedraw": isolated_redraw,
+        }),
+    );
+    let _ = open_popover(&mut shell);
 
     j.step("the server-backed rows land on the server");
     shell.wait(SETTLE, |d| !qs(d)["server"].is_null());
@@ -567,10 +720,21 @@ fn gpui_quick_settings() {
     shell.click(GEAR);
     let (_, chord) = shell.chord("nav.settings");
     let d = shell.dump();
+    let stats_cleared_on_drop = !painted(&d, "status-stats") && !painted(&d, "stats-swap");
     j.guard(
-        "the popover closes on the drop, and neither the gear nor the chord opens it",
-        killed && lost && closed_on_drop && closed(&d) && qs(&d)["expanded"] == json!(false),
-        json!({ "closedOnDrop": closed_on_drop, "afterClick": closed(&d), "chordHandled": chord }),
+        "the popover closes on the drop, stats clear with no graphs or zeros, and neither the gear nor the chord opens it",
+        killed
+            && lost
+            && closed_on_drop
+            && closed(&d)
+            && stats_cleared_on_drop
+            && qs(&d)["expanded"] == json!(false),
+        json!({
+            "closedOnDrop": closed_on_drop,
+            "afterClick": closed(&d),
+            "statsClearedOnDrop": stats_cleared_on_drop,
+            "chordHandled": chord,
+        }),
     );
 
     shell.quit();

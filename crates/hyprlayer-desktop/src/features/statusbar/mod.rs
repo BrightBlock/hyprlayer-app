@@ -343,11 +343,7 @@ impl Navigation {
                 .children(popover.map(|p| {
                     hyprlayer_ui::popover::layer(
                         hyprlayer_ui::popover::Layer::Page,
-                        div()
-                            .absolute()
-                            .right(zpx(8.0))
-                            .bottom(zpx(38.0))
-                            .child(p),
+                        div().absolute().right(zpx(8.0)).bottom(zpx(38.0)).child(p),
                     )
                 })),
         )

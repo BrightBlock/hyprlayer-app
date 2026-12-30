@@ -171,6 +171,40 @@
       "guards": [
         {
           "evidence": {
+            "liveStats": true,
+            "menuOpen": true,
+            "menuWidened": true,
+            "offSilent": true,
+            "polling": true,
+            "tooltipHasPercents": true
+          },
+          "guard": "off stays silent, on paints status bar graphs, puts percents in the tooltip and widens the Server menu to 360px",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "hiddenFetchesDelta": 0,
+            "hiddenPaused": true,
+            "isolatedRedraw": true,
+            "noShift": true,
+            "resumedPolling": true,
+            "swapAtTwelve": true,
+            "swapBelowTen": true,
+            "swapHeldAtSeven": true,
+            "swapHeldBeforeMinute": true,
+            "swapHiddenAfterMinute": true,
+            "swapReturns": true
+          },
+          "guard": "hiding the window pauses polling, swap holds until under 5% for a full minute, and a sample updates the status bar without shifting or redrawing the sidebar or board",
+          "ok": true
+        }
+      ],
+      "step": "server stats drive the status bar, Server menu, swap hysteresis and visibility pause"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "confirmQuit": false,
             "defaultHarness": "codex",
             "notify": false,
@@ -313,9 +347,10 @@
           "evidence": {
             "afterClick": true,
             "chordHandled": true,
-            "closedOnDrop": true
+            "closedOnDrop": true,
+            "statsClearedOnDrop": true
           },
-          "guard": "the popover closes on the drop, and neither the gear nor the chord opens it",
+          "guard": "the popover closes on the drop, stats clear with no graphs or zeros, and neither the gear nor the chord opens it",
           "ok": true
         }
       ],

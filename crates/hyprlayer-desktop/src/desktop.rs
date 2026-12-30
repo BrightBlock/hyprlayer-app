@@ -215,8 +215,7 @@ impl Desktop {
             cx.new(|cx| crate::state::merge_line::MergeLines::new(connection, io, bootstrap, cx))
         };
         let host_stats = {
-            let (connection, io, visible) =
-                (connection.clone(), io.clone(), window.is_visible());
+            let (connection, io, visible) = (connection.clone(), io.clone(), window.is_visible());
             cx.new(|cx| crate::host_stats::HostStatsFeed::new(connection, io, visible, cx))
         };
         let services = crate::services::Services::new(
