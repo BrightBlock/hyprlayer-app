@@ -100,6 +100,19 @@ fn spawn_detached(
     Ok((child, start))
 }
 
+fn listen_timeout() -> Duration {
+    let default = CONNECT_RETRY_DELAY * SPAWN_LISTEN_RETRIES;
+    #[cfg(debug_assertions)]
+    if let Some(ms) = std::env::var("HYPRLAYER_RELAY_WAIT_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|ms| *ms > 0)
+    {
+        return Duration::from_millis(ms);
+    }
+    default
+}
+
 // WHY: a server that exits on `runtime_in_use` lost the profile lock to one another relay started,
 // which will listen shortly, or to a stopping one, which will not; nothing else starts the next server
 // then, so it is started again until one listens.
@@ -108,9 +121,12 @@ async fn start_server(
     app_data_dir: &Path,
     log_dir: &Path,
 ) -> Result<socket::ClientStream, String> {
-    let waited = CONNECT_RETRY_DELAY * SPAWN_LISTEN_RETRIES;
+    let waited = listen_timeout();
     let deadline = Instant::now() + waited;
-    let spawn = || spawn_detached(app_config_dir, app_data_dir, log_dir).map_err(|e| e.to_string());
+    let spawn = || {
+        spawn_detached(app_config_dir, app_data_dir, log_dir)
+            .map_err(|e| format!("{}: {e}", crate::RELAY_SPAWN_FAILED))
+    };
     let mut spawned = Some(spawn()?);
     let mut lost_at = Instant::now();
     let mut last_said = String::new();
@@ -127,7 +143,7 @@ async fn start_server(
                 .map(|start| logging::stderr_since(log_dir, start))
                 .unwrap_or_default();
             if !said.contains("runtime_in_use") {
-                let failure = format!("the server exited during startup ({status})");
+                let failure = format!("{} ({status})", crate::RELAY_EXITED);
                 return Err(match said.trim() {
                     "" => failure,
                     said => format!("{failure}; the server said: {said}"),

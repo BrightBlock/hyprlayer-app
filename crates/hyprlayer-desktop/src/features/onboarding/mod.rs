@@ -88,8 +88,7 @@ pub(super) struct LinkFailure {
 
 #[derive(Default)]
 pub(super) struct ClisState {
-    pub(super) cli_methods_loading: bool,
-    pub(super) tool_methods_loading: bool,
+    pub(super) methods_loading: bool,
     pub(super) cli_methods: Option<Result<Vec<CliInstallMethod>, UiError>>,
     pub(super) tool_methods: Option<Result<Vec<ToolInstallMethods>, UiError>>,
     pub(super) ticked: Vec<BinaryKind>,
@@ -717,37 +716,59 @@ impl Onboarding {
         if self.supports_setup_status(cx) != Some(true) {
             return;
         }
-        if !self.clis.cli_methods_loading && !matches!(self.clis.cli_methods, Some(Ok(_))) {
-            self.clis.cli_methods_loading = true;
-            self.services.call(
-                |c| async move { c.detect_cli_install_methods().await },
-                |this: &mut Self, result, cx| {
-                    this.clis.cli_methods_loading = false;
-                    this.clis.cli_methods = Some(result);
-                    cx.notify();
-                },
-                cx,
-            );
-        }
-        if self.can_install_tools(cx) {
-            if !self.clis.tool_methods_loading && !matches!(self.clis.tool_methods, Some(Ok(_))) {
-                self.clis.tool_methods_loading = true;
-                self.services.call(
-                    |c| async move {
-                        // server-compat: gated on tool_install
-                        c.detect_tool_install_methods().await
-                    },
-                    |this: &mut Self, result, cx| {
-                        this.clis.tool_methods_loading = false;
-                        this.clis.tool_methods = Some(result);
-                        cx.notify();
-                    },
-                    cx,
-                );
-            }
-        } else if !matches!(self.clis.tool_methods, Some(Ok(_))) {
+        let can_tools = self.can_install_tools(cx);
+        if !can_tools && !matches!(self.clis.tool_methods, Some(Ok(_))) {
             self.clis.tool_methods = Some(Ok(Vec::new()));
         }
+        let need_cli = !matches!(self.clis.cli_methods, Some(Ok(_)));
+        let need_tools = can_tools && !matches!(self.clis.tool_methods, Some(Ok(_)));
+        if self.clis.methods_loading || (!need_cli && !need_tools) {
+            return;
+        }
+        self.clis.methods_loading = true;
+        self.services.call(
+            move |c| async move {
+                let cli = async {
+                    match need_cli {
+                        true => Some(c.detect_cli_install_methods().await),
+                        false => None,
+                    }
+                };
+                let tools = async {
+                    match need_tools {
+                        true => {
+                            // server-compat: gated on tool_install
+                            Some(c.detect_tool_install_methods().await)
+                        }
+                        false => None,
+                    }
+                };
+                Ok(tokio::join!(cli, tools))
+            },
+            move |this: &mut Self, result, cx| {
+                this.clis.methods_loading = false;
+                match result {
+                    Ok((cli, tools)) => {
+                        if let Some(cli) = cli {
+                            this.clis.cli_methods = Some(cli.map_err(UiError::from));
+                        }
+                        if let Some(tools) = tools {
+                            this.clis.tool_methods = Some(tools.map_err(UiError::from));
+                        }
+                    }
+                    Err(e) => {
+                        if need_cli {
+                            this.clis.cli_methods = Some(Err(e.clone()));
+                        }
+                        if need_tools {
+                            this.clis.tool_methods = Some(Err(e));
+                        }
+                    }
+                }
+                cx.notify();
+            },
+            cx,
+        );
     }
 
     fn configured_user(&self, cx: &App) -> Option<Option<String>> {
@@ -2390,13 +2411,20 @@ impl Onboarding {
                     "view": v.read(cx).dump(),
                 })),
                 "terminalExited": self.clis.terminal_exited,
-                "methods": self.clis.cli_methods.as_ref().and_then(|r| r.as_ref().ok()).map(|m| {
-                    m.iter().map(|m| json!({
-                        "id": format!("{:?}", m.id).to_lowercase(),
-                        "available": m.available,
-                        "inTerminal": m.in_terminal,
-                    })).collect::<Vec<_>>()
-                }),
+                "methods": (!self.clis.methods_loading)
+                    .then(|| self.clis.cli_methods.as_ref().and_then(|r| r.as_ref().ok()))
+                    .flatten()
+                    .map(|m| {
+                        m.iter()
+                            .map(|m| {
+                                json!({
+                                    "id": format!("{:?}", m.id).to_lowercase(),
+                                    "available": m.available,
+                                    "inTerminal": m.in_terminal,
+                                })
+                            })
+                            .collect::<Vec<_>>()
+                    }),
             }),
             SetupStep::Lead => json!({
                 "selected": self.lead.selected.map(|h| h.as_str()),
