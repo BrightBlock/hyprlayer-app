@@ -15,11 +15,10 @@ use super::super::complete;
 use super::super::drafts;
 use super::super::history::{self, Nav, Recall, Shown};
 use super::super::store::{self, QueuedMessage, Timing};
-use super::{Composer, ComposerEvent};
+use super::{Composer, ComposerEvent, LEAD_OFF};
 use crate::features::goals::{Launch, StartRequest, Target as GoalTarget};
 
 const RETRY_DRAFT: Duration = Duration::from_secs(2);
-const LEAD_OFF: &str = "lead_disabled";
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct Draft {

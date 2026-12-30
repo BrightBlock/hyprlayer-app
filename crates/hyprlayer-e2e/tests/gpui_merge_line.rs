@@ -132,7 +132,7 @@ impl Github {
 
     fn aside(&self, sandbox: &Sandbox, files: &[(&str, &str)]) -> String {
         let git = |args: &[&str]| sandbox.git(&self.repo, args);
-        git(&["fetch", "--quiet", "origin", "main"]);
+        git(&["fetch", "--quiet", "--refmap=", "origin", "main"]);
         git(&["checkout", "--quiet", "--detach", "FETCH_HEAD"]);
         for (path, content) in files {
             std::fs::write(self.repo.join(path), content).expect("write aside file");
@@ -155,7 +155,7 @@ impl Github {
 
     fn remove_from_main(&self, sandbox: &Sandbox, path: &str) {
         let git = |args: &[&str]| sandbox.git(&self.repo, args);
-        git(&["fetch", "--quiet", "origin", "main"]);
+        git(&["fetch", "--quiet", "--refmap=", "origin", "main"]);
         git(&["checkout", "--quiet", "--detach", "FETCH_HEAD"]);
         git(&["rm", "--quiet", path]);
         git(&["commit", "--quiet", "--message", "Fix main"]);

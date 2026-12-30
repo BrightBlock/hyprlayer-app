@@ -787,6 +787,39 @@ impl Shell {
         })]);
     }
 
+    pub fn drag_through(
+        &mut self,
+        from: Point<Pixels>,
+        path: &[Point<Pixels>],
+        mut each: impl FnMut(&mut Self),
+    ) {
+        let (button, modifiers) = (MouseButton::Left, Modifiers::default());
+        self.move_to(from);
+        self.input([PlatformInput::MouseDown(MouseDownEvent {
+            button,
+            position: from,
+            modifiers,
+            click_count: 1,
+            first_mouse: false,
+        })]);
+        each(self);
+        for at in path {
+            self.input([PlatformInput::MouseMove(MouseMoveEvent {
+                position: *at,
+                pressed_button: Some(button),
+                modifiers,
+            })]);
+            each(self);
+        }
+        self.input([PlatformInput::MouseUp(MouseUpEvent {
+            button,
+            position: path.last().copied().unwrap_or(from),
+            modifiers,
+            click_count: 1,
+        })]);
+        each(self);
+    }
+
     /// A left-button press at `from`, a move to `to` and the release there.
     pub fn drag(&mut self, from: Point<Pixels>, to: Point<Pixels>) {
         let (button, modifiers) = (MouseButton::Left, Modifiers::default());

@@ -354,6 +354,17 @@
         },
         {
           "evidence": {
+            "following": [
+              true,
+              true,
+              true
+            ]
+          },
+          "guard": "the chat follows its end after the click, after a click on it scrolled up, and after the answer",
+          "ok": true
+        },
+        {
+          "evidence": {
             "answered": true,
             "back": true,
             "hidden": true,

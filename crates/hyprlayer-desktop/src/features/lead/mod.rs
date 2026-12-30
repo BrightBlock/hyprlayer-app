@@ -29,7 +29,7 @@ use serde_json::{Value, json};
 
 pub use dock::{LeadDockOverlay, LeadDockProps, LeadDockView};
 
-use crate::features::session::composer::LEAD_HINT;
+use crate::features::session::composer::{LEAD_HINT, LEAD_OFF};
 use crate::features::session::lead_sign_in;
 use crate::navigation::{Navigation, SignIns};
 use crate::services::Services;
@@ -45,6 +45,7 @@ pub struct LeadAsk {
     project: String,
     _input: Subscription,
     _signed_in: Subscription,
+    _lead_on: Subscription,
 }
 
 impl LeadAsk {
@@ -81,6 +82,17 @@ impl LeadAsk {
                 this.submit(window, cx);
             }
         });
+        let settings = cx.global::<Services>().settings.clone();
+        let lead_on = cx.observe(&settings, |this, settings, cx| {
+            if settings
+                .read(cx)
+                .view()
+                .is_some_and(|s| s.agent_control.lead().enabled)
+            {
+                this.error.take_if(|e| e.code == LEAD_OFF);
+                cx.notify();
+            }
+        });
         Self {
             input,
             sending: false,
@@ -90,6 +102,7 @@ impl LeadAsk {
             project,
             _input: typed,
             _signed_in: signed_in,
+            _lead_on: lead_on,
         }
     }
 
@@ -332,7 +345,8 @@ impl LeadDockView {
             "panel": !self.props.lead_panel_hidden,
             "queue": self.queued(project, cx).map(|q| q.iter().map(|i| i.id.clone()).collect::<Vec<_>>()),
             "dock": self.dock.phase.name(),
-            "reply": self.lead_reply(cx),
+            "reply": self.shown_reply(cx),
+            "header": self.header_text(&lead, self.dock.mounted(), cx),
             "chat": chat["rows"],
             "drawer": chat["composer"]["drawer"],
             "composer": chat["composer"]["text"],

@@ -260,8 +260,15 @@ async fn archive_stopped(client: &RpcClient, id: &str) {
 
 type AfterClear = Box<dyn FnOnce(&mut SessionTab, &mut Window, &mut Context<SessionTab>)>;
 
+#[derive(Clone)]
+pub struct LeadAtClear {
+    pub view: LeadView,
+    pub last_active: Option<f64>,
+}
+
 struct Clearing {
     lead: String,
+    shown: Option<LeadAtClear>,
     cleared: bool,
     overdue: bool,
     focus: bool,
@@ -286,8 +293,7 @@ pub struct SessionTab {
     restoring: Option<Task<()>>,
     /// The handoff this tab last asked to attach, so a re-render doesn't ask again.
     attached: Option<String>,
-    /// The Lead that replaced this tab's, as last shown.
-    successor: Option<String>,
+    replaced: bool,
     clearing: Option<Clearing>,
     asked: Option<(String, FocusHandle)>,
     _composer: Vec<Subscription>,
@@ -327,9 +333,10 @@ impl SessionTab {
             this.settle_clear(window, cx);
             this.leave_old_seat(window, cx);
             cx.defer_in(window, Self::follow_seat);
-            let successor = this.successor(cx);
-            if this.successor != successor {
-                this.successor = successor;
+            let replaced = this.is_replaced(cx);
+            if this.replaced != replaced {
+                this.replaced = replaced;
+                this.mark_replaced(cx);
                 cx.notify();
             }
         });
@@ -345,7 +352,7 @@ impl SessionTab {
             pending: None,
             restoring: None,
             attached: None,
-            successor: None,
+            replaced: false,
             clearing: None,
             asked: None,
             _composer: Vec::new(),
@@ -354,7 +361,7 @@ impl SessionTab {
             _leads: leads,
             _model: Vec::new(),
         };
-        this.successor = this.successor(cx);
+        this.replaced = this.is_replaced(cx);
         this.build(!this.in_panel(), window, cx);
         cx.defer_in(window, Self::follow_seat);
         this
@@ -376,11 +383,22 @@ impl SessionTab {
         self.session.as_ref()
     }
 
-    fn successor(&self, cx: &App) -> Option<String> {
-        let id = self.session_id()?;
-        let leads = self.shared.leads.read(cx).last()?;
-        let lead = leads.iter().find(|l| l.replaced.iter().any(|r| r == id))?;
-        lead.session_id.clone()
+    fn is_replaced(&self, cx: &App) -> bool {
+        let leads = self.shared.leads.read(cx).last();
+        (self.session_id().zip(leads))
+            .is_some_and(|(id, leads)| leads.iter().any(|l| l.replaced.iter().any(|r| r == id)))
+    }
+
+    fn mark_replaced(&self, cx: &mut App) {
+        let replaced = self.replaced || self.clearing.is_some();
+        if let Some(view) = &self.view {
+            let transcript = view.read(cx).transcript.clone();
+            transcript.update(cx, |t, cx| t.set_replaced(replaced, cx));
+        }
+    }
+
+    pub fn lead_at_clear(&self) -> Option<&LeadAtClear> {
+        self.clearing.as_ref()?.shown.as_ref()
     }
 
     fn replaced_notice(&self, cx: &App) -> AnyElement {
@@ -684,8 +702,19 @@ impl SessionTab {
         then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
+        // WHY: the seat empties before the old chat goes, and the header changes only with the chat.
+        let shown = self
+            .lead_here(cx)
+            .filter(|_| focus)
+            .map(|view| LeadAtClear {
+                view: view.clone(),
+                last_active: (self.model.as_ref().and_then(|m| m.read(cx).entry()))
+                    .filter(|e| !store::is_working(&e.view))
+                    .and_then(|_| self.shared.row(&lead, cx)?.session.last_active_at),
+            });
         self.clearing = Some(Clearing {
             lead,
+            shown,
             cleared: false,
             overdue: false,
             focus,
@@ -694,6 +723,7 @@ impl SessionTab {
         if let Some(composer) = self.composer(cx) {
             composer.update(cx, |c, cx| c.hold(cx));
         }
+        self.mark_replaced(cx);
     }
 
     fn cleared(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -717,6 +747,7 @@ impl SessionTab {
 
     fn clear_failed(&mut self, error: UiError, cx: &mut Context<Self>) {
         self.clearing = None;
+        self.mark_replaced(cx);
         match self.composer(cx) {
             Some(composer) => composer.update(cx, |c, cx| c.release_unsent(error, cx)),
             None => self.fail(&error, cx),
@@ -853,18 +884,14 @@ impl SessionTab {
             return;
         };
         self.take_unsent(window, cx);
-        self.reset(false, clearing.focus, window, cx);
+        // WHY: the server ends a cleared Lead itself.
+        self.reset(false, false, window, cx);
         self.build(false, window, cx);
         (clearing.then)(self, window, cx);
-        let unsent = self.holds_draft(cx);
-        // WHY: with nothing unsent the board's dock closes and gives its ask bar the keyboard.
-        if !unsent {
-            self.fold_dock(cx);
-        }
         let Some(composer) = self.composer(cx) else {
             return;
         };
-        if clearing.focus && unsent {
+        if clearing.focus {
             composer.update(cx, |c, cx| c.focus(window, cx));
         }
         // WHY: a send reads this tab's picks, so it waits for this update to end.
@@ -882,16 +909,6 @@ impl SessionTab {
         let unsent = model.read(cx).unsent();
         if composer.update(cx, |c, cx| c.take_over(unsent, window, cx)) {
             model.update(cx, |m, cx| m.forget_unsent(cx));
-        }
-    }
-
-    fn fold_dock(&self, cx: &mut Context<Self>) {
-        let unseated = (self.lead_here(cx)).filter(|lead| lead.session_id.is_none());
-        let project = unseated.map(|lead| lead.project_path.clone());
-        if let Some((nav, project)) = self.shared.navigation.upgrade().zip(project) {
-            cx.defer(move |cx| {
-                nav.update(cx, |n, cx| n.set_lead_expanded(&project, false, cx));
-            });
         }
     }
 
@@ -1365,6 +1382,7 @@ impl SessionTab {
             .for_each(|owner| self.watch_images(owner, cx));
         self.model = Some(model);
         self.view = Some(view);
+        self.mark_replaced(cx);
         cx.notify();
     }
 
@@ -1618,7 +1636,7 @@ impl Render for SessionTab {
             .into_any_element(),
             (None, None) => self.fallback.clone().into_any_element(),
         };
-        let replaced = self.successor.is_some() && !self.leads();
+        let replaced = self.replaced && !self.leads();
         let notice = replaced.then(|| self.replaced_notice(cx));
         let body = match notice {
             Some(notice) => div()

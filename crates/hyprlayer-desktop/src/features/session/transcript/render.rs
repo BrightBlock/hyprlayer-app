@@ -245,7 +245,10 @@ impl Render for Transcript {
                     }
                     if let Some(at) = jump_at {
                         center(&scroll, bounds.get(at));
-                        redraw(&this, cx);
+                        let this = this.clone();
+                        cx.defer(move |cx| {
+                            let _ = this.update(cx, |this, cx| this.landed(cx));
+                        });
                     }
                     let divider = divider_child.and_then(|at| bounds.get(at));
                     divider_span.set(divider.map(|b| {
@@ -286,7 +289,7 @@ impl Render for Transcript {
         tracked("transcript", div().relative().size_full())
             .child(scroller)
             .child(
-                Scrollbar::vertical(&self.scroll)
+                Scrollbar::vertical(&self.bar)
                     .mode(ScrollbarMode::Always)
                     .styles(|s| {
                         // `::-webkit-scrollbar`: 8px, a 2px transparent border round the thumb.

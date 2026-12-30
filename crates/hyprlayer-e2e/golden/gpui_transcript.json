@@ -494,6 +494,30 @@
       "guards": [
         {
           "evidence": {
+            "asideInside": true,
+            "asideOverTheChat": true,
+            "projects": true
+          },
+          "guard": "each way across, grabbed on either side of the edge, the last message stays the same distance from the foot",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "backAtTheBottom": true,
+            "pageUp": true,
+            "scrollbar": true,
+            "wheel": true
+          },
+          "guard": "the wheel, Page Up and the scrollbar each let go",
+          "ok": true
+        }
+      ],
+      "step": "dragging a sidebar's edge leaves a chat at the bottom pinned there in every frame, and only the user's own scroll lets go"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "away": true,
             "focused": true,
             "narrow": true,
