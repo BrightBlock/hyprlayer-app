@@ -199,7 +199,7 @@
             "followed": true,
             "turns": 1
           },
-          "guard": "the successor opens in the same workstream and gets one message",
+          "guard": "the successor opens in the same panel and gets one message",
           "ok": true
         },
         {
@@ -207,11 +207,11 @@
             "harness": "codex",
             "told": true
           },
-          "guard": "the replaced Lead's tab says so and opens the current Lead",
+          "guard": "the replaced Lead's chat says so in the panel and opens the current Lead",
           "ok": true
         }
       ],
-      "step": "sending in the Lead's workstream tab follows the new engine"
+      "step": "sending in the Lead's panel follows the new engine"
     },
     {
       "guards": [
@@ -316,7 +316,7 @@
             },
             "working": true
           },
-          "guard": "the Lead's tab shows a drawer strip with its spawned PTY, by engine and workstream",
+          "guard": "the Lead's panel shows a drawer strip with its spawned PTY, by engine and workstream",
           "ok": true
         },
         {
@@ -325,29 +325,6 @@
             "workstream": true
           },
           "guard": "its row opens the spawned PTY's tab in its workstream",
-          "ok": true
-        },
-        {
-          "evidence": {
-            "drawer": {
-              "agents": "1 agent",
-              "expanded": true,
-              "needsYou": null,
-              "rows": [
-                {
-                  "ask": null,
-                  "harness": "claude-code",
-                  "open": false,
-                  "step": "running in a terminal",
-                  "timed": true,
-                  "title": "Spawned",
-                  "workstream": "Spawned PTY"
-                }
-              ],
-              "ticker": "Spawned · running in a terminal"
-            }
-          },
-          "guard": "the Lead dock's chat carries the same drawer",
           "ok": true
         }
       ],
@@ -510,11 +487,11 @@
             "noTasks": true,
             "scrolledHost": true
           },
-          "guard": "the Lead's tab omits TASKS, ignores session.togglePlan, clips inside the aside, and scrolls to Host",
+          "guard": "the Lead's panel omits TASKS, ignores session.togglePlan, clips inside the aside, and scrolls to Host",
           "ok": true
         }
       ],
-      "step": "the Lead's tab shows no task list, ignores toggle-tasks, and bounds its panel at a short height"
+      "step": "the Lead's panel shows no task list, ignores toggle-tasks, and bounds its panel at a short height"
     },
     {
       "guards": [
