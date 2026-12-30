@@ -1,6 +1,7 @@
 //! The Lead on the board: `LeadChip`, the dock (`LeadDock`, `LeadSplit`) and its ask bar, and the
 //! Lead panel (`LeadPanel`) beside the expanded dock's chat.
 
+pub(crate) mod chat;
 pub(crate) mod dock;
 pub(crate) mod harness;
 mod meters;
@@ -26,7 +27,7 @@ use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{Value, json};
 
-pub use dock::{LeadDockOverlay, LeadDockProps, LeadDockView, LeadPanelView};
+pub use dock::{LeadDockOverlay, LeadDockProps, LeadDockView};
 
 use crate::features::session::composer::LEAD_HINT;
 use crate::features::session::lead_sign_in;

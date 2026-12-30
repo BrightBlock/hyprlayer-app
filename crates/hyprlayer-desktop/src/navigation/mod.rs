@@ -45,9 +45,10 @@ use crate::features::archive::ArchivePanel;
 use crate::features::board::BoardView;
 use crate::features::dashboard::{self, Dashboard};
 use crate::features::hosts::{Hosts, HostsEvent};
+use crate::features::lead::chat::PastLead;
 use crate::features::lead::phase::{DockEvent, DockPhase};
 use crate::features::lead::reviews::LeadReviews;
-use crate::features::lead::{LeadDockOverlay, LeadDockProps, LeadDockView, LeadPanelView};
+use crate::features::lead::{LeadDockOverlay, LeadDockProps, LeadDockView};
 use crate::features::library::{Leave, Library};
 use crate::features::open_in::OpenIn;
 use crate::features::projects::add::{AddProject, Mode as AddMode};
@@ -71,7 +72,7 @@ use crate::query::{Query, fetch};
 use crate::state::{ClientState, HostState, Toggles};
 use crate::tabs::kinds::{self, Change, TabPlace};
 use crate::tabs::seed::{self, Seeds};
-use crate::tabs::tree::{Dir, Side, TabSpec, WsTabs};
+use crate::tabs::tree::{Dir, LEAD_CHAT, PAST_LEAD, Side, Tab, TabSpec, WsTabs};
 
 pub mod drawer;
 pub(crate) mod titlebar;
@@ -188,13 +189,6 @@ pub struct SignIns {
 }
 
 impl Global for SignIns {}
-
-/// What `lead.open` restores on its way back: the route is the top of `back`, which the board
-/// was pushed over, and the focused tab is the one the Lead's expand may have moved.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct LeadReturn {
-    tab: Option<(String, u32)>,
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Route {
@@ -365,7 +359,6 @@ pub struct Navigation {
     pub written: Option<crate::features::workstreams::Written>,
     pub lead_dock: Entity<LeadDockView>,
     pub(crate) lead_overlay: Entity<LeadDockOverlay>,
-    pub(crate) lead_panel: Entity<LeadPanelView>,
     pub scripts: Entity<Scripts>,
     /// The shown workstream's PR, which archives it once merged when Archive on merge is on.
     pub merge_watch: Option<crate::features::workstreams::MergeWatch>,
@@ -408,7 +401,8 @@ pub struct Navigation {
     back: Vec<Route>,
     /// The page `lead.open` left for the board, which its next press returns to. Any other
     /// route change, or collapsing the dock by hand, forgets it.
-    pub(crate) lead_return: Option<LeadReturn>,
+    pub(crate) lead_return: bool,
+    pub(crate) lead_past: Option<PastLead>,
     pub state: HostState,
     store: ClientState,
     pub appearance: Appearance,
@@ -620,10 +614,6 @@ impl Navigation {
             let dock = lead_dock.clone();
             cx.new(|cx| LeadDockOverlay::new(dock, cx))
         };
-        let lead_panel = {
-            let dock = lead_dock.clone();
-            cx.new(|cx| LeadPanelView::new(dock, cx))
-        };
         let board = {
             let (nav, services, archived, leads) = (
                 cx.weak_entity(),
@@ -641,7 +631,6 @@ impl Navigation {
         let nav_entity = cx.entity();
         let subscriptions = vec![
             cx.observe(&nav_entity, |this, _, cx| {
-                this.sync_lead_aside(cx);
                 this.sync_sessions_follow(cx);
                 if !this.in_practice(cx)
                     && let Route::Project { path, item: None } = &this.route
@@ -675,12 +664,16 @@ impl Navigation {
             cx.observe(&services.bootstrap, |_, _, cx| cx.notify()),
             cx.observe(&workstreams, |this, _, cx| this.drop_gone_item(cx)),
             cx.observe(&sessions, |this, _, cx| {
+                this.take_lead_tabs(cx);
                 this.adopt_session_titles(cx);
                 this.reconcile_spawned_sessions(cx);
                 cx.notify();
             }),
             cx.observe(&archived, |_, _, cx| cx.notify()),
-            cx.observe(&leads, |_, _, cx| cx.notify()),
+            cx.observe(&leads, |this, _, cx| {
+                this.take_lead_tabs(cx);
+                cx.notify();
+            }),
             cx.observe(&hosts, |this, hosts, cx| {
                 let confirm = hosts.read(cx).confirm.clone();
                 if matches!(confirm, Some(crate::features::hosts::Confirm::Switch(_))) {
@@ -811,7 +804,6 @@ impl Navigation {
             written: None,
             lead_dock,
             lead_overlay,
-            lead_panel,
             scripts,
             merge_watch: None,
             changes: None,
@@ -834,7 +826,8 @@ impl Navigation {
             page_scroll: gpui::ScrollHandle::new(),
             route: Route::Home,
             back: Vec::new(),
-            lead_return: None,
+            lead_return: false,
+            lead_past: None,
             state,
             store,
             appearance,
@@ -953,6 +946,7 @@ impl Navigation {
         if let Some(live) = live {
             self.retain_live_workstreams(&live, route_trusted, cx);
         }
+        self.leave_lead_page(cx);
         self.prune_archiving(cx);
         cx.notify();
     }
@@ -1216,7 +1210,7 @@ impl Navigation {
     /// Every route write, so each one sets `refocus`.
     fn set_route(&mut self, route: Route, cx: &mut Context<Self>) -> Route {
         self.refocus = true;
-        self.lead_return = None;
+        self.lead_return = false;
         if let Some(id) = route.item().filter(|id| self.route.item() != Some(*id)) {
             self.route_read = self.workstreams.read(cx).fetches();
             // Only a read started from here on can say the item is gone.
@@ -1248,12 +1242,6 @@ impl Navigation {
         previous
     }
 
-    fn sync_lead_aside(&mut self, cx: &mut Context<Self>) {
-        let project = crate::features::changes::aside_lead_project(self, cx);
-        self.lead_panel
-            .update(cx, |p, cx| p.set_project(project, cx));
-    }
-
     fn sync_sessions_follow(&self, cx: &mut Context<Self>) {
         let ws = self.scripts_workstream(cx);
         session_extras::sessions::follow(ws.as_deref(), cx);
@@ -1281,7 +1269,17 @@ impl Navigation {
         cx.notify();
     }
 
+    /// A route to a Lead's workstream is its chat in the board's panel. Only `go_page` shows the
+    /// page of the ordinary tabs there.
     pub fn go(&mut self, route: Route, cx: &mut Context<Self>) {
+        let lead = route.item().filter(|ws| self.is_lead_workstream(ws, cx));
+        match lead.map(str::to_string) {
+            Some(ws) => self.show_lead(&ws, None, cx),
+            None => self.go_page(route, cx),
+        }
+    }
+
+    pub(crate) fn go_page(&mut self, route: Route, cx: &mut Context<Self>) {
         self.pause_practice(cx);
         if route == self.route || self.hold_leave(Leave::Go(route.clone()), cx) {
             return;
@@ -1323,6 +1321,15 @@ impl Navigation {
 
     pub(crate) fn back_now(&mut self, cx: &mut Context<Self>) {
         if let Some(mut route) = self.back.pop() {
+            if let Some(ws) = (route.item())
+                .filter(|ws| self.is_lead_workstream(ws, cx) && !self.holds_ordinary_tab(ws, cx))
+                .map(str::to_string)
+            {
+                let depth = self.back.len();
+                self.show_lead(&ws, None, cx);
+                self.back.truncate(depth);
+                return;
+            }
             // A workstream archived since shows its board instead.
             if let Route::Project {
                 path,
@@ -1414,6 +1421,7 @@ impl Navigation {
                 .map(str::to_string),
             lead_panel_hidden: self.state.lead_panel_hidden,
             lead_state: self.state.lead.clone(),
+            past: (self.lead_past.clone()).filter(|p| self.route == Route::project(&p.project)),
         }
     }
 
@@ -1450,12 +1458,7 @@ impl Navigation {
     }
 
     /// A terminal tab's PTY agent, if the tab runs one; a plain shell has none.
-    pub(crate) fn tab_pty_agent(
-        &self,
-        workstream: &str,
-        tab: &crate::tabs::tree::Tab,
-        cx: &App,
-    ) -> Option<PtyAgent> {
+    pub(crate) fn tab_pty_agent(&self, workstream: &str, tab: &Tab, cx: &App) -> Option<PtyAgent> {
         self.pty_agent(workstream, seed::running(&tab.spec)?, cx)
     }
 
@@ -1475,13 +1478,45 @@ impl Navigation {
         self.state.tabs.entry(workstream.to_string()).or_default()
     }
 
+    /// `tabs`, for a tab about to open: a Lead's workstream gets no default agent beside it.
+    fn tabs_to_open(&mut self, workstream: &str, cx: &App) -> &mut WsTabs {
+        let first = match self.is_lead_workstream(workstream, cx) {
+            true => WsTabs::blank,
+            false => WsTabs::default,
+        };
+        (self.state.tabs.entry(workstream.to_string())).or_insert_with(first)
+    }
+
+    /// An open tab's saved spec, or the Lead's chat's in the board's panel.
+    pub fn tab_spec(&self, workstream: &str, tab: u32) -> Option<&TabSpec> {
+        match tab {
+            LEAD_CHAT => self.state.lead_chats.get(workstream),
+            id => (self.state.tabs.get(workstream)?.tabs.iter())
+                .find(|t| t.id == id)
+                .map(|t| &t.spec),
+        }
+    }
+
+    fn tab_spec_mut(&mut self, workstream: &str, tab: u32) -> Option<&mut TabSpec> {
+        match tab {
+            LEAD_CHAT => self.state.lead_chats.get_mut(workstream),
+            id => (self.state.tabs.get_mut(workstream)?.tabs.iter_mut())
+                .find(|t| t.id == id)
+                .map(|t| &mut t.spec),
+        }
+    }
+
     pub fn current_tabs(&self) -> Option<(&str, &WsTabs)> {
         let id = self.route.item()?;
         Some((id, self.state.tabs.get(id)?))
     }
 
     /// `isSessionVisible`'s tab half: the workstream is shown and the tab is a pane's active one.
-    pub fn shows(&self, workstream: &str, tab: u32) -> bool {
+    pub fn shows(&self, workstream: &str, tab: u32, cx: &App) -> bool {
+        if matches!(tab, LEAD_CHAT | PAST_LEAD) {
+            return (tab == PAST_LEAD) == self.lead_past.is_some()
+                && self.shows_lead(workstream, cx);
+        }
         self.route.item() == Some(workstream)
             && self
                 .state
@@ -1493,7 +1528,7 @@ impl Navigation {
     fn with_tabs(
         &mut self,
         cx: &mut Context<Self>,
-        f: impl FnOnce(&mut WsTabs, &mut Vec<crate::tabs::tree::Tab>) -> bool,
+        f: impl FnOnce(&mut WsTabs, &mut Vec<Tab>) -> bool,
     ) -> bool {
         let Some(id) = self.route.item().map(str::to_string) else {
             return false;
@@ -1511,8 +1546,38 @@ impl Navigation {
             self.prune_tab_scroll(&id);
             self.save();
             cx.notify();
+            self.leave_empty_page(&id, cx);
         }
         changed
+    }
+
+    /// A route set before its workstream was listed can turn out to be a Lead's.
+    fn leave_lead_page(&mut self, cx: &mut Context<Self>) {
+        let lead = (self.route.item())
+            .filter(|ws| self.is_lead_workstream(ws, cx))
+            .filter(|ws| self.state.tabs.get(*ws).is_none_or(|t| t.tabs.is_empty()))
+            .map(str::to_string);
+        if let Some(ws) = lead {
+            self.back.retain(|r| r.item() != Some(ws.as_str()));
+            self.show_lead(&ws, None, cx);
+            self.back.retain(|r| r.item() != Some(ws.as_str()));
+        }
+    }
+
+    /// A Lead's workstream has a page only while an ordinary tab is open in it.
+    fn leave_empty_page(&mut self, workstream: &str, cx: &mut Context<Self>) {
+        let empty = (self.state.tabs.get(workstream)).is_none_or(|t| t.tabs.is_empty());
+        let Some(project) = (self.route.project_path())
+            .filter(|_| empty && self.route.item() == Some(workstream))
+            .filter(|_| self.is_lead_workstream(workstream, cx))
+            .map(str::to_string)
+        else {
+            return;
+        };
+        self.back.retain(|r| r.item() != Some(workstream));
+        self.set_route(Route::project(&project), cx);
+        self.follow_project(cx);
+        cx.notify();
     }
 
     /// Pane ids are reused, so a gone pane's scroller must not outlive it.
@@ -1522,7 +1587,7 @@ impl Navigation {
         }
     }
 
-    fn drop_view(&mut self, workstream: &str, tab: crate::tabs::tree::Tab, cx: &mut Context<Self>) {
+    fn drop_view(&mut self, workstream: &str, tab: Tab, cx: &mut Context<Self>) {
         if let Some(running) = seed::running(&tab.spec) {
             let dismissed = &mut self.tabs(workstream).dismissed;
             if !dismissed.iter().any(|id| id == running) {
@@ -1565,17 +1630,47 @@ impl Navigation {
         title: &str,
         cx: &mut Context<Self>,
     ) {
-        let origin = self.session_origin(session, cx);
-        self.tabs(workstream).open(TabSpec {
-            kind: crate::tabs::tree::SESSION.into(),
-            key: Some(session.to_string()),
-            title: title.to_string(),
-            origin,
-            ..Default::default()
-        });
+        let spec = TabSpec {
+            origin: self.session_origin(session, cx),
+            ..TabSpec::keyed(crate::tabs::tree::SESSION, session, title)
+        };
+        self.open_chat(workstream, spec, cx);
+    }
+
+    /// Opens an agent's chat where it lives: a Lead's in the board's panel, any other in a tab.
+    pub(crate) fn open_chat(&mut self, workstream: &str, spec: TabSpec, cx: &mut Context<Self>) {
+        if self.is_lead_chat(workstream, &spec, cx) {
+            return self.show_lead(workstream, spec.key.as_deref(), cx);
+        }
+        self.tabs_to_open(workstream, cx).open(spec);
         self.tabs_rev += 1;
         self.save();
+        if self.is_lead_workstream(workstream, cx) {
+            self.go_tabs(workstream, cx);
+        }
         cx.notify();
+    }
+
+    /// Drops a chat's view without closing its session.
+    pub(crate) fn forget_view(&mut self, workstream: &str, tab: u32) {
+        let key = (workstream.to_string(), tab);
+        self.views.remove(&key);
+        self.tab_pills.remove(&key);
+    }
+
+    /// Focuses an open tab on its workstream's page.
+    pub(crate) fn show_tab(&mut self, workstream: &str, tab: u32, cx: &mut Context<Self>) {
+        self.tabs(workstream).focus_tab(tab);
+        self.tabs_rev += 1;
+        self.save();
+        self.go_tabs(workstream, cx);
+        cx.notify();
+    }
+
+    fn go_tabs(&mut self, workstream: &str, cx: &mut Context<Self>) {
+        if let Some(project) = self.workstream(workstream, cx).map(|w| w.item.project_path) {
+            self.go_page(Route::workstream(&project, workstream), cx);
+        }
     }
 
     /// A listed session's origin, which its tab keeps so closing it never ends another desktop's.
@@ -1587,12 +1682,15 @@ impl Navigation {
 
     /// Focuses the tab `spec` keys, else opens it, and shows that workstream's page.
     pub fn reveal_tab(&mut self, workstream: &str, spec: TabSpec, cx: &mut Context<Self>) {
-        let Some(project) = self.workstream(workstream, cx).map(|w| w.item.project_path) else {
+        if self.workstream(workstream, cx).is_none() {
             return;
-        };
-        self.tabs(workstream).open(spec);
+        }
+        if self.is_lead_chat(workstream, &spec, cx) {
+            return self.show_lead(workstream, spec.key.as_deref(), cx);
+        }
+        self.tabs_to_open(workstream, cx).open(spec);
         self.tabs_rev += 1;
-        self.go(Route::workstream(&project, workstream), cx);
+        self.go_tabs(workstream, cx);
         self.save();
         cx.notify();
     }
@@ -1604,25 +1702,13 @@ impl Navigation {
         spec: TabSpec,
         cx: &mut Context<Self>,
     ) -> Option<u32> {
-        let project = self.workstream(workstream, cx)?.item.project_path;
-        let tab = self.tabs(workstream).append(spec);
+        self.workstream(workstream, cx)?;
+        let tab = self.tabs_to_open(workstream, cx).append(spec);
         self.tabs_rev += 1;
-        self.go(Route::workstream(&project, workstream), cx);
+        self.go_tabs(workstream, cx);
         self.save();
         cx.notify();
         Some(tab)
-    }
-
-    pub(crate) fn session_tab(
-        &self,
-        workstream: &str,
-        session: &str,
-    ) -> Option<Entity<SessionTab>> {
-        let tabs = &self.state.tabs.get(workstream)?.tabs;
-        let tab = (tabs.iter()).find(|t| {
-            t.spec.kind == crate::tabs::tree::SESSION && t.spec.key.as_deref() == Some(session)
-        })?;
-        SessionTab::of(&self.built_view(workstream, tab.id)?)
     }
 
     /// A tab's view if one was built, without building it.
@@ -1648,7 +1734,7 @@ impl Navigation {
     pub(crate) fn tab_stage(
         &self,
         workstream: &str,
-        tab: &crate::tabs::tree::Tab,
+        tab: &Tab,
         cx: &App,
     ) -> Option<hyprlayer_models::Stage> {
         (self.views.get(&(workstream.to_string(), tab.id)))
@@ -1661,7 +1747,7 @@ impl Navigation {
     pub(crate) fn tab_session(
         &self,
         workstream: &str,
-        tab: &crate::tabs::tree::Tab,
+        tab: &Tab,
         cx: &App,
     ) -> Option<(SessionState, bool)> {
         let id = tab.spec.key.as_deref()?;
@@ -1686,7 +1772,7 @@ impl Navigation {
     pub fn follow_focus(
         &mut self,
         workstream: &str,
-        tab: Option<&crate::tabs::tree::Tab>,
+        tab: Option<&Tab>,
         view: Option<&AnyView>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1716,102 +1802,65 @@ impl Navigation {
             .iter()
             .any(|(_, c)| matches!(c, Change::Update(u) if u.key.is_some()));
         for (place, change) in changes {
-            let Some(tabs) = self.state.tabs.get_mut(&place.workstream) else {
-                continue;
-            };
+            let ws = place.workstream.as_str();
             let closed = match change {
                 Change::Update(update) => {
-                    let dup = update.key.as_ref().and_then(|new_key| {
-                        let kind = tabs
-                            .tabs
-                            .iter()
-                            .find(|t| t.id == place.tab)
-                            .map(|t| t.spec.kind.clone())?;
-                        tabs.tabs
-                            .iter()
-                            .find(|t| {
-                                t.id != place.tab
-                                    && t.spec.kind == kind
-                                    && t.spec.key.as_deref() == Some(new_key.as_str())
-                            })
-                            .map(|t| (t.id, kind))
-                    });
-                    if let Some(tab) = tabs.tabs.iter_mut().find(|t| t.id == place.tab) {
-                        tab.spec.key = update.key.or(tab.spec.key.take());
-                        tab.spec.origin = update.origin.or(tab.spec.origin);
-                        if let Some(title) = update.title {
-                            tab.spec.title = title;
-                        }
-                        if let Some(picks) = update.picks {
-                            tab.spec.picks = picks;
-                        }
-                        tab.spec.mode = update.mode.or(tab.spec.mode);
-                        tab.spec.session = update.session.or(tab.spec.session.take());
-                        tab.spec.lead = update.lead.unwrap_or(tab.spec.lead);
-                        tab.spec.adopted = update.adopted.unwrap_or(tab.spec.adopted);
-                        if let Some(dismissed) = update.nudge_dismissed {
-                            tab.spec.handoff_nudge_dismissed = dismissed;
-                        }
+                    let taken = update.key.clone();
+                    if let Some(spec) = self.tab_spec_mut(ws, place.tab) {
+                        spec.update(update);
                     }
-                    dup.and_then(|(id, kind)| {
-                        let dirty = self
-                            .views
-                            .get(&(place.workstream.clone(), id))
-                            .zip(kinds::get(&kind, cx))
-                            .is_some_and(|(view, k)| k.dirty(view, cx));
-                        if dirty {
-                            if let Some(tab) = tabs.tabs.iter_mut().find(|t| t.id == id) {
-                                tab.spec.key = None;
-                            }
-                            None
-                        } else {
-                            tabs.close(id).map(|mut tab| {
-                                // WHY: `close` ends the session its tab names, and this tab still shows it.
-                                tab.spec.key.take_if(|_| kind == crate::tabs::tree::SESSION);
-                                tab
-                            })
-                        }
-                    })
+                    taken.and_then(|key| self.close_double(&place, &key, cx))
+                }
+                Change::Open(spec) if self.is_lead_workstream(ws, cx) => {
+                    let (nav, ws) = (cx.entity(), ws.to_string());
+                    // WHY: this runs in the shell's render, which can't change the route.
+                    cx.defer(move |cx| nav.update(cx, |n, cx| n.reveal_tab(&ws, spec, cx)));
+                    None
                 }
                 Change::Open(spec) => {
-                    tabs.open(spec);
+                    if let Some(tabs) = self.state.tabs.get_mut(ws) {
+                        tabs.open(spec);
+                    }
                     None
                 }
                 Change::Unbind => {
-                    if let Some(tab) = tabs.tabs.iter_mut().find(|t| t.id == place.tab) {
-                        tab.spec.key = None;
-                        tab.spec.adopted = false;
-                        tab.spec.origin = None;
-                        tab.spec.session = None;
+                    if let Some(spec) = self.tab_spec_mut(ws, place.tab) {
+                        spec.unbind();
                     }
                     None
                 }
                 Change::DetachDoc(path) => {
-                    if let Some(tab) = tabs.tabs.iter_mut().find(|t| t.id == place.tab) {
-                        tab.spec.detach_doc(&path);
+                    if let Some(spec) = self.tab_spec_mut(ws, place.tab) {
+                        spec.detach_doc(&path);
                     }
                     None
                 }
                 Change::AttachDoc(doc) => {
-                    if let Some(tab) = tabs.tabs.iter_mut().find(|t| t.id == place.tab) {
-                        tab.spec.attach_doc(doc);
+                    if let Some(spec) = self.tab_spec_mut(ws, place.tab) {
+                        spec.attach_doc(doc);
                     }
                     None
                 }
                 Change::DropDocs(role) => {
-                    if let Some(tab) = tabs.tabs.iter_mut().find(|t| t.id == place.tab) {
-                        tab.spec.drop_role(role);
+                    if let Some(spec) = self.tab_spec_mut(ws, place.tab) {
+                        spec.drop_role(role);
                     }
                     None
                 }
-                Change::Close => {
+                Change::Close if self.is_lead_workstream(ws, cx) => {
+                    let (nav, ws) = (cx.entity(), ws.to_string());
+                    cx.defer(move |cx| nav.update(cx, |n, cx| n.leave_empty_page(&ws, cx)));
+                    (self.state.tabs.get_mut(&place.workstream))
+                        .and_then(|t| t.close_even_last(place.tab))
+                }
+                Change::Close => self.state.tabs.get_mut(ws).and_then(|tabs| {
                     // `close` keeps the last tab, so a view closing itself leaves a fresh one.
                     if tabs.tabs.len() == 1 && tabs.tabs[0].id == place.tab {
                         let title = tabs.new_agent_title();
                         tabs.append(seed::agent(engine.as_deref(), title));
                     }
                     tabs.close(place.tab)
-                }
+                }),
             };
             if let Some(tab) = closed {
                 self.drop_view(&place.workstream, tab, cx);
@@ -1825,10 +1874,36 @@ impl Navigation {
         self.save();
     }
 
+    /// Closes another tab of the kind that holds `key`, which `place`'s tab just took.
+    fn close_double(&mut self, place: &TabPlace, key: &str, cx: &App) -> Option<Tab> {
+        let tabs = self.state.tabs.get_mut(&place.workstream)?;
+        let kind = &tabs.tabs.iter().find(|t| t.id == place.tab)?.spec.kind;
+        let double = tabs.tabs.iter().find(|t| {
+            t.id != place.tab && t.spec.kind == *kind && t.spec.key.as_deref() == Some(key)
+        })?;
+        let (id, kind) = (double.id, kind.clone());
+        let dirty = self
+            .views
+            .get(&(place.workstream.clone(), id))
+            .zip(kinds::get(&kind, cx))
+            .is_some_and(|(view, k)| k.dirty(view, cx));
+        if dirty {
+            if let Some(tab) = tabs.tabs.iter_mut().find(|t| t.id == id) {
+                tab.spec.key = None;
+            }
+            return None;
+        }
+        tabs.close(id).map(|mut tab| {
+            // WHY: `close` ends the session its tab names, and this tab still shows it.
+            tab.spec.key.take_if(|_| kind == crate::tabs::tree::SESSION);
+            tab
+        })
+    }
+
     pub fn tab_view(
         &mut self,
         workstream: &str,
-        tab: &crate::tabs::tree::Tab,
+        tab: &Tab,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyView {
@@ -2096,27 +2171,42 @@ impl Navigation {
     }
 
     pub fn archive_tab(&mut self, id: u32, cx: &mut Context<Self>) {
+        let lone = self.leaves_with_last(cx);
         self.with_tabs(cx, |t, closed| {
             let Some(tab) = t.tabs.iter().find(|tab| tab.id == id) else {
                 return false;
             };
             // Viewer and terminal tabs close; only agent tabs are kept to reopen.
             let agent = tab.spec.kind == crate::tabs::tree::SESSION;
-            let taken = if agent { t.archive(id) } else { t.close(id) };
+            let taken = match agent {
+                true if lone => t.archive_even_last(id),
+                true => t.archive(id),
+                false if lone => t.close_even_last(id),
+                false => t.close(id),
+            };
             closed.extend(taken.clone());
             taken.is_some()
         });
+    }
+
+    /// The shown page goes with its last tab, so that tab can close.
+    pub(crate) fn leaves_with_last(&self, cx: &App) -> bool {
+        (self.route.item()).is_some_and(|ws| self.is_lead_workstream(ws, cx))
     }
 
     fn on_close_tab(&mut self, _: &TabClose, _: &mut Window, cx: &mut Context<Self>) {
         if crate::features::review::shown(self) {
             return;
         }
+        let lone = self.leaves_with_last(cx);
         self.with_tabs(cx, |t, closed| {
             let Some(id) = t.active_tab().map(|tab| tab.id) else {
                 return false;
             };
-            let taken = t.close(id);
+            let taken = match lone {
+                true => t.close_even_last(id),
+                false => t.close(id),
+            };
             closed.extend(taken.clone());
             taken.is_some()
         });
@@ -2211,26 +2301,18 @@ impl Navigation {
         if !started && !shown && !self.keeps_lead_draft(&path, cx) {
             return;
         }
-        match (self.route.item(), self.lead_return.take()) {
-            (None, Some(from)) if expanded => {
+        match (self.route.item(), std::mem::take(&mut self.lead_return)) {
+            (None, true) if expanded => {
                 self.lead_go(DockEvent::Minimize, window, cx);
                 self.go_back(cx);
-                if let Some((ws, tab)) = from.tab {
-                    self.tabs(&ws).focus_tab(tab);
-                    self.tabs_rev += 1;
-                    self.save();
-                }
             }
             (None, _) if expanded => self.lead_go(DockEvent::Minimize, window, cx),
             (None, _) => self.open_lead_chat(window, cx),
             (Some(_), _) => {
-                let tab = self
-                    .current_tabs()
-                    .and_then(|(ws, t)| Some((ws.to_string(), *t.active.get(&t.focused)?)));
                 let board = Route::project(&path);
                 self.go(board.clone(), cx);
                 if self.route == board {
-                    self.lead_return = Some(LeadReturn { tab });
+                    self.lead_return = true;
                     self.open_lead_chat(window, cx);
                 }
             }
@@ -2241,6 +2323,7 @@ impl Navigation {
         if self.state.lead_panel_hidden {
             self.set_lead_panel_hidden(false, cx);
         }
+        self.read_past_lead(None, cx);
         let props = self.lead_dock_props();
         self.lead_dock.update(cx, |d, cx| {
             d.sync(props, cx);
@@ -2807,9 +2890,7 @@ impl Render for Navigation {
                     }
                 }))
                 .on_action(cx.listener(|this, _: &SessionTogglePlan, _, cx| {
-                    if this.lead_main_workstream(cx).is_none()
-                        && !crate::features::changes::is_lead_tab(this, cx)
-                    {
+                    if this.lead_main_workstream(cx).is_none() {
                         tasks::toggle(cx);
                     }
                 }))

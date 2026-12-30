@@ -42,7 +42,8 @@ use crate::io::Io;
 use crate::list::{changed_span, reveal};
 use crate::navigation::{Navigation, Toast, Tone};
 use crate::query::{Query, fetch};
-use crate::tabs::tree::TabSpec;
+use crate::tabs::seed::session_tab;
+use crate::tabs::tree::{SESSION, TabSpec};
 
 const ROW: &str = "agent-session-row";
 /// The window header, the caret gap, the panel's header and filter rows, a margin and the bar.
@@ -101,6 +102,11 @@ enum Current {
         agent: PtyAgent,
         title: String,
     },
+    /// A tab of the Lead's workstream with no agent of its own to list, seen from the board.
+    Tab {
+        id: u32,
+        title: String,
+    },
 }
 
 impl Current {
@@ -108,6 +114,7 @@ impl Current {
         match self {
             Self::Session { session, .. } => session.id.clone(),
             Self::Pty { agent, .. } => format!("pty:{}", agent.terminal_id),
+            Self::Tab { id, .. } => format!("tab:{id}"),
         }
     }
 
@@ -124,6 +131,7 @@ impl Current {
             Self::Pty { agent, title } => {
                 title.to_lowercase().contains(q) || agent.engine_id.to_lowercase().contains(q)
             }
+            Self::Tab { title, .. } => title.to_lowercase().contains(q),
         }
     }
 }
@@ -360,10 +368,23 @@ impl AgentSessions {
     }
 
     fn count(&self, cx: &App) -> usize {
-        self.sessions(cx)
-            .iter()
-            .filter(|s| s.archived_at.is_none())
-            .count()
+        let sessions = self.sessions(cx).iter();
+        let tabs = (self.nav.upgrade()).map_or(0, |nav| self.board_tabs(nav.read(cx), cx).len());
+        sessions.filter(|s| s.archived_at.is_none()).count() + tabs
+    }
+
+    /// The open tabs the board lists for the Lead's workstream, which has no other way to them. An
+    /// agent's session has its own row.
+    fn board_tabs(&self, nav: &Navigation, cx: &App) -> Vec<Current> {
+        (self.workstream.as_deref().into_iter())
+            .filter(|_| nav.route.item().is_none())
+            .flat_map(|ws| nav.ordinary_tabs(ws, cx))
+            .filter(|t| t.spec.kind != SESSION || t.spec.key.is_none())
+            .map(|t| Current::Tab {
+                id: t.id,
+                title: t.spec.title.clone(),
+            })
+            .collect()
     }
 
     fn current(&self, cx: &App) -> Vec<Current> {
@@ -374,7 +395,9 @@ impl AgentSessions {
         let tabs = nav.state.tabs.get(ws);
         let keys: Vec<&str> = tabs
             .into_iter()
-            .flat_map(|t| t.tabs.iter().filter_map(|t| t.spec.key.as_deref()))
+            .flat_map(|t| t.tabs.iter().map(|t| &t.spec))
+            .chain(nav.state.lead_chats.get(ws))
+            .filter_map(|spec| spec.key.as_deref())
             .collect();
         let live: Vec<String> = nav
             .sessions
@@ -411,13 +434,14 @@ impl AgentSessions {
             .filter(|s| s.archived_at.is_none())
             .collect();
         sessions.sort_by(|a, b| b.started_at.total_cmp(&a.started_at));
-        ptys.chain(sessions.into_iter().map(|s| Current::Session {
-            title: session_title(s),
-            live: live.contains(&s.id),
-            local: keys.contains(&s.id.as_str()),
-            session: s.clone(),
-        }))
-        .collect()
+        (ptys.chain(self.board_tabs(nav, cx)))
+            .chain(sessions.into_iter().map(|s| Current::Session {
+                title: session_title(s),
+                live: live.contains(&s.id),
+                local: keys.contains(&s.id.as_str()),
+                session: s.clone(),
+            }))
+            .collect()
     }
 
     /// A tab still archived here shows even when the server never heard of its archive.
@@ -539,11 +563,14 @@ impl AgentSessions {
             );
         }
         let (tab, session, title) = (row.tab, row.session.clone(), row.title.clone());
+        let lead = (self.sessions(cx).iter()).any(|s| s.lead && Some(&s.id) == session.as_ref());
         nav.update(cx, |n, cx| {
             match (tab, session) {
                 (Some(tab), _) => {
                     n.tabs(&ws).unarchive(tab);
+                    n.show_tab(&ws, tab, cx);
                 }
+                (None, Some(session)) if lead => n.show_lead(&ws, Some(&session), cx),
                 (None, Some(session)) => n.select_agent_tab(&ws, &session, &title, cx),
                 (None, None) => {}
             }
@@ -585,8 +612,19 @@ impl AgentSessions {
         };
         match row {
             Current::Session { session, title, .. } => {
-                let (id, title) = (session.id.clone(), title.clone());
-                nav.update(cx, |n, cx| n.select_agent_tab(&ws, &id, &title, cx));
+                let spec = TabSpec {
+                    title: title.clone(),
+                    ..session_tab(session)
+                };
+                let lead = session.lead.then(|| session.id.clone());
+                nav.update(cx, |n, cx| match lead {
+                    Some(id) => n.show_lead(&ws, Some(&id), cx),
+                    None => n.open_chat(&ws, spec, cx),
+                });
+            }
+            Current::Tab { id, .. } => {
+                let id = *id;
+                nav.update(cx, |n, cx| n.show_tab(&ws, id, cx));
             }
             Current::Pty { agent, title } => {
                 let spec = TabSpec {
@@ -936,7 +974,7 @@ fn row_min_height(row: &Current, rem: Pixels) -> Pixels {
     let pad = zpx(20.).to_pixels(rem) + gpui::px(1.);
     match row {
         Current::Session { .. } => pad + zpx(2.).to_pixels(rem) + line * 2.,
-        Current::Pty { .. } => pad + line,
+        Current::Pty { .. } | Current::Tab { .. } => pad + line,
     }
 }
 
@@ -1000,6 +1038,16 @@ fn render_current_row(
             })
             .when_some(archive, |el, a| el.child(hover_actions(vec![a], t)))
         }
+        Current::Tab { title, .. } => el
+            .child(dot(gpui::transparent_black()))
+            .child(titled(title.clone(), None, t))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .typed(Type::Meta)
+                    .text_color(t.ink_dim)
+                    .child("Open"),
+            ),
         Current::Pty { agent, title } => {
             el.child(dot(agent_dot(agent, t)))
                 .child(titled(title.clone(), None, t))
@@ -1337,7 +1385,7 @@ pub fn dump(cx: &App) -> Value {
                 "open": local,
                 "archivable": !local && !session.working,
             }),
-            Current::Pty { agent, .. } => json!({ "key": format!("pty:{}", agent.terminal_id) }),
+            Current::Pty { .. } | Current::Tab { .. } => json!({ "key": r.key() }),
         }).collect::<Vec<_>>(),
         "archived": s.archived(cx).iter().map(|r| json!({
             "key": r.key,

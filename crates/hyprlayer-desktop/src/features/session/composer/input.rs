@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use gpui::{App, Context, Focusable as _, Window};
 use hyprlayer_client::client::RpcClient;
+use hyprlayer_client::error::AppError;
 use hyprlayer_client::session::transcript::{Attachment, AttachmentKind, is_terminal};
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_core::settings::CustomPrompt;
@@ -537,6 +538,16 @@ impl Composer {
         let Some(client) = self.client(cx).filter(|_| !self.starting) else {
             return;
         };
+        if self.panel.is_some() && !client.server_features().lead_clear {
+            self.error = Some(
+                AppError::server_unavailable_with(
+                    "This Hyprlayer server can't start the Lead from its chat.",
+                    "Update it from the Hyprlayer server panel.",
+                )
+                .into(),
+            );
+            return cx.notify();
+        }
         self.starting = true;
         self.sync_activity(cx);
         let launch = self.launch.as_ref().and_then(|f| f(self.stage, cx));
@@ -546,7 +557,7 @@ impl Composer {
         let with_meta = self.connection.read(cx).transcript_sync();
         let drafted = draft.text.clone();
         let bound = self.session.is_some();
-        let to_lead = bound || (self.leads && stage == Stage::General);
+        let to_lead = bound || self.panel.is_some();
         self.attempt = (to_lead && client.server_features().lead_clear).then(|| {
             (self.tried(&text, &prompt_name, cx)).unwrap_or_else(|| Attempt {
                 id: uuid::Uuid::new_v4().to_string(),
@@ -566,7 +577,6 @@ impl Composer {
             prompt_name,
             with_meta,
             self.attempt.clone(),
-            bound,
         ));
         cx.spawn_in(window, async move |this, cx| {
             let result = reply
@@ -618,7 +628,7 @@ impl Composer {
 
     /// `openGoalFromDraft`: a running session's goal targets it; an unstarted tab's starts one.
     pub(super) fn goal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.clearing {
+        if self.clearing || (self.panel.is_some() && self.session.is_none()) {
             return;
         }
         let text = self.text(cx).trim().to_string();
@@ -660,7 +670,6 @@ async fn start(
     prompt_name: Option<String>,
     with_meta: bool,
     attempt: Option<Attempt>,
-    bound: bool,
 ) -> Result<(ActiveSession, Option<super::super::model::PreOpenedStream>), WireError> {
     if let Some(attempt) = attempt {
         let send = LeadSend {
@@ -675,10 +684,7 @@ async fn start(
                 permission_mode: launch.permission,
             }),
         };
-        match send_to_lead(&client, &workstream, send).await {
-            Err(e) if e.code == LEAD_OFF && !bound => {}
-            sent => return sent.map(|row| (row, None)),
-        }
+        return (send_to_lead(&client, &workstream, send).await).map(|row| (row, None));
     }
     let launch = match launch {
         Some(launch) => launch,

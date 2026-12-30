@@ -1202,9 +1202,7 @@ fn reveal_agent(
     cx: &mut Context<Navigation>,
 ) {
     if let Some(session) = agent {
-        nav.go(Route::workstream(project, &session.workstream_id), cx);
-        nav.select_listed_session(&session, cx);
-        return;
+        return nav.open_listed_session(&session, project, cx);
     }
     let Some(ws) = workstream else {
         return;
@@ -1230,7 +1228,7 @@ fn reveal_agent(
             nav.save();
             cx.notify();
         }
-        (None, Some(session)) => nav.select_listed_session(&session, cx),
+        (None, Some(session)) => nav.open_listed_session(&session, project, cx),
         (None, None) => {}
     }
 }

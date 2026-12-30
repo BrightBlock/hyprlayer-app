@@ -1811,13 +1811,14 @@ impl Navigation {
         let last = (self.last_items.get(path).cloned().flatten()).filter(|id| {
             self.workstream(id, cx)
                 .is_some_and(|w| w.item.project_path == path)
+                && (!self.is_lead_workstream(id, cx) || self.holds_ordinary_tab(id, cx))
         });
         let on_board = last.is_none();
         let route = match last {
             Some(id) => Route::workstream(path, &id),
             None => Route::project(path),
         };
-        self.go(route, cx);
+        self.go_page(route, cx);
         if self.compact() && self.route.project_path().is_some() {
             self.set_drawer(Some(Drawer::Project));
         }
@@ -1830,11 +1831,19 @@ impl Navigation {
     }
 
     pub fn open_lead(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.go(Route::project(path), cx);
-        cx.emit(NavEvent::ProjectClicked(path.to_string()));
-        if self.route == Route::project(path) && self.keeps_lead_draft(path, cx) {
-            self.open_lead_chat(window, cx);
+        let lead = self.lead_for(path, cx);
+        let chats = lead.as_ref().is_some_and(|l| l.session_id.is_some())
+            || self.keeps_lead_draft(path, cx);
+        let main =
+            (lead.and_then(|l| l.workstream_id)).filter(|ws| self.is_lead_workstream(ws, cx));
+        match main {
+            Some(_) if chats && self.route == Route::project(path) => {
+                self.open_lead_chat(window, cx)
+            }
+            Some(ws) => self.show_lead(&ws, None, cx),
+            None => self.go(Route::project(path), cx),
         }
+        cx.emit(NavEvent::ProjectClicked(path.to_string()));
     }
 
     pub fn toggle_pin(&mut self, id: &str, cx: &mut Context<Self>) {

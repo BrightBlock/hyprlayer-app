@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
+use gpui::{Entity, Global};
+
 use super::saved::Saved;
 use crate::io::Io;
 
@@ -17,6 +19,11 @@ pub struct Drafts {
     texts: BTreeMap<String, String>,
     file: Saved<BTreeMap<String, String>>,
 }
+
+/// The desktop's one store, for the shell; a composer is handed it.
+pub struct SavedDrafts(pub Entity<Drafts>);
+
+impl Global for SavedDrafts {}
 
 /// By host as well as session, so two hosts' sessions never share one.
 pub fn key(host: &str, session: &str) -> String {
@@ -32,6 +39,11 @@ pub fn ahead_of<'a>(returned: impl IntoIterator<Item = &'a str>, draft: &'a str)
         .filter(|t| !t.is_empty())
         .collect::<Vec<_>>()
         .join("\n\n")
+}
+
+/// The key of an unstarted tab's text.
+pub fn tab(workstream: &str, tab: u32) -> String {
+    format!("tab:{workstream}:{tab}")
 }
 
 pub fn holds(draft: &str, returned: &str) -> bool {
@@ -57,6 +69,20 @@ impl Drafts {
         if changed {
             self.file.save(self.texts.clone());
         }
+    }
+
+    pub fn carry(&mut self, from: &str, to: &str) {
+        let Some(text) = self.texts.get(from).filter(|_| from != to).cloned() else {
+            return;
+        };
+        let kept = self.get(to);
+        let text = match kept {
+            "" => text,
+            kept if holds(kept, &text) => kept.to_string(),
+            kept => ahead_of([text.as_str()], kept),
+        };
+        self.set(from, "");
+        self.set(to, &text);
     }
 
     /// Writes a save still waiting out its debounce.

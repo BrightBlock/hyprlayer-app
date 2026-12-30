@@ -112,6 +112,13 @@ pub fn suggested_doc_kind(stage: Stage) -> Option<DocType> {
     }
 }
 
+/// Whose chat the board's Lead panel shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Panel {
+    Current,
+    Past,
+}
+
 impl EventEmitter<ComposerEvent> for Composer {}
 
 pub type LibraryDump = std::rc::Rc<dyn Fn(&App) -> Option<Value>>;
@@ -124,7 +131,8 @@ pub struct Composer {
     /// What the tab's status-bar picks start on, read at the start; with none, Settings.
     launch: Option<LaunchFor>,
     starting: bool,
-    leads: bool,
+    /// Set in the board's Lead panel, where every message goes to the Lead.
+    panel: Option<Panel>,
     attempt: Option<input::Attempt>,
     clearing: bool,
     after_clear: Option<Timing>,
@@ -249,7 +257,7 @@ impl Composer {
             stage,
             launch: None,
             starting: false,
-            leads: false,
+            panel: None,
             attempt: None,
             clearing: false,
             after_clear: None,
@@ -414,8 +422,8 @@ impl Composer {
         }
     }
 
-    pub fn set_leads(&mut self, leads: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.leads = leads;
+    pub fn set_panel(&mut self, panel: Option<Panel>, window: &mut Window, cx: &mut Context<Self>) {
+        self.panel = panel;
         self.follow_hint(window, cx);
     }
 
@@ -427,12 +435,10 @@ impl Composer {
 
     fn hint(&self, cx: &App) -> &'static str {
         let reaches_lead = match &self.session {
-            Some(model) => self.leads || model.read(cx).is_lead(),
+            Some(model) => self.panel.is_some() || model.read(cx).is_lead(),
             None => {
                 let settings = self.settings.read(cx).last();
-                self.leads
-                    && self.stage == Stage::General
-                    && settings.is_none_or(|s| s.agent_control.lead().enabled)
+                self.panel.is_some() && settings.is_none_or(|s| s.agent_control.lead().enabled)
             }
         };
         match reaches_lead {
@@ -561,7 +567,7 @@ impl Composer {
     }
 
     pub fn cycle_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Stage> {
-        self.session.is_none().then(|| {
+        (self.session.is_none() && self.panel.is_none()).then(|| {
             let next = MODES
                 .iter()
                 .position(|m| *m == self.stage)

@@ -30,7 +30,7 @@ use crate::connection::{Connection, Focused, Status};
 use crate::events::Topic;
 use crate::features::hosts::{Hosts, HostsLayer};
 use crate::features::onboarding::{self, Onboarding};
-use crate::features::session::drafts::Drafts;
+use crate::features::session::drafts::{Drafts, SavedDrafts};
 use crate::features::session::kept::Kept;
 use crate::features::session::live;
 use crate::features::session::model::Watch;
@@ -154,6 +154,7 @@ impl Desktop {
         };
         let setup_gate = config.setup_gate;
         let drafts = cx.new(|_| Drafts::load(&config_dir, io.clone()));
+        cx.set_global(SavedDrafts(drafts.clone()));
         let kept = cx.new(|_| Kept::load(&config_dir, io.clone()));
         let connection = cx.new(|cx| Connection::new(config, io.clone(), look.terminal, cx));
         let bootstrap = list(

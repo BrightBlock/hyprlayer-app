@@ -6,7 +6,7 @@ use gpui::{
     IntoElement, MouseButton, MouseDownEvent, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div,
 };
-use hyprlayer_models::{LeadView, Stage, WorktreeMode};
+use hyprlayer_models::{Stage, WorktreeMode};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::splitter::{self, Axis, Extent};
 use hyprlayer_ui::theme::tokens;
@@ -145,19 +145,11 @@ pub fn panel(
 
 pub fn column(nav: &mut Navigation, cx: &mut Context<Navigation>) -> Option<gpui::Div> {
     let changes = nav.changes.clone()?;
-    let lead = lead_tab(nav, cx).is_some();
-    let tasks = (!lead)
-        .then(|| {
-            nav.active_view()
-                .and_then(|v| crate::features::session::tab::SessionTab::of(&v))
-                .and_then(|tab| tab.read(cx).model().cloned())
-                .and_then(|s| crate::features::session::tasks::tasks_panel(&s, cx))
-        })
-        .flatten();
-    let panel = match lead {
-        true => nav.lead_panel.clone().into_any_element(),
-        false => changes.into_any_element(),
-    };
+    let tasks = nav
+        .active_view()
+        .and_then(|v| crate::features::session::tab::SessionTab::of(&v))
+        .and_then(|tab| tab.read(cx).model().cloned())
+        .and_then(|s| crate::features::session::tasks::tasks_panel(&s, cx));
     Some(
         div()
             .size_full()
@@ -170,45 +162,10 @@ pub fn column(nav: &mut Navigation, cx: &mut Context<Navigation>) -> Option<gpui
                     .flex()
                     .flex_col()
                     .overflow_hidden()
-                    .child(panel),
+                    .child(changes),
             )
             .children(tasks),
     )
-}
-
-pub fn is_lead_tab(nav: &Navigation, cx: &App) -> bool {
-    lead_tab(nav, cx).is_some()
-}
-
-/// `leadTab`: the focused tab holds the project's Lead session, so the aside is the Lead's.
-fn lead_tab(nav: &Navigation, cx: &App) -> Option<(String, LeadView)> {
-    let project = nav.route.project_path()?.to_string();
-    let lead = nav.lead_for(&project, cx)?;
-    let session = lead.session_id.as_deref()?;
-    let matched = match nav.active_view() {
-        Some(view) => SessionTab::of(&view)?.read(cx).session_id() == Some(session),
-        None => nav
-            .route
-            .item()
-            .and_then(|ws| nav.state.tabs.get(ws)?.active_tab())
-            .is_some_and(|tab| {
-                tab.spec.kind == crate::tabs::tree::SESSION
-                    && tab.spec.key.as_deref() == Some(session)
-            }),
-    };
-    matched.then_some((project, lead))
-}
-
-/// The project whose Lead panel is currently shown in the workstream aside or narrow Diff drawer.
-pub fn aside_lead_project(nav: &Navigation, cx: &App) -> Option<String> {
-    nav.route.item()?;
-    if !(shows(nav) || nav.drawer == Some(Drawer::Diff)) {
-        return None;
-    }
-    if aside_view(nav, cx) != AsideView::Changes {
-        return None;
-    }
-    lead_tab(nav, cx).map(|(project, _)| project)
 }
 
 /// What a built Plan panel is for. An inline plan's key names no file, so the session whose
@@ -336,7 +293,7 @@ pub fn dump(nav: &Navigation, cx: &App) -> Value {
         "width": nav.state.aside_width.get(),
         "view": view.as_str(),
         "segments": segments(nav, cx).iter().map(|v| v.as_str()).collect::<Vec<_>>(),
-        "changesLabel": changes_label(nav, cx),
+        "changesLabel": "Changes",
         "plan": (nav.plan_aside.as_ref())
             .filter(|_| view == AsideView::Plan)
             .map(|(_, panel)| panel.read(cx).dump(cx)),
@@ -344,14 +301,6 @@ pub fn dump(nav: &Navigation, cx: &App) -> Value {
             .then(|| nav.goal.as_ref().map(|w| w.aside.read(cx).dump(cx)))
             .flatten(),
     })
-}
-
-/// The third segment reads Lead on the Lead's own tab, where it shows the Lead's panel.
-fn changes_label(nav: &Navigation, cx: &App) -> &'static str {
-    match lead_tab(nav, cx) {
-        Some(_) => "Lead",
-        None => "Changes",
-    }
 }
 
 /// The segments the switcher offers: none until Plan or Goal has something to show.
@@ -378,13 +327,12 @@ fn switcher(nav: &Navigation, cx: &mut Context<Navigation>) -> Option<AnyElement
         return None;
     }
     let (t, shown) = (tokens(cx), aside_view(nav, cx));
-    let changes = changes_label(nav, cx);
     let segment = |this: AsideView, cx: &mut Context<Navigation>| {
         let (id, on) = (format!("aside-view:{}", this.as_str()), shown == this);
         let label = match this {
             AsideView::Plan => "Plan",
             AsideView::Goal => "Goal",
-            AsideView::Changes => changes,
+            AsideView::Changes => "Changes",
         };
         tracked(
             id.clone(),

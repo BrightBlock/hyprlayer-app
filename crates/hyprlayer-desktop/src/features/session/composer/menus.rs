@@ -303,12 +303,15 @@ impl Composer {
 
     fn commands(&self, cx: &App) -> Vec<Command> {
         let harness = Some(self.harness_for(cx));
-        complete::commands(
+        let mut commands = complete::commands(
             &self.offered(cx),
             self.project(),
             self.slash_commands(cx),
             harness,
-        )
+        );
+        // WHY: a goal with no session yet starts an ordinary agent, and the Lead panel starts none.
+        commands.retain(|c| c.name != "goal" || self.panel.is_none() || self.session.is_some());
+        commands
     }
 
     pub(super) fn trigger(&self, cx: &App) -> Option<Trigger> {
@@ -503,7 +506,6 @@ impl Composer {
         self.open = Popup::None;
         if self.session.is_none() {
             self.stage = stage;
-            self.follow_hint(window, cx);
             cx.emit(ComposerEvent::Mode(stage));
         }
         self.focus(window, cx);

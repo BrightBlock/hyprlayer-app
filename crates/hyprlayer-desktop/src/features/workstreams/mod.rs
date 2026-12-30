@@ -251,19 +251,10 @@ impl Navigation {
         }));
     }
 
-    /// The saved spec of a workstream's tab.
-    pub fn tab_spec(&self, id: &str, tab: u32) -> Option<&crate::tabs::tree::TabSpec> {
-        let tabs = self.state.tabs.get(id)?;
-        tabs.tabs.iter().find(|t| t.id == tab).map(|t| &t.spec)
-    }
-
     /// A tab's chips (`WorkstreamDocChips` over `shell.docs`): its own docs, then the mode's
     /// suggestion from `follow_written`'s memo, unless the tab carries or dismissed it.
     pub fn tab_docs(&self, id: &str, tab: u32, stage: Stage) -> Vec<DocChip> {
-        let Some(tabs) = self.state.tabs.get(id) else {
-            return Vec::new();
-        };
-        let Some(spec) = tabs.tabs.iter().find(|t| t.id == tab).map(|t| &t.spec) else {
+        let Some(spec) = self.tab_spec(id, tab) else {
             return Vec::new();
         };
         let suggestion = suggested_doc_kind(stage).and_then(|kind| {
