@@ -38,10 +38,9 @@ SOURCES = {
               "Version 4.001;git-66647c0bb"),
     "jetbrains": (f"{GF}/2e05c1cf00a6e4f40a4b931600a90881c26e15cd/ofl/jetbrainsmono", "JetBrainsMono[wght].ttf",
                   "Version 2.211"),
-    "serif": (f"{GF}/5e0122a40050ed2cc20e9d5c387d19dd13c6c69f/ofl/instrumentserif", "InstrumentSerif-Regular.ttf",
-              "Version 1.000"),
-    "serif-italic": (f"{GF}/5e0122a40050ed2cc20e9d5c387d19dd13c6c69f/ofl/instrumentserif", "InstrumentSerif-Italic.ttf",
-                     "Version 1.000"),
+    "michroma": (f"{GF}/8b0a1d0f5983c89bc2b93f1b5fb55f9e252744b5/ofl/michroma", "Michroma-Regular.ttf", "Version 1.100"),
+    # Its licence reserves the name Orbitron, so the built face may not carry it.
+    "orbitron": (f"{GF}/8b0a1d0f5983c89bc2b93f1b5fb55f9e252744b5/ofl/orbitron", "Orbitron[wght].ttf", "Version 2.001"),
     # The Settings font pickers' other families.
     "geist": (f"{GF}/87a44ad3d4535f7b3a5a715a08e8944f144afd06/ofl/geist", "Geist[wght].ttf", "Version 1.800"),
     "ibmplexsans": (f"{GF}/8409f033cd7dee08914990602f0df5f5e70e0c14/ofl/ibmplexsans", "IBMPlexSans[wdth,wght].ttf",
@@ -50,15 +49,16 @@ SOURCES = {
                   "Version 1.701"),
     "firacode": (f"{GF}/30485dad1f47216a16c95042e455d0a3105e031c/ofl/firacode", "FiraCode[wght].ttf", "Version 5.002"),
 }
-LICENSED = ("inter", "jetbrains", "serif", "geist", "ibmplexsans", "geistmono", "firacode")
+LICENSED = ("inter", "jetbrains", "michroma", "orbitron", "geist", "ibmplexsans", "geistmono", "firacode")
 SHA256 = {
     "Inter[opsz,wght].ttf": "29160a80ff49ddcab2c97711247e08b1fab27a484a329ce8b813d820dc559031",
     "JetBrainsMono[wght].ttf": "48715a42ec242c21e9f02692891e147d022299a52e48d5e413e1a942193ffeda",
-    "InstrumentSerif-Regular.ttf": "498efd461f6ddfcb7a111bf9a565709d2085d48201d501ead960d93e84ffbb88",
-    "InstrumentSerif-Italic.ttf": "08939b8bdf534afec24ae0ef5e03f948940cd9a8fe08e7fecbad040e62327385",
+    "Michroma-Regular.ttf": "b62301163788bc5b7f8fcac0b74b184e34e1827e577b499ecb724da065098f87",
+    "Orbitron[wght].ttf": "f42db2dd16e642258e35782916eceb1dcdbea06fb958d77ad71dc5963587e8fd",
     "inter-OFL.txt": "5b9321a4298cfeb6b34354164a1c3afc3db114569984c502b9b35d988fd58c57",
     "jetbrains-OFL.txt": "b2fe5e8987594e9ffd1d2ca52a2f5d73eb8335243893c5d6254b5ad69269591d",
-    "serif-OFL.txt": "129ed7618959716959f2941fdd5b49e0ad6e6c1d78726761786a00253d865521",
+    "michroma-OFL.txt": "33c39ce59a45bfb0dae3280e98bdb46be59d6d68efc62d4dc5fae90a26d2f393",
+    "orbitron-OFL.txt": "ab609b0e110d622435ff337cdf233288556e011bbf9bd0550be98846c0630819",
     "Geist[wght].ttf": "73894e0448cae90a92b6c2f8732b7bb9acb7b94c418bff559dad4a18e1de9659",
     "IBMPlexSans[wdth,wght].ttf": "3b031aa4216174205bd8471f88a49b91f093169e9e87bd5262242bc5967fe2e3",
     "GeistMono[wght].ttf": "d00e590b8eb3a59acc329b2d044fd143ae935090b7da33199ebee27cc7de8196",
@@ -71,8 +71,8 @@ SHA256 = {
 
 STYLE = {400: "Regular", 500: "Medium", 600: "SemiBold", 700: "Bold"}
 
-# Loads Inter's wght slice (opsz pinned at 14), JetBrains Mono 400/500/600 and
-# Instrument Serif 400 regular and italic. Tracking is per mille of an em.
+# Loads Inter's wght slice (opsz pinned at 14), JetBrains Mono 400/500/600,
+# Michroma's one weight and Orbitron 700. Tracking is per mille of an em.
 # Inter and JetBrains Mono have no italic upstream face, so their italic faces slant the upright (`synthetic=True`).
 FACES = [
     # (source, family, weight, italic, tracking, synthetic_slant)
@@ -84,9 +84,8 @@ FACES = [
     ("jetbrains", "Hyprlayer JetBrains Mono", 400, True, 0, True),
     ("jetbrains", "Hyprlayer JetBrains Mono +70", 600, False, 70, False),
     ("jetbrains", "Hyprlayer JetBrains Mono +20", 600, False, 20, False),
-    ("serif", "Hyprlayer Instrument Serif", 400, False, 0, False),
-    ("serif-italic", "Hyprlayer Instrument Serif", 400, True, 0, False),
-    ("serif", "Hyprlayer Instrument Serif -15", 400, False, -15, False),
+    ("michroma", "Hyprlayer Michroma -20", 400, False, -20, False),
+    ("orbitron", "Hyprlayer Wordmark", 700, False, 0, False),
     # The pickers' families take the same weights and tracked faces as Inter and JetBrains Mono.
     *[face
       for key, family in (("geist", "Hyprlayer Geist"), ("ibmplexsans", "Hyprlayer IBM Plex Sans"))
@@ -108,8 +107,8 @@ FACES = [
 FEATURES = {
     "inter": {"calt", "ccmp", "dnom", "frac", "kern", "locl", "mark", "mkmk", "numr", "pnum", "tnum"},
     "jetbrains": {"calt", "ccmp", "frac", "locl", "mark"},
-    "serif": {"ccmp", "kern", "liga", "locl", "mark", "mkmk"},
-    "serif-italic": {"ccmp", "kern", "liga", "locl", "mark", "mkmk"},
+    "michroma": {"ccmp", "kern", "liga", "locl", "mark", "mkmk"},
+    "orbitron": {"kern", "mark"},
     "geist": {"ccmp", "dnom", "frac", "kern", "liga", "locl", "mark", "mkmk", "numr", "pnum", "tnum"},
     "ibmplexsans": {"ccmp", "dnom", "frac", "kern", "liga", "locl", "mark", "numr"},
     "geistmono": {"ccmp", "dnom", "frac", "locl", "mark", "mkmk", "numr"},

@@ -347,7 +347,7 @@ impl Onboarding {
                             .id(SharedString::from(key))
                             .relative()
                             .flex_1()
-                            .min_w(zpx(176.0))
+                            .min_w(Type::Body.size() * 13.5)
                             .h(zpx(44.0))
                             .flex()
                             .items_center()

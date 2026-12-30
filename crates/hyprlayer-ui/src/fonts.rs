@@ -9,9 +9,9 @@ use gpui::App;
 
 pub const SANS: &str = "Hyprlayer Inter";
 pub const MONO: &str = "Hyprlayer JetBrains Mono";
-pub const SERIF: &str = "Hyprlayer Instrument Serif";
+pub const WORDMARK: &str = "Hyprlayer Wordmark";
 
-pub(crate) const SERIF_M15: &str = "Hyprlayer Instrument Serif -15";
+pub(crate) const DISPLAY_M20: &str = "Hyprlayer Michroma -20";
 
 /// An Interface font. GPUI has no letter spacing, so a tracked token's face has its tracking
 /// (per mille em) in its advances.
@@ -105,7 +105,7 @@ macro_rules! faces {
     };
 }
 
-const FACES: [&[u8]; 38] = faces![
+const FACES: [&[u8]; 37] = faces![
     "HyprlayerInter-Regular.ttf",
     "HyprlayerInter-Medium.ttf",
     "HyprlayerInter-SemiBold.ttf",
@@ -119,9 +119,8 @@ const FACES: [&[u8]; 38] = faces![
     "HyprlayerJetBrainsMono-Italic.ttf",
     "HyprlayerJetBrainsMonoP70-SemiBold.ttf",
     "HyprlayerJetBrainsMonoP20-SemiBold.ttf",
-    "HyprlayerInstrumentSerif-Regular.ttf",
-    "HyprlayerInstrumentSerif-Italic.ttf",
-    "HyprlayerInstrumentSerifM15-Regular.ttf",
+    "HyprlayerMichromaM20-Regular.ttf",
+    "HyprlayerWordmark-Bold.ttf",
     "HyprlayerGeist-Regular.ttf",
     "HyprlayerGeist-Medium.ttf",
     "HyprlayerGeist-SemiBold.ttf",
