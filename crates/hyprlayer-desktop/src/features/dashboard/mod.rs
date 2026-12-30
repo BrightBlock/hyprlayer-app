@@ -33,7 +33,7 @@ use hyprlayer_ui::note;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{Ground, Tokens, tokens};
 use hyprlayer_ui::track::tracked;
-use hyprlayer_ui::type_scale::{Type, Typed as _};
+use hyprlayer_ui::type_scale::{Type, Typed as _, title};
 use serde_json::{Value, json};
 
 use self::discover::{Discover, Recents};
@@ -641,14 +641,21 @@ impl Render for Dashboard {
                 registry: n.sessions.read(cx).last().map_or(&[][..], Vec::as_slice),
             })
         };
-        let el = self.page(&home, chord("search.open"), zoom, t);
+        let el = self.page(&home, chord("search.open"), zoom, t, cx);
         self.shown = Some(home);
         el
     }
 }
 
 impl Dashboard {
-    fn page(&self, home: &Home, chord: Option<String>, zoom: f32, t: Tokens) -> AnyElement {
+    fn page(
+        &self,
+        home: &Home,
+        chord: Option<String>,
+        zoom: f32,
+        t: Tokens,
+        cx: &App,
+    ) -> AnyElement {
         let gutter = zpx(if self.wide { 44.0 } else { 28.0 });
         let search = hero_search(&self.nav, home.documents, chord, zoom, t);
         // Centred on the page during setup, else above the pills.
@@ -665,7 +672,7 @@ impl Dashboard {
             .px(gutter)
             .pt(zpx(28.0))
             .pb(zpx(24.0))
-            .child(self.header(home, t))
+            .child(self.header(home, t, cx))
             .child(self.band(spacer(16.0, 1.0), Band::Upper, &home.pins, t))
             .when_some(home.pills.as_ref(), |el, pills| {
                 el.child(
@@ -732,7 +739,7 @@ impl Dashboard {
         tracked("dashboard", page).into_any_element()
     }
 
-    fn header(&self, home: &Home, t: Tokens) -> Div {
+    fn header(&self, home: &Home, t: Tokens, cx: &App) -> Div {
         let status = &home.status;
         let show_inline_setup =
             home.panels.is_some() && (home.setup || !home.setup_steps.is_empty());
@@ -766,23 +773,25 @@ impl Dashboard {
             ));
         div()
             .flex()
-            .flex_wrap()
             .items_start()
             .justify_between()
             .gap(zpx(16.0))
             .child(
                 div()
+                    .flex_1()
                     .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .items_start()
                     .child(tracked("dashboard:date", label(&home.date, t).relative()))
                     .child(tracked(
                         "dashboard:greeting",
-                        div()
+                        title(Type::H1, home.greeting.clone(), cx)
                             .relative()
                             .mt(zpx(6.0))
+                            .max_w_full()
                             .truncate()
-                            .typed(Type::H1)
-                            .text_color(t.ink)
-                            .child(home.greeting.clone()),
+                            .text_color(t.ink),
                     ))
                     .child(tracked(
                         "dashboard:status",
