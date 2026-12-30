@@ -50,6 +50,7 @@ use crate::navigation::{Navigation, Route};
 use crate::query::Query;
 use crate::services::Services;
 use crate::status_controls::Menu;
+use hyprlayer_core::settings::LeadSettings;
 
 /// The cluster's open menu, its open "More models" folds, and the catalogs it reads.
 #[derive(Default)]
@@ -764,12 +765,17 @@ impl SessionControls {
         let opencode = (self.controls.opencode.as_ref())
             .and_then(|q| q.read(cx).last())
             .map_or(&[][..], |c| c.providers.as_slice());
+        let starts = match id {
+            None if stage == Stage::General => self.lead_started_in(tab.workstream(), cx),
+            _ => None,
+        };
         let facts = Facts {
             started: id.is_some(),
             row,
             lead_harness: id
                 .and_then(|id| self.lead_for_session(id, cx))
                 .map(|lead| lead.session_harness.unwrap_or(lead.harness)),
+            starts_lead: starts.is_some(),
             entry: tab.model().and_then(|m| m.read(cx).entry()),
             stage,
         };
@@ -784,7 +790,25 @@ impl SessionControls {
             binaries: bootstrap.map_or(&[][..], |b| b.binaries.as_slice()),
             antigravity_supported: self.services.connection.read(cx).antigravity_supported(),
         };
-        f(tab.picks(), facts, sources)
+        let Some((view, lead)) = starts else {
+            return f(tab.picks(), facts, sources);
+        };
+        let rows = self.services.sessions.read(cx).last();
+        let sitting = (view.session_id.as_deref()).and_then(|id| {
+            let listed = rows?.iter().find(|a| a.session.id == id)?;
+            Some(&listed.session)
+        });
+        let project = &view.project_path;
+        let picks = controls::lead_picks(tab.picks(), &lead, project, sitting, sources);
+        f(&picks, facts, sources)
+    }
+
+    fn lead_started_in(&self, workstream: &str, cx: &App) -> Option<(LeadView, LeadSettings)> {
+        let client = self.services.connection.read(cx).client()?;
+        let settings = self.services.app_settings(cx)?.agent_control.lead();
+        let leads = self.leads.read(cx).last()?;
+        let view = (leads.iter()).find(|l| l.workstream_id.as_deref() == Some(workstream))?;
+        (settings.enabled && client.server_features().lead_clear).then(|| (view.clone(), settings))
     }
 
     pub(crate) fn carried_picks(&self, tab: &SessionTab, stage: Stage, cx: &App) -> Picks {
@@ -929,7 +953,10 @@ impl SessionControls {
                 // A relaunched tab's picks are on its spec; its start reads them through the launch.
                 let (unpicked, composer) =
                     (tab.read(cx).picks().is_empty(), tab.read(cx).composer(cx));
-                if let Some(composer) = composer.filter(|c| !unpicked && !c.read(cx).has_launch()) {
+                let starts_lead = (self.lead_started_in(tab.read(cx).workstream(), cx)).is_some();
+                if let Some(composer) =
+                    composer.filter(|c| (!unpicked || starts_lead) && !c.read(cx).has_launch())
+                {
                     self.wire_launch(tab, &composer, cx);
                 }
                 Self::goal_chip_in(nav, tab, cx)

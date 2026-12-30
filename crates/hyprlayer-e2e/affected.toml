@@ -235,7 +235,7 @@
 "crates/hyprlayer-models/src/lib.rs" = []
 
 # an agent's child, its asks and cuts, its wakes, and a Ship session's owed follow-up
-"crates/hyprlayer-core/src/runtime/agent_control/notices.rs" = ["@child_notices"]
+"crates/hyprlayer-core/src/runtime/agent_control/notices.rs" = ["@child_notices", "gpui_lead_clear"]
 "crates/hyprlayer-core/src/runtime/agent_control/wake.rs" = ["@child_notices"]
 "crates/hyprlayer-core/src/runtime/agent_control/lead_threads.rs" = ["leads_across_projects", "gpui_lead_reviews", "gpui_lead_clear"]
 "crates/hyprlayer-core/src/runtime/agent_control/lead_post.rs" = ["leads_across_projects", "gpui_lead_reviews", "gpui_lead_clear"]

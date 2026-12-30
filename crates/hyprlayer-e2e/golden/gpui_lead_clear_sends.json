@@ -1,0 +1,213 @@
+{
+  "scenario": "gpui_lead_clear_sends",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "attached": true,
+            "chip": true,
+            "confirmed": true,
+            "empty": true,
+            "files": 1,
+            "otherEmpty": true,
+            "sent": [],
+            "shown": true,
+            "text": "E2E_HOLD\n\nE2E_QUEUED\n\nE2E_DRAFT"
+          },
+          "guard": "its unsent text, its queued message and its file stay in the emptied tab, sent to nobody",
+          "ok": true
+        }
+      ],
+      "step": "the chat is cleared while a second desktop has a message queued, a draft and a file in it, and an agent asks permission"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "fromA": [
+              {
+                "effort": "high",
+                "id": "$LEAD_TWO",
+                "lead": true,
+                "mode": "bypassPermissions",
+                "times": 1
+              }
+            ],
+            "fromB": [
+              {
+                "effort": "high",
+                "id": "$LEAD_TWO",
+                "lead": true,
+                "mode": "bypassPermissions",
+                "times": 1
+              }
+            ],
+            "oneTab": true
+          },
+          "guard": "both messages reach the one new Lead, once each, and no plain agent starts",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "told": 1
+          },
+          "guard": "the new Lead is told once of the permission its agent still waits for",
+          "ok": true
+        }
+      ],
+      "step": "the desktop that cleared sends first, then the second one sends what it kept"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "bound": true,
+            "clicked": true,
+            "confirmed": true,
+            "heard": [
+              {
+                "effort": "high",
+                "id": "$LEAD_THREE",
+                "lead": true,
+                "mode": "bypassPermissions",
+                "times": 1
+              }
+            ],
+            "opened": true,
+            "visible": true
+          },
+          "guard": "its text stays in view until the new Lead gets it, once",
+          "ok": true
+        }
+      ],
+      "step": "a message is sent right after Clear, before the server's answer is back"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "confirmed": true,
+            "empty": true,
+            "heard": [],
+            "kept": true,
+            "said": "The server hasn't answered, so this chat may not be cleared. No message was sent."
+          },
+          "guard": "the composer says so and keeps the text, also once the clear turns out to have worked",
+          "ok": true
+        }
+      ],
+      "step": "a message is sent right after Clear, and the server never answers"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "after": "default",
+            "asPicked": [
+              true
+            ],
+            "before": "bypassPermissions",
+            "heard": [
+              {
+                "effort": "low",
+                "id": "$LEAD_FOUR",
+                "lead": true,
+                "mode": "default",
+                "times": 1
+              }
+            ],
+            "picked": true,
+            "shown": true
+          },
+          "guard": "the bar showed the old Lead's bypass, and the new Lead runs with what was picked",
+          "ok": true
+        }
+      ],
+      "step": "the bar's permission and effort are lowered before the message that starts the next Lead"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "confirmed": true,
+            "empty": true,
+            "heard": [
+              {
+                "effort": "low",
+                "id": "$NORMAL_CHAT",
+                "lead": false,
+                "mode": "default",
+                "times": 1
+              }
+            ]
+          },
+          "guard": "it starts a normal chat",
+          "ok": true
+        }
+      ],
+      "step": "the chat is cleared, the Lead is turned off, and a message is typed in that tab"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "read": true,
+            "still": true
+          },
+          "guard": "the tab still shows that chat",
+          "ok": true
+        }
+      ],
+      "step": "an old Lead's chat is opened to read while no Lead sits, and the app restarts"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "ask": "E2E_DOCKED",
+            "confirmed": true,
+            "opened": true
+          },
+          "guard": "the draft moves to the board's ask bar",
+          "ok": true
+        }
+      ],
+      "step": "a draft is left in the Lead's chat on the board, and the chat is cleared there"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "newLead": true,
+            "refused": {
+              "Err": "session_not_found"
+            }
+          },
+          "guard": "it is refused, and the next message still starts a new conversation",
+          "ok": true
+        }
+      ],
+      "step": "a second desktop sends into a Lead that was cleared and is still exiting"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "error": null
+          },
+          "guard": "another project's Lead can still message it",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "got": true
+          },
+          "guard": "a new Lead gets that message",
+          "ok": true
+        }
+      ],
+      "step": "the second chat is cleared too, then the first one is archived"
+    }
+  ]
+}

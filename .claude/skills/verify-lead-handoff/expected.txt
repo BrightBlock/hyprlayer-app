@@ -6,6 +6,14 @@ FAIL archive_live-archive SeatedLeadHolds
 PASS archive_live-archive ReportsKept
 PASS archive_live-archive NothingMovesEarly
 FAIL archive_live-archive IncidentUnreachable
+PASS clear_early-clear TypeOK
+PASS clear_early-clear NoUnaskedHandoff
+PASS clear_early-clear OneLiveLead
+FAIL clear_early-clear HoldingsFollowSeat
+PASS clear_early-clear SeatedLeadHolds
+PASS clear_early-clear ReportsKept
+PASS clear_early-clear NothingMovesEarly
+FAIL clear_early-clear ClearedStaysCleared
 PASS clear_reseats-clear_launchfail TypeOK
 PASS clear_reseats-clear_launchfail NoUnaskedHandoff
 PASS clear_reseats-clear_launchfail OneLiveLead

@@ -38,6 +38,25 @@ impl AgentControlLevel {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct LeadLaunch {
+    pub harness: Harness,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub permission_mode: Option<PermissionMode>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LeadSend {
+    pub text: String,
+    pub docs: Vec<String>,
+    pub prompt_name: Option<String>,
+    pub client_message_id: Option<String>,
+    pub launch: Option<LeadLaunch>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct LeadView {
     pub project_path: String,
     #[serde(default)]

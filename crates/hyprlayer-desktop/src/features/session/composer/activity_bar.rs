@@ -216,7 +216,7 @@ impl Composer {
                 cwd: Some(self.workstream.worktree_path.as_str()),
                 titles: Some(&titles),
             },
-            started: self.session.is_some() || self.starting,
+            started: self.session.is_some() || self.waiting(),
         };
         activity::status(entry, &self.clock, ctx)
     }

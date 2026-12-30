@@ -14,7 +14,6 @@ use gpui::{
 };
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_models::{Harness, LeadView, PtyAgent, Session, SessionOrigin, SessionState, Stage};
-use hyprlayer_proto::WireError;
 use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::rpc::WorkstreamView;
 use serde_json::{Value, json};
@@ -189,6 +188,11 @@ impl Leave {
     }
 }
 
+const CLEAR_ANSWER: Duration = Duration::from_secs(15);
+const OLD_CHAT_SETTLES: Duration = Duration::from_secs(5);
+const UNANSWERED: &str =
+    "The server hasn't answered, so this chat may not be cleared. No message was sent.";
+
 /// Matches `archiveStoppedSession`'s wait for a killed harness's exit.
 const BUSY_RETRY: Duration = Duration::from_millis(250);
 const BUSY_RETRY_LIMIT: Duration = Duration::from_secs(10);
@@ -255,6 +259,8 @@ type AfterClear = Box<dyn FnOnce(&mut SessionTab, &mut Window, &mut Context<Sess
 struct Clearing {
     lead: String,
     cleared: bool,
+    overdue: bool,
+    focus: bool,
     then: AfterClear,
 }
 
@@ -279,7 +285,6 @@ pub struct SessionTab {
     /// The Lead that replaced this tab's, as last shown.
     successor: Option<String>,
     clearing: Option<Clearing>,
-    showed_sitting_lead: bool,
     _composer: Vec<Subscription>,
     _sessions: Subscription,
     _workstreams: Subscription,
@@ -333,7 +338,6 @@ impl SessionTab {
             attached: None,
             successor: None,
             clearing: None,
-            showed_sitting_lead: false,
             _composer: Vec::new(),
             _sessions: sessions,
             _workstreams: workstreams,
@@ -341,7 +345,9 @@ impl SessionTab {
             _model: Vec::new(),
         };
         this.successor = this.successor(cx);
-        this.showed_sitting_lead = this.place.spec.restored || this.sits(cx);
+        if this.sits(cx) {
+            this.note_sitting(true, cx);
+        }
         this.build(true, window, cx);
         this
     }
@@ -635,32 +641,69 @@ impl SessionTab {
             Ok(client) => client,
             Err(e) => return self.fail(&e, cx),
         };
+        self.hold_for(lead.clone(), true, then, cx);
+        let reply = (self.shared.io).spawn(async move {
+            // server-compat: gated on lead_clear
+            tokio::time::timeout(CLEAR_ANSWER, client.clear_lead(lead)).await
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let reply = reply.await;
+            let _ = this.update_in(cx, |this, window, cx| match reply {
+                Ok(Ok(Ok(()))) => {
+                    this.shared.leads.update(cx, |q, cx| q.invalidate(cx));
+                    this.cleared(window, cx);
+                }
+                Ok(Ok(Err(e))) => this.clear_failed(e.into(), cx),
+                Ok(Err(_)) | Err(_) => this.clear_failed(UiError::local(UNANSWERED), cx),
+            });
+        })
+        .detach();
+    }
+
+    fn hold_for(
+        &mut self,
+        lead: String,
+        focus: bool,
+        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
         self.clearing = Some(Clearing {
-            lead: lead.clone(),
+            lead,
             cleared: false,
+            overdue: false,
+            focus,
             then: Box::new(then),
         });
-        // server-compat: gated on lead_clear
-        let reply = (self.shared.io).spawn(async move { client.clear_lead(lead).await });
+        if let Some(composer) = self.composer(cx) {
+            composer.update(cx, |c, cx| c.hold(cx));
+        }
+    }
+
+    fn cleared(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(clearing) = &mut self.clearing else {
+            return;
+        };
+        clearing.cleared = true;
+        let lead = clearing.lead.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let reply = reply
-                .await
-                .unwrap_or_else(|_| Err(WireError::internal("the io thread stopped")));
-            let _ = this.update_in(cx, |this, window, cx| match reply {
-                Ok(()) => {
-                    if let Some(clearing) = &mut this.clearing {
-                        clearing.cleared = true;
-                    }
-                    this.shared.leads.update(cx, |q, cx| q.invalidate(cx));
+            cx.background_executor().timer(OLD_CHAT_SETTLES).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if let Some(clearing) = this.clearing.as_mut().filter(|c| c.lead == lead) {
+                    clearing.overdue = true;
                     this.settle_clear(window, cx);
-                }
-                Err(e) => {
-                    this.clearing = None;
-                    this.fail(&e.into(), cx);
                 }
             });
         })
         .detach();
+        self.settle_clear(window, cx);
+    }
+
+    fn clear_failed(&mut self, error: UiError, cx: &mut Context<Self>) {
+        self.clearing = None;
+        match self.composer(cx) {
+            Some(composer) => composer.update(cx, |c, cx| c.release_unsent(error, cx)),
+            None => self.fail(&error, cx),
+        }
     }
 
     fn lead_id(&self, cx: &App) -> Option<String> {
@@ -701,30 +744,104 @@ impl SessionTab {
     }
 
     fn follow_clear_elsewhere(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((id, lead)) = self.place.spec.key.as_ref().zip(self.lead_here(cx)) else {
+        let Some((id, lead)) = self.place.spec.key.clone().zip(self.lead_here(cx)) else {
             return;
         };
-        if lead.session_id.is_some() {
-            self.showed_sitting_lead = lead.session_id.as_ref() == Some(id);
-        } else if self.showed_sitting_lead && lead.replaced.contains(id) && self.clearing.is_none()
-        {
-            self.reset(false, window, cx);
-            self.build(false, window, cx);
+        let sits = lead.session_id.as_ref().map(|sitting| *sitting == id);
+        let cleared = sits.is_none() && lead.replaced.contains(&id);
+        if let Some(sits) = sits {
+            self.note_sitting(sits, cx);
+        } else if self.place.spec.sat && cleared && self.clearing.is_none() {
+            self.hold_for(id, false, |_, _, _| {}, cx);
+            self.cleared(window, cx);
+        }
+    }
+
+    fn note_sitting(&mut self, sits: bool, cx: &mut Context<Self>) {
+        if self.place.spec.sat != sits {
+            self.place.spec.sat = sits;
+            let update = TabUpdate {
+                sat: Some(sits),
+                ..Default::default()
+            };
+            kinds::update(&self.place, update, cx);
         }
     }
 
     fn settle_clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let leads = self.shared.leads.read(cx).current(cx);
+        let settled = (self.model.as_ref()).is_none_or(|m| m.read(cx).settled());
         let done = self.clearing.take_if(|clearing| {
             clearing.cleared
+                && (settled || clearing.overdue)
                 && leads.is_some_and(|leads| {
                     (leads.iter()).all(|l| l.session_id.as_ref() != Some(&clearing.lead))
                 })
         });
-        if let Some(clearing) = done {
-            self.reset(true, window, cx);
-            (clearing.then)(self, window, cx);
+        let Some(clearing) = done else {
+            return;
+        };
+        self.take_unsent(window, cx);
+        // WHY: the board's dock drops the chat with its Lead and gives its ask bar the keyboard.
+        let docked = self.docked(cx);
+        self.reset(clearing.focus && !docked, window, cx);
+        self.build(false, window, cx);
+        (clearing.then)(self, window, cx);
+        let Some(composer) = self.composer(cx) else {
+            return;
+        };
+        if docked && !composer.read(cx).sends_after_clear() {
+            self.offer_to_dock(&composer, window, cx);
         }
+        // WHY: a send reads this tab's picks, so it waits for this update to end.
+        window.defer(cx, move |window, cx| {
+            composer.update(cx, |c, cx| c.release(window, cx));
+        });
+    }
+
+    fn take_unsent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((model, composer)) = self.model.clone().zip(self.composer(cx)) else {
+            return;
+        };
+        let unsent = model.read(cx).unsent();
+        if composer.update(cx, |c, cx| c.take_over(unsent, window, cx)) {
+            model.update(cx, |m, cx| m.forget_unsent(cx));
+        }
+    }
+
+    fn docked(&self, cx: &App) -> bool {
+        let project = &self.place.project;
+        (self.shared.navigation.upgrade()).is_some_and(|nav| {
+            let nav = nav.read(cx);
+            nav.route == Route::project(project) && nav.state.lead.expanded.contains(project)
+        })
+    }
+
+    fn offer_to_dock(
+        &self,
+        composer: &Entity<Composer>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(nav) = self.shared.navigation.upgrade() else {
+            return;
+        };
+        let project = self.place.project.clone();
+        let empty = |c: &Composer, cx: &App| c.text(cx).trim().is_empty() && !c.has_attachments();
+        if empty(composer.read(cx), cx) {
+            return;
+        }
+        let text = composer.update(cx, |c, cx| c.take_text(window, cx));
+        window.defer(cx, move |window, cx| {
+            nav.update(cx, |n, cx| {
+                let typed = n
+                    .lead_ask(cx)
+                    .map(|a| a.read(cx).input.read(cx).value().to_string())
+                    .unwrap_or_default();
+                let text = drafts::ahead_of([text.as_str()], &typed);
+                n.offer_lead_draft(&project, &text, window, cx);
+            });
+        });
     }
 
     /// `onAttachHandoffDoc`: the newest handoff the session wrote joins the tab's docs, unless
@@ -785,7 +902,7 @@ impl SessionTab {
         if let Some(id) = self.place.spec.key.take() {
             self.shared.end(id, false, cx);
         }
-        self.showed_sitting_lead = false;
+        self.note_sitting(false, cx);
         self.place.spec.adopted = false;
         kinds::request(&self.place, Change::Unbind, cx);
         let draft = format!("tab:{}:{}", self.place.workstream, self.place.tab);
@@ -812,21 +929,30 @@ impl SessionTab {
     /// `onRewind`'s draft, set after a reset so it is saved under the unstarted tab's key.
     fn rewound(&mut self, text: &str, first: bool, window: &mut Window, cx: &mut Context<Self>) {
         let text = text.to_string();
-        let draft = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+        let set = |this: &mut Self, text: &str, window: &mut Window, cx: &mut Context<Self>| {
             if let Some(composer) = this.composer(cx) {
                 composer.update(cx, |c, cx| {
-                    c.set_draft(&text, window, cx);
+                    c.set_draft(text, window, cx);
                     c.keep_draft(cx);
                 });
             }
         };
         match first {
-            true if self.lead_id(cx).is_some() && self.clears_leads(cx).is_err() => {
+            true if self.lead_id(cx).is_none() || self.clears_leads(cx).is_err() => {
                 self.reset(true, window, cx);
-                draft(self, window, cx);
+                set(self, &text, window, cx);
             }
-            true => self.start_over(draft, window, cx),
-            false => draft(self, window, cx),
+            true => self.start_over(
+                move |this, window, cx| {
+                    let kept = this.composer(cx).map(|c| c.read(cx).text(cx));
+                    let text =
+                        drafts::ahead_of([text.as_str()], kept.as_deref().unwrap_or_default());
+                    set(this, &text, window, cx);
+                },
+                window,
+                cx,
+            ),
+            false => set(self, &text, window, cx),
         }
     }
 
@@ -1046,7 +1172,8 @@ impl SessionTab {
         let session = model.read(cx).id().to_string();
         let mut last_rev = model.read(cx).structural_rev();
         self._model = vec![
-            cx.observe(&model, move |this, model, cx| {
+            cx.observe_in(&model, window, move |this, model, window, cx| {
+                this.settle_clear(window, cx);
                 let rev = model.read(cx).structural_rev();
                 if rev == last_rev {
                     return;

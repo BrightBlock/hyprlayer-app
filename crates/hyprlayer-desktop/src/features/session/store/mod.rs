@@ -324,6 +324,13 @@ pub fn unsent(entry: &SessionEntry) -> Unsent {
     }
 }
 
+pub fn settled(entry: &SessionEntry) -> bool {
+    entry.link == Link::Detached
+        && entry.deferred.is_empty()
+        && entry.unechoed.is_empty()
+        && !entry.queued.iter().any(QueuedMessage::delivered)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Revs {
     pub rev: u64,

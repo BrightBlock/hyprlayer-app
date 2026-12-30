@@ -65,6 +65,7 @@ pub(crate) fn access(request: &Request) -> Access {
         Request::RemoveProject { .. } => Access::Excluded("it removes a project"),
         Request::ListLeads { .. }
         | Request::MessageLead { .. }
+        | Request::SendToLead { .. }
         | Request::SendChatMessage { .. }
         | Request::SendMessageNow { .. }
         | Request::SendQueuedNow { .. }

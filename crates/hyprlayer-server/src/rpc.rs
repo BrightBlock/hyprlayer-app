@@ -86,11 +86,12 @@ use hyprlayer_models::{
     AgentSignal, AgentStatusReport, AgentWhoami, ArchiveReport, ChildWorkstream,
     ClaudeWorktreeAnswer, ClaudeWorktreeEvent, ContextBreakdown, HostStats, LeadCodexSignIn,
     LeadHandoverUpdate, LeadMemoryRequest, LeadMessage, LeadMessageDraft, LeadMessageReceipt,
-    LeadPeer, LeadQueueItem, LeadReview, LeadReviewDecision, LeadThread, LeadThreadBrief, LeadView,
-    LeadWriteScope, MergeApproval, MergeJoinPreview, MergeLine, MergePlace, MessageDelivery,
-    PendingPrompt, PermissionDecision, PromptAnswer, PtyAgent, PtyControlOutcome, RevealTarget,
-    ScreenPrompt, ScriptRuntime, SessionContext, SessionRev, SessionTurns, SpawnPtyAgentRequest,
-    SpawnSessionRequest, SpawnedAgent, TerminalTheme, WaitOutcome, WaitUntil, Wake, WakeCondition,
+    LeadPeer, LeadQueueItem, LeadReview, LeadReviewDecision, LeadSend, LeadThread, LeadThreadBrief,
+    LeadView, LeadWriteScope, MergeApproval, MergeJoinPreview, MergeLine, MergePlace,
+    MessageDelivery, PendingPrompt, PermissionDecision, PromptAnswer, PtyAgent, PtyControlOutcome,
+    RevealTarget, ScreenPrompt, ScriptRuntime, SessionContext, SessionRev, SessionTurns,
+    SpawnPtyAgentRequest, SpawnSessionRequest, SpawnedAgent, TerminalTheme, WaitOutcome, WaitUntil,
+    Wake, WakeCondition,
 };
 use hyprlayer_proto::WireError;
 use serde::{Deserialize, Serialize};
@@ -359,6 +360,7 @@ hyprlayer_proto::commands! {
     SetLeadRemoteControl: set_lead_remote_control(project_path: String, enabled: bool) -> LeadView;
     RestartLead: restart_lead(project_path: String) -> bool;
     ClearLead: clear_lead(session_id: String) -> ();
+    SendToLead: send_to_lead(project_path: String, send: LeadSend) -> String;
     ListLeadQueue: list_lead_queue(project_path: String) -> Vec<LeadQueueItem>;
     AddLeadQueueItem: add_lead_queue_item(project_path: String, title: String, summary: String) -> LeadQueueItem;
     StartLeadQueueItem: start_lead_queue_item(project_path: String, id: String, workstream_id: String) -> LeadQueueItem;

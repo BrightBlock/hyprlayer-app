@@ -1431,6 +1431,21 @@ impl SessionService<'_> {
         }
     }
 
+    pub(crate) async fn kill_and_see_out(&self, session_id: &str) -> Result<()> {
+        let Some(driver) = self.live_driver(session_id).await else {
+            return Ok(());
+        };
+        let process = driver.pid().map(|pid| (pid, Identity::of(pid)));
+        self.kill(session_id).await?;
+        if !self.await_exit(session_id, &driver).await
+            && let Some((pid, process)) = process
+        {
+            orphan::force_kill_group(pid, process);
+            self.await_exit(session_id, &driver).await;
+        }
+        Ok(())
+    }
+
     async fn end_harness(&self, session_id: &str, driver: &Arc<dyn AgentDriver>) -> bool {
         let process = driver.pid().map(|pid| (pid, Identity::of(pid)));
         driver.kill_detached();

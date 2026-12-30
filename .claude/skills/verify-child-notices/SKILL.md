@@ -531,7 +531,8 @@ beside the worker, so it has the same two steps (`AnswerSettles`, then `Tell`).
   agent control turned off, and Lead switches
   (`successor`, `forward_to`, `heard_by`, and `hearer`'s `lead_heir`, which
   names who hears a child of a Lead that no longer sits and whom `halting`
-  takes for its spawner). `lead_notices.rs` covers held rows.
+  takes for its spawner; `tell_open_asks`, which tells a new Lead after a clear
+  of the asks its agents still have open). `lead_notices.rs` covers held rows.
 - `ChildRelays` delivers a child's notices in any order. The code sends them
   oldest first (`Place`), one of the orders the model allows, so a pass there
   covers the code; `ChildTurnEnds` keeps the order, since its one newest mark

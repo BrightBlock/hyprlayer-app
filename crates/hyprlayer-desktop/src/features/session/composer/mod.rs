@@ -121,6 +121,8 @@ pub struct Composer {
     /// What the tab's status-bar picks start on, read at the start; with none, Settings.
     launch: Option<LaunchFor>,
     starting: bool,
+    clearing: bool,
+    after_clear: Option<Timing>,
     open: Popup,
     /// The mode menu's keys; `None` sits on the checked mode, unhighlighted.
     mode_cursor: Option<Stage>,
@@ -244,6 +246,8 @@ impl Composer {
             stage,
             launch: None,
             starting: false,
+            clearing: false,
+            after_clear: None,
             open: Popup::None,
             mode_cursor: None,
             mode_focus: cx.focus_handle(),
@@ -360,7 +364,13 @@ impl Composer {
     /// Back to an unstarted tab's composer, keeping the mode it ran in.
     pub fn detach(&mut self, draft: &str, cx: &mut Context<Self>) {
         let target = self.connection.read(cx).target().name();
-        self.draft_key = drafts::key(&target, draft);
+        let key = drafts::key(&target, draft);
+        let old = std::mem::replace(&mut self.draft_key, key.clone());
+        let text = self.text(cx);
+        self.drafts.update(cx, |d, _| {
+            d.set(&old, "");
+            d.set(&key, &text);
+        });
         self.session = None;
         self.drawer.update(cx, |d, cx| d.follow(None, cx));
         self._session.clear();
@@ -375,6 +385,48 @@ impl Composer {
         self._tick = None;
         self.activity_bar.update(cx, |b, cx| b.set(None, cx));
         cx.notify();
+    }
+
+    pub(super) fn waiting(&self) -> bool {
+        self.starting || self.after_clear.is_some()
+    }
+
+    pub fn hold(&mut self, cx: &mut Context<Self>) {
+        self.clearing = true;
+        cx.notify();
+    }
+
+    pub fn release(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clearing = false;
+        if let Some(timing) = self.after_clear.take() {
+            self.submit(timing, window, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn release_unsent(&mut self, error: crate::error::UiError, cx: &mut Context<Self>) {
+        self.clearing = false;
+        self.after_clear = None;
+        self.error = Some(error);
+        self.sync_activity(cx);
+        cx.notify();
+    }
+
+    pub fn has_attachments(&self) -> bool {
+        !self.attachments.is_empty()
+    }
+
+    pub fn sends_after_clear(&self) -> bool {
+        self.after_clear.is_some()
+    }
+
+    pub fn take_text(&mut self, window: &mut Window, cx: &mut Context<Self>) -> String {
+        let docs: Vec<String> = (std::mem::take(&mut self.attachments).into_iter())
+            .map(|a| a.path)
+            .collect();
+        let text = hyprlayer_core::pipeline::append_docs(self.text(cx), &docs);
+        self.set_text("", 0, window, cx);
+        text
     }
 
     pub(super) fn entry<'a>(&self, cx: &'a App) -> Option<&'a SessionEntry> {
@@ -572,6 +624,9 @@ impl Composer {
         if let (Popup::Mode, Some(fields)) = (self.open, dump.as_object_mut()) {
             let at = MODES[self.mode_at()].as_str();
             fields.insert("modeCursor".into(), format!("composer:mode:{at}").into());
+        }
+        if let (Some(_), Some(fields)) = (self.after_clear, dump.as_object_mut()) {
+            fields.insert("sendsAfterClear".into(), true.into());
         }
         let drawer = self.drawer.read(cx);
         if let (false, Some(fields)) = (drawer.is_empty(), dump.as_object_mut()) {

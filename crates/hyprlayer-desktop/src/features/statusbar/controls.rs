@@ -11,7 +11,7 @@ use hyprlayer_core::models::Session as Row;
 use hyprlayer_core::opencode::catalog::CatalogProvider;
 use hyprlayer_core::opencode::support::opencode_model_is_supported;
 use hyprlayer_core::process::binaries::{BinaryKind, BinaryState, BinaryStatus};
-use hyprlayer_core::settings::AppSettings;
+use hyprlayer_core::settings::{AppSettings, LeadSettings};
 use hyprlayer_core::{Harness, PermissionMode, SessionState, Stage};
 use hyprlayer_ui::brand::Brand;
 
@@ -26,6 +26,8 @@ use crate::features::session::store::{SessionEntry, is_busy};
 const LOCKED: &str =
     "Locked to this session's provider. Start a new agent to use a different provider";
 
+const LEAD_LOCKED: &str = "The Lead's engine is set in Settings → Lead Engineer";
+
 pub use crate::status_controls::{Choice, ContextUse, Controls, Group, Item, Permission, Pick};
 use crate::status_controls::{NO_MODELS, NONE_LISTED, NONE_PICKED, NOT_INSTALLED, default_harness};
 pub use crate::tabs::tree::Picks;
@@ -34,6 +36,7 @@ pub use crate::tabs::tree::Picks;
 #[derive(Clone, Copy)]
 pub struct Facts<'a> {
     pub lead_harness: Option<Harness>,
+    pub starts_lead: bool,
     /// The tab holds a session.
     pub started: bool,
     pub row: Option<&'a Row>,
@@ -299,11 +302,14 @@ pub fn resolve(picks: &Picks, facts: Facts, sources: Sources) -> Resolved {
         antigravity_supported_efforts,
     );
 
-    let locked = (started && !never_launched)
+    let locked = ((started && !never_launched) || facts.starts_lead)
         .then(|| provider(harness, oc_model.as_deref()))
         .flatten();
     let lock = |item: Item, of: Option<String>| Item {
-        disabled: (locked.is_some() && of != locked).then(|| LOCKED.into()),
+        disabled: (locked.is_some() && of != locked).then(|| match facts.starts_lead {
+            true => LEAD_LOCKED.into(),
+            false => LOCKED.into(),
+        }),
         ..item
     };
     let claude_row = |m: &ModelOption| {
@@ -548,6 +554,55 @@ pub fn resolve(picks: &Picks, facts: Facts, sources: Sources) -> Resolved {
         requested,
         locked,
         row_takes_claude: !never_launched || row_harness == Some(Harness::Claude),
+    }
+}
+
+pub fn lead_picks(
+    picks: &Picks,
+    lead: &LeadSettings,
+    project: &str,
+    sitting: Option<&Row>,
+    sources: Sources,
+) -> Picks {
+    let providers = (sources.settings).map_or_else(Default::default, |s| s.providers.clone());
+    let harness = sitting.map_or_else(|| lead.harness(project), |row| row.harness);
+    let chosen = lead.launch_model(harness, &providers);
+    let key = |model: Option<String>| match harness {
+        Harness::Claude => model.map(|m| claude_model_key(&m, sources.claude)),
+        _ => model,
+    };
+    let (picked_model, picked_effort) = match harness {
+        Harness::Codex => (&picks.codex_model, &picks.codex_effort),
+        _ => (&picks.model, &picks.effort),
+    };
+    let model = key(sitting.and_then(|row| row.model.clone()))
+        .or_else(|| picked_model.clone())
+        .or_else(|| key(chosen.model));
+    let effort = sitting
+        .and_then(|row| row.effort.clone())
+        .or_else(|| picked_effort.clone())
+        .or(chosen.effort);
+    let permission = sitting
+        .and_then(|row| row.requested_permission_mode)
+        .or(picks.permission)
+        .or(picks.chat_permission)
+        .or(Some(lead.permission_mode()));
+    let own = Picks {
+        harness: Some(harness),
+        permission,
+        ..picks.clone()
+    };
+    match harness {
+        Harness::Codex => Picks {
+            codex_model: model,
+            codex_effort: effort,
+            ..own
+        },
+        _ => Picks {
+            model,
+            effort,
+            ..own
+        },
     }
 }
 

@@ -1735,6 +1735,7 @@ impl Navigation {
                         }
                         tab.spec.mode = update.mode.or(tab.spec.mode);
                         tab.spec.session = update.session.or(tab.spec.session.take());
+                        tab.spec.sat = update.sat.unwrap_or(tab.spec.sat);
                         if let Some(dismissed) = update.nudge_dismissed {
                             tab.spec.handoff_nudge_dismissed = dismissed;
                         }
@@ -1751,7 +1752,11 @@ impl Navigation {
                             }
                             None
                         } else {
-                            tabs.close(id)
+                            tabs.close(id).map(|mut tab| {
+                                // WHY: `close` ends the session its tab names, and this tab still shows it.
+                                tab.spec.key.take_if(|_| kind == crate::tabs::tree::SESSION);
+                                tab
+                            })
                         }
                     })
                 }
