@@ -131,6 +131,7 @@
       "guards": [
         {
           "evidence": {
+            "bareStripWentHome": true,
             "dialog": [
               true,
               true,

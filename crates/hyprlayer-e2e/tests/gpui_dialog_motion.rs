@@ -396,6 +396,7 @@ fn gpui_dialog_motion() {
         .bounds_of("rail-home")
         .map(|b| b.center().y)
         .expect("rail-home painted");
+    let left_strip = point(px(14.0), home_y);
     let gear_x = shell
         .bounds_of("quick-settings")
         .map(|b| b.center().x)
@@ -419,7 +420,7 @@ fn gpui_dialog_motion() {
     shell.click_at(point(gear_x, px(8.0)));
     let top_blocked = !painted(&shell.ask(json!({ "op": "state" })), "quick-settings:panel")
         && has_dialog(&mut shell);
-    shell.click_at(point(px(5.0), home_y));
+    shell.click_at(left_strip);
     let _ = settle(&mut shell);
     let left_swallowed = has_dialog(&mut shell) && on_board(&mut shell) && closed_cb.get() == 0;
     shell.click_at(point(px(100.0), px(300.0)));
@@ -437,7 +438,7 @@ fn gpui_dialog_motion() {
             });
         });
     let _ = settle(&mut shell);
-    shell.click_at(point(px(5.0), home_y));
+    shell.click_at(left_strip);
     shell.click_at(point(px(100.0), px(300.0)));
     let _ = settle(&mut shell);
     let locked_stayed_open = has_dialog(&mut shell) && on_board(&mut shell);
@@ -463,7 +464,7 @@ fn gpui_dialog_motion() {
     let qs_inside = shell
         .bounds_of("quick-settings:panel")
         .is_some_and(|b| b.left() >= px(0.0) && b.right() <= win_size.width);
-    shell.click_at(point(px(5.0), home_y));
+    shell.click_at(left_strip);
     let (qs_closed, _) = shell.wait(SETTLE, |d| !painted(d, "quick-settings:panel"));
     let qs_stayed = on_board(&mut shell);
 
@@ -473,7 +474,7 @@ fn gpui_dialog_motion() {
     let (picker_right_closed, _) = shell.wait(SETTLE, |d| !painted(d, "project-picker-menu"));
     shell.click("project-picker");
     let _ = shell.wait(SETTLE, |d| painted(d, "project-picker-menu"));
-    shell.click_at(point(px(5.0), home_y));
+    shell.click_at(left_strip);
     let (picker_left_closed, _) = shell.wait(SETTLE, |d| !painted(d, "project-picker-menu"));
     let picker_stayed = on_board(&mut shell);
 
@@ -484,7 +485,7 @@ fn gpui_dialog_motion() {
         });
     let _ = settle(&mut shell);
     let sheet_open = has_sheet(&mut shell);
-    shell.click_at(point(px(5.0), home_y));
+    shell.click_at(left_strip);
     let _ = settle(&mut shell);
     let sheet_strip_swallowed = has_sheet(&mut shell) && on_board(&mut shell);
     shell.click_at(point(px(100.0), px(300.0)));
@@ -499,7 +500,7 @@ fn gpui_dialog_motion() {
             });
         });
     let _ = settle(&mut shell);
-    shell.click_at(point(px(5.0), home_y));
+    shell.click_at(left_strip);
     shell.click_at(point(px(100.0), px(300.0)));
     let _ = settle(&mut shell);
     let locked_sheet_stayed = has_sheet(&mut shell) && on_board(&mut shell);
@@ -534,7 +535,7 @@ fn gpui_dialog_motion() {
         shell.click_at(point(gear_x, px(8.0)));
         let title_kept = !painted(&shell.ask(json!({ "op": "state" })), "quick-settings:panel")
             && has_dialog(&mut shell);
-        shell.click_at(point(px(5.0), home_y));
+        shell.click_at(left_strip);
         let _ = settle(&mut shell);
         let stayed_after_strip = on_board(&mut shell);
         let closed_by_dim = match has_dialog(&mut shell) {
@@ -552,6 +553,10 @@ fn gpui_dialog_motion() {
     })
     .collect();
     let all_scales = scale_checks.iter().all(|(_, ok)| *ok);
+
+    configure(&mut shell, 1.6, 1583.0, 1303.0);
+    shell.click_at(left_strip);
+    let (bare_strip_went_home, _) = shell.wait(SETTLE, |d| d["shell"]["route"]["page"] == "home");
 
     j.guard(
         "dialog, sheet and backdrops block every edge across scales",
@@ -574,7 +579,8 @@ fn gpui_dialog_motion() {
             && sheet_dimmed_closed
             && locked_sheet_stayed
             && sheet_1x_closed
-            && all_scales,
+            && all_scales
+            && bare_strip_went_home,
         json!({
             "dialog": [
                 top_blocked,
@@ -594,6 +600,7 @@ fn gpui_dialog_motion() {
                 sheet_1x_closed
             ],
             "scales": scale_checks,
+            "bareStripWentHome": bare_strip_went_home,
         }),
     );
 
