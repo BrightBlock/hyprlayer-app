@@ -11,6 +11,7 @@ use hyprlayer_core::Harness;
 use hyprlayer_ui::art;
 use hyprlayer_ui::blank::{self, Blank, Drawing};
 use hyprlayer_ui::brand::Brand;
+use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
 use hyprlayer_ui::scale::{BASE_REM, zpx};
 use hyprlayer_ui::theme::{Ground, Tokens, tokens};
@@ -265,7 +266,8 @@ impl Onboarding {
                     .child(
                         div()
                             .typed(Type::Ui)
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_family(fonts::WORDMARK)
+                            .font_weight(FontWeight::BOLD)
                             .text_color(t.ink)
                             .child("Hyprlayer"),
                     )
@@ -332,7 +334,7 @@ impl Onboarding {
             .flex_col()
             .child(
                 div()
-                    .mb(zpx(12.0))
+                    .mb(zpx(18.0))
                     .typed(Type::Display)
                     .text_color(t.ink)
                     .child(shell.title),

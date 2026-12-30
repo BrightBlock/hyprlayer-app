@@ -524,7 +524,9 @@ alternates listed under Appearance scaling. Prose line height is
 avatars' `font-bold`, and the terminal's user-zoomable size.
 
 The GPUI client implements the twelve tokens one to one in `hyprlayer-ui`'s `Type`, with the
-same embedded faces (ADR-0013, Consequences).
+same embedded faces (ADR-0013, Consequences), except `Display`, which is the website's title face:
+Michroma at 46px on a 60px line. Michroma has one weight, so never bold it. The Hyprlayer name
+beside the logo mark is set in `fonts::WORDMARK`. The Interface and Code font picks change neither.
 
 ### v4 dark (2026-09-25)
 

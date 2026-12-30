@@ -58,7 +58,7 @@ impl Type {
     pub fn spec(self) -> Spec {
         let (sans, mono) = (fonts::sans(), fonts::mono());
         let (size, line_height, weight, family) = match self {
-            Self::Display => (80.0, 1.02, FontWeight::NORMAL, fonts::SERIF_M15),
+            Self::Display => (46.0, 60.0 / 46.0, FontWeight::NORMAL, fonts::DISPLAY_M20),
             Self::H1 => (32.0, 1.15, FontWeight::BOLD, sans.m20),
             Self::H2 => (22.0, 1.2, FontWeight::BOLD, sans.m10),
             Self::H3 => (19.0, 1.25, FontWeight::BOLD, sans.m10),
