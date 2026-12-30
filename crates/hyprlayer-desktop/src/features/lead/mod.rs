@@ -28,6 +28,7 @@ use serde_json::{Value, json};
 
 pub use dock::{LeadDockOverlay, LeadDockProps, LeadDockView, LeadPanelView};
 
+use crate::features::session::composer::LEAD_HINT;
 use crate::features::session::lead_sign_in;
 use crate::navigation::{Navigation, SignIns};
 use crate::services::Services;
@@ -53,9 +54,7 @@ impl LeadAsk {
         cx: &mut Context<Self>,
     ) -> Self {
         let target = cx.global::<Services>().connection.read(cx).target().name();
-        let input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Ask the Lead to start, check or land work…")
-        });
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(LEAD_HINT));
         let typed =
             cx.subscribe_in(
                 &input,

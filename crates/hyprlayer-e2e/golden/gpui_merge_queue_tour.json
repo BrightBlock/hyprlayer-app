@@ -159,8 +159,8 @@
       "guards": [
         {
           "evidence": {
-            "leadX": 779.5,
-            "queueX": 779.5
+            "leadX": 782.5,
+            "queueX": 782.5
           },
           "guard": "Lead card aligns pixel-for-pixel with NeedsOk queue card in Waiting without the tour",
           "ok": true

@@ -52,7 +52,7 @@
               "widths": true
             }
           },
-          "guard": "the columns start 24 in from the page, equal and 20 apart, all five whole at 1400 and the first three at 1180, where the row scrolls",
+          "guard": "the columns start 24 in from the page, equal and 28 apart, all five whole at 1400 and the first three at 1180, where the row scrolls",
           "ok": true
         }
       ],

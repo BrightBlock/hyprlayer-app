@@ -62,6 +62,8 @@ pub struct TabSpec {
     /// resumes once the agent has stopped, after this client restarts too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lead: bool,
     #[serde(skip, default = "from_saved_file")]
     pub restored: bool,
 }

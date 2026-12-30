@@ -192,6 +192,7 @@ impl Db {
                     AND s.lead_waits = 1
                     AND NOT EXISTS(SELECT 1 FROM sessions later
                       WHERE later.workstream_id = s.workstream_id AND later.origin = 'lead'
+                        AND later.started_at > s.started_at
                         AND later.claude_session_id IS NOT NULL
                         AND later.archived_at > s.person_stopped_at))",
                 [workstream_id],

@@ -299,7 +299,11 @@ impl Render for Composer {
             (true, true) => "Queue message".into(),
             (true, false) => "Send".into(),
         };
-        let sendable = can_submit && pending_arg.is_none() && !asking && !blocked && !self.starting;
+        let sendable = can_submit
+            && pending_arg.is_none()
+            && !asking
+            && (self.clearing || !blocked)
+            && !self.waiting();
         let focused = self
             .input
             .read(cx)
@@ -426,7 +430,7 @@ impl Render for Composer {
                 })
                 .tooltip(move |window, cx| Tooltip::new(send_title.clone()).build(window, cx))
                 .child(icon(
-                    if self.starting {
+                    if self.waiting() {
                         Key::Loading
                     } else {
                         Key::Send

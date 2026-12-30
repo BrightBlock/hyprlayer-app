@@ -27,6 +27,7 @@ enum Design {
     SeatsOnRestore,
     ClearOnlyStops,
     ReseatsClearedOnFailure,
+    ClearsBeforeExit,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,6 +63,7 @@ enum Phase {
     PersonSend,
     Redirect,
     Retired,
+    Clearing,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -126,6 +128,8 @@ pub enum Action {
     Archive(Row),
     Restore(Row),
     Clear(Row),
+    ClearedExits,
+    SendsToCleared(Row),
     LeadSpawns { lead: Row, kid: usize },
     ChildReports(usize),
 }
@@ -482,6 +486,7 @@ impl LeadHandoff {
             _ => {
                 self.last_engine = Some(self.lead(into).engine);
                 if live {
+                    self.revives(into);
                     self.take_seat(design, into);
                     self.stop_others(design, into);
                     self.tell_if_running(into);
@@ -692,10 +697,21 @@ impl LeadHandoff {
             }
             Action::Clear(row) => {
                 let lead = self.lead_mut(row);
-                lead.live = false;
                 lead.person_stopped = true;
                 lead.waits = design != Design::ClearOnlyStops;
                 self.cleared.insert(row);
+                if design != Design::ClearsBeforeExit {
+                    self.phase = Phase::Clearing;
+                    self.previous = Some(row);
+                }
+            }
+            Action::ClearedExits => {
+                self.stop(self.previous);
+                self.settle();
+            }
+            Action::SendsToCleared(row) => {
+                self.phase = Phase::PersonSend;
+                self.sent_into = Some(row);
             }
             Action::LeadSpawns { lead, kid } => {
                 let refused = match design.predates_take_seat() {
@@ -734,6 +750,8 @@ impl LeadHandoff {
                 if consts.has(Actor::Clears) {
                     let listed = |row: &Row| !self.lead(*row).archived && !self.cleared.has(*row);
                     out.extend(self.existing().filter(listed).map(Action::Clear));
+                    let exiting = |row: &Row| self.cleared.has(*row) && self.lead(*row).live;
+                    out.extend(self.existing().filter(exiting).map(Action::SendsToCleared));
                 }
             }
             Phase::Prepared => out.push(Action::MarkPrevStopped),
@@ -751,6 +769,7 @@ impl LeadHandoff {
             }
             Phase::Redirect => out.extend(RELAUNCHES.map(Action::Redirect)),
             Phase::Retired => out.extend(RELAUNCHES.map(Action::Redeliver)),
+            Phase::Clearing => out.push(Action::ClearedExits),
         }
     }
 
@@ -966,6 +985,8 @@ impl Model for LeadHandoff {
             Action::Archive(_) => "you archive a Lead",
             Action::Restore(_) => "you restore an archived Lead's chat",
             Action::Clear(_) => "you clear a Lead's chat",
+            Action::ClearedExits => "the cleared Lead's process ends",
+            Action::SendsToCleared(_) => "you send from a tab that still shows the cleared chat",
             Action::LeadSpawns { .. } => "a Lead starts an agent",
             Action::ChildReports(_) => "an agent reports and revives its Lead",
         }
@@ -1003,6 +1024,7 @@ impl Model for LeadHandoff {
                 ", the resumed Lead is marked stopped and the message goes to the one that sits"
             }
             Phase::Retired => ", a Lead that never ran is archived and the seat is read again",
+            Phase::Clearing => ", the cleared Lead is still exiting",
         };
         format!(
             "{seated} (setting {}){runs}{held}{phase}",
@@ -1121,6 +1143,7 @@ pub fn checks() -> Vec<Box<dyn Check>> {
             Design::ReseatsClearedOnFailure,
             &[Clears, LaunchFails],
         ),
+        config("clear_early-clear", Design::ClearsBeforeExit, &[Clears]),
         config("seat_any-archive", Design::SeatsReplacedRows, &[Archives]),
         config(
             "archive_live-archive",

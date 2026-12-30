@@ -105,12 +105,12 @@ use hyprlayer_models::{
     AgentControlLevel, AgentSignal, AgentStatusReport, AgentWhoami, ArchiveReport, ChildWorkstream,
     ClaudeWorktreeAnswer, ClaudeWorktreeEvent, ClientRef, ContextBreakdown, HostStats,
     LeadCodexSignIn, LeadHandoverUpdate, LeadMemoryRequest, LeadMessage, LeadMessageDraft,
-    LeadMessageReceipt, LeadPeer, LeadQueueItem, LeadReview, LeadReviewDecision, LeadThread,
-    LeadThreadBrief, LeadView, LeadWriteScope, MergeApproval, MergeJoinPreview, MergeLine,
-    MergePlace, MessageDelivery, PendingPrompt, PermissionDecision, PromptAnswer, PtyAgent,
-    PtyControlOutcome, RevealTarget, ScreenPrompt, ScriptRuntime, SessionContext, SessionRev,
-    SessionTurns, SpawnPtyAgentRequest, SpawnSessionRequest, SpawnedAgent, TerminalTheme,
-    WaitOutcome, WaitUntil, Wake, WakeCondition,
+    LeadMessageReceipt, LeadPeer, LeadQueueItem, LeadReview, LeadReviewDecision, LeadSend,
+    LeadThread, LeadThreadBrief, LeadView, LeadWriteScope, MergeApproval, MergeJoinPreview,
+    MergeLine, MergePlace, MessageDelivery, PendingPrompt, PermissionDecision, PromptAnswer,
+    PtyAgent, PtyControlOutcome, RevealTarget, ScreenPrompt, ScriptRuntime, SessionContext,
+    SessionRev, SessionTurns, SpawnPtyAgentRequest, SpawnSessionRequest, SpawnedAgent,
+    TerminalTheme, WaitOutcome, WaitUntil, Wake, WakeCondition,
 };
 use hyprlayer_proto::{StaleTranscript, WireError};
 
@@ -3819,6 +3819,18 @@ impl Dispatch for Server {
         self.runtime
             .agent_control()
             .commit_lead_worktree(&identity, &workstream_id, &message, &paths)
+            .await
+            .wire()
+    }
+
+    async fn send_to_lead(
+        &self,
+        project_path: String,
+        send: LeadSend,
+    ) -> Result<String, WireError> {
+        self.runtime
+            .agent_control()
+            .send_to_lead(&project_path, send, self.caller())
             .await
             .wire()
     }

@@ -3,7 +3,9 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use hyprlayer_models::{AgentCaller, ClientRef, Harness, LeadView, RuntimeEvent, WorktreeMode};
+use hyprlayer_models::{
+    AgentCaller, ClientRef, Harness, LeadLaunch, LeadSend, LeadView, RuntimeEvent, WorktreeMode,
+};
 use tokio::sync::OwnedMutexGuard;
 
 use super::{AgentControlService, blocking};
@@ -16,7 +18,7 @@ use crate::runtime::sessions::{
     LaunchSessionParams, SendContext, SessionLineage, StartStageSessionRequest, held, lead_summary,
 };
 use crate::runtime::workstreams::{CreateWorkstreamRequest, ListWorkstreamsRequest};
-use crate::settings::LeadSettings;
+use crate::settings::{LeadModelSettings, LeadSettings};
 use crate::store::{Db, Session, Workstream};
 
 #[derive(Default)]
@@ -27,6 +29,7 @@ pub(super) struct LeadMessage<'a> {
     pub(super) nonce: Option<&'a str>,
     pub(super) context: SendContext,
     pub(super) written_in: Option<Session>,
+    pub(super) picked: Option<LeadLaunch>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -249,6 +252,39 @@ impl AgentControlService<'_> {
         text: &str,
         author: Option<ClientRef>,
     ) -> Result<String> {
+        let message = LeadMessage {
+            text,
+            context: SendContext {
+                author,
+                ..SendContext::default()
+            },
+            ..LeadMessage::default()
+        };
+        self.send_lead(project_path, message).await
+    }
+
+    pub async fn send_to_lead(
+        &self,
+        project_path: &str,
+        send: LeadSend,
+        author: Option<ClientRef>,
+    ) -> Result<String> {
+        let message = LeadMessage {
+            text: &send.text,
+            docs: &send.docs,
+            prompt: send.prompt_name.as_deref(),
+            nonce: send.client_message_id.as_deref(),
+            context: SendContext {
+                author,
+                ..SendContext::default()
+            },
+            picked: send.launch,
+            ..LeadMessage::default()
+        };
+        self.send_lead(project_path, message).await
+    }
+
+    async fn send_lead(&self, project_path: &str, message: LeadMessage<'_>) -> Result<String> {
         let _one_lead = self.lock_lead(project_path).await;
         let settings = self.runtime.settings.get().await.agent_control.lead();
         if !settings.enabled {
@@ -267,20 +303,7 @@ impl AgentControlService<'_> {
         }
         let main = self.main_workstream(project_path).await?;
         let previous = self.sitting_lead(&main.id).await?;
-        self.deliver_lead(
-            main,
-            previous,
-            settings,
-            LeadMessage {
-                text,
-                context: SendContext {
-                    author,
-                    ..SendContext::default()
-                },
-                ..LeadMessage::default()
-            },
-        )
-        .await
+        self.deliver_lead(main, previous, settings, message).await
     }
 
     pub async fn send_session_message(
@@ -354,6 +377,7 @@ impl AgentControlService<'_> {
                                 ..context
                             },
                             written_in,
+                            picked: None,
                         },
                     )
                     .await;
@@ -415,9 +439,11 @@ impl AgentControlService<'_> {
             nonce,
             context,
             written_in,
+            picked,
         } = message;
         let project_path = main.project_path.clone();
         let mode = settings.permission_mode();
+        let picked_mode = picked.as_ref().and_then(|p| p.permission_mode);
         let harness = settings.harness(&project_path);
         let sessions = self.runtime.sessions();
         let mut previous = previous;
@@ -441,12 +467,14 @@ impl AgentControlService<'_> {
             {
                 let op = sessions.op_lock(&id).await;
                 let _resuming = op.lock().await;
-                self.resume_exited_lead(session, main.project_path, mode)
+                let ceiling = picked_mode.map_or(mode, |picked| super::spawn::lower(picked, mode));
+                self.resume_exited_lead(session, main.project_path, ceiling)
                     .await?;
             }
             self.note_turn_by(context.author.as_ref(), &id);
             let context = SendContext {
                 seat: Some(seat.clone()),
+                at_most: picked_mode,
                 ..context
             };
             let sent = sessions.send(&id, text, docs, prompt, nonce, context).await;
@@ -454,6 +482,9 @@ impl AgentControlService<'_> {
                 self.deliver_held_notices(&id).await;
             }
             return sent.map(|()| id);
+        }
+        if picked.as_ref().is_some_and(|p| p.harness != harness) {
+            return Err(CoreError::LeadOtherEngine { harness });
         }
         sessions.check_new_lead_sign_in(harness).await?;
         // WHY: the last archived or cleared Lead can still hold agents and worktrees.
@@ -465,7 +496,13 @@ impl AgentControlService<'_> {
             Some(chat) => Some(self.predecessor_context(chat).await?),
             None => None,
         };
-        let chosen = settings.launch_model(harness, &self.runtime.settings.get().await.providers);
+        let chosen = match picked {
+            Some(picked) => LeadModelSettings {
+                model: picked.model,
+                effort: picked.effort,
+            },
+            None => settings.launch_model(harness, &self.runtime.settings.get().await.providers),
+        };
         let mut started = sessions
             .prepare_start_with(
                 StartStageSessionRequest {
@@ -476,16 +513,21 @@ impl AgentControlService<'_> {
                     harness: Some(harness),
                     model: chosen.model,
                     effort: chosen.effort,
-                    permission_mode: Some(mode),
+                    permission_mode: Some(picked_mode.unwrap_or(mode)),
                     prompt_name: prompt.map(str::to_string),
                     client_message_id: nonce.map(str::to_string),
                     parent_session_id: None,
                 },
-                SessionLineage::lead(from),
+                SessionLineage::lead(from.clone()),
             )
             .await?;
         let id = started.session.id.clone();
         let handoff = started.handoff.take();
+        if let Some(mode) = picked_mode {
+            let _changing = self.runtime.lead_clearance.write().await;
+            let registry = &self.runtime.session_registry;
+            registry.choose_lead_mode(&id, mode).await;
+        }
         let _seat = self.claim_seat(&project_path, &id);
         // Before the launch, so a codex sandbox opens the worktrees it takes over.
         if let Some(handoff) = &handoff {
@@ -509,6 +551,9 @@ impl AgentControlService<'_> {
                     false
                 });
                 self.stop_other_leads(&project_path, &id).await;
+                if background.is_none() && from.is_some() {
+                    super::notices::tell_open_asks(self.runtime, &id).await;
+                }
                 if handoff.is_some() || changed {
                     self.deliver_held_notices(&id).await;
                 }
@@ -637,14 +682,13 @@ impl AgentControlService<'_> {
         let changing = self.runtime.lead_clearance.write().await;
         blocking(move || db.clear_lead(&id)).await?;
         drop(changing);
-        if sessions.is_live(session_id).await
-            && let Err(error) = sessions.kill(session_id).await
-        {
-            tracing::warn!(session = %session_id, %error, "failed to stop a cleared Lead");
-        }
         let _ = self.runtime.events.send(RuntimeEvent::WorkstreamsChanged {
             project_path: main.project_path,
         });
+        // WHY: a message its harness still takes while it exits would seat it again.
+        if let Err(error) = sessions.kill_and_see_out(session_id).await {
+            tracing::warn!(session = %session_id, %error, "failed to stop a cleared Lead");
+        }
         Ok(())
     }
 
