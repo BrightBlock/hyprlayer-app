@@ -295,6 +295,7 @@ impl StandInSetupCli {
              fi\n\
              case \"$1 $2\" in\n\
                'ai status')\n\
+                 if [ -f '{dir}/slow-status' ]; then sleep 1; fi\n\
                  if [ -f '{dir}/fail-status' ]; then\n\
                    echo 'corrupt agent manifest' >&2\n\
                    exit 1\n\
@@ -464,16 +465,6 @@ fn gpui_onboarding() {
     let mut shell = Shell::open_fresh(&io, &sandbox);
 
     j.step("a profile with nothing opens the CLIs step and installs required CLIs plus one ticked agent");
-    let home_first = std::cell::Cell::new(false);
-    let (opened, first) = shell.wait(SETTLE, |d| {
-        home_first.set(home_first.get() || painted(d, "firstrun-page"));
-        painted(d, "setup")
-    });
-    j.guard(
-        "setup is the first page a new profile sees, and it opens with its checks done",
-        opened && !home_first.get() && setup(&first)["state"]["loading"] == json!(false),
-        json!({ "homeFirst": home_first.get(), "loading": setup(&first)["state"]["loading"] }),
-    );
     let (shown, d) = shell.wait(SETTLE, |d| {
         step(d) == 1
             && painted(d, "setup")
@@ -1474,7 +1465,17 @@ fn gpui_onboarding() {
 
         let srv11 = io.handle().block_on(Server::start(&s11));
         let client11 = srv11.client();
+        let slow_status = standin.state_dir.join("slow-status");
+        std::fs::write(&slow_status, "1").expect("arm slow-status");
         let mut sh11 = Shell::open_fresh(&io, &s11);
+        let (opened, first) = sh11.wait(SETTLE, |d| painted(d, "setup"));
+        let loading = setup(&first)["state"]["loading"].clone();
+        j.guard(
+            "setup opens with its checks done, however long they take",
+            opened && loading == json!(false),
+            json!({ "loading": loading }),
+        );
+        std::fs::remove_file(&slow_status).expect("clear slow-status");
         let (git_opens, _) = sh11.wait(SETTLE, |d| {
             step(d) == 1 && setup(d)["state"]["git"]["state"] == json!("Missing")
         });

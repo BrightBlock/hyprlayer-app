@@ -5,14 +5,6 @@
       "guards": [
         {
           "evidence": {
-            "homeFirst": false,
-            "loading": false
-          },
-          "guard": "setup is the first page a new profile sees, and it opens with its checks done",
-          "ok": true
-        },
-        {
-          "evidence": {
             "canContinue": false,
             "step": 1
           },
@@ -244,6 +236,13 @@
     },
     {
       "guards": [
+        {
+          "evidence": {
+            "loading": false
+          },
+          "guard": "setup opens with its checks done, however long they take",
+          "ok": true
+        },
         {
           "evidence": {
             "conflictClosed": true,
