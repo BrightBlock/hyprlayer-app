@@ -557,15 +557,9 @@ pub fn resolve(picks: &Picks, facts: Facts, sources: Sources) -> Resolved {
     }
 }
 
-pub fn lead_picks(
-    picks: &Picks,
-    lead: &LeadSettings,
-    project: &str,
-    sitting: Option<&Row>,
-    sources: Sources,
-) -> Picks {
+pub fn lead_picks(picks: &Picks, lead: &LeadSettings, project: &str, sources: Sources) -> Picks {
     let providers = (sources.settings).map_or_else(Default::default, |s| s.providers.clone());
-    let harness = sitting.map_or_else(|| lead.harness(project), |row| row.harness);
+    let harness = lead.harness(project);
     let chosen = lead.launch_model(harness, &providers);
     let key = |model: Option<String>| match harness {
         Harness::Claude => model.map(|m| claude_model_key(&m, sources.claude)),
@@ -575,16 +569,9 @@ pub fn lead_picks(
         Harness::Codex => (&picks.codex_model, &picks.codex_effort),
         _ => (&picks.model, &picks.effort),
     };
-    let model = key(sitting.and_then(|row| row.model.clone()))
-        .or_else(|| picked_model.clone())
-        .or_else(|| key(chosen.model));
-    let effort = sitting
-        .and_then(|row| row.effort.clone())
-        .or_else(|| picked_effort.clone())
-        .or(chosen.effort);
-    let permission = sitting
-        .and_then(|row| row.requested_permission_mode)
-        .or(picks.permission)
+    let model = picked_model.clone().or_else(|| key(chosen.model));
+    let effort = picked_effort.clone().or(chosen.effort);
+    let permission = (picks.permission)
         .or(picks.chat_permission)
         .or(Some(lead.permission_mode()));
     let own = Picks {

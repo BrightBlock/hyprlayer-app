@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use gpui::{App, Context, Focusable as _, Window};
 use hyprlayer_client::client::RpcClient;
-use hyprlayer_client::session::transcript::is_terminal;
+use hyprlayer_client::session::transcript::{Attachment, is_terminal};
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_core::settings::CustomPrompt;
 use hyprlayer_models::{GoalSource, LeadLaunch, LeadSend, Session, Stage, Workstream};
@@ -18,6 +18,24 @@ use super::{Composer, ComposerEvent};
 use crate::features::goals::{Launch, StartRequest, Target as GoalTarget};
 
 const RETRY_DRAFT: Duration = Duration::from_secs(2);
+const LEAD_OFF: &str = "lead_disabled";
+
+#[derive(Clone)]
+pub(super) struct Attempt {
+    id: String,
+    typed: String,
+    text: String,
+    prompt_name: Option<String>,
+    files: Vec<String>,
+    docs: Vec<String>,
+}
+
+pub struct Unsent {
+    text: String,
+    attachments: Vec<Attachment>,
+    error: Option<crate::error::UiError>,
+    attempt: Option<Attempt>,
+}
 
 impl Composer {
     pub(super) fn end_walk(&mut self) {
@@ -108,6 +126,7 @@ impl Composer {
         if self.menu.dismissed != self.trigger(cx).map(|t| t.key()) {
             self.menu.dismissed = None;
         }
+        self.attempt.take_if(|a| a.typed != text);
         let key = self.draft_key.clone();
         self.drafts.update(cx, |d, _| d.set(&key, &text));
         self.settle_returned(cx);
@@ -409,7 +428,11 @@ impl Composer {
         cx: &mut Context<Self>,
     ) {
         self.error = None;
-        let Some(model) = self.session.clone() else {
+        let retries = self
+            .client(cx)
+            .is_some_and(|c| c.server_features().lead_clear)
+            && self.tried(&text).is_some();
+        let Some(model) = self.session.clone().filter(|_| !retries) else {
             return self.start(text, prompt_name, window, cx);
         };
         let attachments = std::mem::take(&mut self.attachments);
@@ -422,6 +445,36 @@ impl Composer {
         });
         self.set_text("", 0, window, cx);
         cx.emit(ComposerEvent::Sent);
+    }
+
+    fn files(&self) -> Vec<String> {
+        self.attachments.iter().map(|a| a.path.clone()).collect()
+    }
+
+    fn tried(&self, text: &str) -> Option<Attempt> {
+        (self.attempt.clone()).filter(|a| a.text == text && a.files == self.files())
+    }
+
+    pub fn blank(&self, cx: &App) -> bool {
+        self.text(cx).trim().is_empty() && self.attachments.is_empty()
+    }
+
+    pub fn hand_over(&mut self, cx: &App) -> Unsent {
+        Unsent {
+            text: self.text(cx),
+            attachments: std::mem::take(&mut self.attachments),
+            error: self.error.take(),
+            attempt: self.attempt.take(),
+        }
+    }
+
+    pub fn receive(&mut self, unsent: Unsent, window: &mut Window, cx: &mut Context<Self>) {
+        let attempt = unsent.attempt.filter(|_| self.blank(cx));
+        let text = drafts::ahead_of([unsent.text.as_str()], &self.text(cx));
+        self.attachments.extend(unsent.attachments);
+        self.error = unsent.error.or(self.error.take());
+        self.set_draft(&text, window, cx);
+        self.attempt = attempt.filter(|a| a.typed == text);
     }
 
     /// `handleStart`: the text and attachments stay until the start succeeds.
@@ -440,11 +493,23 @@ impl Composer {
         let launch = self.launch.as_ref().and_then(|f| f(self.stage, cx));
         let (workstream, stage) = (self.workstream.clone(), self.stage);
         // The tab's chips go ahead of the user's own attachments, as `handleStart` orders them.
-        let docs = (self.chips(cx).into_iter().map(|c| c.path))
-            .chain(self.attachments.iter().map(|a| a.path.clone()))
+        let docs: Vec<String> = (self.chips(cx).into_iter().map(|c| c.path))
+            .chain(self.files())
             .collect();
         let with_meta = self.connection.read(cx).transcript_sync();
         let drafted = self.text(cx);
+        let bound = self.session.is_some();
+        let to_lead = bound || (self.leads && stage == Stage::General);
+        self.attempt = (to_lead && client.server_features().lead_clear).then(|| {
+            self.tried(&text).unwrap_or_else(|| Attempt {
+                id: uuid::Uuid::new_v4().to_string(),
+                typed: drafted.clone(),
+                text: text.clone(),
+                prompt_name: prompt_name.clone(),
+                files: self.files(),
+                docs: docs.clone(),
+            })
+        });
         let attached = self.attachments.len();
         let reply = (self.io).spawn(start(
             client,
@@ -455,6 +520,8 @@ impl Composer {
             docs,
             prompt_name,
             with_meta,
+            self.attempt.clone(),
+            bound,
         ));
         cx.spawn_in(window, async move |this, cx| {
             let result = reply
@@ -465,6 +532,7 @@ impl Composer {
                 this.sync_activity(cx);
                 match result {
                     Ok((session, stream)) => {
+                        this.attempt = None;
                         this.attachments
                             .drain(..attached.min(this.attachments.len()));
                         let now = this.text(cx);
@@ -473,12 +541,19 @@ impl Composer {
                             None => now,
                         };
                         this.set_text(&typed_since, typed_since.len(), window, cx);
-                        cx.emit(ComposerEvent::Started(
-                            Box::new(session),
-                            std::rc::Rc::new(std::cell::RefCell::new(stream)),
-                        ));
+                        cx.emit(match bound {
+                            true => ComposerEvent::Sent,
+                            false => ComposerEvent::Started(
+                                Box::new(session),
+                                std::rc::Rc::new(std::cell::RefCell::new(stream)),
+                            ),
+                        });
                     }
-                    Err(e) => this.error = Some(crate::error::UiError::from(e)),
+                    Err(e) => {
+                        this.attempt.take_if(|_| e.code == LEAD_OFF);
+                        this.error = Some(crate::error::UiError::from(e));
+                        cx.emit(ComposerEvent::NotStarted);
+                    }
                 }
                 cx.notify();
             });
@@ -539,13 +614,15 @@ async fn start(
     attached_docs: Vec<String>,
     prompt_name: Option<String>,
     with_meta: bool,
+    attempt: Option<Attempt>,
+    bound: bool,
 ) -> Result<(ActiveSession, Option<super::super::model::PreOpenedStream>), WireError> {
-    if workstream.lead && stage == Stage::General && client.server_features().lead_clear {
+    if let Some(attempt) = attempt {
         let send = LeadSend {
-            text: input.clone(),
-            docs: attached_docs.clone(),
-            prompt_name: prompt_name.clone(),
-            client_message_id: None,
+            text: attempt.text,
+            docs: attempt.docs,
+            prompt_name: attempt.prompt_name,
+            client_message_id: Some(attempt.id),
             launch: launch.as_ref().map(|launch| LeadLaunch {
                 harness: launch.harness,
                 model: launch.model.clone(),
@@ -554,7 +631,7 @@ async fn start(
             }),
         };
         match send_to_lead(&client, &workstream, send).await {
-            Err(e) if e.code == "lead_disabled" => {}
+            Err(e) if e.code == LEAD_OFF && !bound => {}
             sent => return sent.map(|row| (row, None)),
         }
     }

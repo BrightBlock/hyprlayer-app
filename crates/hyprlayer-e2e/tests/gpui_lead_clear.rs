@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use gpui::Focusable as _;
 use hyprlayer_core::models::{AgentControlLevel, PermissionMode};
+use hyprlayer_core::models::{LeadLaunch, LeadSend};
 use hyprlayer_core::settings::LeadPermissionMode;
 use hyprlayer_core::{Harness, Session, SessionEvent};
 use hyprlayer_desktop::features::session::tab::SessionTab;
@@ -885,6 +886,395 @@ fn gpui_lead_clear_sends() {
         j.alias(&three, "$ORDERS_THREE");
         let got = arrives(&client, &three, &letter, START).await;
         j.guard("a new Lead gets that message", got, json!({ "got": got }));
+    });
+    drop(server);
+    j.finish();
+}
+
+fn mode(d: &Value) -> Value {
+    d["shell"]["controls"]["permission"]["mode"].clone()
+}
+
+fn pick_mode(shell: &mut Shell, to: &str) -> bool {
+    let row = format!("status:permission:{to}");
+    shell.click("status:permission")
+        && shell.wait(SETTLE, |d| painted(d, &row)).0
+        && shell.click(&row)
+        && shell.wait(SETTLE, |d| mode(d) == to).0
+}
+
+fn new_agent_tab(shell: &mut Shell) -> bool {
+    let count = tabs(&shell.dump()).count();
+    shell.chord("tab.new").1
+        && shell
+            .wait(SETTLE, |d| {
+                tabs(d).count() == count + 1 && blank(d).is_some() && painted(d, "composer:mode")
+            })
+            .0
+}
+
+fn pump(shell: &mut Shell, secs: u64) -> Value {
+    shell.wait(Duration::from_secs(secs), |_| false).1
+}
+
+fn modes_run(sandbox: &Sandbox, session: &str) -> Vec<String> {
+    goal_stub::launches(sandbox, session)
+        .iter()
+        .filter_map(|argv| argv.split("--permission-mode ").nth(1))
+        .filter_map(|rest| rest.split_whitespace().next().map(str::to_string))
+        .collect()
+}
+
+#[test]
+fn gpui_lead_clear_tabs() {
+    let io = Io::start();
+    let mut sandbox = Sandbox::new();
+    sandbox.set_env("HYPRLAYER_LEAD_POST_WAIT_MS", "500");
+    goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
+    codex_lead_stub::stage(&sandbox, env!("CARGO_BIN_EXE_codex_lead"));
+    let codex_home = sandbox.home.join(".codex");
+    std::fs::create_dir_all(&codex_home).expect("the user's codex home");
+    std::fs::write(codex_home.join("auth.json"), "{}").expect("auth.json");
+    let mut j = Journey::new("gpui_lead_clear_tabs", &sandbox);
+    let repo = sandbox.fixture_repo("shop", &[("README.md", "# demo\n")]);
+    let server = io.handle().block_on(Server::start(&sandbox));
+    let client = server.client();
+    let shop = io.handle().block_on(async {
+        let shop = onboard_and_import(&mut j, &client, &sandbox, &repo).await;
+        set_level(&mut j, &client, AgentControlLevel::Full).await;
+        update_settings(&mut j, &client, |s| {
+            s.providers.codex.selected_models = vec!["gpt-5.6-sol".into()];
+        })
+        .await;
+        shop
+    });
+    let setting = |j: &mut Journey, to: PermissionMode| {
+        io.handle().block_on(update_settings(j, &client, |s| {
+            let mut lead = s.agent_control.lead();
+            lead.permission_mode = LeadPermissionMode(Some(to));
+            s.agent_control.lead = Some(lead);
+        }));
+    };
+    let mut shell = Shell::open(&io, &sandbox);
+    setting(&mut j, PermissionMode::Default);
+    let on_board = open_board(&mut shell, &shop);
+    let first = io.handle().block_on(message_lead(&mut j, &client, &shop));
+    j.alias(&first, "$LEAD_ONE");
+    let (listed, d) = shell.wait(START, |d| seated(d).as_deref() == Some(&first));
+    let lead_ws = text(lead(&d), "/workstream");
+    j.alias(&lead_ws, "$LEAD_WS");
+
+    for (case, set, runs, stopped) in [
+        (
+            "the Lead was raised to bypass",
+            PermissionMode::Default,
+            "bypassPermissions",
+            false,
+        ),
+        (
+            "the Lead was lowered to default, under a bypass setting",
+            PermissionMode::BypassPermissions,
+            "default",
+            false,
+        ),
+        (
+            "the Lead is stopped",
+            PermissionMode::BypassPermissions,
+            "default",
+            true,
+        ),
+    ] {
+        j.step(&format!("a new agent tab beside the Lead: {case}"));
+        setting(&mut j, set);
+        let opened = open_lead_tab(&mut shell, &shop, &lead_ws, &first);
+        let picked = pick_mode(&mut shell, runs);
+        if stopped {
+            io.handle().block_on(stop(&client, &first));
+            shell.wait(SETTLE, |d| !live(d, &first));
+        }
+        let added = new_agent_tab(&mut shell);
+        let shown = mode(&pump(&mut shell, 2));
+        let said = format!("E2E_TAB_{}_{stopped}", runs.to_uppercase());
+        send_typed(&mut shell, &said);
+        let heard = hearers(&io, &client, &lead_ws, &said);
+        let agent = only(&heard, false).cloned();
+        let id = agent.as_ref().map(|s| s.id.clone()).unwrap_or_default();
+        j.alias(&id, format!("$AGENT_{}_{stopped}", runs.to_uppercase()));
+        let (both, d) = shell.wait(SETTLE, |d| {
+            let keys = tab_keys(d);
+            keys.contains(&first) && keys.contains(&id) && live(d, &id)
+        });
+        let ran = modes_run(&sandbox, &id);
+        j.guard(
+            "it starts its own agent in the mode its bar showed, and the Lead hears nothing",
+            on_board
+                && listed
+                && opened
+                && picked
+                && added
+                && both
+                && ran.len() == 1
+                && json!(ran[0]) == shown
+                && mode(&d) == shown,
+            json!({
+                "opened": opened, "picked": picked, "added": added, "both": both,
+                "shown": shown, "ran": ran, "after": mode(&d), "heard": brief(&heard),
+            }),
+        );
+    }
+
+    j.step("another engine is picked in a new agent tab");
+    let added = new_agent_tab(&mut shell);
+    let codex = "status:model:codex:gpt-5.6-sol";
+    let menu = shell.click("status:model") && shell.wait(SETTLE, |d| painted(d, codex)).0;
+    let picked = shell.click(codex)
+        && shell
+            .wait(SETTLE, |d| d["shell"]["controls"]["harness"] == "codex")
+            .0;
+    send_typed(&mut shell, "E2E_CODEX_TAB");
+    let heard = hearers(&io, &client, &lead_ws, "E2E_CODEX_TAB");
+    let agent = only(&heard, false).cloned();
+    let id = agent.as_ref().map(|s| s.id.clone()).unwrap_or_default();
+    j.alias(&id, "$AGENT_CODEX");
+    let (both, _) = shell.wait(SETTLE, |d| {
+        let keys = tab_keys(d);
+        keys.contains(&first) && keys.contains(&id)
+    });
+    j.guard(
+        "that engine runs the agent",
+        added && menu && picked && both && agent.is_some_and(|s| s.harness == Harness::Codex),
+        json!({ "added": added, "menu": menu, "picked": picked, "both": both, "heard": brief(&heard) }),
+    );
+
+    j.step("the chat is cleared, and nobody messages the Lead");
+    setting(&mut j, PermissionMode::Default);
+    io.handle().block_on(message_lead(&mut j, &client, &shop));
+    let mut other = Shell::open_as(&io, &sandbox, "w2", |c| c);
+    let opened = open_lead_tab(&mut shell, &shop, &lead_ws, &first)
+        && open_board(&mut other, &shop)
+        && open_lead_tab(&mut other, &shop, &lead_ws, &first);
+    let confirmed = clear(&mut shell);
+    let empty = blanked(&mut shell, &first) && blanked(&mut other, &first);
+    pump(&mut shell, 3);
+    let still = blank(&shell.dump()).is_some() && blank(&pump(&mut other, 1)).is_some();
+    j.guard(
+        "both emptied tabs stay empty",
+        opened && confirmed && empty && still,
+        json!({ "opened": opened, "confirmed": confirmed, "empty": empty, "still": still }),
+    );
+
+    j.step("one desktop starts the next Lead and raises its mode, while the other's link is slow");
+    focus_composer(&mut other);
+    other.type_text("E2E_RACE");
+    let before = mode(&other.dump());
+    other.link().stalled.store(true, Relaxed);
+    send_typed(&mut shell, "E2E_NEXT");
+    let next = hearers(&io, &client, &lead_ws, "E2E_NEXT");
+    let second = only(&next, true).map(|s| s.id.clone()).unwrap_or_default();
+    j.alias(&second, "$LEAD_TWO");
+    let shown = shell.wait(START, |d| live(d, &second)).0;
+    let raised = pick_mode(&mut shell, "bypassPermissions");
+    io.handle().block_on(async {
+        let asked = || {
+            (goal_stub::stdin(&sandbox, &second).iter())
+                .any(|l| l["request"]["mode"] == "bypassPermissions")
+        };
+        eventually(SETTLE, asked).await;
+    });
+    let stale = mode(&other.dump());
+    other.key("enter");
+    std::thread::sleep(Duration::from_secs(2));
+    other.link().stalled.store(false, Relaxed);
+    let keeps = |d: &Value| {
+        tab_of(d, |t| {
+            t["view"]["composer"]["text"] == "E2E_RACE"
+                && t["view"]["composer"]["error"].is_string()
+        })
+        .map(|t| t["view"]["composer"]["error"].clone())
+    };
+    let (_, d) = other.wait(SETTLE, |d| keeps(d).is_some());
+    let refused = keeps(&d).is_some_and(|e| e.to_string().contains("permission mode"));
+    let raced = io
+        .handle()
+        .block_on(heard_by(&client, &lead_ws, "E2E_RACE"));
+    j.guard(
+        "a message sent under the lower mode is not run in the higher one, and its text stays",
+        shown && raised && before == "default" && stale == "default" && refused && raced.is_empty(),
+        json!({
+            "shown": shown, "raised": raised, "before": before, "stale": stale,
+            "said": keeps(&d), "heard": brief(&raced),
+        }),
+    );
+
+    j.step("the other desktop's emptied tab catches up");
+    let (follows, d) = other.wait(SETTLE, |d| {
+        live(d, &second) && mode(d) == "bypassPermissions" && blank(d).is_none()
+    });
+    let kept = keeps(&d).is_some();
+    let lowered = pick_mode(&mut other, "default");
+    let (agrees, _) = shell.wait(SETTLE, |d| mode(d) == "default");
+    focus_composer(&mut other);
+    other.key("enter");
+    let sent = hearers(&io, &client, &lead_ws, "E2E_RACE");
+    j.guard(
+        "it shows the Lead's own chat and mode, a pick there changes that Lead, and the message goes to it",
+        follows
+            && kept
+            && lowered
+            && agrees
+            && only(&sent, true).is_some_and(|s| s.id == second),
+        json!({
+            "follows": follows, "kept": kept, "lowered": lowered, "agrees": agrees,
+            "heard": brief(&sent),
+        }),
+    );
+
+    j.step(
+        "the chat is cleared again, one desktop closes, and the next Lead runs in bypass and stops",
+    );
+    setting(&mut j, PermissionMode::BypassPermissions);
+    let confirmed = clear(&mut shell);
+    let empty = blanked(&mut shell, &second) && blanked(&mut other, &second);
+    let third = io.handle().block_on(message_lead(&mut j, &client, &shop));
+    j.alias(&third, "$LEAD_THREE");
+    let (moved, _) = shell.wait(START, |d| live(d, &third));
+    io.handle().block_on(stop(&client, &third));
+    let moved = moved && shell.wait(SETTLE, |d| !live(d, &third)).0;
+    let mut other = other.reopen(&io, &sandbox);
+    other.nav(|n, _, cx| n.go(Route::workstream(&shop, &lead_ws), cx));
+    let (follows, d) = other.wait(SETTLE, |d| {
+        tab_keys(d).contains(&third) && blank(d).is_none() && mode(d) == "bypassPermissions"
+    });
+    send_typed(&mut other, "E2E_STOPPED");
+    let heard = hearers(&io, &client, &lead_ws, "E2E_STOPPED");
+    let ran = modes_run(&sandbox, &third);
+    j.guard(
+        "the emptied tab opens the stopped Lead's chat after a restart, and that Lead runs again as shown",
+        confirmed
+            && empty
+            && moved
+            && follows
+            && only(&heard, true).is_some_and(|s| s.id == third)
+            && ran == ["bypassPermissions", "bypassPermissions"],
+        json!({
+            "confirmed": confirmed, "empty": empty, "moved": moved, "follows": follows,
+            "mode": mode(&d), "ran": ran, "heard": brief(&heard),
+        }),
+    );
+
+    j.step("a message starts the next Lead, and the answer never comes back");
+    let shown = open_lead_tab(&mut shell, &shop, &lead_ws, &third);
+    let confirmed = shown && clear(&mut shell);
+    let empty = blanked(&mut shell, &third) && blanked(&mut other, &third);
+    focus_composer(&mut shell);
+    shell.type_text("E2E_DROPPED");
+    shell.link().stalled.store(true, Relaxed);
+    shell.key("enter");
+    let got = hearers(&io, &client, &lead_ws, "E2E_DROPPED");
+    let fourth = only(&got, true).map(|s| s.id.clone()).unwrap_or_default();
+    j.alias(&fourth, "$LEAD_FOUR");
+    shell.link().cut(true);
+    shell.link().stalled.store(false, Relaxed);
+    let typed = |d: &Value| tab_of(d, |t| t["view"]["composer"]["text"] == "E2E_DROPPED").is_some();
+    let (failed, _) = shell.wait(SETTLE, |d| {
+        typed(d) && tabs(d).any(|t| t["view"]["composer"]["error"].is_string())
+    });
+    shell.link().cut(false);
+    let (follows, d) = shell.wait(SETTLE, |d| live(d, &fourth));
+    let kept = typed(&d);
+    pump(&mut shell, 2);
+    focus_composer(&mut shell);
+    shell.key("enter");
+    let (taken, _) = shell.wait(SETTLE, |d| !typed(d));
+    pump(&mut shell, 2);
+    let retried = hearers(&io, &client, &lead_ws, "E2E_DROPPED");
+    j.guard(
+        "sending it again leaves it in that Lead's chat once",
+        confirmed
+            && empty
+            && failed
+            && follows
+            && kept
+            && taken
+            && only(&retried, true).is_some_and(|s| s.id == fourth),
+        json!({
+            "confirmed": confirmed, "empty": empty, "failed": failed, "follows": follows,
+            "kept": kept, "taken": taken, "heard": brief(&retried),
+        }),
+    );
+
+    j.step("an emptied tab with a draft goes back to the Lead while another tab shows its chat");
+    let confirmed = clear(&mut shell);
+    let empty = blanked(&mut shell, &fourth);
+    let to_mode = |shell: &mut Shell, to: &str| {
+        let row = format!("composer:mode:{to}");
+        shell.click("composer:mode")
+            && shell.wait(SETTLE, |d| painted(d, &row)).0
+            && shell.click(&row)
+    };
+    let planning = to_mode(&mut shell, "plan");
+    let fifth = io.handle().block_on(message_lead(&mut j, &client, &shop));
+    j.alias(&fifth, "$LEAD_FIVE");
+    let blank_id = blank(&shell.dump()).map(|t| t["id"].clone());
+    let opened = open_lead_tab(&mut shell, &shop, &lead_ws, &fifth);
+    focus_composer(&mut shell);
+    shell.type_text("E2E_THERE");
+    let blank_tab = blank_id.unwrap_or_default();
+    let back = shell.click(&format!("tab:1:{blank_tab}"))
+        && shell.wait(SETTLE, |d| painted(d, "composer:mode")).0;
+    focus_composer(&mut shell);
+    shell.type_text("E2E_HERE");
+    let general = to_mode(&mut shell, "general");
+    let (joined, d) = shell.wait(SETTLE, |d| {
+        painted(d, "composer:clear")
+            && blank(d).is_none()
+            && tab_of(d, |t| t["key"] == fifth.as_str())
+                .is_some_and(|t| t["view"]["composer"]["text"] == "E2E_HERE\n\nE2E_THERE")
+    });
+    let one = tab_keys(&d).iter().filter(|k| **k == fifth).count();
+    j.guard(
+        "the open chat stays and takes the draft ahead of its own",
+        confirmed && empty && planning && opened && back && general && joined && one == 1,
+        json!({
+            "confirmed": confirmed, "empty": empty, "planning": planning, "opened": opened,
+            "back": back, "general": general, "joined": joined, "tabs": one,
+        }),
+    );
+    other.quit();
+    shell.quit();
+
+    io.handle().block_on(async {
+        j.step("a client asks for a lower mode than the Lead's, then for its own, twice");
+        let send = |most| LeadSend {
+            text: "E2E_CAPPED".into(),
+            docs: vec![],
+            prompt_name: None,
+            client_message_id: Some("e2e-capped".into()),
+            launch: Some(LeadLaunch {
+                harness: Harness::Claude,
+                model: None,
+                effort: None,
+                permission_mode: Some(most),
+            }),
+        };
+        let lower = (client.send_to_lead(shop.clone(), send(PermissionMode::Default))).await;
+        let none = hears(&client, &fifth, "E2E_CAPPED").await;
+        let own = PermissionMode::BypassPermissions;
+        let same = client.send_to_lead(shop.clone(), send(own)).await;
+        let again = client.send_to_lead(shop.clone(), send(own)).await;
+        arrives(&client, &fifth, "E2E_CAPPED", SETTLE).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let heard = hears(&client, &fifth, "E2E_CAPPED").await;
+        let reached = |sent: &Result<String, _>| sent.as_ref().is_ok_and(|id| *id == fifth);
+        j.guard(
+            "the first is refused and leaves nothing, and the rest arrive as one message",
+            lower.as_ref().is_err_and(|e| e.code == "lead_mode_higher")
+                && none == 0
+                && reached(&same)
+                && reached(&again)
+                && heard == 1,
+            json!({ "lower": lower.map_err(|e| e.code), "afterRefusal": none, "heard": heard }),
+        );
     });
     drop(server);
     j.finish();

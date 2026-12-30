@@ -1,0 +1,262 @@
+{
+  "scenario": "gpui_lead_clear_tabs",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "added": true,
+            "after": "default",
+            "both": true,
+            "heard": [
+              {
+                "effort": null,
+                "id": "$AGENT_BYPASSPERMISSIONS_false",
+                "lead": false,
+                "mode": null,
+                "times": 1
+              }
+            ],
+            "opened": true,
+            "picked": true,
+            "ran": [
+              "default"
+            ],
+            "shown": "default"
+          },
+          "guard": "it starts its own agent in the mode its bar showed, and the Lead hears nothing",
+          "ok": true
+        }
+      ],
+      "step": "a new agent tab beside the Lead: the Lead was raised to bypass"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "added": true,
+            "after": "default",
+            "both": true,
+            "heard": [
+              {
+                "effort": null,
+                "id": "$AGENT_DEFAULT_false",
+                "lead": false,
+                "mode": null,
+                "times": 1
+              }
+            ],
+            "opened": true,
+            "picked": true,
+            "ran": [
+              "default"
+            ],
+            "shown": "default"
+          },
+          "guard": "it starts its own agent in the mode its bar showed, and the Lead hears nothing",
+          "ok": true
+        }
+      ],
+      "step": "a new agent tab beside the Lead: the Lead was lowered to default, under a bypass setting"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "added": true,
+            "after": "default",
+            "both": true,
+            "heard": [
+              {
+                "effort": null,
+                "id": "$AGENT_DEFAULT_true",
+                "lead": false,
+                "mode": null,
+                "times": 1
+              }
+            ],
+            "opened": true,
+            "picked": true,
+            "ran": [
+              "default"
+            ],
+            "shown": "default"
+          },
+          "guard": "it starts its own agent in the mode its bar showed, and the Lead hears nothing",
+          "ok": true
+        }
+      ],
+      "step": "a new agent tab beside the Lead: the Lead is stopped"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "added": true,
+            "both": true,
+            "heard": [
+              {
+                "effort": "medium",
+                "id": "$AGENT_CODEX",
+                "lead": false,
+                "mode": null,
+                "times": 1
+              }
+            ],
+            "menu": true,
+            "picked": true
+          },
+          "guard": "that engine runs the agent",
+          "ok": true
+        }
+      ],
+      "step": "another engine is picked in a new agent tab"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "confirmed": true,
+            "empty": true,
+            "opened": true,
+            "still": true
+          },
+          "guard": "both emptied tabs stay empty",
+          "ok": true
+        }
+      ],
+      "step": "the chat is cleared, and nobody messages the Lead"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "before": "default",
+            "heard": [],
+            "raised": true,
+            "said": "The Lead's permission mode is now higher than the one shown here, so your message was not sent. Check the permission mode in the status bar, then send again.",
+            "shown": true,
+            "stale": "default"
+          },
+          "guard": "a message sent under the lower mode is not run in the higher one, and its text stays",
+          "ok": true
+        }
+      ],
+      "step": "one desktop starts the next Lead and raises its mode, while the other's link is slow"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "agrees": true,
+            "follows": true,
+            "heard": [
+              {
+                "effort": "high",
+                "id": "$LEAD_TWO",
+                "lead": true,
+                "mode": "default",
+                "times": 1
+              }
+            ],
+            "kept": true,
+            "lowered": true
+          },
+          "guard": "it shows the Lead's own chat and mode, a pick there changes that Lead, and the message goes to it",
+          "ok": true
+        }
+      ],
+      "step": "the other desktop's emptied tab catches up"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "confirmed": true,
+            "empty": true,
+            "follows": true,
+            "heard": [
+              {
+                "effort": null,
+                "id": "$LEAD_THREE",
+                "lead": true,
+                "mode": "bypassPermissions",
+                "times": 1
+              }
+            ],
+            "mode": "bypassPermissions",
+            "moved": true,
+            "ran": [
+              "bypassPermissions",
+              "bypassPermissions"
+            ]
+          },
+          "guard": "the emptied tab opens the stopped Lead's chat after a restart, and that Lead runs again as shown",
+          "ok": true
+        }
+      ],
+      "step": "the chat is cleared again, one desktop closes, and the next Lead runs in bypass and stops"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "confirmed": true,
+            "empty": true,
+            "failed": true,
+            "follows": true,
+            "heard": [
+              {
+                "effort": "high",
+                "id": "$LEAD_FOUR",
+                "lead": true,
+                "mode": "bypassPermissions",
+                "times": 1
+              }
+            ],
+            "kept": true,
+            "taken": true
+          },
+          "guard": "sending it again leaves it in that Lead's chat once",
+          "ok": true
+        }
+      ],
+      "step": "a message starts the next Lead, and the answer never comes back"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "back": true,
+            "confirmed": true,
+            "empty": true,
+            "general": true,
+            "joined": true,
+            "opened": true,
+            "planning": true,
+            "tabs": 1
+          },
+          "guard": "the open chat stays and takes the draft ahead of its own",
+          "ok": true
+        }
+      ],
+      "step": "an emptied tab with a draft goes back to the Lead while another tab shows its chat"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "afterRefusal": 0,
+            "heard": 1,
+            "lower": {
+              "Err": "lead_mode_higher"
+            }
+          },
+          "guard": "the first is refused and leaves nothing, and the rest arrive as one message",
+          "ok": true
+        }
+      ],
+      "step": "a client asks for a lower mode than the Lead's, then for its own, twice"
+    }
+  ]
+}

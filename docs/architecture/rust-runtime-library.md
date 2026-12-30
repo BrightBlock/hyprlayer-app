@@ -899,7 +899,9 @@ rules and, under `LeadRuleScope::InheritAndFile`, the body of the project's
 `full` unless the level is `off`, and its spawns count against `lead.max_live_children`.
 `send_to_lead(&str, LeadSend, Option<ClientRef>) -> String` is the same for a Lead tab's first message.
 A Lead that sits gets it. With none, the new Lead starts with the model, effort and permission mode in
-`LeadSend::launch`, and picks for another engine are refused with `lead_other_engine`.
+`LeadSend::launch`, and picks for another engine are refused with `lead_other_engine`. That permission mode is also
+the most a sitting Lead may run in: if it now runs higher, the message is refused with `lead_mode_higher` and nobody
+gets it. A repeated `client_message_id` is delivered once.
 `clear_lead(&str)` takes a Lead's seat and returns once its harness has exited, so the next message starts a new
 conversation.
 `list_leads() -> Vec<LeadView>` gives each git project's main, Lead session, live children and

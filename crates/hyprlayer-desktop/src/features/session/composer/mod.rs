@@ -62,6 +62,7 @@ pub enum ComposerEvent {
         Box<ActiveSession>,
         std::rc::Rc<std::cell::RefCell<Option<super::model::PreOpenedStream>>>,
     ),
+    NotStarted,
     /// `handleClear`: end this session and start over in the same tab.
     Clear,
     /// `onBrowseDocs`: the tab opens "Attach context from library" for this composer.
@@ -121,6 +122,8 @@ pub struct Composer {
     /// What the tab's status-bar picks start on, read at the start; with none, Settings.
     launch: Option<LaunchFor>,
     starting: bool,
+    leads: bool,
+    attempt: Option<input::Attempt>,
     clearing: bool,
     after_clear: Option<Timing>,
     open: Popup,
@@ -246,6 +249,8 @@ impl Composer {
             stage,
             launch: None,
             starting: false,
+            leads: false,
+            attempt: None,
             clearing: false,
             after_clear: None,
             open: Popup::None,
@@ -300,7 +305,8 @@ impl Composer {
         cx: &mut Context<Self>,
     ) {
         let target = self.connection.read(cx).target().name();
-        self.draft_key = drafts::key(&target, model.read(cx).id());
+        let key = drafts::key(&target, model.read(cx).id());
+        self.carry_draft(key, window, cx);
         self.stage = stage;
         let mut last_rev = model.read(cx).structural_rev();
         self._session = vec![
@@ -372,6 +378,7 @@ impl Composer {
             d.set(&key, &text);
         });
         self.session = None;
+        self.attempt = None;
         self.drawer.update(cx, |d, cx| d.follow(None, cx));
         self._session.clear();
         self.question = None;
@@ -387,7 +394,31 @@ impl Composer {
         cx.notify();
     }
 
-    pub(super) fn waiting(&self) -> bool {
+    fn carry_draft(&mut self, key: String, window: &mut Window, cx: &mut Context<Self>) {
+        let old = std::mem::replace(&mut self.draft_key, key.clone());
+        if old == key {
+            return;
+        }
+        let typed = self.text(cx);
+        let kept = self.drafts.read(cx).get(&key).to_string();
+        let text = match kept.is_empty() || drafts::holds(&typed, &kept) {
+            true => typed.clone(),
+            false => drafts::ahead_of([kept.as_str()], &typed),
+        };
+        self.drafts.update(cx, |d, _| {
+            d.set(&old, "");
+            d.set(&key, &text);
+        });
+        if text != typed {
+            self.set_draft(&text, window, cx);
+        }
+    }
+
+    pub fn set_leads(&mut self, leads: bool) {
+        self.leads = leads;
+    }
+
+    pub fn waiting(&self) -> bool {
         self.starting || self.after_clear.is_some()
     }
 

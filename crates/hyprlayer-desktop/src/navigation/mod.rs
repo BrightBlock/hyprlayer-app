@@ -1613,6 +1613,18 @@ impl Navigation {
         Some(tab)
     }
 
+    pub(crate) fn session_tab(
+        &self,
+        workstream: &str,
+        session: &str,
+    ) -> Option<Entity<SessionTab>> {
+        let tabs = &self.state.tabs.get(workstream)?.tabs;
+        let tab = (tabs.iter()).find(|t| {
+            t.spec.kind == crate::tabs::tree::SESSION && t.spec.key.as_deref() == Some(session)
+        })?;
+        SessionTab::of(&self.built_view(workstream, tab.id)?)
+    }
+
     /// A tab's view if one was built, without building it.
     pub fn built_view(&self, workstream: &str, tab: u32) -> Option<AnyView> {
         self.views.get(&(workstream.to_string(), tab)).cloned()
@@ -1735,7 +1747,8 @@ impl Navigation {
                         }
                         tab.spec.mode = update.mode.or(tab.spec.mode);
                         tab.spec.session = update.session.or(tab.spec.session.take());
-                        tab.spec.sat = update.sat.unwrap_or(tab.spec.sat);
+                        tab.spec.lead = update.lead.unwrap_or(tab.spec.lead);
+                        tab.spec.adopted = update.adopted.unwrap_or(tab.spec.adopted);
                         if let Some(dismissed) = update.nudge_dismissed {
                             tab.spec.handoff_nudge_dismissed = dismissed;
                         }

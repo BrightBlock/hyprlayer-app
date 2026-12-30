@@ -63,7 +63,7 @@ pub struct TabSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub sat: bool,
+    pub lead: bool,
     #[serde(skip, default = "from_saved_file")]
     pub restored: bool,
 }

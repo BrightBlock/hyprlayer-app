@@ -474,6 +474,7 @@ impl AgentControlService<'_> {
             self.note_turn_by(context.author.as_ref(), &id);
             let context = SendContext {
                 seat: Some(seat.clone()),
+                at_most: picked_mode,
                 ..context
             };
             let sent = sessions.send(&id, text, docs, prompt, nonce, context).await;

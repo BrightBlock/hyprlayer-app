@@ -192,6 +192,11 @@ pub enum CoreError {
     #[error("This project's Lead runs on {}.", harness.as_str())]
     LeadOtherEngine { harness: hyprlayer_models::Harness },
 
+    #[error(
+        "The Lead's permission mode is now higher than the one shown here, so your message was not sent."
+    )]
+    LeadModeHigher,
+
     #[error("The codex Lead could not start safely: {detail}")]
     LeadCodexGuard { detail: String },
 
@@ -972,6 +977,9 @@ impl CoreError {
             CoreError::LeadOtherEngine { .. } => Some(
                 "Pick one of its models, or change the engine in Settings → Lead Engineer.".into(),
             ),
+            CoreError::LeadModeHigher => {
+                Some("Check the permission mode in the status bar, then send again.".into())
+            }
             CoreError::LeadCodexGuard { .. } => Some(
                 "Use codex 0.174.0 or later with agent access on, or choose claude in Settings → Lead Engineer.".into(),
             ),
@@ -1284,6 +1292,7 @@ impl CoreError {
             CoreError::AgentLimitReached { .. } => "agent_limit_reached",
             CoreError::LeadDisabled => "lead_disabled",
             CoreError::LeadOtherEngine { .. } => "lead_other_engine",
+            CoreError::LeadModeHigher => "lead_mode_higher",
             CoreError::LeadCommitBusy { .. } => "lead_commit_busy",
             CoreError::LeadCodexGuard { .. } => "lead_codex_guard",
             CoreError::LeadCodexSignIn { .. } => "lead_codex_sign_in",

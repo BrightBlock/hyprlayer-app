@@ -765,8 +765,8 @@ impl SessionControls {
         let opencode = (self.controls.opencode.as_ref())
             .and_then(|q| q.read(cx).last())
             .map_or(&[][..], |c| c.providers.as_slice());
-        let starts = match id {
-            None if stage == Stage::General => self.lead_started_in(tab.workstream(), cx),
+        let starts = match stage {
+            Stage::General => self.lead_started_in(tab, cx),
             _ => None,
         };
         let facts = Facts {
@@ -793,17 +793,12 @@ impl SessionControls {
         let Some((view, lead)) = starts else {
             return f(tab.picks(), facts, sources);
         };
-        let rows = self.services.sessions.read(cx).last();
-        let sitting = (view.session_id.as_deref()).and_then(|id| {
-            let listed = rows?.iter().find(|a| a.session.id == id)?;
-            Some(&listed.session)
-        });
-        let project = &view.project_path;
-        let picks = controls::lead_picks(tab.picks(), &lead, project, sitting, sources);
+        let picks = controls::lead_picks(tab.picks(), &lead, &view.project_path, sources);
         f(&picks, facts, sources)
     }
 
-    fn lead_started_in(&self, workstream: &str, cx: &App) -> Option<(LeadView, LeadSettings)> {
+    fn lead_started_in(&self, tab: &SessionTab, cx: &App) -> Option<(LeadView, LeadSettings)> {
+        let workstream = tab.emptied_lead().then(|| tab.workstream())?;
         let client = self.services.connection.read(cx).client()?;
         let settings = self.services.app_settings(cx)?.agent_control.lead();
         let leads = self.leads.read(cx).last()?;
@@ -953,7 +948,7 @@ impl SessionControls {
                 // A relaunched tab's picks are on its spec; its start reads them through the launch.
                 let (unpicked, composer) =
                     (tab.read(cx).picks().is_empty(), tab.read(cx).composer(cx));
-                let starts_lead = (self.lead_started_in(tab.read(cx).workstream(), cx)).is_some();
+                let starts_lead = self.lead_started_in(tab.read(cx), cx).is_some();
                 if let Some(composer) =
                     composer.filter(|c| (!unpicked || starts_lead) && !c.read(cx).has_launch())
                 {
