@@ -74,6 +74,7 @@ const ALLOWED_PRACTICE_RPCS: &[&str] = &[
     "list_pty_agents",
     "list_skill_files",
     "list_thoughts_projects",
+    "list_workstream_docs",
     "list_workstreams",
     "ping",
     "query_docs",

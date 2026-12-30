@@ -34,6 +34,8 @@ pub struct Consts {
     service_off_only_when_idle: bool,
     frees_lock_first: bool,
     waits_for_older_runs: bool,
+    slow_start: bool,
+    slow_triggers_fallback: bool,
     desktops: usize,
 }
 
@@ -82,6 +84,7 @@ enum RepoRun {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ServerSwitchOver {
     server: Option<Release>,
+    starting: Option<Release>,
     stopping: u8,
     record: Option<SwapRecord>,
     kept: Option<Release>,
@@ -97,11 +100,13 @@ pub struct ServerSwitchOver {
     dead_update: bool,
     dead_restart: bool,
     reverted: bool,
+    false_failure: bool,
     launcher: Release,
     service_ran_it: bool,
     service_due: bool,
     boots: u8,
     crashes: u8,
+    slow_starts: u8,
     service_off: bool,
     repo_run: RepoRun,
     lingering: u8,
@@ -118,6 +123,7 @@ pub enum DesktopStep {
     Attach,
     ReplaceTooOld,
     Spawn,
+    SlowSpawn,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -127,6 +133,7 @@ pub enum Action {
     StartShell,
     EndShell,
     ServerExits,
+    ServerListens,
     Reboot,
     Crash,
     ServiceStart,
@@ -150,7 +157,7 @@ impl Who {
 }
 
 impl DesktopStep {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::Check,
         Self::Swap,
         Self::ConfirmedUpdate,
@@ -160,14 +167,15 @@ impl DesktopStep {
         Self::Attach,
         Self::ReplaceTooOld,
         Self::Spawn,
+        Self::SlowSpawn,
     ];
 
     fn turn(self) -> Option<u16> {
         match self {
-            Self::Ended => Some(2),
-            Self::Attach => Some(4),
-            Self::ReplaceTooOld => Some(6),
-            Self::Spawn => Some(8),
+            Self::Ended => Some(3),
+            Self::Attach => Some(5),
+            Self::ReplaceTooOld => Some(7),
+            Self::Spawn => Some(9),
             _ => None,
         }
     }
@@ -243,7 +251,9 @@ impl ServerSwitchOver {
     }
 
     fn can_start(&self, consts: &Consts) -> bool {
-        self.server.is_none() && (self.stopping == 0 || !consts.spawn_takes_lock)
+        self.server.is_none()
+            && (self.starting.is_none() || !consts.spawn_takes_lock)
+            && (self.stopping == 0 || !consts.spawn_takes_lock)
     }
 
     fn end_repo_run(&mut self, consts: &Consts) {
@@ -293,12 +303,31 @@ impl ServerSwitchOver {
         self.point_launcher(consts, who);
     }
 
+    fn fallback_without_record(&self, consts: &Consts, chosen: Release) -> Option<Release> {
+        if consts.remote {
+            (consts.first_release < chosen && consts.first_release != Release::TooOld)
+                .then_some(consts.first_release)
+        } else {
+            self.kept.filter(|kept| *kept < chosen)
+        }
+    }
+
     fn mark_failed(&mut self, consts: &Consts, who: Who, release: Release) {
+        let fallback = (release == who.ships())
+            .then(|| self.fallback_without_record(consts, release))
+            .flatten();
         if let Some(record) = &mut self.record
             && record.target == release
         {
             record.failed = true;
+            if record.replaced.is_none() {
+                record.replaced = fallback;
+            }
             self.point_launcher(consts, who);
+        } else if !self.record.is_some_and(|record| record.failed)
+            && let Some(fallback) = fallback
+        {
+            self.write_record(consts, who, Some(fallback), true);
         }
     }
 
@@ -351,7 +380,17 @@ impl ServerSwitchOver {
     }
 
     fn stop_for_update(&mut self, consts: &Consts, who: Who, confirmed: bool) {
-        let replaced = self.desktop(who).connection.release();
+        let own = who.ships();
+        let running = match consts.rolls_back && consts.remote {
+            true => self.server,
+            false => self.desktop(who).connection.release(),
+        };
+        let replaced = running.filter(|r| *r != own).or_else(|| {
+            consts
+                .rolls_back
+                .then(|| self.fallback_without_record(consts, own))
+                .flatten()
+        });
         self.write_record(consts, who, replaced, false);
         self.stop_for(consts, StoppedFor::Update, confirmed);
     }
@@ -399,7 +438,14 @@ impl ServerSwitchOver {
     }
 
     fn restart(&mut self, consts: &Consts, who: Who) -> Option<()> {
-        self.confirm_stop(who, false)?;
+        let running = self.confirm_stop(who, false)?;
+        if consts.rolls_back && running < who.ships() {
+            if consts.fails_preflight(who) {
+                self.fail_preflight(consts, who, running);
+                return Some(());
+            }
+            self.write_record(consts, who, Some(running), false);
+        }
         self.stop_for(consts, StoppedFor::Restart, true);
         Some(())
     }
@@ -454,8 +500,50 @@ impl ServerSwitchOver {
         Some(())
     }
 
+    fn slow_spawn(&mut self, consts: &Consts, who: Who) -> Option<()> {
+        when(
+            consts.slow_start
+                && self.slow_starts == 0
+                && self.desktop(who).connection == Connection::None
+                && self.server.is_none(),
+        )?;
+        let chosen = self.release_to_start(consts, who);
+        when(consts.serves(chosen))?;
+        let lock_held = self.starting.is_some() || self.stopping > 0;
+        if lock_held && !consts.remote {
+            return None;
+        }
+        if !lock_held {
+            self.starting = Some(chosen);
+        }
+        self.slow_starts += 1;
+        let has_record = self.record.is_some_and(|r| r.target == chosen);
+        let falls_back = consts.slow_triggers_fallback || (!consts.remote && has_record);
+        if falls_back && consts.rolls_back {
+            self.mark_failed(consts, who, chosen);
+            if consts.remote || !has_record {
+                self.false_failure = true;
+            }
+            let fallback = self.release_to_start(consts, who);
+            if !consts.remote {
+                self.starting = None;
+            }
+            if consts.serves(fallback) && fallback != chosen {
+                self.serve(fallback);
+            }
+        }
+        Some(())
+    }
+
+    fn server_listens(&mut self) -> Option<()> {
+        let release = self.starting.take()?;
+        self.serve(release);
+        Some(())
+    }
+
     fn can_come_back(&self, consts: &Consts) -> bool {
-        (self.service_due && consts.serves(self.launcher))
+        self.starting.is_some()
+            || (self.service_due && consts.serves(self.launcher))
             || consts
                 .desktops()
                 .any(|who| consts.serves(self.release_to_start(consts, who)))
@@ -491,6 +579,7 @@ impl ServerSwitchOver {
 
     fn reboot(&mut self, consts: &Consts) {
         self.server = None;
+        self.starting = None;
         self.stopping = 0;
         self.repo_run = RepoRun::None;
         self.lingering = 0;
@@ -537,6 +626,7 @@ impl ServerSwitchOver {
             DesktopStep::Attach => self.attach(consts, who),
             DesktopStep::ReplaceTooOld => self.replace_too_old(consts, who),
             DesktopStep::Spawn => self.spawn(consts, who),
+            DesktopStep::SlowSpawn => self.slow_spawn(consts, who),
         }
     }
 
@@ -553,6 +643,7 @@ impl ServerSwitchOver {
             }
             Action::EndShell => flip(&mut self.shell, false),
             Action::ServerExits => one_less(&mut self.stopping),
+            Action::ServerListens => self.server_listens(),
             Action::Reboot => {
                 self.reboot(consts);
                 Some(())
@@ -595,7 +686,8 @@ impl ServerSwitchOver {
                     .desktops()
                     .all(|who| self.desktop(who).connection == Connection::Attached(running))
         };
-        !self.within_bounds(consts) || self.server.is_some_and(is_served)
+        !self.within_bounds(consts)
+            || (self.starting.is_none() && self.server.is_some_and(is_served))
     }
 }
 
@@ -628,7 +720,9 @@ impl Model for ServerSwitchOver {
         Rule {
             name: "OneServer",
             means: "Never two servers for one profile, at any crash or stop point.",
-            holds: |s, _| u8::from(s.server.is_some()) + s.stopping <= 1,
+            holds: |s, _| {
+                u8::from(s.server.is_some()) + u8::from(s.starting.is_some()) + s.stopping <= 1
+            },
         },
         Rule {
             name: "NoDeadSwap",
@@ -660,12 +754,18 @@ impl Model for ServerSwitchOver {
             means: "No start, by a desktop or a service, brings back a version older than the update's target unless that target failed.",
             holds: |s, _| !s.reverted,
         },
+        Rule {
+            name: "NoFalseFailure",
+            means: "A healthy server that is only slow to start or waiting on the profile lock is never marked failed.",
+            holds: |s, _| !s.false_failure,
+        },
     ];
 
     fn init(consts: &Consts) -> Vec<Self> {
         let first = consts.first_release;
         vec![Self {
             server: Some(first),
+            starting: None,
             stopping: 0,
             record: None,
             kept: consts.keeps_a_copy().then_some(first),
@@ -681,11 +781,13 @@ impl Model for ServerSwitchOver {
             dead_update: false,
             dead_restart: false,
             reverted: false,
+            false_failure: false,
             launcher: first,
             service_ran_it: false,
             service_due: false,
             boots: 0,
             crashes: 0,
+            slow_starts: 0,
             service_off: false,
             repo_run: RepoRun::None,
             lingering: 0,
@@ -699,6 +801,7 @@ impl Model for ServerSwitchOver {
             Action::StartShell,
             Action::EndShell,
             Action::ServerExits,
+            Action::ServerListens,
             Action::Reboot,
             Action::Crash,
             Action::ServiceStart,
@@ -743,7 +846,8 @@ impl Model for ServerSwitchOver {
         }
         match action {
             Action::ServerExits => out.push(0),
-            Action::ServiceStart => out.push(1),
+            Action::ServerListens => out.push(1),
+            Action::ServiceStart => out.push(2),
             Action::Desktop { who, step } => out.extend(step.turn().map(|turn| turn + *who as u16)),
             _ => {}
         }
@@ -756,6 +860,7 @@ impl Model for ServerSwitchOver {
             Action::StartShell => "a script or shell starts".into(),
             Action::EndShell => "the script or shell ends".into(),
             Action::ServerExits => "the stopped server frees the profile lock".into(),
+            Action::ServerListens => "the slow-starting server binds its socket".into(),
             Action::Reboot => "the host restarts".into(),
             Action::Crash => "the server crashes".into(),
             Action::ServiceStart => "the service starts its server".into(),
@@ -777,6 +882,7 @@ impl Model for ServerSwitchOver {
                     DesktopStep::Attach => "connects to the server",
                     DesktopStep::ReplaceTooOld => "stops a server too old to use",
                     DesktopStep::Spawn => "finds no server and starts one",
+                    DesktopStep::SlowSpawn => "times out waiting on a slow or busy server start",
                 };
                 format!("desktop {who:?} {does}")
             }
@@ -784,10 +890,11 @@ impl Model for ServerSwitchOver {
     }
 
     fn scene(&self) -> String {
-        let server = match (self.server, self.stopping) {
-            (Some(release), _) => format!("{release:?} server up"),
-            (None, 0) => "No server".into(),
-            (None, _) => "Server stopping".into(),
+        let server = match (self.server, self.starting, self.stopping) {
+            (Some(release), _, _) => format!("{release:?} server up"),
+            (None, Some(release), _) => format!("{release:?} server starting"),
+            (None, None, 0) => "No server".into(),
+            (None, None, _) => "Server stopping".into(),
         };
         let busy = match (self.work, self.shell) {
             (true, true) => " (an agent at work, a shell)",
@@ -823,6 +930,8 @@ const FIXED: Consts = Consts {
     service_off_only_when_idle: false,
     frees_lock_first: true,
     waits_for_older_runs: true,
+    slow_start: false,
+    slow_triggers_fallback: false,
     desktops: 2,
 };
 
@@ -856,6 +965,7 @@ const EVERY_RULE: &[&str] = &[
     "NoRevert",
     "HonestToast",
     "NoGitClash",
+    "NoFalseFailure",
     "AlwaysComesBack",
 ];
 
@@ -870,6 +980,7 @@ const WITHOUT_SHELLS: &[&str] = &[
     "NoRevert",
     "HonestToast",
     "NoGitClash",
+    "NoFalseFailure",
     "AlwaysComesBack",
 ];
 
@@ -939,6 +1050,25 @@ pub fn checks() -> Vec<Box<dyn Check>> {
                 ..FIXED_WITH_SERVICE
             },
         ),
+        config(
+            "fixed-slowlocal",
+            WITHOUT_SHELLS,
+            Consts {
+                slow_start: true,
+                desktops: 1,
+                ..FIXED_WITH_SERVICE
+            },
+        ),
+        config(
+            "fixed-slowremote",
+            WITHOUT_SHELLS,
+            Consts {
+                remote: true,
+                slow_start: true,
+                desktops: 1,
+                ..FIXED_WITH_SERVICE
+            },
+        ),
         config("fixed-svclocal", EVERY_RULE, FIXED_WITH_SERVICE),
         config(
             "fixed-svcremote",
@@ -946,6 +1076,17 @@ pub fn checks() -> Vec<Box<dyn Check>> {
             Consts {
                 remote: true,
                 ..FIXED_WITH_SERVICE
+            },
+        ),
+        config(
+            "fixed-remotetoooldbad",
+            EVERY_RULE,
+            Consts {
+                first_release: Release::TooOld,
+                newer_binary: NewerBinary::CannotServe,
+                remote: true,
+                desktops: 1,
+                ..FIXED
             },
         ),
         config(
@@ -1002,6 +1143,27 @@ pub fn checks() -> Vec<Box<dyn Check>> {
                 idle_counts_shells: true,
                 stop_hangs_up: false,
                 ..FIXED
+            },
+        ),
+        config(
+            "mut-slowlocal",
+            WITHOUT_SHELLS,
+            Consts {
+                slow_start: true,
+                slow_triggers_fallback: true,
+                desktops: 1,
+                ..FIXED_WITH_SERVICE
+            },
+        ),
+        config(
+            "mut-slowremote",
+            WITHOUT_SHELLS,
+            Consts {
+                remote: true,
+                slow_start: true,
+                slow_triggers_fallback: true,
+                desktops: 1,
+                ..FIXED_WITH_SERVICE
             },
         ),
         config(

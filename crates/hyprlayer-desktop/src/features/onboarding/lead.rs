@@ -223,6 +223,8 @@ impl Onboarding {
                 .child(spinner(t))
                 .child("Installing…")
                 .into_any_element()
+        } else if self.clis.methods_loading {
+            div().into_any_element()
         } else if has_installer {
             let id = format!("setup-lead-install:{}", harness.as_str());
             tracked(
