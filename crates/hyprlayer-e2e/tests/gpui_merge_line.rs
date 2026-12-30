@@ -4739,7 +4739,9 @@ fn gpui_merge_line() {
 
     j.step("failed-card drop: 14px drag and direct drop join past failed cards without changing queue or multi-target drags");
     shell.click(&format!("projects-lead:{project}"));
-    shell.wait(SETTLE, |d| page(d) == "board");
+    shell.wait(SETTLE, |d| painted(d, "lead-dock-minimize"));
+    shell.click("lead-dock-minimize");
+    shell.wait(SETTLE, |d| d["shell"]["lead"]["dock"] == "closed");
     let make_review_ws =
         |j: &mut Journey, title: &str, branch: &'static str, pr: u32, files: &[(&str, &str)]| {
             gh.push_files(&sandbox, branch, "main", files);

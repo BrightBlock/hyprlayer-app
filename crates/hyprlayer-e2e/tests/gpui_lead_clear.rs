@@ -6,10 +6,11 @@ use gpui::Focusable as _;
 use hyprlayer_core::models::{AgentControlLevel, PermissionMode};
 use hyprlayer_core::models::{LeadLaunch, LeadSend};
 use hyprlayer_core::settings::LeadPermissionMode;
-use hyprlayer_core::{Harness, Session, SessionEvent};
+use hyprlayer_core::{Harness, Session, SessionEvent, Stage};
 use hyprlayer_desktop::features::session::tab::SessionTab;
 use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::navigation::Route;
+use hyprlayer_desktop::tabs::tree::{DOC, Dir, SESSION, TabSpec, WsTabs};
 use hyprlayer_e2e::agent_stub::{lines, set_level, update_settings};
 use hyprlayer_e2e::desktop::{Shell, painted};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
@@ -18,6 +19,7 @@ use hyprlayer_e2e::{
     Journey, Sandbox, Server, Value, codex_lead_stub, eventually, goal_stub, json, text,
 };
 use hyprlayer_server::client::RpcClient;
+use hyprlayer_server::streams::StreamStartOpts;
 
 const SETTLE: Duration = Duration::from_secs(30);
 const START: Duration = Duration::from_secs(120);
@@ -57,17 +59,33 @@ fn next_lead(shell: &mut Shell, old: &str) -> String {
     seated(&d).unwrap_or_default()
 }
 
-fn open_lead_tab(shell: &mut Shell, project: &str, workstream: &str, session: &str) -> bool {
-    shell.nav(|n, _, cx| {
-        n.go(Route::workstream(project, workstream), cx);
-        n.select_agent_tab(workstream, session, "Lead Engineer", cx);
-    });
-    let shown = |d: &Value| painted(d, "composer:clear") && live(d, session);
-    shell.wait(SETTLE, shown).0
+fn panel(d: &Value) -> &Value {
+    &lead(d)["view"]
+}
+
+fn composer(d: &Value) -> &Value {
+    &panel(d)["composer"]
+}
+
+fn open_lead(shell: &mut Shell, project: &str, workstream: &str, session: &str) -> bool {
+    shell.nav(|n, _, cx| n.go(Route::workstream(project, workstream), cx));
+    shell
+        .wait(SETTLE, |d| painted(d, "composer:clear") && live(d, session))
+        .0
+}
+
+fn expand(shell: &mut Shell) -> bool {
+    shell
+        .wait(SETTLE, |d| {
+            lead(d)["dock"] == "open" || painted(d, "lead-dock-expand")
+        })
+        .0
+        && (lead(&shell.dump())["dock"] == "open" || shell.click("lead-dock-expand"))
+        && shell.wait(SETTLE, |d| painted(d, "composer:clear")).0
 }
 
 fn live(d: &Value, session: &str) -> bool {
-    tabs(d).any(|t| t["key"] == session && t["view"]["live"] == true)
+    panel(d)["session"] == session && panel(d)["live"] == true
 }
 
 fn tabs(d: &Value) -> impl Iterator<Item = &Value> {
@@ -90,7 +108,7 @@ fn clear(shell: &mut Shell) -> bool {
 fn cleared(shell: &mut Shell, old: &str) -> bool {
     shell
         .wait(SETTLE, |d| {
-            seated(d).is_none() && !tab_keys(d).contains(&old.to_string())
+            seated(d).is_none() && panel(d)["session"] != old && lead(d)["dock"] == "closed"
         })
         .0
 }
@@ -194,14 +212,11 @@ fn gpui_lead_clear() {
     j.step("the chat is cleared in the dock, and its agent finishes before the next message");
     let mut other = Shell::open_as(&io, &sandbox, "w2", |c| c);
     let other_shows =
-        open_board(&mut other, &shop) && open_lead_tab(&mut other, &shop, &lead_ws, &first);
+        open_board(&mut other, &shop) && open_lead(&mut other, &shop, &lead_ws, &first);
     let confirmed = clear(&mut shell);
     let empty = cleared(&mut shell, &first) && shell.wait(SETTLE, |d| painted(d, "lead-dock")).0;
-    let other_empty = cleared(&mut other, &first)
-        && (other.wait(SETTLE, |d| {
-            painted(d, "composer:mode") && !painted(d, "composer:clear")
-        }))
-        .0;
+    let other_empty =
+        cleared(&mut other, &first) && other.wait(SETTLE, |d| painted(d, "lead-dock-input")).0;
     let still_driven = lead(&shell.dump())["running"] == json!([child_ws]);
     goal_stub::control(&sandbox, "release", "");
     let ended = io.handle().block_on(async {
@@ -273,7 +288,7 @@ fn gpui_lead_clear() {
     );
 
     j.step("the Lead is only stopped, then messaged");
-    let shown = open_lead_tab(&mut shell, &shop, &lead_ws, &second);
+    let shown = open_lead(&mut shell, &shop, &lead_ws, &second);
     let killed = io.handle().block_on(client.kill_session(second.clone()));
     let stopped = killed.is_ok() && shell.wait(SETTLE, |d| !live(d, &second)).0;
     let again = io.handle().block_on(async {
@@ -285,43 +300,16 @@ fn gpui_lead_clear() {
     let same = again == second;
     let launches = resumed(&sandbox, &second);
     j.guard(
-        "it resumes its conversation, in the tab that shows it",
+        "it resumes its conversation, in the panel that shows it",
         shown && stopped && back && same && launches == [false, true],
         json!({ "shown": shown, "stopped": stopped, "back": back, "same": same, "launches": launches }),
     );
 
-    j.step("the chat is cleared in the Lead's own tab, and the next message is typed there");
-    let confirmed = clear(&mut shell);
-    let empty = cleared(&mut shell, &second);
-    shell.type_text("E2E_THREE");
-    shell.key("enter");
-    let third = next_lead(&mut shell, &second);
-    j.alias(&third, "$LEAD_THREE");
-    let (bound, _) = shell.wait(SETTLE, |d| tab_keys(d).contains(&third));
-    let one_tab = |d: &Value| tab_keys(d).iter().filter(|k| **k == third).count() == 1;
-    let (one_tab, _) = shell.wait(SETTLE, one_tab);
-    let heard = io.handle().block_on(async {
-        json!({
-            "old": hears(&client, &second, "E2E_THREE").await,
-            "new": hears(&client, &third, "E2E_THREE").await,
-            "launches": resumed(&sandbox, &third),
-        })
-    });
-    j.guard(
-        "the tab holds a new Lead, not a plain agent and not the old conversation",
-        confirmed
-            && empty
-            && bound
-            && one_tab
-            && heard == json!({ "old": 0, "new": 1, "launches": [false] }),
-        json!({ "confirmed": confirmed, "empty": empty, "bound": bound, "oneTab": one_tab, "heard": heard }),
-    );
-
     j.step("the chat is cleared mid-turn, twice, with another project's message waiting in it");
-    goal_stub::control_for(&sandbox, &third, "hold", "");
+    goal_stub::control_for(&sandbox, &second, "hold", "");
     let letter = io.handle().block_on(async {
         client
-            .send_chat_message(third.clone(), "E2E_HELD".into(), vec![], None, None, None)
+            .send_chat_message(second.clone(), "E2E_HELD".into(), vec![], None, None, None)
             .await
             .expect("send_chat_message");
         let peer = message_lead(&mut j, &client, &orders).await;
@@ -336,25 +324,25 @@ fn gpui_lead_clear() {
     j.alias(&letter, "$LETTER");
     let confirmed = clear(&mut shell);
     io.handle()
-        .block_on(client.clear_lead(third.clone()))
+        .block_on(client.clear_lead(second.clone()))
         .expect("clear_lead again");
-    let fourth = next_lead_id(&io, &client, &shop, &third);
-    j.alias(&fourth, "$LEAD_FOUR");
+    let third = next_lead_id(&io, &client, &shop, &second);
+    j.alias(&third, "$LEAD_THREE");
     let got = io.handle().block_on(async {
-        arrives(&client, &fourth, &letter, START).await;
+        arrives(&client, &third, &letter, START).await;
         tokio::time::sleep(Duration::from_secs(2)).await;
         json!({
-            "letters": count(&client, &fourth, &letter).await,
-            "heldMessage": hears(&client, &fourth, "E2E_HELD").await,
-            "launches": resumed(&sandbox, &fourth),
-            "oldLaunches": resumed(&sandbox, &third),
+            "letters": count(&client, &third, &letter).await,
+            "heldMessage": hears(&client, &third, "E2E_HELD").await,
+            "launches": resumed(&sandbox, &third),
+            "oldLaunches": resumed(&sandbox, &second),
         })
     });
     j.guard(
         "the message starts a new Lead, which reads it once and nothing of the old chat",
         confirmed
             && got
-                == json!({ "letters": 1, "heldMessage": 0, "launches": [false], "oldLaunches": [false] }),
+                == json!({ "letters": 1, "heldMessage": 0, "launches": [false], "oldLaunches": [false, true] }),
         json!({ "confirmed": confirmed, "got": got }),
     );
     other.quit();
@@ -362,8 +350,7 @@ fn gpui_lead_clear() {
     j.step("a Codex Lead's chat is cleared and messaged from the ask bar");
     let peer = io.handle().block_on(message_lead(&mut j, &client, &orders));
     let on_board = open_board(&mut shell, &orders);
-    let opened =
-        shell.click("lead-dock-expand") && shell.wait(SETTLE, |d| painted(d, "composer:clear")).0;
+    let opened = expand(&mut shell);
     let confirmed = clear(&mut shell);
     let empty = cleared(&mut shell, &peer);
     ask(&mut shell, "E2E_CODEX");
@@ -402,7 +389,7 @@ fn gpui_lead_clear() {
     j.step("the new Codex Lead's chat is cleared, then its next Lead is archived");
     io.handle().block_on(async {
         client.clear_lead(next.clone()).await.expect("clear_lead");
-        let mut mcp = lead_mcp(&mut j, &sandbox, &fourth, "$TOKEN_FOUR", "").await;
+        let mut mcp = lead_mcp(&mut j, &sandbox, &third, "$TOKEN_THREE", "").await;
         let peers = parsed(&mcp.call("list_leads", json!({})).await);
         let cleared = peers.to_string().contains("orders");
         let last = message_lead(&mut j, &client, &orders).await;
@@ -424,6 +411,10 @@ fn gpui_lead_clear() {
     shell.quit();
     drop(server);
     j.finish();
+}
+
+fn no_lead_tab(d: &Value, lead: &str) -> bool {
+    tabs(d).all(|t| t["key"] != lead && t["title"] != "Lead Engineer")
 }
 
 fn next_lead_id(io: &Io, client: &RpcClient, project: &str, old: &str) -> String {
@@ -458,29 +449,38 @@ async fn stop(client: &RpcClient, session: &str) {
     }
 }
 
-fn tab_of(d: &Value, found: impl Fn(&Value) -> bool) -> Option<&Value> {
-    tabs(d).find(|t| t["kind"] == "session" && found(t))
-}
-
-fn blank(d: &Value) -> Option<&Value> {
-    tab_of(d, |t| t["key"].is_null() && t["view"]["unstarted"] == true)
+fn blank(d: &Value) -> bool {
+    panel(d)["session"].is_null() && panel(d)["unstarted"] == true
 }
 
 fn blank_text(d: &Value) -> String {
-    blank(d)
-        .and_then(|t| t["view"]["composer"]["text"].as_str())
-        .unwrap_or_default()
-        .to_string()
+    match blank(d) {
+        true => text(composer(d), "/text"),
+        false => String::new(),
+    }
 }
 
-fn blanked(shell: &mut Shell, old: &str) -> bool {
+fn emptied(shell: &mut Shell, old: &str, draft: &str) -> bool {
     shell
         .wait(SETTLE, |d| {
-            !tab_keys(d).contains(&old.to_string())
-                && blank(d).is_some()
-                && painted(d, "composer:mode")
+            seated(d).as_deref() != Some(old)
+                && blank_text(d) == draft
+                && painted(d, "composer:input")
         })
         .0
+}
+
+fn focus_lead(shell: &mut Shell) {
+    match lead(&shell.dump())["dock"] == "open" {
+        true => {
+            shell.click("composer:input");
+        }
+        false => shell.nav(|n, window, cx| {
+            if let Some(a) = n.lead_ask(cx) {
+                a.read(cx).input.read(cx).focus_handle(cx).focus(window, cx);
+            }
+        }),
+    }
 }
 
 fn focus_composer(shell: &mut Shell) {
@@ -490,6 +490,12 @@ fn focus_composer(shell: &mut Shell) {
             composer.update(cx, |c, cx| c.focus(window, cx));
         }
     });
+}
+
+fn say_to_lead(shell: &mut Shell, text: &str) {
+    focus_lead(shell);
+    shell.type_text(text);
+    shell.key("enter");
 }
 
 fn send_typed(shell: &mut Shell, text: &str) {
@@ -577,9 +583,9 @@ fn gpui_lead_clear_sends() {
     let mut other = Shell::open_as(&io, &sandbox, "w2", |c| c);
     let shown = on_board
         && listed
-        && open_lead_tab(&mut shell, &shop, &lead_ws, &first)
+        && open_lead(&mut shell, &shop, &lead_ws, &first)
         && open_board(&mut other, &shop)
-        && open_lead_tab(&mut other, &shop, &lead_ws, &first);
+        && open_lead(&mut other, &shop, &lead_ws, &first);
 
     j.step("the chat is cleared while a second desktop has a message queued, a draft and a file in it, and an agent asks permission");
     let child = io.handle().block_on(async {
@@ -601,17 +607,11 @@ fn gpui_lead_clear_sends() {
     });
     j.alias(&child, "$CHILD");
     goal_stub::control_for(&sandbox, &first, "queue", "");
-    send_typed(&mut other, "E2E_HOLD");
+    say_to_lead(&mut other, "E2E_HOLD");
     io.handle()
         .block_on(arrives(&client, &first, "E2E_HOLD", SETTLE));
-    send_typed(&mut other, "E2E_QUEUED");
-    let queued = |d: &Value| {
-        tabs(d).any(|t| {
-            t["view"]["queued"]
-                .as_array()
-                .is_some_and(|q| !q.is_empty())
-        })
-    };
+    say_to_lead(&mut other, "E2E_QUEUED");
+    let queued = |d: &Value| (panel(d)["queued"].as_array()).is_some_and(|q| !q.is_empty());
     let (chip, _) = other.wait(SETTLE, queued);
     let file = sandbox.root.join("notes.txt");
     std::fs::write(&file, "notes\n").expect("write the notes");
@@ -621,49 +621,40 @@ fn gpui_lead_clear_sends() {
             .0
         && other.click("composer:attach:files");
     other.pick_paths(vec![file.clone()]);
-    focus_composer(&mut other);
+    focus_lead(&mut other);
     other.type_text("E2E_DRAFT");
     let confirmed = clear(&mut shell);
-    let empty = blanked(&mut shell, &first);
-    let other_empty = blanked(&mut other, &first);
+    let empty = cleared(&mut shell, &first);
     let (kept, d) = other.wait(SETTLE, |d| {
         let text = blank_text(d);
         text.contains("E2E_QUEUED") && text.contains("E2E_DRAFT")
     });
-    let files = blank(&d)
-        .and_then(|t| {
-            t["view"]["composer"]["attachments"]
-                .as_array()
-                .map(Vec::len)
-        })
-        .unwrap_or_default();
+    let files = composer(&d)["attachments"].as_array().map_or(0, Vec::len);
     let sent = io
         .handle()
         .block_on(heard_by(&client, &lead_ws, "E2E_QUEUED"));
     j.guard(
-        "its unsent text, its queued message and its file stay in the emptied tab, sent to nobody",
-        shown && chip && attached && confirmed && empty && other_empty && kept && files == 1
+        "its unsent text, its queued message and its file stay in its panel, sent to nobody",
+        shown && chip && attached && confirmed && empty && kept && files == 1
             && sent.is_empty(),
         json!({
             "shown": shown, "chip": chip, "attached": attached, "confirmed": confirmed, "empty": empty,
-            "otherEmpty": other_empty, "text": blank_text(&d), "files": files, "sent": brief(&sent),
+            "text": blank_text(&d), "files": files, "sent": brief(&sent),
         }),
     );
 
     j.step("the desktop that cleared sends first, then the second one sends what it kept");
-    send_typed(&mut shell, "E2E_FROM_A");
+    say_to_lead(&mut shell, "E2E_FROM_A");
     let from_a = hearers(&mut shell, &io, &client, &lead_ws, "E2E_FROM_A");
     let second = only(&from_a, true)
         .map(|s| s.id.clone())
         .unwrap_or_default();
     j.alias(&second, "$LEAD_TWO");
     other.wait(SETTLE, |d| seated(d).as_deref() == Some(&second));
-    focus_composer(&mut other);
+    focus_lead(&mut other);
     other.key("enter");
     let from_b = hearers(&mut other, &io, &client, &lead_ws, "E2E_QUEUED");
-    let (one_tab, _) = other.wait(SETTLE, |d| {
-        tab_keys(d).iter().filter(|k| **k == second).count() == 1 && blank_text(d).is_empty()
-    });
+    let (follows, _) = other.wait(SETTLE, |d| live(d, &second) && composer(d)["text"] == "");
     let told = io.handle().block_on(async {
         arrives(&client, &second, "asks permission", SETTLE).await;
         tokio::time::sleep(Duration::from_secs(2)).await;
@@ -672,8 +663,8 @@ fn gpui_lead_clear_sends() {
     let reached = only(&from_b, true).is_some_and(|s| s.id == second);
     j.guard(
         "both messages reach the one new Lead, once each, and no plain agent starts",
-        !second.is_empty() && second != first && reached && one_tab,
-        json!({ "fromA": brief(&from_a), "fromB": brief(&from_b), "oneTab": one_tab }),
+        !second.is_empty() && second != first && reached && follows,
+        json!({ "fromA": brief(&from_a), "fromB": brief(&from_b), "follows": follows }),
     );
     j.guard(
         "the new Lead is told once of the permission its agent still waits for",
@@ -684,8 +675,8 @@ fn gpui_lead_clear_sends() {
     io.handle().block_on(stop(&client, &child));
 
     j.step("a message is sent right after Clear, before the server's answer is back");
-    let opened = open_lead_tab(&mut shell, &shop, &lead_ws, &second);
-    focus_composer(&mut shell);
+    let opened = open_lead(&mut shell, &shop, &lead_ws, &second);
+    focus_lead(&mut shell);
     shell.type_text("E2E_QUICK");
     let asked = shell.click("composer:clear") && shell.wait(SETTLE, |d| painted(d, CONFIRM)).0;
     shell.link().stalled.store(true, Relaxed);
@@ -693,10 +684,8 @@ fn gpui_lead_clear_sends() {
     let clicked = shell.click("composer:send");
     std::thread::sleep(Duration::from_millis(600));
     let held = shell.dump();
-    let visible = tabs(&held).any(|t| {
-        let composer = &t["view"]["composer"];
-        composer["text"] == "E2E_QUICK" && composer["sendsAfterClear"] == true
-    });
+    let visible =
+        composer(&held)["text"] == "E2E_QUICK" && composer(&held)["sendsAfterClear"] == true;
     shell.link().stalled.store(false, Relaxed);
     next_lead(&mut shell, &second);
     let quick = hearers(&mut shell, &io, &client, &lead_ws, "E2E_QUICK");
@@ -713,19 +702,17 @@ fn gpui_lead_clear_sends() {
     );
 
     j.step("a message is sent right after Clear, and the server never answers");
-    focus_composer(&mut shell);
+    focus_lead(&mut shell);
     shell.type_text("E2E_UNANSWERED");
     let asked = shell.click("composer:clear") && shell.wait(SETTLE, |d| painted(d, CONFIRM)).0;
     shell.link().stalled.store(true, Relaxed);
     let confirmed = asked && shell.click(CONFIRM) && shell.click("composer:send");
-    let shows = |t: &Value| {
-        t["view"]["composer"]["text"] == "E2E_UNANSWERED"
-            && t["view"]["composer"]["error"].is_string()
-    };
-    let (told, d) = shell.wait(SETTLE, |d| tabs(d).any(shows));
-    let said = tab_of(&d, shows).map(|t| t["view"]["composer"]["error"].clone());
+    let (told, d) = shell.wait(SETTLE, |d| {
+        composer(d)["text"] == "E2E_UNANSWERED" && composer(d)["error"].is_string()
+    });
+    let said = composer(&d)["error"].clone();
     shell.link().stalled.store(false, Relaxed);
-    let empty = blanked(&mut shell, &third);
+    let empty = emptied(&mut shell, &third, "E2E_UNANSWERED");
     let (kept, _) = shell.wait(SETTLE, |d| blank_text(d) == "E2E_UNANSWERED");
     let unsent = io
         .handle()
@@ -750,7 +737,7 @@ fn gpui_lead_clear_sends() {
         let bar = &d["shell"]["controls"];
         bar["permission"]["mode"] == "default" && bar["effort"]["active"] == "low"
     });
-    focus_composer(&mut shell);
+    focus_lead(&mut shell);
     shell.key("enter");
     let started = hearers(&mut shell, &io, &client, &lead_ws, "E2E_UNANSWERED");
     let fourth = only(&started, true).cloned();
@@ -772,9 +759,8 @@ fn gpui_lead_clear_sends() {
         }),
     );
 
-    j.step("the chat is cleared, the Lead is turned off, and a message is typed in that tab");
-    let confirmed = clear(&mut shell);
-    let empty = blanked(&mut shell, &fourth_id);
+    j.step("a draft is cleared, the Lead is turned off, and the draft is sent");
+    let confirmed = keep_draft(&mut shell, "E2E_OFF one\n- two");
     let lead_on = async |j: &mut Journey, on: bool| {
         update_settings(j, &client, |s| {
             let mut lead = s.agent_control.lead();
@@ -784,48 +770,33 @@ fn gpui_lead_clear_sends() {
         .await
     };
     io.handle().block_on(lead_on(&mut j, false));
-    send_typed(&mut shell, "E2E_OFF");
-    let off = hearers(&mut shell, &io, &client, &lead_ws, "E2E_OFF");
-    if let Some(chat) = only(&off, false) {
-        j.alias(&chat.id, "$NORMAL_CHAT");
-    }
+    focus_lead(&mut shell);
+    shell.key("enter");
+    let (_, d) = shell.wait(SETTLE, |d| composer(d)["error"].is_string());
+    let (said, held) = (composer(&d)["error"].clone(), blank_text(&d));
+    let off = io.handle().block_on(heard_by(&client, &lead_ws, "E2E_OFF"));
     j.guard(
-        "it starts a normal chat",
-        confirmed && empty && only(&off, false).is_some(),
-        json!({ "confirmed": confirmed, "empty": empty, "heard": brief(&off) }),
+        "nothing starts, the draft stays, and the panel says how to turn the Lead on",
+        confirmed
+            && said.to_string().contains("Settings → Lead Engineer")
+            && held == "E2E_OFF one\n- two"
+            && off.is_empty(),
+        json!({ "confirmed": confirmed, "said": said, "draft": held, "heard": brief(&off) }),
     );
     io.handle().block_on(lead_on(&mut j, true));
-
-    j.step("an old Lead's chat is opened to read while no Lead sits, and the app restarts");
-    shell.nav(|n, _, cx| n.select_agent_tab(&lead_ws, &third, "Lead Engineer", cx));
-    let reads = |d: &Value| {
-        tab_of(d, |t| {
-            t["key"] == third.as_str() && t["view"]["live"] == false
-        })
-        .is_some()
-    };
-    let (read, _) = shell.wait(SETTLE, reads);
-    let mut shell = shell.reopen(&io, &sandbox);
-    shell.nav(|n, _, cx| {
-        n.go(Route::workstream(&shop, &lead_ws), cx);
-        n.select_agent_tab(&lead_ws, &third, "Lead Engineer", cx);
-    });
-    shell.wait(Duration::from_secs(5), |_| false);
-    let (still, _) = shell.wait(SETTLE, reads);
+    focus_lead(&mut shell);
+    shell.key("enter");
+    let on = hearers(&mut shell, &io, &client, &lead_ws, "E2E_OFF");
+    let fifth = only(&on, true).map(|s| s.id.clone()).unwrap_or_default();
+    j.alias(&fifth, "$LEAD_FIVE");
     j.guard(
-        "the tab still shows that chat",
-        read && still,
-        json!({ "read": read, "still": still }),
+        "once the Lead is on again, the same draft starts the next one",
+        said_to(&sandbox, &fifth) == ["E2E_OFF one\n- two"],
+        json!({ "heard": brief(&on), "got": said_to(&sandbox, &fifth) }),
     );
 
-    let mut sitting = io.handle().block_on(message_lead(&mut j, &client, &shop));
-    j.alias(&sitting, "$LEAD_FIVE");
-    shell.nav(|n, _, cx| n.go(Route::project(&shop), cx));
-    let opened = shell.wait(SETTLE, |d| painted(d, "lead-dock")).0
-        && shell
-            .wait(START, |d| seated(d).as_deref() == Some(&sitting))
-            .0
-        && shell.click("lead-dock-expand");
+    let mut sitting = fifth;
+    let opened = expand(&mut shell);
     for (step, elsewhere, held, typed, alias) in [
         (
             "a draft with a list is left in the board's dock, and the chat is cleared there",
@@ -977,49 +948,33 @@ fn gpui_lead_clear_sends() {
         }),
     );
 
-    j.step("a kept draft is sent in Plan mode from the dock");
+    j.step("a draft is kept, and the panel is searched for a way to start another agent");
     let sitting = next;
-    let confirmed = keep_draft(&mut shell, "E2E_PLAN");
-    let for_lead = lead(&shell.dump())["hint"] == LEAD_HINT;
-    let planned = composer_mode(&mut shell, "plan");
-    let (unhinted, _) = shell.wait(SETTLE, |d| lead(d)["hint"].is_null());
-    shell.click("composer:input");
-    shell.key("enter");
-    let (moved, d) = shell.wait(START, |d| {
-        d["shell"]["route"].to_string().contains(&lead_ws)
-            && tabs(d).any(|t| t["view"]["live"] == true)
-    });
-    let agent = (tabs(&d).find(|t| t["view"]["live"] == true))
-        .and_then(|t| t["key"].as_str())
-        .unwrap_or_default()
-        .to_string();
-    j.alias(&agent, "$PLANNER");
-    let ordinary = only(
-        &hearers(&mut shell, &io, &client, &lead_ws, "E2E_PLAN"),
-        false,
-    )
-    .is_some_and(|s| s.id == agent);
-    shell.nav(|n, _, cx| n.go(Route::project(&shop), cx));
-    let (asks, d) = shell.wait(SETTLE, |d| {
-        lead(d)["dock"] == "closed" && painted(d, "lead-dock-input")
-    });
-    let hidden = lead(&d)["composer"].is_null() && !painted(&d, "lead-dock-expand");
+    let offers = |d: &Value| ["composer:mode", "composer:goal"].map(|id| painted(d, id));
+    let bound = offers(&shell.dump());
+    let kept = keep_draft(&mut shell, "E2E_MODE");
+    let before = shell.dump();
+    let empty = offers(&before);
+    shell.key("shift-tab");
+    let d = pump(&mut shell, 1);
+    let mode = [&before, &d].map(|d| composer(d)["stage"].clone());
     j.guard(
-        "it starts an agent in its own tab, and the dock goes back to the ask bar",
-        confirmed
-            && for_lead
-            && planned
-            && unhinted
-            && moved
-            && ordinary
-            && agent != sitting
-            && asks
-            && hidden,
-        json!({
-            "confirmed": confirmed, "hintInGeneral": for_lead, "planned": planned,
-            "noHintInPlan": unhinted, "moved": moved, "ordinary": ordinary, "asks": asks,
-            "hidden": hidden,
-        }),
+        "it offers no mode, and no goal before a Lead sits",
+        kept && !bound[0] && empty == [false, false] && mode == ["general", "general"],
+        json!({ "kept": kept, "modeAndGoalWithLead": bound, "withNone": empty, "mode": mode }),
+    );
+    focus_lead(&mut shell);
+    shell.key("enter");
+    let next = next_lead(&mut shell, &sitting);
+    j.alias(&next, "$LEAD_MODE");
+    let sent = hearers(&mut shell, &io, &client, &lead_ws, "E2E_MODE");
+    let to_lead = only(&sent, true).is_some_and(|s| s.id == next);
+    let cleared_again = clear(&mut shell) && cleared(&mut shell, &next);
+    let sitting = next;
+    j.guard(
+        "what is sent there reaches the next Lead",
+        to_lead && cleared_again,
+        json!({ "heard": brief(&sent), "clearedAgain": cleared_again }),
     );
 
     j.step("the Lead is asked from the ask bar, cleared with nothing typed, and asked again");
@@ -1122,9 +1077,44 @@ fn new_agent_tab(shell: &mut Shell) -> bool {
     shell.chord("tab.new").1
         && shell
             .wait(SETTLE, |d| {
-                tabs(d).count() == count + 1 && blank(d).is_some() && painted(d, "composer:mode")
+                tabs(d).count() == count + 1 && fresh(d).is_some() && painted(d, "composer:mode")
             })
             .0
+}
+
+fn fresh(d: &Value) -> Option<&Value> {
+    tabs(d).find(|t| t["kind"] == "session" && t["key"].is_null() && t["view"]["unstarted"] == true)
+}
+
+async fn start_beside(client: &RpcClient, workstream: &str) -> String {
+    let (session, _, stream, events) = client
+        .start_stage_session_stream(
+            workstream.to_string(),
+            Stage::General,
+            String::new(),
+            vec![],
+            StreamStartOpts {
+                harness: Some(Harness::Claude),
+                ..StreamStartOpts::default()
+            },
+        )
+        .await
+        .expect("start_stage_session");
+    (client.launch_and_converse(session.id.clone()).await).expect("launch_and_converse");
+    let _ = client.cancel_stream(stream).await;
+    drop(events);
+    session.id
+}
+
+fn open_beside(shell: &mut Shell, workstream: &str, agent: &str) -> bool {
+    shell.nav(|n, _, cx| n.select_agent_tab(workstream, agent, "E2E beside", cx));
+    shell
+        .wait(SETTLE, |d| {
+            d["shell"]["route"]["workstream"] == workstream
+                && tab_keys(d).iter().any(|k| k == agent)
+                && painted(d, "composer:input")
+        })
+        .0
 }
 
 fn pump(shell: &mut Shell, secs: u64) -> Value {
@@ -1176,8 +1166,8 @@ fn clear_with_handoff(shell: &mut Shell) -> bool {
         && shell.click(CONFIRM)
 }
 
-fn staged(t: &Value, list: &str, lead: &str) -> bool {
-    (t["view"]["composer"][list].as_array().into_iter().flatten()).any(|doc| {
+fn staged(d: &Value, list: &str, lead: &str) -> bool {
+    (composer(d)[list].as_array().into_iter().flatten()).any(|doc| {
         doc["path"]
             .as_str()
             .is_some_and(|p| p.ends_with(&handoff_path(lead)))
@@ -1238,16 +1228,6 @@ fn kept_in_dock(shell: &mut Shell, draft: &str) -> (bool, String) {
     (seen && !closed.get(), text(lead(&d), "/composer"))
 }
 
-fn composer_mode(shell: &mut Shell, to: &str) -> bool {
-    let row = format!("composer:mode:{to}");
-    shell.click("composer:mode") && shell.wait(SETTLE, |d| painted(d, &row)).0 && shell.click(&row)
-}
-
-fn hint(t: Option<&Value>) -> Value {
-    t.map(|t| t["view"]["composer"]["hint"].clone())
-        .unwrap_or_default()
-}
-
 #[test]
 fn gpui_lead_clear_tabs() {
     let io = Io::start();
@@ -1286,6 +1266,8 @@ fn gpui_lead_clear_tabs() {
     let (listed, d) = shell.wait(START, |d| seated(d).as_deref() == Some(&first));
     let lead_ws = text(lead(&d), "/workstream");
     j.alias(&lead_ws, "$LEAD_WS");
+    let beside = io.handle().block_on(start_beside(&client, &lead_ws));
+    j.alias(&beside, "$BESIDE");
 
     for (case, set, runs, stopped) in [
         (
@@ -1307,52 +1289,54 @@ fn gpui_lead_clear_tabs() {
             true,
         ),
     ] {
-        j.step(&format!("a new agent tab beside the Lead: {case}"));
+        j.step(&format!(
+            "a new agent tab beside an ordinary agent in the Lead's workstream: {case}"
+        ));
         setting(&mut j, set);
-        let opened = open_lead_tab(&mut shell, &shop, &lead_ws, &first);
+        let opened = open_lead(&mut shell, &shop, &lead_ws, &first);
         let picked = pick_mode(&mut shell, runs);
+        let lead_hint = composer(&shell.dump())["hint"].clone();
         if stopped {
             io.handle().block_on(stop(&client, &first));
             shell.wait(SETTLE, |d| !live(d, &first));
         }
-        let added = new_agent_tab(&mut shell);
+        let added = open_beside(&mut shell, &lead_ws, &beside) && new_agent_tab(&mut shell);
         let d = pump(&mut shell, 2);
         let shown = mode(&d);
-        let hints = json!([
-            hint(tab_of(&d, |t| t["key"] == first.as_str())),
-            hint(blank(&d))
-        ]);
+        let tab_hint = fresh(&d).map(|t| t["view"]["composer"]["hint"].clone());
+        let hints = json!([lead_hint, tab_hint.unwrap_or_default()]);
         let said = format!("E2E_TAB_{}_{stopped}", runs.to_uppercase());
         send_typed(&mut shell, &said);
         let heard = hearers(&mut shell, &io, &client, &lead_ws, &said);
         let agent = only(&heard, false).cloned();
         let id = agent.as_ref().map(|s| s.id.clone()).unwrap_or_default();
         j.alias(&id, format!("$AGENT_{}_{stopped}", runs.to_uppercase()));
-        let (both, d) = shell.wait(SETTLE, |d| {
-            let keys = tab_keys(d);
-            keys.contains(&first) && keys.contains(&id) && live(d, &id)
+        let (runs_there, d) = shell.wait(SETTLE, |d| {
+            tabs(d).any(|t| t["key"] == id.as_str() && t["view"]["live"] == true)
         });
+        let no_lead = no_lead_tab(&d, &first);
         let ran = modes_run(&sandbox, &id);
         j.guard(
-            "it starts its own agent in the mode its bar showed, and the Lead hears nothing",
+            "it starts its own agent in the mode its bar showed, the Lead hears nothing, and no tab is the Lead",
             on_board
                 && listed
                 && opened
                 && picked
                 && added
-                && both
+                && runs_there
+                && no_lead
                 && ran.len() == 1
                 && json!(ran[0]) == shown
                 && mode(&d) == shown,
             json!({
-                "opened": opened, "picked": picked, "added": added, "both": both,
+                "opened": opened, "picked": picked, "added": added, "runsThere": runs_there, "noLeadTab": no_lead,
                 "shown": shown, "ran": ran, "after": mode(&d), "heard": brief(&heard),
             }),
         );
         j.guard(
-            "only the Lead's own tab says to ask the Lead",
+            "only the Lead's panel says to ask the Lead",
             hints == json!([LEAD_HINT, null]),
-            json!({ "leadAndNewTab": hints }),
+            json!({ "panelAndNewTab": hints }),
         );
     }
 
@@ -1369,39 +1353,42 @@ fn gpui_lead_clear_tabs() {
     let agent = only(&heard, false).cloned();
     let id = agent.as_ref().map(|s| s.id.clone()).unwrap_or_default();
     j.alias(&id, "$AGENT_CODEX");
-    let (both, _) = shell.wait(SETTLE, |d| {
-        let keys = tab_keys(d);
-        keys.contains(&first) && keys.contains(&id)
+    let (open, _) = shell.wait(SETTLE, |d| {
+        tab_keys(d).contains(&id) && no_lead_tab(d, &first)
     });
     j.guard(
         "that engine runs the agent",
-        added && menu && picked && both && agent.is_some_and(|s| s.harness == Harness::Codex),
-        json!({ "added": added, "menu": menu, "picked": picked, "both": both, "heard": brief(&heard) }),
+        added && menu && picked && open && agent.is_some_and(|s| s.harness == Harness::Codex),
+        json!({ "added": added, "menu": menu, "picked": picked, "open": open, "heard": brief(&heard) }),
     );
 
-    j.step("the chat is cleared, and nobody messages the Lead");
+    j.step("the chat is cleared while another desktop has a draft in it");
     setting(&mut j, PermissionMode::Default);
     io.handle().block_on(message_lead(&mut j, &client, &shop));
     let mut other = Shell::open_as(&io, &sandbox, "w2", |c| c);
-    let opened = open_lead_tab(&mut shell, &shop, &lead_ws, &first)
+    let opened = open_lead(&mut shell, &shop, &lead_ws, &first)
         && open_board(&mut other, &shop)
-        && open_lead_tab(&mut other, &shop, &lead_ws, &first);
+        && open_lead(&mut other, &shop, &lead_ws, &first);
+    focus_lead(&mut other);
+    other.type_text("E2E_RACE");
     let confirmed = clear(&mut shell);
-    let empty = blanked(&mut shell, &first) && blanked(&mut other, &first);
+    let empty = cleared(&mut shell, &first) && emptied(&mut other, &first, "E2E_RACE");
     pump(&mut shell, 3);
-    let still = blank(&shell.dump()).is_some() && blank(&pump(&mut other, 1)).is_some();
+    let folded = lead(&shell.dump())["dock"] == "closed";
+    let stays = blank_text(&pump(&mut other, 1)) == "E2E_RACE";
     j.guard(
-        "both emptied tabs stay empty",
-        opened && confirmed && empty && still,
-        json!({ "opened": opened, "confirmed": confirmed, "empty": empty, "still": still }),
+        "the panel folds where nothing was typed, and stays open on the draft where it was",
+        opened && confirmed && empty && folded && stays,
+        json!({
+            "opened": opened, "confirmed": confirmed, "empty": empty, "folded": folded,
+            "stays": stays,
+        }),
     );
 
     j.step("one desktop starts the next Lead and raises its mode, while the other's link is slow");
-    focus_composer(&mut other);
-    other.type_text("E2E_RACE");
     let before = mode(&other.dump());
     other.link().stalled.store(true, Relaxed);
-    send_typed(&mut shell, "E2E_NEXT");
+    say_to_lead(&mut shell, "E2E_NEXT");
     let next = hearers(&mut shell, &io, &client, &lead_ws, "E2E_NEXT");
     let second = only(&next, true).map(|s| s.id.clone()).unwrap_or_default();
     j.alias(&second, "$LEAD_TWO");
@@ -1415,15 +1402,13 @@ fn gpui_lead_clear_tabs() {
         eventually(SETTLE, asked).await;
     });
     let stale = mode(&other.dump());
+    focus_lead(&mut other);
     other.key("enter");
     std::thread::sleep(Duration::from_secs(2));
     other.link().stalled.store(false, Relaxed);
     let keeps = |d: &Value| {
-        tab_of(d, |t| {
-            t["view"]["composer"]["text"] == "E2E_RACE"
-                && t["view"]["composer"]["error"].is_string()
-        })
-        .map(|t| t["view"]["composer"]["error"].clone())
+        let kept = composer(d)["text"] == "E2E_RACE" && composer(d)["error"].is_string();
+        kept.then(|| composer(d)["error"].clone())
     };
     let (_, d) = other.wait(SETTLE, |d| keeps(d).is_some());
     let refused = keeps(&d).is_some_and(|e| e.to_string().contains("permission mode"));
@@ -1439,14 +1424,14 @@ fn gpui_lead_clear_tabs() {
         }),
     );
 
-    j.step("the other desktop's emptied tab catches up");
+    j.step("the other desktop's emptied panel catches up");
     let (follows, d) = other.wait(SETTLE, |d| {
-        live(d, &second) && mode(d) == "bypassPermissions" && blank(d).is_none()
+        live(d, &second) && mode(d) == "bypassPermissions"
     });
     let kept = keeps(&d).is_some();
     let lowered = pick_mode(&mut other, "default");
     let (agrees, _) = shell.wait(SETTLE, |d| mode(d) == "default");
-    focus_composer(&mut other);
+    focus_lead(&mut other);
     other.key("enter");
     let sent = hearers(&mut other, &io, &client, &lead_ws, "E2E_RACE");
     j.guard(
@@ -1467,22 +1452,26 @@ fn gpui_lead_clear_tabs() {
     );
     setting(&mut j, PermissionMode::BypassPermissions);
     let confirmed = clear(&mut shell);
-    let empty = blanked(&mut shell, &second) && blanked(&mut other, &second);
+    let empty = cleared(&mut shell, &second) && cleared(&mut other, &second);
     let third = io.handle().block_on(message_lead(&mut j, &client, &shop));
     j.alias(&third, "$LEAD_THREE");
-    let (moved, _) = shell.wait(START, |d| live(d, &third));
+    let moved = open_board(&mut shell, &shop)
+        && shell
+            .wait(START, |d| seated(d).as_deref() == Some(&third))
+            .0
+        && open_lead(&mut shell, &shop, &lead_ws, &third);
     io.handle().block_on(stop(&client, &third));
     let moved = moved && shell.wait(SETTLE, |d| !live(d, &third)).0;
     let mut other = other.reopen_as(&io, &sandbox, "w2", |c| c);
     other.nav(|n, _, cx| n.go(Route::workstream(&shop, &lead_ws), cx));
     let (follows, d) = other.wait(SETTLE, |d| {
-        tab_keys(d).contains(&third) && blank(d).is_none() && mode(d) == "bypassPermissions"
+        panel(d)["session"] == third.as_str() && mode(d) == "bypassPermissions"
     });
-    send_typed(&mut other, "E2E_STOPPED");
+    say_to_lead(&mut other, "E2E_STOPPED");
     let heard = hearers(&mut other, &io, &client, &lead_ws, "E2E_STOPPED");
     let ran = modes_run(&sandbox, &third);
     j.guard(
-        "the emptied tab opens the stopped Lead's chat after a restart, and that Lead runs again as shown",
+        "the panel opens the stopped Lead's chat after a restart, and that Lead runs again as shown",
         confirmed
             && empty
             && moved
@@ -1496,11 +1485,12 @@ fn gpui_lead_clear_tabs() {
     );
 
     j.step("a message starts the next Lead, and the answer never comes back");
-    let shown = open_lead_tab(&mut shell, &shop, &lead_ws, &third);
-    let confirmed = shown && clear(&mut shell);
-    let empty = blanked(&mut shell, &third) && blanked(&mut other, &third);
-    focus_composer(&mut shell);
+    let shown = open_lead(&mut shell, &shop, &lead_ws, &third);
+    focus_lead(&mut shell);
     shell.type_text("E2E_DROPPED");
+    let confirmed = shown && clear(&mut shell);
+    let empty = emptied(&mut shell, &third, "E2E_DROPPED") && cleared(&mut other, &third);
+    focus_lead(&mut shell);
     shell.link().stalled.store(true, Relaxed);
     shell.key("enter");
     let got = hearers(&mut shell, &io, &client, &lead_ws, "E2E_DROPPED");
@@ -1508,15 +1498,13 @@ fn gpui_lead_clear_tabs() {
     j.alias(&fourth, "$LEAD_FOUR");
     shell.link().cut(true);
     shell.link().stalled.store(false, Relaxed);
-    let typed = |d: &Value| tab_of(d, |t| t["view"]["composer"]["text"] == "E2E_DROPPED").is_some();
-    let (failed, _) = shell.wait(SETTLE, |d| {
-        typed(d) && tabs(d).any(|t| t["view"]["composer"]["error"].is_string())
-    });
+    let typed = |d: &Value| composer(d)["text"] == "E2E_DROPPED";
+    let (failed, _) = shell.wait(SETTLE, |d| typed(d) && composer(d)["error"].is_string());
     shell.link().cut(false);
     let (follows, d) = shell.wait(SETTLE, |d| live(d, &fourth));
     let kept = typed(&d);
     pump(&mut shell, 2);
-    focus_composer(&mut shell);
+    focus_lead(&mut shell);
     shell.key("enter");
     let (taken, _) = shell.wait(SETTLE, |d| !typed(d));
     pump(&mut shell, 2);
@@ -1536,66 +1524,33 @@ fn gpui_lead_clear_tabs() {
         }),
     );
 
-    j.step("an emptied tab with a draft goes back to the Lead while another tab shows its chat");
-    let confirmed = clear(&mut shell);
-    let empty = blanked(&mut shell, &fourth);
-    let planning = composer_mode(&mut shell, "plan");
-    let fifth = io.handle().block_on(message_lead(&mut j, &client, &shop));
-    j.alias(&fifth, "$LEAD_FIVE");
-    let blank_id = blank(&shell.dump()).map(|t| t["id"].clone());
-    let opened = open_lead_tab(&mut shell, &shop, &lead_ws, &fifth);
-    focus_composer(&mut shell);
-    shell.type_text("E2E_THERE");
-    let blank_tab = blank_id.unwrap_or_default();
-    let back = shell.click(&format!("tab:1:{blank_tab}"))
-        && shell.wait(SETTLE, |d| painted(d, "composer:mode")).0;
-    focus_composer(&mut shell);
-    shell.type_text("E2E_HERE");
-    let general = composer_mode(&mut shell, "general");
-    let (joined, d) = shell.wait(SETTLE, |d| {
-        painted(d, "composer:clear")
-            && blank(d).is_none()
-            && tab_of(d, |t| t["key"] == fifth.as_str())
-                .is_some_and(|t| t["view"]["composer"]["text"] == "E2E_HERE\n\nE2E_THERE")
-    });
-    let one = tab_keys(&d).iter().filter(|k| **k == fifth).count();
-    j.guard(
-        "the open chat stays and takes the draft ahead of its own",
-        confirmed && empty && planning && opened && back && general && joined && one == 1,
-        json!({
-            "confirmed": confirmed, "empty": empty, "planning": planning, "opened": opened,
-            "back": back, "general": general, "joined": joined, "tabs": one,
-        }),
-    );
     other.quit();
 
     let at = (&sandbox, &*client, shop.as_str());
     let say = |shell: &mut Shell, said: &str| {
-        focus_composer(shell);
+        focus_lead(shell);
         shell.type_text(said);
     };
 
     j.step(
         "the Lead writes a handoff, its chat is cleared, and another desktop starts the next Lead",
     );
-    let wrote = write_handoff(&io, &mut j, at, &fifth);
-    let promised = clear_with_handoff(&mut shell) && blanked(&mut shell, &fifth);
+    let wrote = write_handoff(&io, &mut j, at, &fourth);
     say(&mut shell, "E2E_BOUND");
-    let (chip, _) = shell.wait(SETTLE, |d| {
-        blank(d).is_some_and(|t| staged(t, "docs", &fifth))
-    });
-    let sixth = io.handle().block_on(message_lead(&mut j, &client, &shop));
-    j.alias(&sixth, "$LEAD_SIX");
-    let (bound, _) = shell.wait(START, |d| live(d, &sixth) && blank(d).is_none());
+    let promised = clear_with_handoff(&mut shell) && emptied(&mut shell, &fourth, "E2E_BOUND");
+    let (chip, _) = shell.wait(SETTLE, |d| staged(d, "docs", &fourth));
+    let fifth = io.handle().block_on(message_lead(&mut j, &client, &shop));
+    j.alias(&fifth, "$LEAD_FIVE");
+    let (bound, _) = shell.wait(START, |d| live(d, &fifth));
     let (kept, _) = shell.wait(Duration::from_secs(5), |d| {
-        tab_of(d, |t| t["key"] == sixth.as_str()).is_some_and(|t| staged(t, "attachments", &fifth))
+        staged(d, "attachments", &fourth)
     });
-    focus_composer(&mut shell);
+    focus_lead(&mut shell);
     shell.key("enter");
     hearers(&mut shell, &io, &client, &lead_ws, "E2E_BOUND");
-    let got = received(&sandbox, &sixth, "E2E_BOUND", &fifth);
+    let got = received(&sandbox, &fifth, "E2E_BOUND", &fourth);
     j.guard(
-        "the tab opens that Lead's chat with the doc still attached, and the Lead gets it with the text",
+        "the panel opens that Lead's chat with the doc still attached, and the Lead gets it with the text",
         wrote && promised && chip && bound && kept && got == json!([true]),
         json!({
             "wrote": wrote, "promised": promised, "chip": chip, "bound": bound, "kept": kept,
@@ -1603,87 +1558,39 @@ fn gpui_lead_clear_tabs() {
         }),
     );
 
-    j.step("the same, and another tab already shows the next Lead's chat");
-    let wrote = write_handoff(&io, &mut j, at, &sixth);
-    let promised = clear_with_handoff(&mut shell) && blanked(&mut shell, &sixth);
-    say(&mut shell, "E2E_JOINED");
-    let (chip, d) = shell.wait(SETTLE, |d| {
-        blank(d).is_some_and(|t| staged(t, "docs", &sixth))
-    });
-    let blank_tab = blank(&d).map(|t| t["id"].clone()).unwrap_or_default();
-    let planning = composer_mode(&mut shell, "plan");
-    let seventh = io.handle().block_on(message_lead(&mut j, &client, &shop));
-    j.alias(&seventh, "$LEAD_SEVEN");
-    let opened = open_lead_tab(&mut shell, &shop, &lead_ws, &seventh);
-    let back = shell.click(&format!("tab:1:{blank_tab}"))
-        && shell.wait(SETTLE, |d| painted(d, "composer:mode")).0
-        && composer_mode(&mut shell, "general");
-    let (joined, _) = shell.wait(SETTLE, |d| {
-        painted(d, "composer:clear") && blank(d).is_none()
-    });
-    let (kept, _) = shell.wait(Duration::from_secs(5), |d| {
-        tab_of(d, |t| t["key"] == seventh.as_str())
-            .is_some_and(|t| staged(t, "attachments", &sixth))
-    });
-    focus_composer(&mut shell);
-    shell.key("enter");
-    hearers(&mut shell, &io, &client, &lead_ws, "E2E_JOINED");
-    let got = received(&sandbox, &seventh, "E2E_JOINED", &sixth);
-    j.guard(
-        "that tab takes the doc with the text, and the Lead gets both",
-        wrote
-            && promised
-            && chip
-            && planning
-            && opened
-            && back
-            && joined
-            && kept
-            && got == json!([true]),
-        json!({
-            "wrote": wrote, "promised": promised, "chip": chip, "planning": planning,
-            "opened": opened, "back": back, "joined": joined, "kept": kept, "gotDoc": got,
-        }),
-    );
-
     j.step("a send with the doc is refused, the doc is removed, and the text is sent again");
-    let wrote = write_handoff(&io, &mut j, at, &seventh);
-    let promised = clear_with_handoff(&mut shell) && blanked(&mut shell, &seventh);
+    let wrote = write_handoff(&io, &mut j, at, &fifth);
     say(&mut shell, "E2E_REMOVED");
-    let (chip, _) = shell.wait(SETTLE, |d| {
-        blank(d).is_some_and(|t| staged(t, "docs", &seventh))
-    });
+    let promised = clear_with_handoff(&mut shell) && emptied(&mut shell, &fifth, "E2E_REMOVED");
+    let (chip, _) = shell.wait(SETTLE, |d| staged(d, "docs", &fifth));
     let engine = |to: Harness| {
         (io.handle()
             .block_on(client.set_lead_harness(shop.clone(), Some(to))))
         .expect("set_lead_harness")
     };
+    focus_lead(&mut shell);
     shell.link().stalled.store(true, Relaxed);
     engine(Harness::Codex);
     shell.key("enter");
     std::thread::sleep(Duration::from_secs(1));
     shell.link().stalled.store(false, Relaxed);
-    let (refused, _) = shell.wait(SETTLE, |d| {
-        blank(d).is_some_and(|t| t["view"]["composer"]["error"].is_string())
-    });
+    let (refused, _) = shell.wait(SETTLE, |d| blank(d) && composer(d)["error"].is_string());
     engine(Harness::Claude);
     let d = pump(&mut shell, 2);
-    let detach = blank(&d)
-        .and_then(|t| t["view"]["composer"]["docs"][0]["path"].as_str())
+    let detach = composer(&d)["docs"][0]["path"]
+        .as_str()
         .map(|path| format!("doc-detach:{path}"))
         .unwrap_or_default();
     let removed = shell.click(&detach)
         && shell
-            .wait(SETTLE, |d| {
-                blank(d).is_some_and(|t| t["view"]["composer"]["docs"].is_null())
-            })
+            .wait(SETTLE, |d| blank(d) && composer(d)["docs"].is_null())
             .0;
-    focus_composer(&mut shell);
+    focus_lead(&mut shell);
     shell.key("enter");
     let heard = hearers(&mut shell, &io, &client, &lead_ws, "E2E_REMOVED");
-    let eighth = only(&heard, true).map(|s| s.id.clone()).unwrap_or_default();
-    j.alias(&eighth, "$LEAD_EIGHT");
-    let got = received(&sandbox, &eighth, "E2E_REMOVED", &seventh);
+    let sixth = only(&heard, true).map(|s| s.id.clone()).unwrap_or_default();
+    j.alias(&sixth, "$LEAD_SIX");
+    let got = received(&sandbox, &sixth, "E2E_REMOVED", &fifth);
     j.guard(
         "the Lead gets the text without the doc",
         wrote && promised && chip && refused && removed && got == json!([false]),
@@ -1696,13 +1603,11 @@ fn gpui_lead_clear_tabs() {
     j.step(
         "a chat with a handoff and a draft is cleared on the board, and the draft is sent there",
     );
-    let (bound, _) = shell.wait(START, |d| live(d, &eighth));
-    let wrote = write_handoff(&io, &mut j, at, &eighth);
-    shell.nav(|n, _, cx| n.go(Route::project(&shop), cx));
-    let opened = shell.wait(SETTLE, |d| painted(d, "lead-dock")).0
-        && shell.click("lead-dock-expand")
-        && shell.wait(SETTLE, |d| painted(d, "composer:clear")).0;
+    let (bound, _) = shell.wait(START, |d| live(d, &sixth));
+    let wrote = write_handoff(&io, &mut j, at, &sixth);
+    let opened = expand(&mut shell);
     pump(&mut shell, 1);
+    shell.click("composer:input");
     type_lines(&mut shell, "E2E_DOCK_DOC one\n- two");
     let promised = clear_with_handoff(&mut shell);
     let (stays, shown) = kept_in_dock(&mut shell, "E2E_DOCK_DOC one\n- two");
@@ -1710,8 +1615,8 @@ fn gpui_lead_clear_tabs() {
     let doc = painted_as(&d, "doc-chip:").unwrap_or_default().to_string();
     shell.type_text(" E2E_MORE");
     shell.key("enter");
-    let last = next_lead(&mut shell, &eighth);
-    j.alias(&last, "$LEAD_NINE");
+    let last = next_lead(&mut shell, &sixth);
+    j.alias(&last, "$LEAD_SEVEN");
     hearers(&mut shell, &io, &client, &lead_ws, "E2E_MORE");
     let whole = format!("E2E_DOCK_DOC one\n- two E2E_MORE\n\nRelevant documents:\n- {doc}");
     let got = said_to(&sandbox, &last);
@@ -1722,7 +1627,7 @@ fn gpui_lead_clear_tabs() {
             && opened
             && promised
             && stays
-            && doc.ends_with(&handoff_path(&eighth))
+            && doc.ends_with(&handoff_path(&sixth))
             && got == [whole],
         json!({
             "bound": bound, "wrote": wrote, "opened": opened, "promised": promised,
@@ -1764,6 +1669,487 @@ fn gpui_lead_clear_tabs() {
             json!({ "lower": lower.map_err(|e| e.code), "afterRefusal": none, "heard": heard }),
         );
     });
+    drop(server);
+    j.finish();
+}
+
+fn create_in_checkout(shell: &mut Shell, title: &str) -> (bool, Value) {
+    let form = |d: &Value| d["shell"]["createWorkstream"].clone();
+    let opened =
+        shell.chord("ws.new").1 && shell.wait(SETTLE, |d| painted(d, "create-branch:main")).0;
+    shell.click("create-title");
+    shell.type_text(title);
+    let picked = shell.click("create-branch:main")
+        && shell.wait(SETTLE, |d| painted(d, "create-where:here")).0
+        && shell.click("create-where:here");
+    let (ready, d) = shell.wait(SETTLE, |d| {
+        form(d)["place"] == "here" && form(d)["primary"]["enabled"] == true
+    });
+    let asked = form(&d);
+    let submitted = shell.click("create-submit");
+    let (made, d) = shell.wait(SETTLE, |d| {
+        form(d).is_null() && d["shell"]["route"]["workstream"].is_string()
+    });
+    let seen = json!({
+        "opened": opened, "picked": picked, "ready": ready, "submitted": submitted, "made": made,
+        "mode": asked["mode"], "hint": asked["hint"], "error": form(&d)["error"],
+    });
+    (made, seen)
+}
+
+fn at_home(shell: &mut Shell) -> bool {
+    if lead(&shell.dump())["dock"] == "open" {
+        shell.click("lead-dock-minimize");
+        shell.wait(SETTLE, |d| lead(d)["dock"] == "closed");
+    }
+    shell.chord("nav.dashboard");
+    shell
+        .wait(SETTLE, |d| d["shell"]["route"]["page"] == "home")
+        .0
+}
+
+fn lead_tabs(shell: &mut Shell, leads: &[&str]) -> usize {
+    let leads: Vec<String> = leads.iter().map(|id| id.to_string()).collect();
+    shell.nav(move |n, _, _| {
+        (n.state.tabs.values())
+            .flat_map(|ws| {
+                let archived = ws.archived.iter().map(|a| &a.spec);
+                ws.tabs.iter().map(|t| &t.spec).chain(archived)
+            })
+            .filter(|s| {
+                s.title == "Lead Engineer" || s.key.as_ref().is_some_and(|k| leads.contains(k))
+            })
+            .count()
+    })
+}
+
+fn picked_in_search(shell: &mut Shell, query: &str, hit: &str) -> bool {
+    shell.chord("search.open");
+    shell.type_text(query);
+    shell.wait(SETTLE, |d| painted(d, hit)).0 && shell.click(hit)
+}
+
+fn picked_in_sessions(shell: &mut Shell, row: &str) -> bool {
+    shell.click("status-sessions") && shell.wait(SETTLE, |d| painted(d, row)).0 && shell.click(row)
+}
+
+fn comes_in(shell: &mut Shell, session: &str, go: impl FnOnce(&mut Shell) -> bool) -> Value {
+    let before = shell.dump()["shell"]["back"].as_i64().unwrap_or_default();
+    let went = go(shell);
+    let (mut page, mut folded) = (false, false);
+    let mut watch = |d: &Value| {
+        let route = &d["shell"]["route"];
+        page |= route["workstream"].is_string();
+        folded |= route["page"] == "board" && lead(d)["dock"] != "open";
+    };
+    for _ in 0..4 {
+        watch(&shell.dump());
+        shell.next_frames(1);
+    }
+    let (shown, d) = shell.wait(SETTLE, |d| {
+        panel(d)["session"] == session && painted(d, "composer:input")
+    });
+    watch(&d);
+    watch(&pump(shell, 1));
+    shell.key("z");
+    let (typed, d) = shell.wait(Duration::from_secs(5), |d| composer(d)["text"] == "z");
+    shell.key("backspace");
+    json!({
+        "went": went, "shown": shown, "sawPage": page, "sawFolded": folded, "keyboardInPanel": typed,
+        "stepsInBack": d["shell"]["back"].as_i64().unwrap_or_default() - before,
+        "leadTabs": lead_tabs(shell, &[session]),
+    })
+}
+
+fn came(steps: i64) -> Value {
+    json!({
+        "went": true, "shown": true, "sawPage": false, "sawFolded": false, "keyboardInPanel": true,
+        "stepsInBack": steps, "leadTabs": 0,
+    })
+}
+
+#[test]
+fn gpui_lead_ways_in() {
+    let io = Io::start();
+    let mut sandbox = Sandbox::new();
+    sandbox.set_env("HYPRLAYER_LEAD_POST_WAIT_MS", "500");
+    goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
+    let mut j = Journey::new("gpui_lead_ways_in", &sandbox);
+    let repo = sandbox.fixture_repo("shop", &[("README.md", "# demo\n")]);
+    let server = io.handle().block_on(Server::start(&sandbox));
+    let client = server.client();
+    let shop = io.handle().block_on(async {
+        let shop = onboard_and_import(&mut j, &client, &sandbox, &repo).await;
+        set_level(&mut j, &client, AgentControlLevel::Full).await;
+        shop
+    });
+    let mut shell = Shell::open(&io, &sandbox);
+    let on_board = open_board(&mut shell, &shop);
+    let first = io.handle().block_on(message_lead(&mut j, &client, &shop));
+    j.alias(&first, "$LEAD_ONE");
+    let (listed, d) = shell.wait(START, |d| seated(d).as_deref() == Some(&first));
+    let lead_ws = text(lead(&d), "/workstream");
+    j.alias(&lead_ws, "$LEAD_WS");
+
+    j.step("a My checkout workstream is made in the dialog, beside the Lead's");
+    let (made, seen) = create_in_checkout(&mut shell, "E2E checkout");
+    let mine = text(&shell.dump(), "/shell/route/workstream");
+    j.alias(&mine, "$MINE");
+    let places = io
+        .handle()
+        .block_on(client.list_workstreams(shop.clone(), false));
+    let places: Vec<Value> = (places.expect("list_workstreams").into_iter())
+        .map(|w| json!({ "title": w.item.title, "lead": w.item.lead, "mode": w.item.worktree_mode, "folder": w.item.worktree_path == shop }))
+        .collect();
+    j.guard(
+        "both work in the project's main folder, and the new one opens",
+        on_board && listed && made && mine != lead_ws,
+        json!({ "form": seen, "workstreams": places }),
+    );
+
+    j.step("every way in to the Lead is taken from another page");
+    let beside = io.handle().block_on(start_beside(&client, &lead_ws));
+    j.alias(&beside, "$BESIDE");
+    let by_workstream = format!("search:workstream:{lead_ws}");
+    let by_agent = format!("search:agent:{first}");
+    let row = format!("projects-lead:{shop}");
+    let listed_row = format!("sessions:{first}");
+    let mut ways = serde_json::Map::new();
+    at_home(&mut shell);
+    let way = comes_in(&mut shell, &first, |s| {
+        picked_in_search(s, "Lead", &by_workstream)
+    });
+    ways.insert("search, its workstream".into(), way);
+    at_home(&mut shell);
+    let way = comes_in(&mut shell, &first, |s| {
+        picked_in_search(s, "Lead", &by_agent)
+    });
+    ways.insert("search, its chat".into(), way);
+    at_home(&mut shell);
+    let way = comes_in(&mut shell, &first, |s| {
+        hyprlayer_desktop::notify::click_workstream(&lead_ws);
+        s.wait(SETTLE, |d| d["shell"]["route"]["page"] != "home").0
+    });
+    ways.insert("a notification".into(), way);
+    at_home(&mut shell);
+    shell.set_visible(false);
+    let way = comes_in(&mut shell, &first, |s| {
+        hyprlayer_desktop::notify::click_workstream(&lead_ws);
+        let moved = s.wait(SETTLE, |d| d["shell"]["route"]["page"] != "home").0;
+        s.set_visible(true);
+        moved
+    });
+    ways.insert("a notification, with the window hidden".into(), way);
+    at_home(&mut shell);
+    shell.nav(|n, _, cx| n.go(Route::workstream(&shop, &mine), cx));
+    shell.wait(SETTLE, |d| painted(d, &row));
+    let way = comes_in(&mut shell, &first, |s| s.click(&row));
+    ways.insert("its row in the sidebar".into(), way);
+    let way = comes_in(&mut shell, &first, |s| s.click(&row));
+    ways.insert("its row, a second time".into(), way);
+    at_home(&mut shell);
+    shell.nav(|n, _, cx| n.go(Route::workstream(&shop, &mine), cx));
+    let way = comes_in(&mut shell, &first, |s| s.chord("lead.open").1);
+    ways.insert("the shortcut, from a workstream".into(), way);
+    at_home(&mut shell);
+    let there = open_beside(&mut shell, &lead_ws, &beside);
+    let way = comes_in(&mut shell, &first, |s| picked_in_sessions(s, &listed_row));
+    ways.insert("the sessions list, from an agent beside it".into(), way);
+    shell.click(&row);
+    shell.nav(|n, _, cx| n.go(Route::Home, cx));
+    let way = comes_in(&mut shell, &first, |s| s.chord("nav.back").1);
+    ways.insert("back".into(), way);
+    at_home(&mut shell);
+    let way = comes_in(&mut shell, &first, |s| {
+        s.nav(|n, _, cx| {
+            n.go(Route::workstream(&shop, &lead_ws), cx);
+            n.go(Route::workstream(&shop, &lead_ws), cx);
+        });
+        true
+    });
+    ways.insert("its page as a route, twice in a row".into(), way);
+    let steps = |way: &str| match way {
+        "its row, a second time" => 0,
+        "back" => -1,
+        _ => 1,
+    };
+    let all = ways.iter().all(|(way, seen)| *seen == came(steps(way)));
+    j.guard(
+        "each ends on the board with the panel open on its chat and the keyboard in it, and none flashes",
+        there && all,
+        json!({ "agentOpened": there, "ways": ways }),
+    );
+
+    j.step("an agent beside the Lead is opened from the panel, and its tab is closed");
+    shell.click(&row);
+    shell.wait(SETTLE, |d| live(d, &first));
+    let agent_row = format!("sessions:{beside}");
+    let before = shell.dump()["shell"]["back"].clone();
+    let went = picked_in_sessions(&mut shell, &agent_row);
+    let (page, d) = shell.wait(SETTLE, |d| tab_keys(d) == [beside.clone()]);
+    let titles: Vec<Value> = tabs(&d).map(|t| t["key"].clone()).collect();
+    shell.wait(SETTLE, |d| painted(d, "composer:input"));
+    shell.key("y");
+    let (typed, _) = shell.wait(Duration::from_secs(5), |d| {
+        tabs(d).any(|t| t["view"]["composer"]["text"] == "y")
+    });
+    shell.key("backspace");
+    let closed = shell.chord("tab.close").1;
+    let (board, d) = shell.wait(SETTLE, |d| d["shell"]["route"]["page"] == "board");
+    let reopened = shell.chord("tab.reopen").1;
+    let after = pump(&mut shell, 1);
+    j.guard(
+        "it has a page of its own, which ends with its last tab, and nothing brings a Lead tab",
+        went && page
+            && typed
+            && closed
+            && board
+            && titles == [json!(beside)]
+            && d["shell"]["back"] == before
+            && after["shell"]["route"]["page"] == "board"
+            && lead_tabs(&mut shell, &[&first]) == 0,
+        json!({
+            "went": went, "page": page, "typed": typed, "tabs": titles, "closed": closed, "board": board,
+            "reopenTaken": reopened,
+        }),
+    );
+
+    j.step("a terminal is left open beside the Lead, and the panel lists it");
+    let term =
+        shell.nav(|n, _, cx| n.open_tab(&lead_ws, TabSpec::keyed(DOC, "E2E.md", "E2E doc"), cx));
+    let own = shell.wait(SETTLE, |d| tabs(d).count() == 1).0;
+    shell.click(&row);
+    shell.wait(SETTLE, |d| live(d, &first));
+    let tab_row = format!("sessions:tab:{}", term.unwrap_or_default());
+    let went = picked_in_sessions(&mut shell, &tab_row);
+    let (back_there, _) = shell.wait(SETTLE, |d| tabs(d).any(|t| t["key"] == "E2E.md"));
+    j.guard(
+        "its row opens the page it is on",
+        own && went && back_there,
+        json!({ "alone": own, "went": went, "opened": back_there }),
+    );
+
+    j.step("a past Lead's chat is read while a newer one sits");
+    shell.click(&row);
+    shell.wait(SETTLE, |d| live(d, &first));
+    focus_lead(&mut shell);
+    let old_gone = clear(&mut shell) && cleared(&mut shell, &first);
+    ask(&mut shell, "E2E_NEWER");
+    let second = next_lead(&mut shell, &first);
+    j.alias(&second, "$LEAD_TWO");
+    focus_lead(&mut shell);
+    shell.type_text("E2E_KEEP");
+    at_home(&mut shell);
+    let way = comes_in(&mut shell, &first, |s| {
+        s.nav(|n, _, cx| n.select_agent_tab(&lead_ws, &first, "Lead Engineer", cx));
+        true
+    });
+    let d = shell.dump();
+    let notice = painted(&d, "lead-replaced:open") && panel(&d)["past"] == true;
+    let to_current = shell.click("lead-replaced:open");
+    let (current, d) = shell.wait(SETTLE, |d| {
+        panel(d)["session"] == second.as_str() && panel(d)["past"] == false
+    });
+    j.guard(
+        "it shows in the panel with the notice, whose button goes to the newer one and its draft",
+        old_gone
+            && way == came(1)
+            && notice
+            && to_current
+            && current
+            && composer(&d)["text"] == "E2E_KEEP"
+            && lead_tabs(&mut shell, &[&first, &second]) == 0,
+        json!({
+            "cleared": old_gone, "way": way, "notice": notice, "toCurrent": current,
+            "draft": composer(&d)["text"],
+        }),
+    );
+    shell.quit();
+    drop(server);
+    j.finish();
+}
+
+type SavedTabs = std::collections::BTreeMap<String, WsTabs>;
+
+fn edit_saved(config: &std::path::Path, edit: impl FnOnce(&mut SavedTabs)) {
+    let file = config.join("native-client-state.json");
+    let mut saved: Value =
+        serde_json::from_slice(&std::fs::read(&file).expect("the client state")).expect("json");
+    for host in saved["hosts"].as_object_mut().into_iter().flatten().take(1) {
+        let mut tabs = serde_json::from_value(host.1["tabs"].clone()).expect("saved tabs");
+        edit(&mut tabs);
+        host.1["tabs"] = json!(tabs);
+        break;
+    }
+    std::fs::write(&file, saved.to_string()).expect("write the client state");
+}
+
+fn saved(config: &std::path::Path) -> Value {
+    let read = |name: &str| -> Value {
+        std::fs::read(config.join(name))
+            .ok()
+            .and_then(|text| serde_json::from_slice(&text).ok())
+            .unwrap_or_default()
+    };
+    let host = |file: &Value| {
+        (file["hosts"].as_object().into_iter().flatten())
+            .map(|(_, host)| host["tabs"].clone())
+            .next()
+            .unwrap_or_default()
+    };
+    json!({ "tabs": host(&read("native-client-state.json")), "drafts": read("native-drafts.json") })
+}
+
+fn draft_there(config: &std::path::Path, key: &str, text: &str) {
+    let file = config.join("native-drafts.json");
+    let mut drafts: Value = std::fs::read(&file)
+        .ok()
+        .and_then(|text| serde_json::from_slice(&text).ok())
+        .unwrap_or_else(|| json!({}));
+    drafts[key] = json!(text);
+    std::fs::write(file, drafts.to_string()).expect("write the drafts");
+}
+
+#[test]
+fn gpui_lead_tab_moves() {
+    let io = Io::start();
+    let mut sandbox = Sandbox::new();
+    sandbox.set_env("HYPRLAYER_LEAD_POST_WAIT_MS", "500");
+    goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
+    let mut j = Journey::new("gpui_lead_tab_moves", &sandbox);
+    let repo = sandbox.fixture_repo("shop", &[("README.md", "# demo\n")]);
+    let server = io.handle().block_on(Server::start(&sandbox));
+    let client = server.client();
+    let shop = io.handle().block_on(async {
+        let shop = onboard_and_import(&mut j, &client, &sandbox, &repo).await;
+        set_level(&mut j, &client, AgentControlLevel::Full).await;
+        shop
+    });
+    let mut shell = Shell::open(&io, &sandbox);
+    open_board(&mut shell, &shop);
+    let first = io.handle().block_on(message_lead(&mut j, &client, &shop));
+    j.alias(&first, "$LEAD_ONE");
+    let (_, d) = shell.wait(START, |d| seated(d).as_deref() == Some(&first));
+    let lead_ws = text(lead(&d), "/workstream");
+    j.alias(&lead_ws, "$LEAD_WS");
+    let (left, right) = io.handle().block_on(async {
+        (
+            start_beside(&client, &lead_ws).await,
+            start_beside(&client, &lead_ws).await,
+        )
+    });
+    j.alias(&left, "$LEFT");
+    j.alias(&right, "$RIGHT");
+    shell.wait(SETTLE, |d| panel(d)["session"].is_null());
+    let host = hyprlayer_client::hosts::server_name(&sandbox.root.join("proxy"));
+    let keep = |config: &std::path::Path| {
+        edit_saved(config, |all| {
+            all.retain(|ws, _| !ws.contains(&lead_ws));
+            let mut old = WsTabs::blank();
+            old.open(
+                TabSpec::keyed(SESSION, &first, "Lead Engineer").with_doc("notes/E2E.md", "doc"),
+            );
+            old.open(TabSpec::keyed(SESSION, &left, "Left"));
+            let emptied = old.append(TabSpec::agent("Lead Engineer"));
+            old.split(Dir::Row, TabSpec::keyed(SESSION, &right, "Right"));
+            all.insert(lead_ws.clone(), old);
+            draft_there(config, &format!("{host}/{first}"), "E2E_OLD one\n- two");
+            draft_there(
+                config,
+                &format!("{host}/tab:{lead_ws}:{emptied}"),
+                "E2E_EMPTIED",
+            );
+        });
+    };
+
+    j.step(
+        "an older version's Lead tabs wait while the server is away, then while it lists no Leads",
+    );
+    shell.link().cut(true);
+    let mut shell = shell.reopen_after(&io, &sandbox, keep);
+    let config = shell
+        .tour_file()
+        .parent()
+        .expect("the config dir")
+        .to_path_buf();
+    pump(&mut shell, 3);
+    let before = saved(&config);
+    shell
+        .link()
+        .replace_text("\"liveChildren\"", "\"liveChildrex\"");
+    shell.link().cut(false);
+    let (listed, _) = shell.wait(SETTLE, |d| painted(d, &format!("projects:{shop}")));
+    shell.nav(|n, _, cx| n.select_agent_tab(&lead_ws, &right, "Right", cx));
+    let d = pump(&mut shell, 3);
+    let no_leads = lead(&d).is_null();
+    let drawn: Vec<Value> = (d["painted"].as_array().into_iter().flatten())
+        .filter(|id| id.as_str().is_some_and(|id| id.starts_with("tab:")))
+        .cloned()
+        .collect();
+    let kept = |state: &Value| {
+        let drafts = state["drafts"].to_string();
+        drafts.contains("E2E_OLD one\\n- two") && drafts.contains("E2E_EMPTIED")
+    };
+    let waits = kept(&before) && kept(&saved(&config));
+    j.guard(
+        "no page draws them, and their drafts stay on disk",
+        listed && no_leads && drawn.is_empty() && waits,
+        json!({ "listed": listed, "noLeads": no_leads, "drawn": drawn, "draftsKept": waits }),
+    );
+
+    j.step("the Leads are listed");
+    shell.link().clear_replace_text();
+    shell.link().cut(true);
+    pump(&mut shell, 1);
+    shell.link().cut(false);
+    let shape = |d: &Value| -> Vec<Vec<Value>> {
+        (d["shell"]["tabs"]["panes"].as_array().into_iter().flatten())
+            .map(|p| {
+                let tabs = p["tabs"].as_array().into_iter().flatten();
+                tabs.map(|t| t["key"].clone()).collect()
+            })
+            .collect()
+    };
+    let split = [vec![json!(left)], vec![json!(right)]];
+    let (beside, d) = shell.wait(SETTLE, |d| shape(d) == split);
+    let none = lead_tabs(&mut shell, &[&first]);
+    let on_page = d["shell"]["route"]["workstream"] == lead_ws.as_str();
+    j.guard(
+        "the page keeps both ordinary agents, each in its pane, and no Lead tab",
+        beside && none == 0 && on_page,
+        json!({ "panes": shape(&d), "leadTabs": none, "onPage": on_page }),
+    );
+    let opened = open_lead(&mut shell, &shop, &lead_ws, &first);
+    let (_, d) = shell.wait(SETTLE, |d| composer(d)["text"] != "");
+    let draft = text(composer(&d), "/text");
+    let whole = draft.contains("E2E_OLD one\n- two") && draft.contains("E2E_EMPTIED");
+    let doc = d.to_string().contains("notes/E2E.md");
+    j.guard(
+        "the panel holds both drafts and the attached doc",
+        opened && whole && doc,
+        json!({ "opened": opened, "draft": draft, "doc": doc }),
+    );
+
+    j.step("the app starts again, twice");
+    pump(&mut shell, 2);
+    let moved = saved(&config);
+    let mut shell = shell.reopen(&io, &sandbox);
+    shell.wait(SETTLE, |d| painted(d, &format!("projects:{shop}")));
+    pump(&mut shell, 3);
+    let again = saved(&config);
+    let mut shell = shell.reopen(&io, &sandbox);
+    let opened = open_board(&mut shell, &shop) && open_lead(&mut shell, &shop, &lead_ws, &first);
+    let (same, d) = shell.wait(SETTLE, |d| composer(d)["text"] == draft.as_str());
+    let here = |state: &Value| (state["tabs"][&lead_ws].clone(), state["drafts"].clone());
+    j.guard(
+        "nothing moves a second time",
+        opened && same && here(&moved) == here(&again) && here(&moved) == here(&saved(&config)),
+        json!({
+            "opened": opened, "draft": composer(&d)["text"],
+            "sameFile": here(&moved) == here(&again),
+        }),
+    );
+    shell.quit();
     drop(server);
     j.finish();
 }

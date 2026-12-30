@@ -567,7 +567,7 @@ impl Composer {
     }
 
     pub fn cycle_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Stage> {
-        (self.session.is_none() && self.panel.is_none()).then(|| {
+        self.session.is_none().then(|| {
             let next = MODES
                 .iter()
                 .position(|m| *m == self.stage)

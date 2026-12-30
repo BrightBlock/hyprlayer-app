@@ -1,0 +1,40 @@
+{
+  "scenario": "gpui_lead_ways_in",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "form": {
+              "error": null,
+              "hint": "Attaches a workstream to main in your current checkout. No worktree is created.",
+              "made": true,
+              "mode": "inplace",
+              "opened": true,
+              "picked": true,
+              "ready": true,
+              "submitted": true
+            },
+            "workstreams": [
+              {
+                "folder": true,
+                "lead": true,
+                "mode": "inplace",
+                "title": "Lead Engineer"
+              },
+              {
+                "folder": true,
+                "lead": false,
+                "mode": "inplace",
+                "title": "E2E checkout"
+              }
+            ]
+          },
+          "guard": "both work in the project's main folder, and the new one opens",
+          "ok": true
+        }
+      ],
+      "step": "a My checkout workstream is made in the dialog, beside the Lead's"
+    }
+  ]
+}

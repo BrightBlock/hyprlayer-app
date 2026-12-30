@@ -335,7 +335,9 @@ impl Navigation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if self.workstream(id, cx).is_none() {
+        // WHY: an older version's Lead tab is told from the others once the Leads are listed.
+        let unsorted = self.is_lead_workstream(id, cx) && self.leads.read(cx).last().is_none();
+        if unsorted || self.workstream(id, cx).is_none() {
             return div().into_any_element();
         }
         self.tabs(id);

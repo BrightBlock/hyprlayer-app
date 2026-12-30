@@ -606,10 +606,14 @@ impl LeadDockView {
     pub(crate) fn open_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.threads.update(cx, |threads, cx| threads.close(cx));
         if self.dock.phase == DockPhase::Open {
-            self.dock.focus_chat = true;
-            return self.focus_chat_if_ready(window, cx);
+            return self.focus_chat(window, cx);
         }
         self.lead_go(DockEvent::Expand, window, cx);
+    }
+
+    pub(crate) fn focus_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dock.focus_chat = true;
+        self.focus_chat_if_ready(window, cx);
     }
 
     /// Board height less the docked dock's: where the sliding panel's top starts or ends.
@@ -1648,6 +1652,16 @@ impl LeadDockView {
             .filter(|_| self.dock.mounted())
             .and_then(|chat| Some(kinds::get(SESSION, cx)?.dump(&chat.view, cx)))
             .unwrap_or(serde_json::Value::Null)
+    }
+
+    pub(super) fn panel_dump(&self, cx: &App) -> Option<serde_json::Value> {
+        let chat = self.shown_chat().filter(|_| self.dock.mounted())?;
+        let mut dump = kinds::get(SESSION, cx)?.dump(&chat.view, cx);
+        let fields = dump.as_object_mut()?;
+        let shown = SessionTab::of(&chat.view)?;
+        fields.insert("session".into(), shown.read(cx).session_id().into());
+        fields.insert("past".into(), self.dock.past.is_some().into());
+        Some(dump)
     }
 
     pub(super) fn question_dump(&self, cx: &App) -> Option<String> {

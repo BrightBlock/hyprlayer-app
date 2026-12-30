@@ -1503,6 +1503,10 @@ fn gpui_merge_queue_tour() {
 
     shell.click(&format!("projects-lead:{project}"));
     shell.wait(SETTLE, |d| page(d) == "board");
+    if painted(&shell.dump(), "lead-dock-minimize") {
+        shell.click("lead-dock-minimize");
+        shell.wait(SETTLE, |d| d["shell"]["lead"]["dock"] == "closed");
+    }
     {
         let desktop = shell.desktop.clone();
         let win = shell.window;

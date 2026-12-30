@@ -799,33 +799,7 @@ fn gpui_lead_ask() {
         json!({ "phase": phase(&d) }),
     );
 
-    j.step("on the Lead's own tab the aside is the Lead's: the third segment reads Lead");
     shell.resize(1180.0, 800.0);
-    let lead_ws = text(lead(&shell.dump()), "/workstream");
-    let opened = !lead_ws.is_empty();
-    shell.nav(|n, _, cx| {
-        n.go(Route::workstream(&project, &lead_ws), cx);
-        n.select_agent_tab(&lead_ws, &session, "Lead Engineer", cx);
-    });
-    let (on_lead, d) = shell.wait(SETTLE, |d| {
-        d["shell"]["route"]["workstream"] == lead(d)["workstream"]
-            && d["shell"]["aside"]["changesLabel"] == "Lead"
-            && painted(d, "lead-panel-running")
-    });
-    // Another tab in the same workstream is not the Lead's, so the aside is the changes panel again.
-    shell.chord("tab.new");
-    let (back, after) = shell.wait(SETTLE, |d| {
-        d["shell"]["aside"]["changesLabel"] == "Changes" && !painted(d, "lead-panel-running")
-    });
-    j.guard(
-        "the Lead's tab labels the segment Lead and shows the Lead panel; another tab shows changes",
-        opened && on_lead && back,
-        json!({
-            "onLead": d["shell"]["aside"]["changesLabel"],
-            "running": lead(&d)["running"],
-            "offLead": after["shell"]["aside"]["changesLabel"],
-        }),
-    );
 
     j.step("an agent's PTY spawn opens a background tab here; closed, the sessions button lists it, and one spawned while the link was down is adopted on reconnect");
     let pty_claude = stage_pty_hook_claude(&sandbox, env!("CARGO_BIN_EXE_pty_hook_claude"));

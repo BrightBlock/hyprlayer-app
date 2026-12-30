@@ -8,7 +8,7 @@ use crate::features::session::drafts::{self, Drafts, SavedDrafts};
 use crate::features::session::tab::SessionTab;
 use crate::navigation::{Navigation, Route};
 use crate::tabs::seed::running;
-use crate::tabs::tree::{LEAD_CHAT, PAST_LEAD, SESSION, Tab, TabSpec};
+use crate::tabs::tree::{AttachedDoc, LEAD_CHAT, PAST_LEAD, SESSION, Tab, TabSpec};
 
 const TITLE: &str = "Lead Engineer";
 
@@ -18,6 +18,11 @@ pub struct PastLead {
     pub project: String,
     pub workstream: String,
     pub session: String,
+}
+
+// WHY: older versions kept the Lead's chat in a tab, which can outlive every row that names it.
+pub(crate) fn is_lead_title(spec: &TabSpec) -> bool {
+    spec.kind == SESSION && spec.title == TITLE
 }
 
 fn chat(session: Option<String>) -> TabSpec {
@@ -56,6 +61,7 @@ impl Navigation {
     pub(crate) fn ordinary_tabs(&self, workstream: &str, cx: &App) -> Vec<&Tab> {
         (self.state.tabs.get(workstream).into_iter())
             .flat_map(|t| &t.tabs)
+            .filter(|t| !is_lead_title(&t.spec))
             .filter(|t| {
                 let unstarted = t.spec.kind == SESSION && t.spec.key.is_none();
                 let view = self.built_view(workstream, t.id);
@@ -63,7 +69,7 @@ impl Navigation {
                     || !t.spec.docs.is_empty()
                     || self.drafted(&drafts::tab(workstream, t.id), cx)
                     || (view.and_then(|v| SessionTab::of(&v)))
-                        .is_some_and(|tab| tab.read(cx).holds_draft(cx))
+                        .is_some_and(|tab| tab.read(cx).holds_typed(cx))
             })
             .collect()
     }
@@ -234,11 +240,11 @@ impl Navigation {
         let Some(ws) = lead.workstream_id.as_deref() else {
             return false;
         };
+        let held = self.state.lead_chats.get(ws);
         let view = self.built_view(ws, LEAD_CHAT);
         if let Some(tab) = view.and_then(|v| SessionTab::of(&v)) {
-            return tab.read(cx).holds_draft(cx);
+            return tab.read(cx).holds_typed(cx) || held.is_some_and(|c| !c.docs.is_empty());
         }
-        let held = self.state.lead_chats.get(ws);
         let cleared = (held.and_then(|c| c.key.as_ref())).filter(|id| lead.replaced.contains(id));
         self.holds_lead_draft(ws, held.unwrap_or(&TabSpec::default()), cx)
             || cleared.is_some_and(|id| self.drafted(id, cx))
@@ -259,9 +265,9 @@ impl Navigation {
             let Some(tabs) = self.state.tabs.get_mut(ws) else {
                 continue;
             };
-            let moved = tabs.remove_chats(|s| match &s.key {
-                Some(id) => chats.contains(id),
-                None => s.title == TITLE,
+            // WHY: while the Lead is off the server names no replaced Leads, and only their title tells.
+            let moved = tabs.remove_chats(|s| {
+                is_lead_title(s) || s.key.as_ref().is_some_and(|id| chats.contains(id))
             });
             if moved.is_empty() {
                 continue;
@@ -297,8 +303,11 @@ impl Navigation {
                     .max_by_key(|(id, _)| *id)
             })
             .map(|(_, spec)| spec.clone());
+        let docs: Vec<AttachedDoc> = (unsent.iter().map(|(_, s)| s).chain(&seated))
+            .flat_map(|s| s.docs.clone())
+            .collect();
         let held = self.state.lead_chats.remove(ws);
-        let kept = match unsent.last() {
+        let mut kept = match unsent.last() {
             Some((_, newest)) => {
                 let mut spec = held.unwrap_or_else(|| TabSpec {
                     picks: newest.picks.clone(),
@@ -306,7 +315,6 @@ impl Navigation {
                     ..chat(None)
                 });
                 spec.unbind();
-                (unsent.iter().flat_map(|(_, s)| s.docs.clone())).for_each(|d| spec.attach_doc(d));
                 Some(spec)
             }
             None => held.or(seated.map(|s| TabSpec {
@@ -315,6 +323,9 @@ impl Navigation {
                 ..s
             })),
         };
+        if let Some(spec) = &mut kept {
+            docs.iter().for_each(|d| spec.attach_doc(d.clone()));
+        }
         if let Some(spec) = kept {
             self.state.lead_chats.insert(ws.to_string(), spec);
         }

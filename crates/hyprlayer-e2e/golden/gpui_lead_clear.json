@@ -67,33 +67,11 @@
             "shown": true,
             "stopped": true
           },
-          "guard": "it resumes its conversation, in the tab that shows it",
+          "guard": "it resumes its conversation, in the panel that shows it",
           "ok": true
         }
       ],
       "step": "the Lead is only stopped, then messaged"
-    },
-    {
-      "guards": [
-        {
-          "evidence": {
-            "bound": true,
-            "confirmed": true,
-            "empty": true,
-            "heard": {
-              "launches": [
-                false
-              ],
-              "new": 1,
-              "old": 0
-            },
-            "oneTab": true
-          },
-          "guard": "the tab holds a new Lead, not a plain agent and not the old conversation",
-          "ok": true
-        }
-      ],
-      "step": "the chat is cleared in the Lead's own tab, and the next message is typed there"
     },
     {
       "guards": [
@@ -107,7 +85,8 @@
               ],
               "letters": 1,
               "oldLaunches": [
-                false
+                false,
+                true
               ]
             }
           },

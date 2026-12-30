@@ -337,6 +337,7 @@ impl LeadDockView {
             "drawer": chat["composer"]["drawer"],
             "composer": chat["composer"]["text"],
             "hint": chat["composer"]["hint"],
+            "view": self.panel_dump(cx),
             "busy": self.lead_model(cx).and_then(|m| {
                 m.read(cx).entry().map(|e| crate::features::session::store::is_busy(&e.view))
             }),

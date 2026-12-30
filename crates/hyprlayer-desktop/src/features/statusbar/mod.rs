@@ -221,7 +221,9 @@ impl Navigation {
         };
         let workstream = (!practice).then(|| self.scripts_workstream(cx)).flatten();
         let sessions = (!practice)
-            .then(|| crate::features::session_extras::sessions::button(workstream.as_deref(), cx))
+            .then(|| {
+                crate::features::session_extras::sessions::button(self, workstream.as_deref(), cx)
+            })
             .flatten();
         let server_label = self.bar_shows(Drops::ServerLabel);
         let server = tracked(

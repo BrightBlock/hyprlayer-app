@@ -890,6 +890,11 @@ impl SessionTab {
         self.clearing.is_some() || (self.leads() && replaced)
     }
 
+    // WHY: `holds_draft` reads the tab's docs from `Navigation`, which can't be read while it updates.
+    pub fn holds_typed(&self, cx: &App) -> bool {
+        self.composer(cx).is_none_or(|c| c.read(cx).holds_typed(cx))
+    }
+
     pub fn holds_draft(&self, cx: &App) -> bool {
         self.composer(cx)
             .is_none_or(|c| c.read(cx).holds_unsent(cx))

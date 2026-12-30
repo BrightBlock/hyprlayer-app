@@ -45,7 +45,7 @@ use crate::features::archive::ArchivePanel;
 use crate::features::board::BoardView;
 use crate::features::dashboard::{self, Dashboard};
 use crate::features::hosts::{Hosts, HostsEvent};
-use crate::features::lead::chat::PastLead;
+use crate::features::lead::chat::{PastLead, is_lead_title};
 use crate::features::lead::phase::{DockEvent, DockPhase};
 use crate::features::lead::reviews::LeadReviews;
 use crate::features::lead::{LeadDockOverlay, LeadDockProps, LeadDockView};
@@ -672,6 +672,7 @@ impl Navigation {
             cx.observe(&archived, |_, _, cx| cx.notify()),
             cx.observe(&leads, |this, _, cx| {
                 this.take_lead_tabs(cx);
+                this.leave_lead_page(cx);
                 cx.notify();
             }),
             cx.observe(&hosts, |this, hosts, cx| {
@@ -1244,7 +1245,8 @@ impl Navigation {
 
     fn sync_sessions_follow(&self, cx: &mut Context<Self>) {
         let ws = self.scripts_workstream(cx);
-        session_extras::sessions::follow(ws.as_deref(), cx);
+        // WHY: a pick in the sessions list changes the route while that list updates.
+        cx.defer(move |cx| session_extras::sessions::follow(ws.as_deref(), cx));
     }
 
     pub(crate) fn in_practice(&self, cx: &App) -> bool {
@@ -1480,11 +1482,21 @@ impl Navigation {
 
     /// `tabs`, for a tab about to open: a Lead's workstream gets no default agent beside it.
     fn tabs_to_open(&mut self, workstream: &str, cx: &App) -> &mut WsTabs {
-        let first = match self.is_lead_workstream(workstream, cx) {
-            true => WsTabs::blank,
-            false => WsTabs::default,
-        };
-        (self.state.tabs.entry(workstream.to_string())).or_insert_with(first)
+        if !self.is_lead_workstream(workstream, cx) {
+            return self.tabs(workstream);
+        }
+        // WHY: a saved workstream with no tabs loads with a default agent.
+        let bare =
+            self.route.item() != Some(workstream) && !self.holds_ordinary_tab(workstream, cx);
+        let tabs = (self.state.tabs.entry(workstream.to_string())).or_insert_with(WsTabs::blank);
+        let defaults = (tabs.tabs.iter())
+            .filter(|t| bare && !is_lead_title(&t.spec) && t.spec.key.is_none())
+            .map(|t| t.id)
+            .collect::<Vec<_>>();
+        for id in defaults {
+            tabs.close_even_last(id);
+        }
+        tabs
     }
 
     /// An open tab's saved spec, or the Lead's chat's in the board's panel.
@@ -2309,12 +2321,14 @@ impl Navigation {
             (None, _) if expanded => self.lead_go(DockEvent::Minimize, window, cx),
             (None, _) => self.open_lead_chat(window, cx),
             (Some(_), _) => {
-                let board = Route::project(&path);
-                self.go(board.clone(), cx);
-                if self.route == board {
-                    self.lead_return = true;
-                    self.open_lead_chat(window, cx);
+                let Some(ws) = self.lead_for(&path, cx).and_then(|l| l.workstream_id) else {
+                    return;
+                };
+                if self.state.lead_panel_hidden {
+                    self.set_lead_panel_hidden(false, cx);
                 }
+                self.show_lead(&ws, None, cx);
+                self.lead_return = self.route.item().is_none();
             }
         }
     }
@@ -2667,6 +2681,11 @@ impl Render for Navigation {
                     .unwrap_or_else(|| nav.read(cx).focus.clone());
                 if !focus.is_focused(window) {
                     focus.focus(window, cx);
+                }
+                let chat = refocus && !nav.read(cx).in_practice(cx);
+                if chat && nav.read(cx).lead_main_workstream(cx).is_some() {
+                    let dock = nav.read(cx).lead_dock.clone();
+                    dock.update(cx, |d, cx| d.focus_chat(window, cx));
                 }
             });
         }
