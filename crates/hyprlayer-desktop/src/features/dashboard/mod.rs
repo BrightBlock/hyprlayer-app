@@ -134,7 +134,6 @@ pub struct Dashboard {
     shown: Option<Home>,
     first_run: Option<FirstRun>,
     last_setup_steps: Option<Vec<String>>,
-    art: first_run::Art,
     recents: Entity<Recents>,
     /// The open Discover dialog, for the dump.
     discover: Option<WeakEntity<Discover>>,
@@ -236,7 +235,6 @@ impl Dashboard {
             shown: None,
             first_run: None,
             last_setup_steps: None,
-            art: first_run::Art::default(),
             recents,
             discover: None,
             _nav,
@@ -555,9 +553,8 @@ impl Render for Dashboard {
                     setup_steps,
                 }
             });
-        self.art.release(first.is_some(), window);
         if let Some(first) = first {
-            let el = self.first_run(&first, t, cx);
+            let el = self.first_run(&first, t);
             (self.shown, self.first_run) = (None, Some(first));
             return el;
         }

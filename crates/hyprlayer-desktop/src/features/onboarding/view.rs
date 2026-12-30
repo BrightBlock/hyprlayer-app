@@ -1,15 +1,15 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, Context, Div, ElementId, Entity, FontWeight, Hsla, InteractiveElement as _,
-    IntoElement, MouseButton, ParentElement as _, Render, Rgba, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Transformation, Window, div, linear_color_stop,
-    linear_gradient, relative, size, svg,
+    AnyElement, App, Context, Div, ElementId, Entity, FontWeight, InteractiveElement as _,
+    IntoElement, MouseButton, ParentElement as _, Render, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Window, div, svg,
 };
 use gpui_component::TitleBar;
 use hyprlayer_client::hosts::Target;
 use hyprlayer_client::setup::{SetupStep, is_last_step, show_back, step_done};
 use hyprlayer_core::Harness;
 use hyprlayer_ui::art;
+use hyprlayer_ui::blank::{self, Blank, Drawing};
 use hyprlayer_ui::brand::Brand;
 use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
 use hyprlayer_ui::scale::{BASE_REM, zpx};
@@ -31,18 +31,6 @@ pub(super) struct Shell {
     pub(super) show_hint: bool,
 }
 
-fn mix(a: Hsla, b: Hsla, p: f32) -> Hsla {
-    let (a, b) = (Rgba::from(a), Rgba::from(b));
-    let m = |x: f32, y: f32| x * p + y * (1.0 - p);
-    Rgba {
-        r: m(a.r, b.r),
-        g: m(a.g, b.g),
-        b: m(a.b, b.b),
-        a: 1.0,
-    }
-    .into()
-}
-
 pub(super) fn brand_for(harness: Harness) -> Brand {
     match harness {
         Harness::Claude => Brand::Claude,
@@ -52,61 +40,15 @@ pub(super) fn brand_for(harness: Harness) -> Brand {
     }
 }
 
-fn blank_art(step: SetupStep, unsupported: bool, t: Tokens) -> Div {
-    let (path, mirror) = if unsupported {
-        (art::SESSION, false)
-    } else {
-        match step {
-            SetupStep::Clis => (art::SESSION, false),
-            SetupStep::Lead => (art::LIBRARY, false),
-            SetupStep::Thoughts => (art::FIRST_RUN, true),
-        }
-    };
-    let ink = mix(t.ink, t.surface, 0.88);
-    let faded = t.surface.opacity(0.8);
-    div()
-        .absolute()
-        .inset_0()
-        .overflow_hidden()
-        .child(
-            svg()
-                .absolute()
-                .left_0()
-                .bottom_0()
-                .w_full()
-                .aspect_ratio(1440.0 / 940.0)
-                .path(path)
-                .text_color(ink)
-                .when(mirror, |s| {
-                    s.with_transformation(Transformation::scale(size(-1.0, 1.0)))
-                }),
-        )
-        .child(
-            div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .left_0()
-                .w(relative(0.5))
-                .bg(linear_gradient(
-                    90.0,
-                    linear_color_stop(t.surface, 0.6),
-                    linear_color_stop(faded, 1.0),
-                )),
-        )
-        .child(
-            div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .left(relative(0.5))
-                .w(relative(0.5))
-                .bg(linear_gradient(
-                    90.0,
-                    linear_color_stop(faded, 0.0),
-                    linear_color_stop(t.surface.opacity(0.0), 0.52),
-                )),
-        )
+fn drawing(step: SetupStep, unsupported: bool) -> (Drawing, f32) {
+    const NARROW: f32 = 500.0;
+    const WIDE: f32 = 568.0;
+    match step {
+        _ if unsupported => (blank::TRAIN, NARROW),
+        SetupStep::Clis => (blank::STATION, WIDE),
+        SetupStep::Lead => (blank::TRACKS, WIDE),
+        SetupStep::Thoughts => (blank::TRAIN, NARROW),
+    }
 }
 
 pub(super) fn card(t: Tokens) -> Div {
@@ -571,6 +513,7 @@ impl Render for Onboarding {
             }
         };
         let content = self.render_shell(shell, cx);
+        let (drawing, width) = drawing(self.step, self.unsupported);
         tracked(
             "setup",
             div()
@@ -585,26 +528,10 @@ impl Render for Onboarding {
                 .child(self.render_frame(window, cx))
                 .child(
                     div()
-                        .id("setup-body")
                         .relative()
                         .flex_1()
                         .min_h_0()
-                        .flex()
-                        .flex_col()
-                        .overflow_y_scroll()
-                        .bg(t.surface)
-                        .child(blank_art(self.step, self.unsupported, t))
-                        .child(
-                            div()
-                                .relative()
-                                .flex_none()
-                                .my_auto()
-                                .w(zpx(760.0))
-                                .max_w_full()
-                                .px(gpui::px(96.0))
-                                .py(zpx(20.0))
-                                .child(content),
-                        ),
+                        .child(Blank::new("setup-body", drawing, content).width(width)),
                 ),
         )
     }

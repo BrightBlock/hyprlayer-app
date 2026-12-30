@@ -429,7 +429,10 @@ fn gpui_onboarding() {
 
     #[cfg(feature = "render-capture")]
     if let Ok(mode) = std::env::var("HYPRLAYER_CAPTURE_ONBOARDING")
-        && matches!(mode.as_str(), "only" | "lead" | "changed" | "phase5")
+        && matches!(
+            mode.as_str(),
+            "only" | "lead" | "changed" | "phase5" | "blanks"
+        )
     {
         capture::run(&io, mode.as_str());
         return;
@@ -2489,8 +2492,23 @@ mod capture {
 
     impl HeadlessShell {
         fn open(io: &Io, sandbox: &Sandbox, proxy_name: &str, width: f32, height: f32) -> Self {
+            Self::open_hiding(io, sandbox, proxy_name, width, height, &[], None)
+        }
+
+        fn open_hiding(
+            io: &Io,
+            sandbox: &Sandbox,
+            proxy_name: &str,
+            width: f32,
+            height: f32,
+            hidden: &[&str],
+            omarchy: Option<PathBuf>,
+        ) -> Self {
             let proxy_dir = sandbox.root.join(proxy_name);
             let proxy = Proxy::start(io.handle(), &proxy_dir, sandbox.socket());
+            if !hidden.is_empty() {
+                proxy.hide_features(hidden);
+            }
             let dir = sandbox.root.join(format!("capture-{proxy_name}"));
             let paths = AppPaths {
                 config: dir.join("config"),
@@ -2499,6 +2517,7 @@ mod capture {
             };
             let config = Config {
                 setup_gate: true,
+                omarchy,
                 ..Config::new(
                     "ai.brightblock.hyprlayer.e2e".into(),
                     paths,
@@ -2589,6 +2608,76 @@ mod capture {
             });
             self.cx.run_until_parked();
             self.dump();
+        }
+
+        fn save_theme(&mut self, out: &Path, theme: &str) {
+            self.save(out, &format!("theme-{theme}-train"));
+            self.click("setup-back");
+            self.wait(SETTLE, |d| step(d) == 2 && painted(d, "setup-next"));
+            self.save(out, &format!("theme-{theme}-tracks"));
+        }
+
+        fn save_blank(&mut self, out: &Path, name: &str, (w, h): (f32, f32)) {
+            use hyprlayer_desktop::appearance::TextSize;
+            self.save_pair(out, &format!("{name}-{w}"));
+            if h > 620.0 {
+                return;
+            }
+            let nav = self
+                .cx
+                .read_entity(&self.desktop, |d, _| d.navigation.clone());
+            for (size, picture) in [
+                (TextSize::Larger, Some("larger-text")),
+                (TextSize::Default, None),
+            ] {
+                self.cx
+                    .update_entity(&nav, |n, cx| n.set_appearance(|a| a.text_size = size, cx));
+                self.cx.run_until_parked();
+                self.dump();
+                if let Some(picture) = picture {
+                    self.save(out, &format!("{name}-{w}-{picture}"));
+                }
+            }
+        }
+
+        fn drag_sidebar(&mut self, by: f32) {
+            use gpui::{Modifiers, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
+            self.dump();
+            let from = self
+                .cx
+                .update(|cx| Tracker::find(cx, "sidebar-resize"))
+                .expect("sidebar handle")
+                .center();
+            let at = |x: f32| gpui::point(from.x + px(x), from.y);
+            let held = |x: f32| {
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position: at(x),
+                    pressed_button: Some(MouseButton::Left),
+                    modifiers: Modifiers::default(),
+                })
+            };
+            for event in [
+                PlatformInput::MouseDown(MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: from,
+                    click_count: 1,
+                    ..Default::default()
+                }),
+                held(4.0),
+                held(by),
+                held(by),
+                PlatformInput::MouseUp(MouseUpEvent {
+                    button: MouseButton::Left,
+                    position: at(by),
+                    click_count: 1,
+                    ..Default::default()
+                }),
+            ] {
+                let _ = self.cx.update_window(self.window.into(), |_, window, cx| {
+                    window.dispatch_event(event, cx)
+                });
+                self.dump();
+            }
         }
 
         fn assert_layout_fits(&mut self, label: &str, check_footer_vertical: bool) {
@@ -2683,7 +2772,170 @@ mod capture {
         }
     }
 
+    const BLANK_SIZES: [(f32, f32); 3] = [(1180.0, 620.0), (1440.0, 900.0), (1920.0, 1080.0)];
+
+    fn go(sh: &mut HeadlessShell, route: hyprlayer_desktop::navigation::Route) {
+        let nav = sh.cx.read_entity(&sh.desktop, |d, _| d.navigation.clone());
+        sh.cx.update_entity(&nav, |n, cx| n.go(route, cx));
+    }
+
+    fn blank_setup(io: &Io, out: &Path) {
+        let sb = Sandbox::new();
+        std::fs::remove_file(sb.cli_config()).expect("remove CLI config");
+        sb.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
+        let cli = StandInSetupCli::stage(&sb, "1.6.6");
+        cli.write_status(
+            "status",
+            &["claude", "codex", "opencode", "antigravity"],
+            json!([]),
+        );
+        set_override_in_settings(&sb, "hyprlayer", &cli.bin);
+        set_lead_harness_in_settings(&sb, Some("claude"));
+        let _srv = io.handle().block_on(Server::start(&sb));
+        for (w, h) in BLANK_SIZES {
+            let mut sh = HeadlessShell::open(io, &sb, &format!("b-{w}"), w, h);
+            sh.wait(SETTLE, |d| {
+                step(d) == 3 && setup(d)["state"]["user"] != json!("")
+            });
+            sh.save_blank(out, "setup-3-thoughts", (w, h));
+            sh.click("setup-back");
+            sh.wait(SETTLE, |d| step(d) == 2 && painted(d, "setup-next"));
+            sh.save_blank(out, "setup-2-lead", (w, h));
+            sh.click("setup-back");
+            sh.wait(SETTLE, |d| step(d) == 1 && painted(d, "setup-next"));
+            sh.save_blank(out, "setup-1-clis", (w, h));
+            if h == 620.0 {
+                sh.set_zoom(4);
+                sh.save_pair(out, "setup-1-clis-1180-most-zoom");
+                sh.set_zoom(0);
+            }
+            sh.click("setup-exit");
+            sh.wait(SETTLE, |d| {
+                d["setup"].is_null() && painted(d, "firstrun:finish-setup")
+            });
+            sh.save_blank(out, "home-first-run", (w, h));
+            if h == 620.0 {
+                sh.set_zoom(4);
+                sh.save_pair(out, "home-first-run-1180-most-zoom");
+            }
+            drop(sh);
+            let mut sh = HeadlessShell::open_hiding(
+                io,
+                &sb,
+                &format!("bo-{w}"),
+                w,
+                h,
+                &["setup_status"],
+                None,
+            );
+            sh.wait(SETTLE, |d| painted(d, "setup-update-server"));
+            sh.save_blank(out, "setup-0-update-server", (w, h));
+        }
+        for mode in [
+            ThemeMode::Claude,
+            ThemeMode::Cobalt,
+            ThemeMode::Matrix,
+            ThemeMode::Solarized,
+        ] {
+            let mut sh = HeadlessShell::open(io, &sb, &format!("b-{mode:?}"), 1440.0, 900.0);
+            sh.wait(SETTLE, |d| step(d) == 3);
+            sh.set_theme(mode);
+            sh.save_theme(out, &format!("{mode:?}"));
+        }
+        for (i, name) in [
+            "white",
+            "vantablack",
+            "solitude",
+            "tokyo-night",
+            "catppuccin-latte",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let dir = sb.root.join(format!("omarchy-{name}"));
+            std::fs::create_dir_all(dir.join("theme")).expect("stage the Omarchy dir");
+            std::fs::copy(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("fixtures/omarchy")
+                    .join(name)
+                    .join("colors.toml"),
+                dir.join("theme/colors.toml"),
+            )
+            .expect("copy the palette");
+            std::fs::write(dir.join("theme.name"), name).expect("name the theme");
+            let mut sh = HeadlessShell::open_hiding(
+                io,
+                &sb,
+                &format!("b-{i}"),
+                1440.0,
+                900.0,
+                &[],
+                Some(dir),
+            );
+            sh.wait(SETTLE, |d| step(d) == 3);
+            sh.save_theme(out, &format!("omarchy-{name}"));
+        }
+    }
+
+    fn blank_pages(io: &Io, out: &Path) {
+        use hyprlayer_desktop::navigation::Route;
+        let sb = Sandbox::new();
+        sb.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
+        let repo = sb.fixture_repo("demo", &[("README.md", "# demo\n")]);
+        let folder = sb.root.join("notes-folder");
+        std::fs::create_dir_all(&folder).expect("create the folder project");
+        let srv = io.handle().block_on(Server::start(&sb));
+        let client = srv.client();
+        let mut j = Journey::new("capture-blank-pages", &sb);
+        let project = io
+            .handle()
+            .block_on(onboard_and_import(&mut j, &client, &sb, &repo));
+        let folder = folder.display().to_string();
+        let mut sh = HeadlessShell::open(io, &sb, "b-imp", 1440.0, 900.0);
+        sh.wait(SETTLE, |d| painted(d, "rail-library"));
+        let nav = sh.cx.read_entity(&sh.desktop, |d, _| d.navigation.clone());
+        let picked = folder.clone();
+        let window = sh.window;
+        let _ = sh.cx.update_window(window.into(), |_, window, cx| {
+            nav.update(cx, |n, cx| n.import_project(picked, window, cx))
+        });
+        sh.wait(SETTLE, |d| painted(d, "board-blank-new"));
+        drop(sh);
+        for (w, h) in BLANK_SIZES {
+            let mut sh = HeadlessShell::open(io, &sb, &format!("b-{w}"), w, h);
+            sh.wait(SETTLE, |d| painted(d, "rail-library"));
+            for (name, path) in [("worktree", &project), ("folder", &folder)] {
+                go(&mut sh, Route::project(path));
+                sh.wait(SETTLE, |d| {
+                    d["shell"]["route"]["project"] == json!(path) && painted(d, "board-blank-new")
+                });
+                sh.save_blank(out, &format!("board-{name}"), (w, h));
+            }
+            go(&mut sh, Route::Library);
+            sh.wait(SETTLE, |d| painted(d, "library-blank-new"));
+            sh.save_blank(out, "library", (w, h));
+            if h == 620.0 {
+                sh.set_zoom(4);
+                sh.save_pair(out, "library-1180-most-zoom");
+                sh.set_zoom(0);
+                go(&mut sh, Route::project(&project));
+                sh.wait(SETTLE, |d| painted(d, "board-blank-new"));
+                sh.drag_sidebar(104.0);
+                sh.save_pair(out, "board-worktree-1180-narrow-pane");
+                sh.set_zoom(4);
+                sh.save_pair(out, "board-worktree-1180-most-zoom");
+            }
+        }
+    }
+
     pub fn run(io: &Io, mode: &str) {
+        if mode == "blanks" {
+            let out =
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/e2e/blank-screens");
+            blank_setup(io, &out);
+            blank_pages(io, &out);
+            return;
+        }
         let lead_only = mode == "lead";
         let changed_only = mode == "changed";
         let phase5_only = mode == "phase5";
