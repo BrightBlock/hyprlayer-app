@@ -48,6 +48,7 @@ use menus::{MODES, Menu, Popup};
 pub(crate) use menus::{mode_icon, mode_tone};
 
 pub(crate) const LEAD_HINT: &str = "Ask the Lead to start, check or land work…";
+pub(crate) const LEAD_OFF: &str = "lead_disabled";
 
 /// Called while the composer is updated, so it is handed the stage rather than reading it.
 pub type LaunchFor = std::rc::Rc<dyn Fn(Stage, &App) -> Option<Launch>>;
@@ -241,6 +242,7 @@ impl Composer {
                 }),
                 cx.observe(&slash, |_, _, cx| cx.notify()),
                 cx.observe_in(&settings, window, |this, _, window, cx| {
+                    this.forget_lead_off(cx);
                     this.follow_hint(window, cx);
                     cx.notify();
                 }),
@@ -423,6 +425,12 @@ impl Composer {
     pub fn set_panel(&mut self, panel: Option<Panel>, window: &mut Window, cx: &mut Context<Self>) {
         self.panel = panel;
         self.follow_hint(window, cx);
+    }
+
+    fn forget_lead_off(&mut self, cx: &App) {
+        let settings = self.settings.read(cx).last();
+        let on = settings.is_some_and(|s| s.agent_control.lead().enabled);
+        self.error.take_if(|e| on && e.code == LEAD_OFF);
     }
 
     fn follow_hint(&mut self, window: &mut Window, cx: &mut Context<Self>) {

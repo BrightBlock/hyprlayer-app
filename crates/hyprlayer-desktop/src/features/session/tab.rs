@@ -282,8 +282,7 @@ pub struct SessionTab {
     restoring: Option<Task<()>>,
     /// The handoff this tab last asked to attach, so a re-render doesn't ask again.
     attached: Option<String>,
-    /// The Lead that replaced this tab's, as last shown.
-    successor: Option<String>,
+    replaced: bool,
     clearing: Option<Clearing>,
     _composer: Vec<Subscription>,
     _sessions: Subscription,
@@ -322,9 +321,9 @@ impl SessionTab {
             this.settle_clear(window, cx);
             this.leave_old_seat(window, cx);
             cx.defer_in(window, Self::follow_seat);
-            let successor = this.successor(cx);
-            if this.successor != successor {
-                this.successor = successor;
+            let replaced = this.is_replaced(cx);
+            if this.replaced != replaced {
+                this.replaced = replaced;
                 cx.notify();
             }
         });
@@ -340,7 +339,7 @@ impl SessionTab {
             pending: None,
             restoring: None,
             attached: None,
-            successor: None,
+            replaced: false,
             clearing: None,
             _composer: Vec::new(),
             _sessions: sessions,
@@ -348,7 +347,7 @@ impl SessionTab {
             _leads: leads,
             _model: Vec::new(),
         };
-        this.successor = this.successor(cx);
+        this.replaced = this.is_replaced(cx);
         this.build(!this.in_panel(), window, cx);
         cx.defer_in(window, Self::follow_seat);
         this
@@ -370,11 +369,10 @@ impl SessionTab {
         self.session.as_ref()
     }
 
-    fn successor(&self, cx: &App) -> Option<String> {
-        let id = self.session_id()?;
-        let leads = self.shared.leads.read(cx).last()?;
-        let lead = leads.iter().find(|l| l.replaced.iter().any(|r| r == id))?;
-        lead.session_id.clone()
+    fn is_replaced(&self, cx: &App) -> bool {
+        let leads = self.shared.leads.read(cx).last();
+        (self.session_id().zip(leads))
+            .is_some_and(|(id, leads)| leads.iter().any(|l| l.replaced.iter().any(|r| r == id)))
     }
 
     fn replaced_notice(&self, cx: &App) -> AnyElement {
@@ -1541,7 +1539,7 @@ impl Render for SessionTab {
             .into_any_element(),
             (None, None) => self.fallback.clone().into_any_element(),
         };
-        let replaced = self.successor.is_some() && !self.leads();
+        let replaced = self.replaced && !self.leads();
         let notice = replaced.then(|| self.replaced_notice(cx));
         let body = match notice {
             Some(notice) => div()

@@ -1984,6 +1984,113 @@ fn gpui_lead_ways_in() {
             "draft": composer(&d)["text"],
         }),
     );
+
+    j.step("the past Lead is read from the sessions list and left again, twice each way");
+    let backs = [
+        "lead-replaced:open",
+        "lead-replaced:open",
+        row.as_str(),
+        row.as_str(),
+    ];
+    let lefts: Vec<Value> = (backs.iter())
+        .map(|back| {
+            let read = picked_in_sessions(&mut shell, &listed_row)
+                && shell
+                    .wait(SETTLE, |d| {
+                        panel(d)["session"] == first.as_str() && painted(d, "lead-replaced:open")
+                    })
+                    .0;
+            pump(&mut shell, 1);
+            let left = shell.click(back)
+                && shell
+                    .wait(SETTLE, |d| {
+                        panel(d)["session"] == second.as_str() && panel(d)["past"] == false
+                    })
+                    .0;
+            pump(&mut shell, 1);
+            let text = format!("{}z", text(composer(&shell.dump()), "/text"));
+            shell.key("z");
+            let (typed, _) = shell.wait(Duration::from_secs(5), |d| {
+                composer(d)["text"] == text.as_str()
+            });
+            json!({ "read": read, "left": left, "typed": typed })
+        })
+        .collect();
+    let landed = json!({ "read": true, "left": true, "typed": true });
+    j.guard(
+        "by its button or the sidebar row, typing lands in the current Lead's draft with no click",
+        lefts.iter().all(|l| *l == landed),
+        json!({ "byButton": lefts[..2], "bySidebarRow": lefts[2..] }),
+    );
+
+    j.step("the chat just cleared is read before any new Lead starts");
+    let draft = text(composer(&shell.dump()), "/text");
+    let second_gone = clear(&mut shell) && emptied(&mut shell, &second, &draft);
+    let picked = picked_in_sessions(&mut shell, &format!("sessions:{second}"));
+    let (read, d) = shell.wait(SETTLE, |d| {
+        panel(d)["session"] == second.as_str() && lead(d)["reply"].is_string()
+    });
+    let notice = painted(&d, "lead-replaced:open");
+    let header = text(lead(&d), "/reply").starts_with("counter is");
+    let unseated = seated(&d).is_none();
+    let back = shell.click("lead-replaced:open")
+        && shell
+            .wait(SETTLE, |d| {
+                panel(d)["past"] == false && blank_text(d) == draft
+            })
+            .0;
+    pump(&mut shell, 1);
+    shell.key("z");
+    let (typed, _) = shell.wait(Duration::from_secs(5), |d| {
+        blank_text(d) == format!("{draft}z")
+    });
+    j.guard(
+        "it says it was replaced, its header shows its own reply, and the button goes back to the draft",
+        second_gone && picked && read && unseated && notice && header && back && typed,
+        json!({
+            "cleared": second_gone, "picked": picked, "read": read, "noLeadYet": unseated,
+            "notice": notice, "header": header, "back": back, "typed": typed,
+        }),
+    );
+
+    j.step("the Lead is turned off, asked from the panel and the ask bar, and turned on again");
+    let lead_on = async |j: &mut Journey, on: bool| {
+        update_settings(j, &client, |s| {
+            let mut lead = s.agent_control.lead();
+            lead.enabled = on;
+            s.agent_control.lead = Some(lead);
+        })
+        .await
+    };
+    io.handle().block_on(lead_on(&mut j, false));
+    shell.key("enter");
+    let (panel_said, _) = shell.wait(SETTLE, |d| composer(d)["error"].is_string());
+    shell.click("lead-dock-minimize");
+    shell.wait(SETTLE, |d| lead(d)["dock"] == "closed");
+    ask(&mut shell, "E2E_BAR");
+    let (bar_said, d) = shell.wait(SETTLE, |d| lead(d)["error"].is_object());
+    let code = lead(&d)["error"]["code"].clone();
+    io.handle().block_on(lead_on(&mut j, true));
+    let (bar_clear, d) = shell.wait(SETTLE, |d| lead(d)["error"].is_null());
+    let bar_text = lead(&d)["ask"].clone();
+    let opened = shell.click("lead-dock-expand");
+    let (panel_clear, _) = shell.wait(SETTLE, |d| {
+        blank_text(d) == format!("{draft}z") && composer(d)["error"].is_null()
+    });
+    j.guard(
+        "both say it is off, and stop saying so once it is on, with their texts kept",
+        panel_said
+            && bar_said
+            && code == "lead_disabled"
+            && bar_clear
+            && bar_text == "E2E_BAR"
+            && opened
+            && panel_clear,
+        json!({
+            "panelSaid": panel_said, "barSaid": code, "barClear": bar_clear, "barText": bar_text,
+            "opened": opened, "panelClear": panel_clear,
+        }),
+    );
     shell.quit();
     drop(server);
     j.finish();

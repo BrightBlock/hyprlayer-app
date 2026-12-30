@@ -407,7 +407,10 @@ impl LeadDockView {
     }
 
     fn focus_chat_if_ready(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // WHY: until a past Lead's chat is built, the shown one is the chat being left.
+        let shown = self.dock.past.is_some() == self.props.past.is_some();
         if self.dock.focus_chat
+            && shown
             && self.dock.phase == DockPhase::Open
             && let Some(chat) = self.shown_chat().map(|c| c.view.clone())
             && let Some(kind) = kinds::get(SESSION, cx)
@@ -442,6 +445,9 @@ impl LeadDockView {
     pub(crate) fn sync(&mut self, props: LeadDockProps, cx: &mut Context<Self>) {
         if self.props != props {
             let left = self.props.project != props.project;
+            if self.props.past != props.past {
+                self.dock.past = None;
+            }
             self.props = props;
             if left {
                 self.finish_motion(cx);
@@ -809,6 +815,11 @@ impl LeadDockView {
         latest_reply(self.lead_model(cx)?.read(cx))
     }
 
+    pub(super) fn shown_reply(&self, cx: &App) -> Option<String> {
+        let shown = SessionTab::of(&self.shown_chat()?.view)?;
+        latest_reply(shown.read(cx).model()?.read(cx))
+    }
+
     /// `isWorking` from the open model, else the listed row's flag.
     fn lead_working(&self, lead: &LeadView, cx: &App) -> bool {
         let row = || {
@@ -888,14 +899,23 @@ impl LeadDockView {
         } else {
             DockEvent::Expand
         };
-        let reply = self.lead_reply(cx);
-        let working = self.lead_working(lead, cx);
-        let age = match (&reply, working) {
+        let past = expanded && self.dock.past.is_some();
+        let reply = match past {
+            true => self.shown_reply(cx),
+            false => self.lead_reply(cx),
+        };
+        let working = !past && self.lead_working(lead, cx);
+        let age = match (&reply, working || past) {
             (Some(_), false) => self.lead_last_active(lead, cx).map(compact_age),
             _ => None,
         }
         .unwrap_or_default();
-        let line = header_line(lead.summary.as_deref(), reply.as_deref(), &age, t);
+        let line = header_line(
+            lead.summary.as_deref().filter(|_| !past),
+            reply.as_deref(),
+            &age,
+            t,
+        );
         let prefix = if expanded {
             "lead-dock-panel"
         } else {
