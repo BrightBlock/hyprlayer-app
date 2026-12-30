@@ -40,7 +40,7 @@ use crate::features::scripts::Scripts;
 use crate::features::session::model::SessionModel;
 use crate::features::session::question::Question;
 use crate::features::session::store;
-use crate::features::session::tab::SessionTab;
+use crate::features::session::tab::{LeadAtClear, SessionTab};
 use crate::navigation::{LeadQueue, Navigation, Route};
 use crate::query::{Query, fetch};
 use crate::services::Services;
@@ -238,9 +238,16 @@ fn spinner(t: Tokens) -> impl IntoElement {
     hyprlayer_ui::icon::spinner_with_stroke(Size::Xs, "1.5", t.ink_dim)
 }
 
+#[derive(Default, serde::Serialize)]
+pub(super) struct HeaderText {
+    summary: Option<String>,
+    reply: Option<String>,
+    age: Option<String>,
+}
+
 /// "Lead: <reply> · 3m", the summary in its place once the server has one.
-fn header_line(summary: Option<&str>, reply: Option<&str>, age: &str, t: Tokens) -> StyledText {
-    let Some(reply) = reply else {
+fn header_line(line: &HeaderText, t: Tokens) -> StyledText {
+    let Some(reply) = &line.reply else {
         return StyledText::new("No replies yet");
     };
     let dim = HighlightStyle {
@@ -249,7 +256,7 @@ fn header_line(summary: Option<&str>, reply: Option<&str>, age: &str, t: Tokens)
     };
     let mut text = String::new();
     let mut marks = Vec::new();
-    match summary {
+    match &line.summary {
         Some(summary) => text.push_str(summary),
         None => {
             text.push_str("Lead:");
@@ -258,7 +265,7 @@ fn header_line(summary: Option<&str>, reply: Option<&str>, age: &str, t: Tokens)
             text.push_str(reply);
         }
     }
-    if !age.is_empty() {
+    if let Some(age) = &line.age {
         let from = text.len();
         text.push_str(&format!(" · {age}"));
         marks.push((from..text.len(), dim));
@@ -554,7 +561,7 @@ impl LeadDockView {
         here.then(|| SessionTab::of(&chat.view)).flatten()
     }
 
-    fn shows_emptied(&self, lead: &LeadView, cx: &App) -> bool {
+    pub(super) fn shows_emptied(&self, lead: &LeadView, cx: &App) -> bool {
         self.chat_tab(lead).is_some_and(|tab| {
             let tab = tab.read(cx);
             tab.emptied_lead() || tab.is_clearing(lead)
@@ -890,8 +897,44 @@ impl LeadDockView {
         }
     }
 
+    fn past_shown(&self, expanded: bool) -> bool {
+        expanded && self.dock.past.is_some()
+    }
+
+    fn at_clear(&self, lead: &LeadView, expanded: bool, cx: &App) -> Option<LeadAtClear> {
+        let tab = self.chat_tab(lead).filter(|_| !self.past_shown(expanded))?;
+        tab.read(cx).lead_at_clear().cloned()
+    }
+
+    pub(super) fn header_text(&self, lead: &LeadView, expanded: bool, cx: &App) -> HeaderText {
+        if self.past_shown(expanded) {
+            return HeaderText {
+                reply: self.shown_reply(cx),
+                ..Default::default()
+            };
+        }
+        let at_clear = self.at_clear(lead, expanded, cx);
+        let lead = at_clear.as_ref().map_or(lead, |held| &held.view);
+        let sits = (self.chat_tab(lead))
+            .is_some_and(|tab| tab.read(cx).session_id() == lead.session_id.as_deref());
+        let last_active = match &at_clear {
+            Some(held) => held.last_active,
+            None => self.lead_last_active(lead, cx),
+        };
+        let reply = self.lead_reply(cx).filter(|_| sits);
+        let aged = reply.is_some() && !self.lead_working(lead, cx);
+        HeaderText {
+            summary: lead.summary.clone(),
+            age: last_active.filter(|_| aged).map(compact_age),
+            reply,
+        }
+    }
+
     fn header(&self, lead: &LeadView, expanded: bool, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
+        let line = header_line(&self.header_text(lead, expanded, cx), t);
+        let at_clear = self.at_clear(lead, expanded, cx);
+        let lead = at_clear.as_ref().map_or(lead, |held| &held.view);
         let started = lead.session_id.is_some();
         let opens = started || expanded || self.shows_emptied(lead, cx);
         let event = if expanded {
@@ -899,23 +942,7 @@ impl LeadDockView {
         } else {
             DockEvent::Expand
         };
-        let past = expanded && self.dock.past.is_some();
-        let reply = match past {
-            true => self.shown_reply(cx),
-            false => self.lead_reply(cx),
-        };
-        let working = !past && self.lead_working(lead, cx);
-        let age = match (&reply, working || past) {
-            (Some(_), false) => self.lead_last_active(lead, cx).map(compact_age),
-            _ => None,
-        }
-        .unwrap_or_default();
-        let line = header_line(
-            lead.summary.as_deref().filter(|_| !past),
-            reply.as_deref(),
-            &age,
-            t,
-        );
+        let working = !self.past_shown(expanded) && self.lead_working(lead, cx);
         let prefix = if expanded {
             "lead-dock-panel"
         } else {

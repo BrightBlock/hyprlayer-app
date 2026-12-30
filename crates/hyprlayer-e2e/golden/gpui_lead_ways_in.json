@@ -272,9 +272,10 @@
             "notice": true,
             "picked": true,
             "read": true,
+            "saysEnded": false,
             "typed": true
           },
-          "guard": "it says it was replaced, its header shows its own reply, and the button goes back to the draft",
+          "guard": "it says only that it was replaced, its header shows its own reply, and the button goes back to the draft",
           "ok": true
         }
       ],

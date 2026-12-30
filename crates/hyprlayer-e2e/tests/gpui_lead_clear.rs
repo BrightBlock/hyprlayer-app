@@ -1,4 +1,4 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 
@@ -43,6 +43,10 @@ fn open_board(shell: &mut Shell, project: &str) -> bool {
 }
 
 fn ask(shell: &mut Shell, message: &str) {
+    if lead(&shell.dump())["dock"] == "open" {
+        shell.click("lead-dock-minimize");
+        shell.wait(SETTLE, |d| lead(d)["dock"] == "closed");
+    }
     shell.nav(|n, window, cx| {
         if let Some(a) = n.lead_ask(cx) {
             a.read(cx).input.read(cx).focus_handle(cx).focus(window, cx);
@@ -61,6 +65,10 @@ fn next_lead(shell: &mut Shell, old: &str) -> String {
 
 fn panel(d: &Value) -> &Value {
     &lead(d)["view"]
+}
+
+fn rows(d: &Value) -> impl Iterator<Item = &Value> {
+    lead(d)["chat"].as_array().into_iter().flatten()
 }
 
 fn composer(d: &Value) -> &Value {
@@ -106,11 +114,7 @@ fn clear(shell: &mut Shell) -> bool {
 }
 
 fn cleared(shell: &mut Shell, old: &str) -> bool {
-    shell
-        .wait(SETTLE, |d| {
-            seated(d).is_none() && panel(d)["session"] != old && lead(d)["dock"] == "closed"
-        })
-        .0
+    emptied(shell, old, "") && lead(&shell.dump())["dock"] == "open"
 }
 
 async fn row(c: &RpcClient, workstream: &str, id: &str) -> Session {
@@ -214,9 +218,8 @@ fn gpui_lead_clear() {
     let other_shows =
         open_board(&mut other, &shop) && open_lead(&mut other, &shop, &lead_ws, &first);
     let confirmed = clear(&mut shell);
-    let empty = cleared(&mut shell, &first) && shell.wait(SETTLE, |d| painted(d, "lead-dock")).0;
-    let other_empty =
-        cleared(&mut other, &first) && other.wait(SETTLE, |d| painted(d, "lead-dock-input")).0;
+    let empty = cleared(&mut shell, &first);
+    let other_empty = cleared(&mut other, &first);
     let still_driven = lead(&shell.dump())["running"] == json!([child_ws]);
     goal_stub::control(&sandbox, "release", "");
     let ended = io.handle().block_on(async {
@@ -242,7 +245,7 @@ fn gpui_lead_clear() {
         }),
     );
 
-    j.step("the next message comes from the ask bar, which has the keyboard");
+    j.step("the next message is typed in the panel, which stayed open with the keyboard in it");
     shell.type_text("E2E_TWO");
     shell.key("enter");
     let second = next_lead(&mut shell, &first);
@@ -927,6 +930,14 @@ fn gpui_lead_clear_sends() {
         };
         let up = shell.wait(SETTLE, holds).0;
         pump(&mut shell, 1);
+        shell.key("z");
+        let typed = format!("{draft}z");
+        let up = up
+            && shell
+                .wait(SETTLE, |d| lead(d)["composer"] == typed.as_str())
+                .0;
+        shell.key("backspace");
+        let up = up && shell.wait(SETTLE, holds).0;
         shell.click("lead-dock-minimize");
         let down = shell.wait(SETTLE, |d| lead(d)["dock"] == "closed").0;
         went && up && down
@@ -941,7 +952,7 @@ fn gpui_lead_clear_sends() {
     hearers(&mut shell, &io, &client, &lead_ws, "E2E_KEPT");
     let got = said_to(&sandbox, &next);
     j.guard(
-        "the dock starts closed, every way in shows the draft, and the new Lead's chat holds it",
+        "the dock starts closed, every way in shows the draft with typing going on at its end, and the new Lead's chat holds it",
         confirmed && closed && ways == [true; 3] && beside && got == ["E2E_BAR", draft],
         json!({
             "confirmed": confirmed, "closed": closed, "ways": ways, "beside": beside, "got": got,
@@ -977,15 +988,35 @@ fn gpui_lead_clear_sends() {
         json!({ "heard": brief(&sent), "clearedAgain": cleared_again }),
     );
 
-    j.step("the Lead is asked from the ask bar, cleared with nothing typed, and asked again");
+    j.step("the Lead is asked from the ask bar, cleared with nothing typed, and asked again in the panel");
+    goal_stub::control(&sandbox, "slow-exit", "");
     ask(&mut shell, "E2E_FIRST");
     let first_again = next_lead(&mut shell, &sitting);
+    goal_stub::clear(&sandbox, "slow-exit");
     j.alias(&first_again, "$LEAD_FIRST");
     pump(&mut shell, 2);
     let confirmed = clear(&mut shell);
-    let (bar, _) = shell.wait(SETTLE, |d| {
-        seated(d).is_none() && lead(d)["dock"] == "closed"
+    let steps = RefCell::new(Vec::new());
+    let (empty, _) = shell.wait(SETTLE, |d| {
+        let header = &lead(d)["header"];
+        let now = json!({
+            "oldChat": panel(d)["session"] == first_again.as_str(),
+            "reply": header["reply"].is_string(),
+            "age": header["age"].is_string(),
+            "ended": rows(d).any(|r| r["kind"] == "exit"),
+            "dock": lead(d)["dock"],
+        });
+        let mut steps = steps.borrow_mut();
+        if steps.last() != Some(&now) {
+            steps.push(now);
+        }
+        blank(d)
     });
+    let steps = steps.into_inner();
+    let straight = steps
+        == [true, false].map(|old| {
+            json!({ "oldChat": old, "reply": old, "age": old, "ended": false, "dock": "open" })
+        });
     pump(&mut shell, 1);
     shell.type_text("E2E_SECOND");
     shell.key("enter");
@@ -996,10 +1027,10 @@ fn gpui_lead_clear_sends() {
     shell.type_text("E2E_ON");
     let (typed, d) = shell.wait(SETTLE, |d| lead(d)["composer"] == "E2E_ON");
     j.guard(
-        "the keyboard goes to the ask bar and then to the new chat",
-        confirmed && bar && typed && lead(&d)["ask"] == "",
+        "the panel goes from the old chat to the empty one in one step, and the keyboard is in it before and after the next Lead starts",
+        confirmed && empty && straight && typed && lead(&d)["ask"] == "",
         json!({
-            "confirmed": confirmed, "askBar": bar, "composer": lead(&d)["composer"],
+            "confirmed": confirmed, "steps": steps, "composer": lead(&d)["composer"],
             "ask": lead(&d)["ask"],
         }),
     );
@@ -1374,13 +1405,13 @@ fn gpui_lead_clear_tabs() {
     let confirmed = clear(&mut shell);
     let empty = cleared(&mut shell, &first) && emptied(&mut other, &first, "E2E_RACE");
     pump(&mut shell, 3);
-    let folded = lead(&shell.dump())["dock"] == "closed";
+    let open = lead(&shell.dump())["dock"] == "open";
     let stays = blank_text(&pump(&mut other, 1)) == "E2E_RACE";
     j.guard(
-        "the panel folds where nothing was typed, and stays open on the draft where it was",
-        opened && confirmed && empty && folded && stays,
+        "the panel stays open in both, on the draft where one was typed",
+        opened && confirmed && empty && open && stays,
         json!({
-            "opened": opened, "confirmed": confirmed, "empty": empty, "folded": folded,
+            "opened": opened, "confirmed": confirmed, "empty": empty, "open": open,
             "stays": stays,
         }),
     );
@@ -2032,6 +2063,7 @@ fn gpui_lead_ways_in() {
     });
     let notice = painted(&d, "lead-replaced:open");
     let header = text(lead(&d), "/reply").starts_with("counter is");
+    let ended = rows(&d).any(|r| r["kind"] == "exit");
     let unseated = seated(&d).is_none();
     let back = shell.click("lead-replaced:open")
         && shell
@@ -2045,11 +2077,11 @@ fn gpui_lead_ways_in() {
         blank_text(d) == format!("{draft}z")
     });
     j.guard(
-        "it says it was replaced, its header shows its own reply, and the button goes back to the draft",
-        second_gone && picked && read && unseated && notice && header && back && typed,
+        "it says only that it was replaced, its header shows its own reply, and the button goes back to the draft",
+        second_gone && picked && read && unseated && notice && !ended && header && back && typed,
         json!({
             "cleared": second_gone, "picked": picked, "read": read, "noLeadYet": unseated,
-            "notice": notice, "header": header, "back": back, "typed": typed,
+            "notice": notice, "saysEnded": ended, "header": header, "back": back, "typed": typed,
         }),
     );
 

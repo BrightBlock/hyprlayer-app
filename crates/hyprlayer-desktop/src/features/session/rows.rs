@@ -44,6 +44,7 @@ pub struct Ctx<'a> {
     /// The calls whose subagents the composer's drawer owns.
     pub agents: Option<&'a Lines>,
     pub letters: Option<Letters<'a>>,
+    pub replaced: bool,
 }
 
 pub type Letters<'a> = &'a dyn Fn(&LeadMessageReceipt) -> Option<LeadMessage>;
@@ -1294,6 +1295,10 @@ impl<'a> Fold<'a> {
             ItemKind::Rewound => Body::Divider {
                 label: "Rewound to here".into(),
             },
+            ItemKind::Exit {
+                outcome: ExitOutcome::Killed | ExitOutcome::Detached,
+                ..
+            } if self.ctx.replaced => return None,
             ItemKind::Exit {
                 outcome,
                 code,

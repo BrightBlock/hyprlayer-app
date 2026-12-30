@@ -91,6 +91,7 @@ pub struct Transcript {
     stuck: bool,
     last_offset: f32,
     bar: Bar,
+    replaced: bool,
     /// Left the bottom at this `local_rev`, with the divider shown then: `newTurns`.
     away: Option<(u64, Option<i64>)>,
     local_rev: u64,
@@ -191,6 +192,7 @@ impl Transcript {
             store: markdown::Store::default(),
             synced: HashMap::new(),
             bar: Bar::new(&scroll),
+            replaced: false,
             scroll,
             place: Rc::default(),
             anchor_at: Rc::default(),

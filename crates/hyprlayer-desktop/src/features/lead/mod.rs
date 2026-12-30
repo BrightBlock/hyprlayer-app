@@ -346,6 +346,7 @@ impl LeadDockView {
             "queue": self.queued(project, cx).map(|q| q.iter().map(|i| i.id.clone()).collect::<Vec<_>>()),
             "dock": self.dock.phase.name(),
             "reply": self.shown_reply(cx),
+            "header": self.header_text(&lead, self.dock.mounted(), cx),
             "chat": chat["rows"],
             "drawer": chat["composer"]["drawer"],
             "composer": chat["composer"]["text"],

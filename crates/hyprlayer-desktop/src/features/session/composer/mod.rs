@@ -196,10 +196,12 @@ impl Composer {
         let draft_key = drafts::key(&connection.read(cx).target().name(), draft);
         let draft = drafts.read(cx).get(&draft_key).to_string();
         let input = cx.new(|cx| {
-            TextareaState::new(window, cx)
+            let mut input = TextareaState::new(window, cx)
                 .auto_grow(1, 10)
                 .submit_on_enter(true)
-                .default_value(draft.clone())
+                .default_value(draft.clone());
+            input.set_selected_range(draft.len()..draft.len(), cx);
+            input
         });
         let drawer = cx.new(|cx| Drawer::new(workstream.worktree_path.clone(), cx));
         let activity_bar = cx.new(|_| ActivityBarView::default());
