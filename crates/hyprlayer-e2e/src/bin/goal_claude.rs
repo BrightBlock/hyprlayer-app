@@ -247,10 +247,10 @@ impl Session {
         if !self.hooked.get() || answers_itself {
             return;
         }
+        let prompt_json = serde_json::to_string(prompt).expect("encode prompt");
         emit(&format!(
-            r#"{{"type":"control_request","request_id":"hook-{}","request":{{"subtype":"hook_callback","callback_id":"stopped","input":{{"prompt":"{}"}}}}}}"#,
+            r#"{{"type":"control_request","request_id":"hook-{}","request":{{"subtype":"hook_callback","callback_id":"stopped","input":{{"prompt":{prompt_json}}}}}}}"#,
             self.turn,
-            escape(prompt).replace('\n', r"\n")
         ));
         let answer = loop {
             match self.read_line(stdin) {
@@ -636,7 +636,7 @@ impl Session {
             self.reply("committed");
         } else {
             let n = read_number(Path::new("counter.txt")) + 1;
-            fs::write("counter.txt", format!("{n}\n")).expect("write the counter");
+            write_shared(Path::new("counter.txt"), format!("{n}\n").as_bytes());
             self.reply(&format!("counter is {n}"));
         }
     }
@@ -861,13 +861,34 @@ fn close_stdout() {
     }
 }
 
+// WHY: on Windows two stand-in processes in the same sandbox can briefly collide with ERROR_SHARING_VIOLATION.
+fn retry_io<T>(mut op: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    let mut tries = 0;
+    loop {
+        match op() {
+            Ok(v) => return Ok(v),
+            Err(_) if tries < 20 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+fn write_shared(path: &Path, bytes: &[u8]) {
+    retry_io(|| fs::write(path, bytes)).unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
+}
+
 fn append(path: &Path, bytes: &[u8]) {
-    OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .and_then(|mut f| f.write_all(bytes))
-        .unwrap_or_else(|e| panic!("append to {}: {e}", path.display()));
+    retry_io(|| {
+        OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .and_then(|mut f| f.write_all(bytes))
+    })
+    .unwrap_or_else(|e| panic!("append to {}: {e}", path.display()));
 }
 
 fn touch(path: &Path) {
