@@ -11,6 +11,7 @@ pub const PRESENT: &str =
 /// the client believes it sent. Like claude, it inits on reading its first turn, so the
 /// init never races the app's echo of that turn.
 pub const SESSION_LIFECYCLE: &str = r#"#!/bin/sh
+[ "$1" = --version ] && { echo '2.1.322 (Claude Code)'; exit 0; }
 sid=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -49,6 +50,7 @@ done
 /// each call's result only once its own ask is answered. On an `ELICIT` turn, an MCP
 /// tool asks the user for input and returns whatever action the reply carried.
 pub const PARALLEL_ASKS: &str = r#"#!/bin/sh
+[ "$1" = --version ] && { echo '2.1.322 (Claude Code)'; exit 0; }
 sid=""
 while [ $# -gt 0 ]; do
   case "$1" in

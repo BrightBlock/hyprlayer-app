@@ -6,7 +6,7 @@ use hyprlayer_models::Harness;
 use serde::{Deserialize, Serialize};
 
 use super::HyprlayerRuntime;
-use super::agent_control::inject::CODEX_LEAD_MIN;
+use super::agent_control::inject::{CLAUDE_HOOK_FAILURE_MIN, CODEX_LEAD_MIN};
 use super::projects::thoughts_location;
 use crate::agent_bundle::{self, AgentConflict};
 use crate::config::BackendConfig;
@@ -122,8 +122,8 @@ fn lead_status(
     codex: &BinaryStatus,
 ) -> LeadStatus {
     let needs = |harness: Harness| match harness {
-        Harness::Codex => lead_need(codex, Some(CODEX_LEAD_MIN)),
-        _ => lead_need(claude, None),
+        Harness::Codex => lead_need(harness, codex),
+        _ => lead_need(harness, claude),
     };
     let chosen = lead.harness.is_some() || !lead.enabled || has_projects;
     let harness = if chosen {
@@ -140,12 +140,15 @@ fn lead_status(
     }
 }
 
-fn lead_need(binary: &BinaryStatus, lead_min: Option<[u64; 3]>) -> Option<LeadNeed> {
-    match (&binary.state, lead_min) {
-        (BinaryState::Missing, _) => Some(LeadNeed::Install),
-        (_, Some(min)) if !binary.is_at_least(min) => Some(LeadNeed::Update { min: dotted(min) }),
-        (BinaryState::TooOld { min }, _) => Some(LeadNeed::Update { min: min.clone() }),
-        (BinaryState::Ok, _) => None,
+pub fn lead_need(harness: Harness, binary: &BinaryStatus) -> Option<LeadNeed> {
+    let min = match harness {
+        Harness::Codex => CODEX_LEAD_MIN,
+        _ => CLAUDE_HOOK_FAILURE_MIN,
+    };
+    match binary.state {
+        BinaryState::Missing => Some(LeadNeed::Install),
+        _ if !binary.is_at_least(min) => Some(LeadNeed::Update { min: dotted(min) }),
+        _ => None,
     }
 }
 
