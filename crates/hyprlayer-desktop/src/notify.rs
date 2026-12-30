@@ -330,7 +330,23 @@ mod imp {
 
 #[cfg(all(unix, not(target_os = "macos")))]
 mod imp {
+    use std::borrow::Cow;
+
     use super::{Refused, Target};
+
+    // WHY: a service with this capability reads the body as markup, and agents write what is in it.
+    fn plain(body: &str) -> Cow<'_, str> {
+        let marks_up =
+            notify_rust::get_capabilities().is_ok_and(|can| can.iter().any(|c| c == "body-markup"));
+        match marks_up {
+            true => body
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;")
+                .into(),
+            false => body.into(),
+        }
+    }
 
     pub fn send(
         _identifier: &str,
@@ -339,7 +355,7 @@ mod imp {
         target: Option<Target>,
     ) -> Result<(), Refused> {
         let mut toast = notify_rust::Notification::new();
-        toast.appname("Hyprlayer").summary(title).body(body);
+        toast.appname("Hyprlayer").summary(title).body(&plain(body));
         if target.is_some() {
             toast.action("default", "Open");
         }
