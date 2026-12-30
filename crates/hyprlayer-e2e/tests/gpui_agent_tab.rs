@@ -718,7 +718,9 @@ fn gpui_agent_tab() {
         json!({ "source": request["source"], "text": request["text"], "target": request["target"] }),
     );
     let (_, closed) = shell.chord("tab.close");
-    shell.type_text("Map the auth flow");
+    let (kept, _) = shell.wait(SETTLE, |d| {
+        start_text(d).as_deref() == Some("Map the auth flow")
+    });
     shell.key("enter");
     let (keyed, d) = shell.wait(START, |d| {
         tabs(d)
@@ -739,7 +741,7 @@ fn gpui_agent_tab() {
         .map(|a| a.session.stage);
     j.guard(
         "Enter starts the session in the picked stage",
-        picked && closed && keyed && stage == Some(Stage::Research),
+        picked && closed && kept && keyed && stage == Some(Stage::Research),
         json!({ "picked": picked, "stage": stage.map(|s| s.as_str()) }),
     );
 

@@ -181,6 +181,50 @@
       "guards": [
         {
           "evidence": {
+            "cancelled": true,
+            "files": 1,
+            "text": "Count to three",
+            "typedOn": "Count to three!"
+          },
+          "guard": "Cancel goes back to the tab the goal came from, with its text and file, and typing goes on at the end",
+          "ok": true
+        }
+      ],
+      "step": "a goal cancelled from a draft leaves the draft, its file and its cursor in the message box"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "afterEscape": "Count to four",
+            "afterSwitch": "Count to four",
+            "text": "Count to four"
+          },
+          "guard": "Escape and another tab leave the form as it was, and closing it puts its text in the message box",
+          "ok": true
+        }
+      ],
+      "step": "text typed in the goal form goes to the message box when its tab closes"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "conditions": [
+              "Count to four"
+            ],
+            "text": ""
+          },
+          "guard": "one goal runs from the text, and the message box it came from is empty",
+          "ok": true
+        }
+      ],
+      "step": "a goal that starts takes its draft with it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "failures": []
           },
           "guard": "every goal stopped and every session ended",

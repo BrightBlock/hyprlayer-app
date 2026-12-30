@@ -57,6 +57,7 @@ use crate::features::projects::{RAIL_W, Sidebar, SidebarDrawer, SidebarProps};
 use crate::features::quick_settings::QuickSettings;
 use crate::features::scripts::Scripts;
 use crate::features::search::SearchPalette;
+use crate::features::session::drafts::{self, SavedDrafts};
 use crate::features::session::drawer as subagents;
 use crate::features::session::subagents::Ask;
 use crate::features::session::tab::SessionTab;
@@ -70,7 +71,7 @@ use crate::io::Io;
 use crate::keymap::*;
 use crate::query::{Query, fetch};
 use crate::state::{ClientState, HostState, Toggles};
-use crate::tabs::kinds::{self, Change, TabPlace};
+use crate::tabs::kinds::{self, Change, Redraft, TabPlace};
 use crate::tabs::seed::{self, Seeds};
 use crate::tabs::tree::{Dir, LEAD_CHAT, PAST_LEAD, Side, Tab, TabSpec, WsTabs};
 
@@ -1908,6 +1909,16 @@ impl Navigation {
                     }
                     None
                 }
+                Change::Show(tab) => {
+                    if let Some(tabs) = self.state.tabs.get_mut(ws) {
+                        tabs.focus_tab(tab);
+                    }
+                    None
+                }
+                Change::Redraft(redraft) => {
+                    self.redraft(ws, redraft, cx);
+                    None
+                }
                 Change::DetachDoc(path) => {
                     if let Some(spec) = self.tab_spec_mut(ws, place.tab) {
                         spec.detach_doc(&path);
@@ -1951,6 +1962,22 @@ impl Navigation {
             self.adopt_session_titles(cx);
         }
         self.save();
+    }
+
+    fn redraft(&self, ws: &str, redraft: Redraft, cx: &mut Context<Self>) {
+        let tab = (self.state.tabs.get(ws))
+            .and_then(|tabs| tabs.tabs.iter().find(|t| t.id == redraft.tab))
+            .filter(|t| t.spec.kind == crate::tabs::tree::SESSION)
+            .map(|t| (t.spec.key.clone()).unwrap_or_else(|| drafts::tab(ws, t.id)));
+        let Some(draft) = tab.or(redraft.session) else {
+            return;
+        };
+        let key = drafts::key(&self.connection.read(cx).target().name(), &draft);
+        let saved = cx.global::<SavedDrafts>().0.clone();
+        // WHY: this runs in the shell's render, which can't update the composer.
+        cx.defer(move |cx| {
+            saved.update(cx, |d, cx| d.replace(&key, &redraft.was, &redraft.text, cx))
+        });
     }
 
     fn close_double(&mut self, place: &TabPlace, key: &str, cx: &App) -> Option<Tab> {

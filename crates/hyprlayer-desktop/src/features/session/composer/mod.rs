@@ -242,6 +242,15 @@ impl Composer {
                         _ => {}
                     }
                 }),
+                cx.subscribe_in(
+                    &drafts,
+                    window,
+                    |this, _, replaced: &drafts::Replaced, window, cx| {
+                        if replaced.key == this.draft_key && replaced.text != this.text(cx) {
+                            this.set_draft(&replaced.text, window, cx);
+                        }
+                    },
+                ),
                 cx.observe(&slash, |_, _, cx| cx.notify()),
                 cx.observe_in(&settings, window, |this, _, window, cx| {
                     this.forget_lead_off(cx);

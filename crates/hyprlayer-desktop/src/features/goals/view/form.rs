@@ -140,6 +140,7 @@ impl GoalView {
                                     None => TabSpec::keyed(SESSION, session, "Goal"),
                                 };
                                 kinds::request(&this.place, Change::Open(tab), cx);
+                                this.redraft(String::new(), cx);
                                 this.close(cx);
                             }
                             Err(e) => {

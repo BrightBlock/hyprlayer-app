@@ -2797,6 +2797,7 @@ fn run_until_met(path: &str, target: Target) -> crate::tabs::tree::TabSpec {
         target,
         findings: Vec::new(),
         with_validation: false,
+        from_tab: None,
     }))
     .tab()
 }
