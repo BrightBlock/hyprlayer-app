@@ -266,7 +266,7 @@ impl DocDetail {
                         .flex()
                         .items_center()
                         .gap(zpx(6.0))
-                        .text_color(t.info)
+                        .text_color(t.link)
                         .underline()
                         .cursor_pointer()
                         .on_click(move |_, _, cx| crate::effects::open_link(open.clone(), cx))

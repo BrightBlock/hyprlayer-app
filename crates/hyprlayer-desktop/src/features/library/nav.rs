@@ -673,7 +673,7 @@ impl LibraryPage {
                                 .px(zpx(8.0))
                                 .rounded(zpx(3.0))
                                 .border_1()
-                                .border_color(if typing { t.info } else { t.edge })
+                                .border_color(if typing { t.focus } else { t.edge })
                                 .child(
                                     div()
                                         .text_color(if typing { t.ink } else { t.ink_4 })

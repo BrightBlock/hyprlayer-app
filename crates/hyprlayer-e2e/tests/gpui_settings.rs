@@ -2007,7 +2007,7 @@ done
                 (
                     "plan",
                     "Volt default theme rollout",
-                    "---\ntitle: Volt default theme rollout\ntype: plan\nstatus: draft\nticket: HL-751\nauthor: lead\n---\n\n# Volt Default Theme\n\nSwitch new installs and unpicked profiles to **Volt** while preserving explicit choices.\n\n## Palette Check\n\n```rust\npub fn volt_accent(dark: bool) -> u32 {\n    if dark { 0x2f7bff } else { 0x1f63e6 }\n}\n```\n\n- Keep `info` teal-cyan so Review does not collide with Implementing.\n- Keep `brand` violet so functions stand apart from keywords.\n",
+                    "---\ntitle: Volt default theme rollout\ntype: plan\nstatus: draft\nticket: https://github.com/BrightBlock/hyprlayer-app/pull/751\nauthor: lead\nrelated:\n  - https://docs.rs/gpui\n---\n\n# Volt Default Theme\n\nSwitch new installs and unpicked profiles to **Volt** while preserving explicit choices.\n\n## Palette Check\n\n```rust\npub fn volt_accent(dark: bool) -> u32 {\n    if dark { 0x2f7bff } else { 0x1f63e6 }\n}\n```\n\n- Keep `info` teal-cyan so Review does not collide with Implementing.\n- Keep `brand` violet so functions stand apart from keywords.\n",
                 ),
                 (
                     "research",
@@ -2210,8 +2210,18 @@ done
         if let Some(row_id) = doc_click {
             shell.click(&row_id);
         }
+        shell.wait(SETTLE, |d| painted(d, "fm-ticket"));
         shell.cx.advance_clock(Duration::from_millis(300));
         shell.save_volt_pair(&out, "04-library");
+
+        shell.click("doc-rail-contents");
+        shell.click("library-scope");
+        shell.wait(SETTLE, |d| {
+            painted(d, "library-picker-input")
+                && painted(d, "fm-ticket")
+                && painted(d, "fm-related-open:https://docs.rs/gpui")
+        });
+        shell.save_volt_pair(&out, "04b-library-links-focus");
 
         shell.cx.update_entity(&nav, |n, cx| {
             n.go(Route::Settings, cx);
