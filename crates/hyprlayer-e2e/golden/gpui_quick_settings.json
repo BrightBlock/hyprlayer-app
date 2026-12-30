@@ -117,6 +117,11 @@
       "guards": [
         {
           "evidence": {
+            "backAuto": true,
+            "hiddenOnDark": true,
+            "keptLight": true,
+            "pinnedDark": true,
+            "pinnedLight": true,
             "themes": [
               {
                 "applied": true,
@@ -124,7 +129,8 @@
                 "explicit": true,
                 "listed": true,
                 "selected": "light",
-                "stillOpen": true
+                "stillOpen": true,
+                "voltToneShown": false
               },
               {
                 "applied": true,
@@ -132,7 +138,8 @@
                 "explicit": true,
                 "listed": true,
                 "selected": "dark",
-                "stillOpen": true
+                "stillOpen": true,
+                "voltToneShown": false
               },
               {
                 "applied": true,
@@ -140,7 +147,8 @@
                 "explicit": true,
                 "listed": true,
                 "selected": "system",
-                "stillOpen": true
+                "stillOpen": true,
+                "voltToneShown": false
               },
               {
                 "applied": true,
@@ -148,11 +156,12 @@
                 "explicit": true,
                 "listed": true,
                 "selected": "volt",
-                "stillOpen": true
+                "stillOpen": true,
+                "voltToneShown": true
               }
             ]
           },
-          "guard": "Light, Dark+, System and Volt each apply from the theme picker, as an explicit pick, and the popover stays open",
+          "guard": "Light, Dark+, System and Volt each apply from the theme picker, and Volt's Auto/Light/Dark control shows only for Volt and survives switching away and back",
           "ok": true
         }
       ],

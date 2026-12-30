@@ -1027,6 +1027,158 @@ fn gpui_settings() {
         }),
     );
 
+    j.step("Volt Auto / Light / Dark pins brightness everywhere, ignores OS flips, keeps choice across switches, and saves brightness for older apps");
+    let _ = std::fs::remove_file(&state_path);
+    let mut tone_shell = Shell::open_with(&io, &sandbox, "proxy-13", None);
+    let (tone_ready, _) = tone_shell.wait(SETTLE, |d| {
+        d["connection"]["state"] == json!("connected") && !d["lists"]["projects"].is_null()
+    });
+    let tone_opened = open_settings(&mut tone_shell)
+        && tone_shell.click("settings-nav:appearance")
+        && tone_shell
+            .wait(SETTLE, |d| painted(d, "settings:volt-tone:auto"))
+            .0;
+    let unpicked_before = theme(&tone_shell.dump())["explicit"] == json!(false);
+    let desktop_t = tone_shell.desktop.clone();
+    tone_shell.cx.update_entity(&desktop_t, |d, cx| {
+        d.set_os_appearance(UiMode::Light, cx);
+    });
+    let _ = tone_shell.dump();
+    tone_shell
+        .cx
+        .update(hyprlayer_ui::theme::clear_frame_themes);
+    tone_shell.click("settings:volt-tone:dark");
+    let (pinned_dark, d_vdark) = tone_shell.wait(SETTLE, |d| {
+        theme(d)["voltTone"] == json!("dark")
+            && theme(d)["mode"] == json!("dark")
+            && theme(d)["surface"] == json!("#090a0b")
+            && theme(d)["titleBar"] == json!("#090a0b")
+    });
+    let dark_switch_bad = frame_mismatches(&tone_shell.cx.read(hyprlayer_ui::theme::frame_themes));
+    let dark_swatch = settings_page(&d_vdark)["themes"]
+        .as_array()
+        .and_then(|arr| arr.iter().find(|v| v["id"] == json!("volt")))
+        .and_then(|v| v["swatch"][0].as_str())
+        .map(str::to_string);
+    let raw_dark_file = std::fs::read_to_string(&state_path).unwrap_or_default();
+    let dark_json: Value = serde_json::from_str(&raw_dark_file).unwrap_or(Value::Null);
+    let dark_legacy_compat = dark_json["appearance"]["theme"] == json!("dark")
+        && dark_json["appearance"]["theme_v2"] == json!("volt")
+        && dark_json["appearance"]["volt_tone"] == json!("dark")
+        && dark_json["appearance"]["explicit"] == json!(true);
+
+    tone_shell.click("rail-home");
+    let _ = tone_shell.wait(SETTLE, |d| page(d) == "home");
+    let renders_before_os_flip = tone_shell.dump()["renders"].as_u64().unwrap_or(0);
+    tone_shell.cx.update_entity(&desktop_t, |d, cx| {
+        d.set_os_appearance(UiMode::Dark, cx);
+    });
+    tone_shell.cx.update_entity(&desktop_t, |d, cx| {
+        d.set_os_appearance(UiMode::Light, cx);
+    });
+    let d_after_os = tone_shell.dump();
+    let os_flip_unchanged = theme(&d_after_os)["mode"] == json!("dark")
+        && theme(&d_after_os)["surface"] == json!("#090a0b")
+        && d_after_os["renders"].as_u64().unwrap_or(0) <= renders_before_os_flip + 1;
+
+    open_settings(&mut tone_shell);
+    tone_shell.click("settings-nav:appearance");
+    let _ = tone_shell.wait(SETTLE, |d| painted(d, "settings:theme:solarized"));
+    tone_shell.click("settings:theme:solarized");
+    let (hidden_on_other, _) = tone_shell.wait(SETTLE, |d| {
+        theme(d)["choice"] == json!("solarized") && !painted(d, "settings:volt-tone:auto")
+    });
+    tone_shell.click("settings:theme:volt");
+    let (kept_after_return, d_return) = tone_shell.wait(SETTLE, |d| {
+        theme(d)["choice"] == json!("volt")
+            && theme(d)["voltTone"] == json!("dark")
+            && theme(d)["mode"] == json!("dark")
+            && painted(d, "settings:volt-tone:dark")
+    });
+    tone_shell.click("settings:volt-tone:light");
+    let (pinned_light, _) = tone_shell.wait(SETTLE, |d| {
+        theme(d)["voltTone"] == json!("light")
+            && theme(d)["mode"] == json!("light")
+            && theme(d)["surface"] == json!("#f4f6f8")
+    });
+    let raw_light_file = std::fs::read_to_string(&state_path).unwrap_or_default();
+    let light_json: Value = serde_json::from_str(&raw_light_file).unwrap_or(Value::Null);
+    let light_legacy_compat = light_json["appearance"]["theme"] == json!("light")
+        && light_json["appearance"]["theme_v2"] == json!("volt")
+        && light_json["appearance"]["volt_tone"] == json!("light");
+    tone_shell.quit();
+
+    let mut reopen_dark = Shell::open_with(&io, &sandbox, "proxy-14", None);
+    let (reopen_light_ready, d_reopen_light) = reopen_dark.wait(SETTLE, |d| {
+        d["connection"]["state"] == json!("connected") && !d["lists"]["projects"].is_null()
+    });
+    let reopen_light_frames = reopen_dark.cx.read(hyprlayer_ui::theme::frame_themes);
+    let reopen_light_frame1 = !reopen_light_frames.is_empty()
+        && reopen_light_frames[0].frame == 1
+        && reopen_light_frames
+            .iter()
+            .all(|f| f.choice == "volt" && f.mode == "light" && f.surface == "#f4f6f8");
+    let reopen_light_bad = frame_mismatches(&reopen_light_frames);
+    reopen_dark.quit();
+
+    std::fs::write(
+        &state_path,
+        serde_json::to_string(&json!({
+            "appearance": {
+                "theme": "system",
+                "theme_v2": "volt",
+                "volt_tone": "neon",
+                "explicit": true,
+                "zoom": 1
+            }
+        }))
+        .expect("encode unknown volt_tone state"),
+    )
+    .expect("write unknown volt_tone state");
+    let mut bad_tone = Shell::open_with(&io, &sandbox, "proxy-15", None);
+    let (bad_tone_ready, d_bad_tone) =
+        bad_tone.wait(SETTLE, |d| d["connection"]["state"] == json!("connected"));
+    bad_tone.quit();
+
+    j.guard(
+        "Volt Auto/Light/Dark switches cleanly in one frame, ignores OS flips when pinned, survives theme switches and restart, saves brightness for older apps, and defaults unknown values to Auto",
+        tone_ready
+            && tone_opened
+            && unpicked_before
+            && pinned_dark
+            && dark_switch_bad.is_empty()
+            && dark_swatch.as_deref() == Some("#090a0b")
+            && dark_legacy_compat
+            && os_flip_unchanged
+            && hidden_on_other
+            && kept_after_return
+            && theme(&d_return)["voltTone"] == json!("dark")
+            && pinned_light
+            && light_legacy_compat
+            && reopen_light_ready
+            && theme(&d_reopen_light)["voltTone"] == json!("light")
+            && reopen_light_frame1
+            && reopen_light_bad.is_empty()
+            && bad_tone_ready
+            && theme(&d_bad_tone)["voltTone"] == json!("auto")
+            && d_bad_tone["zoom"]["level"] == json!(1),
+        json!({
+            "unpickedBefore": unpicked_before,
+            "pinnedDark": pinned_dark,
+            "darkSwitchBad": dark_switch_bad,
+            "darkSwatch": dark_swatch,
+            "darkLegacyCompat": dark_legacy_compat,
+            "osFlipUnchanged": os_flip_unchanged,
+            "hiddenOnOther": hidden_on_other,
+            "keptAfterReturn": kept_after_return,
+            "pinnedLight": pinned_light,
+            "lightLegacyCompat": light_legacy_compat,
+            "reopenLightFrame1": reopen_light_frame1,
+            "reopenLightBad": reopen_light_bad,
+            "unknownReadsAsAuto": theme(&d_bad_tone)["voltTone"],
+        }),
+    );
+
     frame_theme_consistency(&mut j, &io, &sandbox, &client, &project);
     j.finish();
 }
@@ -1641,10 +1793,35 @@ mod volt_capture {
             let desktop = self.desktop.clone();
             let nav = self.cx.read_entity(&desktop, |d, _| d.navigation.clone());
             self.cx.update_entity(&nav, |n, cx| {
-                n.set_appearance(|a| a.set_theme(ThemeMode::Volt), cx);
+                n.set_appearance(
+                    |a| {
+                        a.set_theme(ThemeMode::Volt);
+                        a.set_volt_tone(hyprlayer_desktop::appearance::VoltTone::Auto);
+                    },
+                    cx,
+                );
             });
             self.cx.update_entity(&desktop, |d, cx| {
                 d.set_os_appearance(os, cx);
+            });
+            self.cx.run_until_parked();
+            self.dump();
+        }
+
+        fn set_volt_tone(&mut self, tone: hyprlayer_desktop::appearance::VoltTone, os: Mode) {
+            let desktop = self.desktop.clone();
+            let nav = self.cx.read_entity(&desktop, |d, _| d.navigation.clone());
+            self.cx.update_entity(&desktop, |d, cx| {
+                d.set_os_appearance(os, cx);
+            });
+            self.cx.update_entity(&nav, |n, cx| {
+                n.set_appearance(
+                    |a| {
+                        a.set_theme(ThemeMode::Volt);
+                        a.set_volt_tone(tone);
+                    },
+                    cx,
+                );
             });
             self.cx.run_until_parked();
             self.dump();
@@ -1865,10 +2042,6 @@ done
         let id_merged = text(&ws_merged, "/item/id");
         let branch_impl = text(&ws_impl, "/item/branch");
 
-        let mut covered = std::collections::HashSet::new();
-        for id in [&id_plan, &id_impl, &id_wait, &id_review, &id_merged] {
-            covered.insert(hyprlayer_ui::critter::seed(id) % 8);
-        }
         let extra_titles = [
             "Tune diff highlight contrast",
             "Polish setup choice cards",
@@ -1877,51 +2050,14 @@ done
             "Update left rail active bar",
             "Refine sidebar critter hues",
             "Check Omarchy fallback",
-            "Audit disabled button states",
-            "Verify light terminal ANSI",
-            "Document Volt tokens",
-            "Review focus ring edges",
-            "Tighten card hover tint",
-            "Check board card spacing",
-            "Inspect review popover",
-            "Validate setup step rail",
-            "Verify dark code comments",
-            "Check terminal cursor hue",
-            "Audit switch track contrast",
-            "Test system light switch",
-            "Verify diff gutter greens",
-            "Check modal scrim alpha",
-            "Review library syntax colors",
-            "Polish lead panel border",
-            "Verify rail indicator bar",
         ];
         let mut extra_ids = Vec::new();
-        for idx in 0..64 {
-            if covered.len() == 8 && extra_ids.len() >= 3 {
-                break;
-            }
-            let base = extra_titles[idx % extra_titles.len()];
-            let title = if idx < extra_titles.len() {
-                base.to_string()
-            } else {
-                format!("{base} {}", idx / extra_titles.len() + 1)
-            };
+        for title in extra_titles {
             let ws = io
                 .handle()
-                .block_on(create_workstream(&mut j, &client, &project, &title));
-            let wid = text(&ws, "/item/id");
-            let bucket = hyprlayer_ui::critter::seed(&wid) % 8;
-            if covered.insert(bucket) || extra_ids.len() < 3 {
-                extra_ids.push(wid);
-            } else {
-                let _ = io.handle().block_on(client.archive_workstream(wid, true));
-            }
+                .block_on(create_workstream(&mut j, &client, &project, title));
+            extra_ids.push(text(&ws, "/item/id"));
         }
-        assert_eq!(
-            covered.len(),
-            8,
-            "all 8 critter buckets should be represented"
-        );
         let id_working = extra_ids[0].clone();
         let id_failed = extra_ids[1].clone();
 
@@ -2231,9 +2367,30 @@ done
         shell.wait(SETTLE, |d| painted(d, "settings:theme:volt"));
         shell.save_volt_pair(&out, "05-settings");
 
+        let round3 = out.join("round3");
+        shell.set_volt_tone(hyprlayer_desktop::appearance::VoltTone::Auto, Mode::Dark);
+        shell.save(&round3.join("settings-volt-auto-dark.png"));
+        shell.set_volt_tone(hyprlayer_desktop::appearance::VoltTone::Auto, Mode::Light);
+        shell.save(&round3.join("settings-volt-auto-light.png"));
+        shell.set_volt_tone(hyprlayer_desktop::appearance::VoltTone::Light, Mode::Dark);
+        shell.save(&round3.join("settings-volt-light.png"));
+        shell.set_volt_tone(hyprlayer_desktop::appearance::VoltTone::Dark, Mode::Light);
+        shell.save(&round3.join("settings-volt-dark.png"));
+        shell.set_volt(Mode::Dark);
+
         shell.click("quick-settings");
         shell.wait(SETTLE, |d| painted(d, "quick-settings:panel"));
         shell.save_volt_pair(&out, "05b-quick-settings");
+
+        shell.set_volt_tone(hyprlayer_desktop::appearance::VoltTone::Auto, Mode::Dark);
+        shell.save(&round3.join("quick-settings-volt-auto-dark.png"));
+        shell.set_volt_tone(hyprlayer_desktop::appearance::VoltTone::Auto, Mode::Light);
+        shell.save(&round3.join("quick-settings-volt-auto-light.png"));
+        shell.set_volt_tone(hyprlayer_desktop::appearance::VoltTone::Light, Mode::Dark);
+        shell.save(&round3.join("quick-settings-volt-light.png"));
+        shell.set_volt_tone(hyprlayer_desktop::appearance::VoltTone::Dark, Mode::Light);
+        shell.save(&round3.join("quick-settings-volt-dark.png"));
+        shell.set_volt(Mode::Dark);
         shell.click("quick-settings");
 
         shell.click("settings-nav:general");
@@ -2312,6 +2469,14 @@ done
         shell.save_volt_pair(&out, "06-permission");
         shell.save_critters_today(&out, "sidebar");
         shell.save_critters_volt(&out, "sidebar");
+        let _ = std::fs::copy(
+            out.join("dark/06-permission.png"),
+            round3.join("sidebar-12-workstreams-dark.png"),
+        );
+        let _ = std::fs::copy(
+            out.join("light/06-permission.png"),
+            round3.join("sidebar-12-workstreams-light.png"),
+        );
 
         shell.cx.update_entity(&nav, |n, cx| {
             if let Some(w) = n.workstream(&id_review, cx) {

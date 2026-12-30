@@ -22,15 +22,15 @@ use hyprlayer_ui::button::click;
 use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::popover::{bar_panel, end_aligned};
 use hyprlayer_ui::scale::zpx;
-use hyprlayer_ui::segmented::pick;
+use hyprlayer_ui::segmented::{pick, segmented};
 use hyprlayer_ui::select::{Choice, Menus, select};
 use hyprlayer_ui::switch::track;
-use hyprlayer_ui::theme::tokens;
+use hyprlayer_ui::theme::{Ground, tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _, chord_hint};
 use serde_json::{Value, json};
 
-use crate::appearance::ThemeMode;
+use crate::appearance::{ThemeMode, VoltTone};
 use crate::connection::{Connection, Status};
 use crate::error::error_note;
 use crate::events::Topic;
@@ -51,6 +51,7 @@ const ID: &str = "quick-settings";
 const PANEL: &str = "quick-settings:panel";
 const HARNESS: &str = "quick-settings:harness";
 const APPEARANCE: &str = "quick-settings:appearance";
+const VOLT_TONE: &str = "quick-settings:volt-tone";
 const GEAR: f32 = 26.0;
 
 struct Workshop {
@@ -381,6 +382,7 @@ impl QuickSettings {
             "expanded": self.expanded(cx),
             "chord": self.chord(cx),
             "appearance": self.theme(cx).id(),
+            "voltTone": self.volt_tone(cx).id(),
             "serverStats": toggles.server_stats,
             "autoUpdate": toggles.server_auto_update,
             "server": store.view().map(|s| json!({
@@ -470,6 +472,34 @@ impl QuickSettings {
                 el.child(chord_hint(&chord).text_color(t.ink_dim))
             });
         tracked("quick-settings:heading", heading)
+    }
+
+    fn volt_tone(&self, cx: &App) -> VoltTone {
+        self.nav
+            .upgrade()
+            .map_or(VoltTone::Auto, |nav| nav.read(cx).appearance.volt_tone)
+    }
+
+    fn volt_tone_row(&self, cx: &App) -> Div {
+        let nav = self.nav.clone();
+        let tone = self.volt_tone(cx);
+        let options: Vec<(&str, &str)> =
+            VoltTone::ALL.iter().map(|t| (t.id(), t.label())).collect();
+        let set = pick(move |v, _, cx| {
+            if let Some(tone) = VoltTone::ALL.into_iter().find(|t| t.id() == v)
+                && let Some(nav) = nav.upgrade()
+            {
+                nav.update(cx, |n, cx| n.set_appearance(|a| a.set_volt_tone(tone), cx));
+            }
+        });
+        let control = segmented(VOLT_TONE, &options, tone.id(), set, Ground::Panel, cx);
+        tracked(
+            "quick-settings:volt-tone-row",
+            row(cx)
+                .relative()
+                .child(div().child("Appearance"))
+                .child(control),
+        )
     }
 
     fn appearance_row(&self, cx: &App) -> Div {
@@ -807,6 +837,9 @@ impl QuickSettings {
                 .block_mouse_except_scroll()
                 .child(self.heading(cx))
                 .child(self.appearance_row(cx))
+                .when(self.theme(cx) == ThemeMode::Volt, |el| {
+                    el.child(self.volt_tone_row(cx))
+                })
                 .child(toggle_row(
                     "quick-settings:server-stats",
                     "Show server stats in status bar",

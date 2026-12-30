@@ -115,7 +115,7 @@ impl Desktop {
             .as_deref()
             .map(omarchy::read)
             .and_then(|s| s.theme);
-        let look = appearance::look(look_as.theme, os, omarchy.as_ref());
+        let look = appearance::look(look_as.theme, look_as.volt_tone, os, omarchy.as_ref());
         look_as.apply_fonts();
         theme::install(look.mode, look.tokens, cx);
         set_text_scale(look_as.text_size.scale());
@@ -280,11 +280,7 @@ impl Desktop {
             ),
             cx.observe_window_appearance(window, |this, window, cx| {
                 let os = Mode::from_appearance(window.appearance());
-                if os != this.os {
-                    this.os = os;
-                    this.navigation.update(cx, |n, _| n.os = os);
-                    this.restyle(cx);
-                }
+                this.apply_os_appearance(os, cx);
             }),
             // The user coming back is the strongest signal a retry is worth making (`reconnect.ts`).
             cx.observe_window_activation(window, |this, window, cx| {
@@ -476,16 +472,39 @@ impl Desktop {
 
     fn look(&self, cx: &App) -> Look {
         let nav = self.navigation.read(cx);
-        appearance::look(nav.appearance.theme, self.os, nav.omarchy.as_ref())
+        appearance::look(
+            nav.appearance.theme,
+            nav.appearance.volt_tone,
+            self.os,
+            nav.omarchy.as_ref(),
+        )
+    }
+
+    fn apply_os_appearance(&mut self, os: Mode, cx: &mut Context<Self>) {
+        if self.os == os {
+            return;
+        }
+        self.os = os;
+        let mut follows_os = false;
+        self.navigation.update(cx, |n, cx| {
+            n.os = os;
+            follows_os = n.appearance.follows_os(n.omarchy.is_some());
+            let showing_appearance = n.route == Route::Settings
+                && n.settings_view.as_ref().is_some_and(|v| {
+                    v.read(cx).section == crate::navigation::SettingsSection::Appearance
+                });
+            if !follows_os && showing_appearance {
+                cx.notify();
+            }
+        });
+        if follows_os {
+            self.restyle(cx);
+        }
     }
 
     #[cfg(any(debug_assertions, feature = "drive-bridge", feature = "render-capture"))]
     pub fn set_os_appearance(&mut self, os: Mode, cx: &mut Context<Self>) {
-        if self.os != os {
-            self.os = os;
-            self.navigation.update(cx, |n, _| n.os = os);
-            self.restyle(cx);
-        }
+        self.apply_os_appearance(os, cx);
     }
 
     #[cfg(feature = "render-capture")]
@@ -653,6 +672,7 @@ impl Desktop {
                 "mode": if gpui_component::Theme::global(cx).is_dark() { "dark" } else { "light" },
                 "omarchy": self.navigation.read(cx).omarchy.as_ref().map(|t| &t.name),
                 "choice": look_as.theme.id(),
+                "voltTone": look_as.volt_tone.id(),
                 "explicit": look_as.explicit,
                 "resolved": self.look(cx).resolved,
                 "surface": rgb_hex(t.surface),

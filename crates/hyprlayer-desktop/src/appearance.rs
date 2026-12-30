@@ -73,6 +73,47 @@ impl ThemeMode {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+pub enum VoltTone {
+    #[default]
+    Auto,
+    Light,
+    Dark,
+}
+
+impl VoltTone {
+    pub const ALL: [Self; 3] = [Self::Auto, Self::Light, Self::Dark];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Light => "Light",
+            Self::Dark => "Dark",
+        }
+    }
+
+    pub fn resolve(self, os: Mode) -> Mode {
+        match self {
+            Self::Auto => os,
+            Self::Light => Mode::Light,
+            Self::Dark => Mode::Dark,
+        }
+    }
+}
+
+fn is_auto(tone: &VoltTone) -> bool {
+    *tone == VoltTone::Auto
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum TextSize {
     Small,
     #[default]
@@ -171,6 +212,7 @@ pub const TERMINAL_FONT_DEFAULT: u8 = 12;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Appearance {
     pub theme: ThemeMode,
+    pub volt_tone: VoltTone,
     pub explicit: bool,
     pub zoom: u8,
     pub text_size: TextSize,
@@ -196,6 +238,12 @@ struct StoredAppearance {
         deserialize_with = "or_default"
     )]
     theme_v2: Option<ThemeMode>,
+    #[serde(
+        default,
+        skip_serializing_if = "is_auto",
+        deserialize_with = "or_default"
+    )]
+    volt_tone: VoltTone,
     explicit: bool,
     zoom: u8,
     #[serde(deserialize_with = "or_default")]
@@ -212,6 +260,7 @@ impl Default for StoredAppearance {
         Self {
             theme: ThemeMode::Volt,
             theme_v2: None,
+            volt_tone: VoltTone::Auto,
             explicit: false,
             zoom: 0,
             text_size: TextSize::Default,
@@ -224,14 +273,17 @@ impl Default for StoredAppearance {
 
 impl Serialize for Appearance {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        let (theme, theme_v2) = match (self.theme, self.explicit) {
-            (ThemeMode::Volt, false) => (ThemeMode::System, None),
-            (ThemeMode::Volt, true) => (ThemeMode::System, Some(ThemeMode::Volt)),
-            (other, _) => (other, None),
+        let (theme, theme_v2) = match (self.theme, self.explicit, self.volt_tone) {
+            (ThemeMode::Volt, false, _) => (ThemeMode::System, None),
+            (ThemeMode::Volt, true, VoltTone::Auto) => (ThemeMode::System, Some(ThemeMode::Volt)),
+            (ThemeMode::Volt, true, VoltTone::Light) => (ThemeMode::Light, Some(ThemeMode::Volt)),
+            (ThemeMode::Volt, true, VoltTone::Dark) => (ThemeMode::Dark, Some(ThemeMode::Volt)),
+            (other, _, _) => (other, None),
         };
         StoredAppearance {
             theme,
             theme_v2,
+            volt_tone: self.volt_tone,
             explicit: self.explicit,
             zoom: self.zoom,
             text_size: self.text_size,
@@ -253,6 +305,7 @@ impl<'de> Deserialize<'de> for Appearance {
         };
         Ok(Self {
             theme,
+            volt_tone: stored.volt_tone,
             explicit: stored.explicit,
             zoom: stored.zoom,
             text_size: stored.text_size,
@@ -306,6 +359,7 @@ impl Default for Appearance {
     fn default() -> Self {
         Self {
             theme: ThemeMode::Volt,
+            volt_tone: VoltTone::Auto,
             explicit: false,
             zoom: 0,
             text_size: TextSize::Default,
@@ -369,6 +423,20 @@ impl Appearance {
         self.theme = theme;
         self.explicit = true;
     }
+
+    pub fn set_volt_tone(&mut self, tone: VoltTone) {
+        self.volt_tone = tone;
+        if tone != VoltTone::Auto {
+            self.theme = ThemeMode::Volt;
+            self.explicit = true;
+        }
+    }
+
+    pub fn follows_os(&self, omarchy_present: bool) -> bool {
+        matches!(self.theme, ThemeMode::System)
+            || (self.theme == ThemeMode::Volt && self.volt_tone == VoltTone::Auto)
+            || (self.theme == ThemeMode::Omarchy && !omarchy_present)
+    }
 }
 
 /// A resolved theme: what the window and the server's terminals paint with.
@@ -381,7 +449,12 @@ pub struct Look {
 }
 
 /// `resolveTheme` plus `applyThemeClass`: `system`, and `omarchy` with no palette, follow the OS.
-pub fn look(theme: ThemeMode, os: Mode, palette: Option<&OmarchyTheme>) -> Look {
+pub fn look(
+    theme: ThemeMode,
+    volt_tone: VoltTone,
+    os: Mode,
+    palette: Option<&OmarchyTheme>,
+) -> Look {
     let v4 = |mode: Mode| Look {
         mode,
         tokens: Tokens::for_mode(mode),
@@ -402,10 +475,11 @@ pub fn look(theme: ThemeMode, os: Mode, palette: Option<&OmarchyTheme>) -> Look 
     };
     match theme {
         ThemeMode::Volt => {
-            let tokens = Tokens::volt(os);
+            let mode = volt_tone.resolve(os);
+            let tokens = Tokens::volt(mode);
             Look {
-                mode: os,
-                terminal: terminal_theme::for_volt(os, &tokens),
+                mode,
+                terminal: terminal_theme::for_volt(mode, &tokens),
                 tokens,
                 resolved: "volt",
             }

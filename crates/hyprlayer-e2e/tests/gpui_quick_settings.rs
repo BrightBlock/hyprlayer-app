@@ -291,25 +291,67 @@ fn gpui_quick_settings() {
             d["theme"]["choice"] == json!(choice)
                 && (mode.is_empty() || d["theme"]["mode"] == json!(mode))
         });
+        let volt_tone_shown = painted(&d, "quick-settings:volt-tone-row");
         themes.push(json!({
             "choice": choice,
             "listed": listed,
             "applied": applied,
             "explicit": d["theme"]["explicit"],
             "selected": qs(&d)["appearance"],
+            "voltToneShown": volt_tone_shown,
             "stillOpen": open(&d),
         }));
     }
+    shell.click("quick-settings:volt-tone:dark");
+    let (pinned_dark, d_dark) = shell.wait(PAINT, |d| {
+        d["theme"]["voltTone"] == json!("dark") && d["theme"]["mode"] == json!("dark")
+    });
+    shell.click("quick-settings:volt-tone:light");
+    let (pinned_light, d_light) = shell.wait(PAINT, |d| {
+        d["theme"]["voltTone"] == json!("light") && d["theme"]["mode"] == json!("light")
+    });
+    shell.click("quick-settings:appearance");
+    shell.wait(PAINT, |d| painted(d, "quick-settings:appearance:dark"));
+    shell.click("quick-settings:appearance:dark");
+    let (hidden_on_dark, _) = shell.wait(PAINT, |d| {
+        d["theme"]["choice"] == json!("dark") && !painted(d, "quick-settings:volt-tone-row")
+    });
+    shell.click("quick-settings:appearance");
+    shell.wait(PAINT, |d| painted(d, "quick-settings:appearance:volt"));
+    shell.click("quick-settings:appearance:volt");
+    let (kept_light, d_back) = shell.wait(PAINT, |d| {
+        d["theme"]["choice"] == json!("volt")
+            && d["theme"]["voltTone"] == json!("light")
+            && d["theme"]["mode"] == json!("light")
+            && painted(d, "quick-settings:volt-tone-row")
+    });
+    shell.click("quick-settings:volt-tone:auto");
+    let (back_auto, _) = shell.wait(PAINT, |d| d["theme"]["voltTone"] == json!("auto"));
     j.guard(
-        "Light, Dark+, System and Volt each apply from the theme picker, as an explicit pick, and the popover stays open",
+        "Light, Dark+, System and Volt each apply from the theme picker, and Volt's Auto/Light/Dark control shows only for Volt and survives switching away and back",
         themes.iter().all(|t| {
             t["listed"] == json!(true)
                 && t["applied"] == json!(true)
                 && t["explicit"] == json!(true)
                 && t["selected"] == t["choice"]
+                && t["voltToneShown"] == json!(t["choice"] == json!("volt"))
                 && t["stillOpen"] == json!(true)
+        }) && pinned_dark
+            && d_dark["theme"]["explicit"] == json!(true)
+            && pinned_light
+            && d_light["theme"]["explicit"] == json!(true)
+            && hidden_on_dark
+            && kept_light
+            && qs(&d_back)["voltTone"] == json!("light")
+            && back_auto,
+        json!({
+            "themes": themes,
+            "pinnedDark": pinned_dark,
+            "pinnedLight": pinned_light,
+            "hiddenOnDark": hidden_on_dark,
+            "keptLight": kept_light,
+            "backAuto": back_auto,
         }),
-        json!({ "themes": themes }),
     );
 
     j.step("the machine's toggles survive a relaunch");

@@ -18,7 +18,7 @@ use super::ui::{self, pick};
 use super::{Ctx, Tab};
 use crate::appearance::{
     Appearance, MonoFont, SansFont, TERMINAL_FONT_DEFAULT, TERMINAL_FONT_MAX, TERMINAL_FONT_MIN,
-    TextSize, ThemeMode,
+    TextSize, ThemeMode, VoltTone,
 };
 use crate::navigation::Navigation;
 
@@ -51,9 +51,14 @@ fn set(nav: &WeakEntity<Navigation>, change: impl FnOnce(&mut Appearance), cx: &
     }
 }
 
-fn swatch(mode: ThemeMode, os: Mode, omarchy: Option<&OmarchyTheme>) -> [Hsla; 3] {
+fn swatch(
+    mode: ThemeMode,
+    volt_tone: VoltTone,
+    os: Mode,
+    omarchy: Option<&OmarchyTheme>,
+) -> [Hsla; 3] {
     let t = match mode {
-        ThemeMode::Volt => Tokens::volt(os),
+        ThemeMode::Volt => Tokens::volt(volt_tone.resolve(os)),
         ThemeMode::System => Tokens::for_mode(os),
         ThemeMode::Light => Tokens::light(),
         ThemeMode::Claude => Tokens::derived(&Named::Claude.palette(), false),
@@ -118,7 +123,7 @@ impl Render for AppearanceTab {
                                     .border_1()
                                     .border_color(t.edge)
                                     .children(
-                                        swatch(mode, os, omarchy.as_ref())
+                                        swatch(mode, a.volt_tone, os, omarchy.as_ref())
                                             .map(|c| div().size(zpx(20.0)).bg(c)),
                                     ),
                             )
@@ -132,6 +137,24 @@ impl Render for AppearanceTab {
                             .on_click(move |_, _, cx| set(&nav, |a| a.set_theme(mode), cx)),
                     )
                 });
+
+        let nav = self.nav.clone();
+        let volt_tones: Vec<(&str, &str)> = VoltTone::ALL
+            .iter()
+            .map(|tone| (tone.id(), tone.label()))
+            .collect();
+        let volt_tone = ui::segmented(
+            "settings:volt-tone",
+            &volt_tones,
+            a.volt_tone.id(),
+            pick(move |v, _, cx| {
+                if let Some(tone) = VoltTone::ALL.into_iter().find(|t| t.id() == v) {
+                    set(&nav, |a| a.set_volt_tone(tone), cx);
+                }
+            }),
+            Ground::Panel,
+            cx,
+        );
 
         let nav = self.nav.clone();
         let zoom = ui::stepper(
@@ -244,7 +267,7 @@ impl Render for AppearanceTab {
                 ui::card(cx)
                     .child(ui::card_title("Theme", cx).mb(zpx(12.0)))
                     .child(ui::card_desc(
-                        "“Volt” and “System” follow your OS light or dark setting.",
+                        "“System” and “Volt” on Auto follow your OS light or dark setting.",
                         cx,
                     ))
                     .child(
@@ -254,7 +277,16 @@ impl Render for AppearanceTab {
                             .grid_cols(3)
                             .gap(zpx(8.0))
                             .children(themes),
-                    ),
+                    )
+                    .when(a.theme == ThemeMode::Volt, |el| {
+                        el.child(
+                            div()
+                                .mt(zpx(12.0))
+                                .border_t_1()
+                                .border_color(t.edge_2)
+                                .child(ui::row("Appearance", None, volt_tone, cx)),
+                        )
+                    }),
             )
             .child(
                 ui::card(cx)
@@ -313,10 +345,11 @@ impl Tab for AppearanceTab {
         };
         json!({
             "theme": a.theme.id(),
+            "voltTone": a.volt_tone.id(),
             "themes": ThemeMode::ALL
                 .into_iter()
                 .filter(|m| omarchy.is_some() || a.theme == ThemeMode::Omarchy || *m != ThemeMode::Omarchy)
-                .map(|m| json!({ "id": m.id(), "swatch": swatch(m, os, omarchy.as_ref()).map(rgb_hex) }))
+                .map(|m| json!({ "id": m.id(), "swatch": swatch(m, a.volt_tone, os, omarchy.as_ref()).map(rgb_hex) }))
                 .collect::<Vec<_>>(),
             "zoom": a.zoom,
             "textSize": text_size_id(a.text_size),

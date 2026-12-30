@@ -31,7 +31,8 @@
               "panel": "#ffffff",
               "resolved": "volt",
               "surface": "#f4f6f8",
-              "titleBar": "#f4f6f8"
+              "titleBar": "#f4f6f8",
+              "voltTone": "auto"
             },
             "volt": {
               "modeMatch": true,
@@ -56,7 +57,8 @@
               "panel": "#ffffff",
               "resolved": "volt",
               "surface": "#f4f6f8",
-              "titleBar": "#f4f6f8"
+              "titleBar": "#f4f6f8",
+              "voltTone": "auto"
             }
           },
           "guard": "changing the Omarchy theme while in Volt keeps Volt and repaints nothing",
@@ -111,7 +113,8 @@
               "panel": "#ffffff",
               "resolved": "light",
               "surface": "#f7f7f7",
-              "titleBar": "#f7f7f7"
+              "titleBar": "#f7f7f7",
+              "voltTone": "auto"
             }
           },
           "guard": "light paints its palette",
@@ -129,7 +132,8 @@
               "panel": "#262624",
               "resolved": "claude",
               "surface": "#1f1e1d",
-              "titleBar": "#1f1e1d"
+              "titleBar": "#1f1e1d",
+              "voltTone": "auto"
             }
           },
           "guard": "claude paints its palette",
@@ -147,7 +151,8 @@
               "panel": "#18181b",
               "resolved": "dark",
               "surface": "#111113",
-              "titleBar": "#111113"
+              "titleBar": "#111113",
+              "voltTone": "auto"
             }
           },
           "guard": "dark paints its palette",
@@ -165,7 +170,8 @@
               "panel": "#073642",
               "resolved": "solarized",
               "surface": "#002b36",
-              "titleBar": "#002b36"
+              "titleBar": "#002b36",
+              "voltTone": "auto"
             }
           },
           "guard": "solarized paints its palette",
@@ -183,7 +189,8 @@
               "panel": "#1f4662",
               "resolved": "cobalt",
               "surface": "#193549",
-              "titleBar": "#193549"
+              "titleBar": "#193549",
+              "voltTone": "auto"
             }
           },
           "guard": "cobalt paints its palette",
@@ -201,7 +208,8 @@
               "panel": "#0d130d",
               "resolved": "matrix",
               "surface": "#050905",
-              "titleBar": "#050905"
+              "titleBar": "#050905",
+              "voltTone": "auto"
             }
           },
           "guard": "matrix paints its palette",
@@ -219,7 +227,8 @@
               "panel": "#13141c",
               "resolved": "omarchy",
               "surface": "#0e0e14",
-              "titleBar": "#0e0e14"
+              "titleBar": "#0e0e14",
+              "voltTone": "auto"
             }
           },
           "guard": "omarchy paints its palette",
@@ -731,7 +740,8 @@
               "panel": "#f2efe4",
               "resolved": "omarchy",
               "surface": "#fffcf0",
-              "titleBar": "#fffcf0"
+              "titleBar": "#fffcf0",
+              "voltTone": "auto"
             }
           },
           "guard": "live reload applies flexoki-light in light mode across UI tokens, chrome, and terminal colors",
@@ -850,6 +860,30 @@
         }
       ],
       "step": "saved v0.10/v0.11 Omarchy files move auto-assigned users to Volt and keep explicit Omarchy"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "darkLegacyCompat": true,
+            "darkSwatch": "#090a0b",
+            "darkSwitchBad": [],
+            "hiddenOnOther": true,
+            "keptAfterReturn": true,
+            "lightLegacyCompat": true,
+            "osFlipUnchanged": true,
+            "pinnedDark": true,
+            "pinnedLight": true,
+            "reopenLightBad": [],
+            "reopenLightFrame1": true,
+            "unknownReadsAsAuto": "auto",
+            "unpickedBefore": true
+          },
+          "guard": "Volt Auto/Light/Dark switches cleanly in one frame, ignores OS flips when pinned, survives theme switches and restart, saves brightness for older apps, and defaults unknown values to Auto",
+          "ok": true
+        }
+      ],
+      "step": "Volt Auto / Light / Dark pins brightness everywhere, ignores OS flips, keeps choice across switches, and saves brightness for older apps"
     },
     {
       "guards": [
