@@ -350,9 +350,9 @@ is checked before anything builds, and a signed smoke test without `HYPRLAYER_SI
 the preflight.
 
 - **Linux** (`cargo xtask smoke-linux <packages-dir>`, Docker only): installs the deb on Ubuntu 24.04 and
-  Debian 13, the rpm on Fedora and the rc AUR package on Arch, and checks the `/usr/bin` links, the
-  libraries, the server and `install-source`. On Arch it also launches the app under Xvfb with software
-  Vulkan until it reaches its server.
+  Debian 13, the rpm on Fedora and openSUSE Leap 16.0, and the rc AUR package on Arch, and checks the
+  `/usr/bin` links, the libraries, the server and `install-source`. On Arch it also launches the app under
+  Xvfb with software Vulkan until it reaches its server.
 - **Windows** (`cargo xtask smoke-windows <setup.exe> <hyprlayer-server.exe>`, on `HYPRLAYER_WIN_TEST_HOST`,
   default `HL_WINDOWS_HOST`; `--check` only checks that the host is reachable and idle): installs, launches,
   checks the toast AUMID and the server connection, uninstalls, and puts back the host's install and

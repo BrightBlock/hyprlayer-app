@@ -101,16 +101,18 @@ pub fn render(
         let ways: Vec<String> = std::iter::once(format!("`paru -S {aur}` (AUR)"))
             .chain(deb.map(|d| format!("`sudo apt install ./{d}`")))
             .chain(rpm.map(|r| format!("`sudo dnf install ./{r}`")))
+            .chain(rpm.map(|r| format!("`sudo zypper install --allow-unsigned-rpm ./{r}`")))
             .collect();
         install.push(format!(
             "- **Linux (x64)**: {}. It needs Vulkan (Mesa's drivers do) and glibc 2.36 or newer: \
-             Debian 12, Ubuntu 24.04, Fedora 37 or later.",
+             Debian 12, Ubuntu 24.04, Fedora 40, RHEL 10, openSUSE Leap 16.0, or later, plus \
+             openSUSE Tumbleweed and Arch.",
             ways.join(", ")
         ));
     }
     out.push(
         "You can upgrade on macOS and Windows in the app. Linux installs belong to your package manager, so \
-         update them the usual way (`paru -Syu`, `apt`, `dnf`)."
+         update them the usual way (`paru -Syu`, `apt`, `dnf`, `zypper`)."
             .into(),
     );
     if !install.is_empty() {

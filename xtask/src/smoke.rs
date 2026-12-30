@@ -11,10 +11,11 @@ use anyhow::{Result, bail};
 use std::path::Path;
 
 /// name, base image, how it installs
-const TARGETS: [(&str, &str, &str); 4] = [
+const TARGETS: [(&str, &str, &str); 5] = [
     ("ubuntu-24.04", "ubuntu:24.04", "deb"),
     ("debian-13", "debian:trixie-slim", "deb"),
     ("fedora", "fedora:latest", "rpm"),
+    ("opensuse-leap-16.0", "opensuse/leap:16.0", "zypper"),
     ("arch", "archlinux:base-devel", "aur"),
 ];
 
