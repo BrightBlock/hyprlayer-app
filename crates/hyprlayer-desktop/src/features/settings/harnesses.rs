@@ -400,37 +400,18 @@ fn primary(
     disabled: bool,
     on: Click,
     cx: &App,
-) -> Stateful<Div> {
-    let t = tokens(cx);
-    let id = id.into();
-    tracked(
-        id.clone(),
-        div()
-            .id(ElementId::Name(id))
-            .relative()
-            .h(zpx(32.0))
-            .px(zpx(12.0))
-            .flex()
-            .flex_none()
-            .items_center()
-            .rounded(zpx(3.0))
-            .border_1()
-            .border_color(t.accent)
-            .bg(t.accent)
-            .typed(Type::Body)
-            .font_weight(gpui::FontWeight::MEDIUM)
-            .text_color(t.accent_ink)
-            .child(label.into())
-            .map(|el| {
-                if disabled {
-                    el.opacity(0.5)
-                } else {
-                    el.cursor_pointer()
-                        .hover(move |s| s.bg(t.accent_hover))
-                        .on_click(move |_, window, cx| on(window, cx))
-                }
-            }),
-    )
+) -> hyprlayer_ui::button::ButtonFrame {
+    hyprlayer_ui::button::primary_button(id, label, disabled, false, on, cx)
+}
+
+fn accent(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    disabled: bool,
+    on: Click,
+    cx: &App,
+) -> hyprlayer_ui::button::ButtonFrame {
+    hyprlayer_ui::button::square_primary_button(id, label, disabled, false, on, cx)
 }
 
 /// A borderless text action (Refresh, Docs, Sign out).

@@ -100,6 +100,13 @@
           "ok": true
         },
         {
+          "evidence": {
+            "pending": true
+          },
+          "guard": "Shift+Tab then Enter from the composer does not approve the permission",
+          "ok": true
+        },
+        {
           "evidence": {},
           "guard": "the card's Allow once is clicked",
           "ok": true
@@ -168,6 +175,13 @@
             "state": "awaiting_question"
           },
           "guard": "the question parks the turn",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "pending": true
+          },
+          "guard": "Shift+Tab then Enter from the composer does not submit the question",
           "ok": true
         },
         {

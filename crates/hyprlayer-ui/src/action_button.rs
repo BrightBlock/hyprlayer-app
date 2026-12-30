@@ -1,13 +1,13 @@
 //! Data-driven buttons (`Btn<A>`) so a view's `dump()` lists the exact buttons a render draws.
 
 use gpui::{
-    AnyElement, App, Context, Div, FontWeight, InteractiveElement as _, IntoElement as _,
-    MouseButton, ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled as _, Window, div,
+    AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement as _, MouseButton,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
 };
 
 use crate::icon::{Key, Size, icon, spinner};
 use crate::scale::zpx;
+use crate::slanted::{ButtonFrame, faded_ink};
 use crate::theme::tokens;
 use crate::track::{tracked, tracked_with};
 use crate::type_scale::{Type, Typed as _};
@@ -16,6 +16,7 @@ use crate::type_scale::{Type, Typed as _};
 pub enum Look {
     Ghost,
     Primary,
+    Accent,
     /// `IconButton`, 20px, the label its title.
     Icon(Key),
 }
@@ -50,6 +51,13 @@ impl<A> Btn<A> {
     pub fn primary(self) -> Self {
         Self {
             look: Look::Primary,
+            ..self
+        }
+    }
+
+    pub fn accent(self) -> Self {
+        Self {
+            look: Look::Accent,
             ..self
         }
     }
@@ -90,18 +98,30 @@ impl<A> Btn<A> {
     }
 }
 
-fn frame(btn_id: &str, look: Look, cx: &App) -> Stateful<Div> {
+fn frame(btn_id: &str, look: Look, live: bool, cx: &App) -> ButtonFrame {
     let t = tokens(cx);
-    let base = div()
-        .id(SharedString::from(btn_id.to_string()))
-        .relative()
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .rounded(zpx(3.0));
+    let id = SharedString::from(btn_id.to_string());
+    if look == Look::Primary {
+        return ButtonFrame::slanted(id, 24.0, !live, cx)
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .h(zpx(24.0))
+            .px(zpx(8.0))
+            .gap(zpx(6.0))
+            .typed(Type::Ui)
+            .font_weight(FontWeight::SEMIBOLD);
+    }
     match look {
-        Look::Ghost => base
+        Look::Ghost => ButtonFrame::square_tab(id, !live, t.edge.opacity(0.6))
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .rounded(zpx(3.0))
             .h(zpx(24.0))
             .px(zpx(8.0))
             .gap(zpx(6.0))
@@ -110,35 +130,45 @@ fn frame(btn_id: &str, look: Look, cx: &App) -> Stateful<Div> {
             .bg(t.panel_2)
             .typed(Type::Ui)
             .font_weight(FontWeight::MEDIUM)
-            .text_color(t.ink)
-            .hover(move |s| s.bg(t.edge.opacity(0.6)))
-            .focus_visible(move |s| s.bg(t.edge.opacity(0.6))),
-        Look::Primary => base
+            .text_color(t.ink),
+        Look::Accent => ButtonFrame::square_accent(id, !live, cx)
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .rounded(zpx(3.0))
             .h(zpx(24.0))
             .px(zpx(8.0))
             .gap(zpx(6.0))
             .border_1()
-            .border_color(t.accent)
-            .bg(t.accent)
             .typed(Type::Ui)
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(t.accent_ink)
-            .hover(move |s| s.bg(t.accent_hover))
-            .focus_visible(move |s| s.bg(t.accent_hover)),
-        Look::Icon(_) => base
+            .font_weight(FontWeight::SEMIBOLD),
+        Look::Icon(_) => ButtonFrame::square(id)
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .rounded(zpx(3.0))
             .size(zpx(20.0))
             .text_color(t.ink_dim)
             .hover(move |s| s.bg(t.panel_2).text_color(t.ink))
             .focus_visible(move |s| s.bg(t.panel_2).text_color(t.ink)),
+        Look::Primary => unreachable!(),
     }
 }
 
 /// `Spinner size="xs"`, tracked as `<button id>:spinner`.
-fn tracked_spinner(btn_id: &str, cx: &App) -> AnyElement {
+fn tracked_spinner(btn_id: &str, look: Look, size: Size, cx: &App) -> AnyElement {
     let t = tokens(cx);
+    let color = match look {
+        Look::Primary | Look::Accent => faded_ink(&t),
+        _ => t.ink_dim,
+    };
     tracked_with(
         || format!("{btn_id}:spinner"),
-        div().relative().flex().child(spinner(Size::Xs, t.ink_dim)),
+        div().relative().flex().child(spinner(size, color)),
     )
     .into_any_element()
 }
@@ -148,23 +178,33 @@ pub fn render<V: 'static, A: Clone + 'static>(
     b: &Btn<A>,
     on: fn(&mut V, &A, &mut Window, &mut Context<V>),
     cx: &mut Context<V>,
-) -> Stateful<Div> {
+) -> ButtonFrame {
+    let live = b.live();
     let el = match b.look {
-        Look::Icon(key) => frame(&b.id, b.look, cx).child(icon(key, Size::Xs)),
+        Look::Icon(key) => frame(&b.id, b.look, live, cx).child(icon(key, Size::Xs)),
         _ => {
-            let mark = b
-                .icon
+            let replaces_lead = b.busy && !b.trailing && b.icon.is_some();
+            let mark = (!replaces_lead)
+                .then_some(b.icon)
+                .flatten()
                 .map(|key| icon(key, if b.trailing { Size::Xs } else { Size::Sm }));
-            let busy = b.busy.then(|| tracked_spinner(&b.id, cx));
-            let el = frame(&b.id, b.look, cx).children(busy);
+            let spin_size = if replaces_lead { Size::Sm } else { Size::Xs };
+            let busy = b
+                .busy
+                .then(|| tracked_spinner(&b.id, b.look, spin_size, cx));
+            let el = frame(&b.id, b.look, live, cx).children(busy);
             match b.trailing {
                 false => el.children(mark).child(b.label.clone()),
                 true => el.child(b.label.clone()).children(mark),
             }
         }
     };
-    let el = match b.live() {
-        true => {
+    let el = match (live, matches!(b.look, Look::Icon(_))) {
+        (true, false) => {
+            let act = b.act.clone();
+            el.on_click(cx.listener(move |this, _, window, cx| on(this, &act, window, cx)))
+        }
+        (true, true) => {
             let act = b.act.clone();
             el.cursor_pointer()
                 .tab_index(0)
@@ -172,7 +212,8 @@ pub fn render<V: 'static, A: Clone + 'static>(
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(cx.listener(move |this, _, window, cx| on(this, &act, window, cx)))
         }
-        false => el.opacity(0.5),
+        (false, false) => el,
+        (false, true) => el.opacity(0.5),
     };
     tracked(b.id.clone(), el)
 }

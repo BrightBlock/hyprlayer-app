@@ -565,7 +565,7 @@ impl DocDetail {
             web_button_state(
                 save_id,
                 "Save",
-                ButtonLook::Primary,
+                ButtonLook::Accent,
                 Scale::Sm,
                 saving,
                 !dirty,

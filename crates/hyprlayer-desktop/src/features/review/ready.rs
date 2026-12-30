@@ -361,7 +361,7 @@ impl Ready {
                     "Validate in new agent",
                     Act::Run(How::Agent),
                 )
-                .primary()
+                .accent()
                 .enabled(flow.can_start(cx))
                 .busy(busy == Some(flow::Busy::Agent));
                 let inline = Btn::new(
@@ -384,7 +384,7 @@ impl Ready {
             FlowPhase::Issues => {
                 let findings = flow.findings(cx);
                 let fix = Btn::new("ready-fix-all", "Fix all", Act::Fix(None))
-                    .primary()
+                    .accent()
                     .icon(Key::Agents)
                     .enabled(flow.implement_row(cx).is_some() && busy.is_none())
                     .busy(busy == Some(flow::Busy::Fix));
@@ -827,7 +827,7 @@ fn render_review_card(card: &Card, workstream: &Workstream, cx: &App) -> AnyElem
                         sm(button(
                             "ready-review",
                             "Review changes",
-                            Variant::Primary,
+                            Variant::Accent,
                             Ground::Panel,
                             cx,
                         ))

@@ -920,7 +920,7 @@ impl Render for ArchivePanel {
                                 "archive-merged",
                                 "Merged",
                                 if merged_only {
-                                    Variant::Primary
+                                    Variant::Accent
                                 } else {
                                     Variant::Subtle
                                 },

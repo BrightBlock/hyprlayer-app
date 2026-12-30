@@ -178,22 +178,21 @@ impl ChangesPanel {
         let base = short_branch(&view.item.base_branch).to_string();
         let changed = self.changed(cx);
         let fetching = self.calls.fetch.running();
-        let ship = self
-            .ship_gate(cx)
-            .filter(|g| g.ready || g.blocked.is_some())
-            .map(|gate| {
-                let off = !gate.open();
-                tracked(
-                    "changes-ship",
-                    git_button("changes-ship", Key::PullRequest, "Ship", true, &t)
-                        .when(off, |b| b.opacity(0.6))
-                        .when(!off, |b| {
-                            b.on_click(
-                                cx.listener(|this, _, window, cx| this.ship_check(window, cx)),
-                            )
-                        }),
-                )
-            });
+        let ship =
+            self.ship_gate(cx)
+                .filter(|g| g.ready || g.blocked.is_some())
+                .map(|gate| {
+                    let off = !gate.open();
+                    tracked(
+                        "changes-ship",
+                        git_button("changes-ship", Key::PullRequest, "Ship", true, off, &t, cx)
+                            .when(!off, |b| {
+                                b.on_click(
+                                    cx.listener(|this, _, window, cx| this.ship_check(window, cx)),
+                                )
+                            }),
+                    )
+                });
         let commit = (changed > 0).then(|| {
             let busy = committing(&self.workstream, cx).is_some();
             tracked(
@@ -203,9 +202,10 @@ impl ChangesPanel {
                     Key::Commit,
                     format!("Commit · {changed}"),
                     false,
+                    busy,
                     &t,
+                    cx,
                 )
-                .when(busy, |b| b.opacity(0.6))
                 .when(!busy, |b| {
                     b.on_click(cx.listener(|this, _, _, cx| {
                         let reuse =
@@ -457,18 +457,21 @@ impl ChangesPanel {
     ) -> AnyElement {
         let t = tokens(cx);
         let can = rules.can && self.services.connection.read(cx).client().is_some();
-        let button = pr_pill("changes-pr-merge")
-            .border_color(t.ship.opacity(0.5))
-            .bg(t.ship.opacity(0.15))
-            .text_color(t.ship)
-            .when(!self.merge_menu, |b| b.tooltip(tip(rules.reason.clone())))
-            .when(can, |b| {
-                b.cursor_pointer()
-                    .hover(move |s| s.bg(t.ship.opacity(0.25)))
-            })
-            .when(!can, |b| b.opacity(0.5))
-            .children(pending.then(|| spinner(IconSize::Xs, &t)))
-            .child(rules.label());
+        let button =
+            hyprlayer_ui::button::ButtonFrame::slanted_ship("changes-pr-merge", 28.0, !can, cx)
+                .relative()
+                .flex()
+                .h(zpx(28.0))
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .gap(zpx(6.0))
+                .px(zpx(10.0))
+                .typed(Type::Body)
+                .font_weight(FontWeight::SEMIBOLD)
+                .when(!self.merge_menu, |b| b.tooltip(tip(rules.reason.clone())))
+                .children(pending.then(|| spinner(IconSize::Xs, &t)))
+                .child(rules.label());
         if !can {
             return tracked("changes-pr-merge", button).into_any_element();
         }

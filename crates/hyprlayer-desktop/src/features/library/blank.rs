@@ -6,6 +6,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement as _, Styled as _, div,
 };
 use hyprlayer_ui::blank::{self, Blank};
+use hyprlayer_ui::button;
 use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{Tokens, tokens};
@@ -17,36 +18,28 @@ use super::page::LibraryPage;
 use crate::keymap::{command, effective_chord, format_chord};
 use crate::navigation::Route;
 
-/// `BLANK_CTA` and `BLANK_CTA_SECONDARY`.
-fn cta(id: impl Into<SharedString>, primary: bool, t: Tokens) -> gpui::Stateful<gpui::Div> {
+fn secondary_cta(id: impl Into<SharedString>, t: Tokens) -> gpui::Stateful<gpui::Div> {
     let id: SharedString = id.into();
     div()
         .id(id)
         .relative()
         .h(zpx(38.0))
-        .px(zpx(if primary { 16.0 } else { 15.0 }))
+        .px(zpx(15.0))
         .flex()
         .items_center()
         .justify_center()
         .gap(zpx(8.0))
         .rounded(zpx(3.0))
         .border_1()
+        .border_color(t.edge)
+        .bg(t.panel.opacity(0.7))
         .typed(Type::Body)
         .font_weight(FontWeight::SEMIBOLD)
+        .text_color(t.ink_2)
         .cursor_pointer()
-        .map(|el| {
-            if primary {
-                el.border_color(t.accent)
-                    .bg(t.accent)
-                    .text_color(t.accent_ink)
-                    .hover(move |s| s.bg(t.accent_hover))
-            } else {
-                el.border_color(t.edge)
-                    .bg(t.panel.opacity(0.7))
-                    .text_color(t.ink_2)
-                    .hover(move |s| s.bg(t.edge.opacity(0.6)))
-            }
-        })
+        .tab_index(0)
+        .focus_visible(move |s| s.bg(t.edge.opacity(0.6)))
+        .hover(move |s| s.bg(t.edge.opacity(0.6)))
 }
 
 impl LibraryPage {
@@ -60,7 +53,7 @@ impl LibraryPage {
                     let path = path.clone();
                     tracked_with(
                         || format!("library-blank:{command}"),
-                        cta(format!("library-blank:{command}"), false, t)
+                        secondary_cta(format!("library-blank:{command}"), t)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 let (nav, path) = (this.nav.clone(), path.clone());
                                 // Leaving reads this page, so it waits for this update to end.
@@ -83,7 +76,7 @@ impl LibraryPage {
             });
             [tracked(
                 "library-blank-new",
-                cta("library-blank-new", true, t)
+                button::cta("library-blank-new", true, cx)
                     .on_click(cx.listener(|this, _, window, cx| this.new_doc(window, cx)))
                     .child(icon(Key::File, Size::Sm))
                     .child("New thought"),
@@ -96,7 +89,7 @@ impl LibraryPage {
             vec![
                 tracked(
                     "library-blank-setup",
-                    cta("library-blank-setup", true, t).child("Set up thoughts"),
+                    button::cta("library-blank-setup", true, cx).child("Set up thoughts"),
                 )
                 .into_any_element(),
             ]

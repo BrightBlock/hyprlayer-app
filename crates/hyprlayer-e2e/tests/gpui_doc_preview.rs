@@ -423,6 +423,50 @@ fn gpui_doc_preview() {
     type_at_end(&mut shell, "MEMORY_EDIT");
     let d = shell.dump();
     let can = doc_view(&d)["canSave"] == json!(true);
+    shell.right_click("doc-tab-save");
+    let (save_menu, _) = shell.wait(Duration::from_secs(2), |d| painted(d, "menu:split:right"));
+    shell.key("escape");
+    shell.next_frames(2);
+    shell.right_click("doc-tab-cancel");
+    let (cancel_menu, _) = shell.wait(Duration::from_secs(2), |d| painted(d, "menu:split:right"));
+    shell.key("escape");
+    shell.next_frames(2);
+    j.guard(
+        "right-clicking Save or Cancel in a doc tab opens the pane context menu",
+        save_menu && cancel_menu,
+        json!({ "saveMenu": save_menu, "cancelMenu": cancel_menu }),
+    );
+    let _ = shell
+        .window
+        .update(&mut shell.cx, |_, window, cx| window.blur(cx));
+    shell.cx.run_until_parked();
+    let mut ring_on_tab = false;
+    for _ in 0..24 {
+        shell.press_key("tab");
+        shell.release("tab");
+        shell.dump();
+        let has_ring = shell.cx.read(|cx| {
+            hyprlayer_ui::track::Tracker::find(cx, "doc-tab-save")
+                .and_then(|b| hyprlayer_ui::track::Tracker::focus_ring_at(cx, b.center()))
+                .is_some()
+        });
+        if has_ring {
+            ring_on_tab = true;
+            break;
+        }
+    }
+    shell.click("doc-tab-editor");
+    shell.dump();
+    let ring_after_mouse = shell.cx.read(|cx| {
+        hyprlayer_ui::track::Tracker::find(cx, "doc-tab-save")
+            .and_then(|b| hyprlayer_ui::track::Tracker::focus_ring_at(cx, b.center()))
+            .is_some()
+    });
+    j.guard(
+        "keyboard focus draws a ring on the straight accent Save button and mouse click shows none",
+        ring_on_tab && !ring_after_mouse,
+        json!({ "ringOnTab": ring_on_tab, "ringAfterMouse": ring_after_mouse }),
+    );
     shell.click("doc-tab-save");
     let (committed, d) = shell.wait(SETTLE, |d| mode(d) == json!("preview"));
     let written = read(&memory);
