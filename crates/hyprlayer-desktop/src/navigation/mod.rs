@@ -1422,8 +1422,14 @@ impl Navigation {
         self.remember_project(cx);
         self.pause_library_sync(cx);
         self.sync_thoughts_status(cx);
-        let sidebar_props = self.sidebar_props(cx);
-        self.sidebar.update(cx, |s, cx| s.sync(sidebar_props, cx));
+        let nav = cx.entity();
+        cx.defer(move |cx| {
+            let (sidebar, props) = {
+                let n = nav.read(cx);
+                (n.sidebar.clone(), n.sidebar_props(cx))
+            };
+            sidebar.update(cx, |s, cx| s.sync(props, cx));
+        });
         let active_scripts = self.scripts_workstream(cx);
         self.scripts
             .update(cx, |s, cx| s.sync_visibility(active_scripts.as_deref(), cx));

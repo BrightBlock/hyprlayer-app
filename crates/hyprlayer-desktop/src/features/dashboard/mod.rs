@@ -773,13 +773,14 @@ impl Dashboard {
             ));
         div()
             .flex()
+            .flex_wrap()
             .items_start()
             .justify_between()
             .gap(zpx(16.0))
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(Type::H1.size() * 13.0)
                     .flex()
                     .flex_col()
                     .items_start()
