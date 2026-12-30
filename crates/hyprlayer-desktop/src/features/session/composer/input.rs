@@ -464,7 +464,6 @@ impl Composer {
         cx.emit(ComposerEvent::Sent);
     }
 
-    // The tab's chips go ahead of the user's own attachments, as `handleStart` orders them.
     pub fn draft(&self, cx: &App) -> Draft {
         let chips = self.chips(cx).into_iter().map(|chip| Attachment {
             kind: AttachmentKind::of(&chip.path),
