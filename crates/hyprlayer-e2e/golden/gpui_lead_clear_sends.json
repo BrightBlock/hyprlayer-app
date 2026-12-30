@@ -27,7 +27,7 @@
             "follows": true,
             "fromA": [
               {
-                "effort": null,
+                "effort": "high",
                 "id": "$LEAD_TWO",
                 "lead": true,
                 "mode": "bypassPermissions",
@@ -36,7 +36,7 @@
             ],
             "fromB": [
               {
-                "effort": null,
+                "effort": "high",
                 "id": "$LEAD_TWO",
                 "lead": true,
                 "mode": "bypassPermissions",
@@ -256,7 +256,7 @@
               true
             ]
           },
-          "guard": "the dock starts closed, every way in shows the draft, and the new Lead's chat holds it",
+          "guard": "the dock starts closed, every way in shows the draft with typing going on at its end, and the new Lead's chat holds it",
           "ok": true
         }
       ],
@@ -307,15 +307,30 @@
         {
           "evidence": {
             "ask": "",
-            "askBar": true,
             "composer": "E2E_ON",
-            "confirmed": true
+            "confirmed": true,
+            "steps": [
+              {
+                "age": true,
+                "dock": "open",
+                "ended": false,
+                "oldChat": true,
+                "reply": true
+              },
+              {
+                "age": false,
+                "dock": "open",
+                "ended": false,
+                "oldChat": false,
+                "reply": false
+              }
+            ]
           },
-          "guard": "the keyboard goes to the ask bar and then to the new chat",
+          "guard": "the panel goes from the old chat to the empty one in one step, and the keyboard is in it before and after the next Lead starts",
           "ok": true
         }
       ],
-      "step": "the Lead is asked from the ask bar, cleared with nothing typed, and asked again"
+      "step": "the Lead is asked from the ask bar, cleared with nothing typed, and asked again in the panel"
     },
     {
       "guards": [

@@ -1,9 +1,11 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use tokio::sync::mpsc::Receiver;
+
 use hyprlayer_core::models::merge_line::{MergeApproval, MergePlace};
 use hyprlayer_core::models::workstream::MergeMethod;
-use hyprlayer_core::models::{AgentControlLevel, PermissionMode};
+use hyprlayer_core::models::{AgentControlLevel, PermissionMode, UiRequest};
 use hyprlayer_core::repo_settings::ScriptSettings;
 use hyprlayer_core::settings::LeadPermissionMode;
 use hyprlayer_core::{Harness, SessionEvent, Stage, WorktreeMode};
@@ -110,7 +112,10 @@ impl Github {
     }
 
     fn aside(&self, sandbox: &Sandbox, files: &[(&str, &str)]) -> String {
-        sandbox.git(&self.repo, &["fetch", "--quiet", "origin", "main"]);
+        sandbox.git(
+            &self.repo,
+            &["fetch", "--quiet", "--refmap=", "origin", "main"],
+        );
         self.push(sandbox, "aside", "FETCH_HEAD", files);
         self.tip(sandbox, "aside")
     }
@@ -324,6 +329,17 @@ async fn resume(c: &RpcClient, project: &str, shown: &Value) -> Result<Value, St
     .await
     .map(|line| json!(line))
     .map_err(|e| e.code)
+}
+
+async fn queue_notices(events: &mut Receiver<RuntimeEvent>, within: Duration) -> Vec<Value> {
+    (events_until(events, within, |_| false).await.into_iter())
+        .filter_map(|e| match e {
+            RuntimeEvent::UiRequested {
+                request: request @ UiRequest::Notify { .. },
+            } => serde_json::to_value(request).ok(),
+            _ => None,
+        })
+        .collect()
 }
 
 fn stopped(line: &Value) -> bool {
@@ -1135,7 +1151,7 @@ async fn merge_line_stack() {
 
     j.step("with main merged in and its own side kept, it goes on from its place");
     let git = |args: &[&str]| sandbox.git(&gh.repo, args);
-    git(&["fetch", "--quiet", "origin", "main"]);
+    git(&["fetch", "--quiet", "--refmap=", "origin", "main"]);
     git(&["checkout", "--quiet", "--detach", "upper"]);
     git(&["merge", "--quiet", "--no-edit", "-X", "ours", "FETCH_HEAD"]);
     git(&["push", "--quiet", "origin", "HEAD:refs/heads/upper"]);
@@ -1168,7 +1184,7 @@ async fn merge_line_stack() {
         .await
         .expect("approve price1");
     until(&c, &project, |line| kind(line, "price1") == "merged").await;
-    git(&["fetch", "--quiet", "origin", "main"]);
+    git(&["fetch", "--quiet", "--refmap=", "origin", "main"]);
     git(&["checkout", "--quiet", "-B", "main", "FETCH_HEAD"]);
     std::fs::write(gh.repo.join("price"), "999\n").expect("colleague updates price on main");
     git(&["add", "price"]);
@@ -1373,7 +1389,10 @@ async fn merge_line_target_moves() {
     );
 
     j.step("once main is fixed, starting the line again checks it first");
-    sandbox.git(&gh.repo, &["fetch", "--quiet", "origin", "main"]);
+    sandbox.git(
+        &gh.repo,
+        &["fetch", "--quiet", "--refmap=", "origin", "main"],
+    );
     sandbox.git(&gh.repo, &["checkout", "--quiet", "--detach", "FETCH_HEAD"]);
     sandbox.git(&gh.repo, &["rm", "--quiet", "bad"]);
     sandbox.git(&gh.repo, &["commit", "--quiet", "--message", "Fix main"]);
@@ -1671,7 +1690,10 @@ async fn merge_line_lead_limits() {
             && !gh.beside("swapped.log").exists(),
         json!({ "auto": in_auto, "agent": by_agent, "theirLead": by_their_lead, "user": by_user, "changed": swapped_since, "stop": still["state"]["stop"] }),
     );
-    sandbox.git(&gh.repo, &["fetch", "--quiet", "origin", "main"]);
+    sandbox.git(
+        &gh.repo,
+        &["fetch", "--quiet", "--refmap=", "origin", "main"],
+    );
     sandbox.git(&gh.repo, &["checkout", "--quiet", "--detach", "FETCH_HEAD"]);
     sandbox.git(&gh.repo, &["rm", "--quiet", "bad"]);
     sandbox.git(&gh.repo, &["commit", "--quiet", "--message", "Fix main"]);
@@ -2688,6 +2710,8 @@ async fn merge_line_trouble() {
     };
     let server = Server::start(&sandbox).await;
     let c = server.client();
+    let mut events = c.take_events().expect("the client's runtime events");
+    announce(&mut j, &c).await;
     let project = onboard_and_import(&mut j, &c, &sandbox, &gh.repo).await;
     set_check(&mut j, &c, &project, Some(check)).await;
     let mut ids = Vec::new();
@@ -2737,6 +2761,23 @@ async fn merge_line_trouble() {
         "a stopped line sees it and writes nothing to GitHub",
         line["state"]["stop"] == json!("check_broken") && quiet,
         json!({ "stop": line["state"]["stop"], "quiet": quiet }),
+    );
+    let told = queue_notices(&mut events, Duration::from_secs(1)).await;
+    server.shutdown(&c).await;
+    let server = Server::start(&sandbox).await;
+    let c = server.client();
+    let mut events = c.take_events().expect("the client's runtime events");
+    announce(&mut j, &c).await;
+    nudge(&c, &ids[1]).await;
+    let after_restart = queue_notices(&mut events, Duration::from_secs(5)).await;
+    j.guard(
+        "the user is told once that the queue wants an OK and once why it stopped, and a restart repeats neither",
+        told.len() == 2
+            && told[0]["title"] == json!("Merge queue needs your OK")
+            && told[1]["title"] == json!("Merge queue stopped")
+            && told.iter().all(|n| n["about"]["kind"] == json!("mergeQueue"))
+            && after_restart.is_empty(),
+        json!({ "told": told, "afterRestart": after_restart }),
     );
     std::fs::remove_file(gh.beside("broken")).expect("mend the check");
     gh.settings(Some("exit 0"), &[]);
@@ -2902,7 +2943,10 @@ async fn merge_line_busy_target() {
     gh.push(&sandbox, "one", "main", &[("one", "work\n")]);
     open_pr(&gh.state, "one", ready(1));
     let mut tips = Vec::new();
-    sandbox.git(&gh.repo, &["fetch", "--quiet", "origin", "main"]);
+    sandbox.git(
+        &gh.repo,
+        &["fetch", "--quiet", "--refmap=", "origin", "main"],
+    );
     let mut from = "FETCH_HEAD".to_string();
     for at in 0..5 {
         let branch = format!("push-{at}");

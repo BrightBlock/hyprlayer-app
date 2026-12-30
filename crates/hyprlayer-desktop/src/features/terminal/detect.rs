@@ -22,6 +22,8 @@ fn re(pattern: &str) -> Regex {
     Regex::new(pattern).expect("a valid pattern")
 }
 
+const CONTEXT_LINES: usize = 2;
+
 static BLOCKED: LazyLock<Vec<(&str, Vec<Regex>)>> = LazyLock::new(|| {
     vec![
         (
@@ -82,6 +84,20 @@ fn matches_blocked(engine: &str, foot: &str) -> bool {
     let lines: Vec<&str> = foot.split('\n').collect();
     let last_two = lines[lines.len().saturating_sub(2)..].join("\n");
     own || GENERIC_BLOCKED.iter().any(|re| re.is_match(&last_two))
+}
+
+pub fn asked(screen: &str) -> String {
+    let foot = foot(screen);
+    let lines: Vec<&str> = (foot.lines())
+        .map(|l| {
+            l.trim_matches(|c: char| c.is_whitespace() || ('\u{2500}'..='\u{257f}').contains(&c))
+        })
+        .filter(|l| !l.is_empty())
+        .collect();
+    let Some(at) = lines.iter().rposition(|l| l.ends_with('?')) else {
+        return String::new();
+    };
+    lines[at.saturating_sub(CONTEXT_LINES)..=at].join(" · ")
 }
 
 /// `detectState`.

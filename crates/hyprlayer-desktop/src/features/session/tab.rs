@@ -29,18 +29,20 @@ use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
+use super::ask;
 use super::composer::{Composer, ComposerEvent, Panel};
 use super::drafts::{self, Drafts};
 use super::live;
 use super::model::{SessionModel, SessionNotice, Watch};
 use super::store;
 use super::tasks;
-use super::tools::detect_handoff_doc;
+use super::tools::{detect_handoff_doc, naming};
 use super::transcript::image_cache::{ImageCache, Shown};
 use super::transcript::{Transcript, TranscriptEvent};
 use super::view::SessionView;
 use crate::connection::Connection;
 use crate::error::UiError;
+use crate::features::dashboard::fleet::pending_line;
 use crate::features::goals::GoalRequest;
 use crate::features::terminal::TERMINAL;
 use crate::io::Io;
@@ -52,7 +54,8 @@ use crate::keymap::{
 use crate::navigation::HarnessTab;
 use crate::navigation::Navigation;
 use crate::navigation::toast::{Toast, Tone};
-use crate::notifications;
+use crate::notifications::{self, Need};
+use crate::notify::About;
 use crate::query::Query;
 use crate::tabs::kinds::{self, Change, TabKind, TabPlace, TabUpdate};
 use crate::tabs::tree::Picks;
@@ -143,11 +146,12 @@ impl TabKind for SessionTabs {
 
     /// While a started session's model is built the shell keeps focus; `build` focuses after.
     fn focus(&self, view: &AnyView, window: &mut Window, cx: &mut App) -> bool {
-        let Some(composer) = SessionTab::of(view).and_then(|tab| tab.read(cx).composer(cx)) else {
+        let Some(tab) = SessionTab::of(view).filter(|tab| tab.read(cx).composer(cx).is_some())
+        else {
             return false;
         };
         window.defer(cx, move |window, cx| {
-            composer.update(cx, |c, cx| c.focus(window, cx))
+            tab.update(cx, |t, cx| t.attend(window, cx))
         });
         true
     }
@@ -256,8 +260,15 @@ async fn archive_stopped(client: &RpcClient, id: &str) {
 
 type AfterClear = Box<dyn FnOnce(&mut SessionTab, &mut Window, &mut Context<SessionTab>)>;
 
+#[derive(Clone)]
+pub struct LeadAtClear {
+    pub view: LeadView,
+    pub last_active: Option<f64>,
+}
+
 struct Clearing {
     lead: String,
+    shown: Option<LeadAtClear>,
     cleared: bool,
     overdue: bool,
     focus: bool,
@@ -282,9 +293,9 @@ pub struct SessionTab {
     restoring: Option<Task<()>>,
     /// The handoff this tab last asked to attach, so a re-render doesn't ask again.
     attached: Option<String>,
-    /// The Lead that replaced this tab's, as last shown.
-    successor: Option<String>,
+    replaced: bool,
     clearing: Option<Clearing>,
+    asked: Option<(String, FocusHandle)>,
     _composer: Vec<Subscription>,
     _sessions: Subscription,
     _workstreams: Subscription,
@@ -322,9 +333,10 @@ impl SessionTab {
             this.settle_clear(window, cx);
             this.leave_old_seat(window, cx);
             cx.defer_in(window, Self::follow_seat);
-            let successor = this.successor(cx);
-            if this.successor != successor {
-                this.successor = successor;
+            let replaced = this.is_replaced(cx);
+            if this.replaced != replaced {
+                this.replaced = replaced;
+                this.mark_replaced(cx);
                 cx.notify();
             }
         });
@@ -340,15 +352,16 @@ impl SessionTab {
             pending: None,
             restoring: None,
             attached: None,
-            successor: None,
+            replaced: false,
             clearing: None,
+            asked: None,
             _composer: Vec::new(),
             _sessions: sessions,
             _workstreams: workstreams,
             _leads: leads,
             _model: Vec::new(),
         };
-        this.successor = this.successor(cx);
+        this.replaced = this.is_replaced(cx);
         this.build(!this.in_panel(), window, cx);
         cx.defer_in(window, Self::follow_seat);
         this
@@ -370,11 +383,22 @@ impl SessionTab {
         self.session.as_ref()
     }
 
-    fn successor(&self, cx: &App) -> Option<String> {
-        let id = self.session_id()?;
-        let leads = self.shared.leads.read(cx).last()?;
-        let lead = leads.iter().find(|l| l.replaced.iter().any(|r| r == id))?;
-        lead.session_id.clone()
+    fn is_replaced(&self, cx: &App) -> bool {
+        let leads = self.shared.leads.read(cx).last();
+        (self.session_id().zip(leads))
+            .is_some_and(|(id, leads)| leads.iter().any(|l| l.replaced.iter().any(|r| r == id)))
+    }
+
+    fn mark_replaced(&self, cx: &mut App) {
+        let replaced = self.replaced || self.clearing.is_some();
+        if let Some(view) = &self.view {
+            let transcript = view.read(cx).transcript.clone();
+            transcript.update(cx, |t, cx| t.set_replaced(replaced, cx));
+        }
+    }
+
+    pub fn lead_at_clear(&self) -> Option<&LeadAtClear> {
+        self.clearing.as_ref()?.shown.as_ref()
     }
 
     fn replaced_notice(&self, cx: &App) -> AnyElement {
@@ -678,8 +702,19 @@ impl SessionTab {
         then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
+        // WHY: the seat empties before the old chat goes, and the header changes only with the chat.
+        let shown = self
+            .lead_here(cx)
+            .filter(|_| focus)
+            .map(|view| LeadAtClear {
+                view: view.clone(),
+                last_active: (self.model.as_ref().and_then(|m| m.read(cx).entry()))
+                    .filter(|e| !store::is_working(&e.view))
+                    .and_then(|_| self.shared.row(&lead, cx)?.session.last_active_at),
+            });
         self.clearing = Some(Clearing {
             lead,
+            shown,
             cleared: false,
             overdue: false,
             focus,
@@ -688,6 +723,7 @@ impl SessionTab {
         if let Some(composer) = self.composer(cx) {
             composer.update(cx, |c, cx| c.hold(cx));
         }
+        self.mark_replaced(cx);
     }
 
     fn cleared(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -711,6 +747,7 @@ impl SessionTab {
 
     fn clear_failed(&mut self, error: UiError, cx: &mut Context<Self>) {
         self.clearing = None;
+        self.mark_replaced(cx);
         match self.composer(cx) {
             Some(composer) => composer.update(cx, |c, cx| c.release_unsent(error, cx)),
             None => self.fail(&error, cx),
@@ -847,18 +884,14 @@ impl SessionTab {
             return;
         };
         self.take_unsent(window, cx);
-        self.reset(false, clearing.focus, window, cx);
+        // WHY: the server ends a cleared Lead itself.
+        self.reset(false, false, window, cx);
         self.build(false, window, cx);
         (clearing.then)(self, window, cx);
-        let unsent = self.holds_draft(cx);
-        // WHY: with nothing unsent the board's dock closes and gives its ask bar the keyboard.
-        if !unsent {
-            self.fold_dock(cx);
-        }
         let Some(composer) = self.composer(cx) else {
             return;
         };
-        if clearing.focus && unsent {
+        if clearing.focus {
             composer.update(cx, |c, cx| c.focus(window, cx));
         }
         // WHY: a send reads this tab's picks, so it waits for this update to end.
@@ -876,16 +909,6 @@ impl SessionTab {
         let unsent = model.read(cx).unsent();
         if composer.update(cx, |c, cx| c.take_over(unsent, window, cx)) {
             model.update(cx, |m, cx| m.forget_unsent(cx));
-        }
-    }
-
-    fn fold_dock(&self, cx: &mut Context<Self>) {
-        let unseated = (self.lead_here(cx)).filter(|lead| lead.session_id.is_none());
-        let project = unseated.map(|lead| lead.project_path.clone());
-        if let Some((nav, project)) = self.shared.navigation.upgrade().zip(project) {
-            cx.defer(move |cx| {
-                nav.update(cx, |n, cx| n.set_lead_expanded(&project, false, cx));
-            });
         }
     }
 
@@ -1279,6 +1302,7 @@ impl SessionTab {
                     nav.update(cx, |n, cx| n.forget_reauth(&id, cx));
                 }
                 this.attach_handoff(cx);
+                cx.defer_in(window, Self::settle_ask);
                 cx.notify()
             }),
             // The index can prove a shell write after the model last changed.
@@ -1347,9 +1371,7 @@ impl SessionTab {
         ];
         // Built while the shell renders, so the focus waits for the frame.
         if focus {
-            window.defer(cx, move |window, cx| {
-                composer.update(cx, |c, cx| c.focus(window, cx))
-            });
+            cx.defer_in(window, Self::attend);
         }
         let owners = {
             let view = view.read(cx);
@@ -1360,6 +1382,7 @@ impl SessionTab {
             .for_each(|owner| self.watch_images(owner, cx));
         self.model = Some(model);
         self.view = Some(view);
+        self.mark_replaced(cx);
         cx.notify();
     }
 
@@ -1389,9 +1412,81 @@ impl SessionTab {
         let from = notifications::Source {
             id: ws,
             title: &row.workstream.title,
+            about: About::Session {
+                session_id: row.session.id.clone(),
+            },
         };
         let agent = crate::format::agent_name(&row.session);
-        notifications::needs_attention(settings.as_ref(), from, &agent, cx);
+        let asked = self.model.as_ref().and_then(|m| m.read(cx).entry());
+        let (need, what) = asked.map_or((Need::Answer, String::new()), |entry| {
+            let need = match entry.view.pending_question {
+                Some(_) => Need::Question,
+                None => Need::Permission,
+            };
+            let titles = |id: &str| crate::services::agent_title(id, cx);
+            (need, pending_line(entry, naming(entry, &titles)))
+        });
+        notifications::needs_attention(settings.as_ref(), from, &agent, need, &what, cx);
+    }
+
+    fn attend(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let wanted = self.session_id().is_some_and(|id| ask::wanted(id, cx));
+        let shown = wanted && self.show_ask(window, cx);
+        if wanted && (shown || self.asks_known(cx)) {
+            ask::settle(cx);
+        }
+        if shown {
+            return;
+        }
+        if let Some(composer) = self.composer(cx) {
+            composer.update(cx, |c, cx| c.focus(window, cx));
+        }
+    }
+
+    fn show_ask(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let shown = (self.view.clone()).and_then(|v| v.update(cx, |v, cx| v.reveal_ask(cx)));
+        self.asked = shown;
+        if let Some((_, focus)) = &self.asked {
+            focus.focus(window, cx);
+        }
+        self.asked.is_some()
+    }
+
+    fn settle_ask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(model) = self.model.clone() else {
+            return;
+        };
+        let open = |request: &str, cx: &App| {
+            (model.read(cx).entry()).is_some_and(|e| store::asks(&e.view, request))
+        };
+        if let Some((_, focus)) = self.asked.take_if(|(request, _)| !open(request, cx))
+            && focus.contains_focused(window, cx)
+        {
+            return self.next_ask(window, cx);
+        }
+        if !ask::wanted(model.read(cx).id(), cx) || !self.shown_or_led(cx) {
+            return;
+        }
+        if self.show_ask(window, cx) || self.asks_known(cx) {
+            ask::settle(cx);
+        }
+    }
+
+    fn asks_known(&self, cx: &App) -> bool {
+        (self.model.as_ref().and_then(|m| m.read(cx).entry()))
+            .is_some_and(|e| e.link == store::Link::Attached || is_terminal(e.view.state))
+    }
+
+    fn next_ask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.show_ask(window, cx)
+            && let Some(composer) = self.composer(cx)
+        {
+            composer.update(cx, |c, cx| c.focus(window, cx));
+        }
+    }
+
+    fn shown_or_led(&self, cx: &App) -> bool {
+        self.in_panel() || self.shown(cx)
     }
 
     pub fn stop_active(&mut self, cx: &mut Context<Self>) {
@@ -1541,7 +1636,7 @@ impl Render for SessionTab {
             .into_any_element(),
             (None, None) => self.fallback.clone().into_any_element(),
         };
-        let replaced = self.successor.is_some() && !self.leads();
+        let replaced = self.replaced && !self.leads();
         let notice = replaced.then(|| self.replaced_notice(cx));
         let body = match notice {
             Some(notice) => div()

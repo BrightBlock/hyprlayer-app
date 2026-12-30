@@ -45,7 +45,7 @@ pub fn notice(prev: Option<&Change>, next: &Change) -> Option<(String, String)> 
             if next.step == Some(GoalStep::Waiting)
                 && (entered || prev.and_then(|p| p.step) != Some(GoalStep::Waiting)) =>
         {
-            Some(("Goal needs you".into(), reason))
+            Some(("Goal needs an answer".into(), reason))
         }
         _ => None,
     }

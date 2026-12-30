@@ -1,10 +1,12 @@
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use gpui::{
-    App, Bounds, Context, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
+    App, Bounds, Context, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point,
     ScrollEvent, ScrollHandle, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
     div,
 };
+use gpui_component::scroll::ScrollbarHandle;
 use hyprlayer_client::session::transcript::ItemKind;
 use hyprlayer_ui::elevation;
 use hyprlayer_ui::icon::{Key, Size, icon};
@@ -23,6 +25,41 @@ const RESTICK: f32 = 24.0;
 const PAGE_SCROLL_FRACTION: f32 = 0.88;
 /// Rows past `TAIL_ITEMS` a followed window takes on before it re-tails.
 const FOLLOW_SLACK: usize = 30;
+
+// WHY: a scrollbar moves the offset with no event, so its moves are marked here.
+#[derive(Clone)]
+pub(super) struct Bar {
+    scroll: ScrollHandle,
+    moved: Rc<Cell<bool>>,
+}
+
+impl Bar {
+    pub(super) fn new(scroll: &ScrollHandle) -> Self {
+        Self {
+            scroll: scroll.clone(),
+            moved: Rc::default(),
+        }
+    }
+}
+
+impl ScrollbarHandle for Bar {
+    fn viewport_bounds(&self) -> Bounds<Pixels> {
+        self.scroll.bounds()
+    }
+
+    fn offset(&self) -> Point<Pixels> {
+        self.scroll.offset()
+    }
+
+    fn set_offset(&self, offset: Point<Pixels>) {
+        self.moved.set(true);
+        self.scroll.set_offset(offset);
+    }
+
+    fn content_size(&self) -> gpui::Size<Pixels> {
+        ScrollbarHandle::content_size(&self.scroll)
+    }
+}
 
 pub(super) enum Follow {
     Page,
@@ -74,6 +111,21 @@ impl Transcript {
             self.sync_store(cx);
         }
         cx.notify();
+    }
+
+    pub fn reveal_ask(&mut self, cx: &mut Context<Self>) -> Option<(String, gpui::FocusHandle)> {
+        let (item, request) =
+            (self.model.read(cx).entry()?.view.items.iter()).find_map(|it| match &it.kind {
+                ItemKind::Permission {
+                    request_id,
+                    decision: None,
+                    ..
+                } => Some((it.id.clone(), request_id.clone())),
+                _ => None,
+            })?;
+        self.scroll_to_item(&item, cx);
+        self.asked = Some(request.clone());
+        Some((request, self.ask_focus.clone()))
     }
 
     /// Follows the tail again, as a send or Ctrl+End does.
@@ -312,13 +364,13 @@ impl Transcript {
         self.divider_seen.get() != was_seen
     }
 
-    /// `onScroll`: up more than 1px with a gap over 2px lets go; back within `RESTICK` follows,
-    /// or pages down while turns are held below.
+    // WHY: layout moves the offset too, so only the scrollbar's own move lets go here.
     pub(super) fn follow(&mut self) -> Option<Follow> {
         let (offset, max) = (self.scroll.offset().y, self.scroll.max_offset().y);
         let (offset, max, gap) = (f32::from(offset), f32::from(max), f32::from(max + offset));
         let moved = offset - self.last_offset;
-        let next = if self.stuck && moved > 1. && gap > 2. {
+        let dragged = self.bar.moved.take();
+        let next = if self.stuck && dragged && gap > 2. {
             self.stuck = false;
             self.away = Some((self.local_rev, self.divider_seq));
             None

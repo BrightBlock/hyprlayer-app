@@ -80,7 +80,15 @@ pub fn control_for(sandbox: &Sandbox, session_id: &str, name: &str, contents: &s
 }
 
 pub fn clear(sandbox: &Sandbox, name: &str) {
-    match std::fs::remove_file(control_dir(sandbox).join(name)) {
+    remove(control_dir(sandbox).join(name));
+}
+
+pub fn clear_for(sandbox: &Sandbox, session_id: &str, name: &str) {
+    remove(control_dir(sandbox).join(session_id).join(name));
+}
+
+fn remove(control: PathBuf) {
+    match std::fs::remove_file(control) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => panic!("clear a control: {e}"),
