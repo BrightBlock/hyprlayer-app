@@ -105,6 +105,83 @@
         }
       ],
       "step": "create, rename and remove dialogs reopen during their fade-out"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "closeIdle": 0,
+            "closeMonotonic": true,
+            "open": [
+              0,
+              1,
+              1
+            ],
+            "reopenSmooth": true,
+            "replaceSameTick": 1,
+            "stackSteady": true
+          },
+          "guard": "open, close, stack and replace keep dimming smooth with zero flash",
+          "ok": true
+        }
+      ],
+      "step": "scrim fades without flash on open, close, replace and stack"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "dialog": [
+              true,
+              true,
+              true,
+              true,
+              true,
+              true
+            ],
+            "picker": [
+              true,
+              true,
+              true,
+              true
+            ],
+            "popover": [
+              true,
+              true,
+              true,
+              true
+            ],
+            "scales": [
+              [
+                1.0,
+                true
+              ],
+              [
+                1.25,
+                true
+              ],
+              [
+                1.5,
+                true
+              ],
+              [
+                2.0,
+                true
+              ]
+            ],
+            "sheet": [
+              true,
+              true,
+              true,
+              true,
+              true
+            ]
+          },
+          "guard": "dialog, sheet and backdrops block every edge across scales",
+          "ok": true
+        }
+      ],
+      "step": "fractional scale with client inset keeps dialogs, sheets and backdrops blocking every edge"
     }
   ]
 }
