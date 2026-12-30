@@ -523,6 +523,7 @@ impl AgentControlService<'_> {
         let id = started.session.id.clone();
         let handoff = started.handoff.take();
         if let Some(mode) = picked_mode {
+            let _changing = self.runtime.lead_clearance.write().await;
             let registry = &self.runtime.session_registry;
             registry.choose_lead_mode(&id, mode).await;
         }
