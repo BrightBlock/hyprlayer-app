@@ -221,7 +221,7 @@ impl TerminalView {
         let label = kind::engine_label(engine, settings.as_ref());
         let from = notifications::Source {
             id: &ws.item.id,
-            title: &ws.item.title,
+            by: notifications::By::Workstream(&ws.item.title),
             about: (self.terminal.clone()).map_or(About::Workstream, |terminal_id| {
                 About::Terminal { terminal_id }
             }),

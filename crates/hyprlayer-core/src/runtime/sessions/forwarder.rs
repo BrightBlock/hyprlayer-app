@@ -6,14 +6,14 @@ use std::time::Duration;
 use tokio::sync::{broadcast, mpsc, oneshot};
 
 use hyprlayer_models::{
-    ClientRef, ContextBreakdown, CutBy, GoalStatus, RevisedTurn, RuntimeEvent, SessionTurns,
-    UiRequest,
+    ClientRef, ContextBreakdown, CutBy, RevisedTurn, RuntimeEvent, SessionTurns, UiRequest,
     session::{PriorTurns, WITHDRAWN},
 };
 
 use crate::agent::{AgentDriver, LiveRewind};
 use crate::claude::{ExitOutcome, SessionEvent, SessionState, TurnStatus};
 use crate::error::{CoreError, Result};
+use crate::runtime::agent_control::spawn::agent_label;
 use crate::runtime::attribution::{self, DocAttribution};
 use crate::store::session_event_codec::{decode_raw_event, encode_raw_event};
 use crate::store::{
@@ -2124,13 +2124,7 @@ impl ActorState {
                     return;
                 }
             };
-            // A running goal's asks are announced by the goal itself.
-            if row.goal.is_some_and(|g| g.status == GoalStatus::Running) {
-                return;
-            }
-            let name = row
-                .title
-                .unwrap_or_else(|| format!("{} session", row.stage.as_str()));
+            let name = agent_label(&row);
             let _ = events.send(RuntimeEvent::UiRequested {
                 request: UiRequest::Notify {
                     workstream_id,

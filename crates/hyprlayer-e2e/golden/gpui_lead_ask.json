@@ -399,7 +399,7 @@
             },
             "posted": [
               [
-                "Lead Engineer: Lead says",
+                "demo Lead says",
                 "look here"
               ]
             ]
@@ -419,7 +419,7 @@
             "opened": true,
             "posted": [
               [
-                "Lead Engineer: Goal E2E has a question",
+                "demo Lead has a question",
                 "Ship it?"
               ]
             ],
@@ -448,7 +448,7 @@
             "asking": true,
             "lead": [
               [
-                "Lead Engineer: Goal E2E has a question",
+                "demo Lead has a question",
                 "Ship it?"
               ]
             ],
@@ -467,6 +467,26 @@
             ]
           },
           "guard": "each ask posts exactly one notice: the chat never opened, the chat open but out of view, the Lead's panel never opened",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "allowed": true,
+            "asking": true,
+            "opened": [
+              [
+                "Own: Goal E2E needs permission",
+                "Bash · echo hi"
+              ]
+            ],
+            "unopened": [
+              [
+                "Own: Goal E2E needs permission",
+                "Bash echo hi"
+              ]
+            ]
+          },
+          "guard": "a running goal's ask posts one notice with its command: its chat never opened, then open but out of view",
           "ok": true
         }
       ],

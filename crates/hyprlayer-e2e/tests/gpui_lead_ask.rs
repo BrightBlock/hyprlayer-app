@@ -10,7 +10,9 @@ use gpui::{
     Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput,
     point, px,
 };
+use hyprlayer_core::models::goal::{Goal, GoalCheck, GoalLimits, GoalSource, GoalSpec};
 use hyprlayer_core::models::{AgentControlLevel, PtyAgentState};
+use hyprlayer_core::runtime::goals::{GoalTarget, StartGoalRequest};
 use hyprlayer_core::{Harness, Stage};
 use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::navigation::{Navigation, Route};
@@ -22,6 +24,7 @@ use hyprlayer_e2e::agent_stub::{
 use hyprlayer_e2e::desktop::{Shell, notified, notified_since, painted};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub;
+use hyprlayer_e2e::shell::file_exists;
 use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, eventually, json, text};
 use hyprlayer_server::streams::StreamStartOpts;
 
@@ -1187,7 +1190,7 @@ fn gpui_lead_ask() {
     j.guard(
         "the Lead's own notify_user reaches the dock's strip and posts once",
         noted
-            && matches!(posted.as_slice(), [(title, body)] if title.ends_with(": Lead says") && body == "look here"),
+            && matches!(posted.as_slice(), [(title, body)] if title == "demo Lead says" && body == "look here"),
         json!({ "note": lead(&d)["note"], "posted": posted }),
     );
 
@@ -1234,7 +1237,7 @@ fn gpui_lead_ask() {
     j.guard(
         "the notification says what the Lead asks, and the click raises the window on the board with the panel open and the keyboard on the question",
         sent && told && opened && on_board && raised && answered
-            && matches!(posted.as_slice(), [(title, body)] if title.ends_with(" has a question") && body == "Ship it?"),
+            && matches!(posted.as_slice(), [(title, body)] if title == "demo Lead has a question" && body == "Ship it?"),
         json!({ "posted": posted, "target": target["about"]["kind"], "opened": opened, "onBoard": on_board, "raised": raised, "answered": answered }),
     );
     shell.click("lead-dock-minimize");
@@ -1354,13 +1357,6 @@ fn gpui_lead_ask() {
     shell.click(&picked.replace("option:0", "submit"));
     let (answered, _) = shell.wait(SETTLE, |d| option(d).is_none());
     let _ = io.handle().block_on(client.kill_session(own.clone()));
-    let _ = io.handle().block_on(j.call(
-        &client,
-        Request::ArchiveWorkstream {
-            id: own_ws.clone(),
-            skip_scripts: true,
-        },
-    ));
     let own_ask = |body: &str| [pair("Own: Goal E2E needs permission", body)];
     j.guard(
         "each ask posts exactly one notice: the chat never opened, the chat open but out of view, the Lead's panel never opened",
@@ -1371,9 +1367,87 @@ fn gpui_lead_ask() {
             && opened == own_ask("Bash · echo hi")
             && lead_sent
             && answered
-            && matches!(lead_posts.as_slice(), [(title, body)] if title.ends_with(" has a question") && body == "Ship it?"),
+            && matches!(lead_posts.as_slice(), [(title, body)] if title == "demo Lead has a question" && body == "Ship it?"),
         json!({ "unopened": unopened, "asking": asking, "settled": settled, "opened": opened, "lead": lead_posts, "answered": answered }),
     );
+
+    shell.nav(|n, _, cx| n.go(Route::Home, cx));
+    let from = notified(&shell.dump()).len();
+    goal_stub::control(&sandbox, "ask", "");
+    let started = io.handle().block_on(j.call(
+        &client,
+        Request::StartGoal {
+            request: StartGoalRequest {
+                target: GoalTarget::NewSession {
+                    workstream_id: own_ws.clone(),
+                    stage: Stage::General,
+                    harness: Some(Harness::Claude),
+                    model: None,
+                    effort: None,
+                    permission_mode: None,
+                    attached_docs: vec![],
+                },
+                spec: GoalSpec {
+                    condition: "E2E_GOAL_ASKS".into(),
+                    work_prompt: "Work toward the goal.".into(),
+                    source: GoalSource::Composer,
+                    source_ref: None,
+                    source_phase: None,
+                    checks: vec![GoalCheck::Command {
+                        command: file_exists("never.txt"),
+                        timeout_secs: 60,
+                        label: None,
+                        cwd: None,
+                        phases: vec![],
+                    }],
+                    limits: GoalLimits {
+                        max_iterations: 5,
+                        max_cost_usd: Some(10.0),
+                        max_tokens: None,
+                        max_active_secs: 3600,
+                    },
+                },
+            },
+        },
+    ));
+    let goal: Goal =
+        serde_json::from_value(started.expect("start_goal")).expect("start_goal answers a goal");
+    j.alias(&goal.id, "$OWN_GOAL");
+    j.alias(&goal.session_id, "$OWN_GOAL_SESSION");
+    let goal_unopened = posts(&mut shell, from);
+    let (tab_ws, tab_key) = (own_ws.clone(), goal.session_id.clone());
+    shell.nav(move |n, _, cx| n.open_tab(&tab_ws, TabSpec::keyed(SESSION, tab_key, "goal"), cx));
+    let (goal_asking, d) = shell.wait(SETTLE, |d| {
+        d["session"]["id"] == json!(goal.session_id) && painted(d, &allow(d))
+    });
+    let request = text(&d, "/session/pendingPermission/requestId");
+    shell.nav(|n, _, cx| n.go(Route::Home, cx));
+    let from = notified(&shell.dump()).len();
+    let allowed = io
+        .handle()
+        .block_on(client.respond_permission(goal.session_id.clone(), request, true, None))
+        .is_ok();
+    let goal_opened = posts(&mut shell, from);
+    goal_stub::clear(&sandbox, "ask");
+    let _ = io.handle().block_on(client.stop_goal(goal.id.clone()));
+    let _ = io
+        .handle()
+        .block_on(client.kill_session(goal.session_id.clone()));
+    j.guard(
+        "a running goal's ask posts one notice with its command: its chat never opened, then open but out of view",
+        goal_unopened == own_ask("Bash echo hi")
+            && goal_asking
+            && allowed
+            && goal_opened == own_ask("Bash · echo hi"),
+        json!({ "unopened": goal_unopened, "asking": goal_asking, "allowed": allowed, "opened": goal_opened }),
+    );
+    let _ = io.handle().block_on(j.call(
+        &client,
+        Request::ArchiveWorkstream {
+            id: own_ws.clone(),
+            skip_scripts: true,
+        },
+    ));
 
     j.step("when the Lead cannot relaunch, the dock shows why");
     let broken = sandbox.root.join("missing-claude-binary");

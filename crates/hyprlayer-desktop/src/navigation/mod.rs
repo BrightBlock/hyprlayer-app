@@ -1183,6 +1183,10 @@ impl Navigation {
             .and_then(|list| list.iter().find(|p| p.path == path).cloned())
     }
 
+    pub fn project_name(&self, path: &str, cx: &App) -> String {
+        crate::features::dashboard::model::project_name(self.projects(cx).unwrap_or(&[]), path)
+    }
+
     pub fn lead_for(&self, project: &str, cx: &App) -> Option<LeadView> {
         crate::features::lead::lead_for(&self.leads, project, cx)
     }

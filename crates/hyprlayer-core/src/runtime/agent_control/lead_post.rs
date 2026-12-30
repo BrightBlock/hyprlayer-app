@@ -479,16 +479,13 @@ impl AgentControlService<'_> {
     }
 
     async fn tell_user_unread(&self, project: &str) {
-        let (Ok(labels), Ok(Some((main, _)))) =
-            (self.lead_labels().await, self.reachable(project).await)
-        else {
+        let Ok(Some((main, _))) = self.reachable(project).await else {
             return;
         };
-        let name = label(&labels, project);
         let _ = self.runtime.events.send(RuntimeEvent::UiRequested {
             request: UiRequest::Notify {
                 workstream_id: main.id,
-                title: format!("{name}'s Lead couldn't be reached"),
+                title: "Lead couldn't be reached".into(),
                 body: "A message from another project's Lead waits until it runs again.".into(),
                 session_id: None,
                 terminal_id: None,

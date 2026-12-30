@@ -5,16 +5,14 @@ use std::collections::HashMap;
 
 use gpui::{App, Context, Global};
 use hyprlayer_core::models::RuntimeEvent;
-use hyprlayer_models::{GoalStep, UiRequest};
+use hyprlayer_models::UiRequest;
 
-use crate::features::dashboard::fleet::pending_line;
 use crate::features::goals::notice::{self, Change};
+use crate::features::session::ask;
 use crate::features::session::tab::SessionTab;
-use crate::features::session::tools::naming;
-use crate::features::session::{ask, store};
 use crate::features::terminal::TerminalView;
 use crate::navigation::{Navigation, Route};
-use crate::notifications::{self, Source};
+use crate::notifications::{self, By, Source};
 use crate::notify::{About, Target};
 use crate::tabs::seed::{pty_tab, running};
 use crate::tabs::tree::{LEAD_CHAT, SESSION, TabSpec};
@@ -33,7 +31,6 @@ impl Navigation {
                 session_id,
                 workstream_id,
                 status,
-                step,
                 pause_reason,
                 end_reason,
                 reason,
@@ -41,7 +38,6 @@ impl Navigation {
             } => {
                 let change = Change {
                     status: *status,
-                    step: *step,
                     pause_reason: *pause_reason,
                     end_reason: *end_reason,
                     reason: reason.clone(),
@@ -100,39 +96,16 @@ impl Navigation {
         } else {
             seen.insert(goal.to_string(), change.clone());
         }
-        let auto_allowed = change.step == Some(GoalStep::Waiting)
-            && change.reason.as_deref().is_some_and(|tool| {
-                (self.session_model(session, cx))
-                    .and_then(|m| m.read(cx).entry().map(|e| store::is_auto_allowed(e, tool)))
-                    .unwrap_or(false)
-            });
-        let Some((title, body)) = found.filter(|_| !auto_allowed) else {
+        let Some((title, body)) = found else {
             return;
         };
         if self.on_screen(session, workstream, cx) {
             return;
         }
-        let Some(ws) = self.workstream(workstream, cx) else {
-            return;
+        let about = About::Goal {
+            session_id: session.to_string(),
         };
-        let waiting = change.step == Some(GoalStep::Waiting);
-        let asked = (self.session_model(session, cx))
-            .filter(|_| waiting)
-            .and_then(|m| {
-                let entry = m.read(cx).entry().filter(|e| store::is_awaiting(&e.view))?;
-                let titles = |id: &str| crate::services::agent_title(id, cx);
-                Some(pending_line(entry, naming(entry, &titles)))
-            });
-        let body = asked.unwrap_or(body);
-        let settings = self.services.settings.read(cx).view();
-        let from = Source {
-            id: &ws.item.id,
-            title: &ws.item.title,
-            about: About::Goal {
-                session_id: session.to_string(),
-            },
-        };
-        notifications::from_workstream(settings.as_ref(), from, &title, body, cx);
+        self.agent_notice(workstream, &title, &body, about, cx);
     }
 
     fn on_screen(&self, id: &str, workstream: &str, cx: &App) -> bool {
@@ -184,17 +157,27 @@ impl Navigation {
             return;
         };
         let settings = self.services.settings.read(cx).view();
-        let queue = matches!(about, About::MergeQueue { .. });
+        let from_lead = ws.item.lead
+            && match &about {
+                About::Session { session_id } | About::Goal { session_id } => {
+                    let chat = TabSpec::keyed(SESSION, session_id.clone(), "");
+                    self.is_lead_chat(workstream, &chat, cx)
+                }
+                About::Terminal { .. } => false,
+                _ => true,
+            };
+        let project = self.project_name(&ws.item.project_path, cx);
+        let by = match about {
+            About::MergeQueue { .. } | About::Review { .. } => By::TitleItself,
+            _ if from_lead => By::Lead { project: &project },
+            _ => By::Workstream(&ws.item.title),
+        };
         let from = Source {
             id: &ws.item.id,
-            title: &ws.item.title,
+            by,
             about,
         };
-        let post = match queue {
-            true => notifications::from_queue,
-            false => notifications::from_workstream,
-        };
-        post(settings.as_ref(), from, title, body.to_string(), cx);
+        notifications::post(settings.as_ref(), from, title, body.to_string(), cx);
     }
 
     pub(crate) fn open_target(&mut self, target: Target, cx: &mut Context<Self>) {

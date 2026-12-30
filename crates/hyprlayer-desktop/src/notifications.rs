@@ -85,9 +85,26 @@ fn brief(text: &str) -> Option<String> {
     (!line.is_empty()).then(|| cut.map_or(line.clone(), |at| format!("{}…", &line[..at])))
 }
 
+pub enum By<'a> {
+    Workstream(&'a str),
+    Lead { project: &'a str },
+    TitleItself,
+}
+
+impl By<'_> {
+    fn title(&self, title: &str) -> String {
+        match self {
+            Self::Workstream(name) => format!("{name}: {title}"),
+            Self::Lead { project } if title.starts_with("Lead ") => format!("{project} {title}"),
+            Self::Lead { project } => format!("{project} Lead: {title}"),
+            Self::TitleItself => title.to_string(),
+        }
+    }
+}
+
 pub struct Source<'a> {
     pub id: &'a str,
-    pub title: &'a str,
+    pub by: By<'a>,
     pub about: About,
 }
 
@@ -109,29 +126,11 @@ pub fn needs_attention(
     cx: &mut App,
 ) {
     let body = brief(what).unwrap_or_else(|| need.unnamed().to_string());
-    from_workstream(settings, ws, &format!("{agent} {}", need.verb()), body, cx);
+    post(settings, ws, &format!("{agent} {}", need.verb()), body, cx);
 }
 
-/// `notifyGoal` and `notifyFromAgent`.
-pub fn from_workstream(
-    settings: Option<&AppSettings>,
-    ws: Source,
-    title: &str,
-    body: String,
-    cx: &mut App,
-) {
-    let title = format!("{}: {title}", ws.title);
-    dispatch(settings, title, body, ws.target(), cx);
-}
-
-pub fn from_queue(
-    settings: Option<&AppSettings>,
-    ws: Source,
-    title: &str,
-    body: String,
-    cx: &mut App,
-) {
-    dispatch(settings, title.to_string(), body, ws.target(), cx);
+pub fn post(settings: Option<&AppSettings>, ws: Source, title: &str, body: String, cx: &mut App) {
+    dispatch(settings, ws.by.title(title), body, ws.target(), cx);
 }
 
 /// `sendTestNotification`: the sound plays whatever the setting says.
