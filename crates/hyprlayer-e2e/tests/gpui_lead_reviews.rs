@@ -3,7 +3,7 @@ use std::time::Duration;
 use hyprlayer_core::models::AgentControlLevel;
 use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::agent_stub::set_level;
-use hyprlayer_e2e::desktop::{Shell, notified, painted};
+use hyprlayer_e2e::desktop::{Shell, notified, notified_since, painted};
 use hyprlayer_e2e::flows::onboard_and_import;
 use hyprlayer_e2e::leads::{arrives, count, import, lead_mcp, message_lead, parsed};
 use hyprlayer_e2e::{Journey, Sandbox, Server, Value, goal_stub, json, text};
@@ -364,6 +364,73 @@ fn gpui_lead_reviews() {
         off,
         json!({ "row": lines(&d) }),
     );
+
+    j.step("the Lead's question posts while a thread covers its chat, and the click shows the question");
+    shell.set_active(true);
+    let from = notified(&shell.dump()).len();
+    goal_stub::control_for(&sandbox, &asker, "ask-question", "");
+    let asked = io
+        .handle()
+        .block_on(c.send_user_message(
+            asker.clone(),
+            "E2E_COVERED".into(),
+            vec![],
+            None,
+            None,
+            None,
+        ))
+        .is_ok();
+    shell.wait(SETTLE, |d| notified(d).len() > from);
+    // WHY: a second notice for the same ask would trail the first.
+    shell.wait(Duration::from_secs(2), |_| false);
+    let d = shell.dump();
+    let posted = notified_since(&d, from);
+    let covered = !with_others(&d)["reading"].is_null();
+    goal_stub::clear_for(&sandbox, &asker, "ask-question");
+    shell.click_notification("Lead has a question");
+    let (shown, d) = shell.wait(SETTLE, |d| {
+        with_others(d)["reading"].is_null() && !question(d).is_empty()
+    });
+    let option = (question(&d).into_iter())
+        .find(|id| id.ends_with(":option:0"))
+        .unwrap_or_default();
+    shell.click(&option);
+    shell.click(&option.replace("option:0", "submit"));
+    let (answered, _) = shell.wait(SETTLE, |d| question(d).is_empty());
+    let from = notified(&shell.dump()).len();
+    goal_stub::control_for(&sandbox, &asker, "ask-question", "");
+    let _ = io.handle().block_on(c.send_user_message(
+        asker.clone(),
+        "E2E_IN_VIEW".into(),
+        vec![],
+        None,
+        None,
+        None,
+    ));
+    let (in_view, d) = shell.wait(SETTLE, |d| !question(d).is_empty());
+    shell.wait(Duration::from_secs(3), |_| false);
+    let quiet = notified_since(&shell.dump(), from);
+    goal_stub::clear_for(&sandbox, &asker, "ask-question");
+    let option = (question(&d).into_iter())
+        .find(|id| id.ends_with(":option:0"))
+        .unwrap_or_default();
+    shell.click(&option);
+    shell.click(&option.replace("option:0", "submit"));
+    shell.wait(SETTLE, |d| question(d).is_empty());
+    j.guard(
+        "covered by the thread it posts once and the click uncovers it; in view it posts nothing",
+        asked
+            && covered
+            && posted == [("storefront Lead has a question".to_string(), "Ship it?".to_string())]
+            && shown
+            && answered
+            && in_view
+            && quiet.is_empty(),
+        json!({ "posted": posted, "covered": covered, "shown": shown, "answered": answered, "inView": quiet }),
+    );
+    shell.wait(SETTLE, |d| painted(d, &thread_row));
+    shell.click(&thread_row);
+    shell.wait(SETTLE, |d| !with_others(d)["reading"].is_null());
     let third = parsed(&io.handle().block_on(a.call(
         "message_lead",
         json!({ "thread_id": thread, "summary": "Can `limit` go up to 200?" }),

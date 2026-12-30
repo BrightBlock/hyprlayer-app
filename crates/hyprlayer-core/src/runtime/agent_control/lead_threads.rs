@@ -661,6 +661,7 @@ impl AgentControlService<'_> {
                 about: Some(NoticeAbout::Review {
                     message_id: message.id.clone(),
                 }),
+                asking: None,
             },
         });
     }

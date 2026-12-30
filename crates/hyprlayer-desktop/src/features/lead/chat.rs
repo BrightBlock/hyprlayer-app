@@ -52,6 +52,12 @@ impl Navigation {
         self.lead_main_workstream(cx).as_deref() == Some(workstream)
     }
 
+    pub(crate) fn lead_covered(&self, cx: &App) -> bool {
+        self.in_practice(cx)
+            || (self.route.project_path())
+                .is_some_and(|p| self.lead_threads.read(cx).reading(p).is_some())
+    }
+
     pub(crate) fn ordinary_tabs(&self, workstream: &str, cx: &App) -> Vec<&Tab> {
         (self.state.tabs.get(workstream).into_iter())
             .flat_map(|t| &t.tabs)

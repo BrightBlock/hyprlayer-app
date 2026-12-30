@@ -79,7 +79,7 @@ impl Need {
 
 const BRIEF: usize = 200;
 
-fn brief(text: &str) -> Option<String> {
+pub(crate) fn brief(text: &str) -> Option<String> {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let cut = line.char_indices().nth(BRIEF).map(|(at, _)| at);
     (!line.is_empty()).then(|| cut.map_or(line.clone(), |at| format!("{}…", &line[..at])))

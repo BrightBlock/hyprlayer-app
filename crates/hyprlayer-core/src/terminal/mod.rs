@@ -294,9 +294,10 @@ impl RingInner {
 /// renders at its own fit, so each fit it sends takes the size. One that `takes` the size
 /// gets it only by asking; an older one also gets it by typing or focusing. One that renders
 /// `frames` leaves the program's queries to the screen; any other answers them itself.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Viewer {
     pub id: u64,
+    pub client: Option<String>,
     pub follows: bool,
     pub takes: bool,
     pub frames: bool,
@@ -495,12 +496,12 @@ impl RingReader {
     /// follows also gets each size in line with the output.
     pub fn view(mut self, viewer: Viewer) -> Self {
         if self.seat.is_none() {
-            self.sizing.update(|viewers| viewers.join(viewer));
             self.seat = Some(ReaderSeat {
                 id: viewer.id,
                 follows: viewer.follows,
                 shown: None,
             });
+            self.sizing.update(|viewers| viewers.join(viewer));
         }
         self
     }
@@ -808,6 +809,11 @@ impl PtySession {
     /// `viewer` typed or focused, so the pty takes its fit if it is a viewer that can't ask.
     pub fn claim(&self, viewer: u64) {
         self.sizing.update(|viewers| viewers.claim(viewer));
+    }
+
+    pub fn driver(&self) -> Option<String> {
+        let viewers = (self.sizing.viewers.lock()).unwrap_or_else(PoisonError::into_inner);
+        viewers.0.first()?.viewer.client.clone()
     }
 
     pub fn take_size(&self, viewer: u64) {

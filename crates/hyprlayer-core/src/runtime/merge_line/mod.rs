@@ -587,6 +587,7 @@ impl MergeLineService<'_> {
                     about: Some(NoticeAbout::MergeQueue {
                         project_path: project_path.to_string(),
                     }),
+                    asking: None,
                 },
             });
         }

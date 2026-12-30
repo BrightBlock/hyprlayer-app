@@ -415,6 +415,19 @@
           },
           "guard": "with the window active, a terminal out of view posts its ask once, and so does one never opened",
           "ok": true
+        },
+        {
+          "evidence": {
+            "ask": [],
+            "other": [
+              [
+                "Never opened CLI: Goal E2E needs permission",
+                "Bash rm -rf build"
+              ]
+            ]
+          },
+          "guard": "with the setting off a terminal's ask posts nothing, and its other notices still post",
+          "ok": true
         }
       ],
       "step": "an agent going blocked notifies unless its terminal is on screen in the active window, opened or not"

@@ -379,6 +379,7 @@ impl AgentControlService<'_> {
                         terminal_id: None,
                         from_lead: false,
                         about: Some(target.into()),
+                        asking: None,
                     },
                 });
             }
@@ -423,6 +424,7 @@ impl AgentControlService<'_> {
                 terminal_id: None,
                 from_lead: identity.lead,
                 about: Some((&identity.caller).into()),
+                asking: None,
             },
         });
     }

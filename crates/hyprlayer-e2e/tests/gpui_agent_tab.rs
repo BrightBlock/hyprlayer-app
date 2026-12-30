@@ -1291,6 +1291,34 @@ fn gpui_agent_tab() {
             && matches!(never_opened.as_slice(), [(title, body)] if title.starts_with("Never opened CLI: ") && title.ends_with(" needs permission") && *body == hooked_ask.1),
         json!({ "settled": settled, "ready": ready, "outOfView": out_of_view, "neverOpened": never_opened }),
     );
+    io.handle().block_on(update_settings(&mut j, &client, |s| {
+        s.multiplexer.notify_on_blocked = false;
+    }));
+    let switched_off = |shell: &mut Shell| {
+        write_unopened("work\n");
+        idle(&terminal);
+        let from = notified(&shell.dump()).len();
+        write_unopened("ask\n");
+        shell.wait(Duration::from_secs(4), |_| false);
+        let posted = notified_since(&shell.dump(), from);
+        write_unopened("\x1b");
+        posted
+    };
+    let ask_off = switched_off(&mut shell);
+    // WHY: without the mark of an ask it is any other notice about a terminal, as "was not resumed" is.
+    shell.link().hide_key("asking");
+    shell = shell.reopen(&io, &sandbox);
+    shell.wait(SETTLE, |d| d["connection"]["state"] == "connected");
+    shell.nav(|n, _, cx| n.go(Route::project(&project), cx));
+    let other_off = switched_off(&mut shell);
+    io.handle().block_on(update_settings(&mut j, &client, |s| {
+        s.multiplexer.notify_on_blocked = true;
+    }));
+    j.guard(
+        "with the setting off a terminal's ask posts nothing, and its other notices still post",
+        ask_off.is_empty() && other_off.len() == 1,
+        json!({ "ask": ask_off, "other": other_off }),
+    );
     io.handle().block_on(async {
         update_settings(&mut j, &client, |s| {
             if let Some(e) = s

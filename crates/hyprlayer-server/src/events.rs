@@ -6,7 +6,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use hyprlayer_core::{HyprlayerRuntime, RuntimeEvent};
-use hyprlayer_models::{ClientRef, TerminalTheme};
+use hyprlayer_models::{Asking, ClientRef, TerminalTheme, UiRequest};
 use tokio::sync::Notify;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::task::JoinHandle;
@@ -101,6 +101,10 @@ impl Conn {
                         && self.streamed.contains_key(session_id))
             }
             Audience::Announced(kind) => announced(kind),
+            Audience::Driver(kind, client) => {
+                announced(kind)
+                    && (self.announced.as_ref()).is_some_and(|a| a.client.client_id == *client)
+            }
             Audience::Worktree(id) => self.worktree.as_deref() == Some(id),
         }
     }
@@ -117,6 +121,7 @@ enum Audience {
     },
     /// Announced connections, whatever they watch.
     Announced(&'static str),
+    Driver(&'static str, String),
     /// Connections watching this workstream's worktree, announced or not: every desktop decodes it.
     Worktree(String),
 }
@@ -298,12 +303,18 @@ impl Clients {
     /// event, and a client that reads `EventsMissed` is told so in order.
     pub fn send_event(&self, event: RuntimeEvent) {
         let kind = event_kind(&event);
-        let audience = audience(&event);
+        let heard = audience(&event);
         let scope = scope(&event).map(Arc::new);
         // Serialized once, and only if some queue has room for it.
         let event = &event;
         let mut json: Option<Option<String>> = None;
         let mut clients = self.lock();
+        let audience = match heard {
+            Audience::Driver(kind, _) if !clients.values().any(|c| c.receives(&heard)) => {
+                Audience::Announced(kind)
+            }
+            heard => heard,
+        };
         let mut lost_announced = false;
         clients.retain(|conn, client| {
             if !client.receives(&audience) {
@@ -476,6 +487,17 @@ fn audience(event: &RuntimeEvent) -> Audience {
         RuntimeEvent::AccountChanged => Audience::Announced("AccountChanged"),
         RuntimeEvent::GoalChanged { .. } => Audience::Announced("GoalChanged"),
         RuntimeEvent::PtyAgentChanged { .. } => Audience::Announced("PtyAgentChanged"),
+        RuntimeEvent::UiRequested {
+            request:
+                UiRequest::Notify {
+                    asking:
+                        Some(Asking {
+                            driver: Some(driver),
+                            ..
+                        }),
+                    ..
+                },
+        } => Audience::Driver("UiRequested", driver.clone()),
         RuntimeEvent::UiRequested { .. } => Audience::Announced("UiRequested"),
         RuntimeEvent::WorkstreamsChanged { .. } => Audience::Announced("WorkstreamsChanged"),
         RuntimeEvent::LeadQueueChanged { .. } => Audience::Announced("LeadQueueChanged"),

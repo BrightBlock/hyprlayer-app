@@ -491,6 +491,7 @@ impl AgentControlService<'_> {
                 terminal_id: None,
                 from_lead: false,
                 about: None,
+                asking: None,
             },
         });
     }

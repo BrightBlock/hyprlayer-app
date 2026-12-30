@@ -177,6 +177,27 @@
           },
           "guard": "the switch takes the allowance back",
           "ok": true
+        }
+      ],
+      "step": "the thread reads in order beside the Lead panel, and its switch turns the allowance off"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "answered": true,
+            "covered": true,
+            "inView": [],
+            "posted": [
+              [
+                "storefront Lead has a question",
+                "Ship it?"
+              ]
+            ],
+            "shown": true
+          },
+          "guard": "covered by the thread it posts once and the click uncovers it; in view it posts nothing",
+          "ok": true
         },
         {
           "evidence": {
@@ -195,7 +216,7 @@
           "ok": true
         }
       ],
-      "step": "the thread reads in order beside the Lead panel, and its switch turns the allowance off"
+      "step": "the Lead's question posts while a thread covers its chat, and the click shows the question"
     },
     {
       "guards": [

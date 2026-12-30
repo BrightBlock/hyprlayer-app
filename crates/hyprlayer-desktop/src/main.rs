@@ -89,5 +89,6 @@ fn main() {
         }
     };
     update::recover(&config.updates);
+    hyprlayer_desktop::notify::listen();
     shell::run(config, Io::start(), guard, relaunch_args);
 }

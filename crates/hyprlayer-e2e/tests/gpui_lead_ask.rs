@@ -11,11 +11,12 @@ use gpui::{
     point, px,
 };
 use hyprlayer_core::models::goal::{Goal, GoalCheck, GoalLimits, GoalSource, GoalSpec};
-use hyprlayer_core::models::{AgentControlLevel, PtyAgentState};
+use hyprlayer_core::models::{AgentControlLevel, LogCursor, PtyAgentState};
 use hyprlayer_core::runtime::goals::{GoalTarget, StartGoalRequest};
 use hyprlayer_core::{Harness, Stage};
 use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::navigation::{Navigation, Route};
+use hyprlayer_desktop::notify::{self, Target};
 use hyprlayer_desktop::tabs::tree::{SESSION, TabSpec};
 use hyprlayer_e2e::agent_stub::{
     McpDriver, agent_env, env_var, launch_log, set_engine, set_level, stage_pty_hook_claude,
@@ -26,6 +27,7 @@ use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub;
 use hyprlayer_e2e::shell::file_exists;
 use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, eventually, json, text};
+use hyprlayer_server::events::TARGETED_EVENTS;
 use hyprlayer_server::streams::StreamStartOpts;
 
 const SETTLE: Duration = Duration::from_secs(30);
@@ -1240,8 +1242,52 @@ fn gpui_lead_ask() {
             && matches!(posted.as_slice(), [(title, body)] if title == "demo Lead has a question" && body == "Ship it?"),
         json!({ "posted": posted, "target": target["about"]["kind"], "opened": opened, "onBoard": on_board, "raised": raised, "answered": answered }),
     );
+    j.step("a goal cancelled from the Lead's panel goes back to the panel, with the text it was opened from");
+    let drafted = |d: &Value| lead(d)["composer"].clone();
+    shell.wait(SETTLE, |d| painted(d, "composer:goal"));
+    shell.click("composer:input");
+    shell.type_text("Count to three");
+    shell.click("composer:goal");
+    let (form, _) = shell.wait(SETTLE, |d| painted(d, "goal-cancel"));
+    shell.click("goal-cancel");
+    let (back, d) = shell.wait(SETTLE, |d| {
+        phase(d) == "open"
+            && d["shell"]["route"]["workstream"].is_null()
+            && painted(d, "composer:goal")
+    });
+    let kept = drafted(&d);
+    shell.clear_field();
+    j.guard(
+        "Cancel shows the Lead's chat again and keeps the text",
+        form && back && kept == "Count to three",
+        json!({ "form": form, "back": back, "text": kept }),
+    );
     shell.click("lead-dock-minimize");
     shell.wait(SETTLE, |d| phase(d) == "closed");
+
+    j.step("coming back to the window opens the notification's workstream and changes nothing already there");
+    shell.nav(|n, _, cx| n.go(Route::Home, cx));
+    notify::returned(ws.clone());
+    let (came, d) = shell.wait(SETTLE, |d| d["shell"]["route"]["workstream"] == json!(ws));
+    let before = (d["session"]["id"].clone(), d["shell"]["tabs"].clone());
+    notify::returned(ws.clone());
+    shell.wait(Duration::from_secs(1), |_| false);
+    let d = shell.dump();
+    let same = (d["session"]["id"].clone(), d["shell"]["tabs"].clone()) == before;
+    j.guard(
+        "the focus alone opens the workstream, and a second one moves neither the tab nor the route",
+        came && same,
+        json!({ "opened": came, "unchanged": same }),
+    );
+    shell.nav(|n, _, cx| n.go(Route::Home, cx));
+    let old = Target::from_id(&format!("hyprlayer:17:ws:{ws}")).expect("main's notification id");
+    notify::click(old);
+    let (opened, _) = shell.wait(SETTLE, |d| d["shell"]["route"]["workstream"] == json!(ws));
+    j.guard(
+        "a click on a notification posted by an older version opens its workstream",
+        opened,
+        json!({ "opened": opened }),
+    );
     let (ws_tab, watched_key) = (ws.clone(), watched.clone());
     shell.nav(move |n, _, cx| {
         n.open_tab(&ws_tab, TabSpec::keyed(SESSION, watched_key, "watched"), cx)
@@ -1371,45 +1417,130 @@ fn gpui_lead_ask() {
         json!({ "unopened": unopened, "asking": asking, "settled": settled, "opened": opened, "lead": lead_posts, "answered": answered }),
     );
 
-    shell.nav(|n, _, cx| n.go(Route::Home, cx));
-    let from = notified(&shell.dump()).len();
-    goal_stub::control(&sandbox, "ask", "");
-    let started = io.handle().block_on(j.call(
-        &client,
-        Request::StartGoal {
-            request: StartGoalRequest {
-                target: GoalTarget::NewSession {
-                    workstream_id: own_ws.clone(),
-                    stage: Stage::General,
-                    harness: Some(Harness::Claude),
-                    model: None,
-                    effort: None,
-                    permission_mode: None,
-                    attached_docs: vec![],
-                },
-                spec: GoalSpec {
-                    condition: "E2E_GOAL_ASKS".into(),
-                    work_prompt: "Work toward the goal.".into(),
-                    source: GoalSource::Composer,
-                    source_ref: None,
-                    source_phase: None,
-                    checks: vec![GoalCheck::Command {
-                        command: file_exists("never.txt"),
-                        timeout_secs: 60,
-                        label: None,
-                        cwd: None,
-                        phases: vec![],
-                    }],
-                    limits: GoalLimits {
-                        max_iterations: 5,
-                        max_cost_usd: Some(10.0),
-                        max_tokens: None,
-                        max_active_secs: 3600,
-                    },
+    let start_goal = |condition: &str| Request::StartGoal {
+        request: StartGoalRequest {
+            target: GoalTarget::NewSession {
+                workstream_id: own_ws.clone(),
+                stage: Stage::General,
+                harness: Some(Harness::Claude),
+                model: None,
+                effort: None,
+                permission_mode: None,
+                attached_docs: vec![],
+            },
+            spec: GoalSpec {
+                condition: condition.into(),
+                work_prompt: "Work toward the goal.".into(),
+                source: GoalSource::Composer,
+                source_ref: None,
+                source_phase: None,
+                checks: vec![GoalCheck::Command {
+                    command: file_exists("never.txt"),
+                    timeout_secs: 60,
+                    label: None,
+                    cwd: None,
+                    phases: vec![],
+                }],
+                limits: GoalLimits {
+                    max_iterations: 5,
+                    max_cost_usd: Some(10.0),
+                    max_tokens: None,
+                    max_active_secs: 3600,
                 },
             },
         },
-    ));
+    };
+    j.step("an ask in a turn another desktop drives posts only there, and everywhere once that desktop is gone");
+    shell.nav(|n, _, cx| n.go(Route::Home, cx));
+    // WHY: a dropped client's reader keeps its socket open until its own runtime ends.
+    let there = tokio::runtime::Runtime::new().expect("the other desktop's runtime");
+    let other = there.block_on(async {
+        let other = server.connect().await;
+        j.call(
+            &other,
+            Request::AnnounceClient {
+                client_id: "desktop-b".into(),
+                device: "device-b".into(),
+                capabilities: TARGETED_EVENTS.iter().map(|k| k.to_string()).collect(),
+            },
+        )
+        .await
+        .expect("announce the other desktop");
+        other
+    });
+    let start = |prompt: &str| {
+        io.handle().block_on(async {
+            let (sess, _, stream, events) = other
+                .start_stage_session_stream(
+                    own_ws.clone(),
+                    Stage::General,
+                    prompt.into(),
+                    vec![],
+                    StreamStartOpts {
+                        harness: Some(Harness::Claude),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .expect("start the other desktop's session");
+            let _ = other.cancel_stream(stream).await;
+            drop(events);
+            sess.id
+        })
+    };
+    let run = |id: &str| {
+        io.handle()
+            .block_on(other.launch_and_converse(id.to_string()))
+            .is_ok()
+    };
+    let (theirs, gone) = (start("E2E_THEIRS"), start("E2E_GONE"));
+    j.alias(&theirs, "$THEIRS");
+    j.alias(&gone, "$GONE");
+    goal_stub::control_for(&sandbox, &theirs, "ask", "");
+    goal_stub::control_for(&sandbox, &gone, "ask", "");
+    goal_stub::control_for(&sandbox, &gone, "hold", "");
+    let from = notified(&shell.dump()).len();
+    let ran = run(&theirs);
+    let waiting = io.handle().block_on(eventually(SETTLE, || {
+        goal_stub::turns(&sandbox, &theirs) == 1
+    }));
+    shell.wait(Duration::from_secs(4), |_| false);
+    let elsewhere = notified_since(&shell.dump(), from);
+    let ran_gone = run(&gone);
+    let held = io.handle().block_on(eventually(SETTLE, || {
+        goal_stub::turns(&sandbox, &gone) == 1
+    }));
+    drop(other);
+    there.shutdown_timeout(Duration::from_secs(5));
+    shell.wait(Duration::from_secs(1), |_| false);
+    let from = notified(&shell.dump()).len();
+    goal_stub::control(&sandbox, "release", "");
+    let left = posts(&mut shell, from);
+    let asks = (io.handle())
+        .block_on(client.list_session_turns(gone.clone(), LogCursor::Tail, 1))
+        .map_or(0, |page| page.open_asks.len());
+    io.handle().block_on(async {
+        for id in [theirs, gone] {
+            let _ = client.kill_session(id).await;
+        }
+    });
+    j.guard(
+        "nothing posts here while the other desktop is connected; with it gone the ask posts once",
+        ran && waiting
+            && elsewhere.is_empty()
+            && ran_gone
+            && held
+            && left.len() == 1
+            && left[0].1 == "Bash echo hi",
+        json!({ "ran": ran, "asked": waiting, "whileDriven": elsewhere, "ranGone": ran_gone, "held": held, "asksOnceGone": asks, "onceGone": left }),
+    );
+
+    shell.nav(|n, _, cx| n.go(Route::Home, cx));
+    let from = notified(&shell.dump()).len();
+    goal_stub::control(&sandbox, "ask", "");
+    let started = io
+        .handle()
+        .block_on(j.call(&client, start_goal("E2E_GOAL_ASKS")));
     let goal: Goal =
         serde_json::from_value(started.expect("start_goal")).expect("start_goal answers a goal");
     j.alias(&goal.id, "$OWN_GOAL");
@@ -1441,6 +1572,59 @@ fn gpui_lead_ask() {
             && goal_opened == own_ask("Bash · echo hi"),
         json!({ "unopened": goal_unopened, "asking": goal_asking, "allowed": allowed, "opened": goal_opened }),
     );
+
+    j.step("a server too old to announce a goal's ask still gets it one notice, its chat never opened or out of view");
+    shell.link().hide_features(&["ask_notices"]);
+    shell
+        .link()
+        .replace_text("\"uiRequested\"", "\"uiRequestX\"");
+    shell = shell.reopen(&io, &sandbox);
+    shell.wait(SETTLE, |d| d["connection"]["state"] == "connected");
+    shell.set_active(true);
+    shell.nav(|n, _, cx| n.go(Route::Home, cx));
+    let from = notified(&shell.dump()).len();
+    goal_stub::control(&sandbox, "ask", "");
+    let started = io
+        .handle()
+        .block_on(j.call(&client, start_goal("E2E_GOAL_OLD_SERVER")));
+    let goal: Goal =
+        serde_json::from_value(started.expect("start_goal")).expect("start_goal answers a goal");
+    j.alias(&goal.id, "$OLD_GOAL");
+    j.alias(&goal.session_id, "$OLD_GOAL_SESSION");
+    let old_unopened = posts(&mut shell, from);
+    let (tab_ws, tab_key) = (own_ws.clone(), goal.session_id.clone());
+    shell.nav(move |n, _, cx| n.open_tab(&tab_ws, TabSpec::keyed(SESSION, tab_key, "goal"), cx));
+    let (old_asking, d) = shell.wait(SETTLE, |d| {
+        d["session"]["id"] == json!(goal.session_id) && painted(d, &allow(d))
+    });
+    let request = text(&d, "/session/pendingPermission/requestId");
+    shell.nav(|n, _, cx| n.go(Route::Home, cx));
+    let from = notified(&shell.dump()).len();
+    let allowed = io
+        .handle()
+        .block_on(client.respond_permission(goal.session_id.clone(), request, true, None))
+        .is_ok();
+    let old_opened = posts(&mut shell, from);
+    goal_stub::clear(&sandbox, "ask");
+    let _ = io.handle().block_on(client.stop_goal(goal.id.clone()));
+    let _ = io
+        .handle()
+        .block_on(client.kill_session(goal.session_id.clone()));
+    shell.link().hide_features(&[]);
+    shell.link().replace_text(
+        &json!({ "kind": "session", "sessionId": session }).to_string(),
+        &json!({ "kind": "mergeQueue", "projectPath": project }).to_string(),
+    );
+    shell = shell.reopen(&io, &sandbox);
+    shell.wait(SETTLE, |d| d["connection"]["state"] == "connected");
+    j.guard(
+        "the app posts it itself, once each time",
+        old_unopened == [pair("Own: Goal needs an answer", "Bash permission")]
+            && old_asking
+            && allowed
+            && old_opened == own_ask("Bash · echo hi"),
+        json!({ "unopened": old_unopened, "asking": old_asking, "allowed": allowed, "opened": old_opened }),
+    );
     let _ = io.handle().block_on(j.call(
         &client,
         Request::ArchiveWorkstream {
@@ -1448,6 +1632,33 @@ fn gpui_lead_ask() {
             skip_scripts: true,
         },
     ));
+
+    j.step("a merge queue notice posts, except over the board it is about");
+    shell.set_active(true);
+    let mut queue_notice = |shell: &mut Shell| {
+        let from = notified(&shell.dump()).len();
+        io.handle().block_on(lead_mcp.call(
+            "notify_user",
+            json!({ "title": "The merge queue stopped", "body": "x".repeat(300) }),
+        ));
+        shell.wait(Duration::from_secs(3), |_| false);
+        notified_since(&shell.dump(), from)
+    };
+    shell.nav(|n, _, cx| n.go(Route::Home, cx));
+    let away = queue_notice(&mut shell);
+    let board = project.clone();
+    shell.nav(move |n, _, cx| n.go(Route::project(&board), cx));
+    shell.wait(SETTLE, |d| d["shell"]["route"]["project"] == json!(project));
+    let on_board = queue_notice(&mut shell);
+    shell.link().clear_replace_text();
+    shell = shell.reopen(&io, &sandbox);
+    shell.wait(SETTLE, |d| d["connection"]["state"] == "connected");
+    j.guard(
+        "it posts once from elsewhere, cut to 200 characters, and not at all on the board",
+        away == [("The merge queue stopped".to_string(), format!("{}…", "x".repeat(200)))]
+            && on_board.is_empty(),
+        json!({ "away": away.iter().map(|(t, b)| json!([t, b.chars().count()])).collect::<Vec<_>>(), "onBoard": on_board }),
+    );
 
     j.step("when the Lead cannot relaunch, the dock shows why");
     let broken = sandbox.root.join("missing-claude-binary");
@@ -1533,6 +1744,18 @@ fn gpui_lead_ask() {
             "restored": restored,
             "rows": chat(&d).len(),
         }),
+    );
+
+    j.step("a click that starts the app opens its workstream once the list arrives");
+    let early = Target::from_id(&format!("hyprlayer:17:ws:{ws}")).expect("main's notification id");
+    shell.quit();
+    let mut shell = Shell::open_as(&io, &sandbox, "started", |config| config);
+    notify::click(early);
+    let (landed, _) = shell.wait(SETTLE, |d| d["shell"]["route"]["workstream"] == json!(ws));
+    j.guard(
+        "the click made before the window was up lands on that workstream",
+        landed,
+        json!({ "landed": landed }),
     );
 
     shell.quit();
