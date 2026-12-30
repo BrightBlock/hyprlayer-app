@@ -3,9 +3,10 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyView, App, AppContext as _, Context, Div, Entity, ExternalPaths, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, StatefulInteractiveElement as _, StyleRefinement,
-    Styled as _, Subscription, Window, div, relative,
+    AnyView, App, AppContext as _, Context, Div, Entity, ExternalPaths, FocusHandle,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Window, div,
+    relative,
 };
 use gpui_component::Sizable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -178,6 +179,11 @@ impl SessionView {
         cx: &gpui::App,
     ) -> Option<Entity<crate::features::goals::session_goal::SessionGoal>> {
         self.transcript.read(cx).goal_source(cx)
+    }
+
+    pub fn reveal_ask(&mut self, cx: &mut Context<Self>) -> Option<(String, FocusHandle)> {
+        (self.composer.read(cx).asking(cx))
+            .or_else(|| self.transcript.update(cx, |t, cx| t.reveal_ask(cx)))
     }
 
     /// A Goal view timeline row: the transcript shows that iteration's divider.

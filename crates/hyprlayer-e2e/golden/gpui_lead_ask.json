@@ -319,7 +319,7 @@
                 "tests pass"
               ],
               [
-                "Driven: An agent needs you",
+                "Driven: driven needs you",
                 "pick a database"
               ]
             ]
@@ -331,12 +331,57 @@
           "evidence": {
             "posted": [
               [
-                "Driven needs you",
-                "driven is waiting for your input."
+                "Driven: driven needs permission",
+                "Bash · echo hi"
               ]
             ]
           },
           "guard": "an ask from a session no tab streams posts its workstream's needs-you naming its agent",
+          "ok": true
+        }
+      ],
+      "step": "an agent's notify_user and request_attention post under its workstream, an ask posts only from a session no tab streams, and the Lead's note still reaches the strip"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "reopened": true,
+            "typed": "E2E_LATE"
+          },
+          "guard": "clicked again once the ask is answered, it opens the chat with the keyboard in the composer",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "following": [
+              true,
+              true,
+              true
+            ]
+          },
+          "guard": "the chat follows its end after the click, after a click on it scrolled up, and after the answer",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "answered": true,
+            "back": true,
+            "hidden": true,
+            "opened": true,
+            "raised": true,
+            "seen": true,
+            "tabs": 1,
+            "target": {
+              "about": {
+                "kind": "session",
+                "sessionId": "$DRIVEN_SESSION"
+              },
+              "workstreamId": "$WS"
+            },
+            "typed": "E2E_NEXT"
+          },
+          "guard": "the ask is on screen with the keyboard on it, in one tab; answering it gives the keyboard back to the composer",
           "ok": true
         },
         {
@@ -361,6 +406,28 @@
           },
           "guard": "the Lead's own notify_user reaches the dock's strip and posts once",
           "ok": true
+        }
+      ],
+      "step": "clicked while another app is in front, that notification brings the window forward at the ask, even in a chat scrolled up"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "answered": true,
+            "onBoard": true,
+            "opened": true,
+            "posted": [
+              [
+                "Lead Engineer: Goal E2E has a question",
+                "Ship it?"
+              ]
+            ],
+            "raised": true,
+            "target": "session"
+          },
+          "guard": "the notification says what the Lead asks, and the click raises the window on the board with the panel open and the keyboard on the question",
+          "ok": true
         },
         {
           "evidence": {
@@ -371,7 +438,7 @@
           "ok": true
         }
       ],
-      "step": "an agent's notify_user and request_attention post under its workstream, an ask posts only from a session no tab streams, and the Lead's note still reaches the strip"
+      "step": "a Lead's question, clicked while another app is in front, opens the panel at the question"
     },
     {
       "guards": [
@@ -393,7 +460,7 @@
             "ask": "E2E_AFTER",
             "ended": true,
             "restored": true,
-            "rows": 16
+            "rows": 18
           },
           "guard": "the expanded dock shows the ended Lead's transcript, not a spinner, and typing stayed in the ask bar",
           "ok": true

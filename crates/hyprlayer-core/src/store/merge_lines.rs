@@ -2,7 +2,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use super::Db;
 use crate::error::{CoreError, Result};
-use crate::merge_line::Line;
+use crate::merge_line::{Line, NeedsUser};
 
 fn unreadable(target: &str, e: serde_json::Error) -> CoreError {
     CoreError::MergeLineUnreadable {
@@ -65,7 +65,7 @@ impl Db {
         project_path: &str,
         approved_check: Option<&str>,
         edit: impl FnOnce(&mut Vec<Line>) -> Result<T>,
-    ) -> Result<(T, Vec<String>)> {
+    ) -> Result<(T, Vec<String>, Vec<NeedsUser>)> {
         self.with_core(|conn| {
             let tx = conn.unchecked_transaction()?;
             let before = read(&tx, project_path)?;
@@ -92,7 +92,13 @@ impl Db {
             }
             tx.commit()?;
             let targets = changed.iter().map(|line| line.target.clone()).collect();
-            Ok((out, targets))
+            let asks = (changed.iter())
+                .filter_map(|line| {
+                    let was = before.iter().find(|was| was.target == line.target);
+                    line.newly_needs_user(was)
+                })
+                .collect();
+            Ok((out, targets, asks))
         })
     }
 }

@@ -44,6 +44,7 @@ mod sync;
 mod widgets;
 
 pub use crate::format::harness_label;
+use scroll::Bar;
 use sync::{PlanFacts, SyncStamp};
 pub use widgets::attachments;
 use widgets::strip_text;
@@ -88,8 +89,9 @@ pub struct Transcript {
     /// A pull is reading them: the placeholder shimmers.
     syncing: bool,
     stuck: bool,
-    /// Last frame's scroll offset: a move up from any source (wheel, scrollbar, keys) lets go.
     last_offset: f32,
+    bar: Bar,
+    replaced: bool,
     /// Left the bottom at this `local_rev`, with the divider shown then: `newTurns`.
     away: Option<(u64, Option<i64>)>,
     local_rev: u64,
@@ -125,6 +127,9 @@ pub struct Transcript {
     renders: u64,
     /// A row `scroll_to_tool` brings into view on the next frame.
     jump: Option<String>,
+    asked: Option<String>,
+    ask_focus: gpui::FocusHandle,
+    ask_held: bool,
     /// The user item whose copy button says "Copied", until its timer ends.
     copied: Option<(String, Task<()>)>,
     /// The plan card whose preview is open beside the transcript, by tool use id.
@@ -179,6 +184,7 @@ impl Transcript {
             ));
         }
         let last_structural_rev = model.read(cx).structural_rev();
+        let scroll = ScrollHandle::new();
         let mut this = Self {
             model,
             ready,
@@ -188,7 +194,9 @@ impl Transcript {
             cwd,
             store: markdown::Store::default(),
             synced: HashMap::new(),
-            scroll: ScrollHandle::new(),
+            bar: Bar::new(&scroll),
+            replaced: false,
+            scroll,
             place: Rc::default(),
             anchor_at: Rc::default(),
             built: Built::default(),
@@ -218,6 +226,9 @@ impl Transcript {
             painted: 0,
             renders: 0,
             jump: None,
+            asked: None,
+            ask_focus: cx.focus_handle(),
+            ask_held: false,
             copied: None,
             previewing: None,
             drawer: None,

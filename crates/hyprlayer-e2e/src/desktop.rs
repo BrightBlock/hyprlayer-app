@@ -787,6 +787,39 @@ impl Shell {
         })]);
     }
 
+    pub fn drag_through(
+        &mut self,
+        from: Point<Pixels>,
+        path: &[Point<Pixels>],
+        mut each: impl FnMut(&mut Self),
+    ) {
+        let (button, modifiers) = (MouseButton::Left, Modifiers::default());
+        self.move_to(from);
+        self.input([PlatformInput::MouseDown(MouseDownEvent {
+            button,
+            position: from,
+            modifiers,
+            click_count: 1,
+            first_mouse: false,
+        })]);
+        each(self);
+        for at in path {
+            self.input([PlatformInput::MouseMove(MouseMoveEvent {
+                position: *at,
+                pressed_button: Some(button),
+                modifiers,
+            })]);
+            each(self);
+        }
+        self.input([PlatformInput::MouseUp(MouseUpEvent {
+            button,
+            position: path.last().copied().unwrap_or(from),
+            modifiers,
+            click_count: 1,
+        })]);
+        each(self);
+    }
+
     /// A left-button press at `from`, a move to `to` and the release there.
     pub fn drag(&mut self, from: Point<Pixels>, to: Point<Pixels>) {
         let (button, modifiers) = (MouseButton::Left, Modifiers::default());
@@ -857,6 +890,33 @@ impl Shell {
             VisualTestContext::from_window(self.window.into(), &self.cx).deactivate_window();
         }
         self.cx.run_until_parked();
+    }
+
+    pub fn is_active(&mut self) -> bool {
+        self.cx
+            .update_window(self.window.into(), |_, window, _| window.is_window_active())
+            .unwrap_or(false)
+    }
+
+    pub fn click_notification(&mut self, title: &str) -> Value {
+        let dump = self.dump();
+        let target = (dump["effects"].as_array().into_iter().flatten().rev())
+            .find(|e| {
+                e["op"] == "notify" && e["title"].as_str().is_some_and(|t| t.ends_with(title))
+            })
+            .map(|e| e["target"].clone())
+            .unwrap_or_default();
+        if let Ok(target) = serde_json::from_value(target.clone()) {
+            hyprlayer_desktop::notify::click(target);
+        }
+        target
+    }
+
+    pub fn on_screen(&mut self, id: &str, within: &str) -> bool {
+        let edges = self.bounds_of(id).zip(self.bounds_of(within));
+        edges.is_some_and(|(b, w)| {
+            b.top() >= w.top() && b.bottom() <= w.bottom() && b.size.height > gpui::px(0.)
+        })
     }
 }
 

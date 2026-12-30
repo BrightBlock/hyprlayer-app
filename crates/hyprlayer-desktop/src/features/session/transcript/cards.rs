@@ -566,7 +566,14 @@ impl Transcript {
                 .child(p.summary.clone())
                 .into_any_element(),
         };
+        let ring = t.accent;
+        let shown = self.asked.as_ref() == Some(&p.request_id);
+        let held = shown && self.ask_held;
         q_card(cx)
+            .when(shown, |el| {
+                el.track_focus(&self.ask_focus)
+                    .focus(move |s| s.border_color(ring))
+            })
             .child(card_title(Key::Permissions, "Permission required", cx))
             .child(
                 div()
@@ -599,7 +606,7 @@ impl Transcript {
                     .child(tracked(
                         button("allow"),
                         web_button(button("allow"), "Allow once", Look::Accent, Scale::Md, cx)
-                            .no_tab_stop()
+                            .when(!held, |b| b.no_tab_stop())
                             .on_click(move |_, _, cx| {
                                 allow.update(cx, |m, cx| m.respond_permission(&r1, true, None, cx))
                             }),

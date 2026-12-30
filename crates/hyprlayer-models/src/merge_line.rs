@@ -20,6 +20,18 @@ vocabulary!(MergeStop, unknown reads as TargetChanged, {
     CheckChanged = "check_changed",
 });
 
+impl MergeStop {
+    pub fn label(self, target: &str) -> String {
+        match self {
+            Self::TargetChanged => format!("{target} changed"),
+            Self::TargetFails => format!("{target} fails its check"),
+            Self::CheckBroken => "Check can't run".to_string(),
+            Self::GithubQueue => "GitHub's merge queue is on".to_string(),
+            Self::CheckChanged => "Check changed".to_string(),
+        }
+    }
+}
+
 vocabulary!(MergeBlock, unknown reads as Refused, {
     NeedsReview = "needs_review",
     ChecksFailing = "checks_failing",

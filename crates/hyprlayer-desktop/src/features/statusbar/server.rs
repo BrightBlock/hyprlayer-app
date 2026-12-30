@@ -43,7 +43,7 @@ const READOUT_LEAD_W: f32 = 11.0;
 const GRAPH_PART_W: f32 = 10.0 + 12.0 + 5.0 + GRAPH_W;
 const LABEL_GAP_W: f32 = 6.0;
 const TOOLTIP_STATS_MIN_W: f32 = 240.0;
-const MIN_SERVER_NAME_CHARS: usize = 6;
+const LAYOUT_HYSTERESIS: f32 = 8.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum CpuReading {
@@ -60,13 +60,22 @@ pub struct ServerStatsView {
     pub workstreams: Option<usize>,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum LabelPlan {
     #[default]
     Hidden,
     StatusOnly,
     Full,
-    Truncated(f32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum LayoutTier {
+    StatusOnly,
+    FullLabel,
+    WithCpu,
+    WithMemory,
+    WithSwap,
+    WithCounts,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -334,28 +343,6 @@ pub fn server_stats_summary(view: &ServerStatsView) -> String {
     parts.join(" · ")
 }
 
-fn fit_label(full: f32, min_w: f32, hard: f32, soft: f32) -> LabelPlan {
-    if full <= soft {
-        LabelPlan::Full
-    } else {
-        let chosen = soft.clamp(min_w, hard).floor().max(min_w);
-        if chosen < full {
-            LabelPlan::Truncated(chosen)
-        } else {
-            LabelPlan::Full
-        }
-    }
-}
-
-fn min_named_sample(base: &str, name: &str) -> String {
-    if name.chars().count() <= MIN_SERVER_NAME_CHARS {
-        format!("{base} · {name}")
-    } else {
-        let prefix: String = name.chars().take(MIN_SERVER_NAME_CHARS).collect();
-        format!("{base} · {prefix}…")
-    }
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ServerStatusProps {
     pub show_label: bool,
@@ -365,8 +352,7 @@ pub struct ServerStatusProps {
     pub practice: bool,
     pub lost_at: Option<Instant>,
     pub tab_activity_rev: u64,
-    pub budget_hard: u32,
-    pub budget_soft: u32,
+    pub budget: u32,
 }
 
 pub struct ServerStatus {
@@ -379,6 +365,7 @@ pub struct ServerStatus {
     swap_generation: Option<u64>,
     last_agents: Option<usize>,
     last_workstreams: Option<usize>,
+    last_tier: Option<LayoutTier>,
     last_plan: ServerBarPlan,
     renders: u64,
     _subscriptions: Vec<Subscription>,
@@ -395,6 +382,11 @@ impl ServerStatus {
         let host_sub = cx.observe(&services.host_stats, |this, _, cx| {
             this.sync_swap_visibility(cx);
             if this.props.stats_enabled && !this.props.practice {
+                if this.last_tier.is_none()
+                    && let Some(nav) = this.nav.upgrade()
+                {
+                    nav.update(cx, |_, cx| cx.notify());
+                }
                 cx.notify();
             }
         });
@@ -428,6 +420,7 @@ impl ServerStatus {
             swap_generation: None,
             last_agents: None,
             last_workstreams: None,
+            last_tier: None,
             last_plan: ServerBarPlan::default(),
             renders: 0,
             _subscriptions: vec![
@@ -455,16 +448,32 @@ impl ServerStatus {
         }
     }
 
-    pub fn sync(&mut self, props: ServerStatusProps, cx: &mut Context<Self>) {
+    pub fn sync_and_plan(
+        &mut self,
+        nav: &Navigation,
+        props: ServerStatusProps,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.props != props {
             if !props.stats_enabled || props.practice {
                 self.last_agents = None;
                 self.last_workstreams = None;
+                self.last_tier = None;
             }
             self.props = props;
             self.sync_swap_visibility(cx);
             cx.notify();
         }
+        let (base_label, named, _, _) = self.label_parts(cx);
+        let full_label = match named.as_deref() {
+            Some(name) => format!("{base_label} · {name}"),
+            None => base_label.clone(),
+        };
+        let view = self.current_view_in(nav, cx);
+        let plan = self.plan_layout(named.as_deref(), &full_label, view.as_ref(), window);
+        self.last_plan = plan;
+        view.is_some() && plan.show_stats
     }
 
     fn sync_swap_visibility(&mut self, cx: &App) {
@@ -527,14 +536,14 @@ impl ServerStatus {
     }
 
     fn plan_layout(
-        &self,
-        base_label: &str,
+        &mut self,
         named: Option<&str>,
         full_label: &str,
         view: Option<&ServerStatsView>,
         window: &Window,
     ) -> ServerBarPlan {
         if !self.props.stats_enabled || self.props.practice {
+            self.last_tier = None;
             return ServerBarPlan {
                 label: if self.props.show_label {
                     LabelPlan::Full
@@ -547,31 +556,21 @@ impl ServerStatus {
                 show_counts: false,
             };
         }
-        let budget_hard = self.props.budget_hard as f32;
-        let budget_soft = self.props.budget_soft as f32;
-        let base_w = measure_text(base_label, Type::Meta, None, window);
+        let budget = self.props.budget as f32;
+        let show_label = self.props.show_label;
         let full_w = measure_text(full_label, Type::Meta, None, window);
-        let named_min_w = match named {
-            Some(name) => {
-                let sample = min_named_sample(base_label, name);
-                (measure_text(&sample, Type::Meta, None, window) + 2.0).min(full_w)
-            }
-            None => base_w,
-        };
-        let pick_label = |hard: f32, soft: f32| -> LabelPlan {
-            if named.is_some() && hard >= named_min_w {
-                fit_label(full_w, named_min_w, hard, soft)
-            } else if hard >= base_w {
+        let full_label_cost = SERVER_BASE_W + LABEL_GAP_W + full_w;
+        let Some(view) = view else {
+            self.last_tier = None;
+            let label = if !show_label {
+                LabelPlan::Hidden
+            } else if named.is_some() && budget < full_label_cost {
                 LabelPlan::StatusOnly
             } else {
-                LabelPlan::Hidden
-            }
-        };
-        let Some(view) = view else {
-            let avail_hard = budget_hard - SERVER_BASE_W - LABEL_GAP_W;
-            let avail_soft = budget_soft - SERVER_BASE_W - LABEL_GAP_W;
+                LabelPlan::Full
+            };
             return ServerBarPlan {
-                label: pick_label(avail_hard, avail_soft),
+                label,
                 show_stats: false,
                 show_memory: false,
                 show_swap: false,
@@ -602,82 +601,52 @@ impl ServerStatus {
         } else {
             0.0
         };
-        let core = SERVER_BASE_W + READOUT_LEAD_W + cpu_w + mem_w;
-        let avail_hard = budget_hard - core;
-        let avail_soft = budget_soft - core;
-
-        if wants_counts && avail_hard >= swap_w + counts_w + LABEL_GAP_W + named_min_w {
-            let hard_label = avail_hard - swap_w - counts_w - LABEL_GAP_W;
-            let soft_label = avail_soft - swap_w - counts_w - LABEL_GAP_W;
-            return ServerBarPlan {
-                label: if named.is_some() {
-                    fit_label(full_w, named_min_w, hard_label, soft_label)
+        let mut ladder: Vec<(LayoutTier, f32)> = vec![(LayoutTier::StatusOnly, 0.0)];
+        if show_label && named.is_some() {
+            ladder.push((LayoutTier::FullLabel, full_label_cost));
+        }
+        let cpu_cost = full_label_cost + READOUT_LEAD_W + cpu_w;
+        ladder.push((LayoutTier::WithCpu, cpu_cost));
+        let mut running = cpu_cost;
+        if has_memory {
+            running += mem_w;
+            ladder.push((LayoutTier::WithMemory, running));
+        }
+        if wants_swap {
+            running += swap_w;
+            ladder.push((LayoutTier::WithSwap, running));
+        }
+        if wants_counts {
+            running += counts_w;
+            ladder.push((LayoutTier::WithCounts, running));
+        }
+        let prev = self.last_tier;
+        let chosen = ladder
+            .iter()
+            .rev()
+            .find_map(|&(tier, cost)| {
+                let threshold = if prev.is_some_and(|p| tier > p) {
+                    cost + LAYOUT_HYSTERESIS
                 } else {
-                    LabelPlan::StatusOnly
-                },
-                show_stats: true,
-                show_memory: has_memory,
-                show_swap: wants_swap,
-                show_counts: true,
-            };
-        }
-        if avail_hard >= swap_w + LABEL_GAP_W + named_min_w {
-            let hard_label = avail_hard - swap_w - LABEL_GAP_W;
-            let soft_label = avail_soft - swap_w - LABEL_GAP_W;
-            return ServerBarPlan {
-                label: if named.is_some() {
-                    fit_label(full_w, named_min_w, hard_label, soft_label)
-                } else {
-                    LabelPlan::StatusOnly
-                },
-                show_stats: true,
-                show_memory: has_memory,
-                show_swap: wants_swap,
-                show_counts: false,
-            };
-        }
-        if avail_hard >= swap_w + LABEL_GAP_W + base_w {
-            return ServerBarPlan {
-                label: LabelPlan::StatusOnly,
-                show_stats: true,
-                show_memory: has_memory,
-                show_swap: wants_swap,
-                show_counts: false,
-            };
-        }
-        if avail_hard >= swap_w {
-            return ServerBarPlan {
-                label: LabelPlan::Hidden,
-                show_stats: true,
-                show_memory: has_memory,
-                show_swap: wants_swap,
-                show_counts: false,
-            };
-        }
-        if avail_hard >= 0.0 {
-            return ServerBarPlan {
-                label: LabelPlan::Hidden,
-                show_stats: true,
-                show_memory: has_memory,
-                show_swap: false,
-                show_counts: false,
-            };
-        }
-        if has_memory && avail_hard + mem_w >= 0.0 {
-            return ServerBarPlan {
-                label: LabelPlan::Hidden,
-                show_stats: true,
-                show_memory: false,
-                show_swap: false,
-                show_counts: false,
-            };
-        }
+                    cost
+                };
+                (budget >= threshold).then_some(tier)
+            })
+            .unwrap_or(LayoutTier::StatusOnly);
+        self.last_tier = Some(chosen);
+        let label = if !show_label {
+            LabelPlan::Hidden
+        } else if chosen == LayoutTier::StatusOnly {
+            LabelPlan::StatusOnly
+        } else {
+            LabelPlan::Full
+        };
         ServerBarPlan {
-            label: LabelPlan::Hidden,
-            show_stats: false,
-            show_memory: false,
-            show_swap: false,
-            show_counts: false,
+            label,
+            show_stats: chosen >= LayoutTier::WithCpu,
+            show_memory: has_memory && chosen >= LayoutTier::WithMemory,
+            show_swap: wants_swap && chosen >= LayoutTier::WithSwap,
+            show_counts: wants_counts && chosen >= LayoutTier::WithCounts,
         }
     }
 
@@ -751,6 +720,9 @@ impl ServerStatus {
         let view = self.current_view_in(nav, cx);
         let (_, named, _, base) = self.label_parts(cx);
         let tooltip = self.tooltip_text(view.as_ref(), &base);
+        let memory_shown = view.as_ref().is_some_and(|v| {
+            self.last_plan.show_stats && self.last_plan.show_memory && v.memory.is_some()
+        });
         let counts_shown = view.as_ref().is_some_and(|v| {
             self.last_plan.show_stats
                 && self.last_plan.show_counts
@@ -760,21 +732,16 @@ impl ServerStatus {
             self.last_plan.show_stats && self.last_plan.show_swap && v.swap.is_some()
         });
         let label_shown = !matches!(self.last_plan.label, LabelPlan::Hidden);
-        let label_name_shown = named.is_some()
-            && matches!(
-                self.last_plan.label,
-                LabelPlan::Full | LabelPlan::Truncated(_)
-            );
-        let label_truncated = matches!(self.last_plan.label, LabelPlan::Truncated(_));
+        let label_name_shown = named.is_some() && matches!(self.last_plan.label, LabelPlan::Full);
         json!({
             "enabled": self.props.stats_enabled,
             "polling": feed.polling(),
             "fetches": feed.fetches(cx),
             "renders": self.renders,
             "shown": view.is_some() && self.last_plan.show_stats,
+            "memoryShown": memory_shown,
             "labelShown": label_shown,
             "labelNameShown": label_name_shown,
-            "labelTruncated": label_truncated,
             "countsShown": counts_shown,
             "swapShown": swap_shown,
             "tooltip": tooltip,
@@ -795,13 +762,7 @@ impl Render for ServerStatus {
         };
         let updating = self.hosts.read(cx).updating;
         let view = self.current_view(cx);
-        let plan = self.plan_layout(
-            &base_label,
-            named.as_deref(),
-            &full_label,
-            view.as_ref(),
-            window,
-        );
+        let plan = self.plan_layout(named.as_deref(), &full_label, view.as_ref(), window);
         self.last_plan = plan;
         let nav = self.nav.clone();
         let status_open = self.props.status_open;
@@ -813,14 +774,6 @@ impl Render for ServerStatus {
             LabelPlan::Hidden => None,
             LabelPlan::StatusOnly => Some(div().whitespace_nowrap().child(base_label)),
             LabelPlan::Full => Some(div().whitespace_nowrap().child(full_label)),
-            LabelPlan::Truncated(w) => Some(
-                div()
-                    .whitespace_nowrap()
-                    .min_w_0()
-                    .max_w(zpx(w))
-                    .truncate()
-                    .child(full_label),
-            ),
         };
         let button = div()
             .id("status")

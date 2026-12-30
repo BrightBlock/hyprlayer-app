@@ -48,6 +48,7 @@ use menus::{MODES, Menu, Popup};
 pub(crate) use menus::{mode_icon, mode_tone};
 
 pub(crate) const LEAD_HINT: &str = "Ask the Lead to start, check or land work…";
+pub(crate) const LEAD_OFF: &str = "lead_disabled";
 
 /// Called while the composer is updated, so it is handed the stage rather than reading it.
 pub type LaunchFor = std::rc::Rc<dyn Fn(Stage, &App) -> Option<Launch>>;
@@ -195,10 +196,12 @@ impl Composer {
         let draft_key = drafts::key(&connection.read(cx).target().name(), draft);
         let draft = drafts.read(cx).get(&draft_key).to_string();
         let input = cx.new(|cx| {
-            TextareaState::new(window, cx)
+            let mut input = TextareaState::new(window, cx)
                 .auto_grow(1, 10)
                 .submit_on_enter(true)
-                .default_value(draft.clone())
+                .default_value(draft.clone());
+            input.set_selected_range(draft.len()..draft.len(), cx);
+            input
         });
         let drawer = cx.new(|cx| Drawer::new(workstream.worktree_path.clone(), cx));
         let activity_bar = cx.new(|_| ActivityBarView::default());
@@ -241,6 +244,7 @@ impl Composer {
                 }),
                 cx.observe(&slash, |_, _, cx| cx.notify()),
                 cx.observe_in(&settings, window, |this, _, window, cx| {
+                    this.forget_lead_off(cx);
                     this.follow_hint(window, cx);
                     cx.notify();
                 }),
@@ -423,6 +427,12 @@ impl Composer {
     pub fn set_panel(&mut self, panel: Option<Panel>, window: &mut Window, cx: &mut Context<Self>) {
         self.panel = panel;
         self.follow_hint(window, cx);
+    }
+
+    fn forget_lead_off(&mut self, cx: &App) {
+        let settings = self.settings.read(cx).last();
+        let on = settings.is_some_and(|s| s.agent_control.lead().enabled);
+        self.error.take_if(|e| on && e.code == LEAD_OFF);
     }
 
     fn follow_hint(&mut self, window: &mut Window, cx: &mut Context<Self>) {

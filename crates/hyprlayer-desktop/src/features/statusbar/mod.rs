@@ -2,6 +2,8 @@
 //! server item. The bar says a word and a dot; versions and reasons live in its popover, and a
 //! dropped link gets a toast, never a modal (`feedback_server_status_ux`).
 
+use std::time::Duration;
+
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement,
@@ -12,9 +14,13 @@ use hyprlayer_ui::button::{Variant, button};
 use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{Ground, Tokens, tokens};
-use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::track::{tip, tracked};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{Value, json};
+
+const BRANCH_RESERVE: f32 = 120.0;
+const BREATHING_ROOM: f32 = 24.0;
+const BRANCH_COPIED_FOR: Duration = Duration::from_millis(1500);
 
 use crate::connection::Status;
 use crate::error::UiError;
@@ -165,9 +171,27 @@ impl Navigation {
         }
     }
 
+    fn copy_branch(&mut self, branch: String, cx: &mut Context<Self>) {
+        crate::effects::run(
+            crate::effects::Effect::Copy {
+                text: branch.clone(),
+            },
+            cx,
+        );
+        let timer = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(BRANCH_COPIED_FOR).await;
+            let _ = this.update(cx, |this, cx| {
+                this.branch_copied = None;
+                cx.notify();
+            });
+        });
+        self.branch_copied = Some((branch, timer));
+        cx.notify();
+    }
+
     /// `RepoStatus`: a git workstream's branch and its uncommitted diff, as two items of the bar's
     /// row: the branch truncates down to its icon, the counts keep their width.
-    fn render_repo(&self, window: &Window, stats_enabled: bool, cx: &App) -> Vec<AnyElement> {
+    fn render_repo(&self, cx: &Context<Self>) -> Vec<AnyElement> {
         let t = tokens(cx);
         let Some(w) = (self.route.item())
             .and_then(|id| self.workstream(id, cx))
@@ -179,11 +203,16 @@ impl Navigation {
         };
         // Past the gate a missing branch is a detached HEAD (`isDetachedHead`).
         let branch = w.git.branch.clone().unwrap_or_else(|| "detached".into());
-        let branch_min = if stats_enabled {
-            (18.0 + measure_text(&branch, Type::Meta, None, window)).min(40.0)
+        let copied = self
+            .branch_copied
+            .as_ref()
+            .is_some_and(|(copied, _)| copied == &branch);
+        let tooltip_text = if copied {
+            "Copied".to_string()
         } else {
-            18.0
+            branch.clone()
         };
+        let copy_text = branch.clone();
         let diff = self.bar_shows(Drops::Diff).then(|| {
             tracked(
                 "status-diff",
@@ -210,16 +239,29 @@ impl Navigation {
             tracked(
                 "status-branch",
                 div()
+                    .id("status-branch")
                     .relative()
-                    .min_w(zpx(branch_min))
+                    .h(zpx(24.0))
+                    .px(zpx(6.0))
+                    .min_w(zpx(30.0))
                     .flex()
                     .items_center()
                     .gap(zpx(6.0))
+                    .rounded(zpx(3.0))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(t.panel_2))
+                    .tooltip(tip(tooltip_text))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.copy_branch(copy_text.clone(), cx);
+                    }))
                     .child(
                         div()
                             .flex_none()
-                            .text_color(t.ink_dim)
-                            .child(icon(Key::Branch, Size::Xs)),
+                            .text_color(if copied { t.ok } else { t.ink_dim })
+                            .child(icon(
+                                if copied { Key::Check } else { Key::Branch },
+                                Size::Xs,
+                            )),
                     )
                     .child(div().min_w_0().truncate().text_color(t.ink_2).child(branch)),
             )
@@ -236,10 +278,10 @@ impl Navigation {
         outdated: bool,
         workstream: Option<&str>,
         cx: &App,
-    ) -> (u32, u32) {
+    ) -> u32 {
         let gap = 12.0;
         let inner = (self.page_width() - 24.0).max(0.0);
-        let (mut left_min, mut left_pref) = (gap, gap);
+        let mut left = gap + BREATHING_ROOM;
         if !practice
             && let Some(w) = (self.route.item())
                 .and_then(|id| self.workstream(id, cx))
@@ -248,9 +290,8 @@ impl Navigation {
                 })
         {
             let branch = w.git.branch.as_deref().unwrap_or("detached");
-            let natural = 18.0 + measure_text(branch, Type::Meta, None, window);
-            left_min += natural.min(40.0) + gap;
-            left_pref += natural.min(64.0) + gap;
+            let natural = 30.0 + measure_text(branch, Type::Meta, None, window);
+            left += natural.min(BRANCH_RESERVE) + gap;
             if self.bar_shows(Drops::Diff) {
                 let diff_w = measure_text(
                     &format!("+{}", compact(w.git.additions)),
@@ -264,8 +305,7 @@ impl Navigation {
                         None,
                         window,
                     );
-                left_min += diff_w + gap;
-                left_pref += diff_w + gap;
+                left += diff_w + gap;
             }
         }
         if let Some(step) = self
@@ -280,19 +320,15 @@ impl Navigation {
                 + measure_text("Resume tour", Type::Meta, None, window)
                 + 6.0
                 + measure_text(&step, Type::Meta, None, window);
-            left_min += tour_w + gap;
-            left_pref += tour_w + gap;
+            left += tour_w + gap;
         }
         if !practice {
-            let (ctrl_min, ctrl_pref) = self
+            left += self
                 .session_controls
                 .read(cx)
                 .reserved_width(self, window, cx);
-            left_min += ctrl_min;
-            left_pref += ctrl_pref;
             if self.scripts_workstream(cx).is_some() {
-                left_min += 30.0;
-                left_pref += 30.0;
+                left += 30.0;
             }
         }
         let mut sync_chrome = 9.0;
@@ -316,10 +352,7 @@ impl Navigation {
                     window,
                 );
         }
-        let cushion = 2.0;
-        let hard = (inner - left_min - sync_chrome - cushion).max(0.0).floor() as u32;
-        let soft = (inner - left_pref - sync_chrome - cushion).max(0.0).floor() as u32;
-        (hard, soft)
+        (inner - left - sync_chrome).max(0.0).floor() as u32
     }
 
     pub fn render_status_bar(
@@ -342,19 +375,15 @@ impl Navigation {
                 crate::features::session_extras::sessions::button(self, workstream.as_deref(), cx)
             })
             .flatten();
-        let controls = (!practice).then(|| {
-            let props = self.session_controls_props(cx);
-            let entity = self.session_controls.clone();
-            entity.update(cx, |c, cx| {
-                c.sync_props(props);
-                c.render_items(self, cx)
-            })
-        });
+        let mut control_props = (!practice).then(|| self.session_controls_props(cx));
+        if let Some(props) = control_props.clone() {
+            self.session_controls.update(cx, |c, _| c.sync_props(props));
+        }
         let stats_enabled = self.toggles().server_stats;
-        let (budget_hard, budget_soft) = if stats_enabled && !practice {
+        let budget = if stats_enabled && !practice {
             self.server_budget(window, practice, outdated, workstream.as_deref(), cx)
         } else {
-            (0, 0)
+            0
         };
         let server_props = ServerStatusProps {
             show_label: self.bar_shows(Drops::ServerLabel),
@@ -364,12 +393,25 @@ impl Navigation {
             practice,
             lost_at: self.lost_at,
             tab_activity_rev: self.tab_activity_rev,
-            budget_hard,
-            budget_soft,
+            budget,
         };
-        self.server_status
-            .update(cx, |s, cx| s.sync(server_props, cx));
+        let server_entity = self.server_status.clone();
+        let stats_shown =
+            server_entity.update(cx, |s, cx| s.sync_and_plan(self, server_props, window, cx));
+        let controls = control_props.take().map(|mut props| {
+            props.protect_model = stats_shown;
+            let entity = self.session_controls.clone();
+            entity.update(cx, |c, cx| {
+                c.sync_props(props);
+                c.render_items(self, cx)
+            })
+        });
         let server = self.server_status.clone();
+        let repo = if practice {
+            Vec::new()
+        } else {
+            self.render_repo(cx)
+        };
         // A pending update runs to the bar's right edge.
         let update = (outdated && !practice).then(|| {
             tracked(
@@ -419,18 +461,14 @@ impl Navigation {
                 .typed(Type::Meta)
                 .tabular()
                 .text_color(t.ink_dim)
-                .children(if practice {
-                    Vec::new()
-                } else {
-                    self.render_repo(window, stats_enabled, cx)
-                })
+                .children(repo)
                 .children(
                     self.tour
                         .as_ref()
                         .and_then(|t| t.upgrade())
                         .and_then(|t| crate::features::tour::Tour::resume_button(&t, cx)),
                 )
-                .child(div().flex_1())
+                .child(div().flex_1().when(stats_shown, |el| el.min_w(zpx(12.0))))
                 .children(controls.into_iter().flatten().flatten())
                 // The Scripts toggle trails the session controls by 4px.
                 .children(

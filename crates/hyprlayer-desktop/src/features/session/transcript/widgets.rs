@@ -221,8 +221,8 @@ fn diff_popover(path: &str, diff: &EditDiff, cx: &App) -> gpui::Div {
     let t = tokens(cx);
     let line = |l: &DiffLine| {
         let (bg, ink) = match l.kind {
-            DiffKind::Add => (t.ok.opacity(0.1), t.tints.diff_add),
-            DiffKind::Del => (t.bad.opacity(0.1), t.tints.diff_del),
+            DiffKind::Add => (t.tints.diff_add_bg, t.tints.diff_add),
+            DiffKind::Del => (t.tints.diff_del_bg, t.tints.diff_del),
             DiffKind::Hunk => (gpui::transparent_black(), t.brand),
             DiffKind::Context => (gpui::transparent_black(), t.ink_dim),
         };

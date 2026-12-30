@@ -151,11 +151,11 @@
           "evidence": {
             "confirmed": true,
             "empty": true,
-            "folded": true,
+            "open": true,
             "opened": true,
             "stays": true
           },
-          "guard": "the panel folds where nothing was typed, and stays open on the draft where it was",
+          "guard": "the panel stays open in both, on the draft where one was typed",
           "ok": true
         }
       ],
@@ -186,7 +186,7 @@
             "follows": true,
             "heard": [
               {
-                "effort": null,
+                "effort": "high",
                 "id": "$LEAD_TWO",
                 "lead": true,
                 "mode": "default",

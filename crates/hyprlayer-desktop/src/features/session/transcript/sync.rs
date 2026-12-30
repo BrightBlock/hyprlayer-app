@@ -77,6 +77,12 @@ pub(super) struct PlanFacts {
 }
 
 impl Transcript {
+    pub fn set_replaced(&mut self, replaced: bool, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.replaced, replaced) != replaced {
+            self.rebuild(cx);
+        }
+    }
+
     pub(super) fn rebuild(&mut self, cx: &mut Context<Self>) {
         self.follow_letters(cx);
         let model = self.model.read(cx);
@@ -108,6 +114,7 @@ impl Transcript {
             compacting: entry.view.compacting,
             agents: lines.as_ref(),
             letters: Some(&letters),
+            replaced: self.replaced,
         };
         let built = rows::build(
             &entry.view.items,
