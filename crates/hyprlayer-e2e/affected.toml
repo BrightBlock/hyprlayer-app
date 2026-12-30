@@ -28,6 +28,7 @@
 "crates/hyprlayer-desktop/src/connection.rs" = ["@window"]
 "crates/hyprlayer-desktop/src/query.rs" = ["@window"]
 "crates/hyprlayer-desktop/src/services.rs" = ["@window"]
+"crates/hyprlayer-desktop/src/host_stats.rs" = ["@window"]
 "crates/hyprlayer-desktop/src/events.rs" = ["@window"]
 "crates/hyprlayer-desktop/src/io.rs" = ["@window"]
 "crates/hyprlayer-desktop/src/config.rs" = ["@window"]
