@@ -256,26 +256,137 @@ fn sandbox_process_env(sandbox: &Sandbox) {
     }
 }
 
+// windows: Win32 named-pipe server PID and process wait use kernel32 handles.
+#[cfg(windows)]
+mod server_proc {
+    use std::ffi::c_void;
+    use std::os::windows::io::AsRawHandle;
+    use std::path::Path;
+    use std::time::Instant;
+
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    const WAIT_OBJECT_0: u32 = 0;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetNamedPipeServerProcessId(pipe: *mut c_void, server_process_id: *mut u32) -> i32;
+        fn OpenProcess(desired_access: u32, inherit_handle: i32, process_id: u32) -> *mut c_void;
+        fn WaitForSingleObject(handle: *mut c_void, milliseconds: u32) -> u32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+    }
+
+    pub struct ProcessHandle(*mut c_void);
+
+    // SAFETY: `ProcessHandle` owns a unique Win32 process handle closed once in `Drop`.
+    unsafe impl Send for ProcessHandle {}
+
+    impl Drop for ProcessHandle {
+        fn drop(&mut self) {
+            // SAFETY: `self.0` is a valid non-null handle returned by `OpenProcess`.
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+
+    pub async fn capture(socket: &Path) -> Option<ProcessHandle> {
+        let pipe = hyprlayer_server::socket::connect(socket).await.ok()?;
+        let mut pid: u32 = 0;
+        // SAFETY: `pipe` is a live named-pipe handle and `pid` is valid writable storage.
+        let ok = unsafe { GetNamedPipeServerProcessId(pipe.as_raw_handle(), &mut pid) };
+        drop(pipe);
+        if ok == 0 || pid == 0 {
+            return None;
+        }
+        // SAFETY: `OpenProcess` returns null on failure, checked immediately below.
+        let handle = unsafe { OpenProcess(SYNCHRONIZE, 0, pid) };
+        (!handle.is_null()).then_some(ProcessHandle(handle))
+    }
+
+    impl ProcessHandle {
+        fn raw(&self) -> *mut c_void {
+            self.0
+        }
+    }
+
+    pub async fn wait_exit(handle: ProcessHandle, deadline: Instant, label: &str) {
+        let label = label.to_string();
+        tokio::task::spawn_blocking(move || {
+            let remaining = deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis()
+                .min(u32::MAX as u128) as u32;
+            // SAFETY: `handle` owns a valid process handle with `SYNCHRONIZE` access.
+            let wait = unsafe { WaitForSingleObject(handle.raw(), remaining) };
+            assert_eq!(
+                wait, WAIT_OBJECT_0,
+                "{label} process did not exit before deadline (WaitForSingleObject={wait})"
+            );
+        })
+        .await
+        .expect("join Windows process wait");
+    }
+}
+
+// windows: Unix sockets use peer_cred and libc::kill; Windows uses server_proc above.
+#[cfg(unix)]
+mod server_proc {
+    use std::path::Path;
+    use std::time::{Duration, Instant};
+
+    pub struct ProcessHandle(i32);
+
+    pub async fn capture(socket: &Path) -> Option<ProcessHandle> {
+        let stream = hyprlayer_server::socket::connect(socket).await.ok()?;
+        let pid = stream.peer_cred().ok()?.pid()?;
+        Some(ProcessHandle(pid))
+    }
+
+    pub async fn wait_exit(handle: ProcessHandle, deadline: Instant, label: &str) {
+        while Instant::now() < deadline {
+            // SAFETY: signal 0 only probes whether `handle.0` still exists.
+            let alive = unsafe { libc::kill(handle.0, 0) } == 0
+                || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
+            if !alive {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("{label} process {} did not exit before deadline", handle.0);
+    }
+}
+
+fn kept_exes_free(app_data: &Path) -> bool {
+    kept_server::versions(app_data)
+        .into_iter()
+        .filter_map(|v| kept_server::find(app_data, &v))
+        .all(|exe| std::fs::OpenOptions::new().write(true).open(&exe).is_ok())
+}
+
 async fn stop_client_server(sandbox: &Sandbox, client: Arc<RpcClient>) {
     let socket = sandbox.socket();
+    let proc_handle = server_proc::capture(&socket).await;
     client
         .request_shutdown()
         .await
         .expect("request respawned server shutdown");
     drop(client);
-    let started = Instant::now();
-    while started.elapsed() < SHUTDOWN {
+    let deadline = Instant::now() + SHUTDOWN;
+    if let Some(handle) = proc_handle {
+        server_proc::wait_exit(handle, deadline, "respawned server").await;
+    }
+    while Instant::now() < deadline {
         let pipe_gone = hyprlayer_server::socket::connect(&socket).await.is_err();
         let lock_free = std::fs::OpenOptions::new()
             .write(true)
             .open(sandbox.app_data.join(".runtime.lock"))
             .is_ok_and(|file| file.try_lock().is_ok());
-        if pipe_gone && lock_free {
+        if pipe_gone && lock_free && kept_exes_free(&sandbox.app_data) {
             return;
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    panic!("respawned server did not release the profile within {SHUTDOWN:?}");
+    panic!("respawned server did not release the profile and kept executables within {SHUTDOWN:?}");
 }
 
 async fn recv_ask(events: &mut EventStream<SessionEvent>) {
@@ -705,14 +816,18 @@ fn remote_fallback_without_record() {
         let shutdown_remote = |client: Arc<RpcClient>| {
             let data = remote_data.clone();
             async move {
+                let socket = hyprlayer_server::socket::socket_path(&data);
+                let proc_handle = server_proc::capture(&socket).await;
                 client
                     .request_shutdown()
                     .await
                     .expect("stop remote server");
                 drop(client);
-                let socket = hyprlayer_server::socket::socket_path(&data);
-                let started = Instant::now();
-                while started.elapsed() < SHUTDOWN {
+                let deadline = Instant::now() + SHUTDOWN;
+                if let Some(handle) = proc_handle {
+                    server_proc::wait_exit(handle, deadline, "remote server").await;
+                }
+                while Instant::now() < deadline {
                     let socket_gone = hyprlayer_server::socket::connect(&socket).await.is_err();
                     let lock_free = std::fs::OpenOptions::new()
                         .write(true)
@@ -723,7 +838,7 @@ fn remote_fallback_without_record() {
                     }
                     tokio::time::sleep(Duration::from_millis(25)).await;
                 }
-                panic!("remote server did not release profile");
+                panic!("remote server did not release profile within {SHUTDOWN:?}");
             }
         };
 
@@ -1191,8 +1306,10 @@ fn remote_slow_start_and_busy_do_not_fall_back() {
             async move {
                 let socket = hyprlayer_server::socket::socket_path(&data);
                 let deadline = Instant::now() + Duration::from_secs(15);
+                let mut proc_handle = None;
                 while Instant::now() < deadline {
                     if let Ok(client) = RpcClient::connect_socket(&socket).await {
+                        proc_handle = server_proc::capture(&socket).await;
                         let _ = client.request_shutdown().await;
                         drop(client);
                         break;
@@ -1206,6 +1323,9 @@ fn remote_slow_start_and_busy_do_not_fall_back() {
                     .env("HYPRLAYER_LOG_DIR", &logs)
                     .output();
                 let wait_end = Instant::now() + SHUTDOWN;
+                if let Some(handle) = proc_handle {
+                    server_proc::wait_exit(handle, wait_end, "slow remote server").await;
+                }
                 while Instant::now() < wait_end {
                     let socket_gone = hyprlayer_server::socket::connect(&socket).await.is_err();
                     let lock_free = std::fs::OpenOptions::new()
