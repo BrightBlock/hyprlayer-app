@@ -354,6 +354,96 @@ fn gpui_quick_settings() {
         }),
     );
 
+    j.step("Theme dropdown works from the keyboard");
+    shell.key("escape");
+    let _ = shell.wait(PAINT, closed);
+    let _ = open_popover(&mut shell);
+    shell.key("tab");
+    shell.key("enter");
+    let (opened_enter, _) = shell.wait(PAINT, |d| {
+        qs(d)["menu"] == json!("quick-settings:appearance")
+            && painted(d, "quick-settings:appearance:volt")
+    });
+    shell.key("down");
+    shell.key("down");
+    shell.key("up");
+    shell.key("enter");
+    let (picked_arrows, d_arrows) = shell.wait(PAINT, |d| {
+        d["theme"]["choice"] == json!("system") && qs(d)["menu"].is_null() && open(d)
+    });
+    shell.key("space");
+    let (opened_space, _) = shell.wait(PAINT, |d| {
+        qs(d)["menu"] == json!("quick-settings:appearance")
+    });
+    shell.key("down");
+    shell.key("enter");
+    let (picked_from_current, d_current) = shell.wait(PAINT, |d| {
+        d["theme"]["choice"] == json!("light") && qs(d)["menu"].is_null() && open(d)
+    });
+    shell.key("down");
+    let (opened_down, _) = shell.wait(PAINT, |d| {
+        qs(d)["menu"] == json!("quick-settings:appearance")
+    });
+    shell.key("end");
+    shell.key("enter");
+    let (picked_end, d_end) = shell.wait(PAINT, |d| {
+        d["theme"]["choice"] == json!("matrix") && qs(d)["menu"].is_null() && open(d)
+    });
+    shell.key("enter");
+    let _ = shell.wait(PAINT, |d| {
+        qs(d)["menu"] == json!("quick-settings:appearance")
+    });
+    shell.key("home");
+    shell.key("enter");
+    let (picked_home, d_home) = shell.wait(PAINT, |d| {
+        d["theme"]["choice"] == json!("volt") && qs(d)["menu"].is_null() && open(d)
+    });
+    shell.key("down");
+    let _ = shell.wait(PAINT, |d| {
+        qs(d)["menu"] == json!("quick-settings:appearance")
+    });
+    shell.key("escape");
+    let (escaped_menu, _) = shell.wait(PAINT, |d| qs(d)["menu"].is_null() && open(d));
+    shell.key("enter");
+    let (refocused_after_escape, _) = shell.wait(PAINT, |d| {
+        qs(d)["menu"] == json!("quick-settings:appearance")
+    });
+    shell.key("tab");
+    let (tab_closed, _) = shell.wait(PAINT, |d| qs(d)["menu"].is_null() && open(d));
+    shell.key("down");
+    let moved_past_trigger = qs(&shell.dump())["menu"].is_null() && open(&shell.dump());
+    j.guard(
+        "Tab reaches the Theme dropdown; Enter, Space and Down open it on the current choice; Down/Up/End/Home move; Enter picks; Escape closes back to the trigger; Tab closes and moves on",
+        opened_enter
+            && picked_arrows
+            && d_arrows["theme"]["choice"] == json!("system")
+            && opened_space
+            && picked_from_current
+            && d_current["theme"]["choice"] == json!("light")
+            && opened_down
+            && picked_end
+            && d_end["theme"]["choice"] == json!("matrix")
+            && picked_home
+            && d_home["theme"]["choice"] == json!("volt")
+            && escaped_menu
+            && refocused_after_escape
+            && tab_closed
+            && moved_past_trigger,
+        json!({
+            "openedEnter": opened_enter,
+            "pickedArrows": picked_arrows,
+            "openedSpace": opened_space,
+            "pickedFromCurrent": picked_from_current,
+            "openedDown": opened_down,
+            "pickedEnd": picked_end,
+            "pickedHome": picked_home,
+            "escapedMenu": escaped_menu,
+            "refocusedAfterEscape": refocused_after_escape,
+            "tabClosed": tab_closed,
+            "movedPastTrigger": moved_past_trigger,
+        }),
+    );
+
     j.step("the machine's toggles survive a relaunch");
     shell.click("quick-settings:server-stats");
     shell.click("quick-settings:auto-update");

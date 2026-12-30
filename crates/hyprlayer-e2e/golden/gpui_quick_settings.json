@@ -171,6 +171,28 @@
       "guards": [
         {
           "evidence": {
+            "escapedMenu": true,
+            "movedPastTrigger": true,
+            "openedDown": true,
+            "openedEnter": true,
+            "openedSpace": true,
+            "pickedArrows": true,
+            "pickedEnd": true,
+            "pickedFromCurrent": true,
+            "pickedHome": true,
+            "refocusedAfterEscape": true,
+            "tabClosed": true
+          },
+          "guard": "Tab reaches the Theme dropdown; Enter, Space and Down open it on the current choice; Down/Up/End/Home move; Enter picks; Escape closes back to the trigger; Tab closes and moves on",
+          "ok": true
+        }
+      ],
+      "step": "Theme dropdown works from the keyboard"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "autoUpdate": false,
             "onDisk": {
               "server_auto_update": false,
