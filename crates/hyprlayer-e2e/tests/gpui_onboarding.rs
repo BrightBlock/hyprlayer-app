@@ -431,7 +431,7 @@ fn gpui_onboarding() {
     if let Ok(mode) = std::env::var("HYPRLAYER_CAPTURE_ONBOARDING")
         && matches!(
             mode.as_str(),
-            "only" | "lead" | "changed" | "phase5" | "blanks"
+            "only" | "lead" | "changed" | "phase5" | "blanks" | "frames"
         )
     {
         capture::run(&io, mode.as_str());
@@ -2504,6 +2504,20 @@ mod capture {
             hidden: &[&str],
             omarchy: Option<PathBuf>,
         ) -> Self {
+            let sh = Self::launch(io, sandbox, proxy_name, width, height, hidden, omarchy);
+            sh.cx.run_until_parked();
+            sh
+        }
+
+        fn launch(
+            io: &Io,
+            sandbox: &Sandbox,
+            proxy_name: &str,
+            width: f32,
+            height: f32,
+            hidden: &[&str],
+            omarchy: Option<PathBuf>,
+        ) -> Self {
             let proxy_dir = sandbox.root.join(proxy_name);
             let proxy = Proxy::start(io.handle(), &proxy_dir, sandbox.socket());
             if !hidden.is_empty() {
@@ -2542,7 +2556,6 @@ mod capture {
                 })
                 .expect("open headless window");
             cx.simulate_window_scale_factor_change(window.into(), 2.0);
-            cx.run_until_parked();
             Self {
                 cx,
                 window,
@@ -2638,6 +2651,109 @@ mod capture {
                     self.save(out, &format!("{name}-{w}-{picture}"));
                 }
             }
+        }
+
+        fn page_pixels(&mut self) -> Option<image::RgbaImage> {
+            let pane = self.cx.update(|cx| {
+                [
+                    "setup-body",
+                    "firstrun-page",
+                    "board-blank-page",
+                    "library-blank-page",
+                ]
+                .into_iter()
+                .find_map(|page| Tracker::find(cx, &format!("{page}-art")))
+            })?;
+            let image = self
+                .cx
+                .capture_screenshot(self.window.into())
+                .expect("render offscreen screenshot");
+            let device = |v: gpui::Pixels| (f32::from(v) * 2.0).round() as u32;
+            Some(
+                image::imageops::crop_imm(
+                    &image,
+                    device(pane.left()),
+                    device(pane.top()),
+                    device(pane.size.width),
+                    device(pane.size.height),
+                )
+                .to_image(),
+            )
+        }
+
+        fn frames(&mut self, out: &Path, name: &str, change: impl FnOnce(&mut Self)) {
+            const QUIET: Duration = Duration::from_millis(700);
+            eprintln!("== {name}");
+            let mut frames: Vec<image::RgbaImage> = Vec::new();
+            change(self);
+            let mut changed = Instant::now();
+            loop {
+                if let Some(page) = self.page_pixels()
+                    && frames.last() != Some(&page)
+                {
+                    frames.push(page);
+                    eprintln!("   frame {}", frames.len());
+                    changed = Instant::now();
+                }
+                if !self.cx.background_executor().tick() {
+                    if changed.elapsed() > QUIET {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+            eprintln!("-- {name}: {} frame(s)", frames.len());
+            for (i, frame) in frames.iter().enumerate() {
+                save_png(frame, &out.join(format!("{name}-{i}.png")));
+            }
+        }
+
+        fn press(&mut self, id: &str) {
+            let _ = self.cx.update_window(self.window.into(), |_, window, cx| {
+                drive::press_id(window, id, MouseButton::Left, cx)
+            });
+        }
+
+        fn restyle(&mut self, change: impl FnOnce(&mut hyprlayer_desktop::appearance::Appearance)) {
+            let nav = self
+                .cx
+                .read_entity(&self.desktop, |d, _| d.navigation.clone());
+            self.cx
+                .update_entity(&nav, |n, cx| n.set_appearance(change, cx));
+        }
+
+        fn resize(&mut self, w: f32, h: f32) {
+            let _ = self.cx.update_window(self.window.into(), |_, window, _| {
+                window.resize(size(px(w), px(h)))
+            });
+            self.cx
+                .simulate_window_scale_factor_change(self.window.into(), 2.0);
+        }
+
+        fn save_scrolled_to(&mut self, out: &Path, page: &str, button: &str, name: &str) {
+            use gpui::{PlatformInput, ScrollDelta, ScrollEvent};
+            let find = |sh: &mut Self, id: &str| {
+                sh.cx
+                    .update(|cx| Tracker::find(cx, id))
+                    .unwrap_or_else(|| panic!("{id} is painted"))
+            };
+            self.dump();
+            let pane = find(self, &format!("{page}-art"));
+            let wheel = PlatformInput::Scroll(ScrollEvent {
+                position: pane.center(),
+                delta: ScrollDelta::Pixels(gpui::point(px(0.0), px(-4000.0))),
+                ..Default::default()
+            });
+            let _ = self.cx.update_window(self.window.into(), |_, window, cx| {
+                window.dispatch_event(wheel, cx)
+            });
+            self.dump();
+            let shown = find(self, button);
+            assert!(
+                pane.top() <= shown.top() && shown.bottom() <= pane.bottom(),
+                "{button} at {shown:?} scrolls into {pane:?}"
+            );
+            self.save(out, name);
         }
 
         fn drag_sidebar(&mut self, by: f32) {
@@ -2817,6 +2933,12 @@ mod capture {
             if h == 620.0 {
                 sh.set_zoom(4);
                 sh.save_pair(out, "home-first-run-1180-most-zoom");
+                sh.save_scrolled_to(
+                    out,
+                    "firstrun-page",
+                    "firstrun:finish-setup",
+                    "home-first-run-1180-most-zoom-scrolled",
+                );
             }
             drop(sh);
             let mut sh = HeadlessShell::open_hiding(
@@ -2877,6 +2999,86 @@ mod capture {
         }
     }
 
+    fn blank_frames(io: &Io, out: &Path) {
+        use hyprlayer_desktop::appearance::TextSize;
+        use hyprlayer_desktop::navigation::Route;
+        let sb = Sandbox::new();
+        std::fs::remove_file(sb.cli_config()).expect("remove CLI config");
+        sb.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
+        let cli = StandInSetupCli::stage(&sb, "1.6.6");
+        cli.write_status(
+            "status",
+            &["claude", "codex", "opencode", "antigravity"],
+            json!([]),
+        );
+        set_override_in_settings(&sb, "hyprlayer", &cli.bin);
+        set_lead_harness_in_settings(&sb, Some("claude"));
+        let srv = io.handle().block_on(Server::start(&sb));
+        let mut sh = HeadlessShell::launch(io, &sb, "f", 1440.0, 900.0, &[], None);
+        sh.frames(out, "01-launch", |_| ());
+        sh.wait(SETTLE, |d| step(d) == 3);
+        sh.set_theme(ThemeMode::Dark);
+        for (name, id) in [
+            ("02-back-to-lead", "setup-back"),
+            ("03-back-to-clis", "setup-back"),
+            ("04-next", "setup-next"),
+            ("05-back-again", "setup-back"),
+        ] {
+            sh.frames(out, name, |sh| sh.press(id));
+        }
+        for (name, mode) in [
+            ("06-dark-to-light", ThemeMode::Light),
+            ("07-light-to-cobalt", ThemeMode::Cobalt),
+            ("08-cobalt-to-dark", ThemeMode::Dark),
+        ] {
+            sh.frames(out, name, |sh| sh.restyle(|a| a.set_theme(mode)));
+        }
+        for (i, w) in [1430.0, 1300.0, 1180.0, 1440.0].into_iter().enumerate() {
+            sh.frames(out, &format!("09-resize-{i}-{w}"), |sh| sh.resize(w, 900.0));
+        }
+        sh.frames(out, "10-zoom-in", |sh| sh.restyle(|a| a.zoom = 1));
+        sh.frames(out, "11-zoom-out", |sh| sh.restyle(|a| a.zoom = 0));
+        sh.frames(out, "12-larger-text", |sh| {
+            sh.restyle(|a| a.text_size = TextSize::Larger)
+        });
+        sh.frames(out, "13-default-text", |sh| {
+            sh.restyle(|a| a.text_size = TextSize::Default)
+        });
+        sh.frames(out, "14-exit-to-home", |sh| sh.press("setup-exit"));
+        sh.frames(out, "15-home-to-setup", |sh| {
+            sh.press("firstrun:finish-setup")
+        });
+        sh.frames(out, "16-exit-to-home-again", |sh| sh.press("setup-exit"));
+        drop(sh);
+        drop(srv);
+
+        let sb = Sandbox::new();
+        sb.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
+        let repo = sb.fixture_repo("demo", &[("README.md", "# demo\n")]);
+        let srv = io.handle().block_on(Server::start(&sb));
+        let client = srv.client();
+        let mut j = Journey::new("capture-blank-frames", &sb);
+        let project = io
+            .handle()
+            .block_on(onboard_and_import(&mut j, &client, &sb, &repo));
+        let mut sh = HeadlessShell::open(io, &sb, "g", 1440.0, 900.0);
+        sh.wait(SETTLE, |d| painted(d, "rail-library"));
+        sh.set_theme(ThemeMode::Dark);
+        sh.frames(out, "20-home-to-library", |sh| go(sh, Route::Library));
+        sh.frames(out, "21-library-to-board", |sh| {
+            go(sh, Route::project(&project))
+        });
+        sh.frames(out, "22-board-to-library", |sh| go(sh, Route::Library));
+        sh.frames(out, "23-library-to-board-again", |sh| {
+            go(sh, Route::project(&project))
+        });
+        sh.frames(out, "24-board-dark-to-light", |sh| {
+            sh.restyle(|a| a.set_theme(ThemeMode::Light))
+        });
+        sh.frames(out, "25-sidebar-drag", |sh| sh.drag_sidebar(40.0));
+        sh.frames(out, "26-board-resize", |sh| sh.resize(1600.0, 900.0));
+    }
+
     fn blank_pages(io: &Io, out: &Path) {
         use hyprlayer_desktop::navigation::Route;
         let sb = Sandbox::new();
@@ -2924,6 +3126,12 @@ mod capture {
                 sh.save_pair(out, "board-worktree-1180-narrow-pane");
                 sh.set_zoom(4);
                 sh.save_pair(out, "board-worktree-1180-most-zoom");
+                sh.save_scrolled_to(
+                    out,
+                    "board-blank-page",
+                    "board-blank-new",
+                    "board-worktree-1180-most-zoom-scrolled",
+                );
             }
         }
     }
@@ -2934,6 +3142,12 @@ mod capture {
                 PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/e2e/blank-screens");
             blank_setup(io, &out);
             blank_pages(io, &out);
+            return;
+        }
+        if mode == "frames" {
+            let out =
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/e2e/blank-frames");
+            blank_frames(io, &out);
             return;
         }
         let lead_only = mode == "lead";
