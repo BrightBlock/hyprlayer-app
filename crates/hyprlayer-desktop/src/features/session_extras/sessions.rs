@@ -1252,6 +1252,24 @@ impl AgentSessions {
     }
 }
 
+pub fn button_width(workstream: Option<&str>, cx: &App, measure: impl FnOnce(&str) -> f32) -> f32 {
+    let Some(entity) = sessions_entity(cx) else {
+        return 0.0;
+    };
+    if workstream.is_none() {
+        return 0.0;
+    }
+    let count = entity.read(cx).count(cx);
+    let content = 8.0
+        + 12.0
+        + if count > 0 {
+            4.0 + measure(&count.to_string())
+        } else {
+            0.0
+        };
+    content.max(26.0)
+}
+
 /// The status bar's sessions button and its popover, flush left of Server; `None` off a workstream.
 pub fn button(workstream: Option<&str>, cx: &mut Context<Navigation>) -> Option<AnyElement> {
     let entity = sessions_entity(cx)?;

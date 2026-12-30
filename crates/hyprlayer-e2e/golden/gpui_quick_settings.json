@@ -193,9 +193,11 @@
             "swapHeldAtSeven": true,
             "swapHeldBeforeMinute": true,
             "swapHiddenAfterMinute": true,
-            "swapReturns": true
+            "swapReturns": true,
+            "tooltipStationary": true,
+            "tooltipUpdatedLive": true
           },
-          "guard": "hiding the window pauses polling, swap holds until under 5% for a full minute, and a sample updates the status bar without shifting or redrawing the sidebar or board",
+          "guard": "hiding the window pauses polling, swap holds until under 5% for a full minute, the open tooltip updates live without moving, and a sample updates the status bar without shifting or redrawing the sidebar or board",
           "ok": true
         }
       ],
@@ -345,12 +347,38 @@
       "guards": [
         {
           "evidence": {
+            "barWorkstreams": 0,
+            "menuWorkstreams": 0,
+            "rawWorkstreams": 1,
+            "tooltipZero": true
+          },
+          "guard": "with only a Lead workstream, bar, tooltip and Server menu report 0 workstreams",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "clearedWhilePaused": true,
+            "loaded": true,
+            "paused": true,
+            "reloaded": true
+          },
+          "guard": "the Lead panel clears old host stats while paused and fetches fresh ones on reopen",
+          "ok": true
+        }
+      ],
+      "step": "only a Lead workstream counts as 0 workstreams, and the Lead panel clears old host stats after a pause"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "afterClick": true,
             "chordHandled": true,
             "closedOnDrop": true,
+            "leadHostClearedOnDrop": true,
             "statsClearedOnDrop": true
           },
-          "guard": "the popover closes on the drop, stats clear with no graphs or zeros, and neither the gear nor the chord opens it",
+          "guard": "the popover closes on the drop, stats and Lead host clear with no graphs or zeros, and neither the gear nor the chord opens it",
           "ok": true
         }
       ],

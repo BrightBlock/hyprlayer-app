@@ -5,7 +5,8 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window, div,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, TextRun,
+    Window, div,
 };
 use hyprlayer_ui::button::{Variant, button};
 use hyprlayer_ui::icon::{Key, Size, icon};
@@ -73,7 +74,6 @@ fn compact(n: u32) -> String {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Drops {
     Diff,
-    StatsCounts,
     Context,
     ServerLabel,
     Effort,
@@ -81,19 +81,45 @@ pub(super) enum Drops {
 
 impl Drops {
     /// The page width, in CSS px, below which the bar drops it.
-    fn below(self, stats_on: bool) -> f32 {
-        match (self, stats_on) {
-            (Self::Diff, false) => 960.,
-            (Self::Diff, true) => 1080.,
-            (Self::StatsCounts, _) => 960.,
-            (Self::Context, false) => 780.,
-            (Self::Context, true) => 920.,
-            (Self::ServerLabel, false) => 660.,
-            (Self::ServerLabel, true) => 880.,
-            (Self::Effort, false) => 500.,
-            (Self::Effort, true) => 660.,
+    fn below(self) -> f32 {
+        match self {
+            Self::Diff => 960.,
+            Self::Context => 780.,
+            Self::ServerLabel => 660.,
+            Self::Effort => 500.,
         }
     }
+}
+
+pub(super) fn measure_text(
+    text: &str,
+    token: Type,
+    weight: Option<FontWeight>,
+    window: &Window,
+) -> f32 {
+    if text.is_empty() {
+        return 0.0;
+    }
+    let spec = token.spec();
+    let font = gpui::Font {
+        weight: weight.unwrap_or(spec.weight),
+        ..gpui::font(spec.family)
+    };
+    let size = token.size().to_pixels(window.rem_size());
+    let run = TextRun {
+        len: text.len(),
+        font,
+        color: Hsla::default(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let width = window
+        .text_system()
+        .shape_line(SharedString::from(text.to_string()), size, &[run], None)
+        .width;
+    let css_px = f32::from(zpx(1.0).to_pixels(window.rem_size())).max(0.001);
+    (f32::from(width) / css_px).ceil()
 }
 
 /// "offline · 12s", then a compact age past a minute.
@@ -107,19 +133,7 @@ pub(super) fn age(secs: u64) -> String {
 
 impl Navigation {
     pub(super) fn bar_shows(&self, item: Drops) -> bool {
-        let stats_on = self.toggles().server_stats;
-        let has_controls = self.route.item().is_some();
-        if item == Drops::StatsCounts {
-            if self.compact() {
-                return false;
-            }
-            if !has_controls {
-                return true;
-            }
-        }
-        let scale = self.appearance.text_size.scale().max(1.0);
-        let room = self.page_width() / scale;
-        room >= item.below(stats_on)
+        self.page_width() >= item.below()
     }
 
     fn server_label(&self, cx: &App) -> (String, Tone) {
@@ -153,7 +167,7 @@ impl Navigation {
 
     /// `RepoStatus`: a git workstream's branch and its uncommitted diff, as two items of the bar's
     /// row: the branch truncates down to its icon, the counts keep their width.
-    fn render_repo(&self, cx: &App) -> Vec<AnyElement> {
+    fn render_repo(&self, window: &Window, stats_enabled: bool, cx: &App) -> Vec<AnyElement> {
         let t = tokens(cx);
         let Some(w) = (self.route.item())
             .and_then(|id| self.workstream(id, cx))
@@ -165,6 +179,11 @@ impl Navigation {
         };
         // Past the gate a missing branch is a detached HEAD (`isDetachedHead`).
         let branch = w.git.branch.clone().unwrap_or_else(|| "detached".into());
+        let branch_min = if stats_enabled {
+            (18.0 + measure_text(&branch, Type::Meta, None, window)).min(40.0)
+        } else {
+            18.0
+        };
         let diff = self.bar_shows(Drops::Diff).then(|| {
             tracked(
                 "status-diff",
@@ -192,8 +211,7 @@ impl Navigation {
                 "status-branch",
                 div()
                     .relative()
-                    // The icon and its gap.
-                    .min_w(zpx(18.0))
+                    .min_w(zpx(branch_min))
                     .flex()
                     .items_center()
                     .gap(zpx(6.0))
@@ -211,9 +229,100 @@ impl Navigation {
         .collect()
     }
 
+    fn server_budget(
+        &self,
+        window: &Window,
+        practice: bool,
+        outdated: bool,
+        workstream: Option<&str>,
+        cx: &App,
+    ) -> (u32, u32) {
+        let gap = 12.0;
+        let inner = (self.page_width() - 24.0).max(0.0);
+        let (mut left_min, mut left_pref) = (gap, gap);
+        if !practice
+            && let Some(w) = (self.route.item())
+                .and_then(|id| self.workstream(id, cx))
+                .filter(|w| {
+                    w.item.worktree_mode != hyprlayer_models::WorktreeMode::Folder && w.git.exists
+                })
+        {
+            let branch = w.git.branch.as_deref().unwrap_or("detached");
+            let natural = 18.0 + measure_text(branch, Type::Meta, None, window);
+            left_min += natural.min(40.0) + gap;
+            left_pref += natural.min(64.0) + gap;
+            if self.bar_shows(Drops::Diff) {
+                let diff_w = measure_text(
+                    &format!("+{}", compact(w.git.additions)),
+                    Type::Meta,
+                    None,
+                    window,
+                ) + 6.0
+                    + measure_text(
+                        &format!("−{}", compact(w.git.deletions)),
+                        Type::Meta,
+                        None,
+                        window,
+                    );
+                left_min += diff_w + gap;
+                left_pref += diff_w + gap;
+            }
+        }
+        if let Some(step) = self
+            .tour
+            .as_ref()
+            .and_then(|t| t.upgrade())
+            .and_then(|t| crate::features::tour::Tour::resume_step_label(&t, cx))
+        {
+            let tour_w = 16.0
+                + 12.0
+                + 6.0
+                + measure_text("Resume tour", Type::Meta, None, window)
+                + 6.0
+                + measure_text(&step, Type::Meta, None, window);
+            left_min += tour_w + gap;
+            left_pref += tour_w + gap;
+        }
+        if !practice {
+            let (ctrl_min, ctrl_pref) = self
+                .session_controls
+                .read(cx)
+                .reserved_width(self, window, cx);
+            left_min += ctrl_min;
+            left_pref += ctrl_pref;
+            if self.scripts_workstream(cx).is_some() {
+                left_min += 30.0;
+                left_pref += 30.0;
+            }
+        }
+        let mut sync_chrome = 9.0;
+        if !practice {
+            sync_chrome +=
+                crate::features::session_extras::sessions::button_width(workstream, cx, |text| {
+                    measure_text(text, Type::Meta, None, window)
+                });
+        }
+        if outdated && !practice {
+            sync_chrome += 8.0
+                + 14.0
+                + 12.0
+                + 6.0
+                + measure_text(
+                    "Update server",
+                    Type::Meta,
+                    Some(FontWeight::SEMIBOLD),
+                    window,
+                );
+        }
+        let cushion = 2.0;
+        let hard = (inner - left_min - sync_chrome - cushion).max(0.0).floor() as u32;
+        let soft = (inner - left_pref - sync_chrome - cushion).max(0.0).floor() as u32;
+        (hard, soft)
+    }
+
     pub fn render_status_bar(
         &mut self,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let practice = self.in_practice(cx);
@@ -229,14 +338,30 @@ impl Navigation {
         let sessions = (!practice)
             .then(|| crate::features::session_extras::sessions::button(workstream.as_deref(), cx))
             .flatten();
+        let controls = (!practice).then(|| {
+            let props = self.session_controls_props(cx);
+            let entity = self.session_controls.clone();
+            entity.update(cx, |c, cx| {
+                c.sync_props(props);
+                c.render_items(self, cx)
+            })
+        });
         let stats_enabled = self.toggles().server_stats;
+        let (budget_hard, budget_soft) = if stats_enabled && !practice {
+            self.server_budget(window, practice, outdated, workstream.as_deref(), cx)
+        } else {
+            (0, 0)
+        };
         let server_props = ServerStatusProps {
             show_label: self.bar_shows(Drops::ServerLabel),
-            show_counts: self.bar_shows(Drops::StatsCounts),
+            compact: self.compact(),
             stats_enabled,
             status_open: self.status_open,
             practice,
             lost_at: self.lost_at,
+            tab_activity_rev: self.tab_activity_rev,
+            budget_hard,
+            budget_soft,
         };
         self.server_status
             .update(cx, |s, cx| s.sync(server_props, cx));
@@ -267,20 +392,11 @@ impl Navigation {
                     .child("Update server"),
             )
         });
-        // Rendered flat into the status bar so only `status:model` shrinks while `effort` stays
-        // `flex_none` and cannot spill onto `scripts-button`.
-        let controls = (!practice).then(|| {
-            let props = self.session_controls_props(cx);
-            let entity = self.session_controls.clone();
-            entity.update(cx, |c, cx| {
-                c.sync_props(props);
-                c.render_items(self, cx)
-            })
-        });
         let popover = self.status_open.then(|| {
             let stats_shown = stats_enabled && !practice;
+            let rev = self.tab_activity_rev;
             self.server_popover
-                .update(cx, |p, cx| p.sync(stats_shown, cx));
+                .update(cx, |p, cx| p.sync(stats_shown, rev, cx));
             self.server_popover.clone()
         });
         tracked(
@@ -302,7 +418,7 @@ impl Navigation {
                 .children(if practice {
                     Vec::new()
                 } else {
-                    self.render_repo(cx)
+                    self.render_repo(window, stats_enabled, cx)
                 })
                 .children(
                     self.tour

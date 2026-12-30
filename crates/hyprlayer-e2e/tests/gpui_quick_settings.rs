@@ -9,11 +9,14 @@ use std::time::Duration;
 
 use gpui::AssetSource as _;
 use gpui_component::{IconName, IconNamed as _, Theme};
-use hyprlayer_core::models::HostStats;
+use hyprlayer_core::Harness;
+use hyprlayer_core::models::{AgentControlLevel, HostStats};
 use hyprlayer_core::settings::AppSettings;
 use hyprlayer_desktop::io::Io;
+use hyprlayer_e2e::agent_stub::set_level;
 use hyprlayer_e2e::desktop::{Shell, page, painted};
 use hyprlayer_e2e::flows::onboard_and_import;
+use hyprlayer_e2e::goal_stub;
 use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, json};
 use hyprlayer_server::client::RpcClient;
 use hyprlayer_ui::elevation;
@@ -159,11 +162,21 @@ fn push_host_stats(shell: &mut Shell, stats: HostStats) {
     shell.cx.run_until_parked();
 }
 
+fn painted_status_tooltip(d: &Value) -> Option<String> {
+    d["painted"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .find(|id| id.starts_with("tooltip:Connected"))
+        .map(str::to_string)
+}
+
 #[test]
 fn gpui_quick_settings() {
     let io = Io::start();
     let sandbox = Sandbox::new();
-    sandbox.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
+    goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
     let mut j = Journey::new("gpui_quick_settings", &sandbox);
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
     let mut server = io.handle().block_on(Server::start(&sandbox));
@@ -458,10 +471,38 @@ fn gpui_quick_settings() {
             && (f32::from(a.size.width) - f32::from(b.size.width)).abs() <= 0.01
     });
     let isolated_redraw = sb_after == sb_before && bd_after == bd_before && sv_after > sv_before;
+
+    push_host_stats(&mut shell, synthetic_host_stats(25.0, 4.0));
+    let hovered_status = shell.hover("status");
+    shell.advance_clock(Duration::from_millis(700));
+    let tip_before_id = painted_status_tooltip(&shell.dump());
+    let tip_before_bounds = tip_before_id.as_deref().and_then(|id| shell.bounds_of(id));
+    push_host_stats(&mut shell, synthetic_host_stats(82.0, 4.0));
+    shell.next_frames(2);
+    let tip_after_id = painted_status_tooltip(&shell.dump());
+    let tip_after_bounds = tip_after_id.as_deref().and_then(|id| shell.bounds_of(id));
+    let tooltip_updated_live = hovered_status
+        && tip_before_id
+            .as_deref()
+            .is_some_and(|t| t.contains("CPU 25%"))
+        && tip_after_id
+            .as_deref()
+            .is_some_and(|t| t.contains("CPU 82%"));
+    let tooltip_stationary = tip_before_bounds
+        .zip(tip_after_bounds)
+        .is_some_and(|(a, b)| {
+            (f32::from(a.origin.x) - f32::from(b.origin.x)).abs() <= 0.5
+                && (f32::from(a.origin.y) - f32::from(b.origin.y)).abs() <= 0.5
+                && (f32::from(a.size.width) - f32::from(b.size.width)).abs() <= 0.5
+                && (f32::from(a.size.height) - f32::from(b.size.height)).abs() <= 0.5
+        });
+    shell.move_to(gpui::point(gpui::px(600.0), gpui::px(300.0)));
+    shell.advance_clock(Duration::from_secs(1));
+
     shell.set_visible(true);
     let resumed_polling = shell.dump()["shell"]["serverStats"]["polling"] == json!(true);
     j.guard(
-        "hiding the window pauses polling, swap holds until under 5% for a full minute, and a sample updates the status bar without shifting or redrawing the sidebar or board",
+        "hiding the window pauses polling, swap holds until under 5% for a full minute, the open tooltip updates live without moving, and a sample updates the status bar without shifting or redrawing the sidebar or board",
         hidden_paused
             && hidden_fetches_after == hidden_fetches_before
             && resumed_polling
@@ -472,7 +513,9 @@ fn gpui_quick_settings() {
             && swap_hidden_after_minute
             && swap_returns
             && no_shift
-            && isolated_redraw,
+            && isolated_redraw
+            && tooltip_updated_live
+            && tooltip_stationary,
         json!({
             "hiddenPaused": hidden_paused,
             "hiddenFetchesDelta": hidden_fetches_after - hidden_fetches_before,
@@ -485,6 +528,8 @@ fn gpui_quick_settings() {
             "swapReturns": swap_returns,
             "noShift": no_shift,
             "isolatedRedraw": isolated_redraw,
+            "tooltipUpdatedLive": tooltip_updated_live,
+            "tooltipStationary": tooltip_stationary,
         }),
     );
     let _ = open_popover(&mut shell);
@@ -713,26 +758,102 @@ fn gpui_quick_settings() {
     );
     shell.resize(f32::from(was.width), f32::from(was.height));
 
+    j.step("only a Lead workstream counts as 0 workstreams, and the Lead panel clears old host stats after a pause");
+    io.handle()
+        .block_on(set_level(&mut j, &client, AgentControlLevel::Full));
+    let _ = io.handle().block_on(j.call(
+        &client,
+        Request::SetLeadHarness {
+            project_path: project.clone(),
+            harness: Some(Harness::Claude),
+        },
+    ));
+    let _ = io.handle().block_on(j.call(
+        &client,
+        Request::MessageLead {
+            project_path: project.clone(),
+            text: "E2E_LEAD".into(),
+        },
+    ));
+    let (lead_ws_ready, d_lead_ws) = shell.wait(Duration::from_secs(120), |d| {
+        d["shell"]["lead"]["workstream"].is_string()
+            && d["shell"]["serverStats"]["shown"] == json!(true)
+    });
+    let raw_ws_count = shell.nav(|n, _, cx| n.workstreams.read(cx).current(cx).map(Vec::len));
+    let bar_ws_count = d_lead_ws["shell"]["serverStats"]["workstreams"].as_u64();
+    let tip_ws_zero = d_lead_ws["shell"]["serverStats"]["tooltip"]
+        .as_str()
+        .is_some_and(|t| t.contains("0 workstreams"));
+    let menu_ws_count = shell.nav(|n, _, cx| n.server_popover.read(cx).counts_in(n, cx).1);
+    j.guard(
+        "with only a Lead workstream, bar, tooltip and Server menu report 0 workstreams",
+        lead_ws_ready
+            && raw_ws_count == Some(1)
+            && bar_ws_count == Some(0)
+            && tip_ws_zero
+            && menu_ws_count == Some(0),
+        json!({
+            "rawWorkstreams": raw_ws_count,
+            "barWorkstreams": bar_ws_count,
+            "tooltipZero": tip_ws_zero,
+            "menuWorkstreams": menu_ws_count,
+        }),
+    );
+
+    shell.nav(|n, _, cx| n.set_toggles(|t| t.server_stats = false, cx));
+    if shell.dump()["shell"]["lead"]["dock"] != json!("open") {
+        shell.click("lead-dock-expand");
+    }
+    let (lead_host_loaded, _) = shell.wait(SETTLE, |d| {
+        d["shell"]["lead"]["dock"] == json!("open") && !d["shell"]["lead"]["host"].is_null()
+    });
+    shell.click("lead-dock-minimize");
+    let (lead_paused, _) = shell.wait(SETTLE, |d| {
+        d["shell"]["lead"]["dock"] == json!("closed")
+            && d["shell"]["serverStats"]["polling"] == json!(false)
+    });
+    let cleared_while_paused =
+        shell.nav(|n, _, cx| n.services.host_stats.read(cx).current(cx).is_none());
+    shell.click("lead-dock-expand");
+    let (lead_reloaded, _) = shell.wait(SETTLE, |d| {
+        d["shell"]["lead"]["dock"] == json!("open") && !d["shell"]["lead"]["host"].is_null()
+    });
+    j.guard(
+        "the Lead panel clears old host stats while paused and fetches fresh ones on reopen",
+        lead_host_loaded && lead_paused && cleared_while_paused && lead_reloaded,
+        json!({
+            "loaded": lead_host_loaded,
+            "paused": lead_paused,
+            "clearedWhilePaused": cleared_while_paused,
+            "reloaded": lead_reloaded,
+        }),
+    );
+    shell.nav(|n, _, cx| n.set_toggles(|t| t.server_stats = true, cx));
+    let _ = shell.wait(SETTLE, |d| painted(d, "status-stats"));
+
     j.step("a dropped server closes it and keeps it shut");
     let killed = io.handle().block_on(server.kill());
     let (lost, d) = shell.wait(SETTLE, |d| d["connection"]["state"] != json!("connected"));
     let closed_on_drop = closed(&d);
+    let lead_host_cleared_on_drop = d["shell"]["lead"]["host"].is_null();
     shell.click(GEAR);
     let (_, chord) = shell.chord("nav.settings");
     let d = shell.dump();
     let stats_cleared_on_drop = !painted(&d, "status-stats") && !painted(&d, "stats-swap");
     j.guard(
-        "the popover closes on the drop, stats clear with no graphs or zeros, and neither the gear nor the chord opens it",
+        "the popover closes on the drop, stats and Lead host clear with no graphs or zeros, and neither the gear nor the chord opens it",
         killed
             && lost
             && closed_on_drop
             && closed(&d)
             && stats_cleared_on_drop
+            && lead_host_cleared_on_drop
             && qs(&d)["expanded"] == json!(false),
         json!({
             "closedOnDrop": closed_on_drop,
             "afterClick": closed(&d),
             "statsClearedOnDrop": stats_cleared_on_drop,
+            "leadHostClearedOnDrop": lead_host_cleared_on_drop,
             "chordHandled": chord,
         }),
     );

@@ -200,6 +200,14 @@ impl Connection {
         &self.config.target
     }
 
+    #[cfg(feature = "test-support")]
+    pub fn set_target_for_test(&mut self, target: Target, cx: &mut Context<Self>) {
+        let mut cfg = (*self.config).clone();
+        cfg.target = target;
+        self.config = Arc::new(cfg);
+        cx.notify();
+    }
+
     /// The id this client announces, which the server puts on its turns.
     pub fn identity(&self) -> &ClientIdentity {
         &self.config.identity

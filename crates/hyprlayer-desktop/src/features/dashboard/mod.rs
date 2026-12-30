@@ -456,6 +456,23 @@ pub(crate) fn picks(nav: &Navigation, cx: &App) -> HashMap<String, Picked> {
     fleet::pick(entries, &|id| crate::services::agent_title(id, cx))
 }
 
+pub(crate) fn running_agents(nav: &Navigation, cx: &App) -> Option<usize> {
+    let views = nav.workstreams.read(cx).current(cx)?;
+    let open = picks(nav, cx);
+    let ptys = nav
+        .services
+        .ptys
+        .read(cx)
+        .current(cx)
+        .map_or(&[][..], Vec::as_slice);
+    let registry = nav
+        .sessions
+        .read(cx)
+        .current(cx)
+        .map_or(&[][..], Vec::as_slice);
+    Some(fleet::fold(views, &open, ptys, registry).counts.running)
+}
+
 fn stage_color(stage: Stage, t: &Tokens) -> Hsla {
     let s = &t.stages;
     match stage {

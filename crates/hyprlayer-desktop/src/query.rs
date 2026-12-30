@@ -234,6 +234,18 @@ impl<K: Clone + Send + 'static, T: Send + 'static> Query<K, T> {
         self.start(cx);
     }
 
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        if let Some(handle) = self.in_flight.take() {
+            handle.abort();
+        }
+        self._retry = None;
+        self.value = None;
+        self.read_at = None;
+        self.error = None;
+        self.read = Read::Stale;
+        cx.notify();
+    }
+
     /// react-query's refetch on window focus: once the window is back, a value older than
     /// `stale` says it stays good is read again.
     pub fn reread_on_focus(&mut self, stale: fn(&T) -> Duration, cx: &mut Context<Self>) {

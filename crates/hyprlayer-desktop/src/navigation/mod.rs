@@ -640,12 +640,26 @@ impl Navigation {
             cx.new(|cx| crate::features::statusbar::SessionControls::new(nav, services, leads, cx))
         };
         let server_status = {
-            let (nav, services, hosts) = (cx.weak_entity(), services.clone(), hosts.clone());
-            cx.new(|cx| crate::features::statusbar::ServerStatus::new(nav, services, hosts, cx))
+            let (nav, services, hosts, leads) = (
+                cx.weak_entity(),
+                services.clone(),
+                hosts.clone(),
+                leads.clone(),
+            );
+            cx.new(|cx| {
+                crate::features::statusbar::ServerStatus::new(nav, services, hosts, leads, cx)
+            })
         };
         let server_popover = {
-            let (nav, services, hosts) = (cx.weak_entity(), services.clone(), hosts.clone());
-            cx.new(|cx| crate::features::statusbar::ServerPopover::new(nav, services, hosts, cx))
+            let (nav, services, hosts, leads) = (
+                cx.weak_entity(),
+                services.clone(),
+                hosts.clone(),
+                leads.clone(),
+            );
+            cx.new(|cx| {
+                crate::features::statusbar::ServerPopover::new(nav, services, hosts, leads, cx)
+            })
         };
         let dashboard = dashboard::new(&connection, &io, &settings_store, &ptys, window, cx);
         let nav_entity = cx.entity();
@@ -2510,7 +2524,7 @@ impl Navigation {
                 .then(|| self.review.as_ref().map(|r| r.read(cx).dump(cx)))
                 .flatten(),
             "status": self.status_dump(cx),
-            "serverStats": self.server_status.read(cx).dump(cx),
+            "serverStats": self.server_status.read(cx).dump(self, cx),
             "scripts": self.scripts.read(cx).dump(self.scripts_workstream(cx).as_deref(), cx),
             "controls": self.controls_dump(cx),
             "toast": self.toast.as_ref().map(toast::Shown::dump),

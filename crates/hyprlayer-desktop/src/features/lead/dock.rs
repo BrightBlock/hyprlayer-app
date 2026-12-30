@@ -1602,7 +1602,7 @@ impl LeadDockView {
         self.dock
             .host_observe
             .as_ref()
-            .and_then(|_| self.services.host_stats.read(cx).last(cx))
+            .and_then(|_| self.services.host_stats.read(cx).current(cx))
     }
 
     pub(super) fn host_dump(&self, cx: &App) -> serde_json::Value {
