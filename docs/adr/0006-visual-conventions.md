@@ -515,9 +515,8 @@ each carrying its own line height, and tracking and weight where the spec fixes 
 uppercase, in the base layer so an explicit utility still wins. Register a new token in
 `cx()`'s tailwind-merge config, or it is read as a colour and dropped beside `text-ink`.
 
-Families are self-hosted through Fontsource: Inter (variable), JetBrains Mono
-400/500/600, and Instrument Serif for `text-display` only, plus the Appearance
-alternates listed under Appearance scaling. Prose line height is
+Families are self-hosted through Fontsource: Inter (variable) and JetBrains Mono
+400/500/600, plus the Appearance alternates listed under Appearance scaling. Prose line height is
 `leading-prose` (1.65). Left alone: the chord glyph `letterSpacing` in `ChordHint`,
 `KeyboardSettings` and `PromptLibrary`, the logo wordmark, `ScriptEditor`'s
 `leading-[22px]` gutter, inline code's relative `0.85em`, the harness-tab letter
