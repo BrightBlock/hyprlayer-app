@@ -2,12 +2,12 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    AbsoluteLength, AnyElement, App, Bounds, CursorStyle, DefiniteLength, DispatchPhase, Display,
-    Element, ElementId, FocusHandle, Global, GlobalElementId, Hitbox, Hsla, InspectorElementId,
-    InteractiveElement, Interactivity, KeyBinding, LayoutId, Length, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, NoAction, ParentElement, PathBuilder, Pixels, Point, Rems,
-    StatefulInteractiveElement, StyleRefinement, Styled, Visibility, WeakFocusHandle, Window,
-    point, px, rems, rgba,
+    AbsoluteLength, AnyElement, App, BorderStyle, Bounds, Corners, CursorStyle, DefiniteLength,
+    DispatchPhase, Display, Edges, Element, ElementId, FocusHandle, Global, GlobalElementId,
+    Hitbox, Hsla, InspectorElementId, InteractiveElement, Interactivity, KeyBinding, LayoutId,
+    Length, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, NoAction, PaintQuad,
+    ParentElement, PathBuilder, Pixels, Point, Rems, StatefulInteractiveElement, StyleRefinement,
+    Styled, Visibility, WeakFocusHandle, Window, point, px, rems, rgba, size,
 };
 
 use crate::scale::{BASE_REM, zpx};
@@ -75,6 +75,7 @@ enum SlantTone {
 struct SlantSpec {
     tone: SlantTone,
     inert: bool,
+    tab_stop: bool,
     default_height: f32,
     padded: bool,
     focus_handle: Option<FocusHandle>,
@@ -191,6 +192,7 @@ impl ButtonFrame {
             slant: Some(SlantSpec {
                 tone,
                 inert,
+                tab_stop: true,
                 default_height,
                 padded: false,
                 focus_handle: None,
@@ -200,15 +202,30 @@ impl ButtonFrame {
         };
         frame.apply_slant_text_and_cursor(cx);
         if !inert {
-            frame = frame.on_any_mouse_down(|_, window, _| {
-                window.prevent_default();
-            });
+            frame = frame
+                .on_mouse_down(MouseButton::Left, |_, window, _| {
+                    window.prevent_default();
+                })
+                .on_mouse_down(MouseButton::Right, |_, window, cx| {
+                    window.prevent_default();
+                    crate::popover::allow_context_menu(cx);
+                });
         }
         frame
     }
 
     pub fn is_slanted(&self) -> bool {
         self.slant.is_some()
+    }
+
+    pub fn no_tab_stop(mut self) -> Self {
+        if let Some(spec) = &mut self.slant {
+            spec.tab_stop = false;
+        }
+        if let Some(spec) = &mut self.square {
+            spec.tab_stop = false;
+        }
+        self
     }
 
     pub fn inert(mut self, inert: bool, cx: &App) -> Self {
@@ -412,6 +429,39 @@ fn paint_focus_ring(bounds: Bounds<Pixels>, color: Hsla, window: &mut Window) {
     }
 }
 
+fn paint_square_focus_ring(bounds: Bounds<Pixels>, color: Hsla, window: &mut Window) {
+    let scale = window.scale_factor();
+    let snap = |v: f32| (v * scale).round() / scale;
+    let (x0, x1) = (
+        snap(f32::from(bounds.left())),
+        snap(f32::from(bounds.right())),
+    );
+    let (y0, y1) = (
+        snap(f32::from(bounds.top())),
+        snap(f32::from(bounds.bottom())),
+    );
+    let (w, h) = (x1 - x0, y1 - y0);
+    if w <= 0.0 || h <= 0.0 {
+        return;
+    }
+    let zoom = f32::from(window.rem_size()) / BASE_REM;
+    let gap = snap((RING_GAP * zoom).max(1.0 / scale));
+    let thickness = snap((RING_WIDTH * zoom).max(1.0 / scale));
+    let expand = gap + thickness;
+    let radius = snap((3.0 * zoom) + gap);
+    window.paint_quad(PaintQuad {
+        bounds: Bounds::new(
+            point(px(x0 - expand), px(y0 - expand)),
+            size(px(w + expand * 2.0), px(h + expand * 2.0)),
+        ),
+        corner_radii: Corners::all(px(radius)),
+        background: gpui::transparent_black().into(),
+        border_widths: Edges::all(px(thickness)),
+        border_color: color,
+        border_style: BorderStyle::Solid,
+    });
+}
+
 impl Styled for ButtonFrame {
     fn style(&mut self) -> &mut StyleRefinement {
         &mut self.interactivity.base_style
@@ -496,7 +546,11 @@ impl Element for ButtonFrame {
             }
             if !spec.inert {
                 let mut bound = FocusBind(std::mem::take(&mut self.interactivity))
-                    .on_any_mouse_down(|_, window, _| window.prevent_default());
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .on_mouse_down(MouseButton::Right, |_, window, cx| {
+                        window.prevent_default();
+                        crate::popover::allow_context_menu(cx);
+                    });
                 if let Some(hover) = spec.hover_bg {
                     bound = bound
                         .hover(move |s| s.bg(hover))
@@ -539,7 +593,7 @@ impl Element for ButtonFrame {
                 let mut auto = false;
                 let handle = match &spec.focus_handle {
                     Some(handle) => Some(handle.clone()),
-                    None => {
+                    None if spec.tab_stop => {
                         auto = true;
                         window.with_optional_element_state::<SlantState, _>(
                             global_id,
@@ -556,6 +610,7 @@ impl Element for ButtonFrame {
                             },
                         )
                     }
+                    None => None,
                 };
                 if let Some(handle) = &handle {
                     let bound =
@@ -777,5 +832,25 @@ impl Element for ButtonFrame {
                 }
             },
         );
+        if let Some(spec) = &self.square
+            && spec.accent
+            && !spec.inert
+            && self.interactivity.base_style.visibility != Some(Visibility::Hidden)
+        {
+            let focus_handle = spec.focus_handle.as_ref().or(prepaint.focus.as_ref());
+            let focused = focus_handle.is_some_and(|h| h.is_focused(window))
+                && window.last_input_was_keyboard();
+            if focused {
+                let t = tokens(cx);
+                let alpha = self.interactivity.base_style.opacity.unwrap_or(1.0);
+                let color = theme::focus_ring(&t).opacity(alpha);
+                paint_square_focus_ring(bounds, color, window);
+                crate::track::record_focus_ring(
+                    crate::track::PaintedFocusRing { bounds, color },
+                    window,
+                    cx,
+                );
+            }
+        }
     }
 }

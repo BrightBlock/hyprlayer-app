@@ -58,8 +58,8 @@ impl Type {
     pub fn spec(self) -> Spec {
         let (sans, mono) = (fonts::sans(), fonts::mono());
         let (size, line_height, weight, family) = match self {
-            Self::Display => (80.0, 1.02, FontWeight::NORMAL, fonts::SERIF_M15),
-            Self::H1 => (32.0, 1.15, FontWeight::BOLD, sans.m20),
+            Self::Display => (46.0, 60.0 / 46.0, FontWeight::NORMAL, fonts::DISPLAY_M20),
+            Self::H1 => (28.0, 36.0 / 28.0, FontWeight::NORMAL, fonts::DISPLAY_M20),
             Self::H2 => (22.0, 1.2, FontWeight::BOLD, sans.m10),
             Self::H3 => (19.0, 1.25, FontWeight::BOLD, sans.m10),
             Self::Title => (15.0, 1.3, FontWeight::BOLD, sans.m10),
@@ -153,6 +153,27 @@ pub trait Typed: Styled + Sized {
 }
 
 impl<T: Styled + Sized> Typed for T {}
+
+pub fn title(token: Type, text: String, cx: &App) -> Div {
+    let covers = |family: &'static str| {
+        let fonts = cx.text_system();
+        let font = fonts.resolve_font(&gpui::font(family));
+        text.chars()
+            .all(|c| fonts.advance(font, gpui::px(1.0), c).is_ok())
+    };
+    let el = div().typed(token);
+    let el = if covers(token.spec().family) {
+        el
+    } else {
+        let picked = fonts::sans().m20;
+        let family = [picked, fonts::SANS_FAMILIES[0].m20]
+            .into_iter()
+            .find(|family| covers(family))
+            .unwrap_or(picked);
+        el.font_family(family).font_weight(FontWeight::BOLD)
+    };
+    el.child(text)
+}
 
 /// `ChordHint`: medium weight on the meta token, with macOS's `0.14em` tracking after each glyph.
 pub fn chord_hint(chord: &str) -> Div {

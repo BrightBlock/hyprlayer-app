@@ -1,12 +1,10 @@
-//! `FirstRunBlank` in its `BlankState`: Home with no projects, over `BlankArt`'s first-run strokes.
-
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Corners, DevicePixels, Div, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, RenderImage, Styled as _, SvgSize,
-    Task, WeakEntity, Window, canvas, div, linear_color_stop, linear_gradient, relative, size,
+    AnyElement, App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    Styled as _, WeakEntity, div,
 };
+use hyprlayer_ui::blank::{self, Blank};
 use hyprlayer_ui::button;
 use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
@@ -19,149 +17,15 @@ use super::{Dashboard, Go, Mode, add_project, kbd, on_click, open_onboarding};
 use crate::navigation::Navigation;
 use crate::navigation::SettingsSection as Section;
 
-const ART: &str = include_str!("first-run.svg");
-/// The art's one stroke colour; the page's ink takes its place, as the mask's fill does.
-const STROKE: &str = "#2b352e";
-const ASPECT: f32 = 1440.0 / 940.0;
-/// `FADE.pane`'s stops: (position, surface opacity).
-const FADE: [(f32, f32); 4] = [(0.0, 1.0), (0.12, 1.0), (0.46, 0.72), (0.78, 0.0)];
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ArtKey {
-    width: i32,
-    height: i32,
-    ink: u32,
-}
-
-/// The art rasterized at the size it last painted. A resize keeps drawing the old raster, scaled,
-/// until the new one lands, so no frame rasterizes and the atlas holds one size at a time.
-#[derive(Default)]
-pub struct Art {
-    image: Option<(ArtKey, Arc<RenderImage>)>,
-    wanted: Option<ArtKey>,
-    /// Replaced rasters, dropped from the atlas on the next render.
-    stale: Vec<Arc<RenderImage>>,
-    _raster: Option<Task<()>>,
-}
-
-impl Art {
-    /// Frees what Home no longer shows: replaced rasters, and all of it once projects exist.
-    pub fn release(&mut self, keep: bool, window: &mut Window) {
-        if !keep {
-            self.wanted = None;
-            self.stale.extend(self.image.take().map(|(_, image)| image));
-        }
-        for image in self.stale.drain(..) {
-            let _ = window.drop_image(image);
-        }
-    }
-}
-
-/// `ART_INK`: ink 88% toward the surface.
-fn art_ink(t: &Tokens) -> u32 {
-    let (ink, surface) = (t.ink.to_rgb(), t.surface.to_rgb());
-    let mix = |a: f32, b: f32| ((a * 0.88 + b * 0.12) * 255.0).round() as u32;
-    (mix(ink.r, surface.r) << 16) | (mix(ink.g, surface.g) << 8) | mix(ink.b, surface.b)
-}
-
 impl Dashboard {
-    fn raster_art(&mut self, key: ArtKey, cx: &mut Context<Self>) {
-        if self.art.wanted == Some(key) {
-            return;
-        }
-        self.art.wanted = Some(key);
-        let renderer = cx.svg_renderer();
-        let svg = ART.replace(STROKE, &format!("#{:06x}", key.ink));
-        let raster = cx.background_spawn(async move {
-            let parsed = renderer.parse_svg(svg.as_bytes()).ok()?;
-            let at = size(DevicePixels(key.width), DevicePixels(key.height));
-            renderer.render_parsed(&parsed, SvgSize::ExactSize(at)).ok()
-        });
-        self.art._raster = Some(cx.spawn(async move |this, cx| {
-            let Some(image) = raster.await else {
-                return;
-            };
-            let _ = this.update(cx, |this, cx| {
-                if this.art.wanted == Some(key) {
-                    this.art
-                        .stale
-                        .extend(this.art.image.replace((key, image)).map(|(_, old)| old));
-                    cx.notify();
-                }
-            });
-        }));
-    }
-
-    /// `BlankArt fade="pane"`: the strokes along the bottom, faded out toward the copy.
-    fn art(&self, t: Tokens, cx: &mut Context<Self>) -> Div {
-        let (image, wanted, ink) = (self.art.image.clone(), self.art.wanted, art_ink(&t));
-        let me = cx.weak_entity();
-        let strokes = canvas(
-            |_, _, _| (),
-            move |bounds, _, window, cx| {
-                let scale = window.scale_factor();
-                // Rastered at the device pixels it covers, so the hairlines are not resampled.
-                let bounds = window.pixel_snap_bounds(bounds);
-                let key = ArtKey {
-                    width: (f32::from(bounds.size.width) * scale).round() as i32,
-                    height: (f32::from(bounds.size.height) * scale).round() as i32,
-                    ink,
-                };
-                if let Some((_, image)) = &image {
-                    let _ = window.paint_image(
-                        bounds,
-                        bounds,
-                        Corners::default(),
-                        image.clone(),
-                        0,
-                        false,
-                    );
-                }
-                if wanted != Some(key) && key.width > 0 && key.height > 0 {
-                    let me = me.clone();
-                    cx.defer(move |cx| {
-                        let _ = me.update(cx, |d, cx| d.raster_art(key, cx));
-                    });
-                }
-            },
-        )
-        .size_full();
-        let strokes = div()
-            .absolute()
-            .left_0()
-            .right_0()
-            .bottom_0()
-            .aspect_ratio(ASPECT)
-            .child(strokes);
-        let fade = FADE.windows(2).map(|pair| {
-            let [(from, a), (to, b)] = [pair[0], pair[1]];
-            div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .left(relative(from))
-                .w(relative(to - from))
-                .bg(linear_gradient(
-                    90.0,
-                    linear_color_stop(t.surface.opacity(a), 0.0),
-                    linear_color_stop(t.surface.opacity(b), 1.0),
-                ))
-        });
-        div()
-            .absolute()
-            .inset_0()
-            .overflow_hidden()
-            .child(tracked("firstrun:art", strokes))
-            .children(fade)
-    }
-
-    pub(super) fn first_run(&self, f: &FirstRun, t: Tokens, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn first_run(&self, f: &FirstRun, t: Tokens, cx: &App) -> AnyElement {
         let nav = &self.nav;
         let open: Go = Arc::new(|n, window, cx| add_project(n, Mode::Disk, None, window, cx));
         let clone: Go = Arc::new(|n, window, cx| add_project(n, Mode::Clone, None, window, cx));
         let servers: Go = Arc::new(|n, _, cx| n.open_settings(Section::Servers, None, cx));
         let actions = div()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap(zpx(10.0))
             .child(cta(
@@ -242,8 +106,6 @@ impl Dashboard {
             .relative()
             .flex()
             .flex_col()
-            .max_w(zpx(760.0))
-            .px(zpx(96.0))
             .child(tracked(
                 "firstrun:version",
                 div()
@@ -269,7 +131,7 @@ impl Dashboard {
                 div()
                     .relative()
                     .mb(zpx(30.0))
-                    .max_w(zpx(520.0))
+                    .max_w(zpx(500.0))
                     .typed(Type::BodyLg)
                     .text_color(t.ink_dim)
                     .child(
@@ -280,17 +142,14 @@ impl Dashboard {
             .child(actions)
             .child(tracked("firstrun:hint", hint.relative()))
             .children(finish);
-        let page = div()
-            .id("firstrun")
-            .relative()
-            .flex()
-            .size_full()
-            .min_h(zpx(560.0))
-            .items_center()
-            .overflow_hidden()
-            .bg(t.surface)
-            .child(self.art(t, cx))
-            .child(tracked("firstrun:copy", copy));
+        let page = div().id("firstrun").relative().size_full().child(
+            Blank::new(
+                "firstrun-page",
+                blank::TRAIN,
+                tracked("firstrun:copy", copy),
+            )
+            .width(536.0),
+        );
         tracked("firstrun", page).into_any_element()
     }
 }

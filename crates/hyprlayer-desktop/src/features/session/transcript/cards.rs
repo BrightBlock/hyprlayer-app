@@ -599,6 +599,7 @@ impl Transcript {
                     .child(tracked(
                         button("allow"),
                         web_button(button("allow"), "Allow once", Look::Accent, Scale::Md, cx)
+                            .no_tab_stop()
                             .on_click(move |_, _, cx| {
                                 allow.update(cx, |m, cx| m.respond_permission(&r1, true, None, cx))
                             }),

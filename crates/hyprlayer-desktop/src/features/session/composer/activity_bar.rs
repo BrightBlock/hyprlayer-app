@@ -429,7 +429,9 @@ impl Composer {
                     ))
                     .when(disabled, |b| b.inert(true, cx))
                     .when(!disabled, |b| {
-                        b.on_any_mouse_down(|_, window, _| window.prevent_default())
+                        b.on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                            window.prevent_default()
+                        })
                     })
                 } else {
                     web_button_state(

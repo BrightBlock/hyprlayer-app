@@ -2262,8 +2262,20 @@ fn gpui_merge_line() {
     let sidebar_asks_merge = sidebar_line(&d_ok, &ws[0].id).as_deref() == Some("Merge")
         && sidebar_line(&d_ok, &ws[1].id).as_deref() == Some("Merge");
 
+    let merge_ok_id = format!("card-merge-ok:{}", ws[0].id);
+    shell.right_click(&merge_ok_id);
+    let (merge_right_click_menu, _) = shell.wait(Duration::from_secs(2), |d| {
+        painted(d, "menu:merge-take-out")
+    });
+    shell.key("escape");
+    shell.next_frames(2);
+    j.guard(
+        "right-clicking slanted Merge opens the card's context menu",
+        merge_right_click_menu,
+        json!({ "menu": merge_right_click_menu }),
+    );
     std::fs::write(gh.state.join(fake_gh::DROP_AFTER), "412").expect("hold merging on #412");
-    shell.click(&format!("card-merge-ok:{}", ws[0].id));
+    shell.click(&merge_ok_id);
     let (live_merging, _) = shell.wait(SETTLE, |d| {
         column(d, "waiting").is_empty()
             && painted(d, &format!("sidebar-chip:{}:MERGING 1", ws[0].id))

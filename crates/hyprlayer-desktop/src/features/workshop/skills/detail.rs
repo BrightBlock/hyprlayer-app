@@ -683,25 +683,17 @@ impl SkillDetail {
         ]
         .into_iter()
         .flatten();
-        let size = window.viewport_size();
-        let backdrop = hyprlayer_ui::popover::layer(
+        let detail = cx.entity().downgrade();
+        let backdrop = hyprlayer_ui::popover::backdrop(
             hyprlayer_ui::popover::Layer::Page,
-            anchored()
-                .position(gpui::point(gpui::px(0.0), gpui::px(0.0)))
-                .child(
-                    div()
-                        .id("skill-menu-backdrop")
-                        .w(size.width)
-                        .h(size.height)
-                        .occlude()
-                        .on_mouse_down(
-                            gpui::MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
-                                this.menu_open = false;
-                                cx.notify();
-                            }),
-                        ),
-                ),
+            "skill-menu-backdrop",
+            move |_, cx| {
+                let _ = detail.update(cx, |this, cx| {
+                    this.menu_open = false;
+                    cx.notify();
+                });
+            },
+            window,
         );
         let panel = hyprlayer_ui::popover::layer(
             hyprlayer_ui::popover::Layer::Page,

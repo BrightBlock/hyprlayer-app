@@ -107,6 +107,12 @@ pub struct PaintedSlant {
     pub ring: Option<Hsla>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PaintedFocusRing {
+    pub bounds: Bounds<Pixels>,
+    pub color: Hsla,
+}
+
 /// Bounds by id, and the ids in the order this frame recorded them.
 #[cfg(any(debug_assertions, feature = "drive-bridge"))]
 #[derive(Default)]
@@ -116,6 +122,7 @@ pub struct Tracker {
     last: Vec<Recorded>,
     spinners: u32,
     slants: Vec<PaintedSlant>,
+    focus_rings: Vec<PaintedFocusRing>,
 }
 
 #[cfg(any(debug_assertions, feature = "drive-bridge"))]
@@ -155,6 +162,7 @@ impl Tracker {
         t.last = std::mem::take(&mut t.order);
         t.spinners = 0;
         t.slants.clear();
+        t.focus_rings.clear();
     }
 
     pub fn slanted_at(cx: &App, at: Point<Pixels>) -> Option<PaintedSlant> {
@@ -163,6 +171,15 @@ impl Tracker {
             .iter()
             .rev()
             .find(|s| s.bounds.contains(&at))
+            .copied()
+    }
+
+    pub fn focus_ring_at(cx: &App, at: Point<Pixels>) -> Option<PaintedFocusRing> {
+        cx.try_global::<Self>()?
+            .focus_rings
+            .iter()
+            .rev()
+            .find(|r| r.bounds.contains(&at))
             .copied()
     }
 
@@ -250,7 +267,25 @@ impl Tracker {
     pub fn slanted_at(_: &App, _: Point<Pixels>) -> Option<PaintedSlant> {
         None
     }
+
+    #[inline(always)]
+    pub fn focus_ring_at(_: &App, _: Point<Pixels>) -> Option<PaintedFocusRing> {
+        None
+    }
 }
+
+#[cfg(any(debug_assertions, feature = "drive-bridge"))]
+pub fn record_focus_ring(mut ring: PaintedFocusRing, window: &Window, cx: &mut App) {
+    let visible = ring.bounds.intersect(&window.content_mask().bounds);
+    if !visible.is_empty() {
+        ring.bounds = visible;
+        cx.default_global::<Tracker>().focus_rings.push(ring);
+    }
+}
+
+#[cfg(not(any(debug_assertions, feature = "drive-bridge")))]
+#[inline(always)]
+pub fn record_focus_ring(_: PaintedFocusRing, _: &Window, _: &mut App) {}
 
 #[cfg(any(debug_assertions, feature = "drive-bridge"))]
 pub fn record_slant(mut slant: PaintedSlant, window: &Window, cx: &mut App) {

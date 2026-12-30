@@ -34,7 +34,7 @@ use hyprlayer_ui::note;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{Ground, Tokens, tokens};
 use hyprlayer_ui::track::tracked;
-use hyprlayer_ui::type_scale::{Type, Typed as _};
+use hyprlayer_ui::type_scale::{Type, Typed as _, title};
 use serde_json::{Value, json};
 
 use self::discover::{Discover, Recents};
@@ -43,7 +43,7 @@ use self::knowledge_graph::KnowledgeGraph;
 use self::model::{
     Badge, Card, Detail, FirstRun, Graph, Home, Inputs, Panels, Pills, Pin, Row, Tone,
 };
-use crate::connection::Connection;
+use crate::connection::{Connection, Notice};
 use crate::events::Topic;
 use crate::features::session::model::SessionModel;
 use crate::features::session::tab::SessionTab;
@@ -60,6 +60,8 @@ static NO_DOCS: QueryResult = QueryResult {
     projects: 0,
     unread: 0,
 };
+const FILL_WAIT: Duration = Duration::from_millis(400);
+const SPINNER_WAIT: Duration = Duration::from_millis(700);
 /// `useSlowNow`'s interval.
 const SLOW_NOW: Duration = Duration::from_secs(30);
 /// Tailwind's `lg:`, in zoomed CSS pixels of the window's content.
@@ -135,7 +137,10 @@ pub struct Dashboard {
     shown: Option<Home>,
     first_run: Option<FirstRun>,
     last_setup_steps: Option<Vec<String>>,
-    art: first_run::Art,
+    held_for_setup: bool,
+    fill_waited: bool,
+    spinner_due: bool,
+    _spinner_wait: Option<Task<()>>,
     recents: Entity<Recents>,
     /// The open Discover dialog, for the dump.
     discover: Option<WeakEntity<Discover>>,
@@ -202,6 +207,12 @@ impl Dashboard {
                     cx.notify();
                 }
             }),
+            cx.subscribe(&connection, |this, _, notice: &Notice, cx| {
+                if matches!(notice, Notice::Connected) && !this.fill_waited {
+                    this.wait_for_spinner(cx);
+                    this.wait_for_fill(cx);
+                }
+            }),
             cx.observe(&ptys, |_, _, cx| cx.notify()),
             cx.observe(&docs, |this, docs, cx| {
                 let items = docs.read(cx).last().map_or(&[][..], |r| r.items.as_slice());
@@ -209,6 +220,8 @@ impl Dashboard {
                 if graph != this.graph {
                     this.graph = graph;
                     this.show_graph(cx);
+                    cx.notify();
+                } else if this.shown.is_none() {
                     cx.notify();
                 }
             }),
@@ -237,7 +250,10 @@ impl Dashboard {
             shown: None,
             first_run: None,
             last_setup_steps: None,
-            art: first_run::Art::default(),
+            held_for_setup: false,
+            fill_waited: false,
+            spinner_due: false,
+            _spinner_wait: None,
             recents,
             discover: None,
             _nav,
@@ -245,6 +261,7 @@ impl Dashboard {
             _subscriptions: subscriptions,
         };
         this.sync_tick(true, cx);
+        this.wait_for_spinner(cx);
         this
     }
 
@@ -312,6 +329,54 @@ impl Dashboard {
             self.open = open;
             cx.notify();
         }
+    }
+
+    pub fn hold_for_setup(&mut self, held: bool, cx: &mut Context<Self>) {
+        if self.held_for_setup != held {
+            self.held_for_setup = held;
+            cx.notify();
+        }
+    }
+
+    fn wait_for_spinner(&mut self, cx: &mut Context<Self>) {
+        self._spinner_wait = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SPINNER_WAIT).await;
+            let _ = this.update(cx, |this, cx| {
+                this.spinner_due = true;
+                cx.notify();
+            });
+        }));
+    }
+
+    fn wait_for_fill(&self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(FILL_WAIT).await;
+            let _ = this.update(cx, |this, cx| {
+                this.fill_waited = true;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn waiting(&self, first_run: bool, nav: &Navigation, cx: &App) -> bool {
+        if first_run {
+            return self.held_for_setup;
+        }
+        if self.shown.is_some() {
+            return false;
+        }
+        if self.bootstrap.read(cx).last().is_none() {
+            return self.held_for_setup;
+        }
+        let (docs, items) = (self.docs.read(cx), nav.workstreams.read(cx));
+        let read = (docs.last().is_some() || docs.error().is_some())
+            && (items.last().is_some() || items.error().is_some());
+        !read && !self.fill_waited
+    }
+
+    pub fn has_no_docs(&self, cx: &App) -> bool {
+        (self.docs.read(cx).last()).is_some_and(|docs| docs.total == 0)
     }
 
     fn current_setup_status<'a>(&self, cx: &'a App) -> Option<&'a SetupStatus> {
@@ -559,7 +624,18 @@ impl Render for Dashboard {
                     setup_steps,
                 }
             });
-        self.art.release(first.is_some(), window);
+        if self.waiting(first.is_some(), nav.read(cx), cx) {
+            return div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(t.surface)
+                .when(self.spinner_due, |el| {
+                    el.child(hyprlayer_ui::icon::spinner(Size::Sm, t.ink_dim))
+                })
+                .into_any_element();
+        }
         if let Some(first) = first {
             let el = self.first_run(&first, t, cx);
             (self.shown, self.first_run) = (None, Some(first));
@@ -728,17 +804,20 @@ impl Dashboard {
             .gap(zpx(16.0))
             .child(
                 div()
-                    .min_w_0()
+                    .flex_1()
+                    .min_w(Type::H1.size() * 13.0)
+                    .flex()
+                    .flex_col()
+                    .items_start()
                     .child(tracked("dashboard:date", label(&home.date, t).relative()))
                     .child(tracked(
                         "dashboard:greeting",
-                        div()
+                        title(Type::H1, home.greeting.clone(), cx)
                             .relative()
                             .mt(zpx(6.0))
+                            .max_w_full()
                             .truncate()
-                            .typed(Type::H1)
-                            .text_color(t.ink)
-                            .child(home.greeting.clone()),
+                            .text_color(t.ink),
                     ))
                     .child(tracked(
                         "dashboard:status",

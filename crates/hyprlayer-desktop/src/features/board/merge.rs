@@ -262,12 +262,12 @@ pub(super) fn render_merge_foot(
             Some(
                 tracked(
                     key,
-                    hyprlayer_ui::button::ButtonFrame::slanted_ship(element_id, 22.0, false, cx)
+                    hyprlayer_ui::button::ButtonFrame::slanted_ship(element_id, 24.0, false, cx)
                         .ml_auto()
                         .flex_none()
                         .relative()
                         .px(zpx(8.0))
-                        .py(zpx(3.0))
+                        .py(zpx(4.0))
                         .flex()
                         .items_center()
                         .justify_center()

@@ -2,12 +2,15 @@
 //! it (which blocks while the first connect fails), and the state dump the drive bridge and the
 //! E2E tier read.
 
+use std::time::{Duration, Instant};
+
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, Window, div,
+    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, Window,
+    WindowControlArea, deferred, div,
 };
-use gpui_component::WindowExt as _;
+use gpui_component::{ActiveTheme as _, WindowExt as _};
 use hyprlayer_client::setup::{AutoOpenConfig, AutoOpenStatus, SetupStart, should_auto_open};
 use hyprlayer_core::omarchy::OmarchyStatus;
 use hyprlayer_core::runtime::projects::{BootstrapResult, ConfigSummary};
@@ -50,8 +53,21 @@ use crate::update::Updates;
 /// Setup is state, not derived: it opens on a missing CLI config and stays up until closed.
 pub enum Setup {
     Hidden,
+    Opening {
+        wizard: Entity<Onboarding>,
+        subscriptions: Subscription,
+        opener: Opener,
+    },
     Shown(Entity<Onboarding>, Subscription),
 }
+
+pub enum Opener {
+    Launch,
+    User { from: Route },
+}
+
+const CONNECT_WAIT: Duration = Duration::from_secs(3);
+const SETUP_WAIT: Duration = Duration::from_secs(10);
 
 pub struct Desktop {
     pub connection: Entity<Connection>,
@@ -69,12 +85,15 @@ pub struct Desktop {
     pub setup: Setup,
     setup_gate_decided: bool,
     setup_gate: bool,
+    connect_waited: bool,
+    setup_deadline: Option<Task<()>>,
     services: Services,
     /// The OS appearance, which `system` follows.
     os: Mode,
     /// Every window draw renders the root, so an idle window's count stands still.
     renders: u64,
     popups: PopupsUnderModals,
+    scrim: ModalScrim,
     /// The zoom the macOS traffic lights were last placed for.
     #[cfg(target_os = "macos")]
     lights_zoom: f32,
@@ -256,7 +275,11 @@ impl Desktop {
                 kept.read(cx).flush();
                 async {}
             }),
-            cx.observe(&connection, |_, _, cx| cx.notify()),
+            cx.observe(&connection, |this, _, cx| {
+                this.start_setup_deadline(cx);
+                this.sync_home(cx);
+                cx.notify();
+            }),
             cx.subscribe(&navigation, |this, _, _: &AppearanceChanged, cx| {
                 this.restyle(cx)
             }),
@@ -269,6 +292,10 @@ impl Desktop {
             cx.observe_in(&navigation, window, |this, _, window, cx| {
                 if !this.setup_gate_decided && this.user_moved_on(window, cx) {
                     this.setup_gate_decided = true;
+                    this.sync_home(cx);
+                }
+                if this.left_opening(window, cx) {
+                    this.drop_opening(cx);
                 }
             }),
             cx.subscribe_in(
@@ -320,6 +347,16 @@ impl Desktop {
             false
         });
         connection.update(cx, |c, cx| c.connect(cx));
+        let dashboard = navigation.read(cx).dashboard.clone();
+        dashboard.update(cx, |d, cx| d.hold_for_setup(setup_gate, cx));
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(CONNECT_WAIT).await;
+            let _ = this.update(cx, |this: &mut Self, cx| {
+                this.connect_waited = true;
+                this.sync_home(cx);
+            });
+        })
+        .detach();
         Self {
             connection,
             workstreams,
@@ -336,9 +373,12 @@ impl Desktop {
             setup: Setup::Hidden,
             setup_gate_decided: false,
             setup_gate,
+            connect_waited: false,
+            setup_deadline: None,
             services,
             renders: 0,
             popups: PopupsUnderModals::default(),
+            scrim: ModalScrim::default(),
             #[cfg(target_os = "macos")]
             lights_zoom: 1.0,
             #[cfg(any(debug_assertions, feature = "drive-bridge"))]
@@ -393,7 +433,74 @@ impl Desktop {
         nav.route != Route::Home || nav.system.read(cx).quitting() || nav.overlay.is_some()
     }
 
+    fn left_opening(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        match &self.setup {
+            Setup::Opening {
+                opener: Opener::Launch,
+                ..
+            } => self.user_moved_on(window, cx),
+            Setup::Opening {
+                opener: Opener::User { from },
+                ..
+            } => self.navigation.read(cx).route != *from,
+            Setup::Hidden | Setup::Shown(..) => false,
+        }
+    }
+
+    fn drop_opening(&mut self, cx: &mut Context<Self>) {
+        self.setup = Setup::Hidden;
+        self.tour.update(cx, |t, cx| t.set_suspended(false, cx));
+        self.sync_home(cx);
+        cx.notify();
+    }
+
+    fn start_setup_deadline(&mut self, cx: &mut Context<Self>) {
+        if self.setup_deadline.is_some() || self.connection.read(cx).client().is_none() {
+            return;
+        }
+        self.setup_deadline = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SETUP_WAIT).await;
+            let _ = this.update(cx, |this, cx| {
+                this.setup_gate_decided = true;
+                if matches!(
+                    this.setup,
+                    Setup::Opening {
+                        opener: Opener::Launch,
+                        ..
+                    }
+                ) {
+                    this.drop_opening(cx);
+                }
+                this.sync_home(cx);
+            });
+        }));
+    }
+
+    fn sync_home(&self, cx: &mut Context<Self>) {
+        let held = match &self.setup {
+            Setup::Opening {
+                opener: Opener::Launch,
+                ..
+            } => true,
+            Setup::Shown(..) => false,
+            Setup::Hidden | Setup::Opening { .. } => {
+                let connection = self.connection.read(cx);
+                let reachable = connection.client().is_some()
+                    || (connection.starting() && !self.connect_waited);
+                let failed = self.bootstrap.read(cx).error().is_some();
+                self.setup_gate && !self.setup_gate_decided && reachable && !failed
+            }
+        };
+        let dashboard = self.navigation.read(cx).dashboard.clone();
+        dashboard.update(cx, |d, cx| d.hold_for_setup(held, cx));
+    }
+
     fn follow_setup_gate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.decide_setup_gate(window, cx);
+        self.sync_home(cx);
+    }
+
+    fn decide_setup_gate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.setup_gate || self.setup_gate_decided || !matches!(self.setup, Setup::Hidden) {
             return;
         }
@@ -431,41 +538,81 @@ impl Desktop {
             },
         };
         let open = should_auto_open(config, has_projects, status);
+        let read = match status {
+            AutoOpenStatus::Ready(status) => Some(status.clone()),
+            AutoOpenStatus::Unsupported | AutoOpenStatus::Unavailable => None,
+        };
         self.setup_gate_decided = true;
-        if open && !self.user_moved_on(window, cx) {
-            self.open_setup(SetupStart::Unfinished, window, cx);
+        if open {
+            self.show_setup(SetupStart::Unfinished, read, Opener::Launch, window, cx);
         }
     }
 
-    pub fn open_setup(
+    pub fn open_setup(&mut self, start: SetupStart, window: &mut Window, cx: &mut Context<Self>) {
+        let from = self.navigation.read(cx).route.clone();
+        self.show_setup(start, None, Opener::User { from }, window, cx);
+    }
+
+    fn show_setup(
         &mut self,
-        start: hyprlayer_client::setup::SetupStart,
+        start: SetupStart,
+        read: Option<SetupStatus>,
+        opener: Opener,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.setup_gate_decided = true;
-        let (services, bootstrap, hosts, nav) = (
+        let (services, hosts, nav) = (
             self.services.clone(),
-            self.bootstrap.clone(),
             self.hosts.clone(),
             self.navigation.downgrade(),
         );
-        let wizard =
-            cx.new(|cx| Onboarding::new(start, services, bootstrap, hosts, nav, window, cx));
+        let wizard = cx.new(|cx| Onboarding::new(start, read, services, hosts, nav, window, cx));
         let closed = cx.subscribe_in(
             &wizard,
             window,
             |this, _, _: &onboarding::Close, window, cx| this.close_setup(window, cx),
         );
-        self.setup = Setup::Shown(wizard, closed);
+        let ready = cx.observe_in(&wizard, window, |this, _, window, cx| {
+            this.show_ready_setup(window, cx)
+        });
+        self.setup = Setup::Opening {
+            wizard,
+            subscriptions: Subscription::join(closed, ready),
+            opener,
+        };
         self.tour.update(cx, |t, cx| t.set_suspended(true, cx));
+        self.show_ready_setup(window, cx);
         cx.notify();
+    }
+
+    fn show_ready_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.left_opening(window, cx) {
+            return self.drop_opening(cx);
+        }
+        self.setup = match std::mem::replace(&mut self.setup, Setup::Hidden) {
+            Setup::Opening {
+                wizard,
+                subscriptions,
+                opener,
+            } if wizard.read(cx).settled()
+                || (wizard.read(cx).slow() && matches!(opener, Opener::User { .. })) =>
+            {
+                let focus = wizard.focus_handle(cx);
+                window.defer(cx, move |window, cx| focus.focus(window, cx));
+                cx.notify();
+                Setup::Shown(wizard, subscriptions)
+            }
+            other => other,
+        };
+        self.sync_home(cx);
     }
 
     /// Every way out lands on Home, as `Onboarding.tsx` navigates to `/`.
     fn close_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.setup = Setup::Hidden;
         self.setup_gate_decided = true;
+        self.sync_home(cx);
         self.setup_status.update(cx, |q, cx| q.invalidate(cx));
         self.navigation.update(cx, |n, cx| n.go(Route::Home, cx));
         // The wizard held focus; without it the shell's chords and Help reach nothing.
@@ -609,7 +756,7 @@ impl Desktop {
             "updates": self.navigation.read(cx).updates.read(cx).dump(),
             "setup": match &self.setup {
                 Setup::Shown(wizard, _) => wizard.read(cx).dump(cx),
-                Setup::Hidden => Value::Null,
+                Setup::Opening { .. } | Setup::Hidden => Value::Null,
             },
             "hosts": {
                 "model": self.hosts.read(cx).dump(cx),
@@ -722,7 +869,7 @@ impl Render for Desktop {
         });
         let body = match &self.setup {
             Setup::Shown(wizard, _) => wizard.clone().into_any_element(),
-            Setup::Hidden => self.navigation.clone().into_any_element(),
+            Setup::Opening { .. } | Setup::Hidden => self.navigation.clone().into_any_element(),
         };
         let practice = shell && self.navigation.read(cx).in_practice(cx);
         root(t)
@@ -770,5 +917,155 @@ impl Render for Desktop {
             .child(body)
             .child(self.hosts_layer.clone())
             .children(tour)
+            .children(self.render_modal_scrim(window, cx))
+    }
+}
+
+const DIALOG_SCRIM_LAYER: usize = 9;
+
+#[derive(Clone, Copy, Default)]
+enum ScrimPhase {
+    #[default]
+    Hidden,
+    Shown,
+    Fade {
+        from: f32,
+        target: f32,
+        started_at: Instant,
+        duration: Duration,
+    },
+}
+
+impl ScrimPhase {
+    fn fade(from: f32, target: f32, now: Instant, duration: Duration) -> (Self, f32) {
+        match duration.is_zero() {
+            true if target >= 1.0 => (Self::Shown, 1.0),
+            true => (Self::Hidden, 0.0),
+            false => (
+                Self::Fade {
+                    from,
+                    target,
+                    started_at: now,
+                    duration,
+                },
+                from,
+            ),
+        }
+    }
+
+    fn advance(self, now: Instant, ease: impl Fn(f32) -> f32) -> (Self, f32) {
+        match self {
+            Self::Hidden => (Self::Hidden, 0.0),
+            Self::Shown => (Self::Shown, 1.0),
+            Self::Fade {
+                from,
+                target,
+                started_at,
+                duration,
+            } => {
+                let raw = now.saturating_duration_since(started_at).as_secs_f32()
+                    / duration.as_secs_f32();
+                match raw >= 1.0 {
+                    true if target >= 1.0 => (Self::Shown, 1.0),
+                    true => (Self::Hidden, 0.0),
+                    false => (self, from + (target - from) * ease(raw).clamp(0.0, 1.0)),
+                }
+            }
+        }
+    }
+
+    fn wants_open(self) -> bool {
+        match self {
+            Self::Hidden => false,
+            Self::Shown => true,
+            Self::Fade { target, .. } => target >= 1.0,
+        }
+    }
+
+    fn is_fading(self) -> bool {
+        matches!(self, Self::Fade { .. })
+    }
+
+    fn transition(
+        self,
+        alpha: f32,
+        open: bool,
+        animate_close: bool,
+        now: Instant,
+        duration: Duration,
+    ) -> (Self, f32) {
+        match (self.wants_open(), open, animate_close) {
+            (same, want, _) if same == want => (self, alpha),
+            (_, true, _) if alpha == 0.0 => (Self::Shown, 1.0),
+            (_, true, _) => Self::fade(alpha, 1.0, now, duration.mul_f32(1.0 - alpha)),
+            (_, false, false) => (Self::Hidden, 0.0),
+            (_, false, true) => Self::fade(alpha, 0.0, now, duration.mul_f32(alpha)),
+        }
+    }
+}
+
+#[derive(Default)]
+struct ModalScrim {
+    phase: ScrimPhase,
+    deferred: bool,
+}
+
+impl ModalScrim {
+    fn sample(
+        &mut self,
+        has_dialog: bool,
+        has_sheet: bool,
+        window: &mut Window,
+        cx: &App,
+    ) -> Option<(f32, bool)> {
+        let open = has_dialog || has_sheet;
+        let now = cx.background_executor().now();
+        let motion = cx.theme().motion_tokens();
+        let duration = if cx.reduce_motion() {
+            Duration::ZERO
+        } else {
+            motion.duration_normal
+        };
+        let (phase, alpha) = self.phase.advance(now, |t| motion.easing_enter.sample(t));
+        let (phase, alpha) = phase.transition(alpha, open, self.deferred, now, duration);
+        self.phase = phase;
+        self.deferred = if open { has_dialog } else { self.deferred };
+        phase.is_fading().then(|| window.request_animation_frame());
+        (open || alpha > 0.0).then_some((alpha, self.deferred))
+    }
+}
+
+impl Desktop {
+    fn render_modal_scrim(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let (has_dialog, has_sheet) = (window.has_active_dialog(cx), window.has_active_sheet(cx));
+        let open = has_dialog || has_sheet;
+        let (alpha, is_deferred) = self.scrim.sample(has_dialog, has_sheet, window, cx)?;
+        let radii = gpui_component::window_corner_radii(window, cx);
+        let scrim = div()
+            .id("modal-scrim")
+            .absolute()
+            .inset_0()
+            .rounded_tl(radii.top_left)
+            .rounded_tr(radii.top_right)
+            .rounded_bl(radii.bottom_left)
+            .rounded_br(radii.bottom_right)
+            .bg(theme::dialog_scrim(cx).opacity(alpha))
+            .when(open, |el| {
+                el.occlude()
+                    .when(has_dialog, |el| {
+                        el.window_control_area(WindowControlArea::Drag)
+                    })
+                    .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+            });
+        Some(match is_deferred {
+            true => deferred(scrim)
+                .with_priority(DIALOG_SCRIM_LAYER)
+                .into_any_element(),
+            false => scrim.into_any_element(),
+        })
     }
 }

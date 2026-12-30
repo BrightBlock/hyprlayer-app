@@ -40,6 +40,11 @@ case "$1" in
     . /etc/os-release
     echo "PASS installed $(rpm -q "$PACKAGE") on $PRETTY_NAME"
     check_installed rpm ;;
+  zypper)
+    zypper -n install --recommends --allow-unsigned-rpm "/pkg/$RPM" >/tmp/install.log 2>&1 || { tail -30 /tmp/install.log; fail "zypper install"; }
+    . /etc/os-release
+    echo "PASS installed $(rpm -q "$PACKAGE") on $PRETTY_NAME"
+    check_installed rpm ;;
   aur)
     # Rosetta rejects the x86_64 seccomp filter pacman's download sandbox installs.
     sed -i 's/^#DisableSandboxSyscalls/DisableSandboxSyscalls/' /etc/pacman.conf

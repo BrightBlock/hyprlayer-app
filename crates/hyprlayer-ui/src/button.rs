@@ -7,7 +7,8 @@ use crate::scale::zpx;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, ClickEvent, Div, ElementId, FontWeight, InteractiveElement, IntoElement as _,
-    ParentElement, SharedString, Stateful, StatefulInteractiveElement as _, Styled, Window, div,
+    MouseButton, ParentElement, SharedString, Stateful, StatefulInteractiveElement as _, Styled,
+    Window, div,
 };
 use gpui_component::Sizable as _;
 use gpui_component::button::Button;
@@ -275,7 +276,7 @@ pub fn web_button_state(
         .font_weight(FontWeight::MEDIUM)
         .when(!inert, |b| {
             b.cursor_pointer()
-                .on_any_mouse_down(|_, window, _| window.prevent_default())
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
         })
         .when(inert, |b| b.opacity(0.5));
     let (border, bg, ink, hover) = match look {
@@ -584,6 +585,7 @@ pub struct ActionButton {
     busy: bool,
     square: bool,
     tab_stop: bool,
+    reserve_slant: bool,
 }
 
 impl ActionButton {
@@ -597,6 +599,7 @@ impl ActionButton {
             busy: false,
             square: false,
             tab_stop: false,
+            reserve_slant: false,
         }
     }
 
@@ -625,6 +628,11 @@ impl ActionButton {
         self
     }
 
+    pub fn reserve_slant(mut self, reserve_slant: bool) -> Self {
+        self.reserve_slant = reserve_slant;
+        self
+    }
+
     pub fn render(self, on_click: Option<OnClick>, cx: &App) -> AnyElement {
         let t = tokens(cx);
         let Self {
@@ -636,6 +644,7 @@ impl ActionButton {
             busy,
             square,
             tab_stop,
+            reserve_slant,
         } = self;
         let live = enabled && !busy;
         if look == Look::Primary && !square {
@@ -685,13 +694,20 @@ impl ActionButton {
                 FontWeight::MEDIUM
             })
             .when(small, |el| {
-                el.h(zpx(24.0)).px(zpx(8.0)).gap(zpx(6.0)).typed(Type::Ui)
+                let pad = if reserve_slant {
+                    7.0 + slant_pad(24.0)
+                } else {
+                    8.0
+                };
+                el.h(zpx(24.0)).px(zpx(pad)).gap(zpx(6.0)).typed(Type::Ui)
             })
             .when(!small, |el| {
-                el.h(zpx(30.0))
-                    .px(zpx(12.0))
-                    .gap(zpx(8.0))
-                    .typed(Type::Body)
+                let pad = if reserve_slant {
+                    11.0 + slant_pad(30.0)
+                } else {
+                    12.0
+                };
+                el.h(zpx(30.0)).px(zpx(pad)).gap(zpx(8.0)).typed(Type::Body)
             })
             .when(
                 !live && !is_accent && !(tab_stop && look == Look::Ghost),
@@ -878,7 +894,7 @@ impl Btn {
             .when(!inert, |el| {
                 el.when(!is_accent, |el| {
                     el.cursor_pointer()
-                        .on_any_mouse_down(|_, window, _| window.prevent_default())
+                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 })
                 .on_click(on_click)
             })

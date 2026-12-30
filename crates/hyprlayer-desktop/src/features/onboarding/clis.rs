@@ -275,7 +275,7 @@ impl Onboarding {
             .flex_wrap()
             .items_center()
             .gap(zpx(12.0))
-            .min_h(zpx(32.0))
+            .min_h(zpx(44.0))
             .pb(zpx(10.0));
 
         if installing {

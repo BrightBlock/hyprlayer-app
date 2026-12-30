@@ -582,7 +582,7 @@ fn action(
     on_click: impl Fn(&mut Question, &mut Context<Question>) + 'static,
 ) -> hyprlayer_ui::button::ButtonFrame {
     let handler = cx.listener(move |this, _: &gpui::ClickEvent, _, cx| on_click(this, cx));
-    let button = web_button(id, label, look, Scale::Md, cx);
+    let button = web_button(id, label, look, Scale::Md, cx).no_tab_stop();
     if disabled {
         button.inert(true, cx).cursor_not_allowed()
     } else {
