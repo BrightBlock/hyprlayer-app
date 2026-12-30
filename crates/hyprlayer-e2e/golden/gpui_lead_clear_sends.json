@@ -266,6 +266,26 @@
       "guards": [
         {
           "evidence": {
+            "elsewhere": true,
+            "emptied": true,
+            "folded": true,
+            "joined": true,
+            "lostOnTheWay": [],
+            "moved": true,
+            "restarted": true,
+            "settled": true,
+            "switched": true
+          },
+          "guard": "the bar keeps its text across projects and a restart, and opening the panel moves it to the end of the panel's box, cursor last, with neither text lost",
+          "ok": true
+        }
+      ],
+      "step": "text half typed in the ask bar is left, the app restarts, and the panel is opened twice"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "kept": true,
             "mode": [
               "general",

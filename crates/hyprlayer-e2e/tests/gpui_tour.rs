@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use gpui::{AppContext as _, Focusable as _};
 use hyprlayer_core::models::AgentControlLevel;
-use hyprlayer_desktop::features::tour::steps::SAFE_FIRST_TASK;
+use hyprlayer_desktop::features::tour::steps::{SAFE_FIRST_TASK, by_id};
 use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::agent_stub::{McpDriver, env_var, set_level, tool_text, wait_agent_env};
 use hyprlayer_e2e::desktop::{Shell, painted};
@@ -221,11 +221,23 @@ fn gpui_tour() {
             && tour(&d)["view"]["side"] == json!("top"),
         json!({ "active": active(&d), "side": tour(&d)["view"]["side"] }),
     );
-    let (chip, d) = shell.wait(SETTLE, |d| !tour(d)["view"]["also"].is_null());
+    let says = |id: &str| {
+        let step = by_id(id).expect("a tour step");
+        let done = step.try_it.as_ref().map_or("", |t| t.done);
+        format!("{}\n{done}", step.body)
+    };
+    let (open, dock) = (says("fr.open"), says("fr.prompt"));
+    let shut = d["shell"]["lead"]["dock"] == json!("closed")
+        && d["shell"]["lead"]["session"].is_null()
+        && !painted(&d, "lead-dock-expand");
+    let claims = ["chat is open", "Lead’s chat over", "title line", "arrow"]
+        .iter()
+        .filter(|c| open.contains(**c) || dock.contains(**c))
+        .collect::<Vec<_>>();
     j.guard(
-        "its also chip outlines the dock's title line, which expands it",
-        chip && also_at(&mut shell, &d, "lead-dock-header"),
-        json!({ "also": !tour(&d)["view"]["also"].is_null() }),
+        "with no Lead conversation yet, neither step speaks of an open chat or of a control the dock doesn't show",
+        shut && claims.is_empty() && tour(&d)["view"]["also"].is_null(),
+        json!({ "shut": shut, "claims": claims }),
     );
     shell.resize(1280.0, 420.0);
     shell.wait(Duration::from_millis(250), |_| false);

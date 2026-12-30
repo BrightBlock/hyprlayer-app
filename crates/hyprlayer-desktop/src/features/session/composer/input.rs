@@ -167,6 +167,15 @@ impl Composer {
         self.set_text(text, text.len(), window, cx);
     }
 
+    pub fn append(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let own = self.text(cx);
+        let text = match own.trim().is_empty() {
+            true => text.to_string(),
+            false => format!("{}\n{text}", own.trim_end_matches('\n')),
+        };
+        self.set_draft(&text, window, cx);
+    }
+
     pub fn type_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.input.update(cx, |s, cx| {
             s.focus(window, cx);

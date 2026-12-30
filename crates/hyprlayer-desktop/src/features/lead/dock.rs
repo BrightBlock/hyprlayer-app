@@ -395,7 +395,22 @@ impl LeadDockView {
             window.defer(cx, move |window, cx| input.focus(window, cx));
         }
         self.sync_host_poll(cx);
+        self.take_ask(&project, window, cx);
         self.focus_chat_if_ready(window, cx);
+    }
+
+    fn take_ask(&mut self, project: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dock.phase != DockPhase::Open || self.props.past.is_some() {
+            return;
+        }
+        let composer = (self.lead_for(project, cx))
+            .and_then(|lead| self.chat_tab(&lead))
+            .and_then(|tab| tab.read(cx).composer(cx));
+        if let Some((composer, ask)) = composer.zip(self.ask_for(project, cx))
+            && let Some(text) = ask.update(cx, |a, cx| a.take(window, cx))
+        {
+            composer.update(cx, |c, cx| c.append(&text, window, cx));
+        }
     }
 
     fn sync_host_poll(&mut self, cx: &mut Context<Self>) {
@@ -673,6 +688,7 @@ impl LeadDockView {
             self.poke_sync(cx);
         }
         self.sync_host_poll(cx);
+        self.take_ask(&project, window, cx);
         self.focus_chat_if_ready(window, cx);
         self.dock.settle = next.motion().map(|wait| {
             cx.spawn_in(window, async move |this, cx| {
@@ -1764,11 +1780,6 @@ impl Navigation {
     pub(crate) fn lead_main_view(&self, cx: &App) -> Option<AnyView> {
         let ws = self.lead_main_workstream(cx)?;
         self.lead_dock.read(cx).lead_main_view(&ws)
-    }
-
-    /// The dock is up over the board, so its header and Remote Control are the panel's.
-    pub(crate) fn lead_dock_open(&self, cx: &App) -> bool {
-        self.lead_dock.read(cx).phase() != DockPhase::Closed
     }
 
     /// The Lead's open question, docked or in its chat.

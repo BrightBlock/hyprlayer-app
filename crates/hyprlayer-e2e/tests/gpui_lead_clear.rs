@@ -959,6 +959,82 @@ fn gpui_lead_clear_sends() {
         }),
     );
 
+    j.step(
+        "text half typed in the ask bar is left, the app restarts, and the panel is opened twice",
+    );
+    let minimize = |shell: &mut Shell| {
+        shell.click("lead-dock-minimize") && shell.wait(SETTLE, |d| lead(d)["dock"] == "closed").0
+    };
+    let in_bar = |text: &'static str| move |d: &Value| lead(d)["ask"] == text;
+    let folded = minimize(&mut shell);
+    focus_lead(&mut shell);
+    shell.type_text("E2E_HALF a thought");
+    shell.nav(|n, _, cx| n.go(Route::project(&orders), cx));
+    let (elsewhere, _) = shell.wait(SETTLE, |d| painted(d, "lead-dock") && in_bar("")(d));
+    let switched =
+        open_board(&mut shell, &shop) && shell.wait(SETTLE, in_bar("E2E_HALF a thought")).0;
+    let mut shell = shell.relaunch(&io, &sandbox);
+    let restarted = open_board(&mut shell, &shop)
+        && shell.wait(SETTLE, in_bar("E2E_HALF a thought")).0
+        && lead(&shell.dump())["dock"] == "closed";
+    let lost = RefCell::new(Vec::new());
+    let moves = |shell: &mut Shell, typed: &str, whole: &str| {
+        let up = shell.click("lead-dock-expand")
+            && shell
+                .wait(SETTLE, |d| {
+                    let held = [&lead(d)["ask"], &lead(d)["composer"]]
+                        .iter()
+                        .filter(|t| t.as_str().is_some_and(|t| t.contains(typed)))
+                        .count();
+                    if held != 1 {
+                        lost.borrow_mut().push(json!({ "dock": lead(d)["dock"], "bar": lead(d)["ask"], "panel": lead(d)["composer"] }));
+                    }
+                    lead(d)["dock"] == "open"
+                        && lead(d)["composer"] == whole
+                        && lead(d)["ask"] == ""
+                })
+                .0;
+        pump(shell, 1);
+        shell.type_text("z");
+        let ended = format!("{whole}z");
+        up && shell
+            .wait(SETTLE, |d| lead(d)["composer"] == ended.as_str())
+            .0
+    };
+    let moved = moves(&mut shell, "E2E_HALF", "E2E_HALF a thought");
+    let folded = folded && minimize(&mut shell) && in_bar("")(&shell.dump());
+    focus_lead(&mut shell);
+    shell.type_text("E2E_MORE");
+    let joined = moves(&mut shell, "E2E_MORE", "E2E_HALF a thoughtz\nE2E_MORE");
+    let mut shell = shell.relaunch(&io, &sandbox);
+    let whole = "E2E_HALF a thoughtz\nE2E_MOREz";
+    let settled = open_board(&mut shell, &shop)
+        && expand(&mut shell)
+        && shell
+            .wait(SETTLE, |d| {
+                lead(d)["composer"] == whole && lead(d)["ask"] == ""
+            })
+            .0;
+    shell.click("composer:input");
+    shell.clear_field();
+    let (emptied, _) = shell.wait(SETTLE, |d| lead(d)["composer"] == "");
+    j.guard(
+        "the bar keeps its text across projects and a restart, and opening the panel moves it to the end of the panel's box, cursor last, with neither text lost",
+        folded
+            && elsewhere
+            && switched
+            && restarted
+            && moved
+            && joined
+            && lost.borrow().is_empty()
+            && settled
+            && emptied,
+        json!({
+            "folded": folded, "elsewhere": elsewhere, "switched": switched, "restarted": restarted,
+            "moved": moved, "joined": joined, "lostOnTheWay": *lost.borrow(), "settled": settled, "emptied": emptied,
+        }),
+    );
+
     j.step("a draft is kept, and the panel is searched for a way to start another agent");
     let sitting = next;
     let offers = |d: &Value| ["composer:mode", "composer:goal"].map(|id| painted(d, id));
@@ -2108,7 +2184,9 @@ fn gpui_lead_ways_in() {
     let bar_text = lead(&d)["ask"].clone();
     let opened = shell.click("lead-dock-expand");
     let (panel_clear, _) = shell.wait(SETTLE, |d| {
-        blank_text(d) == format!("{draft}z") && composer(d)["error"].is_null()
+        blank_text(d) == format!("{draft}z\nE2E_BAR")
+            && composer(d)["error"].is_null()
+            && lead(d)["ask"] == ""
     });
     j.guard(
         "both say it is off, and stop saying so once it is on, with their texts kept",
