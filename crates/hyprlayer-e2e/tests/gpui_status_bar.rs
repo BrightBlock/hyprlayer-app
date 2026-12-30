@@ -353,9 +353,10 @@ fn gpui_status_bar() {
     shell.next_frames(2);
     let mut long_name_cases = Vec::new();
     for (width, collapse_sidebar) in [
-        (1280.0_f32, false),
-        (1100.0_f32, false),
-        (980.0_f32, false),
+        (1360.0_f32, false),
+        (1210.0_f32, false),
+        (1135.0_f32, false),
+        (1015.0_f32, false),
         (740.0_f32, false),
         (520.0_f32, true),
         (480.0_f32, true),
@@ -393,20 +394,38 @@ fn gpui_status_bar() {
             "swapShown": d["shell"]["serverStats"]["swapShown"],
         }));
     }
-    let at_1280 = &long_name_cases[0];
-    let at_1100 = &long_name_cases[1];
+    let at_1360 = &long_name_cases[0];
+    let at_1210 = &long_name_cases[1];
+    let at_1135 = &long_name_cases[2];
+    let at_1015 = &long_name_cases[3];
+    let at_740 = &long_name_cases[4];
     let long_name_ok = long_name_cases.iter().all(|c| {
         c["inside"] == json!(true)
             && c["branchReadable"] == json!(true)
             && c["modelReadable"] == json!(true)
             && c["overlaps"] == json!([])
-    }) && at_1280["labelShown"] == json!(true)
-        && at_1280["swapShown"] == json!(true)
-        && at_1100["labelShown"] == json!(true)
-        && at_1100["labelNameShown"] == json!(false)
-        && at_1100["labelTruncated"] == json!(false);
+    }) && at_1360["labelShown"] == json!(true)
+        && at_1360["labelNameShown"] == json!(true)
+        && at_1360["labelTruncated"] == json!(true)
+        && at_1360["countsShown"] == json!(true)
+        && at_1360["swapShown"] == json!(true)
+        && at_1210["labelShown"] == json!(true)
+        && at_1210["labelNameShown"] == json!(true)
+        && at_1210["labelTruncated"] == json!(true)
+        && at_1210["countsShown"] == json!(false)
+        && at_1210["swapShown"] == json!(true)
+        && at_1135["labelShown"] == json!(true)
+        && at_1135["labelNameShown"] == json!(false)
+        && at_1135["labelTruncated"] == json!(false)
+        && at_1135["swapShown"] == json!(true)
+        && at_1015["labelShown"] == json!(true)
+        && at_1015["labelNameShown"] == json!(false)
+        && at_1015["labelTruncated"] == json!(false)
+        && at_1015["swapShown"] == json!(true)
+        && at_740["labelShown"] == json!(false)
+        && at_740["swapShown"] == json!(false);
     j.guard(
-        "a 29-character server name keeps at least 6 chars or drops the name with its separator, keeps branch >= 40px at 980px and 1100px, and never spills past the edge at 480-500px",
+        "a 29-character server name keeps at least 6 chars or drops the name with its separator, keeps branch >= 40px, and never spills past the edge",
         long_name_ok,
         json!({ "cases": long_name_cases }),
     );

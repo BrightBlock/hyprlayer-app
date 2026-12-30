@@ -254,7 +254,7 @@
             "cases": [
               {
                 "branchReadable": true,
-                "countsShown": false,
+                "countsShown": true,
                 "inside": true,
                 "labelNameShown": true,
                 "labelShown": true,
@@ -273,7 +273,29 @@
                 ],
                 "sidebarCollapsed": false,
                 "swapShown": true,
-                "width": 1280.0
+                "width": 1360.0
+              },
+              {
+                "branchReadable": true,
+                "countsShown": false,
+                "inside": true,
+                "labelNameShown": true,
+                "labelShown": true,
+                "labelTruncated": true,
+                "modelReadable": true,
+                "overlaps": [],
+                "shown": [
+                  "status-branch",
+                  "status:ctx",
+                  "status:permission",
+                  "status:model",
+                  "status:effort",
+                  "scripts-button",
+                  "status-sync"
+                ],
+                "sidebarCollapsed": false,
+                "swapShown": true,
+                "width": 1210.0
               },
               {
                 "branchReadable": true,
@@ -295,7 +317,7 @@
                 ],
                 "sidebarCollapsed": false,
                 "swapShown": true,
-                "width": 1100.0
+                "width": 1135.0
               },
               {
                 "branchReadable": true,
@@ -316,7 +338,7 @@
                 ],
                 "sidebarCollapsed": false,
                 "swapShown": true,
-                "width": 980.0
+                "width": 1015.0
               },
               {
                 "branchReadable": true,
@@ -381,7 +403,7 @@
               }
             ]
           },
-          "guard": "a 29-character server name keeps at least 6 chars or drops the name with its separator, keeps branch >= 40px at 980px and 1100px, and never spills past the edge at 480-500px",
+          "guard": "a 29-character server name keeps at least 6 chars or drops the name with its separator, keeps branch >= 40px, and never spills past the edge",
           "ok": true
         }
       ],
