@@ -256,22 +256,6 @@
       "guards": [
         {
           "evidence": {
-            "offLead": "Changes",
-            "onLead": "Lead",
-            "running": [
-              "$WS"
-            ]
-          },
-          "guard": "the Lead's tab labels the segment Lead and shows the Lead panel; another tab shows changes",
-          "ok": true
-        }
-      ],
-      "step": "on the Lead's own tab the aside is the Lead's: the third segment reads Lead"
-    },
-    {
-      "guards": [
-        {
-          "evidence": {
             "adopted": true,
             "focusKept": true,
             "hasSessionId": false,

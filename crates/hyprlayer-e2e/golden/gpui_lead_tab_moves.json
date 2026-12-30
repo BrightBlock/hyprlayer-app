@@ -1,0 +1,64 @@
+{
+  "scenario": "gpui_lead_tab_moves",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "draftsKept": true,
+            "drawn": [],
+            "listed": true,
+            "noLeads": true
+          },
+          "guard": "no page draws them, and their drafts stay on disk",
+          "ok": true
+        }
+      ],
+      "step": "an older version's Lead tabs wait while the server is away, then while it lists no Leads"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "leadTabs": 0,
+            "onPage": true,
+            "panes": [
+              [
+                "$LEFT"
+              ],
+              [
+                "$RIGHT"
+              ]
+            ]
+          },
+          "guard": "the page keeps both ordinary agents, each in its pane, and no Lead tab",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "doc": true,
+            "draft": "E2E_OLD one\n- two\n\nE2E_EMPTIED",
+            "opened": true
+          },
+          "guard": "the panel holds both drafts and the attached doc",
+          "ok": true
+        }
+      ],
+      "step": "the Leads are listed"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "draft": "E2E_OLD one\n- two\n\nE2E_EMPTIED",
+            "opened": true,
+            "sameFile": true
+          },
+          "guard": "nothing moves a second time",
+          "ok": true
+        }
+      ],
+      "step": "the app starts again, twice"
+    }
+  ]
+}

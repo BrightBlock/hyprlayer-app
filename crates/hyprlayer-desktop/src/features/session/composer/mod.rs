@@ -112,7 +112,6 @@ pub fn suggested_doc_kind(stage: Stage) -> Option<DocType> {
     }
 }
 
-/// Whose chat the board's Lead panel shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Panel {
     Current,
@@ -131,7 +130,6 @@ pub struct Composer {
     /// What the tab's status-bar picks start on, read at the start; with none, Settings.
     launch: Option<LaunchFor>,
     starting: bool,
-    /// Set in the board's Lead panel, where every message goes to the Lead.
     panel: Option<Panel>,
     attempt: Option<input::Attempt>,
     clearing: bool,

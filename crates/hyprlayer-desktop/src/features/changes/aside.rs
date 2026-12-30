@@ -293,7 +293,6 @@ pub fn dump(nav: &Navigation, cx: &App) -> Value {
         "width": nav.state.aside_width.get(),
         "view": view.as_str(),
         "segments": segments(nav, cx).iter().map(|v| v.as_str()).collect::<Vec<_>>(),
-        "changesLabel": "Changes",
         "plan": (nav.plan_aside.as_ref())
             .filter(|_| view == AsideView::Plan)
             .map(|(_, panel)| panel.read(cx).dump(cx)),

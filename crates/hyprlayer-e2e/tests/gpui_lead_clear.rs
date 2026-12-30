@@ -1778,10 +1778,11 @@ fn gpui_lead_ways_in() {
     let repo = sandbox.fixture_repo("shop", &[("README.md", "# demo\n")]);
     let server = io.handle().block_on(Server::start(&sandbox));
     let client = server.client();
-    let shop = io.handle().block_on(async {
+    let (shop, orders) = io.handle().block_on(async {
         let shop = onboard_and_import(&mut j, &client, &sandbox, &repo).await;
+        let orders = import(&mut j, &client, &sandbox, "orders").await;
         set_level(&mut j, &client, AgentControlLevel::Full).await;
-        shop
+        (shop, orders)
     });
     let mut shell = Shell::open(&io, &sandbox);
     let on_board = open_board(&mut shell, &shop);
@@ -1832,6 +1833,25 @@ fn gpui_lead_ways_in() {
     });
     ways.insert("a notification".into(), way);
     at_home(&mut shell);
+    let recent = format!("dashboard:recent:{lead_ws}");
+    shell.wait(SETTLE, |d| painted(d, &recent));
+    let way = comes_in(&mut shell, &first, |s| s.click(&recent));
+    ways.insert("its row on Home".into(), way);
+    at_home(&mut shell);
+    let elsewhere = open_board(&mut shell, &orders);
+    let way = comes_in(&mut shell, &first, |s| {
+        picked_in_search(s, "Lead", &by_agent)
+    });
+    ways.insert("search, from another project's board".into(), way);
+    at_home(&mut shell);
+    let elsewhere = elsewhere && open_board(&mut shell, &orders);
+    let way = comes_in(&mut shell, &first, |s| {
+        hyprlayer_desktop::notify::click_workstream(&lead_ws);
+        s.wait(SETTLE, |d| d["shell"]["route"]["project"] == shop.as_str())
+            .0
+    });
+    ways.insert("a notification, from another project's board".into(), way);
+    at_home(&mut shell);
     shell.set_visible(false);
     let way = comes_in(&mut shell, &first, |s| {
         hyprlayer_desktop::notify::click_workstream(&lead_ws);
@@ -1876,8 +1896,8 @@ fn gpui_lead_ways_in() {
     let all = ways.iter().all(|(way, seen)| *seen == came(steps(way)));
     j.guard(
         "each ends on the board with the panel open on its chat and the keyboard in it, and none flashes",
-        there && all,
-        json!({ "agentOpened": there, "ways": ways }),
+        there && elsewhere && all,
+        json!({ "agentOpened": there, "elsewhere": elsewhere, "ways": ways }),
     );
 
     j.step("an agent beside the Lead is opened from the panel, and its tab is closed");
@@ -1975,11 +1995,11 @@ fn edit_saved(config: &std::path::Path, edit: impl FnOnce(&mut SavedTabs)) {
     let file = config.join("native-client-state.json");
     let mut saved: Value =
         serde_json::from_slice(&std::fs::read(&file).expect("the client state")).expect("json");
-    for host in saved["hosts"].as_object_mut().into_iter().flatten().take(1) {
-        let mut tabs = serde_json::from_value(host.1["tabs"].clone()).expect("saved tabs");
+    let mut hosts = saved["hosts"].as_object_mut().into_iter().flatten();
+    if let Some((_, host)) = hosts.next() {
+        let mut tabs = serde_json::from_value(host["tabs"].clone()).expect("saved tabs");
         edit(&mut tabs);
-        host.1["tabs"] = json!(tabs);
-        break;
+        host["tabs"] = json!(tabs);
     }
     std::fs::write(&file, saved.to_string()).expect("write the client state");
 }

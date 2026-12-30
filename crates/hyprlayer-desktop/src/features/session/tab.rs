@@ -311,6 +311,7 @@ impl SessionTab {
                 this.hold(row.session, cx);
             }
             this.build(this.shown(cx), window, cx);
+            this.leave_old_seat(window, cx);
             cx.defer_in(window, Self::follow_seat);
         });
         let workstreams = cx.observe_in(&shared.workstreams, window, |this, _, window, cx| {
@@ -319,7 +320,7 @@ impl SessionTab {
         });
         let leads = cx.observe_in(&shared.leads, window, |this, _, window, cx| {
             this.settle_clear(window, cx);
-            this.follow_clear_elsewhere(window, cx);
+            this.leave_old_seat(window, cx);
             cx.defer_in(window, Self::follow_seat);
             let successor = this.successor(cx);
             if this.successor != successor {
@@ -763,7 +764,7 @@ impl SessionTab {
         self.shared.leads.update(cx, |q, cx| q.set(leads, cx));
     }
 
-    fn follow_clear_elsewhere(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn leave_old_seat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let key = self
             .place
             .spec
@@ -773,7 +774,11 @@ impl SessionTab {
         let Some((id, lead)) = key.zip(self.lead_here(cx)) else {
             return;
         };
-        if self.leads() && lead.session_id.as_ref() != Some(&id) && lead.replaced.contains(&id) {
+        // WHY: a read that began before this Lead sat still names the last one, so only an ended chat goes by the seat.
+        let ended = (self.model.as_ref().and_then(|m| m.read(cx).entry()))
+            .is_some_and(|e| is_terminal(e.view.state));
+        let left = lead.replaced.contains(&id) || (ended && lead.session_id.is_some());
+        if self.leads() && lead.session_id.as_ref() != Some(&id) && left {
             self.hold_for(id, false, |_, _, _| {}, cx);
             self.cleared(window, cx);
         }
@@ -939,8 +944,6 @@ impl SessionTab {
         self.clear(window, cx);
     }
 
-    /// `resetSession`: unbinds the tab, whose composer stays, unstarted. `end` also ends the
-    /// session, which another desktop's clear or a newer Lead has already done.
     fn reset(&mut self, focus: bool, end: bool, window: &mut Window, cx: &mut Context<Self>) {
         let controls = self
             .shared

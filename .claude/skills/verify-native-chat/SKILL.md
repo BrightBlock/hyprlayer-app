@@ -1545,7 +1545,7 @@ against the models at that commit:
   a failed restart (`attach_failed`, attempt 0). Rewinding to the first message
   ends the session and unbinds the tab (`SessionTab::reset`). So does Clear. For a Lead both first ask the
   server to `clear_lead`, a `StopKind::Forced` stop that also takes its seat (`verify-lead-handoff`).
-  The tab then waits, 5 s at most, until that chat has ended and nothing it sent is still undecided (`store::settled`),
+  The Lead's chat in the board's panel then waits, 5 s at most, until that chat has ended and nothing it sent is still undecided (`store::settled`),
   puts what the chat never read ahead of the draft (`SessionTab::take_unsent`), and only then unbinds. A Send meanwhile
   waits in the composer. The session is over by then, so nothing goes back into it.
 

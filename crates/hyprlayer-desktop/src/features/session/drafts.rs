@@ -20,7 +20,6 @@ pub struct Drafts {
     file: Saved<BTreeMap<String, String>>,
 }
 
-/// The desktop's one store, for the shell; a composer is handed it.
 pub struct SavedDrafts(pub Entity<Drafts>);
 
 impl Global for SavedDrafts {}
@@ -41,7 +40,6 @@ pub fn ahead_of<'a>(returned: impl IntoIterator<Item = &'a str>, draft: &'a str)
         .join("\n\n")
 }
 
-/// The key of an unstarted tab's text.
 pub fn tab(workstream: &str, tab: u32) -> String {
     format!("tab:{workstream}:{tab}")
 }

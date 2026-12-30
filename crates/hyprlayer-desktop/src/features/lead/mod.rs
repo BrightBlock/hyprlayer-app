@@ -297,7 +297,7 @@ impl LeadDockView {
         let ask = self.ask_for(project, cx);
         let ask = ask.as_ref().map(|a| a.read(cx));
         let note = self.dock.note(lead.workstream_id.as_deref());
-        let chat = self.chat_dump(cx);
+        let chat = self.panel_dump(cx).unwrap_or(Value::Null);
         let sessions = self
             .services
             .sessions
@@ -337,7 +337,7 @@ impl LeadDockView {
             "drawer": chat["composer"]["drawer"],
             "composer": chat["composer"]["text"],
             "hint": chat["composer"]["hint"],
-            "view": self.panel_dump(cx),
+            "view": chat,
             "busy": self.lead_model(cx).and_then(|m| {
                 m.read(cx).entry().map(|e| crate::features::session::store::is_busy(&e.view))
             }),

@@ -496,7 +496,6 @@ impl Navigation {
     }
 
     /// `openSessionTab`: focuses `session`'s tab, else opens one titled as its row is, alone in a
-    /// workstream with no tabs yet. A Lead's opens in the board's panel.
     pub fn open_session_tab(&mut self, session: &Session, cx: &mut Context<Self>) {
         let ws = &session.workstream_id;
         if session.lead {
@@ -506,7 +505,6 @@ impl Navigation {
         self.open_chat(ws, session_tab(session), cx);
     }
 
-    /// Shows `session` in its workstream, as a link to an agent does.
     pub fn open_session(&mut self, session: &Session, project: &str, cx: &mut Context<Self>) {
         if !self.is_lead_workstream(&session.workstream_id, cx) {
             self.go(Route::workstream(project, &session.workstream_id), cx);
@@ -514,7 +512,6 @@ impl Navigation {
         self.open_session_tab(session, cx);
     }
 
-    /// `open_session`, whose page seeds its default tab before this opens.
     pub fn open_listed_session(
         &mut self,
         session: &Session,
@@ -527,7 +524,6 @@ impl Navigation {
         self.open_session(session, project, cx);
     }
 
-    /// `workstream`'s page, or `session`'s chat in it when one speaks for it.
     pub fn open_agent(&mut self, workstream: &str, session: Option<&str>, cx: &mut Context<Self>) {
         let Some(session) = session else {
             return self.open_workstream(workstream, cx);

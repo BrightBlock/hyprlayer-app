@@ -102,7 +102,6 @@ enum Current {
         agent: PtyAgent,
         title: String,
     },
-    /// A tab of the Lead's workstream with no agent of its own to list, seen from the board.
     Tab {
         id: u32,
         title: String,
@@ -372,8 +371,6 @@ impl AgentSessions {
         sessions.filter(|s| s.archived_at.is_none()).count() + self.board_tabs(nav, cx).len()
     }
 
-    /// The open tabs the board lists for the Lead's workstream, which has no other way to them. An
-    /// agent's session has its own row.
     fn board_tabs(&self, nav: &Navigation, cx: &App) -> Vec<Current> {
         (self.workstream.as_deref().into_iter())
             .filter(|_| nav.route.item().is_none())
@@ -604,7 +601,6 @@ impl AgentSessions {
         }
     }
 
-    /// Runs a pick from the list on the shell.
     fn go(
         nav: &Entity<Navigation>,
         window: &mut Window,

@@ -69,7 +69,6 @@ struct HostPoll {
     _poll: Task<()>,
 }
 
-/// A Lead's chat the dock shows, and the watch that re-renders the header as it changes.
 struct Chat {
     workstream: String,
     view: AnyView,
@@ -98,7 +97,6 @@ pub struct LeadDock {
     dock_height: Rc<Cell<f32>>,
     host: Option<HostPoll>,
     chat: Option<Chat>,
-    /// A past Lead's, over `chat` while it is read.
     past: Option<Chat>,
     question: Option<Entity<Question>>,
     notes: HashMap<String, Note>,
@@ -699,8 +697,6 @@ impl LeadDockView {
         cx.notify();
     }
 
-    /// `useFollowLead`: the Lead's chat, built once the session is listed so its model opens at
-    /// once.
     fn follow_lead(&mut self, lead: &LeadView, window: &mut Window, cx: &mut Context<Self>) {
         let listed = lead.session_id.as_ref().is_none_or(|session| {
             let rows = self.services.sessions.read(cx).current(cx);
@@ -1477,7 +1473,6 @@ impl LeadDockView {
             .absolute()
             .inset_0()
         };
-        // A chat still waiting on its row keeps the spinner, not the tab's placeholder.
         let opened = (self.shown_chat().and_then(|c| SessionTab::of(&c.view)))
             .is_some_and(|tab| tab.read(cx).composer(cx).is_some());
         let reading = self.reading(project, cx).is_some();
@@ -1643,15 +1638,6 @@ impl LeadDockView {
             "cores": s.cpus,
             "meters": s.cpu_percent.is_some(),
         })))
-    }
-
-    pub(super) fn chat_dump(&self, cx: &App) -> serde_json::Value {
-        self.dock
-            .chat
-            .as_ref()
-            .filter(|_| self.dock.mounted())
-            .and_then(|chat| Some(kinds::get(SESSION, cx)?.dump(&chat.view, cx)))
-            .unwrap_or(serde_json::Value::Null)
     }
 
     pub(super) fn panel_dump(&self, cx: &App) -> Option<serde_json::Value> {

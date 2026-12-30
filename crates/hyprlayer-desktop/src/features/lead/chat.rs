@@ -1,6 +1,3 @@
-//! The Lead's chat: one per Lead workstream, shown only in the board's panel and kept outside the
-//! workstream's tabs. Every way in to a Lead ends in `Navigation::show_lead`.
-
 use gpui::{AnyView, App, Context, Entity, Window};
 use hyprlayer_models::LeadView;
 
@@ -12,7 +9,6 @@ use crate::tabs::tree::{AttachedDoc, LEAD_CHAT, PAST_LEAD, SESSION, Tab, TabSpec
 
 const TITLE: &str = "Lead Engineer";
 
-/// A past Lead's chat, read in the panel until the panel folds or the current one is asked for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PastLead {
     pub project: String,
@@ -52,12 +48,10 @@ impl Navigation {
             || rows.filter(|a| a.session.id == id).any(|a| a.session.lead)
     }
 
-    /// The Lead's chat is expanded over the board of `workstream`'s project.
     pub(crate) fn shows_lead(&self, workstream: &str, cx: &App) -> bool {
         self.lead_main_workstream(cx).as_deref() == Some(workstream)
     }
 
-    /// The tabs open in the Lead's workstream, less an unstarted agent with nothing typed.
     pub(crate) fn ordinary_tabs(&self, workstream: &str, cx: &App) -> Vec<&Tab> {
         (self.state.tabs.get(workstream).into_iter())
             .flat_map(|t| &t.tabs)
@@ -78,9 +72,6 @@ impl Navigation {
         !self.ordinary_tabs(workstream, cx).is_empty()
     }
 
-    /// Opens the board of the Lead's project with its chat in the expanded panel: the current
-    /// Lead's, or `session`'s when that is a past one. With no Lead and nothing unsent there is no
-    /// chat to expand, so the board's ask bar takes the keyboard.
     pub(crate) fn show_lead(
         &mut self,
         workstream: &str,
@@ -157,8 +148,6 @@ impl Navigation {
         self.tab_view(workstream, &Tab { id, pane: 0, spec }, window, cx)
     }
 
-    /// The panel's chat for `lead`, built on demand; none while there is no Lead and nothing
-    /// unsent. Once built it follows the seat itself.
     pub(super) fn lead_chat(
         &mut self,
         lead: &LeadView,
@@ -229,7 +218,6 @@ impl Navigation {
         !spec.docs.is_empty() || self.drafted(&drafts::tab(workstream, LEAD_CHAT), cx)
     }
 
-    /// Something unsent waits in the panel for the project's next Lead.
     pub(crate) fn keeps_lead_draft(&self, project: &str, cx: &App) -> bool {
         let Some(lead) = self
             .lead_for(project, cx)
@@ -250,7 +238,6 @@ impl Navigation {
             || cleared.is_some_and(|id| self.drafted(id, cx))
     }
 
-    /// Takes a Lead's chat out of the tabs an older version kept it in, with what was unsent there.
     pub(crate) fn take_lead_tabs(&mut self, cx: &mut Context<Self>) {
         let leads: Vec<LeadView> = self.leads.read(cx).last().cloned().unwrap_or_default();
         for (ws, lead) in (leads.iter()).filter_map(|l| Some((l.workstream_id.as_deref()?, l))) {

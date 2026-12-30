@@ -10,12 +10,11 @@
             "confirmed": true,
             "empty": true,
             "files": 1,
-            "otherEmpty": true,
             "sent": [],
             "shown": true,
             "text": "E2E_HOLD\n\nE2E_QUEUED\n\nE2E_DRAFT"
           },
-          "guard": "its unsent text, its queued message and its file stay in the emptied tab, sent to nobody",
+          "guard": "its unsent text, its queued message and its file stay in its panel, sent to nobody",
           "ok": true
         }
       ],
@@ -25,9 +24,10 @@
       "guards": [
         {
           "evidence": {
+            "follows": true,
             "fromA": [
               {
-                "effort": "high",
+                "effort": null,
                 "id": "$LEAD_TWO",
                 "lead": true,
                 "mode": "bypassPermissions",
@@ -36,14 +36,13 @@
             ],
             "fromB": [
               {
-                "effort": "high",
+                "effort": null,
                 "id": "$LEAD_TWO",
                 "lead": true,
                 "mode": "bypassPermissions",
                 "times": 1
               }
-            ],
-            "oneTab": true
+            ]
           },
           "guard": "both messages reach the one new Lead, once each, and no plain agent starts",
           "ok": true
@@ -131,35 +130,33 @@
         {
           "evidence": {
             "confirmed": true,
-            "empty": true,
+            "draft": "E2E_OFF one\n- two",
+            "heard": [],
+            "said": "The Lead Engineer is off. Turn on Start a Lead on every project in Settings → Lead Engineer."
+          },
+          "guard": "nothing starts, the draft stays, and the panel says how to turn the Lead on",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "got": [
+              "E2E_OFF one\n- two"
+            ],
             "heard": [
               {
                 "effort": "low",
-                "id": "$NORMAL_CHAT",
-                "lead": false,
+                "id": "$LEAD_FIVE",
+                "lead": true,
                 "mode": "default",
                 "times": 1
               }
             ]
           },
-          "guard": "it starts a normal chat",
+          "guard": "once the Lead is on again, the same draft starts the next one",
           "ok": true
         }
       ],
-      "step": "the chat is cleared, the Lead is turned off, and a message is typed in that tab"
-    },
-    {
-      "guards": [
-        {
-          "evidence": {
-            "read": true,
-            "still": true
-          },
-          "guard": "the tab still shows that chat",
-          "ok": true
-        }
-      ],
-      "step": "an old Lead's chat is opened to read while no Lead sits, and the app restarts"
+      "step": "a draft is cleared, the Lead is turned off, and the draft is sent"
     },
     {
       "guards": [
@@ -269,20 +266,41 @@
       "guards": [
         {
           "evidence": {
-            "asks": true,
-            "confirmed": true,
-            "hidden": true,
-            "hintInGeneral": true,
-            "moved": true,
-            "noHintInPlan": true,
-            "ordinary": true,
-            "planned": true
+            "kept": true,
+            "mode": [
+              "general",
+              "general"
+            ],
+            "modeAndGoalWithLead": [
+              false,
+              true
+            ],
+            "withNone": [
+              false,
+              false
+            ]
           },
-          "guard": "it starts an agent in its own tab, and the dock goes back to the ask bar",
+          "guard": "it offers no mode, and no goal before a Lead sits",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "clearedAgain": true,
+            "heard": [
+              {
+                "effort": "high",
+                "id": "$LEAD_MODE",
+                "lead": true,
+                "mode": "bypassPermissions",
+                "times": 1
+              }
+            ]
+          },
+          "guard": "what is sent there reaches the next Lead",
           "ok": true
         }
       ],
-      "step": "a kept draft is sent in Plan mode from the dock"
+      "step": "a draft is kept, and the panel is searched for a way to start another agent"
     },
     {
       "guards": [

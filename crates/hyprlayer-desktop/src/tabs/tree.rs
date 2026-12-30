@@ -188,9 +188,8 @@ impl TabSpec {
 
 pub const SESSION: &str = "session";
 
-/// The id of the Lead's chat in the board's panel, which no tab takes: theirs start at 1.
+// WHY: tab ids start at 1, so no tab takes this one.
 pub const LEAD_CHAT: u32 = 0;
-/// The id of a past Lead's chat, read in the panel and never saved.
 pub const PAST_LEAD: u32 = u32::MAX;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

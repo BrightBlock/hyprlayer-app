@@ -1271,8 +1271,6 @@ impl Navigation {
         cx.notify();
     }
 
-    /// A route to a Lead's workstream is its chat in the board's panel. Only `go_page` shows the
-    /// page of the ordinary tabs there.
     pub fn go(&mut self, route: Route, cx: &mut Context<Self>) {
         let lead = route.item().filter(|ws| self.is_lead_workstream(ws, cx));
         match lead.map(str::to_string) {
@@ -1480,7 +1478,6 @@ impl Navigation {
         self.state.tabs.entry(workstream.to_string()).or_default()
     }
 
-    /// `tabs`, for a tab about to open: a Lead's workstream gets no default agent beside it.
     fn tabs_to_open(&mut self, workstream: &str, cx: &App) -> &mut WsTabs {
         if !self.is_lead_workstream(workstream, cx) {
             return self.tabs(workstream);
@@ -1499,7 +1496,6 @@ impl Navigation {
         tabs
     }
 
-    /// An open tab's saved spec, or the Lead's chat's in the board's panel.
     pub fn tab_spec(&self, workstream: &str, tab: u32) -> Option<&TabSpec> {
         match tab {
             LEAD_CHAT => self.state.lead_chats.get(workstream),
@@ -1563,7 +1559,6 @@ impl Navigation {
         changed
     }
 
-    /// A route set before its workstream was listed can turn out to be a Lead's.
     fn leave_lead_page(&mut self, cx: &mut Context<Self>) {
         let lead = (self.route.item())
             .filter(|ws| self.is_lead_workstream(ws, cx))
@@ -1576,7 +1571,6 @@ impl Navigation {
         }
     }
 
-    /// A Lead's workstream has a page only while an ordinary tab is open in it.
     fn leave_empty_page(&mut self, workstream: &str, cx: &mut Context<Self>) {
         let empty = (self.state.tabs.get(workstream)).is_none_or(|t| t.tabs.is_empty());
         let Some(project) = (self.route.project_path())
@@ -1649,7 +1643,6 @@ impl Navigation {
         self.open_chat(workstream, spec, cx);
     }
 
-    /// Opens an agent's chat where it lives: a Lead's in the board's panel, any other in a tab.
     pub(crate) fn open_chat(&mut self, workstream: &str, spec: TabSpec, cx: &mut Context<Self>) {
         if self.is_lead_chat(workstream, &spec, cx) {
             return self.show_lead(workstream, spec.key.as_deref(), cx);
@@ -1663,14 +1656,12 @@ impl Navigation {
         cx.notify();
     }
 
-    /// Drops a chat's view without closing its session.
     pub(crate) fn forget_view(&mut self, workstream: &str, tab: u32) {
         let key = (workstream.to_string(), tab);
         self.views.remove(&key);
         self.tab_pills.remove(&key);
     }
 
-    /// Focuses an open tab on its workstream's page.
     pub(crate) fn show_tab(&mut self, workstream: &str, tab: u32, cx: &mut Context<Self>) {
         self.tabs(workstream).focus_tab(tab);
         self.tabs_rev += 1;
@@ -1886,7 +1877,6 @@ impl Navigation {
         self.save();
     }
 
-    /// Closes another tab of the kind that holds `key`, which `place`'s tab just took.
     fn close_double(&mut self, place: &TabPlace, key: &str, cx: &App) -> Option<Tab> {
         let tabs = self.state.tabs.get_mut(&place.workstream)?;
         let kind = &tabs.tabs.iter().find(|t| t.id == place.tab)?.spec.kind;
@@ -2201,7 +2191,6 @@ impl Navigation {
         });
     }
 
-    /// The shown page goes with its last tab, so that tab can close.
     pub(crate) fn leaves_with_last(&self, cx: &App) -> bool {
         (self.route.item()).is_some_and(|ws| self.is_lead_workstream(ws, cx))
     }
