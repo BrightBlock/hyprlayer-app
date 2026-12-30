@@ -1,19 +1,17 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-dark.webp" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/banner-light.webp" />
-    <img src="docs/assets/banner-light.webp" width="1012" alt="Hyprlayer. A multi-agent orchestrator for Claude Code, Codex, and Antigravity. Build features at scale." />
-  </picture>
-</p>
-
-<h1 align="center">Hyprlayer</h1>
-
-<p align="center">
   <a href="https://hyprlayer.dev">Website</a> ·
   <a href="#install">Install</a> ·
   <a href="https://hyprlayer.dev/cli/getting-started/installation">Docs</a> ·
   <a href="https://github.com/BrightBlock/hyprlayer-app/releases">Changelog</a> ·
   <a href="https://discord.gg/QFyX2FVkZM">Discord</a>
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-dark.webp" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/banner-light.webp" />
+    <img src="docs/assets/banner-light.webp" width="1012" alt="Hyprlayer. A multi-agent orchestrator for Claude Code, Codex, and Antigravity. Build features at scale." />
+  </picture>
 </p>
 
 <p align="center">
