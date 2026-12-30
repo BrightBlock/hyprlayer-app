@@ -35,6 +35,196 @@
         }
       ],
       "step": "a My checkout workstream is made in the dialog, beside the Lead's"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "agentOpened": true,
+            "elsewhere": true,
+            "ways": {
+              "a notification": {
+                "keyboardInPanel": true,
+                "leadTabs": 0,
+                "sawFolded": false,
+                "sawPage": false,
+                "shown": true,
+                "stepsInBack": 1,
+                "went": true
+              },
+              "a notification, from another project's board": {
+                "keyboardInPanel": true,
+                "leadTabs": 0,
+                "sawFolded": false,
+                "sawPage": false,
+                "shown": true,
+                "stepsInBack": 1,
+                "went": true
+              },
+              "a notification, with the window hidden": {
+                "keyboardInPanel": true,
+                "leadTabs": 0,
+                "sawFolded": false,
+                "sawPage": false,
+                "shown": true,
+                "stepsInBack": 1,
+                "went": true
+              },
+              "back": {
+                "keyboardInPanel": true,
+                "leadTabs": 0,
+                "sawFolded": false,
+                "sawPage": false,
+                "shown": true,
+                "stepsInBack": -1,
+                "went": true
+              },
+              "its page as a route, twice in a row": {
+                "keyboardInPanel": true,
+                "leadTabs": 0,
+                "sawFolded": false,
+                "sawPage": false,
+                "shown": true,
+                "stepsInBack": 1,
+                "went": true
+              },
+              "its row in the sidebar": {
+                "keyboardInPanel": true,
+                "leadTabs": 0,
+                "sawFolded": false,
+                "sawPage": false,
+                "shown": true,
+                "stepsInBack": 1,
+                "went": true
+              },
+              "its row on Home": {
+                "keyboardInPanel": true,
+                "leadTabs": 0,
+                "sawFolded": false,
+                "sawPage": false,
+                "shown": true,
+                "stepsInBack": 1,
+                "went": true
+              },
+              "its row, a second time": {
+                "keyboardInPanel": true,
+                "leadTabs": 0,
+                "sawFolded": false,
+                "sawPage": false,
+                "shown": true,
+                "stepsInBack": 0,
+                "went": true
+              },
+              "search, from another project's board": {
+                "keyboardInPanel": true,
+                "leadTabs": 0,
+                "sawFolded": false,
+                "sawPage": false,
+                "shown": true,
+                "stepsInBack": 1,
+                "went": true
+              },
+              "search, its chat": {
+                "keyboardInPanel": true,
+                "leadTabs": 0,
+                "sawFolded": false,
+                "sawPage": false,
+                "shown": true,
+                "stepsInBack": 1,
+                "went": true
+              },
+              "search, its workstream": {
+                "keyboardInPanel": true,
+                "leadTabs": 0,
+                "sawFolded": false,
+                "sawPage": false,
+                "shown": true,
+                "stepsInBack": 1,
+                "went": true
+              },
+              "the sessions list, from an agent beside it": {
+                "keyboardInPanel": true,
+                "leadTabs": 0,
+                "sawFolded": false,
+                "sawPage": false,
+                "shown": true,
+                "stepsInBack": 1,
+                "went": true
+              },
+              "the shortcut, from a workstream": {
+                "keyboardInPanel": true,
+                "leadTabs": 0,
+                "sawFolded": false,
+                "sawPage": false,
+                "shown": true,
+                "stepsInBack": 1,
+                "went": true
+              }
+            }
+          },
+          "guard": "each ends on the board with the panel open on its chat and the keyboard in it, and none flashes",
+          "ok": true
+        }
+      ],
+      "step": "every way in to the Lead is taken from another page"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "board": true,
+            "closed": true,
+            "page": true,
+            "reopenTaken": true,
+            "tabs": [
+              "$BESIDE"
+            ],
+            "typed": true,
+            "went": true
+          },
+          "guard": "it has a page of its own, which ends with its last tab, and nothing brings a Lead tab",
+          "ok": true
+        }
+      ],
+      "step": "an agent beside the Lead is opened from the panel, and its tab is closed"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "alone": true,
+            "opened": true,
+            "went": true
+          },
+          "guard": "its row opens the page it is on",
+          "ok": true
+        }
+      ],
+      "step": "a terminal is left open beside the Lead, and the panel lists it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "cleared": true,
+            "draft": "E2E_KEEP",
+            "notice": true,
+            "toCurrent": true,
+            "way": {
+              "keyboardInPanel": true,
+              "leadTabs": 0,
+              "sawFolded": false,
+              "sawPage": false,
+              "shown": true,
+              "stepsInBack": 1,
+              "went": true
+            }
+          },
+          "guard": "it shows in the panel with the notice, whose button goes to the newer one and its draft",
+          "ok": true
+        }
+      ],
+      "step": "a past Lead's chat is read while a newer one sits"
     }
   ]
 }
