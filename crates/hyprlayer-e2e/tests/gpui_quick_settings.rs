@@ -329,8 +329,8 @@ fn gpui_quick_settings() {
     j.step("the machine's toggles survive a relaunch");
     let before_stats = shell.dump();
     let off_silent = !painted(&before_stats, "status-stats")
-        && before_stats["shell"]["status"]["stats"]["polling"] == json!(false)
-        && before_stats["shell"]["status"]["stats"]["fetches"] == json!(0);
+        && before_stats["shell"]["serverStats"]["polling"] == json!(false)
+        && before_stats["shell"]["serverStats"]["fetches"] == json!(0);
     shell.click("quick-settings:server-stats");
     shell.click("quick-settings:auto-update");
     let (flipped, _) = shell.wait(PAINT, |d| {
@@ -373,7 +373,7 @@ fn gpui_quick_settings() {
             && painted(d, "stats-agents")
             && painted(d, "stats-workstreams")
     });
-    let live_info = &d_live["shell"]["status"]["stats"];
+    let live_info = &d_live["shell"]["serverStats"];
     let tooltip_has_percents = live_info["tooltip"]
         .as_str()
         .is_some_and(|t| t.contains("CPU ") && t.contains("Memory "));
@@ -406,12 +406,12 @@ fn gpui_quick_settings() {
 
     shell.set_visible(false);
     let d_hidden = shell.dump();
-    let hidden_paused = d_hidden["shell"]["status"]["stats"]["polling"] == json!(false);
-    let hidden_fetches_before = d_hidden["shell"]["status"]["stats"]["fetches"]
+    let hidden_paused = d_hidden["shell"]["serverStats"]["polling"] == json!(false);
+    let hidden_fetches_before = d_hidden["shell"]["serverStats"]["fetches"]
         .as_u64()
         .unwrap_or(0);
     shell.advance_clock(Duration::from_secs(9));
-    let hidden_fetches_after = shell.dump()["shell"]["status"]["stats"]["fetches"]
+    let hidden_fetches_after = shell.dump()["shell"]["serverStats"]["fetches"]
         .as_u64()
         .unwrap_or(0);
 
@@ -459,7 +459,7 @@ fn gpui_quick_settings() {
     });
     let isolated_redraw = sb_after == sb_before && bd_after == bd_before && sv_after > sv_before;
     shell.set_visible(true);
-    let resumed_polling = shell.dump()["shell"]["status"]["stats"]["polling"] == json!(true);
+    let resumed_polling = shell.dump()["shell"]["serverStats"]["polling"] == json!(true);
     j.guard(
         "hiding the window pauses polling, swap holds until under 5% for a full minute, and a sample updates the status bar without shifting or redrawing the sidebar or board",
         hidden_paused

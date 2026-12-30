@@ -441,12 +441,7 @@ impl Navigation {
 
     pub fn status_dump(&self, cx: &App) -> Value {
         let (label, tone) = self.server_label(cx);
-        json!({
-            "label": label,
-            "tone": format!("{tone:?}").to_lowercase(),
-            "popover": self.status_open,
-            "stats": self.server_status.read(cx).dump(cx),
-        })
+        json!({ "label": label, "tone": format!("{tone:?}").to_lowercase(), "popover": self.status_open })
     }
 }
 
