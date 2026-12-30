@@ -1090,6 +1090,8 @@ fn gpui_lead_ask() {
     });
     shell.next_frames(3);
     let raised = shell.is_active();
+    let follows = |shell: &mut Shell| shell.dump()["session"]["following"] == true;
+    let mut following = vec![follows(&mut shell)];
     let seen = shell.on_screen(&allow(&d), "transcript");
     shell.chord("session.scrollTop");
     shell.next_frames(3);
@@ -1098,6 +1100,7 @@ fn gpui_lead_ask() {
     shell.click_notification("Driven: driven needs permission");
     shell.wait(PAINT, |_| false);
     let back = shell.is_active() && shell.on_screen(&allow(&d), "transcript");
+    following.push(follows(&mut shell));
     let tabs = tab_keys(&shell.dump())
         .iter()
         .filter(|k| **k == child)
@@ -1106,6 +1109,7 @@ fn gpui_lead_ask() {
     shell.press_key("enter");
     let (answered, _) = shell.wait(SETTLE, |d| d["session"]["pendingPermission"].is_null());
     shell.next_frames(2);
+    following.push(follows(&mut shell));
     shell.type_text("E2E_NEXT");
     let typed = shell.dump()["session"]["composer"]["text"].clone();
     shell.clear_field();
@@ -1123,6 +1127,11 @@ fn gpui_lead_ask() {
         "clicked again once the ask is answered, it opens the chat with the keyboard in the composer",
         reopened && shell.is_active() && late == "E2E_LATE",
         json!({ "reopened": reopened, "typed": late }),
+    );
+    j.guard(
+        "the chat follows its end after the click, after a click on it scrolled up, and after the answer",
+        following == [true; 3],
+        json!({ "following": following }),
     );
     j.guard(
         "the ask is on screen with the keyboard on it, in one tab; answering it gives the keyboard back to the composer",

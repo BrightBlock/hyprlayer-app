@@ -245,7 +245,10 @@ impl Render for Transcript {
                     }
                     if let Some(at) = jump_at {
                         center(&scroll, bounds.get(at));
-                        redraw(&this, cx);
+                        let this = this.clone();
+                        cx.defer(move |cx| {
+                            let _ = this.update(cx, |this, cx| this.landed(cx));
+                        });
                     }
                     let divider = divider_child.and_then(|at| bounds.get(at));
                     divider_span.set(divider.map(|b| {
