@@ -230,18 +230,74 @@
           "evidence": {
             "again": true,
             "back": true,
-            "confirmed": true,
             "docked": true,
             "got": [
               "E2E_BACK one\n- two"
             ],
-            "staysOpen": true
+            "kept": true
           },
           "guard": "the draft is there each time, and the next Lead gets it as typed",
           "ok": true
         }
       ],
       "step": "a kept draft's dock is minimized, the board is left and shown again, and the dock is opened"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "beside": true,
+            "closed": true,
+            "confirmed": true,
+            "got": [
+              "E2E_BAR",
+              "E2E_KEPT one\n- two"
+            ],
+            "ways": [
+              true,
+              true,
+              true
+            ]
+          },
+          "guard": "the dock starts closed, every way in shows the draft, and the new Lead's chat holds it",
+          "ok": true
+        }
+      ],
+      "step": "a kept draft outlives the app, and a new Lead is asked from the ask bar"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "asks": true,
+            "confirmed": true,
+            "hidden": true,
+            "hintInGeneral": true,
+            "moved": true,
+            "noHintInPlan": true,
+            "ordinary": true,
+            "planned": true
+          },
+          "guard": "it starts an agent in its own tab, and the dock goes back to the ask bar",
+          "ok": true
+        }
+      ],
+      "step": "a kept draft is sent in Plan mode from the dock"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "ask": "",
+            "askBar": true,
+            "composer": "E2E_ON",
+            "confirmed": true
+          },
+          "guard": "the keyboard goes to the ask bar and then to the new chat",
+          "ok": true
+        }
+      ],
+      "step": "the Lead is asked from the ask bar, cleared with nothing typed, and asked again"
     },
     {
       "guards": [

@@ -132,6 +132,14 @@ impl TabKind for SessionTabs {
         self.0.watch.update(cx, |w, _| w.schedule());
     }
 
+    fn holds_unsent(&self, (ws, tab): (&str, u32), view: Option<&AnyView>, cx: &App) -> bool {
+        let target = self.0.connection.read(cx).target().name();
+        let key = drafts::key(&target, &format!("tab:{ws}:{tab}"));
+        let composer = (view.and_then(SessionTab::of)).and_then(|tab| tab.read(cx).composer(cx));
+        !self.0.drafts.read(cx).get(&key).is_empty()
+            || composer.is_some_and(|c| c.read(cx).has_attachments())
+    }
+
     fn working(&self, view: &AnyView, cx: &App) -> bool {
         SessionTab::of(view).is_some_and(|tab| {
             let tab = tab.read(cx);
@@ -678,7 +686,6 @@ impl SessionTab {
         then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
-        self.keep_dock(true, cx);
         self.clearing = Some(Clearing {
             lead,
             cleared: false,
@@ -712,7 +719,6 @@ impl SessionTab {
 
     fn clear_failed(&mut self, error: UiError, cx: &mut Context<Self>) {
         self.clearing = None;
-        self.keep_dock(false, cx);
         match self.composer(cx) {
             Some(composer) => composer.update(cx, |c, cx| c.release_unsent(error, cx)),
             None => self.fail(&error, cx),
@@ -749,6 +755,17 @@ impl SessionTab {
     fn lead_here<'a>(&self, cx: &'a App) -> Option<&'a LeadView> {
         (self.shared.leads.read(cx).current(cx)?.iter())
             .find(|l| l.workstream_id.as_ref() == Some(&self.place.workstream))
+    }
+
+    // WHY: the Leads list hears of a new Lead after its send is answered, and the dock would close until then.
+    fn seat(&self, id: &str, cx: &mut Context<Self>) {
+        let Some(mut leads) = self.shared.leads.read(cx).current(cx).cloned() else {
+            return;
+        };
+        (leads.iter_mut())
+            .filter(|l| l.workstream_id.as_ref() == Some(&self.place.workstream))
+            .for_each(|l| l.session_id = Some(id.to_string()));
+        self.shared.leads.update(cx, |q, cx| q.set(leads, cx));
     }
 
     fn sits(&self, cx: &App) -> bool {
@@ -790,8 +807,12 @@ impl SessionTab {
         }
     }
 
+    pub fn leads(&self) -> bool {
+        self.place.spec.lead
+    }
+
     pub fn emptied_lead(&self) -> bool {
-        self.place.spec.lead && self.place.spec.key.is_none()
+        self.leads() && self.place.spec.key.is_none()
     }
 
     fn seat_to_follow(&self, cx: &App) -> Option<String> {
@@ -879,14 +900,16 @@ impl SessionTab {
         self.reset(false, lead, window, cx);
         self.build(false, window, cx);
         (clearing.then)(self, window, cx);
-        let composer = self.composer(cx);
-        let unsent = (composer.as_ref()).is_some_and(|c| !c.read(cx).draft(cx).is_blank());
-        self.keep_dock(unsent, cx);
-        let Some(composer) = composer else {
+        let unsent = self.holds_draft(cx);
+        let docked = self.docked(cx);
+        // WHY: with nothing unsent the board's dock closes and gives its ask bar the keyboard.
+        if !unsent {
+            self.fold_dock(cx);
+        }
+        let Some(composer) = self.composer(cx) else {
             return;
         };
-        // WHY: with nothing unsent the board's dock closes and gives its ask bar the keyboard.
-        if clearing.focus && (unsent || !self.docked(cx)) {
+        if clearing.focus && (unsent || docked.is_none()) {
             composer.update(cx, |c, cx| c.focus(window, cx));
         }
         // WHY: a send reads this tab's picks, so it waits for this update to end.
@@ -912,18 +935,21 @@ impl SessionTab {
         self.lead_here(cx).map(|lead| lead.project_path.clone())
     }
 
-    fn docked(&self, cx: &App) -> bool {
-        let shown = self.shared.navigation.upgrade().zip(self.lead_project(cx));
-        shown.is_some_and(|(nav, project)| {
-            let nav = nav.read(cx);
-            nav.route == Route::project(&project) && nav.state.lead.expanded.contains(&project)
+    fn docked(&self, cx: &App) -> Option<String> {
+        let nav = self.shared.navigation.upgrade()?;
+        let nav = nav.read(cx);
+        self.lead_project(cx).filter(|project| {
+            nav.route == Route::project(project) && nav.state.lead.expanded.contains(project)
         })
     }
 
-    fn keep_dock(&self, open: bool, cx: &mut Context<Self>) {
-        let shown = self.shared.navigation.upgrade().zip(self.lead_project(cx));
-        if let Some((nav, project)) = shown {
-            cx.defer(move |cx| nav.update(cx, |n, cx| n.keep_lead_dock(&project, open, cx)));
+    fn fold_dock(&self, cx: &mut Context<Self>) {
+        let unseated = (self.lead_here(cx)).filter(|lead| lead.session_id.is_none());
+        let project = unseated.map(|lead| lead.project_path.clone());
+        if let Some((nav, project)) = self.shared.navigation.upgrade().zip(project) {
+            cx.defer(move |cx| {
+                nav.update(cx, |n, cx| n.set_lead_expanded(&project, false, cx));
+            });
         }
     }
 
@@ -935,7 +961,7 @@ impl SessionTab {
 
     pub fn holds_draft(&self, cx: &App) -> bool {
         self.composer(cx)
-            .is_none_or(|c| !c.read(cx).draft(cx).is_blank())
+            .is_none_or(|c| c.read(cx).holds_unsent(cx))
     }
 
     // WHY: an emptied tab in General opens the next Lead's chat itself, so the dock leaves it in place.
@@ -1121,7 +1147,21 @@ impl SessionTab {
     ) {
         self.attached = None;
         kinds::request(&self.place, Change::DropDocs(HANDOFF), cx);
+        let docked = self
+            .docked(cx)
+            .filter(|_| self.emptied_lead() && !row.session.lead);
+        if row.session.lead {
+            self.seat(&row.session.id, cx);
+        }
         self.bind(row, stream, true, window, cx);
+        if let Some((nav, project)) = self.shared.navigation.upgrade().zip(docked) {
+            let (workstream, tab) = (self.place.workstream.clone(), self.place.tab);
+            cx.defer(move |cx| {
+                nav.update(cx, |n, cx| {
+                    n.move_out_of_lead_dock(&project, &workstream, tab, cx)
+                });
+            });
+        }
     }
 
     fn bind(

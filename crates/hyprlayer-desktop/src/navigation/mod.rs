@@ -2203,13 +2203,14 @@ impl Navigation {
             return;
         };
         let started = (self.lead_for(&path, cx)).is_some_and(|l| l.session_id.is_some());
-        if !started && !self.state.lead.emptied.contains(&path) {
-            return;
-        }
         let expanded = matches!(
             self.lead_dock.read(cx).phase(),
             DockPhase::Open | DockPhase::Growing
         );
+        let shown = expanded && self.route.item().is_none();
+        if !started && !shown && !self.keeps_lead_draft(&path, cx) {
+            return;
+        }
         match (self.route.item(), self.lead_return.take()) {
             (None, Some(from)) if expanded => {
                 self.lead_go(DockEvent::Minimize, window, cx);
@@ -2236,7 +2237,7 @@ impl Navigation {
         }
     }
 
-    fn open_lead_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_lead_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.state.lead_panel_hidden {
             self.set_lead_panel_hidden(false, cx);
         }

@@ -44,6 +44,10 @@ pub trait TabKind: 'static {
         false
     }
 
+    fn holds_unsent(&self, _place: (&str, u32), _view: Option<&AnyView>, _cx: &App) -> bool {
+        false
+    }
+
     /// It became the focused pane's shown tab; whether its view took keyboard focus, which the
     /// shell keeps otherwise. Runs while `Navigation` renders.
     fn focus(&self, _view: &AnyView, _window: &mut Window, _cx: &mut App) -> bool {

@@ -1118,8 +1118,8 @@ impl Sidebar {
             t,
         );
         let id = SharedString::from(key.clone());
-        let el = row::row(id, t.ink, active, lambda, lines, t).on_click(move |_, _, cx| {
-            let _ = nav.update(cx, |this, cx| this.open_lead(&path, cx));
+        let el = row::row(id, t.ink, active, lambda, lines, t).on_click(move |_, window, cx| {
+            let _ = nav.update(cx, |this, cx| this.open_lead(&path, window, cx));
         });
         tracked(key.clone(), anchor(key, el, cx)).into_any_element()
     }
@@ -1829,9 +1829,12 @@ impl Navigation {
         }
     }
 
-    pub fn open_lead(&mut self, path: &str, cx: &mut Context<Self>) {
+    pub fn open_lead(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.go(Route::project(path), cx);
         cx.emit(NavEvent::ProjectClicked(path.to_string()));
+        if self.route == Route::project(path) && self.keeps_lead_draft(path, cx) {
+            self.open_lead_chat(window, cx);
+        }
     }
 
     pub fn toggle_pin(&mut self, id: &str, cx: &mut Context<Self>) {

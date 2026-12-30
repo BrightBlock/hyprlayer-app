@@ -471,6 +471,16 @@ impl Composer {
         }
     }
 
+    pub fn has_attachments(&self) -> bool {
+        !self.attachments.is_empty()
+    }
+
+    pub fn holds_unsent(&self, cx: &App) -> bool {
+        !self.text(cx).trim().is_empty()
+            || self.has_attachments()
+            || self.chips(cx).iter().any(|chip| !chip.suggested)
+    }
+
     pub fn keep_docs(&mut self, cx: &mut Context<Self>) {
         self.attachments = self.draft(cx).files;
         cx.notify();

@@ -746,7 +746,7 @@ impl Tour {
         let lead_expanded = project
             .as_deref()
             .zip(lead_view.as_ref())
-            .is_some_and(|(p, l)| nav.lead_expanded(p, l));
+            .is_some_and(|(p, l)| nav.lead_expanded(p, l, cx));
         let asking = nav.lead_asking(cx);
         let own = lead_view.as_ref().and_then(|l| l.workstream_id.clone());
         let listed = nav.workstreams.read(cx).last().is_some();

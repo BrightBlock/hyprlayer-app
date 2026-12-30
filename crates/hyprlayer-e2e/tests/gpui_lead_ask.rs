@@ -1185,7 +1185,7 @@ fn gpui_lead_ask() {
         .expect("set_binary_override");
     shell.nav({
         let project = project.clone();
-        move |nav, _, cx| nav.open_lead(&project, cx)
+        move |nav, window, cx| nav.open_lead(&project, window, cx)
     });
     shell.wait(SETTLE, |d| painted(d, "lead-dock-expand"));
     shell.click("lead-dock-expand");

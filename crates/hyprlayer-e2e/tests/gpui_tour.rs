@@ -556,7 +556,7 @@ fn gpui_tour() {
     let still_waiting = tour(&d_ws)["active"]["tryIt"] == json!("waiting");
     shell.nav({
         let project = project.clone();
-        move |nav, _, cx| nav.open_lead(&project, cx)
+        move |nav, window, cx| nav.open_lead(&project, window, cx)
     });
     let (opened_board, d_board) = shell.wait(SETTLE, |d| {
         d["shell"]["route"]["page"] == json!("board") && tour(d)["active"]["tryIt"] == json!("done")

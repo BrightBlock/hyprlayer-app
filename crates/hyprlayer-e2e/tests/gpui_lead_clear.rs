@@ -906,11 +906,7 @@ fn gpui_lead_clear_sends() {
 
     j.step("a kept draft's dock is minimized, the board is left and shown again, and the dock is opened");
     let draft = "E2E_BACK one\n- two";
-    pump(&mut shell, 2);
-    shell.click("composer:input");
-    type_lines(&mut shell, draft);
-    let confirmed = clear(&mut shell);
-    let (stays, _) = kept_in_dock(&mut shell, draft);
+    let kept = keep_draft(&mut shell, draft);
     shell.nav(|n, _, cx| n.go(Route::project(&orders), cx));
     shell.wait(SETTLE, |d| painted(d, "lead-dock"));
     shell.nav(|n, _, cx| n.go(Route::project(&shop), cx));
@@ -935,10 +931,121 @@ fn gpui_lead_clear_sends() {
     let got = said_to(&sandbox, &next);
     j.guard(
         "the draft is there each time, and the next Lead gets it as typed",
-        confirmed && stays && back && docked && again && got == [draft],
+        kept && back && docked && again && got == [draft],
         json!({
-            "confirmed": confirmed, "staysOpen": stays, "back": back, "docked": docked,
+            "kept": kept, "back": back, "docked": docked,
             "again": again, "got": got,
+        }),
+    );
+
+    j.step("a kept draft outlives the app, and a new Lead is asked from the ask bar");
+    let draft = "E2E_KEPT one\n- two";
+    let sitting = next;
+    let confirmed = keep_draft(&mut shell, draft);
+    let mut shell = shell.reopen(&io, &sandbox);
+    let closed = open_board(&mut shell, &shop) && lead(&shell.dump())["dock"] == "closed";
+    let holds = |d: &Value| lead(d)["dock"] == "open" && lead(d)["composer"] == draft;
+    let ways = ["chevron", "row", "shortcut"].map(|way| {
+        let went = match way {
+            "chevron" => {
+                shell.wait(SETTLE, |d| painted(d, "lead-dock-expand")).0
+                    && shell.click("lead-dock-expand")
+            }
+            "row" => shell.click(&format!("projects-lead:{shop}")),
+            _ => shell.chord("lead.open").1,
+        };
+        let up = shell.wait(SETTLE, holds).0;
+        pump(&mut shell, 1);
+        shell.click("lead-dock-minimize");
+        let down = shell.wait(SETTLE, |d| lead(d)["dock"] == "closed").0;
+        went && up && down
+    });
+    ask(&mut shell, "E2E_BAR");
+    let next = next_lead(&mut shell, &sitting);
+    j.alias(&next, "$LEAD_KEPT");
+    let (beside, _) = shell.wait(SETTLE, holds);
+    hearers(&mut shell, &io, &client, &lead_ws, "E2E_BAR");
+    pump(&mut shell, 1);
+    shell.key("enter");
+    hearers(&mut shell, &io, &client, &lead_ws, "E2E_KEPT");
+    let got = said_to(&sandbox, &next);
+    j.guard(
+        "the dock starts closed, every way in shows the draft, and the new Lead's chat holds it",
+        confirmed && closed && ways == [true; 3] && beside && got == ["E2E_BAR", draft],
+        json!({
+            "confirmed": confirmed, "closed": closed, "ways": ways, "beside": beside, "got": got,
+        }),
+    );
+
+    j.step("a kept draft is sent in Plan mode from the dock");
+    let sitting = next;
+    let confirmed = keep_draft(&mut shell, "E2E_PLAN");
+    let for_lead = lead(&shell.dump())["hint"] == LEAD_HINT;
+    let planned = composer_mode(&mut shell, "plan");
+    let (unhinted, _) = shell.wait(SETTLE, |d| lead(d)["hint"].is_null());
+    shell.click("composer:input");
+    shell.key("enter");
+    let (moved, d) = shell.wait(START, |d| {
+        d["shell"]["route"].to_string().contains(&lead_ws)
+            && tabs(d).any(|t| t["view"]["live"] == true)
+    });
+    let agent = (tabs(&d).find(|t| t["view"]["live"] == true))
+        .and_then(|t| t["key"].as_str())
+        .unwrap_or_default()
+        .to_string();
+    j.alias(&agent, "$PLANNER");
+    let ordinary = only(
+        &hearers(&mut shell, &io, &client, &lead_ws, "E2E_PLAN"),
+        false,
+    )
+    .is_some_and(|s| s.id == agent);
+    shell.nav(|n, _, cx| n.go(Route::project(&shop), cx));
+    let (asks, d) = shell.wait(SETTLE, |d| {
+        lead(d)["dock"] == "closed" && painted(d, "lead-dock-input")
+    });
+    let hidden = lead(&d)["composer"].is_null() && !painted(&d, "lead-dock-expand");
+    j.guard(
+        "it starts an agent in its own tab, and the dock goes back to the ask bar",
+        confirmed
+            && for_lead
+            && planned
+            && unhinted
+            && moved
+            && ordinary
+            && agent != sitting
+            && asks
+            && hidden,
+        json!({
+            "confirmed": confirmed, "hintInGeneral": for_lead, "planned": planned,
+            "noHintInPlan": unhinted, "moved": moved, "ordinary": ordinary, "asks": asks,
+            "hidden": hidden,
+        }),
+    );
+
+    j.step("the Lead is asked from the ask bar, cleared with nothing typed, and asked again");
+    ask(&mut shell, "E2E_FIRST");
+    let first_again = next_lead(&mut shell, &sitting);
+    j.alias(&first_again, "$LEAD_FIRST");
+    pump(&mut shell, 2);
+    let confirmed = clear(&mut shell);
+    let (bar, _) = shell.wait(SETTLE, |d| {
+        seated(d).is_none() && lead(d)["dock"] == "closed"
+    });
+    pump(&mut shell, 1);
+    shell.type_text("E2E_SECOND");
+    shell.key("enter");
+    let last = next_lead(&mut shell, &first_again);
+    j.alias(&last, "$LEAD_SECOND");
+    shell.wait(SETTLE, |d| lead(d)["dock"] == "open");
+    pump(&mut shell, 1);
+    shell.type_text("E2E_ON");
+    let (typed, d) = shell.wait(SETTLE, |d| lead(d)["composer"] == "E2E_ON");
+    j.guard(
+        "the keyboard goes to the ask bar and then to the new chat",
+        confirmed && bar && typed && lead(&d)["ask"] == "",
+        json!({
+            "confirmed": confirmed, "askBar": bar, "composer": lead(&d)["composer"],
+            "ask": lead(&d)["ask"],
         }),
     );
     shell.quit();
@@ -1107,6 +1214,13 @@ fn type_lines(shell: &mut Shell, typed: &str) {
 
 fn painted_as<'a>(d: &'a Value, prefix: &str) -> Option<&'a str> {
     (d["painted"].as_array().into_iter().flatten()).find_map(|id| id.as_str()?.strip_prefix(prefix))
+}
+
+fn keep_draft(shell: &mut Shell, draft: &str) -> bool {
+    pump(shell, 2);
+    shell.click("composer:input");
+    type_lines(shell, draft);
+    clear(shell) && kept_in_dock(shell, draft).0
 }
 
 fn kept_in_dock(shell: &mut Shell, draft: &str) -> (bool, String) {

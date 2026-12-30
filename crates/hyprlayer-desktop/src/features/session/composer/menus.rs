@@ -503,6 +503,7 @@ impl Composer {
         self.open = Popup::None;
         if self.session.is_none() {
             self.stage = stage;
+            self.follow_hint(window, cx);
             cx.emit(ComposerEvent::Mode(stage));
         }
         self.focus(window, cx);
