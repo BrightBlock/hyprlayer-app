@@ -214,6 +214,11 @@ impl Desktop {
             let (connection, io, bootstrap) = (connection.clone(), io.clone(), bootstrap.clone());
             cx.new(|cx| crate::state::merge_line::MergeLines::new(connection, io, bootstrap, cx))
         };
+        let host_stats = {
+            let (connection, io, visible) =
+                (connection.clone(), io.clone(), window.is_visible());
+            cx.new(|cx| crate::host_stats::HostStatsFeed::new(connection, io, visible, cx))
+        };
         let services = crate::services::Services::new(
             connection.clone(),
             io.clone(),
@@ -224,6 +229,7 @@ impl Desktop {
             ptys.clone(),
             settings,
             merge_lines,
+            host_stats.clone(),
         );
         cx.set_global(services.clone());
         crate::features::review::register_lifecycle(services.clone(), &config_dir, &host, &io, cx);
@@ -313,6 +319,11 @@ impl Desktop {
                     this.os = os;
                     this.restyle(cx);
                 }
+            }),
+            window.observe_window_visibility(move |visibility, _, cx| {
+                host_stats.update(cx, |h, cx| {
+                    h.set_window_visible(visibility.is_visible(), cx)
+                });
             }),
             // The user coming back is the strongest signal a retry is worth making (`reconnect.ts`).
             cx.observe_window_activation(window, |this, window, cx| {

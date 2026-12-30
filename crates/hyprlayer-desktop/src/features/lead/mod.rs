@@ -3,7 +3,7 @@
 
 pub(crate) mod dock;
 pub(crate) mod harness;
-mod meters;
+pub(crate) mod meters;
 mod panel;
 pub(crate) mod phase;
 pub(crate) mod reviews;

@@ -464,6 +464,8 @@ pub struct Navigation {
     pub(crate) tab_glides: bool,
     /// The status bar's session controls entity.
     pub session_controls: Entity<crate::features::statusbar::SessionControls>,
+    pub server_status: Entity<crate::features::statusbar::ServerStatus>,
+    pub server_popover: Entity<crate::features::statusbar::ServerPopover>,
     pub toast: Option<toast::Shown>,
     /// When the link dropped, for the bar's "offline · Ns".
     pub lost_at: Option<Instant>,
@@ -637,6 +639,14 @@ impl Navigation {
             let (nav, services, leads) = (cx.weak_entity(), services.clone(), leads.clone());
             cx.new(|cx| crate::features::statusbar::SessionControls::new(nav, services, leads, cx))
         };
+        let server_status = {
+            let (nav, services, hosts) = (cx.weak_entity(), services.clone(), hosts.clone());
+            cx.new(|cx| crate::features::statusbar::ServerStatus::new(nav, services, hosts, cx))
+        };
+        let server_popover = {
+            let (nav, services, hosts) = (cx.weak_entity(), services.clone(), hosts.clone());
+            cx.new(|cx| crate::features::statusbar::ServerPopover::new(nav, services, hosts, cx))
+        };
         let dashboard = dashboard::new(&connection, &io, &settings_store, &ptys, window, cx);
         let nav_entity = cx.entity();
         let subscriptions = vec![
@@ -687,6 +697,7 @@ impl Navigation {
                     this.pause_practice(cx);
                 }
                 this.status_open &= confirm.is_none();
+                this.sync_server_stats_poll(cx);
                 cx.notify();
             }),
             cx.observe(&updates, |this, updates, cx| {
@@ -874,6 +885,8 @@ impl Navigation {
             tab_activity_rev: 0,
             tabs_rev: 0,
             session_controls,
+            server_status,
+            server_popover,
             toast: None,
             lost_at: None,
             route_read: 0,
@@ -899,6 +912,7 @@ impl Navigation {
             _subscriptions: subscriptions,
         };
         this.init_library(window, cx);
+        this.sync_server_stats_poll(cx);
         if needs_legacy_browser_lookup(this.store.browser().as_deref()) {
             this.refresh_browsers(cx);
         }
@@ -1115,7 +1129,15 @@ impl Navigation {
         let mut next = self.store.toggles();
         change(&mut next);
         self.store.save_toggles(next);
+        self.sync_server_stats_poll(cx);
         cx.notify();
+    }
+
+    pub(crate) fn sync_server_stats_poll(&self, cx: &mut App) {
+        let active = self.store.toggles().server_stats && !self.hosts.read(cx).updating;
+        self.services
+            .host_stats
+            .update(cx, |h, cx| h.set_status_bar(active, cx));
     }
 
     fn settings_page(&mut self, cx: &mut Context<Self>) -> Entity<SettingsPage> {

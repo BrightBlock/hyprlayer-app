@@ -221,7 +221,7 @@ fn divider(t: Tokens) -> Div {
 pub(super) fn shrinks() -> gpui::StyleRefinement {
     gpui::StyleRefinement::default()
         .flex()
-        .min_w(zpx(30.))
+        .min_w(zpx(58.))
         .flex_shrink_1()
 }
 
@@ -1394,7 +1394,7 @@ impl SessionControls {
         let trigger = tracked(
             "status:model",
             bar_button("status:model", c.interactive, t.panel_2)
-                .min_w_0()
+                .min_w(zpx(58.))
                 .flex_shrink_1()
                 // `compact && "max-w-32"`: below 640 the bar gives the model 128px.
                 .when(self.props.compact, |el| el.max_w(zpx(128.)))

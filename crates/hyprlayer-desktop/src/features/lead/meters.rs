@@ -70,7 +70,7 @@ fn cache_bytes(stats: &HostStats) -> Option<f64> {
     (stats.memory_total > 0.0).then(|| (stats.memory_total - stats.memory_used - free).max(0.0))
 }
 
-fn percent_of(part: f64, whole: f64) -> f32 {
+pub fn percent_of(part: f64, whole: f64) -> f32 {
     ((part / whole) * 100.0).clamp(0.0, 100.0) as f32
 }
 
@@ -96,7 +96,7 @@ fn label(text: &'static str, cx: &App) -> gpui::Div {
 }
 
 fn meter_row(
-    id: &'static str,
+    id: String,
     name: &'static str,
     percent: f32,
     behind: Option<f32>,
@@ -164,6 +164,10 @@ fn sparkline(samples: &[f32], p: Palette) -> impl IntoElement {
 
 /// `HostMeters`, for a host whose CPU usage is known.
 pub fn host_meters(stats: &HostStats, cpu: f32, cx: &App) -> AnyElement {
+    host_meters_for("lead-host", stats, cpu, cx)
+}
+
+pub fn host_meters_for(prefix: &'static str, stats: &HostStats, cpu: f32, cx: &App) -> AnyElement {
     let p = Palette::current(cx);
     let t = tokens(cx);
     let per_core = stats
@@ -173,7 +177,7 @@ pub fn host_meters(stats: &HostStats, cpu: f32, cx: &App) -> AnyElement {
         .flex()
         .flex_col()
         .gap(zpx(6.0))
-        .child(meter_row("lead-host:cpu", "CPU", cpu, None, p, cx))
+        .child(meter_row(format!("{prefix}:cpu"), "CPU", cpu, None, p, cx))
         .child(sparkline(
             stats.cpu_history.as_deref().unwrap_or_default(),
             p,
@@ -198,7 +202,7 @@ pub fn host_meters(stats: &HostStats, cpu: f32, cx: &App) -> AnyElement {
             .flex_col()
             .gap(zpx(6.0))
             .child(meter_row(
-                "lead-host:memory",
+                format!("{prefix}:memory"),
                 "Memory",
                 percent,
                 behind,
@@ -241,7 +245,14 @@ pub fn host_meters(stats: &HostStats, cpu: f32, cx: &App) -> AnyElement {
             .flex()
             .flex_col()
             .gap(zpx(6.0))
-            .child(meter_row("lead-host:swap", "Swap", percent, None, p, cx))
+            .child(meter_row(
+                format!("{prefix}:swap"),
+                "Swap",
+                percent,
+                None,
+                p,
+                cx,
+            ))
             .child(
                 caption(cx).child(
                     div()
@@ -251,7 +262,7 @@ pub fn host_meters(stats: &HostStats, cpu: f32, cx: &App) -> AnyElement {
             )
     } else {
         div().child(tracked(
-            "lead-host:swap",
+            format!("{prefix}:swap"),
             div()
                 .relative()
                 .flex()

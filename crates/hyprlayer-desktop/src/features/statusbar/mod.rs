@@ -11,7 +11,7 @@ use hyprlayer_ui::button::{Variant, button};
 use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{Ground, Tokens, tokens};
-use hyprlayer_ui::track::{anchor, tracked};
+use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{Value, json};
 
@@ -24,19 +24,21 @@ mod breakdown;
 mod cluster;
 mod controls;
 mod goal_chip;
+mod server;
 
 pub use cluster::SessionControls;
 pub use goal_chip::GoalChip;
+pub use server::{ServerPopover, ServerStatus, ServerStatusProps};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Tone {
+pub(super) enum Tone {
     Ok,
     Warn,
     Bad,
 }
 
 impl Tone {
-    fn color(self, t: Tokens) -> Hsla {
+    pub(super) fn color(self, t: Tokens) -> Hsla {
         match self {
             Self::Ok => t.ok,
             Self::Warn => t.warn,
@@ -71,6 +73,7 @@ fn compact(n: u32) -> String {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Drops {
     Diff,
+    StatsCounts,
     Context,
     ServerLabel,
     Effort,
@@ -78,18 +81,23 @@ pub(super) enum Drops {
 
 impl Drops {
     /// The page width, in CSS px, below which the bar drops it.
-    fn below(self) -> f32 {
-        match self {
-            Self::Diff => 960.,
-            Self::Context => 780.,
-            Self::ServerLabel => 660.,
-            Self::Effort => 500.,
+    fn below(self, stats_on: bool) -> f32 {
+        match (self, stats_on) {
+            (Self::Diff, false) => 960.,
+            (Self::Diff, true) => 1080.,
+            (Self::StatsCounts, _) => 960.,
+            (Self::Context, false) => 780.,
+            (Self::Context, true) => 920.,
+            (Self::ServerLabel, false) => 660.,
+            (Self::ServerLabel, true) => 880.,
+            (Self::Effort, false) => 500.,
+            (Self::Effort, true) => 660.,
         }
     }
 }
 
 /// "offline · 12s", then a compact age past a minute.
-fn age(secs: u64) -> String {
+pub(super) fn age(secs: u64) -> String {
     match secs {
         0..60 => format!("{secs}s"),
         60..3600 => format!("{}m", secs / 60),
@@ -99,7 +107,19 @@ fn age(secs: u64) -> String {
 
 impl Navigation {
     pub(super) fn bar_shows(&self, item: Drops) -> bool {
-        self.page_width() >= item.below()
+        let stats_on = self.toggles().server_stats;
+        let has_controls = self.route.item().is_some();
+        if item == Drops::StatsCounts {
+            if self.compact() {
+                return false;
+            }
+            if !has_controls {
+                return true;
+            }
+        }
+        let scale = self.appearance.text_size.scale().max(1.0);
+        let room = self.page_width() / scale;
+        room >= item.below(stats_on)
     }
 
     fn server_label(&self, cx: &App) -> (String, Tone) {
@@ -193,7 +213,7 @@ impl Navigation {
 
     pub fn render_status_bar(
         &mut self,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let practice = self.in_practice(cx);
@@ -201,70 +221,26 @@ impl Navigation {
         let floor =
             (!practice && self.route.item().is_some() && crate::features::changes::shows(self))
                 .then(|| self.docked_aside_width());
-        let (label, tone) = self.server_label(cx);
-        let (updating, outdated) = {
+        let outdated = {
             let h = self.hosts.read(cx);
-            let outdated = !h.updating && h.link(cx).is_some_and(|l| l.outdated);
-            (h.updating, outdated)
-        };
-        let bar_button = |id: &'static str| {
-            div()
-                .id(id)
-                .relative()
-                .h(zpx(24.0))
-                .flex()
-                .items_center()
-                .rounded(zpx(3.0))
-                .cursor_pointer()
-                .text_color(t.ink_dim)
-                .hover(move |s| s.bg(t.panel_2).text_color(t.ink))
+            !h.updating && h.link(cx).is_some_and(|l| l.outdated)
         };
         let workstream = (!practice).then(|| self.scripts_workstream(cx)).flatten();
         let sessions = (!practice)
             .then(|| crate::features::session_extras::sessions::button(workstream.as_deref(), cx))
             .flatten();
-        let server_label = self.bar_shows(Drops::ServerLabel);
-        let server = tracked(
-            "status",
-            anchor(
-                "status",
-                bar_button("status")
-                    .px(zpx(6.0))
-                    .gap(zpx(6.0))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        // Disconnected, the server dialog says why and what to do.
-                        if this.connection.read(cx).client().is_none() {
-                            this.hosts.update(cx, |h, cx| h.show_dialog(cx));
-                            this.status_open = false;
-                        } else {
-                            this.status_open = !this.status_open;
-                            if this.status_open {
-                                this.hosts.update(cx, |h, cx| h.reload(cx));
-                            }
-                        }
-                        crate::features::session_extras::sessions::close(cx);
-                        cx.notify();
-                    }))
-                    .map(|el| {
-                        if updating {
-                            el.child(hyprlayer_ui::icon::spinner(Size::Xs, t.ink_dim))
-                        } else {
-                            el.child(
-                                div()
-                                    .text_color(match tone {
-                                        Tone::Ok => t.ink_dim,
-                                        Tone::Warn => t.warn,
-                                        Tone::Bad => t.bad_ink,
-                                    })
-                                    .child(icon(Key::Server, Size::Xs)),
-                            )
-                        }
-                    })
-                    .when(server_label, |el| el.child(label))
-                    .child(div().size(zpx(6.0)).rounded_full().bg(tone.color(t))),
-                cx,
-            ),
-        );
+        let stats_enabled = self.toggles().server_stats;
+        let server_props = ServerStatusProps {
+            show_label: self.bar_shows(Drops::ServerLabel),
+            show_counts: self.bar_shows(Drops::StatsCounts),
+            stats_enabled,
+            status_open: self.status_open,
+            practice,
+            lost_at: self.lost_at,
+        };
+        self.server_status
+            .update(cx, |s, cx| s.sync(server_props, cx));
+        let server = self.server_status.clone();
         // A pending update runs to the bar's right edge.
         let update = (outdated && !practice).then(|| {
             tracked(
@@ -301,9 +277,12 @@ impl Navigation {
                 c.render_items(self, cx)
             })
         });
-        let popover = self
-            .status_open
-            .then(|| self.render_server_popover(window, cx));
+        let popover = self.status_open.then(|| {
+            let stats_shown = stats_enabled && !practice;
+            self.server_popover
+                .update(cx, |p, cx| p.sync(stats_shown, cx));
+            self.server_popover.clone()
+        });
         tracked(
             "status-bar",
             div()
@@ -361,64 +340,17 @@ impl Navigation {
                         .child(div().flex().items_center().children(sessions).child(server))
                         .children(update),
                 ))
-                .children(
-                    popover.map(|p| {
-                        hyprlayer_ui::popover::layer(hyprlayer_ui::popover::Layer::Page, p)
-                    }),
-                ),
+                .children(popover.map(|p| {
+                    hyprlayer_ui::popover::layer(
+                        hyprlayer_ui::popover::Layer::Page,
+                        div()
+                            .absolute()
+                            .right(zpx(8.0))
+                            .bottom(zpx(38.0))
+                            .child(p),
+                    )
+                })),
         )
-    }
-
-    fn panel(t: Tokens) -> gpui::Div {
-        // Over the composer: a row's click must not also press what's under it.
-        div()
-            .occlude()
-            .absolute()
-            .right(zpx(8.0))
-            .bottom(zpx(32.0))
-            .w(zpx(320.0))
-            .p(zpx(10.0))
-            .rounded(zpx(5.0))
-            .border_1()
-            .border_color(t.edge)
-            .bg(t.panel)
-            .shadow_md()
-            .flex()
-            .flex_col()
-            .gap(zpx(6.0))
-            .typed(Type::Ui)
-            .text_color(t.ink)
-    }
-
-    /// `ServerMenu`, opened from the bar while connected.
-    fn render_server_popover(
-        &mut self,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let t = tokens(cx);
-        let worktrees = Self::worktree_count(&self.workstreams, cx);
-        let nav = cx.entity();
-        let menu = crate::features::hosts::menu::render(
-            &self.hosts,
-            worktrees,
-            move |cx| {
-                nav.update(cx, |n, cx| {
-                    n.status_open = false;
-                    n.open_settings(crate::features::settings::Section::Servers, None, cx);
-                })
-            },
-            cx,
-        );
-        tracked(
-            "status-popover",
-            Self::panel(t)
-                .w(zpx(306.0))
-                .p(zpx(6.0))
-                .bottom(zpx(38.0))
-                .child(menu),
-        )
-        .into_any_element()
     }
 
     /// The lost-link notice (`ServerDisconnectedNotice`) and the last action's toast.
@@ -513,7 +445,12 @@ impl Navigation {
 
     pub fn status_dump(&self, cx: &App) -> Value {
         let (label, tone) = self.server_label(cx);
-        json!({ "label": label, "tone": format!("{tone:?}").to_lowercase(), "popover": self.status_open })
+        json!({
+            "label": label,
+            "tone": format!("{tone:?}").to_lowercase(),
+            "popover": self.status_open,
+            "stats": self.server_status.read(cx).dump(cx),
+        })
     }
 }
 

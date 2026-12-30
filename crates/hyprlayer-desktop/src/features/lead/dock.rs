@@ -46,8 +46,6 @@ use crate::services::Services;
 use crate::tabs::kinds;
 use crate::tabs::tree::SESSION;
 
-/// `useHostStats`'s refetch interval.
-const HOST_POLL: Duration = Duration::from_secs(3);
 /// Where the open panel's top rests, in window px. Its top edge parts it from the board while it
 /// slides; at rest that edge sits clipped under the title bar's, which GPUI doesn't zoom.
 const REST_TOP: f32 = -1.0;
@@ -60,12 +58,6 @@ const RELISTS: usize = 10;
 pub struct Note {
     pub title: String,
     pub body: String,
-}
-
-struct HostPoll {
-    query: Entity<Query<(), HostStats>>,
-    _observe: Subscription,
-    _poll: Task<()>,
 }
 
 /// The Lead's tab view the dock shows, and the watch that re-renders the header as it changes.
@@ -96,7 +88,7 @@ pub struct LeadDock {
     /// The board and docked Lead dock's heights in window px, measured each prepaint.
     pub(crate) board_height: Rc<Cell<f32>>,
     dock_height: Rc<Cell<f32>>,
-    host: Option<HostPoll>,
+    host_observe: Option<Subscription>,
     chat: Option<Chat>,
     question: Option<Entity<Question>>,
     notes: HashMap<String, Note>,
@@ -113,10 +105,6 @@ pub struct LeadDock {
 struct ResizeLead;
 
 impl LeadDock {
-    pub fn stop_host(&mut self) {
-        self.host = None;
-    }
-
     pub fn note(&self, workstream: Option<&str>) -> Option<&Note> {
         self.notes.get(workstream?)
     }
@@ -429,7 +417,7 @@ impl LeadDockView {
     fn set_aside_project(&mut self, project: Option<String>, cx: &mut Context<Self>) {
         let changed = self.aside_project != project;
         self.aside_project = project;
-        if changed || (self.aside_project.is_some() && self.dock.host.is_none()) {
+        if changed || (self.aside_project.is_some() && self.dock.host_observe.is_none()) {
             self.sync_host_poll(cx);
         }
     }
@@ -449,7 +437,7 @@ impl LeadDockView {
         if board_panel || aside_panel {
             self.ensure_host_poll(cx);
         } else {
-            self.dock.stop_host();
+            self.stop_host_poll(cx);
         }
     }
 
@@ -500,7 +488,7 @@ impl LeadDockView {
                 self.sync_lead_phase(&project, &lead);
             }
             if self.props.lead_panel_hidden || !self.dock.mounted() {
-                self.dock.stop_host();
+                self.stop_host_poll(cx);
             }
             self.poke_sync(cx);
             cx.notify();
@@ -509,7 +497,7 @@ impl LeadDockView {
 
     /// Follows the shown project's lead queue, replacing any previous queue observer cleanly.
     pub(crate) fn follow_project(&mut self, project: Option<&str>, cx: &mut Context<Self>) {
-        self.dock.stop_host();
+        self.stop_host_poll(cx);
         (self.threads).update(cx, |threads, cx| threads.follow_project(project, cx));
         let Some(path) = project.map(str::to_string) else {
             self.lead_queue = None;
@@ -1593,42 +1581,32 @@ impl LeadDockView {
         .into_any_element()
     }
 
-    /// `useHostStats`: read every 3 s while the Host section shows.
     fn ensure_host_poll(&mut self, cx: &mut Context<Self>) {
-        if self.dock.host.is_some() {
-            return;
+        self.services
+            .host_stats
+            .update(cx, |h, cx| h.set_lead_panel(true, cx));
+        if self.dock.host_observe.is_none() {
+            let feed = self.services.host_stats.clone();
+            self.dock.host_observe = Some(cx.observe(&feed, |_, _, cx| cx.notify()));
         }
-        let (connection, io) = (self.services.connection.clone(), self.services.io.clone());
-        let read = fetch(|c: Arc<RpcClient>, ()| async move { c.host_stats().await });
-        let query = cx.new(|cx| Query::new((), &[], read, connection, io, cx));
-        let observe = cx.observe(&query, |_, _, cx| cx.notify());
-        let polled = query.downgrade();
-        let poll = cx.spawn(async move |_, cx| {
-            loop {
-                cx.background_executor().timer(HOST_POLL).await;
-                if polled.update(cx, |q, cx| q.invalidate(cx)).is_err() {
-                    return;
-                }
-            }
-        });
-        self.dock.host = Some(HostPoll {
-            query,
-            _observe: observe,
-            _poll: poll,
-        });
+    }
+
+    fn stop_host_poll(&mut self, cx: &mut Context<Self>) {
+        self.dock.host_observe = None;
+        self.services
+            .host_stats
+            .update(cx, |h, cx| h.set_lead_panel(false, cx));
     }
 
     pub(super) fn host_stats(&self, cx: &App) -> Option<HostStats> {
-        let host = self.dock.host.as_ref()?;
-        host.query.read(cx).last().cloned()
+        self.dock
+            .host_observe
+            .as_ref()
+            .and_then(|_| self.services.host_stats.read(cx).last(cx))
     }
 
     pub(super) fn host_dump(&self, cx: &App) -> serde_json::Value {
-        let stats = self
-            .dock
-            .host
-            .as_ref()
-            .and_then(|h| h.query.read(cx).last().cloned());
+        let stats = self.host_stats(cx);
         serde_json::json!(stats.map(|s| serde_json::json!({
             "cores": s.cpus,
             "meters": s.cpu_percent.is_some(),
