@@ -16,8 +16,8 @@ use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::navigation::{Navigation, Route};
 use hyprlayer_desktop::tabs::tree::{SESSION, TabSpec};
 use hyprlayer_e2e::agent_stub::{
-    McpDriver, agent_env, env_var, set_engine, set_level, stage_pty_hook_claude, tool_failed,
-    tool_text, update_settings,
+    McpDriver, agent_env, env_var, launch_log, set_engine, set_level, stage_pty_hook_claude,
+    tool_failed, tool_text, update_settings,
 };
 use hyprlayer_e2e::desktop::{Shell, notified, notified_since, painted};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
@@ -251,36 +251,53 @@ fn gpui_lead_ask() {
     let refusal = lead(&d_b)["error"].clone();
     let toast = |d: &Value| d["shell"]["toast"].clone();
     let on_screen_toast = toast(&d_refused);
-    let mut refused_after = |leave: &dyn Fn(&mut Navigation, &mut Context<Navigation>)| {
-        let back = open_board(&mut shell, &row_b, &project_b);
-        focus_ask(&mut shell);
-        let nav = shell
-            .cx
-            .read(|cx| shell.desktop.read(cx).navigation.clone());
-        let left = shell
-            .cx
-            .update_window(shell.window.into(), |_, window, cx| {
-                window.dispatch_keystroke(Keystroke::parse("enter").expect("a keystroke"), cx);
-                nav.update(cx, |n, cx| leave(n, cx));
-            });
-        let (toasted, d) = shell.wait(PAINT, |d| toast(d)["tone"] == "bad");
-        let same = toast(&d)["message"] == refusal["message"]
-            && toast(&d)["body"] == refusal["remedy"]
-            && refusal["remedy"].is_string();
-        shell.click("toast:dismiss");
-        let (dismissed, _) = shell.wait(PAINT, |d| toast(d).is_null());
-        back && left.is_ok() && toasted && same && dismissed
-    };
-    let from_other_board = refused_after(&|n, cx| n.go(Route::project(&project), cx));
-    let from_settings = refused_after(&|n, cx| n.go(Route::Settings, cx));
-    let lead_off = refused_after(&|n, cx| {
+    let refused_after =
+        |shell: &mut Shell, leave: &dyn Fn(&mut Navigation, &mut Context<Navigation>)| {
+            let back = open_board(shell, &row_b, &project_b);
+            focus_ask(shell);
+            let nav = shell
+                .cx
+                .read(|cx| shell.desktop.read(cx).navigation.clone());
+            let left = shell
+                .cx
+                .update_window(shell.window.into(), |_, window, cx| {
+                    window.dispatch_keystroke(Keystroke::parse("enter").expect("a keystroke"), cx);
+                    nav.update(cx, |n, cx| leave(n, cx));
+                });
+            let (toasted, d) = shell.wait(PAINT, |d| toast(d)["tone"] == "bad");
+            let same = toast(&d)["message"] == refusal["message"]
+                && toast(&d)["body"] == refusal["remedy"]
+                && refusal["remedy"].is_string();
+            shell.click("toast:dismiss");
+            let (dismissed, _) = shell.wait(PAINT, |d| toast(d).is_null());
+            back && left.is_ok() && toasted && same && dismissed
+        };
+    let from_other_board = refused_after(&mut shell, &|n, cx| n.go(Route::project(&project), cx));
+    let from_settings = refused_after(&mut shell, &|n, cx| n.go(Route::Settings, cx));
+    let pause_deadline = std::time::Instant::now() + PAINT;
+    while !shell.nav(|n, _, cx| {
+        let settled = n.leads.read(cx).settled();
+        if settled {
+            n.leads.update(cx, |q, cx| q.set_active(false, cx));
+        }
+        settled
+    }) && std::time::Instant::now() < pause_deadline
+    {
+        shell.wait(Duration::from_millis(50), |_| false);
+    }
+    let lead_off = refused_after(&mut shell, &|n, cx| {
         n.leads.update(cx, |q, cx| {
             let others = q.last().into_iter().flatten();
             let others = others.filter(|l| l.project_path != project_b).cloned();
             q.set(others.collect(), cx);
         })
     });
-    shell.nav(|n, _, cx| n.leads.update(cx, |q, cx| q.invalidate(cx)));
+    shell.nav(|n, _, cx| {
+        n.leads.update(cx, |q, cx| {
+            q.set_active(true, cx);
+            q.invalidate(cx);
+        })
+    });
     let back_on_b = open_board(&mut shell, &row_b, &project_b);
     let d_back = shell.dump();
     let kept_in_box = lead(&d_back)["ask"] == json!("E2E_DRAFT_B")
@@ -516,7 +533,7 @@ fn gpui_lead_ask() {
             )
             .await
     });
-    goal_stub::control(&sandbox, "hold", "");
+    goal_stub::control(&sandbox, "hold", "1");
     let validator_id = io.handle().block_on(async {
         let reply = step_mcp
             .call(
@@ -631,7 +648,7 @@ fn gpui_lead_ask() {
             .unwrap_or_default()
     });
 
-    goal_stub::control(&sandbox, "hold", "");
+    goal_stub::control(&sandbox, "hold", "1");
     let commit_id = io.handle().block_on(async {
         let reply = step_mcp
             .call(
@@ -960,20 +977,14 @@ fn gpui_lead_ask() {
         text(&parsed(&reply), "/terminalId")
     });
     j.alias(&pty_val_term, "$PTY_VAL");
+    let pty_val_stdin = launch_log(&sandbox, &pty_val_term).join("stdin.log");
     let pty_val_working = io.handle().block_on(async {
-        let deadline = std::time::Instant::now() + SETTLE;
-        while std::time::Instant::now() < deadline {
-            let idle = client
-                .list_pty_agents(Some(pty_val_ws.clone()))
-                .await
+        eventually(SETTLE, || {
+            std::fs::read_to_string(&pty_val_stdin)
                 .unwrap_or_default()
-                .into_iter()
-                .any(|a| a.terminal_id == pty_val_term && a.state == PtyAgentState::Idle);
-            if idle {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
+                .contains("\x1b[201~")
+        })
+        .await;
         let _ = client
             .terminal_write(pty_val_term.clone(), hyprlayer_e2e::keystrokes("\rhold\r"))
             .await;
