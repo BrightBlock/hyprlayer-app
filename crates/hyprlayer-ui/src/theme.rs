@@ -610,7 +610,21 @@ impl VoltSpec {
         let accent_soft = mix(accent, panel, 0.08);
         let ink_4 = c(self.ink_4);
         let light = c(self.shades.panel).l > c(self.ink).l;
-        let (diff_bg_alpha, diff_mark_alpha) = if light { (0.06, 0.12) } else { (0.11, 0.26) };
+        let (diff_add_bg, diff_add_mark, diff_del_bg, diff_del_mark) = if light {
+            (
+                c(0x3cd674).opacity(0.16),
+                c(0x3cd674).opacity(0.28),
+                c(0xff8086).opacity(0.16),
+                c(0xff8086).opacity(0.17),
+            )
+        } else {
+            (
+                c(self.ok).opacity(0.11),
+                c(self.ok).opacity(0.26),
+                c(self.bad).opacity(0.11),
+                c(self.bad).opacity(0.26),
+            )
+        };
         let stages = Stages {
             research: c(self.info),
             plan: c(self.plan),
@@ -625,10 +639,10 @@ impl VoltSpec {
         let tints = Tints {
             diff_add: c(self.diff_add),
             diff_del: c(self.diff_del),
-            diff_add_bg: c(self.ok).opacity(diff_bg_alpha),
-            diff_add_mark: c(self.ok).opacity(diff_mark_alpha),
-            diff_del_bg: c(self.bad).opacity(diff_bg_alpha),
-            diff_del_mark: c(self.bad).opacity(diff_mark_alpha),
+            diff_add_bg,
+            diff_add_mark,
+            diff_del_bg,
+            diff_del_mark,
             diff_add_bar: c(self.ok),
             diff_del_bar: c(self.bad),
             diff_line_number: if light {

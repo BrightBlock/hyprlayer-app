@@ -3,9 +3,9 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, Context, ElementId, Entity, Hsla, InteractiveElement as _, IntoElement,
+    App, Context, ElementId, Entity, HighlightStyle, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    WeakEntity, Window, div,
+    StyledText, WeakEntity, Window, div,
 };
 use hyprlayer_core::omarchy::OmarchyTheme;
 use hyprlayer_ui::scale::zpx;
@@ -78,65 +78,74 @@ impl Render for AppearanceTab {
             return div();
         };
         let show_omarchy = omarchy.is_some() || a.theme == ThemeMode::Omarchy;
-        let themes =
-            ThemeMode::ALL
-                .into_iter()
-                .filter(|m| show_omarchy || *m != ThemeMode::Omarchy)
-                .map(|mode| {
-                    let active = a.theme == mode;
-                    let suffix = (mode == ThemeMode::Omarchy).then(|| {
-                        omarchy
-                            .as_ref()
-                            .map_or("not detected".to_string(), |o| o.name.clone())
-                    });
-                    let nav = self.nav.clone();
-                    let id: SharedString = format!("settings:theme:{}", mode.id()).into();
-                    tracked(
-                        id.clone(),
-                        div()
-                            .id(ElementId::Name(id))
-                            .relative()
-                            .flex()
-                            .items_center()
-                            .gap(zpx(12.0))
-                            .px(zpx(12.0))
-                            .py(zpx(8.0))
-                            .rounded(zpx(6.0))
-                            .border_1()
-                            .typed(Type::Body)
-                            .cursor_pointer()
-                            .map(|el| {
-                                if active {
-                                    el.border_color(t.accent).bg(t.panel_2).text_color(t.ink)
-                                } else {
-                                    el.border_color(t.edge)
-                                        .text_color(t.ink_dim)
-                                        .hover(move |s| s.bg(t.edge.opacity(0.6)).text_color(t.ink))
-                                }
-                            })
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_none()
-                                    .overflow_hidden()
-                                    .rounded(zpx(4.0))
-                                    .border_1()
-                                    .border_color(t.edge)
-                                    .children(
-                                        swatch(mode, a.volt_tone, os, omarchy.as_ref())
-                                            .map(|c| div().size(zpx(20.0)).bg(c)),
-                                    ),
-                            )
-                            .child(div().truncate().child(mode.label()).when_some(
-                                suffix,
-                                |el, s| {
-                                    el.child(div().text_color(t.ink_dim).child(format!(" {s}")))
-                                        .flex()
-                                },
-                            ))
-                            .on_click(move |_, _, cx| set(&nav, |a| a.set_theme(mode), cx)),
-                    )
+        let themes = ThemeMode::ALL
+            .into_iter()
+            .filter(|m| show_omarchy || *m != ThemeMode::Omarchy)
+            .map(|mode| {
+                let active = a.theme == mode;
+                let suffix = (mode == ThemeMode::Omarchy).then(|| {
+                    omarchy
+                        .as_ref()
+                        .map_or("not detected".to_string(), |o| o.name.clone())
                 });
+                let label = match suffix {
+                    Some(s) => {
+                        let head = mode.label();
+                        let text = format!("{head} {s}");
+                        let range = head.len()..text.len();
+                        StyledText::new(text).with_highlights([(
+                            range,
+                            HighlightStyle {
+                                color: Some(t.ink_dim),
+                                ..Default::default()
+                            },
+                        )])
+                    }
+                    None => StyledText::new(mode.label()),
+                };
+                let nav = self.nav.clone();
+                let id: SharedString = format!("settings:theme:{}", mode.id()).into();
+                tracked(
+                    id.clone(),
+                    div()
+                        .id(ElementId::Name(id))
+                        .relative()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(zpx(12.0))
+                        .px(zpx(12.0))
+                        .py(zpx(8.0))
+                        .rounded(zpx(6.0))
+                        .border_1()
+                        .typed(Type::Body)
+                        .cursor_pointer()
+                        .map(|el| {
+                            if active {
+                                el.border_color(t.accent).bg(t.panel_2).text_color(t.ink)
+                            } else {
+                                el.border_color(t.edge)
+                                    .text_color(t.ink_dim)
+                                    .hover(move |s| s.bg(t.edge.opacity(0.6)).text_color(t.ink))
+                            }
+                        })
+                        .child(
+                            div()
+                                .flex()
+                                .flex_none()
+                                .overflow_hidden()
+                                .rounded(zpx(4.0))
+                                .border_1()
+                                .border_color(t.edge)
+                                .children(
+                                    swatch(mode, a.volt_tone, os, omarchy.as_ref())
+                                        .map(|c| div().size(zpx(20.0)).bg(c)),
+                                ),
+                        )
+                        .child(div().flex_1().min_w_0().truncate().child(label))
+                        .on_click(move |_, _, cx| set(&nav, |a| a.set_theme(mode), cx)),
+                )
+            });
 
         let nav = self.nav.clone();
         let volt_tones: Vec<(&str, &str)> = VoltTone::ALL
