@@ -6,8 +6,8 @@ use std::time::Duration;
 use tokio::sync::{broadcast, mpsc, oneshot};
 
 use hyprlayer_models::{
-    ClientRef, ContextBreakdown, CutBy, GoalStatus, RevisedTurn, RuntimeEvent, SessionOrigin,
-    SessionTurns, UiRequest,
+    ClientRef, ContextBreakdown, CutBy, GoalStatus, RevisedTurn, RuntimeEvent, SessionTurns,
+    UiRequest,
     session::{PriorTurns, WITHDRAWN},
 };
 
@@ -669,8 +669,6 @@ async fn run(
 struct ActorState {
     session_id: String,
     workstream_id: String,
-    /// An agent spawned it: its asks are announced server-side, since its tab may never have attached.
-    agent_spawned: bool,
     db: Arc<Db>,
     events: broadcast::Sender<RuntimeEvent>,
     ingress_sender: Ingress,
@@ -776,26 +774,18 @@ impl ActorState {
         let handle = db.clone();
         let read = blocking(move || {
             let seq = handle.next_session_seq(&sid)?;
-            let (workstream_id, agent_spawned) = handle
+            let workstream_id = handle
                 .get_session(&sid)?
-                .map(|s| (s.workstream_id, s.origin == SessionOrigin::Agent))
+                .map(|s| s.workstream_id)
                 .unwrap_or_default();
             let (rev, reset_rev) = handle.session_rev(&sid)?;
             let snapshot = handle.session_actor_state(&sid)?;
             let context = handle.session_context(&sid)?;
-            Ok((
-                seq,
-                workstream_id,
-                agent_spawned,
-                rev,
-                reset_rev,
-                snapshot,
-                context,
-            ))
+            Ok((seq, workstream_id, rev, reset_rev, snapshot, context))
         })
         .await;
-        let (seq, workstream_id, agent_spawned, rev, reset_rev, snapshot, context) =
-            read.unwrap_or((0, String::new(), false, 0, 0, None, None));
+        let (seq, workstream_id, rev, reset_rev, snapshot, context) =
+            read.unwrap_or((0, String::new(), 0, 0, None, None));
         let snapshot = snapshot
             .and_then(|json| serde_json::from_str::<RevSnapshot>(&json).ok())
             .filter(|snapshot| snapshot.rev == rev)
@@ -808,7 +798,6 @@ impl ActorState {
         Self {
             session_id,
             workstream_id,
-            agent_spawned,
             db,
             events,
             ingress_sender,
@@ -1572,9 +1561,7 @@ impl ActorState {
             });
         }
         self.announce_working_if_flipped(was_working);
-        if self.agent_spawned {
-            self.announce_ask(&event);
-        }
+        self.announce_ask(&event);
 
         self.track_in_flight(&event, &author);
         self.track_compaction(&event);
@@ -2110,7 +2097,6 @@ impl ActorState {
 }
 
 impl ActorState {
-    /// Tells every announced desktop an agent-spawned session is asking; a desktop streaming it skips this.
     fn announce_ask(&self, event: &SessionEvent) {
         let (need, body) = match event {
             SessionEvent::PermissionAsk {

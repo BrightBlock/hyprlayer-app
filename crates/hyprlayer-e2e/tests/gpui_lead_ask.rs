@@ -1260,6 +1260,121 @@ fn gpui_lead_ask() {
         json!({ "state": d["session"]["state"], "ask": d["session"]["pendingPermission"] }),
     );
 
+    j.step("after a relaunch, an ask from an agent the person started posts once whether or not its chat was opened, and so does the Lead's question before its panel was");
+    shell.set_active(true);
+    shell = shell.reopen(&io, &sandbox);
+    shell.wait(SETTLE, |d| d["connection"]["state"] == "connected");
+    shell.nav(|n, _, cx| n.go(Route::Home, cx));
+    shell.set_active(true);
+    let own_ws = io
+        .handle()
+        .block_on(create_workstream(&mut j, &client, &project, "Own"));
+    let own_ws = text(&own_ws, "/item/id");
+    j.alias(&own_ws, "$OWN");
+    // WHY: a second notice for the same ask would trail the first.
+    let posts = |shell: &mut Shell, from: usize| {
+        shell.wait(SETTLE, |d| notified(d).len() > from);
+        shell.wait(Duration::from_secs(2), |_| false);
+        notified_since(&shell.dump(), from)
+    };
+    let from = notified(&shell.dump()).len();
+    let own = io.handle().block_on(async {
+        let (sess, _, stream, events) = client
+            .start_stage_session_stream(
+                own_ws.clone(),
+                Stage::General,
+                "E2E_OWN".into(),
+                vec![],
+                StreamStartOpts {
+                    harness: Some(Harness::Claude),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("start the person's session");
+        goal_stub::control_for(&sandbox, &sess.id, "ask", "");
+        client
+            .launch_and_converse(sess.id.clone())
+            .await
+            .expect("launch the person's session");
+        let _ = client.cancel_stream(stream).await;
+        drop(events);
+        sess.id
+    });
+    j.alias(&own, "$OWN_SESSION");
+    let unopened = posts(&mut shell, from);
+    let (tab_ws, tab_key) = (own_ws.clone(), own.clone());
+    shell.nav(move |n, _, cx| n.open_tab(&tab_ws, TabSpec::keyed(SESSION, tab_key, "own"), cx));
+    let (asking, d) = shell.wait(SETTLE, |d| {
+        d["session"]["id"] == json!(own) && painted(d, &allow(d))
+    });
+    shell.click(&allow(&d));
+    let (settled, _) = shell.wait(SETTLE, |d| {
+        d["session"]["pendingPermission"].is_null() && d["session"]["streaming"] == false
+    });
+    let ask_again = |marker: &str| {
+        io.handle()
+            .block_on(client.send_user_message(
+                own.clone(),
+                marker.into(),
+                Vec::new(),
+                None,
+                None,
+                None,
+            ))
+            .is_ok()
+    };
+    shell.nav(|n, _, cx| n.go(Route::Home, cx));
+    let from = notified(&shell.dump()).len();
+    let sent = ask_again("E2E_OWN_AGAIN");
+    let opened = posts(&mut shell, from);
+    let from = notified(&shell.dump()).len();
+    goal_stub::control_for(&sandbox, &session, "ask-question", "");
+    let lead_sent = io
+        .handle()
+        .block_on(client.send_user_message(
+            session.clone(),
+            "E2E_LEAD_UNOPENED".into(),
+            Vec::new(),
+            None,
+            None,
+            None,
+        ))
+        .is_ok();
+    let lead_posts = posts(&mut shell, from);
+    goal_stub::clear_for(&sandbox, &session, "ask-question");
+    let title = lead_posts
+        .first()
+        .map(|(t, _)| t.clone())
+        .unwrap_or_default();
+    shell.click_notification(&title);
+    let (_, d) = shell.wait(SETTLE, |d| option(d).is_some());
+    let picked = option(&d).unwrap_or_default();
+    shell.click(&picked);
+    shell.click(&picked.replace("option:0", "submit"));
+    let (answered, _) = shell.wait(SETTLE, |d| option(d).is_none());
+    let _ = io.handle().block_on(client.kill_session(own.clone()));
+    let _ = io.handle().block_on(j.call(
+        &client,
+        Request::ArchiveWorkstream {
+            id: own_ws.clone(),
+            skip_scripts: true,
+        },
+    ));
+    let own_ask = |body: &str| [pair("Own: Goal E2E needs permission", body)];
+    j.guard(
+        "each ask posts exactly one notice: the chat never opened, the chat open but out of view, the Lead's panel never opened",
+        unopened == own_ask("Bash echo hi")
+            && asking
+            && settled
+            && sent
+            && opened == own_ask("Bash · echo hi")
+            && lead_sent
+            && answered
+            && matches!(lead_posts.as_slice(), [(title, body)] if title.ends_with(" has a question") && body == "Ship it?"),
+        json!({ "unopened": unopened, "asking": asking, "settled": settled, "opened": opened, "lead": lead_posts, "answered": answered }),
+    );
+
     j.step("when the Lead cannot relaunch, the dock shows why");
     let broken = sandbox.root.join("missing-claude-binary");
     io.handle()

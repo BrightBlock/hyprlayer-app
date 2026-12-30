@@ -444,6 +444,38 @@
       "guards": [
         {
           "evidence": {
+            "answered": true,
+            "asking": true,
+            "lead": [
+              [
+                "Lead Engineer: Goal E2E has a question",
+                "Ship it?"
+              ]
+            ],
+            "opened": [
+              [
+                "Own: Goal E2E needs permission",
+                "Bash · echo hi"
+              ]
+            ],
+            "settled": true,
+            "unopened": [
+              [
+                "Own: Goal E2E needs permission",
+                "Bash echo hi"
+              ]
+            ]
+          },
+          "guard": "each ask posts exactly one notice: the chat never opened, the chat open but out of view, the Lead's panel never opened",
+          "ok": true
+        }
+      ],
+      "step": "after a relaunch, an ask from an agent the person started posts once whether or not its chat was opened, and so does the Lead's question before its panel was"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "hasBody": true,
             "title": "Lead couldn't relaunch"
           },
@@ -460,7 +492,7 @@
             "ask": "E2E_AFTER",
             "ended": true,
             "restored": true,
-            "rows": 18
+            "rows": 20
           },
           "guard": "the expanded dock shows the ended Lead's transcript, not a spinner, and typing stayed in the ask bar",
           "ok": true

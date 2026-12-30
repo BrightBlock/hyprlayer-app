@@ -1707,11 +1707,7 @@ impl PtyAgents {
         }
     }
 
-    /// An agent-spawned PTY may sit in a tab no desktop has shown, so no runtime there notifies (F20's remedy).
     fn notify_asking(&self, agent: &PtyAgent) {
-        if agent.spawned_by.is_none() {
-            return;
-        }
         let asked = agent.activity.as_deref().unwrap_or_default();
         let question = (asked.strip_prefix("AskUserQuestion").map(str::trim))
             .or((agent.state == PtyAgentState::AwaitingQuestion).then_some(""));

@@ -197,7 +197,6 @@ impl TerminalView {
         kinds::request(place, Change::Close, cx);
     }
 
-    /// `maybeNotifyBlocked`: only for a tab's agent, with the window out of focus.
     fn notify_blocked(&self, engine: &str, need: Need, what: &str, cx: &mut App) {
         let Some(place) = &self.place else {
             return;
@@ -205,7 +204,10 @@ impl TerminalView {
         let Some(services) = cx.try_global::<crate::services::Services>() else {
             return;
         };
-        if notifications::window_active(cx) {
+        let shown = (cx.try_global::<ShellServices>())
+            .and_then(|s| s.nav.upgrade())
+            .is_some_and(|n| n.read(cx).shows(&place.workstream, place.tab, cx));
+        if notifications::window_active(cx) && shown {
             return;
         }
         let settings = services.app_settings(cx);

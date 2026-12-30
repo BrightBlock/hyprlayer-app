@@ -17,7 +17,7 @@ use crate::navigation::{Navigation, Route};
 use crate::notifications::{self, Source};
 use crate::notify::{About, Target};
 use crate::tabs::seed::{pty_tab, running};
-use crate::tabs::tree::{SESSION, TabSpec};
+use crate::tabs::tree::{LEAD_CHAT, SESSION, TabSpec};
 
 /// The last change per live goal, so a notice reads one transition.
 #[derive(Default)]
@@ -60,10 +60,15 @@ impl Navigation {
                         ..
                     },
             } => {
-                // The desktop streaming the session, or bound to the terminal, notifies on its own.
+                // WHY: a view posts its own asks, and one on screen may still be attaching.
                 let own = session_id.as_deref().is_some_and(|s| self.streams(s, cx))
-                    || terminal_id.as_deref().is_some_and(|t| self.binds(t, cx));
-                if !own {
+                    || terminal_id.as_deref().is_some_and(|t| self.binds(t, cx))
+                    || (session_id.as_deref().or(terminal_id.as_deref()))
+                        .is_some_and(|id| self.on_screen(id, workstream_id, cx));
+                let settings = self.services.settings.read(cx).view();
+                let muted = terminal_id.is_some()
+                    && settings.is_some_and(|s| !s.multiplexer.notify_on_blocked);
+                if !own && !muted {
                     let about = (session_id
                         .clone()
                         .map(|session_id| About::Session { session_id }))
@@ -104,7 +109,7 @@ impl Navigation {
         let Some((title, body)) = found.filter(|_| !auto_allowed) else {
             return;
         };
-        if self.session_visible(session, workstream, cx) {
+        if self.on_screen(session, workstream, cx) {
             return;
         }
         let Some(ws) = self.workstream(workstream, cx) else {
@@ -130,17 +135,24 @@ impl Navigation {
         notifications::from_workstream(settings.as_ref(), from, &title, body, cx);
     }
 
-    /// `isSessionVisible`: the window has focus and a shown tab of the workstream holds it.
-    fn session_visible(&self, session: &str, workstream: &str, cx: &App) -> bool {
-        notifications::window_active(cx)
-            && (self.state.tabs.get(workstream).is_some_and(|tabs| {
-                tabs.tabs.iter().any(|tab| {
-                    tab.spec.kind == SESSION
-                        && tab.spec.key.as_deref() == Some(session)
-                        && self.shows(workstream, tab.id, cx)
+    fn on_screen(&self, id: &str, workstream: &str, cx: &App) -> bool {
+        let in_tab = || {
+            (self.state.tabs.get(workstream).into_iter())
+                .flat_map(|t| &t.tabs)
+                .any(|t| running(&t.spec) == Some(id) && self.shows(workstream, t.id, cx))
+        };
+        let in_panel = || {
+            self.shows(workstream, LEAD_CHAT, cx)
+                && (self.leads.read(cx).last().into_iter().flatten()).any(|l| {
+                    l.workstream_id.as_deref() == Some(workstream)
+                        && l.session_id.as_deref() == Some(id)
                 })
-            }) || (self.lead_main_view(cx).and_then(|v| SessionTab::of(&v)))
-                .is_some_and(|chat| chat.read(cx).session_id() == Some(session)))
+        };
+        let in_past = || {
+            (self.lead_main_view(cx).and_then(|v| SessionTab::of(&v)))
+                .is_some_and(|chat| chat.read(cx).session_id() == Some(id))
+        };
+        notifications::window_active(cx) && (in_tab() || in_panel() || in_past())
     }
 
     /// `isStreamingSession`: an open model of it, in a tab or the Lead's dock.

@@ -947,9 +947,9 @@ asking its user something. `read_terminal(&AgentIdentity, &str, u32) -> String` 
 last lines (at most 500) of a PTY agent's scrollback with escape sequences stripped.
 `wait_pty_agent(&AgentIdentity, &str, WaitUntil, u32) -> WaitOutcome` is `wait_session`
 over a hooked agent's folded state; an unhooked one is refused. `interrupt_pty_agent` writes
-Esc into a descendant PTY agent and `kill_pty_agent` closes its terminal. When an
-agent-spawned PTY starts asking (permission or question), the registry sends
-`UiRequested { Notify { terminal_id } }`, since no desktop may have its tab shown. `start_goal(&AgentIdentity,
+Esc into a descendant PTY agent and `kill_pty_agent` closes its terminal. When a
+PTY agent starts asking (permission or question), the registry sends
+`UiRequested { Notify { terminal_id } }`; a desktop with its terminal open notifies by itself and skips it. `start_goal(&AgentIdentity,
 StartGoalRequest) -> Goal` runs a goal on the caller or a descendant, or on a new session
 under the spawn checks with origin `agent`. `reveal(&AgentIdentity, RevealTarget)` sends
 `UiRequested { Reveal }` for the caller's workstream. The `agent_breadth` E2E scenario is
