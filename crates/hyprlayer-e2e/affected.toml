@@ -87,7 +87,7 @@
 "crates/hyprlayer-desktop/src/features/plan/*" = ["gpui_agent_tab", "gpui_goal_start", "gpui_plan", "gpui_ready_validate", "gpui_session", "gpui_action_starts"]
 "crates/hyprlayer-desktop/src/features/goals/*" = ["gpui_agent_tab", "gpui_goal_card", "gpui_goal_start", "gpui_plan", "gpui_ready_validate"]
 "crates/hyprlayer-desktop/src/features/archive/*" = ["gpui_archive", "gpui_dashboard", "gpui_board_lead"]
-"crates/hyprlayer-desktop/src/features/search/*" = ["gpui_settings", "gpui_workstreams", "gpui_dashboard", "gpui_doc_preview"]
+"crates/hyprlayer-desktop/src/features/search/*" = ["gpui_settings", "gpui_workstreams", "gpui_dashboard", "gpui_doc_preview", "gpui_lead_clear"]
 # the tab strip's new-agent menu lists cli_agents.rs's resolved engines
 "crates/hyprlayer-desktop/src/features/settings/*" = ["gpui_open_in", "gpui_quick_settings", "gpui_settings", "gpui_system", "gpui_workshop", "gpui_agent_tab", "gpui_updates", "gpui_whats_new", "gpui_sign_in_focus", "gpui_archive_on_merge", "gpui_lead_codex_sign_in"]
 "crates/hyprlayer-desktop/src/catalog.rs" = ["@workstream_page", "gpui_settings", "gpui_sign_in_focus"]

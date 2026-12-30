@@ -231,6 +231,46 @@ pub fn dirname(path: &str) -> &str {
     path.rsplit_once(['/', '\\']).map_or("", |(dir, _)| dir)
 }
 
+fn project_base_name<'a>(
+    projects: &'a [hyprlayer_core::runtime::projects::ProjectView],
+    path: &'a str,
+) -> &'a str {
+    projects
+        .iter()
+        .find(|p| p.path == path)
+        .map(|p| p.mapped_name.as_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| basename(path.trim_end_matches(['/', '\\'])))
+}
+
+fn parent_folder(path: &str) -> Option<&str> {
+    let trimmed = path.trim_end_matches(['/', '\\']);
+    let parent = dirname(trimmed).trim_end_matches(['/', '\\']);
+    let name = basename(parent);
+    (!name.is_empty()).then_some(name)
+}
+
+pub fn project_name(
+    projects: &[hyprlayer_core::runtime::projects::ProjectView],
+    path: &str,
+) -> String {
+    let base = project_base_name(projects, path);
+    let duplicate = projects.iter().any(|p| {
+        p.path != path && {
+            let other = if p.mapped_name.is_empty() {
+                basename(p.path.trim_end_matches(['/', '\\']))
+            } else {
+                p.mapped_name.as_str()
+            };
+            other == base
+        }
+    });
+    match duplicate.then(|| parent_folder(path)).flatten() {
+        Some(parent) => format!("{parent}/{base}"),
+        None => base.to_string(),
+    }
+}
+
 /// Human-readable title derived from a thoughts doc path (`YYYY-MM-DD-foo-bar.md` -> `foo bar`).
 pub fn doc_title(path: &str) -> String {
     static DATE: LazyLock<Regex> =
@@ -295,6 +335,20 @@ pub fn stage_label(stage: hyprlayer_core::Stage) -> &'static str {
         hyprlayer_core::Stage::Ship => "Ship",
         hyprlayer_core::Stage::Revise => "Revise",
         hyprlayer_core::Stage::General => "General",
+    }
+}
+
+pub fn stage_color(stage: hyprlayer_core::Stage, t: &hyprlayer_ui::theme::Tokens) -> gpui::Hsla {
+    let s = &t.stages;
+    match stage {
+        hyprlayer_core::Stage::General => s.working,
+        hyprlayer_core::Stage::Research => s.research,
+        hyprlayer_core::Stage::Plan => s.plan,
+        hyprlayer_core::Stage::Implement => s.implement,
+        hyprlayer_core::Stage::Validate => s.validate,
+        hyprlayer_core::Stage::Commit => s.commit,
+        hyprlayer_core::Stage::Ship => s.ship,
+        hyprlayer_core::Stage::Revise => s.revise,
     }
 }
 

@@ -31,7 +31,7 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{Value, json};
 
 use crate::error::UiError;
-use crate::format::{basename, compact_age_at, now_ms, plural};
+use crate::format::{compact_age_at, now_ms, plural};
 use crate::navigation::{Navigation, Overlay, Route};
 
 const DAY_MS: f64 = 86_400_000.0;
@@ -471,13 +471,11 @@ impl ArchivePanel {
     fn rows(&self, nav: &Navigation, cx: &App) -> Vec<ArchiveRow> {
         let q = self.filter.read(cx).value().to_string();
         let work = &nav.archive_work;
+        let projects = nav.projects(cx).unwrap_or(&[]);
         work.shown(nav.archived.read(cx).last().map_or(&[], |l| l.as_slice()))
             .into_iter()
             .filter_map(|a| {
-                let project = nav
-                    .project(&a.item.project_path, cx)
-                    .map(|p| p.mapped_name)
-                    .unwrap_or_else(|| basename(&a.item.project_path).to_string());
+                let project = crate::format::project_name(projects, &a.item.project_path);
                 matches(&a, &project, &q, self.merged_only).then(|| ArchiveRow {
                     work: work.row(&a.item.id),
                     view: a,

@@ -473,20 +473,6 @@ pub(crate) fn running_agents(nav: &Navigation, cx: &App) -> Option<usize> {
     Some(fleet::fold(views, &open, ptys, registry).counts.running)
 }
 
-fn stage_color(stage: Stage, t: &Tokens) -> Hsla {
-    let s = &t.stages;
-    match stage {
-        Stage::General => s.working,
-        Stage::Research => s.research,
-        Stage::Plan => s.plan,
-        Stage::Implement => s.implement,
-        Stage::Validate => s.validate,
-        Stage::Commit => s.commit,
-        Stage::Ship => s.ship,
-        Stage::Revise => s.revise,
-    }
-}
-
 fn color(tone: Tone, t: &Tokens) -> Hsla {
     match tone {
         Tone::Edge => t.edge,
@@ -494,7 +480,7 @@ fn color(tone: Tone, t: &Tokens) -> Hsla {
         Tone::Attention => t.attention,
         Tone::Ok => t.ok,
         Tone::Bad => t.bad,
-        Tone::Stage(stage) => stage_color(stage, t),
+        Tone::Stage(stage) => crate::format::stage_color(stage, t),
     }
 }
 
@@ -1030,7 +1016,7 @@ impl Dashboard {
 
     fn agent_card(&self, card: &Card, t: Tokens) -> AnyElement {
         let key = format!("dashboard:live:{}", card.id);
-        let stage = stage_color(card.stage, &t);
+        let stage = crate::format::stage_color(card.stage, &t);
         let detail = match &card.detail {
             Detail::Diff {
                 additions,

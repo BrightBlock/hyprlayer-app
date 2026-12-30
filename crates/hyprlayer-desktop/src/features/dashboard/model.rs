@@ -233,7 +233,7 @@ pub fn build(i: &Inputs) -> Home {
         loading,
         &running_stages(&fleet.live),
     );
-    let project = |path: &str| project_name(i.projects, path);
+    let project = |path: &str| crate::format::project_name(i.projects, path);
     let docs = i.docs.map_or(&[][..], |d| d.items.as_slice());
     let documents = i.docs.map_or(0, |d| d.total);
     let pills = Pills {
@@ -377,15 +377,6 @@ fn running_stages<'a>(live: &[FleetItem<'a>]) -> Vec<&'a str> {
             }
             out
         })
-}
-
-fn project_name(projects: &[ProjectView], path: &str) -> String {
-    projects
-        .iter()
-        .find(|p| p.path == path)
-        .map(|p| p.mapped_name.clone())
-        .or_else(|| path.rsplit(['/', '\\']).next().map(str::to_string))
-        .unwrap_or_else(|| path.to_string())
 }
 
 /// `liveTone`: (dot, pulse, border).

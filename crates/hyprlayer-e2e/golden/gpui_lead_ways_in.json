@@ -225,6 +225,98 @@
         }
       ],
       "step": "a past Lead's chat is read while a newer one sits"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "acmeProject": "acme/dup",
+            "betaProject": "beta/dup",
+            "dupsOk": true,
+            "fallbackOk": true,
+            "fallbackRow": {
+              "detail": null,
+              "group": "Agents",
+              "key": "search:agent:$UNTITLED_AGENT",
+              "project": "shop",
+              "provider": "Claude Code",
+              "stage": "General",
+              "title": "E2E checkout"
+            },
+            "layoutOk": true,
+            "leadDistinct": true,
+            "modelOk": true,
+            "modelRow": {
+              "detail": null,
+              "group": "Agents",
+              "key": "search:agent:$ORDERS_LEAD",
+              "project": "orders",
+              "provider": "Codex",
+              "stage": "General",
+              "title": "Lead Engineer"
+            },
+            "openLead": {
+              "detail": null,
+              "group": "Actions",
+              "key": "search:command:lead.open",
+              "project": "shop",
+              "provider": null,
+              "stage": null,
+              "title": "Open Lead Engineer"
+            },
+            "ordersAgent": {
+              "detail": null,
+              "group": "Agents",
+              "key": "search:agent:$ORDERS_LEAD",
+              "project": "orders",
+              "provider": "Codex",
+              "stage": "General",
+              "title": "Lead Engineer"
+            },
+            "ordersWs": {
+              "detail": "main",
+              "group": "Workstreams",
+              "key": "search:workstream:$ORDERS_LEAD_WS",
+              "project": "orders",
+              "provider": null,
+              "stage": "General",
+              "title": "Lead Engineer"
+            },
+            "ranked": true,
+            "shopAgent": {
+              "detail": null,
+              "group": "Agents",
+              "key": "search:agent:$LEAD_TWO",
+              "project": "shop",
+              "provider": "Claude Code",
+              "stage": "General",
+              "title": "Lead Engineer"
+            },
+            "shopWs": {
+              "detail": "main",
+              "group": "Workstreams",
+              "key": "search:workstream:$LEAD_WS",
+              "project": "shop",
+              "provider": null,
+              "stage": "General",
+              "title": "Lead Engineer"
+            },
+            "titledOk": true,
+            "titledRow": {
+              "detail": null,
+              "group": "Agents",
+              "key": "search:agent:$TITLED_AGENT",
+              "project": "shop",
+              "provider": "Claude Code",
+              "stage": "Validate",
+              "title": "Audit checkout totals"
+            }
+          },
+          "guard": "search names each result's project, disambiguates duplicates, ranks either word order and matches agents by title, fallback and model",
+          "ok": true
+        }
+      ],
+      "step": "search tells projects apart across Leads, agents, duplicate names and hidden model matches"
     }
   ]
 }

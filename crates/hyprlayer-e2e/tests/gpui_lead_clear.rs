@@ -1771,9 +1771,18 @@ fn came(steps: i64) -> Value {
 #[test]
 fn gpui_lead_ways_in() {
     let io = Io::start();
+    #[cfg(feature = "render-capture")]
+    if let Ok(dir) = std::env::var("HYPRLAYER_CAPTURE_SEARCH") {
+        capture::run(&io, std::path::Path::new(&dir));
+        return;
+    }
     let mut sandbox = Sandbox::new();
     sandbox.set_env("HYPRLAYER_LEAD_POST_WAIT_MS", "500");
     goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
+    codex_lead_stub::stage(&sandbox, env!("CARGO_BIN_EXE_codex_lead"));
+    let codex_home = sandbox.home.join(".codex");
+    std::fs::create_dir_all(&codex_home).expect("the user's codex home");
+    std::fs::write(codex_home.join("auth.json"), "{}").expect("auth.json");
     let mut j = Journey::new("gpui_lead_ways_in", &sandbox);
     let repo = sandbox.fixture_repo("shop", &[("README.md", "# demo\n")]);
     let server = io.handle().block_on(Server::start(&sandbox));
@@ -1984,6 +1993,293 @@ fn gpui_lead_ways_in() {
             "draft": composer(&d)["text"],
         }),
     );
+
+    j.step("search tells projects apart across Leads, agents, duplicate names and hidden model matches");
+    let orders_lead = io.handle().block_on(async {
+        client
+            .set_lead_harness(orders.clone(), Some(Harness::Codex))
+            .await
+            .expect("set_lead_harness");
+        message_lead(&mut j, &client, &orders).await
+    });
+    j.alias(&orders_lead, "$ORDERS_LEAD");
+    let (orders_ws, titled_ws, titled_agent, untitled_agent, acme_ws, beta_ws) =
+        io.handle().block_on(async {
+            let mut orders_ws = String::new();
+            eventually(START, || {
+                let c = client.clone();
+                let o = orders.clone();
+                let found = tokio::task::block_in_place(|| {
+                    tokio::runtime::Handle::current().block_on(c.list_workstreams(o, false))
+                })
+                .ok()
+                .and_then(|list| list.into_iter().find(|w| w.item.lead).map(|w| w.item.id));
+                if let Some(id) = found {
+                    orders_ws = id;
+                    true
+                } else {
+                    false
+                }
+            })
+            .await;
+            let titled_view = create_workstream(
+                &mut j,
+                &client,
+                &shop,
+                "Investigate checkout discount rounding across multi-currency gift orders",
+            )
+            .await;
+            let titled_ws = text(&titled_view, "/item/id");
+            let (val_sess, _, val_stream, val_events) = client
+                .start_stage_session_stream(
+                    titled_ws.clone(),
+                    Stage::Validate,
+                    String::new(),
+                    vec![],
+                    StreamStartOpts {
+                        harness: Some(Harness::Claude),
+                        model: Some("claude-opus-5-6".into()),
+                        ..StreamStartOpts::default()
+                    },
+                )
+                .await
+                .expect("start validate session");
+            client
+                .launch_and_converse(val_sess.id.clone())
+                .await
+                .expect("launch validate session");
+            client
+                .set_session_title(val_sess.id.clone(), Some("Audit checkout totals".into()))
+                .await
+                .expect("set_session_title");
+            let _ = client.cancel_stream(val_stream).await;
+            drop(val_events);
+            let (gen_sess, _, gen_stream, gen_events) = client
+                .start_stage_session_stream(
+                    mine.clone(),
+                    Stage::General,
+                    String::new(),
+                    vec![],
+                    StreamStartOpts {
+                        harness: Some(Harness::Claude),
+                        model: Some("claude-opus-5-6".into()),
+                        ..StreamStartOpts::default()
+                    },
+                )
+                .await
+                .expect("start general session");
+            client
+                .launch_and_converse(gen_sess.id.clone())
+                .await
+                .expect("launch general session");
+            let _ = client.cancel_stream(gen_stream).await;
+            drop(gen_events);
+            let untitled_agent = gen_sess.id;
+            let acme = import(&mut j, &client, &sandbox, "acme/dup").await;
+            let beta = import(&mut j, &client, &sandbox, "beta/dup").await;
+            let acme_view = create_workstream(&mut j, &client, &acme, "Acme check").await;
+            let beta_view = create_workstream(&mut j, &client, &beta, "Beta check").await;
+            (
+                orders_ws,
+                titled_ws,
+                val_sess.id,
+                untitled_agent,
+                text(&acme_view, "/item/id"),
+                text(&beta_view, "/item/id"),
+            )
+        });
+    j.alias(&orders_ws, "$ORDERS_LEAD_WS");
+    j.alias(&titled_ws, "$LONG_WS");
+    j.alias(&titled_agent, "$TITLED_AGENT");
+    j.alias(&untitled_agent, "$UNTITLED_AGENT");
+    j.alias(&acme_ws, "$ACME_WS");
+    j.alias(&beta_ws, "$BETA_WS");
+
+    let search_rows = |shell: &mut Shell, query: &str, ready: &str| -> Vec<Value> {
+        shell.chord("search.open");
+        shell.type_text(query);
+        let (_, d) = shell.wait(SETTLE, |d| {
+            d["shell"]["overlay"]["hits"]
+                .as_array()
+                .is_some_and(|h| h.iter().any(|k| k == ready))
+        });
+        let rows = d["shell"]["overlay"]["rows"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        shell.key("escape");
+        let _ = shell.wait(SETTLE, |d| d["shell"]["overlay"].is_null());
+        rows
+    };
+    let row_by_key = |rows: &[Value], key: &str| -> Option<Value> {
+        rows.iter().find(|r| r["key"] == key).cloned()
+    };
+    let first_in_group = |rows: &[Value], group: &str| -> Option<String> {
+        rows.iter()
+            .find(|r| r["group"] == group)
+            .and_then(|r| r["key"].as_str().map(str::to_string))
+    };
+
+    let _ = open_board(&mut shell, &shop);
+    let shop_lead_ws_key = format!("search:workstream:{lead_ws}");
+    let orders_lead_ws_key = format!("search:workstream:{orders_ws}");
+    let shop_lead_agent_key = format!("search:agent:{second}");
+    let orders_lead_agent_key = format!("search:agent:{orders_lead}");
+    let titled_agent_key = format!("search:agent:{titled_agent}");
+    let untitled_agent_key = format!("search:agent:{untitled_agent}");
+    let acme_ws_key = format!("search:workstream:{acme_ws}");
+    let beta_ws_key = format!("search:workstream:{beta_ws}");
+
+    let lead_rows = search_rows(&mut shell, "lead", &orders_lead_agent_key);
+    let open_lead_action = row_by_key(&lead_rows, "search:command:lead.open");
+    let shop_ws_row = row_by_key(&lead_rows, &shop_lead_ws_key);
+    let orders_ws_row = row_by_key(&lead_rows, &orders_lead_ws_key);
+    let shop_agent_row = row_by_key(&lead_rows, &shop_lead_agent_key);
+    let orders_agent_row = row_by_key(&lead_rows, &orders_lead_agent_key);
+    let lead_distinct = open_lead_action.as_ref().is_some_and(|r| {
+        r["title"] == "Open Lead Engineer"
+            && r["project"] == "shop"
+            && r["detail"].is_null()
+            && r["stage"].is_null()
+    }) && shop_ws_row.as_ref().is_some_and(|r| {
+        r["title"] == "Lead Engineer"
+            && r["project"] == "shop"
+            && r["detail"] == "main"
+            && r["stage"] == "General"
+    }) && orders_ws_row.as_ref().is_some_and(|r| {
+        r["title"] == "Lead Engineer"
+            && r["project"] == "orders"
+            && r["detail"] == "main"
+            && r["stage"] == "General"
+    }) && shop_agent_row.as_ref().is_some_and(|r| {
+        r["title"] == "Lead Engineer"
+            && r["project"] == "shop"
+            && r["detail"].is_null()
+            && r["stage"] == "General"
+            && r["provider"] == "Claude Code"
+    }) && orders_agent_row.as_ref().is_some_and(|r| {
+        r["title"] == "Lead Engineer"
+            && r["project"] == "orders"
+            && r["detail"].is_null()
+            && r["stage"] == "General"
+            && r["provider"] == "Codex"
+    });
+
+    let lead_orders = search_rows(&mut shell, "lead orders", &orders_lead_agent_key);
+    let orders_lead_q = search_rows(&mut shell, "orders lead", &orders_lead_agent_key);
+    let shop_lead_q = search_rows(&mut shell, "shop lead", &shop_lead_agent_key);
+    let ranked = first_in_group(&lead_orders, "Workstreams").as_deref()
+        == Some(orders_lead_ws_key.as_str())
+        && first_in_group(&lead_orders, "Agents").as_deref()
+            == Some(orders_lead_agent_key.as_str())
+        && first_in_group(&orders_lead_q, "Workstreams").as_deref()
+            == Some(orders_lead_ws_key.as_str())
+        && first_in_group(&orders_lead_q, "Agents").as_deref()
+            == Some(orders_lead_agent_key.as_str())
+        && first_in_group(&shop_lead_q, "Workstreams").as_deref()
+            == Some(shop_lead_ws_key.as_str())
+        && first_in_group(&shop_lead_q, "Agents").as_deref() == Some(shop_lead_agent_key.as_str());
+
+    let titled_rows = search_rows(&mut shell, "Audit checkout", &titled_agent_key);
+    let titled_row = row_by_key(&titled_rows, &titled_agent_key);
+    let titled_ok = titled_row.as_ref().is_some_and(|r| {
+        r["title"] == "Audit checkout totals"
+            && r["project"] == "shop"
+            && r["detail"].is_null()
+            && r["stage"] == "Validate"
+            && r["provider"] == "Claude Code"
+    });
+
+    let model_rows = search_rows(&mut shell, "stub-model", &orders_lead_agent_key);
+    let model_row = row_by_key(&model_rows, &orders_lead_agent_key);
+    let model_ok = model_row.as_ref().is_some_and(|r| {
+        r["title"] == "Lead Engineer"
+            && r["project"] == "orders"
+            && r["detail"].is_null()
+            && r["stage"] == "General"
+            && r["provider"] == "Codex"
+    }) && row_by_key(&model_rows, &shop_lead_agent_key).is_none();
+
+    let fallback_rows = search_rows(&mut shell, "E2E checkout", &untitled_agent_key);
+    let fallback_row = row_by_key(&fallback_rows, &untitled_agent_key);
+    let fallback_ok = fallback_row.as_ref().is_some_and(|r| {
+        r["title"] == "E2E checkout"
+            && r["project"] == "shop"
+            && r["detail"].is_null()
+            && r["stage"] == "General"
+            && r["provider"] == "Claude Code"
+    });
+
+    let dup_rows = search_rows(&mut shell, "dup", &beta_ws_key);
+    let acme_row = row_by_key(&dup_rows, &acme_ws_key);
+    let beta_row = row_by_key(&dup_rows, &beta_ws_key);
+    let beta_only = search_rows(&mut shell, "beta check", &beta_ws_key);
+    let dups_ok = acme_row
+        .as_ref()
+        .is_some_and(|r| r["project"] == "acme/dup")
+        && beta_row
+            .as_ref()
+            .is_some_and(|r| r["project"] == "beta/dup")
+        && first_in_group(&beta_only, "Workstreams").as_deref() == Some(beta_ws_key.as_str());
+
+    let long_ws_key = format!("search:workstream:{titled_ws}");
+    shell.chord("search.open");
+    shell.type_text("shop");
+    let _ = shell.wait(SETTLE, |d| {
+        painted(d, &format!("{long_ws_key}:project"))
+            && painted(d, &format!("{shop_lead_ws_key}:project"))
+            && painted(d, &format!("{shop_lead_agent_key}:project"))
+            && painted(d, &format!("{titled_agent_key}:stage"))
+    });
+    let lead_ws_proj = shell.bounds_of(&format!("{shop_lead_ws_key}:project"));
+    let long_ws_proj = shell.bounds_of(&format!("{long_ws_key}:project"));
+    let long_ws_stage = shell.bounds_of(&format!("{long_ws_key}:stage"));
+    let val_agent_stage = shell.bounds_of(&format!("{titled_agent_key}:stage"));
+    let agent_proj = shell.bounds_of(&format!("{shop_lead_agent_key}:project"));
+    shell.key("escape");
+    let _ = shell.wait(SETTLE, |d| d["shell"]["overlay"].is_null());
+    let layout_ok = match (
+        lead_ws_proj,
+        long_ws_proj,
+        long_ws_stage,
+        val_agent_stage,
+        agent_proj,
+    ) {
+        (Some(lp), Some(wp), Some(ws), Some(vs), Some(ap)) => {
+            f32::from(wp.size.width) > 0.0
+                && f32::from(ws.size.width) > 0.0
+                && (f32::from(wp.size.width) - f32::from(lp.size.width)).abs() < 1.0
+                && (f32::from(ws.size.width) - f32::from(vs.size.width)).abs() < 1.0
+                && (f32::from(wp.right()) - f32::from(lp.right())).abs() < 1.0
+                && (f32::from(ap.right()) - f32::from(lp.right())).abs() < 1.0
+        }
+        _ => false,
+    };
+
+    j.guard(
+        "search names each result's project, disambiguates duplicates, ranks either word order and matches agents by title, fallback and model",
+        lead_distinct && ranked && titled_ok && model_ok && fallback_ok && dups_ok && layout_ok,
+        json!({
+            "leadDistinct": lead_distinct,
+            "openLead": open_lead_action,
+            "shopWs": shop_ws_row,
+            "ordersWs": orders_ws_row,
+            "shopAgent": shop_agent_row,
+            "ordersAgent": orders_agent_row,
+            "ranked": ranked,
+            "titledOk": titled_ok,
+            "titledRow": titled_row,
+            "modelOk": model_ok,
+            "modelRow": model_row,
+            "fallbackOk": fallback_ok,
+            "fallbackRow": fallback_row,
+            "dupsOk": dups_ok,
+            "layoutOk": layout_ok,
+            "acmeProject": acme_row.as_ref().map(|r| r["project"].clone()),
+            "betaProject": beta_row.as_ref().map(|r| r["project"].clone()),
+        }),
+    );
+
     shell.quit();
     drop(server);
     j.finish();
@@ -2172,4 +2468,289 @@ fn gpui_lead_tab_moves() {
     shell.quit();
     drop(server);
     j.finish();
+}
+
+#[cfg(feature = "render-capture")]
+mod capture {
+    use std::path::Path;
+    use std::time::{Duration, Instant};
+
+    use gpui::{AppContext as _, Entity, HeadlessAppContext, WindowHandle, px, size};
+    use gpui_component::Root;
+    use hyprlayer_client::hosts::Target;
+    use hyprlayer_client::paths::AppPaths;
+    use hyprlayer_core::models::{AgentControlLevel, PermissionMode};
+    use hyprlayer_core::settings::LeadPermissionMode;
+    use hyprlayer_core::{Harness, Stage};
+    use hyprlayer_desktop::appearance::VoltTone;
+    use hyprlayer_desktop::config::Config;
+    use hyprlayer_desktop::desktop::Desktop;
+    use hyprlayer_desktop::io::Io;
+    use hyprlayer_desktop::keymap;
+    use hyprlayer_desktop::navigation::Route;
+    use hyprlayer_desktop::shell;
+    use hyprlayer_e2e::agent_stub::{set_level, update_settings};
+    use hyprlayer_e2e::desktop::painted;
+    use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
+    use hyprlayer_e2e::leads::{import, message_lead};
+    use hyprlayer_e2e::proxy::Proxy;
+    use hyprlayer_e2e::{
+        Journey, Sandbox, Server, Value, agy_stub, codex_lead_stub, goal_stub, text,
+    };
+    use hyprlayer_server::streams::StreamStartOpts;
+
+    use super::SETTLE;
+
+    fn headless_text_system() -> std::sync::Arc<dyn gpui::PlatformTextSystem> {
+        #[cfg(target_os = "macos")]
+        {
+            std::sync::Arc::new(gpui_apple::AppleTextSystem::new())
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            gpui_platform::current_platform(true).text_system()
+        }
+    }
+
+    struct CaptureShell {
+        cx: HeadlessAppContext,
+        window: WindowHandle<Root>,
+        desktop: Entity<Desktop>,
+        _proxy: Proxy,
+    }
+
+    impl CaptureShell {
+        fn open(io: &Io, sandbox: &Sandbox) -> Self {
+            let proxy_dir = sandbox.root.join("capture-proxy");
+            let proxy = Proxy::start(io.handle(), &proxy_dir, sandbox.socket());
+            let dir = sandbox.root.join("capture-profile");
+            let paths = AppPaths {
+                config: dir.join("config"),
+                data: dir.join("data"),
+                log: dir.join("logs"),
+            };
+            let config = Config {
+                setup_gate: false,
+                ..Config::new(
+                    "ai.brightblock.hyprlayer.e2e".into(),
+                    paths,
+                    Some(Target::LocalProfile(proxy_dir)),
+                )
+                .expect("prepare capture profile")
+            };
+            let mut cx = HeadlessAppContext::with_platform(
+                headless_text_system(),
+                std::sync::Arc::new(hyprlayer_ui::art::Assets),
+                gpui_platform::current_headless_renderer,
+            );
+            cx.allow_parking();
+            cx.update(shell::init);
+            let mut desktop = None;
+            let io = io.clone();
+            let window = cx
+                .open_window(size(px(1180.0), px(720.0)), |window, cx| {
+                    let view = cx.new(|cx| Desktop::new(config, io, window, cx));
+                    desktop = Some(view.clone());
+                    cx.new(|cx| Root::new(view, window, cx))
+                })
+                .expect("open headless window");
+            cx.simulate_window_scale_factor_change(window.into(), 2.0);
+            cx.run_until_parked();
+            Self {
+                cx,
+                window,
+                desktop: desktop.expect("desktop root"),
+                _proxy: proxy,
+            }
+        }
+
+        fn dump(&mut self) -> Value {
+            let _ = self.cx.update_window(self.window.into(), |_, window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            self.cx.run_until_parked();
+            let desktop = self.desktop.clone();
+            self.cx.read_entity(&desktop, |d, cx| d.dump(cx))
+        }
+
+        fn wait(&mut self, within: Duration, done: impl Fn(&Value) -> bool) -> Value {
+            let deadline = Instant::now() + within;
+            loop {
+                let d = self.dump();
+                if done(&d) {
+                    return d;
+                }
+                assert!(Instant::now() < deadline, "capture wait timed out");
+                std::thread::sleep(Duration::from_millis(50));
+                self.cx.advance_clock(Duration::from_millis(50));
+            }
+        }
+
+        fn set_volt(&mut self, tone: VoltTone) {
+            let nav = self
+                .cx
+                .read_entity(&self.desktop, |d, _| d.navigation.clone());
+            self.cx.update_entity(&nav, |n, cx| {
+                n.set_appearance(|a| a.set_volt_tone(tone), cx);
+            });
+            self.cx.run_until_parked();
+            self.dump();
+        }
+
+        fn open_search(&mut self, query: &str, down_steps: usize) {
+            use gpui::Focusable as _;
+            let nav = self
+                .cx
+                .read_entity(&self.desktop, |d, _| d.navigation.clone());
+            let action = (keymap::command("search.open").expect("search.open").action)();
+            let _ = self.cx.update_window(self.window.into(), |_, window, cx| {
+                nav.read(cx).focus_handle(cx).focus(window, cx);
+                window.dispatch_action(action, cx);
+            });
+            self.cx.run_until_parked();
+            self.wait(SETTLE, |d| painted(d, "search"));
+            for ch in query.chars() {
+                let ks = gpui::Keystroke {
+                    key: ch.to_string(),
+                    key_char: Some(ch.to_string()),
+                    ..Default::default()
+                };
+                let _ = self.cx.update_window(self.window.into(), |_, window, cx| {
+                    window.dispatch_keystroke(ks, cx);
+                });
+                self.cx.run_until_parked();
+            }
+            let down = gpui::Keystroke::parse("down").expect("down keystroke");
+            for _ in 0..down_steps {
+                let _ = self.cx.update_window(self.window.into(), |_, window, cx| {
+                    window.dispatch_keystroke(down.clone(), cx);
+                });
+                self.cx.run_until_parked();
+            }
+            self.dump();
+        }
+
+        fn save(&mut self, out_dir: &Path, name: &str) {
+            self.dump();
+            let image = self
+                .cx
+                .capture_screenshot(self.window.into())
+                .expect("render offscreen screenshot");
+            std::fs::create_dir_all(out_dir).expect("create screenshot dir");
+            image
+                .save(out_dir.join(format!("{name}.png")))
+                .expect("save screenshot png");
+        }
+    }
+
+    pub fn run(io: &Io, out_dir: &Path) {
+        let mut sandbox = Sandbox::new();
+        sandbox.set_env("HYPRLAYER_LEAD_POST_WAIT_MS", "500");
+        goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
+        codex_lead_stub::stage(&sandbox, env!("CARGO_BIN_EXE_codex_lead"));
+        agy_stub::stage(&sandbox, env!("CARGO_BIN_EXE_agy_stub"));
+        let codex_home = sandbox.home.join(".codex");
+        std::fs::create_dir_all(&codex_home).expect("codex home");
+        std::fs::write(codex_home.join("auth.json"), "{}").expect("auth.json");
+        let mut j = Journey::new("gpui_search_capture", &sandbox);
+        let repo = sandbox.fixture_repo("storefront", &[("README.md", "# storefront\n")]);
+        let server = io.handle().block_on(Server::start(&sandbox));
+        let client = server.client();
+        let (storefront, fulfillment, last_agent) = io.handle().block_on(async {
+            let storefront = onboard_and_import(&mut j, &client, &sandbox, &repo).await;
+            let fulfillment = import(&mut j, &client, &sandbox, "fulfillment").await;
+            set_level(&mut j, &client, AgentControlLevel::Full).await;
+            update_settings(&mut j, &client, |s| {
+                let mut lead = s.agent_control.lead();
+                lead.permission_mode = LeadPermissionMode(Some(PermissionMode::BypassPermissions));
+                s.agent_control.lead = Some(lead);
+            })
+            .await;
+            client
+                .set_lead_harness(fulfillment.clone(), Some(Harness::Codex))
+                .await
+                .expect("set_lead_harness");
+            let _ = message_lead(&mut j, &client, &storefront).await;
+            let _ = message_lead(&mut j, &client, &fulfillment).await;
+            let long_ws = text(
+                &create_workstream(
+                    &mut j,
+                    &client,
+                    &storefront,
+                    "Investigate lead conversion discount rounding across multi-currency gift orders",
+                )
+                .await,
+                "/item/id",
+            );
+            let ful_ws = text(
+                &create_workstream(&mut j, &client, &fulfillment, "Order sync").await,
+                "/item/id",
+            );
+            let start = |ws: String, stage: Stage, harness: Harness, title: &str| {
+                let client = client.clone();
+                let title = title.to_string();
+                async move {
+                    let (sess, _, stream, events) = client
+                        .start_stage_session_stream(
+                            ws,
+                            stage,
+                            String::new(),
+                            vec![],
+                            StreamStartOpts {
+                                harness: Some(harness),
+                                ..StreamStartOpts::default()
+                            },
+                        )
+                        .await
+                        .expect("start_stage_session_stream");
+                    client
+                        .launch_and_converse(sess.id.clone())
+                        .await
+                        .expect("launch_and_converse");
+                    client
+                        .set_session_title(sess.id.clone(), Some(title))
+                        .await
+                        .expect("set_session_title");
+                    let _ = client.cancel_stream(stream).await;
+                    drop(events);
+                    sess.id
+                }
+            };
+            let _ = start(
+                long_ws,
+                Stage::Validate,
+                Harness::Claude,
+                "Review misleading lead totals",
+            )
+            .await;
+            let last_agent = start(
+                ful_ws,
+                Stage::Implement,
+                Harness::Antigravity,
+                "Lead times on product pages",
+            )
+            .await;
+            (storefront, fulfillment, last_agent)
+        });
+
+        let mut shell = CaptureShell::open(io, &sandbox);
+        shell.wait(SETTLE, |d| painted(d, &format!("projects:{fulfillment}")));
+        let nav = shell
+            .cx
+            .read_entity(&shell.desktop, |d, _| d.navigation.clone());
+        let _ = shell.cx.update_window(shell.window.into(), |_, _, cx| {
+            nav.update(cx, |n, cx| n.go(Route::project(&storefront), cx));
+        });
+        shell.wait(SETTLE, |d| painted(d, "lead-dock"));
+        shell.set_volt(VoltTone::Dark);
+        shell.open_search("lead", 6);
+        let target = format!("search:agent:{last_agent}");
+        shell.wait(SETTLE, |d| painted(d, &target));
+        shell.save(out_dir, "search-dark");
+        shell.set_volt(VoltTone::Light);
+        shell.wait(SETTLE, |d| painted(d, &target));
+        shell.save(out_dir, "search-light");
+        drop(server);
+    }
 }
