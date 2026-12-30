@@ -5,7 +5,7 @@ use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, div,
 };
-use hyprlayer_ui::art::{self, blank_art};
+use hyprlayer_ui::blank::{self, Blank};
 use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{Tokens, tokens};
@@ -123,7 +123,6 @@ impl LibraryPage {
                 .mt(zpx(26.0))
                 .flex()
                 .items_center()
-                .justify_center()
                 .gap(zpx(8.0))
                 .typed(Type::Ui)
                 .text_color(t.ink_dim)
@@ -136,65 +135,41 @@ impl LibraryPage {
         });
         tracked(
             "library-blank",
-            div()
-                .relative()
-                .size_full()
-                .overflow_hidden()
-                .bg(t.surface)
-                .child(blank_art("library-blank-art", art::LIBRARY, t))
-                .child(
-                    div()
-                        .id("library-blank-scroll")
-                        .relative()
-                        .size_full()
-                        .flex()
-                        .flex_col()
-                        .overflow_y_scroll()
-                        .child(
-                    div()
-                        .m_auto()
-                        .flex_none()
-                        .w_full()
-                        .max_w(zpx(680.0))
-                        .px(zpx(40.0))
-                        .flex()
-                        .flex_col()
-                        .child(tracked(
-                            "library-blank-title",
-                            div()
-                                .relative()
-                                .w_full()
-                                .mb(zpx(18.0))
-                                .flex()
-                                .flex_col()
-                                .items_center()
-                                .typed(Type::Display)
-                                .text_color(t.ink)
-                                .child("An empty")
-                                .child("shelf."),
-                        ))
-                        .child(
-                            div()
-                                .mx_auto()
-                                .mb(zpx(30.0))
-                                .max_w(zpx(520.0))
-                                .text_center()
-                                .typed(Type::BodyLg)
-                                .text_color(t.ink_dim)
-                                .child("Research, plans, handoffs and notes land here as markdown the moment an agent writes one."),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .justify_center()
-                                .gap(zpx(10.0))
-                                .children(actions),
-                        )
-                        .children(hint),
-                ),
-                ),
+            div().relative().size_full().child(Blank::new(
+                "library-blank-page",
+                blank::TRACKS,
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(tracked(
+                        "library-blank-title",
+                        div()
+                            .relative()
+                            .mb(zpx(18.0))
+                            .flex()
+                            .flex_col()
+                            .typed(Type::Display)
+                            .text_color(t.ink)
+                            .child("An empty")
+                            .child("shelf."),
+                    ))
+                    .child(
+                        div()
+                            .mb(zpx(30.0))
+                            .typed(Type::BodyLg)
+                            .text_color(t.ink_dim)
+                            .child("Research, plans, handoffs and notes land here as markdown the moment an agent writes one."),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(zpx(10.0))
+                            .children(actions),
+                    )
+                    .children(hint),
+            )),
         )
         .into_any_element()
     }

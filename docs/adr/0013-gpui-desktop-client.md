@@ -228,8 +228,9 @@ native widgets on all three platforms, and the pinned pair from crates.io compil
   from the same upstream files into `hyprlayer-ui/assets/fonts`, and `fonts::register` embeds them
   on every OS under `Hyprlayer …` family names, so an installed face of the same name can't win.
 - Settings → Appearance's Interface and Code fonts pick among the embedded families (Geist,
-  IBM Plex Sans, Geist Mono, Fira Code, Inter, JetBrains Mono, Instrument Serif). The pick is process-wide
-  (`fonts::pick`), as text size is, and every type token, code face and the terminal follow it.
+  IBM Plex Sans, Geist Mono, Fira Code, Inter, JetBrains Mono). The pick is process-wide
+  (`fonts::pick`), as text size is, and every type token but `Display`, code face and the terminal follow it.
+- `Hyprlayer Wordmark` is a cut of Orbitron, whose licence reserves that name: no built face may carry it.
 - GPUI has no letter spacing, so each tracked token has its own face with the tracking in its
   advances. GPUI rounds line boxes where browsers truncate them, so `typed()` sets the truncated
   pixel height outside Windows.
