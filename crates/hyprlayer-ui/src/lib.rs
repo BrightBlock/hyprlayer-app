@@ -3,6 +3,7 @@
 pub mod action_button;
 pub mod art;
 pub mod badge;
+pub mod blank;
 pub mod brand;
 pub mod button;
 pub mod card;

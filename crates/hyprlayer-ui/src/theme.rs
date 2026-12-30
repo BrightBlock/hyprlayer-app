@@ -206,6 +206,17 @@ fn contrast(a: Hsla, b: Hsla) -> f32 {
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
+fn has_colour(c: Hsla) -> bool {
+    const LEAST_SPREAD: f32 = 0.15;
+    let c = c.to_rgb();
+    c.r.max(c.g).max(c.b) - c.r.min(c.g).min(c.b) >= LEAST_SPREAD
+}
+
+fn legible(hue: Hsla, ground: Hsla, ink: Hsla) -> Hsla {
+    let end = if ground.l > ink.l { 0.0 } else { 1.0 };
+    toward(hue, end, |c| contrast(c, ground) >= Critters::CONTRAST).unwrap_or(ink)
+}
+
 const READABLE: f32 = 4.5;
 
 fn readable(ink: [u8; 3], p: &Palette) -> Hsla {
@@ -376,6 +387,14 @@ impl Tokens {
 
     pub fn is_light(&self) -> bool {
         self.panel.l > self.ink.l
+    }
+
+    pub fn art_accent(&self) -> Hsla {
+        let hue = [self.accent, self.brand]
+            .into_iter()
+            .find(|c| has_colour(*c))
+            .unwrap_or(self.ink);
+        legible(hue, self.surface, self.ink)
     }
 
     pub fn shade(&self, shade: Shade) -> Hsla {
@@ -672,8 +691,9 @@ pub fn install(mode: Mode, t: Tokens, cx: &mut App) {
         colors.button_primary_hover = t.accent_hover;
         colors.muted = t.panel_2;
         colors.muted_foreground = t.ink_dim;
-        // `Dialog`'s scrim, `bg-surface/70` (`ui.tsx:658`); GPUI has no backdrop blur.
-        colors.overlay = t.surface.opacity(0.7);
+        // WHY: `Desktop` paints the dialog and sheet scrim over the full visible frame so
+        // `gpui-pre`'s `anchored()` cannot leave an undimmed 20px strip at fractional scales.
+        colors.overlay = gpui::transparent_black();
         theme.highlight_theme = code::highlight_theme(mode, &t);
     });
 }
@@ -686,6 +706,10 @@ pub fn mode(cx: &App) -> Mode {
 pub fn tokens(cx: &App) -> Tokens {
     cx.try_global::<Current>()
         .map_or_else(Tokens::dark, |c| c.1)
+}
+
+pub fn dialog_scrim(cx: &App) -> Hsla {
+    tokens(cx).surface.opacity(0.7)
 }
 
 /// `--tour-scrim`: the dim over everything a tour step isn't pointing at, and under a drawer.

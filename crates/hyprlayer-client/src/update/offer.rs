@@ -6,7 +6,7 @@ use std::cmp::Ordering;
 use semver::Version;
 
 use super::manifest::{Asset, Manifest};
-use super::{InstallSource, ReleaseChannel};
+use super::{InstallSource, ReleaseChannel, RpmManager};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Offer {
@@ -31,6 +31,7 @@ pub fn offer(
     stable: Option<&Manifest>,
     rc: Option<&Manifest>,
     source: InstallSource,
+    rpm_manager: RpmManager,
 ) -> Option<Offer> {
     let stable = stable.filter(|m| m.version.pre.is_empty());
     let candidate = match source.package_channel().unwrap_or(channel) {
@@ -47,11 +48,11 @@ pub fn offer(
     Some(Offer {
         version: candidate.version.clone(),
         notes: candidate.notes.clone(),
-        action: action(source, asset)?,
+        action: action(source, rpm_manager, asset)?,
     })
 }
 
-fn action(source: InstallSource, asset: &Asset) -> Option<Action> {
+fn action(source: InstallSource, rpm_manager: RpmManager, asset: &Asset) -> Option<Action> {
     let url = asset.shell_url();
     let line = match source {
         InstallSource::MacApp | InstallSource::Nsis => {
@@ -62,7 +63,13 @@ fn action(source: InstallSource, asset: &Asset) -> Option<Action> {
             url.as_deref()?,
             asset.file_name()?
         ),
-        InstallSource::Rpm => format!("sudo dnf upgrade {}", url.as_deref()?),
+        InstallSource::Rpm => match rpm_manager {
+            RpmManager::Dnf => format!("sudo dnf upgrade {}", url.as_deref()?),
+            RpmManager::Zypper => format!(
+                "sudo zypper install --allow-unsigned-rpm {}",
+                url.as_deref()?
+            ),
+        },
         InstallSource::Aur | InstallSource::AurRc => "paru -Syu".to_string(),
     };
     Some(Action::Command { line, url: url? })

@@ -213,20 +213,12 @@ pub fn context_menu(
     cx: &App,
 ) -> AnyElement {
     let t = tokens(cx);
-    let size = window.viewport_size();
     div()
-        .child(hyprlayer_ui::popover::layer(
+        .child(hyprlayer_ui::popover::backdrop_any(
             hyprlayer_ui::popover::Layer::Page,
-            anchored()
-                .position(gpui::point(gpui::px(0.0), gpui::px(0.0)))
-                .child(
-                    div()
-                        .id(SharedString::from(format!("{id}-backdrop")))
-                        .w(size.width)
-                        .h(size.height)
-                        .occlude()
-                        .on_any_mouse_down(move |_, window, cx| dismiss(window, cx)),
-                ),
+            format!("{id}-backdrop"),
+            dismiss,
+            window,
         ))
         .child(hyprlayer_ui::popover::layer(
             hyprlayer_ui::popover::Layer::Page,

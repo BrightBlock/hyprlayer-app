@@ -515,16 +515,19 @@ each carrying its own line height, and tracking and weight where the spec fixes 
 uppercase, in the base layer so an explicit utility still wins. Register a new token in
 `cx()`'s tailwind-merge config, or it is read as a colour and dropped beside `text-ink`.
 
-Families are self-hosted through Fontsource: Inter (variable), JetBrains Mono
-400/500/600, and Instrument Serif for `text-display` only, plus the Appearance
-alternates listed under Appearance scaling. Prose line height is
+Families are self-hosted through Fontsource: Inter (variable) and JetBrains Mono
+400/500/600, plus the Appearance alternates listed under Appearance scaling. Prose line height is
 `leading-prose` (1.65). Left alone: the chord glyph `letterSpacing` in `ChordHint`,
 `KeyboardSettings` and `PromptLibrary`, the logo wordmark, `ScriptEditor`'s
 `leading-[22px]` gutter, inline code's relative `0.85em`, the harness-tab letter
 avatars' `font-bold`, and the terminal's user-zoomable size.
 
 The GPUI client implements the twelve tokens one to one in `hyprlayer-ui`'s `Type`, with the
-same embedded faces (ADR-0013, Consequences).
+same embedded faces (ADR-0013, Consequences), except `Display` and `H1`, which use the website's title
+face: Michroma at 46px on a 60px line, and at 28px on a 36px line for Home's greeting. Michroma has one
+weight, so never bold it. A title that holds a name goes through `type_scale::title`, which sets the
+whole line in the Interface font when Michroma lacks one of its letters. The Hyprlayer name
+beside the logo mark is set in `fonts::WORDMARK`. The Interface and Code font picks change neither.
 
 ### v4 dark (2026-09-25)
 

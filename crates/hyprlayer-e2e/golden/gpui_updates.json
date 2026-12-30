@@ -128,6 +128,28 @@
       "guards": [
         {
           "evidence": {
+            "action": {
+              "kind": "command",
+              "line": "sudo zypper install --allow-unsigned-rpm $SITE/assets/hyprlayer-desktop-0.10.0-rc.2.x86_64.rpm",
+              "url": "$SITE/assets/hyprlayer-desktop-0.10.0-rc.2.x86_64.rpm"
+            },
+            "effects": [
+              {
+                "op": "copy",
+                "text": "sudo zypper install --allow-unsigned-rpm $SITE/assets/hyprlayer-desktop-0.10.0-rc.2.x86_64.rpm"
+              }
+            ]
+          },
+          "guard": "openSUSE gets the zypper line and copies it whole; Fedora, RHEL and unknown keep dnf",
+          "ok": true
+        }
+      ],
+      "step": "an RPM install picks zypper on openSUSE and keeps dnf elsewhere"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "package": {
               "name": "hyprlayer-desktop-rc-bin",
               "switch": "paru -S hyprlayer-desktop-bin"

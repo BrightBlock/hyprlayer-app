@@ -1,17 +1,18 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, Context, Div, ElementId, Entity, FontWeight, Hsla, InteractiveElement as _,
-    IntoElement, MouseButton, ParentElement as _, Render, Rgba, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Transformation, Window, div, linear_color_stop,
-    linear_gradient, relative, size, svg,
+    AnyElement, App, Context, Div, ElementId, Entity, FontWeight, InteractiveElement as _,
+    IntoElement, MouseButton, ParentElement as _, Render, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Window, div, svg,
 };
 use gpui_component::TitleBar;
 use hyprlayer_client::hosts::Target;
 use hyprlayer_client::setup::{SetupStep, is_last_step, show_back, step_done};
 use hyprlayer_core::Harness;
 use hyprlayer_ui::art;
+use hyprlayer_ui::blank::{self, Blank, Drawing};
 use hyprlayer_ui::brand::Brand;
 use hyprlayer_ui::button::{self as ui_button, ButtonFrame};
+use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
 use hyprlayer_ui::scale::{BASE_REM, zpx};
 use hyprlayer_ui::theme::{Ground, Tokens, tokens};
@@ -32,18 +33,6 @@ pub(super) struct Shell {
     pub(super) show_hint: bool,
 }
 
-fn mix(a: Hsla, b: Hsla, p: f32) -> Hsla {
-    let (a, b) = (Rgba::from(a), Rgba::from(b));
-    let m = |x: f32, y: f32| x * p + y * (1.0 - p);
-    Rgba {
-        r: m(a.r, b.r),
-        g: m(a.g, b.g),
-        b: m(a.b, b.b),
-        a: 1.0,
-    }
-    .into()
-}
-
 pub(super) fn brand_for(harness: Harness) -> Brand {
     match harness {
         Harness::Claude => Brand::Claude,
@@ -53,61 +42,15 @@ pub(super) fn brand_for(harness: Harness) -> Brand {
     }
 }
 
-fn blank_art(step: SetupStep, unsupported: bool, t: Tokens) -> Div {
-    let (path, mirror) = if unsupported {
-        (art::SESSION, false)
-    } else {
-        match step {
-            SetupStep::Clis => (art::SESSION, false),
-            SetupStep::Lead => (art::LIBRARY, false),
-            SetupStep::Thoughts => (art::FIRST_RUN, true),
-        }
-    };
-    let ink = mix(t.ink, t.surface, 0.88);
-    let faded = t.surface.opacity(0.8);
-    div()
-        .absolute()
-        .inset_0()
-        .overflow_hidden()
-        .child(
-            svg()
-                .absolute()
-                .left_0()
-                .bottom_0()
-                .w_full()
-                .aspect_ratio(1440.0 / 940.0)
-                .path(path)
-                .text_color(ink)
-                .when(mirror, |s| {
-                    s.with_transformation(Transformation::scale(size(-1.0, 1.0)))
-                }),
-        )
-        .child(
-            div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .left_0()
-                .w(relative(0.5))
-                .bg(linear_gradient(
-                    90.0,
-                    linear_color_stop(t.surface, 0.6),
-                    linear_color_stop(faded, 1.0),
-                )),
-        )
-        .child(
-            div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .left(relative(0.5))
-                .w(relative(0.5))
-                .bg(linear_gradient(
-                    90.0,
-                    linear_color_stop(faded, 0.0),
-                    linear_color_stop(t.surface.opacity(0.0), 0.52),
-                )),
-        )
+const PAGE_WIDTH: f32 = 592.0;
+
+fn drawing(step: SetupStep, unsupported: bool) -> Drawing {
+    match step {
+        _ if unsupported => blank::TRAIN,
+        SetupStep::Clis => blank::STATION,
+        SetupStep::Lead => blank::TRACKS,
+        SetupStep::Thoughts => blank::TRAIN,
+    }
 }
 
 pub(super) fn card(t: Tokens) -> Div {
@@ -304,7 +247,7 @@ pub(super) fn terminal_box(view: &Entity<TerminalView>, height: f32, t: Tokens) 
 impl Onboarding {
     fn render_frame(&self, window: &Window, cx: &mut Context<Self>) -> TitleBar {
         let t = tokens(cx);
-        let progress = (!self.unsupported).then(|| {
+        let progress = (self.known() && !self.unsupported).then(|| {
             SetupStep::ALL.into_iter().map(|step| {
                 let done = self
                     .status
@@ -315,15 +258,31 @@ impl Onboarding {
                     .flex()
                     .items_center()
                     .gap(zpx(4.0))
-                    .when(done && !active, |el| {
-                        el.text_color(t.ink_dim)
-                            .child(icon(Key::Check, IconSize::Xs))
+                    .text_color(match (active, done) {
+                        (true, _) => t.ink,
+                        (false, true) => t.ink_dim,
+                        (false, false) => t.ink_4,
                     })
-                    .when(active, |el| {
-                        el.font_weight(FontWeight::SEMIBOLD).text_color(t.ink)
-                    })
-                    .when(!active && !done, |el| el.text_color(t.ink_4))
-                    .child(step.label())
+                    .child(
+                        icon(Key::Check, IconSize::Xs).when(active || !done, |el| el.invisible()),
+                    )
+                    .child(
+                        div()
+                            .relative()
+                            .child(
+                                div()
+                                    .invisible()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(step.label()),
+                            )
+                            .child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .when(active, |el| el.font_weight(FontWeight::SEMIBOLD))
+                                    .child(step.label()),
+                            ),
+                    )
             })
         });
         let zoom = f32::from(window.rem_size()) / BASE_REM;
@@ -355,7 +314,8 @@ impl Onboarding {
                     .child(
                         div()
                             .typed(Type::Ui)
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_family(fonts::WORDMARK)
+                            .font_weight(FontWeight::BOLD)
                             .text_color(t.ink)
                             .child("Hyprlayer"),
                     )
@@ -430,7 +390,7 @@ impl Onboarding {
             .flex_col()
             .child(
                 div()
-                    .mb(zpx(12.0))
+                    .mb(zpx(18.0))
                     .typed(Type::Display)
                     .text_color(t.ink)
                     .child(shell.title),
@@ -599,16 +559,29 @@ impl Render for Onboarding {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.apply_pending(window, cx);
         let t = tokens(cx);
-        let shell = if self.unsupported {
-            self.update_server_screen(cx)
+        let page = if self.known() {
+            let shell = if self.unsupported {
+                self.update_server_screen(cx)
+            } else {
+                match self.step {
+                    SetupStep::Clis => self.clis_step(cx),
+                    SetupStep::Lead => self.lead_step(cx),
+                    SetupStep::Thoughts => self.thoughts_step(window, cx),
+                }
+            };
+            let content = self.render_shell(shell, cx);
+            Blank::new("setup-body", drawing(self.step, self.unsupported), content)
+                .width(PAGE_WIDTH)
+                .into_any_element()
         } else {
-            match self.step {
-                SetupStep::Clis => self.clis_step(cx),
-                SetupStep::Lead => self.lead_step(cx),
-                SetupStep::Thoughts => self.thoughts_step(window, cx),
-            }
+            div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(spinner(t))
+                .into_any_element()
         };
-        let content = self.render_shell(shell, cx);
         tracked(
             "setup",
             div()
@@ -621,29 +594,7 @@ impl Render for Onboarding {
                 .flex_col()
                 .bg(t.surface)
                 .child(self.render_frame(window, cx))
-                .child(
-                    div()
-                        .id("setup-body")
-                        .relative()
-                        .flex_1()
-                        .min_h_0()
-                        .flex()
-                        .flex_col()
-                        .overflow_y_scroll()
-                        .bg(t.surface)
-                        .child(blank_art(self.step, self.unsupported, t))
-                        .child(
-                            div()
-                                .relative()
-                                .flex_none()
-                                .my_auto()
-                                .w(zpx(760.0))
-                                .max_w_full()
-                                .px(gpui::px(96.0))
-                                .py(zpx(20.0))
-                                .child(content),
-                        ),
-                ),
+                .child(div().relative().flex_1().min_h_0().child(page)),
         )
     }
 }

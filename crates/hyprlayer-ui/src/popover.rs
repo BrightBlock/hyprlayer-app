@@ -6,10 +6,11 @@ use std::rc::Rc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Anchor, AnyElement, App, AvailableSpace, Bounds, BoxShadow, Context, Deferred, Div, Edges,
-    ElementId, Entity, EntityId, FocusHandle, Global, Hsla, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, PathBuilder, Pixels, Rems, RenderOnce, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled, WeakFocusHandle, Window, anchored, canvas, deferred,
-    div, point, px,
+    Element, ElementId, Entity, EntityId, FocusHandle, Global, GlobalElementId, Hsla,
+    InspectorElementId, InteractiveElement, IntoElement, LayoutId, MouseButton, ParentElement,
+    PathBuilder, Pixels, Position, Rems, RenderOnce, SharedString, Stateful,
+    StatefulInteractiveElement as _, Style, Styled, WeakFocusHandle, Window, anchored, canvas,
+    deferred, div, point, px,
 };
 use gpui_base::{GlobalState, TextSelection};
 use gpui_component::Selectable;
@@ -240,6 +241,65 @@ pub fn float(on: Layer, place: Place, gap: Rems, panel: impl IntoElement) -> imp
     .inset_0()
 }
 
+struct FullWindow(AnyElement);
+
+impl Element for FullWindow {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let child = self.0.request_layout(window, cx);
+        let style = Style {
+            position: Position::Absolute,
+            display: gpui::Display::Flex,
+            ..Style::default()
+        };
+        (window.request_layout(style, [child], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        // WHY: `anchored()` snaps full-window layers inward by `client_inset` on fractional scales.
+        window.with_element_offset(-bounds.origin, |window| {
+            self.0.prepaint(window, cx);
+        });
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.0.paint(window, cx);
+    }
+}
+
 /// The window-sized catcher under a click-opened panel: a press outside it calls `dismiss`
 /// and reaches nothing below. Render it before the panel, on the panel's layer, so the panel
 /// paints over it and a modal over both still takes its own clicks.
@@ -249,19 +309,46 @@ pub fn backdrop(
     dismiss: impl Fn(&mut Window, &mut App) + 'static,
     window: &Window,
 ) -> Deferred {
+    full_window_backdrop(on, id, window, |el| {
+        el.on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            cx.stop_propagation();
+            dismiss(window, cx);
+        })
+    })
+}
+
+pub fn backdrop_any(
+    on: Layer,
+    id: impl Into<SharedString>,
+    dismiss: impl Fn(&mut Window, &mut App) + 'static,
+    window: &Window,
+) -> Deferred {
+    full_window_backdrop(on, id, window, |el| {
+        el.on_any_mouse_down(move |_, window, cx| {
+            cx.stop_propagation();
+            dismiss(window, cx);
+        })
+    })
+}
+
+fn full_window_backdrop(
+    on: Layer,
+    id: impl Into<SharedString>,
+    window: &Window,
+    wire: impl FnOnce(Stateful<Div>) -> Stateful<Div>,
+) -> Deferred {
     let viewport = window.viewport_size();
     layer(
         on,
-        anchored().position(point(px(0.), px(0.))).child(
-            div()
-                .id(ElementId::Name(id.into()))
-                .w(viewport.width)
-                .h(viewport.height)
-                .occlude()
-                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                    cx.stop_propagation();
-                    dismiss(window, cx);
-                }),
+        FullWindow(
+            wire(
+                div()
+                    .id(ElementId::Name(id.into()))
+                    .w(viewport.width)
+                    .h(viewport.height)
+                    .occlude(),
+            )
+            .into_any_element(),
         ),
     )
 }

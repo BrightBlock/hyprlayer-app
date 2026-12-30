@@ -10,6 +10,62 @@ use super::names::{AUR_RC, AUR_STABLE};
 
 const FILE: &str = "install-source";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RpmManager {
+    #[default]
+    Dnf,
+    Zypper,
+}
+
+impl RpmManager {
+    pub fn from_os_release(text: &str) -> Self {
+        let is_opensuse = ["ID", "ID_LIKE"].into_iter().any(|key| {
+            os_release_value(text, key).is_some_and(|value| value.split_whitespace().any(is_suse))
+        });
+        match is_opensuse {
+            true => Self::Zypper,
+            false => Self::Dnf,
+        }
+    }
+
+    pub fn detect() -> Self {
+        #[cfg(target_os = "linux")]
+        {
+            ["/etc/os-release", "/usr/lib/os-release"]
+                .into_iter()
+                .find_map(|path| std::fs::read_to_string(path).ok())
+                .map_or(Self::Dnf, |text| Self::from_os_release(&text))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            Self::Dnf
+        }
+    }
+}
+
+fn os_release_value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    text.lines().rev().find_map(|line| {
+        let value = line.trim().strip_prefix(key)?.strip_prefix('=')?;
+        Some(
+            value
+                .strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+                .or_else(|| value.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+                .unwrap_or(value),
+        )
+    })
+}
+
+fn is_suse(token: &str) -> bool {
+    token.eq_ignore_ascii_case("suse")
+        || token.eq_ignore_ascii_case("opensuse")
+        || token.eq_ignore_ascii_case("sles")
+        || token.eq_ignore_ascii_case("sled")
+        || token
+            .get(..9)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("opensuse-"))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InstallSource {
     MacApp,
