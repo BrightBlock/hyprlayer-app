@@ -456,10 +456,10 @@ impl AgentControlService<'_> {
             return sent.map(|()| id);
         }
         sessions.check_new_lead_sign_in(harness).await?;
-        // With no Lead sitting, the new one takes over what the last archived Lead still holds.
+        // WHY: the last archived or cleared Lead can still hold agents and worktrees.
         let from = match &previous {
             Some(previous) => Some(previous.id.clone()),
-            None => self.archived_lead(&main.id).await?,
+            None => self.lead_that_left(&main.id).await?,
         };
         let background = match written_in.as_ref().or(previous.as_ref()) {
             Some(chat) => Some(self.predecessor_context(chat).await?),
@@ -620,6 +620,32 @@ impl AgentControlService<'_> {
             })
             .await
             .map(drop)
+    }
+
+    pub async fn clear_lead(&self, session_id: &str) -> Result<()> {
+        let sessions = self.runtime.sessions();
+        let lead = (sessions.get(session_id).await?)
+            .filter(|row| row.lead)
+            .ok_or_else(|| CoreError::SessionNotFound {
+                session_id: session_id.to_string(),
+            })?;
+        let main = self.runtime.workstreams().find(&lead.workstream_id).await?;
+        let _one_lead = self.lock_lead(&main.project_path).await;
+        let op = sessions.op_lock(session_id).await;
+        let _relaunching = op.lock().await;
+        let (db, id) = (self.runtime.db.clone(), session_id.to_string());
+        let changing = self.runtime.lead_clearance.write().await;
+        blocking(move || db.clear_lead(&id)).await?;
+        drop(changing);
+        if sessions.is_live(session_id).await
+            && let Err(error) = sessions.kill(session_id).await
+        {
+            tracing::warn!(session = %session_id, %error, "failed to stop a cleared Lead");
+        }
+        let _ = self.runtime.events.send(RuntimeEvent::WorkstreamsChanged {
+            project_path: main.project_path,
+        });
+        Ok(())
     }
 
     /// A person's Restart: the Lead that sits relaunches on the current rules, resuming its own
@@ -823,19 +849,11 @@ impl AgentControlService<'_> {
         Ok(newest_lead(&rows, &replaced).cloned())
     }
 
-    /// The newest archived Lead nobody has taken over from that still holds agents or worktrees.
-    /// A start that failed is archived too, but holds nothing once its handoff is taken back.
-    async fn archived_lead(&self, main: &str) -> Result<Option<String>> {
-        let (rows, replaced) = self.lead_rows(main).await?;
-        let mut archived: Vec<&Session> = rows
-            .iter()
-            .filter(|s| s.lead && s.archived_at.is_some() && !replaced.contains(&s.id))
-            .collect();
-        archived.sort_by(|a, b| b.started_at.total_cmp(&a.started_at));
-        let newest_first: Vec<String> = archived.into_iter().map(|s| s.id.clone()).collect();
-        let db = self.runtime.db.clone();
+    // WHY: a start that failed is archived too, but holds nothing once its handoff is taken back.
+    async fn lead_that_left(&self, main: &str) -> Result<Option<String>> {
+        let (db, main) = (self.runtime.db.clone(), main.to_string());
         blocking(move || {
-            newest_first
+            db.leads_that_left(&main)?
                 .into_iter()
                 .find_map(|id| {
                     db.lead_holds(&id)

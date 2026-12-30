@@ -25,6 +25,8 @@ enum Design {
     SeatsOnRelaunch,
     SeatsBeforeAccepting,
     SeatsOnRestore,
+    ClearOnlyStops,
+    ReseatsClearedOnFailure,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,6 +36,7 @@ enum Actor {
     LaunchFails,
     Resumes,
     Restores,
+    Clears,
 }
 
 #[derive(Debug)]
@@ -91,6 +94,8 @@ pub struct LeadHandoff {
     unasked: bool,
     lost: bool,
     moved_early: bool,
+    cleared: Set,
+    kept_chat: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -120,6 +125,7 @@ pub enum Action {
     PersonStops(Row),
     Archive(Row),
     Restore(Row),
+    Clear(Row),
     LeadSpawns { lead: Row, kid: usize },
     ChildReports(usize),
 }
@@ -200,7 +206,7 @@ impl LeadHandoff {
 
     fn adoptee(&self, design: Design) -> Option<Row> {
         let left_something = |row: &Row| {
-            self.lead(*row).archived
+            (self.lead(*row).archived || self.lead(*row).waits)
                 && self.replacement(*row).is_none()
                 && self.holders.contains(&Some(*row))
         };
@@ -343,6 +349,7 @@ impl LeadHandoff {
         let replaced = sent_into.filter(|into| *into != row);
         match relaunch {
             Relaunch::Works => {
+                self.revives(row);
                 self.launch(consts.design, row);
                 self.lead_mut(row).archived = false;
                 self.wakes.remove(row);
@@ -369,10 +376,7 @@ impl LeadHandoff {
             .find(|from| self.lead(*from).handed_to.has(row));
         self.lead_mut(row).archived = true;
         if let Some(source) = source {
-            let source_lead = self.lead_mut(source);
-            source_lead.handed_to.remove(row);
-            source_lead.person_stopped = false;
-            source_lead.waits = false;
+            self.reseat(design, source, row);
             self.move_holdings(design, row, source);
             self.tell_if_running(source);
         }
@@ -413,14 +417,24 @@ impl LeadHandoff {
 
     fn take_back(&mut self, design: Design, previous: Row, new: Row) {
         self.move_holdings(design, new, previous);
-        let lead = self.lead_mut(previous);
-        lead.handed_to.remove(new);
-        lead.person_stopped = false;
-        lead.waits = false;
+        self.reseat(design, previous, new);
         self.tell_if_running(previous);
         let seat = self.newest_lead(design);
         self.stop_after_failure(design, self.sent_into.filter(|into| Some(*into) != seat));
         self.settle();
+    }
+
+    fn reseat(&mut self, design: Design, source: Row, new: Row) {
+        let lead = self.lead_mut(source);
+        lead.handed_to.remove(new);
+        if !lead.waits || design == Design::ReseatsClearedOnFailure {
+            lead.person_stopped = false;
+            lead.waits = false;
+        }
+    }
+
+    fn revives(&mut self, row: Row) {
+        self.kept_chat |= self.cleared.has(row);
     }
 
     fn takes_over(&self, into: Row, sitting: Option<Row>) -> bool {
@@ -573,6 +587,7 @@ impl LeadHandoff {
             return None;
         }
         if lead.can_be_revived() {
+            self.revives(hearer);
             self.lead_mut(hearer).live = true;
             self.reports_held.remove(hearer);
         } else if design == Design::DropsReportsToStoppedLeads && lead.person_stopped {
@@ -600,6 +615,7 @@ impl LeadHandoff {
             Action::PersonResumes(row) => {
                 let was_running = self.lead(row).live;
                 let may_crash = consts.has(Actor::Crashes) && self.crashes < MAX_CRASHES;
+                self.cleared.remove(row);
                 self.launch(design, row);
                 self.lead_mut(row).has_no_turn = !was_running && may_crash;
                 self.reports_held.remove(row);
@@ -614,6 +630,7 @@ impl LeadHandoff {
                 if !self.lead(row).has_run {
                     self.last_engine = Some(self.lead(row).engine);
                 }
+                self.revives(row);
                 self.launch(design, row);
                 self.reports_held.remove(row);
                 self.wakes.remove(row);
@@ -645,6 +662,7 @@ impl LeadHandoff {
             Action::RestartWake(row) => {
                 self.wakes.remove(row);
                 if self.lead(row).can_be_revived() {
+                    self.revives(row);
                     self.lead_mut(row).live = true;
                     self.reports_held.remove(row);
                 }
@@ -668,7 +686,17 @@ impl LeadHandoff {
                 lead.archived = true;
                 lead.waits = false;
             }
-            Action::Restore(row) => self.restore(design, row),
+            Action::Restore(row) => {
+                self.cleared.remove(row);
+                self.restore(design, row);
+            }
+            Action::Clear(row) => {
+                let lead = self.lead_mut(row);
+                lead.live = false;
+                lead.person_stopped = true;
+                lead.waits = design != Design::ClearOnlyStops;
+                self.cleared.insert(row);
+            }
             Action::LeadSpawns { lead, kid } => {
                 let refused = match design.predates_take_seat() {
                     true => self.replacement(lead).is_some(),
@@ -703,6 +731,10 @@ impl LeadHandoff {
                 let started = (0..KIDS).filter(|kid| self.holders[*kid].is_some());
                 out.extend(started.map(Action::ChildReports));
                 self.spawns(out);
+                if consts.has(Actor::Clears) {
+                    let listed = |row: &Row| !self.lead(*row).archived && !self.cleared.has(*row);
+                    out.extend(self.existing().filter(listed).map(Action::Clear));
+                }
             }
             Phase::Prepared => out.push(Action::MarkPrevStopped),
             Phase::Stopped => out.push(Action::MoveHoldings),
@@ -799,6 +831,11 @@ impl Model for LeadHandoff {
             holds: |s, _| !s.moved_early,
         },
         Rule {
+            name: "ClearedStaysCleared",
+            means: "A Lead whose chat you cleared takes no message, wake or restart until you reopen that chat.",
+            holds: |s, _| !s.kept_chat,
+        },
+        Rule {
             name: "IncidentUnreachable",
             means: "No handoff begins from a stale codex Lead while the setting and the Lead last talked to are both claude and the newer claude Lead is stopped and archived.",
             holds: |s, _| {
@@ -836,6 +873,8 @@ impl Model for LeadHandoff {
             unasked: false,
             lost: false,
             moved_early: false,
+            cleared: Set::EMPTY,
+            kept_chat: false,
         };
         [Engine::Claude, Engine::Codex].map(start).to_vec()
     }
@@ -890,6 +929,7 @@ impl Model for LeadHandoff {
                 lead.person_stopped &= !old.handed_to.is_empty()
                     || consts.design == Design::DropsReportsToStoppedLeads;
                 live.wakes.remove(row);
+                live.cleared.remove(row);
             }
         }
         live
@@ -925,6 +965,7 @@ impl Model for LeadHandoff {
             Action::PersonStops(_) => "you stop a Lead",
             Action::Archive(_) => "you archive a Lead",
             Action::Restore(_) => "you restore an archived Lead's chat",
+            Action::Clear(_) => "you clear a Lead's chat",
             Action::LeadSpawns { .. } => "a Lead starts an agent",
             Action::ChildReports(_) => "an agent reports and revives its Lead",
         }
@@ -980,6 +1021,17 @@ const SEAT_RULES: &[&str] = &[
     "NothingMovesEarly",
 ];
 
+const SEAT_RULES_AND_CLEARS: &[&str] = &[
+    "TypeOK",
+    "NoUnaskedHandoff",
+    "OneLiveLead",
+    "HoldingsFollowSeat",
+    "SeatedLeadHolds",
+    "ReportsKept",
+    "NothingMovesEarly",
+    "ClearedStaysCleared",
+];
+
 const SEAT_RULES_AND_THE_INCIDENT: &[&str] = &[
     "TypeOK",
     "NoUnaskedHandoff",
@@ -997,13 +1049,14 @@ fn config(name: &'static str, design: Design, actors: &'static [Actor]) -> Box<d
         consts: Consts { design, actors },
         rules: match actors {
             [Actor::Archives] => SEAT_RULES_AND_THE_INCIDENT,
+            _ if actors.contains(&Actor::Clears) => SEAT_RULES_AND_CLEARS,
             _ => SEAT_RULES,
         },
     })
 }
 
 pub fn checks() -> Vec<Box<dyn Check>> {
-    use Actor::{Archives, Crashes, LaunchFails, Restores, Resumes};
+    use Actor::{Archives, Clears, Crashes, LaunchFails, Restores, Resumes};
     use Design::Current;
     vec![
         config("current-calm", Current, &[]),
@@ -1045,6 +1098,28 @@ pub fn checks() -> Vec<Box<dyn Check>> {
             "current-archive_crash_launchfail_restore",
             Current,
             &[Archives, Crashes, LaunchFails, Restores],
+        ),
+        config("current-clear", Current, &[Clears]),
+        config(
+            "current-clear_launchfail_resume",
+            Current,
+            &[Clears, LaunchFails, Resumes],
+        ),
+        config(
+            "current-clear_crash_launchfail",
+            Current,
+            &[Clears, Crashes, LaunchFails],
+        ),
+        config(
+            "current-archive_clear_launchfail_restore",
+            Current,
+            &[Archives, Clears, LaunchFails, Restores],
+        ),
+        config("clear_stops-clear", Design::ClearOnlyStops, &[Clears]),
+        config(
+            "clear_reseats-clear_launchfail",
+            Design::ReseatsClearedOnFailure,
+            &[Clears, LaunchFails],
         ),
         config("seat_any-archive", Design::SeatsReplacedRows, &[Archives]),
         config(

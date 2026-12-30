@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
@@ -13,12 +14,14 @@ use gpui::{
 };
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_models::{Harness, LeadView, PtyAgent, Session, SessionOrigin, SessionState, Stage};
+use hyprlayer_proto::WireError;
 use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::rpc::WorkstreamView;
 use serde_json::{Value, json};
 
 use gpui_component::button::Button;
 use gpui_component::{Sizable as _, WindowExt as _};
+use hyprlayer_client::error::AppError;
 use hyprlayer_client::session::transcript::is_terminal;
 use hyprlayer_ui::button::Variant;
 use hyprlayer_ui::dialog::{Size as DialogSize, confirm_footer as footer, sized};
@@ -38,6 +41,7 @@ use super::transcript::image_cache::{ImageCache, Shown};
 use super::transcript::{Transcript, TranscriptEvent};
 use super::view::SessionView;
 use crate::connection::Connection;
+use crate::error::UiError;
 use crate::features::goals::GoalRequest;
 use crate::features::terminal::TERMINAL;
 use crate::io::Io;
@@ -246,6 +250,14 @@ async fn archive_stopped(client: &RpcClient, id: &str) {
     }
 }
 
+type AfterClear = Box<dyn FnOnce(&mut SessionTab, &mut Window, &mut Context<SessionTab>)>;
+
+struct Clearing {
+    lead: String,
+    cleared: bool,
+    then: AfterClear,
+}
+
 pub struct SessionTab {
     shared: Rc<Shared>,
     place: TabPlace,
@@ -266,6 +278,8 @@ pub struct SessionTab {
     attached: Option<String>,
     /// The Lead that replaced this tab's, as last shown.
     successor: Option<String>,
+    clearing: Option<Clearing>,
+    showed_sitting_lead: bool,
     _composer: Vec<Subscription>,
     _sessions: Subscription,
     _workstreams: Subscription,
@@ -296,7 +310,9 @@ impl SessionTab {
         let workstreams = cx.observe_in(&shared.workstreams, window, |this, _, window, cx| {
             this.build(this.shown(cx), window, cx)
         });
-        let leads = cx.observe(&shared.leads, |this, _, cx| {
+        let leads = cx.observe_in(&shared.leads, window, |this, _, window, cx| {
+            this.settle_clear(window, cx);
+            this.follow_clear_elsewhere(window, cx);
             let successor = this.successor(cx);
             if this.successor != successor {
                 this.successor = successor;
@@ -316,6 +332,8 @@ impl SessionTab {
             restoring: None,
             attached: None,
             successor: None,
+            clearing: None,
+            showed_sitting_lead: false,
             _composer: Vec::new(),
             _sessions: sessions,
             _workstreams: workstreams,
@@ -323,6 +341,7 @@ impl SessionTab {
             _model: Vec::new(),
         };
         this.successor = this.successor(cx);
+        this.showed_sitting_lead = this.place.spec.restored || this.sits(cx);
         this.build(true, window, cx);
         this
     }
@@ -534,11 +553,14 @@ impl SessionTab {
 
     /// `handleClear`: a live session asks first; the tab then starts over with the same composer.
     fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let (Some(_), Err(e)) = (self.lead_id(cx), self.clears_leads(cx)) {
+            return self.fail(&e, cx);
+        }
         let live = (self.model.as_ref())
             .and_then(|m| m.read(cx).entry())
             .is_some_and(|e| e.live && !is_terminal(e.view.state));
         if !live {
-            return self.reset(window, cx);
+            return self.start_over(|_, _, _| {}, window, cx);
         }
         let handoff = self.composer(cx).and_then(|c| c.read(cx).handoff_doc(cx));
         let (id, message) = match handoff {
@@ -557,7 +579,7 @@ impl SessionTab {
                 let tab = tab.clone();
                 move |window: &mut Window, cx: &mut App| {
                     window.close_dialog(cx);
-                    tab.update(cx, |t, cx| t.reset(window, cx));
+                    tab.update(cx, |t, cx| t.start_over(|_, _, _| {}, window, cx));
                 }
             };
             sized(dialog, DialogSize::Md, window)
@@ -583,13 +605,125 @@ impl SessionTab {
 
     /// `handleClearAndResume`: no confirm, and an empty draft becomes `/resume_handoff`.
     fn clear_and_resume(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.reset(window, cx);
-        if let Some(composer) = self.composer(cx) {
-            composer.update(cx, |c, cx| {
-                if c.text(cx).trim().is_empty() {
-                    c.set_draft("/resume_handoff", window, cx);
+        let resume = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            if let Some(composer) = this.composer(cx) {
+                composer.update(cx, |c, cx| {
+                    if c.text(cx).trim().is_empty() {
+                        c.set_draft("/resume_handoff", window, cx);
+                    }
+                });
+            }
+        };
+        self.start_over(resume, window, cx);
+    }
+
+    // WHY: reset before the list of Leads shows the clear, the dock would open the old chat again.
+    fn start_over(
+        &mut self,
+        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(lead) = self.lead_id(cx) else {
+            self.reset(true, window, cx);
+            return then(self, window, cx);
+        };
+        if self.clearing.is_some() {
+            return;
+        }
+        let client = match self.clears_leads(cx) {
+            Ok(client) => client,
+            Err(e) => return self.fail(&e, cx),
+        };
+        self.clearing = Some(Clearing {
+            lead: lead.clone(),
+            cleared: false,
+            then: Box::new(then),
+        });
+        // server-compat: gated on lead_clear
+        let reply = (self.shared.io).spawn(async move { client.clear_lead(lead).await });
+        cx.spawn_in(window, async move |this, cx| {
+            let reply = reply
+                .await
+                .unwrap_or_else(|_| Err(WireError::internal("the io thread stopped")));
+            let _ = this.update_in(cx, |this, window, cx| match reply {
+                Ok(()) => {
+                    if let Some(clearing) = &mut this.clearing {
+                        clearing.cleared = true;
+                    }
+                    this.shared.leads.update(cx, |q, cx| q.invalidate(cx));
+                    this.settle_clear(window, cx);
+                }
+                Err(e) => {
+                    this.clearing = None;
+                    this.fail(&e.into(), cx);
                 }
             });
+        })
+        .detach();
+    }
+
+    fn lead_id(&self, cx: &App) -> Option<String> {
+        (self.model.as_ref())
+            .filter(|m| m.read(cx).is_lead())
+            .and(self.place.spec.key.clone())
+    }
+
+    fn clears_leads(&self, cx: &App) -> Result<Arc<RpcClient>, UiError> {
+        let client =
+            (self.shared.connection.read(cx).client()).ok_or_else(UiError::disconnected)?;
+        match client.server_features().lead_clear {
+            true => Ok(client),
+            false => Err(AppError::server_unavailable_with(
+                "This Hyprlayer server can't clear the Lead's chat.",
+                "Update it from the Hyprlayer server panel.",
+            )
+            .into()),
+        }
+    }
+
+    fn fail(&self, error: &UiError, cx: &mut Context<Self>) {
+        let Some(nav) = self.shared.navigation.upgrade() else {
+            return;
+        };
+        let error = error.clone();
+        cx.defer(move |cx| nav.update(cx, |n, cx| n.fail(&error, cx)));
+    }
+
+    fn lead_here<'a>(&self, cx: &'a App) -> Option<&'a LeadView> {
+        (self.shared.leads.read(cx).current(cx)?.iter())
+            .find(|l| l.workstream_id.as_ref() == Some(&self.place.workstream))
+    }
+
+    fn sits(&self, cx: &App) -> bool {
+        (self.lead_here(cx).and_then(|l| l.session_id.as_ref()))
+            .is_some_and(|id| self.place.spec.key.as_ref() == Some(id))
+    }
+
+    fn follow_clear_elsewhere(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((id, lead)) = self.place.spec.key.as_ref().zip(self.lead_here(cx)) else {
+            return;
+        };
+        if lead.session_id.is_some() {
+            self.showed_sitting_lead = lead.session_id.as_ref() == Some(id);
+        } else if self.showed_sitting_lead && lead.replaced.contains(id) && self.clearing.is_none()
+        {
+            self.reset(false, window, cx);
+            self.build(false, window, cx);
+        }
+    }
+
+    fn settle_clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let leads = self.shared.leads.read(cx).current(cx);
+        let done = self.clearing.take_if(|clearing| {
+            clearing.cleared
+                && leads.is_some_and(|leads| {
+                    (leads.iter()).all(|l| l.session_id.as_ref() != Some(&clearing.lead))
+                })
+        });
+        if let Some(clearing) = done {
+            self.reset(true, window, cx);
+            (clearing.then)(self, window, cx);
         }
     }
 
@@ -633,7 +767,7 @@ impl SessionTab {
     }
 
     /// `resetSession`: ends the session and unbinds the tab; its composer stays, unstarted.
-    fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn reset(&mut self, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
         let controls = self
             .shared
             .navigation
@@ -651,6 +785,7 @@ impl SessionTab {
         if let Some(id) = self.place.spec.key.take() {
             self.shared.end(id, false, cx);
         }
+        self.showed_sitting_lead = false;
         self.place.spec.adopted = false;
         kinds::request(&self.place, Change::Unbind, cx);
         let draft = format!("tab:{}:{}", self.place.workstream, self.place.tab);
@@ -666,7 +801,9 @@ impl SessionTab {
                 controls.update(cx, |c, cx| c.wire_launch_for(weak, &composer, cx));
             }
             self.follow(&composer, window, cx);
-            composer.update(cx, |c, cx| c.focus(window, cx));
+            if focus {
+                composer.update(cx, |c, cx| c.focus(window, cx));
+            }
             self.pending = Some(composer);
         }
         cx.notify();
@@ -674,14 +811,22 @@ impl SessionTab {
 
     /// `onRewind`'s draft, set after a reset so it is saved under the unstarted tab's key.
     fn rewound(&mut self, text: &str, first: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if first {
-            self.reset(window, cx);
-        }
-        if let Some(composer) = self.composer(cx) {
-            composer.update(cx, |c, cx| {
-                c.set_draft(text, window, cx);
-                c.keep_draft(cx);
-            });
+        let text = text.to_string();
+        let draft = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            if let Some(composer) = this.composer(cx) {
+                composer.update(cx, |c, cx| {
+                    c.set_draft(&text, window, cx);
+                    c.keep_draft(cx);
+                });
+            }
+        };
+        match first {
+            true if self.lead_id(cx).is_some() && self.clears_leads(cx).is_err() => {
+                self.reset(true, window, cx);
+                draft(self, window, cx);
+            }
+            true => self.start_over(draft, window, cx),
+            false => draft(self, window, cx),
         }
     }
 

@@ -1,20 +1,20 @@
 ---
 name: verify-lead-handoff
-description: Model-check a project's Lead seat with klaw. Checks which Lead row sits (newest_lead, replaced_leads), when a message hands the seat to a new row on another engine, that one Lead runs, and that the agents and worktrees a Lead started follow the Lead that sits, through settings changes, launch failures, server crashes, restart wakes, a person stopping, resuming or archiving a Lead, and child reports. Use before merging any change to agent_control/leads.rs (message_lead, send_session_message, deliver_lead, claim_seat, take_claimed_seat, take_seat, stop_other_leads, retire, hold_lead_seat, sitting_lead, archived_lead, newest_lead), store/lead_handoffs.rs (hand_over_lead, seat_lead, take_over, retire_unlaunched_lead, revert_lead_handoff, move_holdings, replaced_leads, lead_holds), Db::insert_started_session or prepare_start_with's Lead lineage, keep_notice in agent_control/wake.rs, set_session_person_stopped, relist_session, restore_lead, retire_lead or the person_stopped clear in SessionService::launch, set_archived, revive_session/revive_spawner, the restart waker (sessions/wake.rs), or the Waiter's successor forwarding (lead_heir, lead_seat, and the hearer in agent_control/notices.rs). Also use whenever a Lead switches engine on its own, two Leads run in one project, or a Lead's agents report to the wrong Lead.
+description: Model-check a project's Lead seat with klaw. Checks which Lead row sits (newest_lead, replaced_leads), when a message hands the seat to a new row on another engine, that one Lead runs, and that the agents and worktrees a Lead started follow the Lead that sits, through settings changes, launch failures, server crashes, restart wakes, a person stopping, clearing, resuming or archiving a Lead, and child reports. Use before merging any change to agent_control/leads.rs (message_lead, send_session_message, deliver_lead, claim_seat, take_claimed_seat, take_seat, stop_other_leads, retire, hold_lead_seat, sitting_lead, lead_that_left, newest_lead, clear_lead), store/lead_handoffs.rs (hand_over_lead, seat_lead, take_over, retire_unlaunched_lead, revert_lead_handoff, move_holdings, replaced_leads, lead_holds, clear_lead, leads_that_left, give_back), Db::insert_started_session or prepare_start_with's Lead lineage, keep_notice in agent_control/wake.rs, set_session_person_stopped, relist_session, restore_lead, retire_lead or the person_stopped clear in SessionService::launch, set_archived, revive_session/revive_spawner, the restart waker (sessions/wake.rs), or the Waiter's successor forwarding (lead_heir, lead_seat, and the hearer in agent_control/notices.rs). Also use whenever a Lead switches engine on its own, two Leads run in one project, or a Lead's agents report to the wrong Lead.
 ---
 
 # Verify Lead handoff
 
 Each project has one Lead seat. The code decides who sits with `sitting_lead`
-(`leads.rs:821`): of the Lead rows that are neither archived nor taken over from
-(`replaced_leads`), the one with the latest `started_at`. When the next message
+(`leads.rs:847`): of the Lead rows that are neither archived, cleared nor taken over
+from (`replaced_leads`), the one with the latest `started_at`. When the next message
 finds that row on an engine other than the Lead engine setting, `deliver_lead`
 (`leads.rs:404`) starts a new row on the configured engine and, in the same
 transaction, marks the old one person-stopped and moves its agents, worktrees and
 held reports across, then launches. A row on the wrong engine that never ran is
 retired first and the seat goes back to the Lead it took over from. With no Lead
-sitting, the new row takes over from the newest archived Lead that still holds
-something (`archived_lead`, `:828`). Reopening an old Lead's chat runs it but does not
+sitting, the new row takes over from the newest archived or cleared Lead that still
+holds something (`lead_that_left`, `:853`). Reopening an old Lead's chat runs it but does not
 seat it. Your send does, when nobody sits or an older reopened Lead does: `take_seat`
 (`:554`) gives it the seat and all that other Leads hold, and `stop_other_leads`
 (`:574`) stops the rest, both only once the send is accepted. Otherwise the send goes to the Lead that sits. [`lead_handoff.rs`](../../../crates/hyprlayer-verify/src/models/lead_handoff.rs) models one project's Lead rows through those steps and
@@ -30,6 +30,7 @@ everything else that touches them.
 | `SeatedLeadHolds` | The same, whenever a Lead sits. It leaves out the time between archiving the Lead that sits and the next message, which `HoldingsFollowSeat` counts. | The Lead that sits never gets what an archived Lead started. |
 | `ReportsKept` | No child's report to a Lead is thrown away. One the Lead could not take waits on a row nobody has taken over from, and once nothing is in flight no running row still has one waiting. | A child finishes while its Lead is stopped or archived, and no Lead ever hears. |
 | `NothingMovesEarly` | Nothing moves for a send that is turned down, the Lead that sits runs on until the new one has started, and restoring an archived chat never unseats it. | A send that fails, or a click on Restore, takes the seat from the Lead that works. |
+| `ClearedStaysCleared` | Only in the configs with `clear`: a Lead whose chat you cleared takes no message, wake or restart until you reopen that chat. | You clear the chat, and the next message goes on in the old conversation. |
 | `IncidentUnreachable` | Only in the `archive` configs: the user's incident (a stale codex Lead, the claude Lead stopped and archived, then a message hands over from codex). | The Lead switches engine on its own. |
 | `TypeOK` | Only existing rows are named, a Lead is taken over by a later one, and with nothing in flight no switch or send is left open. | A finished switch still counts as open, and the next one acts on the wrong row. |
 
@@ -74,6 +75,12 @@ a person stopping a Lead, a Lead spawning an agent, and an agent reporting.
 | `current-archive_launchfail_resume` | archiving, launch failures and reopened chats together | FAIL `HoldingsFollowSeat` only (finding A) |
 | `current-archive_restore_resume` | archiving, restoring an archived Lead's chat and reopened chats together | FAIL `HoldingsFollowSeat` only (finding A) |
 | `current-archive_crash_launchfail_restore` | archiving, restoring, a crash and launch failures together | FAIL `HoldingsFollowSeat` only (finding A) |
+| `current-clear` | a person clearing a listed Lead's chat, running or not | FAIL `HoldingsFollowSeat` only: the gap before the next message (finding A, by design) |
+| `current-clear_launchfail_resume` | clearing, launch failures and reopened chats together | FAIL `HoldingsFollowSeat` only (finding A) |
+| `current-clear_crash_launchfail` | clearing, a crash and launch failures together | FAIL `HoldingsFollowSeat` only (finding A) |
+| `current-archive_clear_launchfail_restore` | archiving, restoring, clearing and launch failures together | FAIL `HoldingsFollowSeat` only (finding A) |
+| `clear_stops-clear` (`ClearOnlyStops`) | clearing only stops the Lead, as before the fix, so it keeps the seat | FAIL `ClearedStaysCleared` |
+| `clear_reseats-clear_launchfail` (`ReseatsClearedOnFailure`) | a new Lead that fails to start gives the cleared one its seat back | FAIL `ClearedStaysCleared`, and `HoldingsFollowSeat` (finding A) |
 | `seat_any-archive` (`SeatsReplacedRows`) | the seat keeps a replaced row, as before the fix | FAIL `NoUnaskedHandoff`, `IncidentUnreachable`, `SeatedLeadHolds`, and since #510's `lead_heir` also `ReportsKept`: a stopped Lead's report goes to its archived successor, whose heir is the replaced row that still sits, so the report comes back to the replaced row and waits there (the code forwards between the two rows; `hearer` stops after two hops) |
 | `archive_live-archive` (`ArchivesRunningLeads`) | a running Lead can be archived, as before the fix | FAIL `OneLiveLead`, `SeatedLeadHolds` |
 | `no_adopt-archive` (`AdoptsFromNobody`) | a new Lead takes over nothing from an archived one, as before the fix | FAIL `SeatedLeadHolds` |
@@ -82,7 +89,7 @@ a person stopping a Lead, a Lead spawning an agent, and an agent reporting.
 | `relaunch_seats-archive_launchfail_resume` (`SeatsOnRelaunch`) | reopening a replaced Lead's chat seats it, and nothing moves to it or stops the others, as before the fix | FAIL `OneLiveLead`, `NoUnaskedHandoff`, `SeatedLeadHolds`, `HoldingsFollowSeat` |
 | `early_seat-archive_launchfail_resume` (`SeatsBeforeAccepting`) | a send takes the seat and stops the others before it is accepted, as before the fix | FAIL `NothingMovesEarly`, and `HoldingsFollowSeat` (finding A) |
 | `restore_seats-archive_restore_resume` (`SeatsOnRestore`) | restoring a chat only takes it out of the archive, so the newest row sits, as before the fix | FAIL `NothingMovesEarly`, `OneLiveLead`, `NoUnaskedHandoff`, `SeatedLeadHolds`, `HoldingsFollowSeat` |
-| `no_move-calm` (`MovesNoHoldings`) | `move_holdings` moves nothing (`lead_handoffs.rs:293`) | FAIL `HoldingsFollowSeat`, `SeatedLeadHolds` |
+| `no_move-calm` (`MovesNoHoldings`) | `move_holdings` moves nothing (`lead_handoffs.rs:347`) | FAIL `HoldingsFollowSeat`, `SeatedLeadHolds` |
 | `split_start-crash` (`WritesHandoffAfterRow`) | the new row is written before the handoff, two awaits apart, as before the fix | FAIL `OneLiveLead`, `HoldingsFollowSeat`, `SeatedLeadHolds` |
 | `from_unlaunched-archive_launchfail` (`HandsOverFromUnlaunched`) | a row that never ran on the wrong engine is handed over from, as before the fix | FAIL `NoUnaskedHandoff`, `HoldingsFollowSeat` |
 | `drop_stopped-archive` (`DropsReportsToStoppedLeads`) | `keep_notice` throws away a report to a Lead a person stopped, as before the fix | FAIL `HoldingsFollowSeat`, `ReportsKept` |
@@ -102,8 +109,8 @@ by `seat_any`, `archive_live`, `no_adopt` and `no_retire`; B, C and A's lost rep
 are fixed and guarded by `from_unlaunched`, `split_start` and `drop_stopped`; D and E
 by `relaunch_seats`.
 
-- **A. Reports in the gap after archiving the Lead that sits.** Until the next
-  message seats a Lead that takes over, the agents still belong to the archived row
+- **A. Reports in the gap after archiving or clearing the Lead that sits.** Until the next
+  message seats a Lead that takes over, the agents still belong to the archived or cleared row
   (`HoldingsFollowSeat`, by design: nothing seats a Lead without a message). A
   report that finds it `revive_session` refuses used to be dropped by `keep_notice`
   (`runtime/agent_control/wake.rs:945`) if a person stopped that Lead, which the
@@ -114,14 +121,14 @@ by `relaunch_seats`.
   is not undone when it fails (`leads.rs:516`), so its never-launched row sits and the
   next message on the same engine retries it. If the setting changed meanwhile, the
   next message used to hand over from that row, a Lead that never ran
-  (`NoUnaskedHandoff`). `deliver_lead` now retires such a row (`retire`, `leads.rs:722`)
+  (`NoUnaskedHandoff`). `deliver_lead` now retires such a row (`retire`, `leads.rs:748`)
   and reads the seat again.
 - **C. A crash inside a handoff stranded the new row in the seat.** `prepare_start_with`
   inserted the new row, and only after two awaits did `hand_over_lead` mark the old row
   and move the holdings. After a crash the never-launched row sat while the old row held
   everything and, not person-stopped, was revived by a restart wake next to the new one.
   `insert_started_session` (`store/sessions.rs:505`) now writes the row, its Lead mark
-  and the handoff in one transaction (`take_over`, `lead_handoffs.rs:253`). A crash
+  and the handoff in one transaction (`take_over`, `lead_handoffs.rs:307`). A crash
   after it leaves the new row seated and holding, which the next message launches, or
   retires if the setting has moved on.
 
@@ -139,6 +146,10 @@ by `relaunch_seats`.
 - **F. Restoring an archived chat took the seat.** Archive Lead 2, lead again from Lead 1, then restore Lead 2:
   the newest row sat, so the working Lead 1 was refused everything. `restore_seats` guards it.
 
+- **G. Clearing the chat kept the conversation.** The desktop's Clear only stopped the Lead, which kept its seat, so
+the next message resumed it (`ClearedStaysCleared`). `clear_lead` also takes its seat, with `sessions.lead_waits`.
+`clear_stops` and `clear_reseats` guard it.
+
 The other writes that could change who sits do not. Deleting takes an archived row and leaves its handoffs, so
 what it replaced stays replaced. Archiving the Lead that sits leaves only replaced or waiting rows, so no other
 sits before a message. Startup repair (`settle_stale_sessions`, `fail_unlaunched_sessions`) keeps Lead rows, marks
@@ -151,29 +162,31 @@ Paths are under `crates/hyprlayer-core/src/` unless they name another crate.
 
 | Model | Code |
 |---|---|
-| `newest_lead` | `sitting_lead`, `runtime/agent_control/leads.rs:821` → `newest_lead` `:924` over `replaced_leads` (`store/lead_handoffs.rs:138`). `started_at` is `now_ms()` at insert (`store/sessions.rs:431`), so the latest row is the highest. |
-| `successor`, `replacement` | `lead_successor` and `lead_replacement`, `store/lead_handoffs.rs:175`, `:131` |
-| `adoptee`, `holders` | `archived_lead`, `leads.rs:828`; `lead_holds`, `lead_handoffs.rs:162` |
-| `MessageLead` | `message_lead`, `leads.rs:246` (seat at `:269`), under `lock_lead` (`:660`). `Phase::Idle` stands for the lock. |
-| `retire_unlaunched`, `Redeliver` | `deliver_lead` `:424`–`:434`: a previous Lead on another engine with no conversation and no harness is retired (`retire`, `:722` → `retire_unlaunched_lead`, `lead_handoffs.rs:64`, one transaction: the handoff into it taken back, the row archived), then the seat is read again (`leads.rs:433`). |
+| `newest_lead` | `sitting_lead`, `runtime/agent_control/leads.rs:847` → `newest_lead` `:942` over `replaced_leads` (`store/lead_handoffs.rs:162`). `started_at` is `now_ms()` at insert (`store/sessions.rs:431`), so the latest row is the highest. |
+| `successor`, `replacement` | `lead_successor` and `lead_replacement`, `store/lead_handoffs.rs:229`, `:155` |
+| `adoptee`, `holders` | `lead_that_left`, `leads.rs:853`, over `leads_that_left`, `lead_handoffs.rs:173`; `lead_holds`, `lead_handoffs.rs:216` |
+| `MessageLead` | `message_lead`, `leads.rs:246` (seat at `:269`), under `lock_lead` (`:686`). `Phase::Idle` stands for the lock. |
+| `retire_unlaunched`, `Redeliver` | `deliver_lead` `:424`–`:434`: a previous Lead on another engine with no conversation and no harness is retired (`retire`, `:748` → `retire_unlaunched_lead`, `lead_handoffs.rs:71`, one transaction: the handoff into it taken back, the row archived), then the seat is read again (`leads.rs:433`). |
 | `relaunch` | `deliver_lead`, `leads.rs:435`–`:457` → `resume_exited_lead` (`:593`). The relaunch with `resume: true` (`:614`) clears person_stopped (`sessions/service.rs`, `launch_driver` :2789) and any queued wake (`:2683`), under the row's op lock, and the send takes the row out of the archive, with the seat once it is accepted (`send`, `:483`). `Relaunch::Fails` moves nothing. |
-| `start_new_lead` | the takeover source (`leads.rs:460`), `prepare_start_with` (`:470` → `sessions/service.rs:1970`) → `insert_started_session` (`store/sessions.rs:505`): the row, its Lead mark and `take_over` (`lead_handoffs.rs:253`: the old row person-stopped, `move_holdings` `:293` moves agents, worktrees and hyprlayer's held reports, the record) in one transaction. `relink` (`leads.rs:492`) changes no modeled state. A send into a reopened chat that would take the seat, on another engine than the setting, hands over from the Lead that sits, not from that chat (`:337`); only the background comes from the chat (`:464`). |
+| `start_new_lead` | the takeover source (`leads.rs:460`), `prepare_start_with` (`:470` → `sessions/service.rs:1970`) → `insert_started_session` (`store/sessions.rs:505`): the row, its Lead mark and `take_over` (`lead_handoffs.rs:307`: the old row person-stopped, `move_holdings` `:347` moves agents, worktrees and hyprlayer's held reports, the record) in one transaction. `relink` (`leads.rs:492`) changes no modeled state. A send into a reopened chat that would take the seat, on another engine than the setting, hands over from the Lead that sits, not from that chat (`:337`); only the background comes from the chat (`:464`). |
 | `MarkPrevStopped`, `MoveHoldings`, `TakeBack` | `split_start` only: the two writes and the two-step take back the code made before the transaction. |
 | `Launched` | `launch_and_converse` Ok at `leads.rs:501`, `take_seat` at `:507`, `stop_other_leads` at `:511`, `deliver_held_notices` at `:513` |
-| `LaunchFailed` | `leads.rs:505` → `retire` (`:722`), which gives a running Lead the reports it gets back (`:734`); a failure with no handoff undoes nothing (`:516`); send_session_message still stops the row the message was sent into, unless it sits (`:370`) |
+| `LaunchFailed` | `leads.rs:505` → `retire` (`:748`), which gives a running Lead the reports it gets back (`:760`); a failure with no handoff undoes nothing (`:516`); send_session_message still stops the row the message was sent into, unless it sits (`:370`) |
 | `PersonResumes` | the client's ResumeSession, `hyprlayer-server/src/streams.rs:993`. It looks at no other Lead, and `launch` keeps the mark of a replaced one (`set_session_person_stopped`, `store/sessions.rs:817`), so it does not sit |
 | `PersonSends`, `Redirect` | `send_session_message`, `leads.rs:286`–`:396`: the seat (`:302`), whether the row takes it over (`:305`), a replaced row marked person-stopped before delivery (`:335`), delivery (`:343`), its stop on either outcome unless it sits again (`:370`). A row that leads goes to `SessionService::send`, which takes the seat and stops the others (`take_claimed_seat`, `leads.rs:536`) once the send is accepted: after the relaunch and `reserve_turn`, before the harness gets it (`sessions/service.rs:483`). A send to a row that has exited is refused (`require_live`) |
 | `SendTurnedDown` | `StaleTranscript` from `reserve_turn` (`sessions/service.rs:478`) or `reserve_user_turn` (`leads.rs:323`), or a relaunch that fails (`live_on_current_settings`) before either: nothing has moved. That relaunch already opens a codex sandbox for the worktrees the seat brings (`claim_seat`, `leads.rs:521`; `codex_sandbox_roots`); if the send is turned down, the next one narrows it |
 | `Crash`, `RestartWake` | `settle_stale_sessions`, `store/sessions.rs:907`; `check` and `wake_one`, `runtime/sessions/wake.rs:203`, `:258`, which skip a row with no turn cut off (`:223`), an archived one (`:214`) and one a person stopped (`:268`); `sweep_after_restart`, `runtime/sessions/held.rs`, whose `revive_for_held` resumes a row that an agent's message or a report waits for through `revive_session`, save a goal's session and, for a report alone, one whose last turn was stopped |
 | `ChangeSetting` | `set_lead_harness`, `leads.rs:180`, or the global harness it falls back to |
-| `RestartLead`; (no action) the reload | `restart_lead`, `leads.rs:627`, under `lock_lead` (`:628`) and the row's op lock, for the Lead that sits only (`:640`). An exited row resumes on its own engine whatever the setting says (`resume_exited_lead` `:593`; the launch clears person_stopped and resends its held reports), which `RestartLead` models, under `Resumes`. A running row relaunches in place (`SessionService::restart_lead`, `sessions/service.rs:422`), as does a send that finds the rules changed (`live_on_current_settings`, `:323`), under its op lock and the Lead lock every send to a Lead holds (`send_session_message`, `message_lead`, the notice `Waiter`'s `wait_out_lead_switch`): a stutter step when it comes back, `LeadExits` when its launch fails. |
+| `RestartLead`; (no action) the reload | `restart_lead`, `leads.rs:653`, under `lock_lead` (`:654`) and the row's op lock, for the Lead that sits only (`:666`). An exited row resumes on its own engine whatever the setting says (`resume_exited_lead` `:593`; the launch clears person_stopped and resends its held reports), which `RestartLead` models, under `Resumes`. A running row relaunches in place (`SessionService::restart_lead`, `sessions/service.rs:422`), as does a send that finds the rules changed (`live_on_current_settings`, `:323`), under its op lock and the Lead lock every send to a Lead holds (`send_session_message`, `message_lead`, the notice `Waiter`'s `wait_out_lead_switch`): a stutter step when it comes back, `LeadExits` when its launch fails. |
 | `PersonStops`, `LeadExits` | `stop_by_person`, `sessions/service.rs:852`; `kill_session`, `hyprlayer-server/src/dispatch.rs:2138` |
 | `Archive` | `set_archived`, `sessions/service.rs:1054`, for a person (dispatch) or an agent (MCP `archive_agent`). A starting row is working (`store/sessions.rs:437`) and a running Lead is refused (`sessions/service.rs:1072`). |
-| `Restore`, `Lead::waits` | `set_archived` with `false` → `restore_lead`, `leads.rs:543` → `Db::restore_lead`, `lead_handoffs.rs:98`, one transaction under the Lead lock and `lead_clearance`. While another Lead sits the row is listed with `sessions.lead_waits` set and marked person-stopped, and `replaced_leads` leaves it out of the seat until a send takes it (`seat`, `lead_handoffs.rs:207`). With no Lead sitting it takes the seat and all that others hold, unless it was replaced. Archiving it or a handoff given back to it clears `lead_waits` |
-| `take_seat` | `take_seat`, `leads.rs:554` → `seat_lead`, `lead_handoffs.rs:85`, one transaction, for a row that has accepted a send and a new Lead that has started |
+| `Restore`, `Lead::waits` | `set_archived` with `false` → `restore_lead`, `leads.rs:543` → `Db::restore_lead`, `lead_handoffs.rs:122`, one transaction under the Lead lock and `lead_clearance`. While another Lead sits the row is listed with `sessions.lead_waits` set and marked person-stopped, and `replaced_leads` leaves it out of the seat until a send takes it (`seat`, `lead_handoffs.rs:261`). With no Lead sitting it takes the seat and all that others hold, unless it was replaced. Archiving it clears `lead_waits` |
+| `Clear`, `cleared`, `kept_chat` | `clear_lead`, `leads.rs:625` → `Db::clear_lead`, `lead_handoffs.rs:105`, one transaction under the Lead lock, the row's op lock and `lead_clearance`: the row person-stopped with `sessions.lead_waits` set. A running harness is then killed. `cleared` and `kept_chat` are only for the rule: which rows were cleared, and whether one ran again without being reopened |
+| `reseat` | `give_back`, `lead_handoffs.rs:332`: the handoff's source leads again, unless `lead_waits` is set |
+| `take_seat` | `take_seat`, `leads.rs:554` → `seat_lead`, `lead_handoffs.rs:92`, one transaction, for a row that has accepted a send and a new Lead that has started |
 | `stop_others` | `stop_other_leads`, `leads.rs:574`: every running Lead row of the project but the one that sits |
-| `LeadSpawns` | `hold_lead_seat`, `leads.rs:669`: only the Lead that sits, also while a reopened chat waits for its send |
-| `heir`, `hearer` | `lead_heir`, `leads.rs:770`, over `lead_seat` (`:785`): the `lead_replacement`; else none for the Lead that sits or a running row; else the Lead that sits. `hearer` follows a forwarded notice (`forward_to`, `runtime/agent_control/wake.rs:1133`), whose own `Waiter` asks `lead_heir` again: at most two hops. |
+| `LeadSpawns` | `hold_lead_seat`, `leads.rs:695`: only the Lead that sits, also while a reopened chat waits for its send |
+| `heir`, `hearer` | `lead_heir`, `leads.rs:796`, over `lead_seat` (`:811`): the `lead_replacement`; else none for the Lead that sits or a running row; else the Lead that sits. `hearer` follows a forwarded notice (`forward_to`, `runtime/agent_control/wake.rs:1133`), whose own `Waiter` asks `lead_heir` again: at most two hops. |
 | `ChildReports` | `Waiter::run`, `runtime/agent_control/wake.rs:1022` (lock `:1052`, `successor` `:1056` → `lead_heir`) → `revive_with` `:1497` → `revive_session`, `runtime/agent_control/spawn.rs:580`; a refusal → `keep_notice` `:945` → `held::keep_for_relaunch`. `reports_held` is the rows with such a report. |
 
 Each action is one step where the code makes it one: a write or transaction, or what a send does

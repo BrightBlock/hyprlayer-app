@@ -70,7 +70,8 @@ pub(crate) fn access(request: &Request) -> Access {
         | Request::SendQueuedNow { .. }
         | Request::SetLeadHarness { .. }
         | Request::SetLeadRemoteControl { .. }
-        | Request::RestartLead { .. } => Access::Excluded("the Lead is the user's own"),
+        | Request::RestartLead { .. }
+        | Request::ClearLead { .. } => Access::Excluded("the Lead is the user's own"),
         Request::ListLeadQueue { project_path }
         | Request::AddLeadQueueItem { project_path, .. }
         | Request::StartLeadQueueItem { project_path, .. }

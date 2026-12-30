@@ -4,6 +4,7 @@ use std::time::Duration;
 use gpui::{App, Context, Focusable as _, Window};
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::session::transcript::is_terminal;
+use hyprlayer_core::pipeline::append_docs;
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_core::settings::CustomPrompt;
 use hyprlayer_models::{GoalSource, Session, Stage, Workstream};
@@ -434,7 +435,7 @@ impl Composer {
                         this.set_text("", 0, window, cx);
                         cx.emit(ComposerEvent::Started(
                             Box::new(session),
-                            std::rc::Rc::new(std::cell::RefCell::new(Some(stream))),
+                            std::rc::Rc::new(std::cell::RefCell::new(stream)),
                         ));
                     }
                     Err(e) => this.error = Some(crate::error::UiError::from(e)),
@@ -495,7 +496,11 @@ async fn start(
     attached_docs: Vec<String>,
     prompt_name: Option<String>,
     with_meta: bool,
-) -> Result<(ActiveSession, super::super::model::PreOpenedStream), WireError> {
+) -> Result<(ActiveSession, Option<super::super::model::PreOpenedStream>), WireError> {
+    if workstream.lead && stage == Stage::General && !lead_sits(&client, &workstream).await? {
+        let row = start_lead(&client, workstream, append_docs(input, &attached_docs)).await?;
+        return Ok((row, None));
+    }
     let launch = match launch {
         Some(launch) => launch,
         None => Launch::from_settings(
@@ -547,6 +552,31 @@ async fn start(
             background_pending: false,
             glance: None,
         },
-        stream,
+        Some(stream),
     ))
+}
+
+async fn lead_sits(client: &RpcClient, workstream: &Workstream) -> Result<bool, WireError> {
+    let leads = client.list_leads().await?;
+    Ok(leads
+        .iter()
+        .any(|l| l.workstream_id.as_ref() == Some(&workstream.id) && l.session_id.is_some()))
+}
+
+async fn start_lead(
+    client: &RpcClient,
+    workstream: Workstream,
+    text: String,
+) -> Result<ActiveSession, WireError> {
+    let id = (client.message_lead(workstream.project_path.clone(), text)).await?;
+    let session = (client.list_sessions(workstream.id.clone()).await?)
+        .into_iter()
+        .find(|s| s.id == id)
+        .ok_or_else(|| WireError::internal("the new Lead is not listed"))?;
+    Ok(ActiveSession {
+        session,
+        workstream,
+        background_pending: false,
+        glance: None,
+    })
 }

@@ -3863,6 +3863,14 @@ impl Dispatch for Server {
             .wire()
     }
 
+    async fn clear_lead(&self, session_id: String) -> Result<(), WireError> {
+        self.runtime
+            .agent_control()
+            .clear_lead(&session_id)
+            .await
+            .wire()
+    }
+
     async fn list_lead_queue(&self, project_path: String) -> Result<Vec<LeadQueueItem>, WireError> {
         self.runtime
             .agent_control()

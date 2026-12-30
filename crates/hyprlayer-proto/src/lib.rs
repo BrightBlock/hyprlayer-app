@@ -69,6 +69,8 @@ pub const IDLE_SHUTDOWN: &str = "idle_shutdown";
 /// A hello feature: the server takes `restart_lead`, a person's Restart of a project's Lead.
 pub const LEAD_RESTART: &str = "lead_restart";
 
+pub const LEAD_CLEAR: &str = "lead_clear";
+
 pub const SESSION_IMAGES: &str = "session_images";
 
 pub const TOOL_IMAGES: &str = "tool_images";
@@ -109,6 +111,7 @@ pub struct Features {
     pub withdraw_relays: bool,
     pub idle_shutdown: bool,
     pub lead_restart: bool,
+    pub lead_clear: bool,
     pub session_images: bool,
     pub tool_images: bool,
     pub project_icons: bool,
@@ -145,6 +148,7 @@ impl Features {
         withdraw_relays: true,
         idle_shutdown: true,
         lead_restart: true,
+        lead_clear: true,
         session_images: true,
         tool_images: true,
         project_icons: true,
@@ -183,6 +187,7 @@ impl Features {
             withdraw_relays: has(WITHDRAW_RELAYS),
             idle_shutdown: has(IDLE_SHUTDOWN),
             lead_restart: has(LEAD_RESTART),
+            lead_clear: has(LEAD_CLEAR),
             session_images: has(SESSION_IMAGES),
             tool_images: has(TOOL_IMAGES),
             project_icons: has(PROJECT_ICONS),
@@ -220,6 +225,7 @@ impl Features {
             (self.withdraw_relays, WITHDRAW_RELAYS),
             (self.idle_shutdown, IDLE_SHUTDOWN),
             (self.lead_restart, LEAD_RESTART),
+            (self.lead_clear, LEAD_CLEAR),
             (self.session_images, SESSION_IMAGES),
             (self.tool_images, TOOL_IMAGES),
             (self.project_icons, PROJECT_ICONS),

@@ -11,10 +11,10 @@ use std::time::Duration;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Animation, AnimationExt as _, AnyElement, AnyView, App, AppContext as _, Context,
-    DragMoveEvent, EmptyView, Entity, FontWeight, HighlightStyle, InteractiveElement as _,
-    IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Task, WeakEntity,
-    Window, canvas, div, radians,
+    DragMoveEvent, EmptyView, Entity, Focusable as _, FontWeight, HighlightStyle,
+    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Render,
+    SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Task,
+    WeakEntity, Window, canvas, div, radians,
 };
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::error::AppError;
@@ -103,6 +103,7 @@ pub struct LeadDock {
     remote_pending: bool,
     restart_pending: bool,
     focus_chat: bool,
+    focus_ask: bool,
     /// The project a send from the dock landed for; it expands once the Lead has a session.
     pub expand_on_send: Option<String>,
     /// The Lead session the live list missed, and the re-reads chasing it.
@@ -416,7 +417,11 @@ impl LeadDockView {
         self.expand_after_send(&project, &lead, window, cx);
         self.follow_lead(&lead, window, cx);
         self.follow_lead_question(cx);
-        self.ensure_lead_ask(&project, window, cx);
+        let ask = self.ensure_lead_ask(&project, window, cx);
+        if std::mem::take(&mut self.dock.focus_ask) {
+            let input = ask.read(cx).input.read(cx).focus_handle(cx);
+            window.defer(cx, move |window, cx| input.focus(window, cx));
+        }
         self.sync_host_poll(cx);
         self.focus_chat_if_ready(window, cx);
     }
@@ -565,7 +570,9 @@ impl LeadDockView {
         } else {
             DockEvent::Dropped
         };
-        self.dock.phase = self.dock.phase.next(event);
+        let next = self.dock.phase.next(event);
+        self.dock.focus_ask |= next != self.dock.phase && lead.session_id.is_none();
+        self.dock.phase = next;
     }
 
     /// The board stopped showing the dock's project mid-motion: the motion lands at once, as its
