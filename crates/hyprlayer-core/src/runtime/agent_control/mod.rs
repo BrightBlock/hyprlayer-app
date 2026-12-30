@@ -428,7 +428,10 @@ impl AgentControlService<'_> {
     }
 
     pub async fn request_attention(&self, identity: &AgentIdentity, reason: String) {
-        let label = self.caller_label(identity).await;
+        let label = match identity.lead {
+            true => spawn::LEAD_NAME.to_string(),
+            false => self.caller_label(identity).await,
+        };
         self.notify(identity, format!("{label} needs you"), reason);
     }
 

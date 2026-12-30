@@ -379,7 +379,7 @@ fn running_stages<'a>(live: &[FleetItem<'a>]) -> Vec<&'a str> {
         })
 }
 
-fn project_name(projects: &[ProjectView], path: &str) -> String {
+pub fn project_name(projects: &[ProjectView], path: &str) -> String {
     projects
         .iter()
         .find(|p| p.path == path)

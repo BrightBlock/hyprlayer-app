@@ -537,7 +537,7 @@ impl AgentControlService<'_> {
             let agent = AgentCaller::Session {
                 session_id: session_id.to_string(),
             };
-            self.admit_hop(&agent, &target.workstream_id, &session_label(&target))
+            self.admit_hop(&agent, &target.workstream_id, &agent_label(&target))
                 .await?;
         }
         if !sessions.is_live(session_id).await {
@@ -1511,6 +1511,15 @@ pub(super) fn author(identity: &AgentIdentity, label: String) -> ClientRef {
     ClientRef {
         client_id: format!("{}{}", ClientRef::AGENT_PREFIX, identity.caller.id()),
         device: label,
+    }
+}
+
+pub(crate) const LEAD_NAME: &str = "Lead";
+
+pub(crate) fn agent_label(session: &Session) -> String {
+    match session.lead {
+        true => LEAD_NAME.to_string(),
+        false => session_label(session),
     }
 }
 

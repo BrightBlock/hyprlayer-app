@@ -5,19 +5,17 @@ use std::collections::HashMap;
 
 use gpui::{App, Context, Global};
 use hyprlayer_core::models::RuntimeEvent;
-use hyprlayer_models::{GoalStep, UiRequest};
+use hyprlayer_models::UiRequest;
 
-use crate::features::dashboard::fleet::pending_line;
 use crate::features::goals::notice::{self, Change};
+use crate::features::session::ask;
 use crate::features::session::tab::SessionTab;
-use crate::features::session::tools::naming;
-use crate::features::session::{ask, store};
 use crate::features::terminal::TerminalView;
 use crate::navigation::{Navigation, Route};
-use crate::notifications::{self, Source};
+use crate::notifications::{self, By, Source};
 use crate::notify::{About, Target};
 use crate::tabs::seed::{pty_tab, running};
-use crate::tabs::tree::{SESSION, TabSpec};
+use crate::tabs::tree::{LEAD_CHAT, SESSION, TabSpec};
 
 /// The last change per live goal, so a notice reads one transition.
 #[derive(Default)]
@@ -33,7 +31,6 @@ impl Navigation {
                 session_id,
                 workstream_id,
                 status,
-                step,
                 pause_reason,
                 end_reason,
                 reason,
@@ -41,7 +38,6 @@ impl Navigation {
             } => {
                 let change = Change {
                     status: *status,
-                    step: *step,
                     pause_reason: *pause_reason,
                     end_reason: *end_reason,
                     reason: reason.clone(),
@@ -60,10 +56,15 @@ impl Navigation {
                         ..
                     },
             } => {
-                // The desktop streaming the session, or bound to the terminal, notifies on its own.
+                // WHY: a view posts its own asks, and one on screen may still be attaching.
                 let own = session_id.as_deref().is_some_and(|s| self.streams(s, cx))
-                    || terminal_id.as_deref().is_some_and(|t| self.binds(t, cx));
-                if !own {
+                    || terminal_id.as_deref().is_some_and(|t| self.binds(t, cx))
+                    || (session_id.as_deref().or(terminal_id.as_deref()))
+                        .is_some_and(|id| self.on_screen(id, workstream_id, cx));
+                let settings = self.services.settings.read(cx).view();
+                let muted = terminal_id.is_some()
+                    && settings.is_some_and(|s| !s.multiplexer.notify_on_blocked);
+                if !own && !muted {
                     let about = (session_id
                         .clone()
                         .map(|session_id| About::Session { session_id }))
@@ -95,52 +96,36 @@ impl Navigation {
         } else {
             seen.insert(goal.to_string(), change.clone());
         }
-        let auto_allowed = change.step == Some(GoalStep::Waiting)
-            && change.reason.as_deref().is_some_and(|tool| {
-                (self.session_model(session, cx))
-                    .and_then(|m| m.read(cx).entry().map(|e| store::is_auto_allowed(e, tool)))
-                    .unwrap_or(false)
-            });
-        let Some((title, body)) = found.filter(|_| !auto_allowed) else {
+        let Some((title, body)) = found else {
             return;
         };
-        if self.session_visible(session, workstream, cx) {
+        if self.on_screen(session, workstream, cx) {
             return;
         }
-        let Some(ws) = self.workstream(workstream, cx) else {
-            return;
+        let about = About::Goal {
+            session_id: session.to_string(),
         };
-        let waiting = change.step == Some(GoalStep::Waiting);
-        let asked = (self.session_model(session, cx))
-            .filter(|_| waiting)
-            .and_then(|m| {
-                let entry = m.read(cx).entry().filter(|e| store::is_awaiting(&e.view))?;
-                let titles = |id: &str| crate::services::agent_title(id, cx);
-                Some(pending_line(entry, naming(entry, &titles)))
-            });
-        let body = asked.unwrap_or(body);
-        let settings = self.services.settings.read(cx).view();
-        let from = Source {
-            id: &ws.item.id,
-            title: &ws.item.title,
-            about: About::Goal {
-                session_id: session.to_string(),
-            },
-        };
-        notifications::from_workstream(settings.as_ref(), from, &title, body, cx);
+        self.agent_notice(workstream, &title, &body, about, cx);
     }
 
-    /// `isSessionVisible`: the window has focus and a shown tab of the workstream holds it.
-    fn session_visible(&self, session: &str, workstream: &str, cx: &App) -> bool {
-        notifications::window_active(cx)
-            && (self.state.tabs.get(workstream).is_some_and(|tabs| {
-                tabs.tabs.iter().any(|tab| {
-                    tab.spec.kind == SESSION
-                        && tab.spec.key.as_deref() == Some(session)
-                        && self.shows(workstream, tab.id, cx)
+    fn on_screen(&self, id: &str, workstream: &str, cx: &App) -> bool {
+        let in_tab = || {
+            (self.state.tabs.get(workstream).into_iter())
+                .flat_map(|t| &t.tabs)
+                .any(|t| running(&t.spec) == Some(id) && self.shows(workstream, t.id, cx))
+        };
+        let in_panel = || {
+            self.shows(workstream, LEAD_CHAT, cx)
+                && (self.leads.read(cx).last().into_iter().flatten()).any(|l| {
+                    l.workstream_id.as_deref() == Some(workstream)
+                        && l.session_id.as_deref() == Some(id)
                 })
-            }) || (self.lead_main_view(cx).and_then(|v| SessionTab::of(&v)))
-                .is_some_and(|chat| chat.read(cx).session_id() == Some(session)))
+        };
+        let in_past = || {
+            (self.lead_main_view(cx).and_then(|v| SessionTab::of(&v)))
+                .is_some_and(|chat| chat.read(cx).session_id() == Some(id))
+        };
+        notifications::window_active(cx) && (in_tab() || in_panel() || in_past())
     }
 
     /// `isStreamingSession`: an open model of it, in a tab or the Lead's dock.
@@ -172,17 +157,27 @@ impl Navigation {
             return;
         };
         let settings = self.services.settings.read(cx).view();
-        let queue = matches!(about, About::MergeQueue { .. });
+        let from_lead = ws.item.lead
+            && match &about {
+                About::Session { session_id } | About::Goal { session_id } => {
+                    let chat = TabSpec::keyed(SESSION, session_id.clone(), "");
+                    self.is_lead_chat(workstream, &chat, cx)
+                }
+                About::Terminal { .. } => false,
+                _ => true,
+            };
+        let project = self.project_name(&ws.item.project_path, cx);
+        let by = match about {
+            About::MergeQueue { .. } | About::Review { .. } => By::TitleItself,
+            _ if from_lead => By::Lead { project: &project },
+            _ => By::Workstream(&ws.item.title),
+        };
         let from = Source {
             id: &ws.item.id,
-            title: &ws.item.title,
+            by,
             about,
         };
-        let post = match queue {
-            true => notifications::from_queue,
-            false => notifications::from_workstream,
-        };
-        post(settings.as_ref(), from, title, body.to_string(), cx);
+        notifications::post(settings.as_ref(), from, title, body.to_string(), cx);
     }
 
     pub(crate) fn open_target(&mut self, target: Target, cx: &mut Context<Self>) {

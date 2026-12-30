@@ -395,9 +395,29 @@
           },
           "guard": "a hooked agent that blocks while the link is down posts its needs-you once it reconnects",
           "ok": true
+        },
+        {
+          "evidence": {
+            "neverOpened": [
+              [
+                "Never opened CLI: Goal E2E needs permission",
+                "Bash rm -rf build"
+              ]
+            ],
+            "outOfView": [
+              [
+                "Hooked CLI: Claude Code needs permission",
+                "Bash rm -rf build"
+              ]
+            ],
+            "ready": true,
+            "settled": true
+          },
+          "guard": "with the window active, a terminal out of view posts its ask once, and so does one never opened",
+          "ok": true
         }
       ],
-      "step": "an agent tab going blocked notifies only while the window is inactive"
+      "step": "an agent going blocked notifies unless its terminal is on screen in the active window, opened or not"
     },
     {
       "guards": [
